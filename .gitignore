@@ -1,0 +1,35 @@
+# Rust
+target/
+**/*.rs.bk
+
+# Bun / Node
+node_modules/
+dist/
+apps/web/dist/
+.bun-cache/
+
+# Editor & OS
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*~
+
+# Local env / secrets
+.env
+.env.*
+!.env.example
+*.bak-*
+
+# sqlx offline data (set policy at first migration)
+sqlx-data.json
+
+# Coverage
+coverage/
+*.profraw
+
+# Local databases / caches
+*.db
+*.db-shm
+*.db-wal

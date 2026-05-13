@@ -1,0 +1,67 @@
+commit-msg:
+  commands:
+    leak-guard:
+      # Reject commit messages that reference internal artefacts which must
+      # never enter the repository history. Patterns: ADR identifiers, vault
+      # folder names, the "obsidian" / "mondview-vault" markers. Extend the
+      # list if a new leak class is discovered.
+      run: |
+        if grep -niE '(ADR-?[0-9]+|projects|specs|decisions|resources|obsidian|mondview-vault)' {1}; then
+          echo "" >&2
+          echo "ERROR: commit message contains a leak-signature pattern." >&2
+          echo "Internal project artefacts must not be referenced in commit history." >&2
+          echo "Edit the message to describe the change in repo-local terms only." >&2
+          exit 1
+        fi
+
+pre-commit:
+  parallel: true
+  commands:
+    rust-fmt:
+      glob: "*.rs"
+      run: cargo fmt --check -- {staged_files}
+
+    rust-clippy:
+      glob: "*.rs"
+      run: cargo clippy --workspace --all-targets -- -D warnings
+
+    js-biome:
+      glob: "*.{ts,tsx,js,jsx,json}"
+      run: bun run biome check --no-errors-on-unmatched {staged_files}
+
+    js-typecheck:
+      glob: "*.{ts,tsx}"
+      run: bun run tsc --noEmit -p apps/web
+
+    toml-fmt:
+      glob: "*.toml"
+      run: taplo format --check {staged_files}
+
+    secrets-trufflehog:
+      run: trufflehog git file://. --since-commit HEAD --only-verified --fail
+
+    semgrep:
+      glob: "*.{rs,ts,tsx,js,jsx,py,go}"
+      run: semgrep --config auto --error --quiet {staged_files}
+
+pre-push:
+  parallel: true
+  commands:
+    rust-test:
+      run: cargo nextest run --workspace --no-tests=pass
+
+    js-test:
+      run: |
+        if [ -d node_modules ] && [ -f apps/web/package.json ]; then
+          bun test
+        else
+          echo "[skip] bun test — frontend not scaffolded"
+        fi
+
+    cargo-deny:
+      run: cargo deny check
+
+    cargo-audit:
+      # --no-fetch avoids gitoxide HTTPS flakiness when pulling the RustSec
+      # advisory DB; refresh manually with `git -C ~/.cargo/advisory-db pull`.
+      run: cargo audit --no-fetch

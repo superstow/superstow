@@ -1,0 +1,15 @@
+[package]
+name = "mondview-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "mondview HTTP/REST + WebSocket server; embeds the SolidStart bundle."
+
+[[bin]]
+name = "mondview-server"
+path = "src/main.rs"
+
+[dependencies]

@@ -1,0 +1,95 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust:
+    name: rust (fmt, clippy, nextest, deny)
+    runs-on: docker
+    container:
+      image: code.forgejo.org/oci/ci:rust-1.85
+    steps:
+      - name: checkout
+        uses: https://code.forgejo.org/actions/checkout@v4
+
+      - name: rustup components
+        run: rustup component add rustfmt clippy
+
+      - name: cargo fmt --check
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: install cargo subcommands
+        run: cargo install --locked cargo-nextest cargo-deny
+
+      - name: cargo nextest
+        run: cargo nextest run --workspace
+
+      - name: cargo deny check
+        run: cargo deny check
+
+  frontend:
+    name: frontend (biome, tsc, test)
+    runs-on: docker
+    container:
+      image: code.forgejo.org/oci/node:20-bookworm
+    steps:
+      - name: checkout
+        uses: https://code.forgejo.org/actions/checkout@v4
+
+      - name: install bun
+        run: |
+          curl -fsSL https://bun.com/install | bash
+          echo "$HOME/.bun/bin" >> $GITHUB_PATH
+
+      - name: bun install
+        run: $HOME/.bun/bin/bun install --frozen-lockfile
+
+      - name: biome ci
+        run: $HOME/.bun/bin/bun run biome ci .
+
+      - name: tsc
+        run: |
+          if [ -f apps/web/tsconfig.json ]; then
+            $HOME/.bun/bin/bun run tsc --noEmit -p apps/web
+          else
+            echo "apps/web/tsconfig.json absent — skipping tsc"
+          fi
+
+      - name: bun test
+        run: |
+          if [ -f apps/web/package.json ]; then
+            $HOME/.bun/bin/bun test
+          else
+            echo "apps/web not scaffolded — skipping bun test"
+          fi
+
+  security:
+    name: security (trufflehog, semgrep)
+    runs-on: docker
+    container:
+      image: code.forgejo.org/oci/ci:python-3.12
+    steps:
+      - name: checkout
+        uses: https://code.forgejo.org/actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: install trufflehog
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh | sh -s -- -b /usr/local/bin
+
+      - name: trufflehog scan
+        run: trufflehog git file://. --only-verified --fail
+
+      - name: install semgrep
+        run: python3 -m pip install --quiet semgrep
+
+      - name: semgrep scan
+        run: semgrep --config auto --error --quiet .
