@@ -1,0 +1,120 @@
+/**
+ * Typed API client. The only place in the app that calls `fetch`.
+ *
+ * Surfaces import `api` and call typed methods (`api.account.create(...)`).
+ * They never construct URLs or hand-roll request shapes. This keeps the
+ * mock layer and the eventual real-server swap behind a single boundary.
+ */
+
+import { type ApiError, ApiErrorResponse } from "./errors";
+import type {
+  Account,
+  AccountCreateRequest,
+  AccountCreateResponse,
+  CheckoutCreateRequest,
+  CheckoutCreateResponse,
+  McpPairing,
+  NoteCreateRequest,
+  NoteMetadata,
+  NotePatchRequest,
+  NoteSnapshot,
+  Op,
+  PairingCreateRequest,
+  PairingCreateResponse,
+  Proposal,
+  ProposalAcceptRequest,
+  ProposalRejectRequest,
+  Session,
+  SessionCreateRequest,
+  SessionCreateResponse,
+  SiteConfig,
+} from "./types";
+
+const BASE = "/api/v1";
+
+function buildUrl(path: string): string {
+  // In the browser, relative URLs resolve against window.location. In
+  // jsdom and SSR, fetch insists on a full URL — fall back to a localhost
+  // origin so the mock layer (which only matches on pathname) still routes.
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return `${window.location.origin}${BASE}${path}`;
+  }
+  return `http://localhost${BASE}${path}`;
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(buildUrl(path), {
+    method,
+    credentials: "include",
+    headers: body === undefined ? undefined : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    let payload: ApiError;
+    try {
+      payload = (await res.json()) as ApiError;
+    } catch {
+      payload = { code: "server_error", message: `HTTP ${res.status}` };
+    }
+    throw new ApiErrorResponse(res.status, payload);
+  }
+
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const api = {
+  account: {
+    create: (body: AccountCreateRequest) =>
+      request<AccountCreateResponse>("POST", "/account", body),
+    get: () => request<Account>("GET", "/account"),
+  },
+
+  sessions: {
+    create: (body: SessionCreateRequest) =>
+      request<SessionCreateResponse>("POST", "/sessions", body),
+    list: () => request<ReadonlyArray<Session>>("GET", "/sessions"),
+    revoke: (sessionId: string) => request<void>("DELETE", `/sessions/${sessionId}`),
+  },
+
+  notes: {
+    list: () => request<ReadonlyArray<NoteMetadata>>("GET", "/account/notes"),
+    get: (noteId: string) => request<NoteSnapshot>("GET", `/notes/${noteId}`),
+    create: (body: NoteCreateRequest) => request<NoteMetadata>("POST", "/notes", body),
+    patch: (noteId: string, body: NotePatchRequest) =>
+      request<NoteSnapshot>("PATCH", `/notes/${noteId}`, body),
+    opsSince: (noteId: string, since: string) =>
+      request<ReadonlyArray<Op>>("GET", `/notes/${noteId}/ops?since=${encodeURIComponent(since)}`),
+    delete: (noteId: string) => request<void>("DELETE", `/notes/${noteId}`),
+  },
+
+  proposals: {
+    list: (status?: "pending" | "resolved") =>
+      request<ReadonlyArray<Proposal>>(
+        "GET",
+        `/account/proposals${status ? `?status=${status}` : ""}`,
+      ),
+    accept: (proposalId: string, body: ProposalAcceptRequest) =>
+      request<Proposal>("POST", `/proposals/${proposalId}/accept`, body),
+    reject: (proposalId: string, body: ProposalRejectRequest) =>
+      request<Proposal>("POST", `/proposals/${proposalId}/reject`, body),
+    dismiss: (proposalId: string) => request<void>("DELETE", `/proposals/${proposalId}`),
+  },
+
+  pairings: {
+    list: () => request<ReadonlyArray<McpPairing>>("GET", "/mcp/pairings"),
+    create: (body: PairingCreateRequest) =>
+      request<PairingCreateResponse>("POST", "/mcp/pairings", body),
+    revoke: (pairingId: string) => request<void>("DELETE", `/mcp/pairings/${pairingId}`),
+  },
+
+  billing: {
+    checkout: (body: CheckoutCreateRequest) =>
+      request<CheckoutCreateResponse>("POST", "/billing/polar-checkout", body),
+  },
+
+  siteConfig: {
+    get: () => request<SiteConfig>("GET", "/site-config"),
+  },
+} as const;

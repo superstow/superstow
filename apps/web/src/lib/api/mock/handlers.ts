@@ -1,0 +1,530 @@
+/**
+ * Mock handlers for every endpoint in the API contract.
+ *
+ * Each handler matches on (method, path), reads the JSON body if present,
+ * mutates the in-memory store, and returns a Response. Latency + failure
+ * injection are applied by the install() wrapper, not here.
+ *
+ * Auth: handlers that require authentication are wrapped with withAuth(),
+ * which extracts the bearer token (Authorization header, falling back to
+ * the seed token when no header is present — convenient for opening dev
+ * surfaces without going through the login flow first) and injects the
+ * resolved MockSession. To exercise the unauthenticated code path, set an
+ * Authorization header to a known-bad value or pass `noFallback: true`.
+ *
+ * Request body validation: the `as XxxRequest` casts on `await req.json()`
+ * trust the caller's shape. Mocks aren't a security boundary; the real
+ * Rust backend in the consolidated backend pass validates with serde.
+ */
+
+import type { ApiError, ApiErrorCode } from "../errors";
+import type {
+  Account,
+  AccountCreateRequest,
+  AccountCreateResponse,
+  CheckoutCreateRequest,
+  CheckoutCreateResponse,
+  McpPairing,
+  NoteCreateRequest,
+  NoteMetadata,
+  NotePatchRequest,
+  NoteSnapshot,
+  Op,
+  PairingCreateRequest,
+  PairingCreateResponse,
+  Proposal,
+  ProposalRejectRequest,
+  Session,
+  SessionCreateRequest,
+  SessionCreateResponse,
+  SiteConfig,
+} from "../types";
+import { SEED_BEARER_TOKEN } from "./seed";
+import { type MockSession, store } from "./store";
+
+/* ─────────────────────── Helpers ─────────────────────── */
+
+const json = (body: unknown, init: ResponseInit = {}): Response =>
+  new Response(JSON.stringify(body), {
+    ...init,
+    headers: { "content-type": "application/json", ...init.headers },
+  });
+
+const error = (status: number, code: ApiErrorCode, message: string): Response => {
+  const body: ApiError = { code, message };
+  return json(body, { status });
+};
+
+const ok = <T>(body: T): Response => json(body);
+const noContent = (): Response => new Response(null, { status: 204 });
+
+const newId = (prefix: string): string => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+
+const accountIdSegment = (): string =>
+  crypto.randomUUID().replace(/-/g, "").slice(0, 4).toUpperCase();
+
+const newAccountId = (): string =>
+  `ACRN-${accountIdSegment()}-${accountIdSegment()}-${accountIdSegment()}-${accountIdSegment()}`;
+
+const now = (): string => new Date().toISOString();
+
+/**
+ * Extract the bearer token from a request. Order: Authorization header,
+ * then the seed token as a dev-mode convenience. The seed-fallback means
+ * unauthenticated requests in dev act as the seed user — set an explicit
+ * `Authorization: Bearer <bad-token>` header to test the 401 path.
+ */
+function getBearerToken(req: Request): string {
+  const auth = req.headers.get("authorization");
+  if (auth?.startsWith("Bearer ")) return auth.slice(7);
+  return SEED_BEARER_TOKEN;
+}
+
+function requireSession(req: Request): MockSession | Response {
+  const token = getBearerToken(req);
+  const sessionId = store.tokenIndex.get(token);
+  if (!sessionId) return error(401, "not_authenticated", "invalid session");
+  const session = store.sessions.get(sessionId);
+  if (!session) return error(401, "not_authenticated", "session not found");
+  return session;
+}
+
+/**
+ * Wrap a handler that needs an authenticated session. The wrapper resolves
+ * the session up front; if auth fails it returns the 401 response and the
+ * inner handler never runs.
+ */
+type AuthedHandler<Args extends unknown[]> = (
+  session: MockSession,
+  req: Request,
+  ...args: Args
+) => Promise<Response>;
+
+function withAuth<Args extends unknown[]>(
+  fn: AuthedHandler<Args>,
+): (req: Request, ...args: Args) => Promise<Response> {
+  return async (req, ...args) => {
+    const result = requireSession(req);
+    if (result instanceof Response) return result;
+    return fn(result, req, ...args);
+  };
+}
+
+function publicAccount(session: MockSession): Account {
+  const account = store.accounts.get(session.account_id);
+  if (!account) throw new Error("account missing for session");
+  const { passphrase_hash: _h, passphrase_salt: _s, ...rest } = account;
+  return rest;
+}
+
+/* ─────────────────────── Account ─────────────────────── */
+
+async function handleAccountCreate(req: Request): Promise<Response> {
+  const body = (await req.json()) as AccountCreateRequest;
+  if (!body.passphrase_hash || body.passphrase_hash.length < 8) {
+    return error(400, "passphrase_too_weak", "passphrase too weak");
+  }
+
+  const accountId = newAccountId();
+  const createdAt = now();
+
+  const accountRecord = {
+    account_id: accountId,
+    status: "active" as const,
+    paid_through_at: null,
+    last_login_at: createdAt,
+    created_at: createdAt,
+    passphrase_hash: body.passphrase_hash,
+    passphrase_salt: body.passphrase_salt,
+  };
+  store.accounts.set(accountId, accountRecord);
+
+  const sessionId = newId("sess");
+  const token = newId("tok");
+  const sessionRecord = {
+    session_id: sessionId,
+    account_id: accountId,
+    created_at: createdAt,
+    last_seen_at: createdAt,
+    user_agent: req.headers.get("user-agent"),
+    is_current: true,
+    bearer_token: token,
+  };
+  store.sessions.set(sessionId, sessionRecord);
+  store.tokenIndex.set(token, sessionId);
+
+  const { passphrase_hash: _h, passphrase_salt: _s, ...account } = accountRecord;
+  const { bearer_token: _t, ...session } = sessionRecord;
+  const response: AccountCreateResponse = { account, session };
+  return ok(response);
+}
+
+const handleAccountGet = withAuth(async (session) => ok(publicAccount(session)));
+
+/* ─────────────────────── Sessions ─────────────────────── */
+
+async function handleSessionCreate(req: Request): Promise<Response> {
+  const body = (await req.json()) as SessionCreateRequest;
+  const account = store.accounts.get(body.account_id);
+
+  if (!account || account.passphrase_hash !== body.passphrase_hash) {
+    return error(401, "not_authenticated", "wrong account number or passphrase");
+  }
+  if (account.status === "closed") {
+    return error(401, "account_closed", "account is closed");
+  }
+
+  const createdAt = now();
+  const sessionId = newId("sess");
+  const token = newId("tok");
+  const sessionRecord = {
+    session_id: sessionId,
+    account_id: account.account_id,
+    created_at: createdAt,
+    last_seen_at: createdAt,
+    user_agent: req.headers.get("user-agent"),
+    is_current: true,
+    bearer_token: token,
+  };
+  store.sessions.set(sessionId, sessionRecord);
+  store.tokenIndex.set(token, sessionId);
+
+  const accountSnapshot = { ...account, last_login_at: createdAt };
+  store.accounts.set(account.account_id, accountSnapshot);
+
+  const { passphrase_hash: _h, passphrase_salt: _s, ...accountPublic } = accountSnapshot;
+  const { bearer_token: _t, ...sessionPublic } = sessionRecord;
+  const response: SessionCreateResponse = {
+    account: accountPublic,
+    session: sessionPublic,
+    bearer_token: token,
+  };
+  return ok(response);
+}
+
+const handleSessionList = withAuth(async (session) => {
+  const sessions: Session[] = [];
+  for (const s of store.sessions.values()) {
+    if (s.account_id !== session.account_id) continue;
+    const { bearer_token: _t, ...rest } = s;
+    sessions.push({ ...rest, is_current: s.session_id === session.session_id });
+  }
+  return ok(sessions);
+});
+
+const handleSessionRevoke = withAuth(async (session, _req, sessionId: string) => {
+  const target = store.sessions.get(sessionId);
+  if (!target || target.account_id !== session.account_id) {
+    return error(404, "not_found", "session not found");
+  }
+  store.sessions.delete(sessionId);
+  store.tokenIndex.delete(target.bearer_token);
+  return noContent();
+});
+
+/* ─────────────────────── Notes ─────────────────────── */
+
+const handleNotesList = withAuth(async () =>
+  ok([...store.notes.values()].filter((n) => !n.deleted_at)),
+);
+
+const handleNoteGet = withAuth(async (_session, _req, noteId: string) => {
+  const snapshot = store.snapshots.get(noteId);
+  if (!snapshot) return error(404, "not_found", "note not found");
+  return ok(snapshot);
+});
+
+const handleNoteCreate = withAuth(async (_session, req) => {
+  const body = (await req.json()) as NoteCreateRequest;
+  const noteId = newId("note");
+  const createdAt = now();
+  const snapshotId = newId("snap");
+
+  const metadata: NoteMetadata = {
+    note_id: noteId,
+    type: body.type,
+    title_ciphertext: "",
+    path: null,
+    created_at: createdAt,
+    updated_at: createdAt,
+    deleted_at: null,
+  };
+  store.notes.set(noteId, metadata);
+
+  const snapshot: NoteSnapshot = {
+    ...body.initial_snapshot,
+    note_id: noteId,
+    snapshot_id: snapshotId,
+    created_at: createdAt,
+  };
+  store.snapshots.set(noteId, snapshot);
+
+  const ops: Op[] = body.initial_ops.map((o) => ({
+    ...o,
+    op_id: newId("op"),
+    note_id: noteId,
+    created_at: createdAt,
+  }));
+  store.ops.set(noteId, ops);
+
+  return ok(metadata);
+});
+
+const handleNotePatch = withAuth(async (_session, req, noteId: string) => {
+  const existing = store.snapshots.get(noteId);
+  if (!existing) return error(404, "not_found", "note not found");
+
+  const body = (await req.json()) as NotePatchRequest;
+  if (body.previous_snapshot_id !== existing.snapshot_id) {
+    return error(409, "conflict", "note has been updated since this edit started");
+  }
+
+  const snapshotId = newId("snap");
+  const updatedAt = now();
+  const snapshot: NoteSnapshot = {
+    ...body.snapshot,
+    note_id: noteId,
+    snapshot_id: snapshotId,
+    created_at: updatedAt,
+  };
+  store.snapshots.set(noteId, snapshot);
+
+  const newOps: Op[] = body.ops.map((o) => ({
+    ...o,
+    op_id: newId("op"),
+    note_id: noteId,
+    created_at: updatedAt,
+  }));
+  const ops = store.ops.get(noteId) ?? [];
+  ops.push(...newOps);
+  store.ops.set(noteId, ops);
+
+  const meta = store.notes.get(noteId);
+  if (meta) store.notes.set(noteId, { ...meta, updated_at: updatedAt });
+
+  return ok(snapshot);
+});
+
+const handleNoteOpsSince = withAuth(async (_session, _req, noteId: string, since: string) => {
+  const ops = store.ops.get(noteId) ?? [];
+  return ok(ops.filter((o) => o.created_at > since));
+});
+
+const handleNoteDelete = withAuth(async (_session, _req, noteId: string) => {
+  const meta = store.notes.get(noteId);
+  if (!meta) return error(404, "not_found", "note not found");
+  store.notes.set(noteId, { ...meta, deleted_at: now() });
+  return noContent();
+});
+
+/* ─────────────────────── Proposals ─────────────────────── */
+
+const handleProposalsList = withAuth(async (_session, _req, statusFilter: string | null) => {
+  let proposals = [...store.proposals.values()];
+  if (statusFilter === "pending") {
+    proposals = proposals.filter((p) => p.status === "pending");
+  } else if (statusFilter === "resolved") {
+    proposals = proposals.filter((p) => p.status !== "pending");
+  }
+  return ok(proposals);
+});
+
+// Note: edited_ops in the accept body would apply modified ops before snapshot
+// rewrite. The mock doesn't simulate op application — it just transitions the
+// proposal to accepted. The real Phase 6.5 server consumes edited_ops.
+const handleProposalAccept = withAuth(async (_session, _req, proposalId: string) => {
+  const proposal = store.proposals.get(proposalId);
+  if (!proposal) return error(404, "not_found", "proposal not found");
+  const updated: Proposal = { ...proposal, status: "accepted", resolved_at: now() };
+  store.proposals.set(proposalId, updated);
+  return ok(updated);
+});
+
+const handleProposalReject = withAuth(async (_session, req, proposalId: string) => {
+  const proposal = store.proposals.get(proposalId);
+  if (!proposal) return error(404, "not_found", "proposal not found");
+  const body = (await req.json().catch(() => ({}))) as ProposalRejectRequest;
+  const updated: Proposal = {
+    ...proposal,
+    status: "rejected",
+    resolved_at: now(),
+    resolution_reason_ciphertext: body.reason_ciphertext ?? null,
+  };
+  store.proposals.set(proposalId, updated);
+  return ok(updated);
+});
+
+const handleProposalDismiss = withAuth(async (_session, _req, proposalId: string) => {
+  const proposal = store.proposals.get(proposalId);
+  if (!proposal) return error(404, "not_found", "proposal not found");
+  store.proposals.set(proposalId, { ...proposal, status: "dismissed", resolved_at: now() });
+  return noContent();
+});
+
+/* ─────────────────────── Pairings ─────────────────────── */
+
+const handlePairingsList = withAuth(async () => {
+  const pairings: McpPairing[] = [];
+  for (const p of store.pairings.values()) {
+    const { bearer_token: _t, wrapped_content_key: _w, ...rest } = p;
+    pairings.push(rest);
+  }
+  return ok(pairings);
+});
+
+const handlePairingCreate = withAuth(async (_session, req) => {
+  const body = (await req.json()) as PairingCreateRequest;
+  const pairingId = newId("pair");
+  const token = newId("mcp-tok");
+  const createdAt = now();
+
+  const pairingRecord = {
+    pairing_id: pairingId,
+    label: body.label,
+    created_at: createdAt,
+    last_used_at: null,
+    revoked_at: null,
+    bearer_token: token,
+    wrapped_content_key: body.wrapped_content_key,
+  };
+  store.pairings.set(pairingId, pairingRecord);
+
+  const { bearer_token: _t, wrapped_content_key: _w, ...pairing } = pairingRecord;
+  const response: PairingCreateResponse = { pairing, bearer_token: token };
+  return ok(response);
+});
+
+const handlePairingRevoke = withAuth(async (_session, _req, pairingId: string) => {
+  const pairing = store.pairings.get(pairingId);
+  if (!pairing) return error(404, "not_found", "pairing not found");
+  store.pairings.set(pairingId, {
+    ...pairing,
+    revoked_at: now(),
+    bearer_token: "",
+    wrapped_content_key: "",
+  });
+  return noContent();
+});
+
+/* ─────────────────────── Billing & site config ─────────────────────── */
+
+async function handleSiteConfig(): Promise<Response> {
+  const config: SiteConfig = {
+    billing_enabled: true,
+    pricing: {
+      currency: "EUR",
+      tiers: [
+        { duration_days: 30, amount: 5, label: "1 month" },
+        { duration_days: 90, amount: 12, label: "3 months" },
+        { duration_days: 180, amount: 22, label: "6 months" },
+        { duration_days: 365, amount: 40, label: "12 months" },
+      ],
+    },
+  };
+  return ok(config);
+}
+
+const handleCheckoutCreate = withAuth(async (session, req) => {
+  const body = (await req.json()) as CheckoutCreateRequest;
+  const response: CheckoutCreateResponse = {
+    checkout_url: `https://mock-polar.example/checkout/${body.duration_days}d?session=${session.session_id}`,
+  };
+  return ok(response);
+});
+
+/* ─────────────────────── Router ─────────────────────── */
+
+type Route = {
+  method: string;
+  pattern: RegExp;
+  handle: (req: Request, match: RegExpMatchArray, url: URL) => Promise<Response>;
+};
+
+const routes: Route[] = [
+  { method: "POST", pattern: /^\/api\/v1\/account$/, handle: (req) => handleAccountCreate(req) },
+  { method: "GET", pattern: /^\/api\/v1\/account$/, handle: (req) => handleAccountGet(req) },
+  { method: "POST", pattern: /^\/api\/v1\/sessions$/, handle: (req) => handleSessionCreate(req) },
+  { method: "GET", pattern: /^\/api\/v1\/sessions$/, handle: (req) => handleSessionList(req) },
+  {
+    method: "DELETE",
+    pattern: /^\/api\/v1\/sessions\/([^/]+)$/,
+    handle: (req, m) => handleSessionRevoke(req, m[1]!),
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/account\/notes$/,
+    handle: (req) => handleNotesList(req),
+  },
+  { method: "POST", pattern: /^\/api\/v1\/notes$/, handle: (req) => handleNoteCreate(req) },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/notes\/([^/]+)$/,
+    handle: (req, m) => handleNoteGet(req, m[1]!),
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/api\/v1\/notes\/([^/]+)$/,
+    handle: (req, m) => handleNotePatch(req, m[1]!),
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/notes\/([^/]+)\/ops$/,
+    handle: (req, m, url) => handleNoteOpsSince(req, m[1]!, url.searchParams.get("since") ?? ""),
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/api\/v1\/notes\/([^/]+)$/,
+    handle: (req, m) => handleNoteDelete(req, m[1]!),
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/account\/proposals$/,
+    handle: (req, _m, url) => handleProposalsList(req, url.searchParams.get("status")),
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/proposals\/([^/]+)\/accept$/,
+    handle: (req, m) => handleProposalAccept(req, m[1]!),
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/proposals\/([^/]+)\/reject$/,
+    handle: (req, m) => handleProposalReject(req, m[1]!),
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/api\/v1\/proposals\/([^/]+)$/,
+    handle: (req, m) => handleProposalDismiss(req, m[1]!),
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/mcp\/pairings$/,
+    handle: (req) => handlePairingsList(req),
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/mcp\/pairings$/,
+    handle: (req) => handlePairingCreate(req),
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/api\/v1\/mcp\/pairings\/([^/]+)$/,
+    handle: (req, m) => handlePairingRevoke(req, m[1]!),
+  },
+  { method: "GET", pattern: /^\/api\/v1\/site-config$/, handle: () => handleSiteConfig() },
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/billing\/polar-checkout$/,
+    handle: (req) => handleCheckoutCreate(req),
+  },
+];
+
+export async function routeRequest(req: Request): Promise<Response | null> {
+  const url = new URL(req.url, "http://localhost");
+  for (const route of routes) {
+    if (route.method !== req.method) continue;
+    const match = url.pathname.match(route.pattern);
+    if (match) return route.handle(req, match, url);
+  }
+  return null;
+}

@@ -1,0 +1,176 @@
+/**
+ * API contract types. Every type that crosses the wire lives here.
+ *
+ * This is the frozen contract the consolidated backend pass implements.
+ * Changes to these types are changes to the API; expect to update the
+ * mock handlers and (eventually) the Rust server in lockstep.
+ *
+ * Naming: snake_case on the wire (server-style), camelCase only on
+ * internal TS-only types. JSON keys match the field names exactly.
+ */
+
+/* ─────────────────────── Account & session ─────────────────────── */
+
+export type AccountStatus = "active" | "lapsed" | "closed_pending" | "closed";
+
+export type Account = {
+  readonly account_id: string; // ACRN-XXXX-XXXX-XXXX-XXXX
+  readonly status: AccountStatus;
+  readonly paid_through_at: string | null; // ISO 8601
+  readonly last_login_at: string | null;
+  readonly created_at: string;
+};
+
+export type AccountCreateRequest = {
+  readonly passphrase_hash: string; // client-derived Argon2id hash
+  readonly passphrase_salt: string; // base64
+};
+
+export type AccountCreateResponse = {
+  readonly account: Account;
+  readonly session: Session;
+};
+
+export type Session = {
+  readonly session_id: string;
+  readonly account_id: string;
+  readonly created_at: string;
+  readonly last_seen_at: string;
+  readonly user_agent: string | null;
+  readonly is_current: boolean;
+};
+
+export type SessionCreateRequest = {
+  readonly account_id: string;
+  readonly passphrase_hash: string;
+};
+
+export type SessionCreateResponse = {
+  readonly account: Account;
+  readonly session: Session;
+  readonly bearer_token: string; // returned for non-cookie clients
+};
+
+/* ─────────────────────── Notes & ops ─────────────────────── */
+
+export type NoteType = "capture" | "decision" | "project" | "reference" | "composer";
+
+export type NoteMetadata = {
+  readonly note_id: string;
+  readonly type: NoteType;
+  readonly title_ciphertext: string; // titles are encrypted too
+  readonly path: string | null; // virtual path from frontmatter
+  readonly created_at: string;
+  readonly updated_at: string;
+  readonly deleted_at: string | null;
+};
+
+export type NoteSnapshot = {
+  readonly note_id: string;
+  readonly snapshot_id: string;
+  readonly ciphertext: string; // base64 XChaCha20-Poly1305
+  readonly nonce: string; // base64
+  readonly associated_data: string; // base64; binds note_id + snapshot_id
+  readonly op_count: number;
+  readonly created_at: string;
+};
+
+export type Op = {
+  readonly op_id: string;
+  readonly note_id: string;
+  readonly kind: string; // taxonomy lives in data-model spec
+  readonly payload_ciphertext: string;
+  readonly nonce: string;
+  readonly associated_data: string;
+  readonly created_at: string;
+};
+
+export type NoteCreateRequest = {
+  readonly type: NoteType;
+  readonly initial_snapshot: Omit<NoteSnapshot, "snapshot_id" | "created_at" | "note_id">;
+  readonly initial_ops: ReadonlyArray<Omit<Op, "op_id" | "created_at" | "note_id">>;
+};
+
+export type NotePatchRequest = {
+  readonly snapshot: Omit<NoteSnapshot, "snapshot_id" | "created_at" | "note_id">;
+  readonly ops: ReadonlyArray<Omit<Op, "op_id" | "created_at" | "note_id">>;
+  readonly previous_snapshot_id: string;
+};
+
+/* ─────────────────────── Proposals ─────────────────────── */
+
+export type ProposalStatus = "pending" | "accepted" | "rejected" | "dismissed";
+
+export type Proposal = {
+  readonly proposal_id: string;
+  readonly target_note_id: string | null; // null if proposing a new note
+  readonly pairing_id: string;
+  readonly body_ciphertext: string;
+  readonly nonce: string;
+  readonly associated_data: string;
+  readonly status: ProposalStatus;
+  readonly created_at: string;
+  readonly resolved_at: string | null;
+  readonly resolution_reason_ciphertext: string | null;
+};
+
+export type ProposalAcceptRequest = {
+  readonly edited_ops?: ReadonlyArray<Omit<Op, "op_id" | "created_at">>;
+};
+
+export type ProposalRejectRequest = {
+  readonly reason_ciphertext?: string;
+  readonly nonce?: string;
+  readonly associated_data?: string;
+};
+
+/* ─────────────────────── MCP pairings ─────────────────────── */
+
+export type McpPairing = {
+  readonly pairing_id: string;
+  readonly label: string; // free-form user-set name
+  readonly created_at: string;
+  readonly last_used_at: string | null;
+  readonly revoked_at: string | null;
+};
+
+export type PairingCreateRequest = {
+  readonly label: string;
+  readonly wrapped_content_key: string; // base64 — server stores opaque
+};
+
+export type PairingCreateResponse = {
+  readonly pairing: McpPairing;
+  readonly bearer_token: string; // shown once, never returned again
+};
+
+/* ─────────────────────── Billing & site config ─────────────────────── */
+
+export type SiteConfig = {
+  /** Whether the /api/v1/billing/* routes are mounted on this instance. */
+  readonly billing_enabled: boolean;
+  /** Display pricing — overridable per-deployment. */
+  readonly pricing?: {
+    readonly currency: "EUR";
+    readonly tiers: ReadonlyArray<{
+      readonly duration_days: number;
+      readonly amount: number;
+      readonly label: string;
+    }>;
+  };
+};
+
+export type CheckoutCreateRequest = {
+  readonly duration_days: 30 | 90 | 180 | 365;
+};
+
+export type CheckoutCreateResponse = {
+  readonly checkout_url: string;
+};
+
+/* ─────────────────────── WebSocket events ─────────────────────── */
+
+export type WsEvent =
+  | { readonly type: "proposal.created"; readonly proposal: Proposal }
+  | { readonly type: "proposal.resolved"; readonly proposal: Proposal }
+  | { readonly type: "note.updated"; readonly note_id: string; readonly snapshot_id: string };
