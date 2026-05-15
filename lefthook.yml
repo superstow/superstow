@@ -100,9 +100,13 @@ pre-push:
       run: cargo nextest run --workspace --no-tests=pass
 
     js-test:
+      # `bun run test` (not bare `bun test`) — invokes the workspace's
+      # configured runner (vitest with the solid plugin). Bun's built-in
+      # `bun test` doesn't know about Solid's JSX transform and would try
+      # to load react/jsx-dev-runtime.
       run: |
         if [ -d node_modules ] && [ -f apps/web/package.json ]; then
-          bun test
+          (cd apps/web && bun run test)
         else
           echo "[skip] bun test — frontend not scaffolded"
         fi
