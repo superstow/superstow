@@ -3,8 +3,8 @@
   "short_name": "mondview",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#181614",
-  "theme_color": "#1f1d1a",
+  "background_color": "#181a1c",
+  "theme_color": "#1f2123",
   "icons": [
     {
       "src": "/brand/android-chrome-192.png",

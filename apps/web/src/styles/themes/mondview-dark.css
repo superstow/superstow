@@ -1,0 +1,39 @@
+/**
+ * Theme: mondview-dark
+ * Family: mondview (the project's native palette)
+ * Mode:   dark
+ *
+ * Cool-charcoal surfaces, ink-blue accent. Also writes into `:root` as the
+ * no-data-theme fallback so first-paint always renders even before the
+ * pre-paint bootstrap fires.
+ *
+ * Accent contrast against #181a1c ≈ 5.6:1 (AA, normal text).
+ */
+
+:root,
+[data-theme="mondview-dark"] {
+  /* Surfaces */
+  --color-bg: #181a1c;
+  --color-surface: #1f2123;
+  --color-surface-raised: #26282a;
+  --color-sidebar-bg: #151719;
+
+  /* Text */
+  --color-text: #eaecee;
+  --color-text-secondary: rgba(234, 236, 238, 0.65);
+  --color-text-tertiary: rgba(234, 236, 238, 0.42);
+
+  /* Hairlines */
+  --hairline-1: rgba(234, 236, 238, 0.11);
+  --hairline-2: rgba(234, 236, 238, 0.07);
+  --hairline-3: rgba(234, 236, 238, 0.04);
+
+  /* Accent — ink blue */
+  --color-accent: #7a92c4;
+  --color-accent-soft: rgba(122, 146, 196, 0.1);
+
+  /* Status */
+  --color-danger: #d97560;
+  --color-danger-soft: rgba(217, 117, 96, 0.1);
+  --color-success: #7eaa84;
+}

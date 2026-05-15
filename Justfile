@@ -4,7 +4,13 @@ default:
     @just --list
 
 dev:
-    @echo "TBC: bun dev + cargo watch in parallel (no entrypoint scaffolded yet)"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -f apps/web/package.json ]; then
+        (cd apps/web && bun run dev)
+    else
+        echo "[skip] apps/web not scaffolded yet"
+    fi
 
 build:
     #!/usr/bin/env bash
@@ -37,7 +43,7 @@ test:
     set -euo pipefail
     cargo nextest run --workspace --no-tests=pass
     if [ -d node_modules ] && [ -f apps/web/package.json ]; then
-        bun test
+        (cd apps/web && bun run test)
     else
         echo "[skip] bun test — frontend not scaffolded"
     fi

@@ -1,0 +1,37 @@
+/**
+ * Semantic role tokens — the theme contract.
+ *
+ * Components reference ONLY these names. Per-theme CSS files under
+ * styles/themes/ supply the values via `[data-theme="<id>"] { ... }` blocks.
+ *
+ * This file declares the names so the contract is grep-able in one place.
+ * The actual default values are inherited from themes/mondview-dark.css
+ * (which also writes into `:root` as the no-data-theme fallback).
+ */
+
+:root {
+  /* ── Surfaces ──────────────────────────────────────────────── */
+  --color-bg: initial;
+  --color-surface: initial;
+  --color-surface-raised: initial;
+  --color-sidebar-bg: initial;
+
+  /* ── Text ──────────────────────────────────────────────────── */
+  --color-text: initial;
+  --color-text-secondary: initial;
+  --color-text-tertiary: initial;
+
+  /* ── Hairlines (borders, dividers) ─────────────────────────── */
+  --hairline-1: initial;
+  --hairline-2: initial;
+  --hairline-3: initial;
+
+  /* ── Accent ────────────────────────────────────────────────── */
+  --color-accent: initial;
+  --color-accent-soft: initial;
+
+  /* ── Status ────────────────────────────────────────────────── */
+  --color-danger: initial;
+  --color-danger-soft: initial;
+  --color-success: initial;
+}

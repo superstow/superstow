@@ -7,7 +7,7 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!**/dist", "!**/node_modules", "!**/target"]
+    "includes": ["**", "!**/dist", "!**/node_modules", "!**/target", "!**/.vinxi", "!**/.output"]
   },
   "formatter": {
     "enabled": true,

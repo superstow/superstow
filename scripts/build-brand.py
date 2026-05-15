@@ -7,9 +7,9 @@
 Generate brand assets from a single source: brand/source/Newsreader.ttf.
 
 Outputs (under brand/):
-  wordmark-dark.svg      lowercase 'mondview' in Newsreader, oak strike on 'mond',
-                         text-as-paths, on warm-near-black canvas
-  wordmark-light.svg     same, burnt-sienna strike, on cream canvas
+  wordmark-dark.svg      lowercase 'mondview' in Newsreader, ink-blue strike on
+                         'mond', text-as-paths, on cool-charcoal canvas
+  wordmark-light.svg     same, deep-ink-blue strike, on cool off-white canvas
   favicon.svg            'mv' monogram on dark surface, accent strike on 'm'
   favicon-16.png         16x16 raster
   favicon-32.png         32x32 raster
@@ -33,15 +33,17 @@ from pathlib import Path
 from fontTools.pens.svgPathPen import SVGPathPen  # type: ignore[import-not-found]
 from fontTools.ttLib import TTFont  # type: ignore[import-not-found]
 
-# Tokens (from design-system.md). Kept inline so this script is one source of
-# truth for the asset palette.
-ACCENT_DARK = "#c4a06e"   # oak honey
-ACCENT_LIGHT = "#9a5224"  # burnt sienna
-TEXT_DARK = "#f3ecda"     # cream — text on dark
-TEXT_LIGHT = "#211d18"    # ink — text on light
-SURFACE_DARK = "#1f1d1a"  # brand surface — favicon canvas
-BG_DARK = "#181614"       # warm near-black page
-BG_LIGHT = "#faf7ec"      # warm cream page
+# Tokens — mirror the role values supplied by the active mondview-* theme
+# CSS files at apps/web/src/styles/themes/. Kept inline so this script is one
+# source of truth for the rendered asset palette (raster outputs can't read
+# CSS custom properties at build time).
+ACCENT_DARK = "#7a92c4"   # ink blue — strike on dark canvas
+ACCENT_LIGHT = "#3a5694"  # deep ink blue — strike on light canvas
+TEXT_DARK = "#eaecee"     # cool near-white text on dark
+TEXT_LIGHT = "#1a1d24"    # deep cool ink text on light
+SURFACE_DARK = "#1f2123"  # brand surface — favicon canvas
+BG_DARK = "#181a1c"       # cool-charcoal near-black page
+BG_LIGHT = "#f6f7fa"      # cool off-white page
 
 # Wordmark typographic settings (matches the brand/design-system spec).
 LETTER_SPACING_EM = -0.012
@@ -485,9 +487,9 @@ def main() -> int:
         svg_path.write_text(svg)
         rasterise(svg_path, png_path, w=w, h=h)
 
-    # Web app manifest. theme_color is the warm-near-black surface; the
-    # browser uses it for the address-bar tint on mobile. background_color
-    # is what the OS shows during PWA splash before the app paints.
+    # Web app manifest. theme_color is the brand surface; the browser uses it
+    # for the address-bar tint on mobile. background_color is what the OS
+    # shows during PWA splash before the app paints.
     manifest = {
         "name": "mondview",
         "short_name": "mondview",

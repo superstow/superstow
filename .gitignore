@@ -8,6 +8,10 @@ dist/
 apps/web/dist/
 .bun-cache/
 
+# SolidStart / Vinxi build output
+.vinxi/
+.output/
+
 # Editor & OS
 .DS_Store
 .idea/

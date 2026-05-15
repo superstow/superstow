@@ -19,8 +19,8 @@ The script declares its Python dependencies inline (PEP 723), so `uv` resolves
 | `source/OFL.txt` | The OFL licence — required redistribution by the font's terms. |
 | `wordmark-{dark,light}.svg` | Lowercase `mondview` with the accent strike on `mond`. Text-as-paths so the file has no font dependency at view time. |
 | `wordmark-{dark,light}@2x.png` | High-res raster of the wordmark (2400px wide) for press, README, etc. |
-| `favicon.svg` | Brand favicon — `mv` monogram on the warm dark surface. |
-| `favicon-light.svg` | Light variant (cream canvas, ink mark, burnt-sienna strike). Supplementary; the dark canvas is the spec default and reads cleanly against either light or dark browser chrome. |
+| `favicon.svg` | Brand favicon — `mv` monogram on the cool-charcoal brand surface. |
+| `favicon-light.svg` | Light variant (cool off-white canvas, deep-ink mark, ink-blue strike). Supplementary; the dark canvas is the spec default and reads cleanly against either light or dark browser chrome. |
 | `favicon-{16,32}.png`, `apple-touch-icon.png` | Raster fallbacks for the dark favicon. |
 | `favicon-light-{16,32}.png`, `apple-touch-icon-light.png` | Raster fallbacks for the light variant. |
 | `favicon.ico` | Multi-size legacy bundle (16/32/48) for old browsers and link-unfurlers that probe `/favicon.ico`. |
@@ -44,9 +44,9 @@ Reference these from the HTML head:
 <link rel="icon" href="/brand/favicon-32.png" sizes="32x32">
 <link rel="icon" href="/brand/favicon-16.png" sizes="16x16">
 <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png">
-<link rel="mask-icon" href="/brand/safari-pinned-tab.svg" color="#c4a06e">
+<link rel="mask-icon" href="/brand/safari-pinned-tab.svg" color="#7a92c4">
 <link rel="manifest" href="/brand/site.webmanifest">
-<meta name="theme-color" content="#1f1d1a">
+<meta name="theme-color" content="#1f2123">
 <meta property="og:image" content="/brand/social/og-card-dark.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="/brand/social/twitter-card-dark.png">

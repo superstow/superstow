@@ -1,0 +1,84 @@
+/**
+ * Primitive tokens. Theme-invariant — values do not change between themes.
+ * Component CSS may reference these directly.
+ */
+
+:root {
+  /* ── Motion ───────────────────────────────────────────────── */
+  --motion-fast: 120ms;
+  --motion-slow: 280ms;
+  --motion-easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* ── Spacing scale (4px base, geometric sparse) ────────────── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-24: 96px;
+  --space-32: 128px;
+
+  /* ── Radius ────────────────────────────────────────────────── */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  /* ── Font families ─────────────────────────────────────────── */
+  --font-serif: "Newsreader", "Iowan Old Style", Palatino, Georgia, serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+
+  /* ── Type scale ────────────────────────────────────────────── */
+  --type-hero: clamp(2.5rem, 5vw, 3.5rem);
+  --type-display: clamp(2rem, 3.5vw, 2.75rem);
+  --type-h1: 1.75rem;
+  --type-h2: 1.375rem;
+  --type-h3: 1.125rem;
+  --type-prose: 1rem;
+  --type-body: 1rem;
+  --type-ui: 0.875rem;
+  --type-caption: 0.8125rem;
+  --type-eyebrow: 0.75rem;
+  --type-code: 0.875rem;
+
+  /* ── Icon sizes ────────────────────────────────────────────── */
+  --icon-sm: 16px;
+  --icon-md: 18px;
+  --icon-lg: 20px;
+  --icon-xl: 24px;
+
+  /* ── Reading width (Appearance preference) ─────────────────── */
+  --reading-width: 720px;
+
+  /* ── Density (cosy default per appearance preference) ──────── */
+  --space-row-y: 10px;
+  --tree-row-h: 24px;
+  --queue-pad-y: 18px;
+  --modal-pad-y: 28px;
+
+  /* ── Base font size (font-scale preference overrides) ──────── */
+  font-size: 16px;
+}
+
+[data-density="compact"] {
+  --space-row-y: 6px;
+  --tree-row-h: 20px;
+  --queue-pad-y: 12px;
+  --modal-pad-y: 20px;
+}
+
+[data-font-scale="90"] {
+  font-size: 14.4px;
+}
+
+[data-font-scale="110"] {
+  font-size: 17.6px;
+}
+
+/* Section markers visibility (toggled via Appearance preference). */
+[data-section-markers="off"] .editor__gutter {
+  display: none;
+}

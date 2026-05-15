@@ -1,0 +1,129 @@
+/**
+ * Theme registry. Adding a theme means:
+ *   1. Drop a CSS file at src/styles/themes/<id>.css with the
+ *      `[data-theme="<id>"] { ... }` block defining every role token.
+ *   2. Import that file from src/app.tsx (alongside the other themes).
+ *   3. Add one entry to THEMES below.
+ *   4. Update the REGISTERED allowlist in src/entry-server.tsx (the pre-paint
+ *      bootstrap script's inline copy).
+ *
+ * Components never reference theme ids. They reference role tokens only.
+ */
+
+export type ThemeFamily = "mondview" | "nord" | "catppuccin";
+export type ThemeMode = "light" | "dark";
+
+export type ThemeMeta = {
+  readonly id: ThemeId;
+  readonly family: ThemeFamily;
+  readonly mode: ThemeMode;
+  readonly displayName: string;
+};
+
+export type ThemeId = "mondview-light" | "mondview-dark";
+
+/** The set of themes shipped with this build. Phase 1: mondview-native only. */
+export const THEMES: Record<ThemeId, ThemeMeta> = {
+  "mondview-light": {
+    id: "mondview-light",
+    family: "mondview",
+    mode: "light",
+    displayName: "Mondview Light",
+  },
+  "mondview-dark": {
+    id: "mondview-dark",
+    family: "mondview",
+    mode: "dark",
+    displayName: "Mondview Dark",
+  },
+};
+
+export const THEME_IDS = Object.keys(THEMES) as readonly ThemeId[];
+
+/**
+ * The family whose light/dark variants `system` resolves to. Stays at
+ * "mondview" until a different family becomes the product's default.
+ */
+const SYSTEM_FAMILY: ThemeFamily = "mondview";
+
+export type ThemePreference = "system" | ThemeId;
+
+/** Resolve a stored preference (which may be `"system"`) to a concrete theme id. */
+export function resolveTheme(pref: ThemePreference): ThemeId {
+  if (pref !== "system" && pref in THEMES) {
+    return pref;
+  }
+  const prefersLight =
+    typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: light)").matches;
+  const targetMode: ThemeMode = prefersLight ? "light" : "dark";
+  // Find the SYSTEM_FAMILY variant matching prefers-color-scheme.
+  for (const meta of Object.values(THEMES)) {
+    if (meta.family === SYSTEM_FAMILY && meta.mode === targetMode) {
+      return meta.id;
+    }
+  }
+  // Fallback (cannot happen given the registry guarantees, but keeps TS happy).
+  return "mondview-dark";
+}
+
+const STORAGE_KEY = "mv-ui";
+
+type UiPrefs = {
+  theme?: ThemePreference;
+  reduceMotion?: "system" | "always";
+  density?: "cosy" | "compact";
+  readingWidth?: number;
+  sectionMarkers?: "on" | "off";
+  fontScale?: 90 | 100 | 110;
+};
+
+function readPrefs(): UiPrefs {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}") as UiPrefs;
+  } catch {
+    return {};
+  }
+}
+
+function writePrefs(prefs: UiPrefs): void {
+  if (typeof localStorage === "undefined") return;
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+}
+
+/** Set the theme preference, persist it, and apply it to the document. */
+export function applyTheme(pref: ThemePreference): ThemeId {
+  const resolved = resolveTheme(pref);
+  if (typeof document !== "undefined") {
+    document.documentElement.dataset.theme = resolved;
+  }
+  const prefs = readPrefs();
+  prefs.theme = pref;
+  writePrefs(prefs);
+  return resolved;
+}
+
+/** Read the stored preference; defaults to `"system"`. */
+export function getThemePreference(): ThemePreference {
+  return readPrefs().theme ?? "system";
+}
+
+/**
+ * Install a listener that re-applies the resolved theme when the OS-level
+ * `prefers-color-scheme` flips. Only matters while the stored preference is
+ * `"system"` — explicit theme ids are independent of the OS setting.
+ *
+ * Returns a cleanup function. Safe to call during SSR (no-ops if `window`
+ * isn't available).
+ */
+export function watchSystemTheme(): () => void {
+  if (typeof window === "undefined") return () => {};
+  const mql = window.matchMedia("(prefers-color-scheme: light)");
+  const handler = () => {
+    if (getThemePreference() === "system") {
+      document.documentElement.dataset.theme = resolveTheme("system");
+    }
+  };
+  mql.addEventListener("change", handler);
+  return () => mql.removeEventListener("change", handler);
+}

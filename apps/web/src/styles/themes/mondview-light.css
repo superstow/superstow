@@ -1,0 +1,37 @@
+/**
+ * Theme: mondview-light
+ * Family: mondview
+ * Mode:   light
+ *
+ * Cool off-white surfaces, deep-ink accent.
+ *
+ * Accent contrast against #f6f7fa ≈ 6.7:1 (AA, with AAA headroom for large
+ * text).
+ */
+
+[data-theme="mondview-light"] {
+  /* Surfaces */
+  --color-bg: #f6f7fa;
+  --color-surface: #f1f2f5;
+  --color-surface-raised: #ebedf1;
+  --color-sidebar-bg: #edeef2;
+
+  /* Text */
+  --color-text: #1a1d24;
+  --color-text-secondary: rgba(26, 29, 36, 0.7);
+  --color-text-tertiary: rgba(26, 29, 36, 0.48);
+
+  /* Hairlines */
+  --hairline-1: rgba(26, 29, 36, 0.13);
+  --hairline-2: rgba(26, 29, 36, 0.08);
+  --hairline-3: rgba(26, 29, 36, 0.05);
+
+  /* Accent — deep ink (paired with dark-mode ink, not a straight darken) */
+  --color-accent: #3a5694;
+  --color-accent-soft: rgba(58, 86, 148, 0.13);
+
+  /* Status */
+  --color-danger: #a8412c;
+  --color-danger-soft: rgba(168, 65, 44, 0.12);
+  --color-success: #3f6b48;
+}

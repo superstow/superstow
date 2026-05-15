@@ -1,0 +1,54 @@
+/**
+ * Global element styles. The default font on html is sans — most of the
+ * application is UI chrome. Serif is opted into via the `.prose` utility or
+ * by component-specific rules for display elements.
+ */
+
+@import "@fontsource/newsreader/400.css";
+
+html {
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  font-size: var(--type-body);
+}
+
+/* Sustained reading: editor body, composer prose, /privacy paragraphs. */
+.prose {
+  font-family: var(--font-serif);
+  font-size: var(--type-prose);
+  line-height: 1.75;
+  max-width: var(--reading-width);
+}
+
+::selection {
+  background: var(--color-accent);
+  color: var(--color-bg);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+/* Anchor defaults — projects with strong visual identity often regret leaving
+ * these to the browser. Underline subtle, accent on hover. */
+a {
+  color: var(--color-text);
+  text-decoration: underline;
+  text-decoration-color: var(--hairline-1);
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+  transition: text-decoration-color var(--motion-fast) var(--motion-easing);
+}
+
+a:hover {
+  text-decoration-color: var(--color-accent);
+}
