@@ -6,8 +6,9 @@
     "packages/*"
   ],
   "packageManager": "bun@1.3.13",
+  "trustedDependencies": [],
   "devDependencies": {
-    "@biomejs/biome": "^2.2.0",
-    "typescript": "^6.0.0"
+    "@biomejs/biome": "2.4.15",
+    "typescript": "6.0.3"
   }
 }

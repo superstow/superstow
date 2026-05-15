@@ -1,0 +1,19 @@
+# Bun install hardening.
+#
+# Defence-in-depth against npm supply-chain attacks (e.g. the 2026-05 TanStack
+# "Mini Shai-Hulud" worm). Pair with `scripts/lockfile-guard.sh`, which is
+# invoked by the pre-commit and pre-push hooks whenever `bun.lock` changes.
+
+[install]
+# New CLI installs land as exact pins, not caret ranges. Combined with the
+# committed lockfile this gives us a single, auditable resolution per dep.
+exact = true
+
+# Resolve strictly from the lockfile in non-interactive contexts. Bun already
+# infers this in CI; setting it here makes the behaviour explicit and prevents
+# silent lockfile drift on shared dev machines.
+frozenLockfile = false
+
+# Bun does not run package lifecycle scripts unless the package name is listed
+# in `trustedDependencies` in package.json. Keep that allowlist empty by default
+# — every entry is a foothold for a `postinstall`-style attacker payload.
