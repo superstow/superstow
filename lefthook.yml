@@ -35,10 +35,14 @@ pre-commit:
       # diff (added lines only), so pre-existing tolerated content in a file
       # doesn't re-trigger on every edit. Lines tagged `leak-guard: allow`
       # are filtered out before the pattern check.
+      #
+      # Note: we ask git for the full staged diff rather than templating the
+      # staged file list into a shell variable. Lefthook's {staged_files}
+      # substitution can break the surrounding quoting on multi-file commits
+      # and silently empty the variable, causing the scan to no-op. Letting
+      # git enumerate the diff itself avoids that failure mode.
       run: |
-        STAGED='{staged_files}'
-        if [ -z "$STAGED" ]; then exit 0; fi
-        HITS=$(git diff --cached --no-color -U0 -- $STAGED \
+        HITS=$(git diff --cached --no-color -U0 --diff-filter=ACMR \
           | grep -E '^\+[^+]' \
           | grep -v 'leak-guard: allow' \
           | grep -niE '(ADR-?[0-9]+|projects|specs|decisions|resources|obsidian|mondview-vault|/home/[a-zA-Z0-9_-]+/|@simplelogin\.com|@passmail\.net|dparksy|Dylan Park)' || true) # leak-guard: allow
