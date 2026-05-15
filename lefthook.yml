@@ -1,22 +1,60 @@
+# Canonical leak-signature pattern used by both the commit-msg hook and the
+# pre-commit file-content scan. Pattern categories (see the regex on the grep
+# line below for the literal source of truth):
+#   - vault decision-record identifiers
+#   - vault top-level folder names (numbered)
+#   - vault tool name and internal project codename
+#   - personal absolute paths under the home directory
+#   - personal email-anonymiser domains
+#   - legacy upstream account handle
+#   - real-name string (commits go out under the project identity)
+# Extend the list if a new leak class is discovered.
+#
+# Override marker: append `leak-guard: allow` as a same-line comment to opt a
+# specific match out of the file-content scan (vendored docs, license headers,
+# this hook's own pattern definition). Commit-message scans have no override.
+
 commit-msg:
   commands:
     leak-guard:
-      # Reject commit messages that reference internal artefacts which must
-      # never enter the repository history. Patterns: ADR identifiers, vault
-      # folder names, the "obsidian" / "mondview-vault" markers. Extend the
-      # list if a new leak class is discovered.
       run: |
-        if grep -niE '(ADR-?[0-9]+|projects|specs|decisions|resources|obsidian|mondview-vault)' {1}; then
+        if grep -niE '(ADR-?[0-9]+|projects|specs|decisions|resources|obsidian|mondview-vault|/home/[a-zA-Z0-9_-]+/|@simplelogin\.com|@passmail\.net|dparksy|Dylan Park)' {1}; then # leak-guard: allow
           echo "" >&2
           echo "ERROR: commit message contains a leak-signature pattern." >&2
-          echo "Internal project artefacts must not be referenced in commit history." >&2
-          echo "Edit the message to describe the change in repo-local terms only." >&2
+          echo "Internal project artefacts and personal identifiers must not" >&2
+          echo "be referenced in commit history. Edit the message to describe" >&2
+          echo "the change in repo-local terms only." >&2
           exit 1
         fi
 
 pre-commit:
   parallel: true
   commands:
+    leak-guard-files:
+      # Scan staged additions for leak-signature patterns. Operates on the
+      # diff (added lines only), so pre-existing tolerated content in a file
+      # doesn't re-trigger on every edit. Lines tagged `leak-guard: allow`
+      # are filtered out before the pattern check.
+      run: |
+        STAGED='{staged_files}'
+        if [ -z "$STAGED" ]; then exit 0; fi
+        HITS=$(git diff --cached --no-color -U0 -- $STAGED \
+          | grep -E '^\+[^+]' \
+          | grep -v 'leak-guard: allow' \
+          | grep -niE '(ADR-?[0-9]+|projects|specs|decisions|resources|obsidian|mondview-vault|/home/[a-zA-Z0-9_-]+/|@simplelogin\.com|@passmail\.net|dparksy|Dylan Park)' || true) # leak-guard: allow
+        if [ -n "$HITS" ]; then
+          echo "" >&2
+          echo "ERROR: staged files contain leak-signature patterns:" >&2
+          echo "$HITS" >&2
+          echo "" >&2
+          echo "Internal project artefacts and personal identifiers must not" >&2
+          echo "be committed. If the match is a known false positive (e.g." >&2
+          echo "vendored third-party docs or this hook's own pattern line)," >&2
+          echo "add the inline marker 'leak-guard: allow' as a same-line" >&2
+          echo "comment." >&2
+          exit 1
+        fi
+
     rust-fmt:
       glob: "*.rs"
       run: cargo fmt --check -- {staged_files}

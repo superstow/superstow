@@ -1,12 +1,29 @@
+# Normalise line endings cross-platform; provide language-aware diffs.
+
 * text=auto eol=lf
 
+# Language-aware diffs
 *.rs   text diff=rust
+*.md   text diff=markdown
+*.py   text diff=python
 *.toml text
-*.md   text
 *.json text
 *.yml  text
 *.yaml text
+*.ts   text
+*.tsx  text
+*.js   text
+*.jsx  text
+*.css  text
+*.html text
+*.sh   text eol=lf
 
+# Lockfiles: tracked as text but suppressed from diffs and marked generated
+Cargo.lock text linguist-generated=true -diff
+bun.lock   text linguist-generated=true -diff
+bun.lockb  binary
+
+# Binary assets
 *.png  binary
 *.jpg  binary
 *.jpeg binary
@@ -15,3 +32,5 @@
 *.pdf  binary
 *.zip  binary
 *.gz   binary
+*.min.js  binary
+*.min.css binary
