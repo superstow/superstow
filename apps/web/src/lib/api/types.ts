@@ -14,21 +14,11 @@
 export type AccountStatus = "active" | "lapsed" | "closed_pending" | "closed";
 
 export type Account = {
-  readonly account_id: string; // ACRN-XXXX-XXXX-XXXX-XXXX
+  readonly account_id: string; // ACRN-XXXX-XXXX-XXXX-XXXX (base32 alphabet)
   readonly status: AccountStatus;
   readonly paid_through_at: string | null; // ISO 8601
   readonly last_login_at: string | null;
   readonly created_at: string;
-};
-
-export type AccountCreateRequest = {
-  readonly passphrase_hash: string; // client-derived Argon2id hash
-  readonly passphrase_salt: string; // base64
-};
-
-export type AccountCreateResponse = {
-  readonly account: Account;
-  readonly session: Session;
 };
 
 export type Session = {
@@ -40,15 +30,51 @@ export type Session = {
   readonly is_current: boolean;
 };
 
-export type SessionCreateRequest = {
+/**
+ * Argon2id parameters stored with each account. Versioned via the inner
+ * `algorithm` field so future tuning doesn't break old accounts.
+ */
+export type KdfParams = {
+  readonly algorithm: "argon2id";
+  readonly v: 19;
+  readonly t: number;
+  readonly m: number;
+  readonly p: number;
+  readonly salt: string; // base64; 16 raw bytes
+};
+
+/* ─────────────────────── Auth endpoints ─────────────────────── */
+
+export type AuthSignupRequest = {
+  /** Argon2id hash of the passphrase (with domain separation). Hex. */
+  readonly passphrase_hash: string;
+  /** The KDF parameters used; the server stores these to verify future logins. */
+  readonly kdf_params: KdfParams;
+};
+
+export type AuthSignupResponse = {
+  readonly account: Account;
+  readonly session: Session;
+  readonly bearer_token: string;
+};
+
+export type AuthLoginParamsRequest = {
+  readonly account_id: string;
+};
+
+export type AuthLoginParamsResponse = {
+  readonly kdf_params: KdfParams;
+};
+
+export type AuthLoginRequest = {
   readonly account_id: string;
   readonly passphrase_hash: string;
 };
 
-export type SessionCreateResponse = {
+export type AuthLoginResponse = {
   readonly account: Account;
   readonly session: Session;
-  readonly bearer_token: string; // returned for non-cookie clients
+  readonly bearer_token: string;
 };
 
 /* ─────────────────────── Notes & ops ─────────────────────── */

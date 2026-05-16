@@ -2,27 +2,29 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { install } from "@/lib/api/mock/install";
-import { SEED_ACCOUNT_NUMBER, SEED_PASSPHRASE_HASH, seed } from "@/lib/api/mock/seed";
+import { SEED_ACCOUNT_NUMBER, SEED_KDF_PARAMS, SEED_PASSPHRASE, seed } from "@/lib/api/mock/seed";
+import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
+import { clearBearer, setBearer } from "@/lib/session";
 
 const originalFetch = globalThis.fetch;
 
-beforeEach(() => {
+beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
-  install(); // installs the wrapper and seeds the store
+  await install(); // installs the wrapper and seeds the store
+  clearBearer();
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
   delete (window as unknown as Record<string, unknown>).__mvMockFail;
+  clearBearer();
 });
 
-describe("mock API", () => {
+describe("mock API — auth", () => {
   it("logs in with the seeded account and returns a bearer token", async () => {
-    const res = await api.sessions.create({
-      account_id: SEED_ACCOUNT_NUMBER,
-      passphrase_hash: SEED_PASSPHRASE_HASH,
-    });
+    const hash = await computePassphraseHash(SEED_PASSPHRASE, SEED_KDF_PARAMS);
+    const res = await api.auth.login({ account_id: SEED_ACCOUNT_NUMBER, passphrase_hash: hash });
     expect(res.account.account_id).toBe(SEED_ACCOUNT_NUMBER);
     expect(res.bearer_token).toBeTruthy();
     expect(res.session.is_current).toBe(true);
@@ -30,10 +32,40 @@ describe("mock API", () => {
 
   it("rejects login with a wrong passphrase using a vague error code", async () => {
     await expect(
-      api.sessions.create({ account_id: SEED_ACCOUNT_NUMBER, passphrase_hash: "wrong" }),
+      api.auth.login({ account_id: SEED_ACCOUNT_NUMBER, passphrase_hash: "wrong" }),
     ).rejects.toMatchObject({ code: "not_authenticated" });
   });
 
+  it("returns kdf_params for a known account, vague-error for unknown", async () => {
+    const res = await api.auth.loginParams(SEED_ACCOUNT_NUMBER);
+    expect(res.kdf_params.algorithm).toBe("argon2id");
+    await expect(api.auth.loginParams("ACRN-FAKE-FAKE-FAKE-FAKE")).rejects.toMatchObject({
+      code: "not_found",
+    });
+  });
+
+  it("signup mints a new account with a base32 ACRN id", async () => {
+    const params = defaultKdfParams();
+    const hash = await computePassphraseHash("newpassphrase-strong", params);
+    const res = await api.auth.signup({ passphrase_hash: hash, kdf_params: params });
+    expect(res.account.account_id).toMatch(
+      /^ACRN-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}$/,
+    );
+    expect(res.bearer_token).toBeTruthy();
+  });
+
+  it("post-signup, subsequent requests authenticate as the new account", async () => {
+    const params = defaultKdfParams();
+    const hash = await computePassphraseHash("newpassphrase-strong", params);
+    const signed = await api.auth.signup({ passphrase_hash: hash, kdf_params: params });
+    setBearer(signed.bearer_token);
+    const me = await api.account.get();
+    expect(me.account_id).toBe(signed.account.account_id);
+    expect(me.account_id).not.toBe(SEED_ACCOUNT_NUMBER);
+  });
+});
+
+describe("mock API — notes", () => {
   it("lists the seeded notes for the authenticated account", async () => {
     const notes = await api.notes.list();
     expect(notes.length).toBe(3);
@@ -73,7 +105,9 @@ describe("mock API", () => {
       }),
     ).rejects.toMatchObject({ code: "conflict" });
   });
+});
 
+describe("mock API — proposals & pairings", () => {
   it("accepts a pending proposal and transitions it to accepted", async () => {
     const before = await api.proposals.list("pending");
     expect(before.length).toBe(2);
@@ -88,7 +122,9 @@ describe("mock API", () => {
     expect(pairings[0]).not.toHaveProperty("bearer_token");
     expect(pairings[0]).not.toHaveProperty("wrapped_content_key");
   });
+});
 
+describe("mock API — config & infra", () => {
   it("returns site config with billing enabled and the four pricing tiers", async () => {
     const config = await api.siteConfig.get();
     expect(config.billing_enabled).toBe(true);
@@ -103,7 +139,7 @@ describe("mock API", () => {
   it("seed() restores the fixture state after destructive operations", async () => {
     await api.notes.delete("note-001");
     expect((await api.notes.list()).length).toBe(2);
-    seed();
+    await seed();
     expect((await api.notes.list()).length).toBe(3);
   });
 });

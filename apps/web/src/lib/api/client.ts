@@ -6,11 +6,15 @@
  * mock layer and the eventual real-server swap behind a single boundary.
  */
 
+import { getBearer } from "@/lib/session";
 import { type ApiError, ApiErrorResponse } from "./errors";
 import type {
   Account,
-  AccountCreateRequest,
-  AccountCreateResponse,
+  AuthLoginParamsResponse,
+  AuthLoginRequest,
+  AuthLoginResponse,
+  AuthSignupRequest,
+  AuthSignupResponse,
   CheckoutCreateRequest,
   CheckoutCreateResponse,
   McpPairing,
@@ -25,8 +29,6 @@ import type {
   ProposalAcceptRequest,
   ProposalRejectRequest,
   Session,
-  SessionCreateRequest,
-  SessionCreateResponse,
   SiteConfig,
 } from "./types";
 
@@ -43,10 +45,15 @@ function buildUrl(path: string): string {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const bearer = getBearer();
+  if (bearer) headers.authorization = `Bearer ${bearer}`;
+
   const res = await fetch(buildUrl(path), {
     method,
     credentials: "include",
-    headers: body === undefined ? undefined : { "content-type": "application/json" },
+    headers: Object.keys(headers).length === 0 ? undefined : headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
@@ -65,15 +72,21 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 export const api = {
+  auth: {
+    signup: (body: AuthSignupRequest) => request<AuthSignupResponse>("POST", "/auth/signup", body),
+    loginParams: (accountId: string) =>
+      request<AuthLoginParamsResponse>(
+        "GET",
+        `/auth/login-params?account_id=${encodeURIComponent(accountId)}`,
+      ),
+    login: (body: AuthLoginRequest) => request<AuthLoginResponse>("POST", "/auth/login", body),
+  },
+
   account: {
-    create: (body: AccountCreateRequest) =>
-      request<AccountCreateResponse>("POST", "/account", body),
     get: () => request<Account>("GET", "/account"),
   },
 
   sessions: {
-    create: (body: SessionCreateRequest) =>
-      request<SessionCreateResponse>("POST", "/sessions", body),
     list: () => request<ReadonlyArray<Session>>("GET", "/sessions"),
     revoke: (sessionId: string) => request<void>("DELETE", `/sessions/${sessionId}`),
   },

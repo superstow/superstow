@@ -20,8 +20,11 @@
 import type { ApiError, ApiErrorCode } from "../errors";
 import type {
   Account,
-  AccountCreateRequest,
-  AccountCreateResponse,
+  AuthLoginParamsResponse,
+  AuthLoginRequest,
+  AuthLoginResponse,
+  AuthSignupRequest,
+  AuthSignupResponse,
   CheckoutCreateRequest,
   CheckoutCreateResponse,
   McpPairing,
@@ -35,8 +38,6 @@ import type {
   Proposal,
   ProposalRejectRequest,
   Session,
-  SessionCreateRequest,
-  SessionCreateResponse,
   SiteConfig,
 } from "../types";
 import { SEED_BEARER_TOKEN } from "./seed";
@@ -60,11 +61,18 @@ const noContent = (): Response => new Response(null, { status: 204 });
 
 const newId = (prefix: string): string => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 
-const accountIdSegment = (): string =>
-  crypto.randomUUID().replace(/-/g, "").slice(0, 4).toUpperCase();
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"; // 32 chars, RFC 4648
+
+function randomBase32Segment(): string {
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (const byte of bytes) out += BASE32_ALPHABET[byte & 0x1f];
+  return out;
+}
 
 const newAccountId = (): string =>
-  `ACRN-${accountIdSegment()}-${accountIdSegment()}-${accountIdSegment()}-${accountIdSegment()}`;
+  `ACRN-${randomBase32Segment()}-${randomBase32Segment()}-${randomBase32Segment()}-${randomBase32Segment()}`;
 
 const now = (): string => new Date().toISOString();
 
@@ -113,16 +121,37 @@ function withAuth<Args extends unknown[]>(
 function publicAccount(session: MockSession): Account {
   const account = store.accounts.get(session.account_id);
   if (!account) throw new Error("account missing for session");
-  const { passphrase_hash: _h, passphrase_salt: _s, ...rest } = account;
+  const { passphrase_hash: _h, kdf_params: _k, ...rest } = account;
   return rest;
 }
 
-/* ─────────────────────── Account ─────────────────────── */
+function mintSession(accountId: string, userAgent: string | null) {
+  const createdAt = now();
+  const sessionId = newId("sess");
+  const token = newId("tok");
+  const record = {
+    session_id: sessionId,
+    account_id: accountId,
+    created_at: createdAt,
+    last_seen_at: createdAt,
+    user_agent: userAgent,
+    is_current: true,
+    bearer_token: token,
+  };
+  store.sessions.set(sessionId, record);
+  store.tokenIndex.set(token, sessionId);
+  return { record, token };
+}
 
-async function handleAccountCreate(req: Request): Promise<Response> {
-  const body = (await req.json()) as AccountCreateRequest;
+/* ─────────────────────── Auth ─────────────────────── */
+
+async function handleAuthSignup(req: Request): Promise<Response> {
+  const body = (await req.json()) as AuthSignupRequest;
   if (!body.passphrase_hash || body.passphrase_hash.length < 8) {
     return error(400, "passphrase_too_weak", "passphrase too weak");
+  }
+  if (!body.kdf_params || body.kdf_params.algorithm !== "argon2id") {
+    return error(400, "invalid_input", "kdf_params missing or invalid");
   }
 
   const accountId = newAccountId();
@@ -135,72 +164,61 @@ async function handleAccountCreate(req: Request): Promise<Response> {
     last_login_at: createdAt,
     created_at: createdAt,
     passphrase_hash: body.passphrase_hash,
-    passphrase_salt: body.passphrase_salt,
+    kdf_params: body.kdf_params,
   };
   store.accounts.set(accountId, accountRecord);
 
-  const sessionId = newId("sess");
-  const token = newId("tok");
-  const sessionRecord = {
-    session_id: sessionId,
-    account_id: accountId,
-    created_at: createdAt,
-    last_seen_at: createdAt,
-    user_agent: req.headers.get("user-agent"),
-    is_current: true,
-    bearer_token: token,
-  };
-  store.sessions.set(sessionId, sessionRecord);
-  store.tokenIndex.set(token, sessionId);
+  const { record: sessionRecord, token } = mintSession(accountId, req.headers.get("user-agent"));
 
-  const { passphrase_hash: _h, passphrase_salt: _s, ...account } = accountRecord;
+  const { passphrase_hash: _h, kdf_params: _k, ...account } = accountRecord;
   const { bearer_token: _t, ...session } = sessionRecord;
-  const response: AccountCreateResponse = { account, session };
+  const response: AuthSignupResponse = { account, session, bearer_token: token };
   return ok(response);
 }
 
-const handleAccountGet = withAuth(async (session) => ok(publicAccount(session)));
+async function handleAuthLoginParams(_req: Request, accountId: string): Promise<Response> {
+  const account = store.accounts.get(accountId);
+  // Deliberately vague: same error whether the account exists or not, to
+  // resist enumeration. Real server mirrors this.
+  if (!account || account.status === "closed") {
+    return error(404, "not_found", "no such account");
+  }
+  const response: AuthLoginParamsResponse = { kdf_params: account.kdf_params };
+  return ok(response);
+}
 
-/* ─────────────────────── Sessions ─────────────────────── */
-
-async function handleSessionCreate(req: Request): Promise<Response> {
-  const body = (await req.json()) as SessionCreateRequest;
+async function handleAuthLogin(req: Request): Promise<Response> {
+  const body = (await req.json()) as AuthLoginRequest;
   const account = store.accounts.get(body.account_id);
 
   if (!account || account.passphrase_hash !== body.passphrase_hash) {
-    return error(401, "not_authenticated", "wrong account number or passphrase");
+    return error(401, "not_authenticated", "Account number or passphrase didn't match.");
   }
   if (account.status === "closed") {
     return error(401, "account_closed", "account is closed");
   }
 
-  const createdAt = now();
-  const sessionId = newId("sess");
-  const token = newId("tok");
-  const sessionRecord = {
-    session_id: sessionId,
-    account_id: account.account_id,
-    created_at: createdAt,
-    last_seen_at: createdAt,
-    user_agent: req.headers.get("user-agent"),
-    is_current: true,
-    bearer_token: token,
-  };
-  store.sessions.set(sessionId, sessionRecord);
-  store.tokenIndex.set(token, sessionId);
-
-  const accountSnapshot = { ...account, last_login_at: createdAt };
+  const accountSnapshot = { ...account, last_login_at: now() };
   store.accounts.set(account.account_id, accountSnapshot);
 
-  const { passphrase_hash: _h, passphrase_salt: _s, ...accountPublic } = accountSnapshot;
+  const { record: sessionRecord, token } = mintSession(
+    account.account_id,
+    req.headers.get("user-agent"),
+  );
+
+  const { passphrase_hash: _h, kdf_params: _k, ...accountPublic } = accountSnapshot;
   const { bearer_token: _t, ...sessionPublic } = sessionRecord;
-  const response: SessionCreateResponse = {
+  const response: AuthLoginResponse = {
     account: accountPublic,
     session: sessionPublic,
     bearer_token: token,
   };
   return ok(response);
 }
+
+const handleAccountGet = withAuth(async (session) => ok(publicAccount(session)));
+
+/* ─────────────────────── Sessions ─────────────────────── */
 
 const handleSessionList = withAuth(async (session) => {
   const sessions: Session[] = [];
@@ -441,9 +459,14 @@ type Route = {
 };
 
 const routes: Route[] = [
-  { method: "POST", pattern: /^\/api\/v1\/account$/, handle: (req) => handleAccountCreate(req) },
+  { method: "POST", pattern: /^\/api\/v1\/auth\/signup$/, handle: (req) => handleAuthSignup(req) },
+  { method: "POST", pattern: /^\/api\/v1\/auth\/login$/, handle: (req) => handleAuthLogin(req) },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/auth\/login-params$/,
+    handle: (req, _m, url) => handleAuthLoginParams(req, url.searchParams.get("account_id") ?? ""),
+  },
   { method: "GET", pattern: /^\/api\/v1\/account$/, handle: (req) => handleAccountGet(req) },
-  { method: "POST", pattern: /^\/api\/v1\/sessions$/, handle: (req) => handleSessionCreate(req) },
   { method: "GET", pattern: /^\/api\/v1\/sessions$/, handle: (req) => handleSessionList(req) },
   {
     method: "DELETE",

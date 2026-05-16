@@ -11,6 +11,7 @@
 
 import type {
   Account,
+  KdfParams,
   McpPairing,
   NoteMetadata,
   NoteSnapshot,
@@ -21,7 +22,7 @@ import type {
 
 export type MockAccount = Account & {
   passphrase_hash: string;
-  passphrase_salt: string;
+  kdf_params: KdfParams;
 };
 
 export type MockSession = Session & {

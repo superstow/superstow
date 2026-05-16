@@ -1,29 +1,55 @@
 /**
- * Initial fixture data. One seeded account with a known passphrase hash
- * (the literal string "mock-hash-for-dev"), three notes, two proposals,
- * one paired MCP client.
+ * Initial fixture data. One seeded account with a known passphrase, three
+ * notes, two proposals, one paired MCP client.
  *
- * The ciphertext values are not real ciphertext — they're base64 of
- * marker strings ("encrypted:<plain>"). When Phase 2 frontend wires up
- * real client-side crypto, the seed switches to actually-encrypted blobs
- * so decrypt-path testing works end-to-end against the mock.
+ * The seed account's `passphrase_hash` is computed at seed time from the
+ * real Argon2id KDF, so the dev-login flow (Step 1 of signup minus the
+ * minting step) round-trips through `api.auth.login`.
  *
- * The seeded account number is the documented dev login.
+ * The ciphertext placeholder values aren't real ciphertext — base64 of
+ * marker strings. Real client-side crypto for note bodies lands when
+ * Phase 3 (drafting) wires the editor through `lib/crypto.ts`.
  */
 
+import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
+import type { KdfParams } from "../types";
 import { reset, store } from "./store";
 
-export const SEED_ACCOUNT_NUMBER = "ACRN-DEV1-MOCK-TEST-0001";
-export const SEED_PASSPHRASE_HASH = "mock-hash-for-dev";
+/** Stable across the dev session so the login flow can round-trip. */
+export const SEED_ACCOUNT_NUMBER = "ACRN-A3F2-7B7C-4D6E-2F2C";
+export const SEED_PASSPHRASE = "correcthorsebatterystaple";
 export const SEED_BEARER_TOKEN = "mock-session-token-dev";
+
+/**
+ * Deterministic seed KdfParams. Real signup mints a random salt per
+ * account; the seed reuses a fixed salt so the precomputed hash stays
+ * stable across seeds within a session.
+ */
+export const SEED_KDF_PARAMS: KdfParams = {
+  ...defaultKdfParams(),
+  salt: "U2VlZFNhbHRGb3JEZXY=", // base64 "SeedSaltForDev"
+};
 
 const NOW = () => new Date().toISOString();
 const fakeCiphertext = (plain: string) =>
   typeof btoa === "function" ? btoa(`encrypted:${plain}`) : `encrypted:${plain}`;
 
-export function seed(): void {
+/**
+ * Argon2id is the slowest thing in `seed()`. The seed passphrase and KDF
+ * params are fixed for the session, so the derived hash never changes —
+ * compute it once per process and reuse on every reseed (dev HMR reloads,
+ * test beforeEach).
+ */
+let cachedSeedHash: string | null = null;
+
+export async function seed(): Promise<void> {
   reset();
   const now = NOW();
+
+  if (cachedSeedHash === null) {
+    cachedSeedHash = await computePassphraseHash(SEED_PASSPHRASE, SEED_KDF_PARAMS);
+  }
+  const passphraseHash = cachedSeedHash;
 
   store.accounts.set(SEED_ACCOUNT_NUMBER, {
     account_id: SEED_ACCOUNT_NUMBER,
@@ -31,8 +57,8 @@ export function seed(): void {
     paid_through_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
     last_login_at: now,
     created_at: now,
-    passphrase_hash: SEED_PASSPHRASE_HASH,
-    passphrase_salt: "mock-salt-dev",
+    passphrase_hash: passphraseHash,
+    kdf_params: SEED_KDF_PARAMS,
   });
 
   const sessionId = "sess-dev-001";
@@ -52,7 +78,7 @@ export function seed(): void {
       note_id: "note-001",
       type: "capture" as const,
       title: "First capture",
-      path: "captures/2026-05-15",
+      path: "captures/2026-05-16",
     },
     {
       note_id: "note-002",

@@ -15,11 +15,11 @@ import { seed } from "./seed";
 
 const MARKER = Symbol.for("mondview.mock.fetch");
 
-export function install(): void {
+export async function install(): Promise<void> {
   // Idempotent: if globalThis.fetch is already a mondview-mock fetch,
   // re-seeding the store is the only thing needed. If it's not (e.g. tests
   // restored the original between cases), wrap the current fetch.
-  seed();
+  await seed();
   if ((globalThis.fetch as { [MARKER]?: true })[MARKER]) return;
 
   const original = globalThis.fetch.bind(globalThis);

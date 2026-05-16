@@ -7,7 +7,7 @@ if (!root) throw new Error("Root element #app not found");
 async function start(): Promise<void> {
   if (import.meta.env.DEV) {
     const { install } = await import("./lib/api/mock/install");
-    install();
+    await install();
   }
   mount(() => <StartClient />, root!);
 }
