@@ -8,7 +8,7 @@
  *
  * The ciphertext placeholder values aren't real ciphertext — base64 of
  * marker strings. Real client-side crypto for note bodies lands when
- * Phase 3 (drafting) wires the editor through `lib/crypto.ts`.
+ * the drafting surface wires the editor through `lib/crypto.ts`.
  */
 
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
@@ -72,6 +72,21 @@ export async function seed(): Promise<void> {
     bearer_token: SEED_BEARER_TOKEN,
   });
   store.tokenIndex.set(SEED_BEARER_TOKEN, sessionId);
+
+  // A second seeded session (a "different device") so the account-panel
+  // surface has something it can list as revokable. Bearer token is not
+  // active in tokenIndex because we don't need this session to be
+  // authenticatable — it just needs to appear in /sessions output.
+  const otherSessionId = "sess-dev-002";
+  store.sessions.set(otherSessionId, {
+    session_id: otherSessionId,
+    account_id: SEED_ACCOUNT_NUMBER,
+    created_at: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+    last_seen_at: new Date(Date.now() - 2 * 3600_000).toISOString(),
+    user_agent: "Firefox on Linux",
+    is_current: false,
+    bearer_token: "mock-other-session-token",
+  });
 
   const noteSpecs = [
     {

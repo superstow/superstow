@@ -33,7 +33,7 @@ Errors come back as `ApiErrorResponse` with a typed `.code` matching `ApiErrorCo
 
 ```ts
 try {
-  await api.sessions.create({ account_id, passphrase_hash });
+  await api.auth.login({ account_id, passphrase_hash });
 } catch (err) {
   if (err instanceof ApiErrorResponse) {
     if (err.code === "rate_limited") { /* … */ }
@@ -44,9 +44,11 @@ try {
 
 ## Dev mode
 
-The mock installs automatically in `bun run dev` via `entry-client.tsx`. The fixture is seeded once at boot.
+The mock installs automatically in `bun run dev` via `entry-client.tsx` (and `entry-server.tsx` for SSR). The fixture is seeded once at boot.
 
-**Dev login:** account number `ACRN-DEV1-MOCK-TEST-0001`, passphrase hash `mock-hash-for-dev`. (The mock doesn't run real Argon2id yet — the frontend signup flow in Phase 2 wires that in, and the seed switches to a real hash at the same time.)
+**Dev login:** account number `ACRN-A3F2-7B7C-4D6E-2F2C`, passphrase `correcthorsebatterystaple`. The mock runs real Argon2id against these on `/auth/login`, so the login round-trip exercises the same crypto path a real user would.
+
+**Seed-fallback for unauthenticated requests:** if no `Authorization` header is present on a request to the mock, the seed account is implicitly authenticated. This makes opening dev surfaces ergonomic but means a hard page reload (which wipes the in-memory bearer) resolves to the seed account, not whichever account you just signed up. In production the real backend issues an HttpOnly cookie that persists across reloads, so this gap is dev-mock-only.
 
 **Failure injection.** Force the next request into a specific error code:
 
@@ -64,14 +66,14 @@ window.__mvMockLatency = false; // off — instant responses
 window.__mvMockLatency = 500;   // fixed 500ms
 ```
 
-**Resetting state.** The mock store accumulates writes from your dev session. Reload the page or call `seed()` from the console (it's not exposed yet — when Phase 2 lands an "Admin" dev surface, the reset button goes there).
+**Resetting state.** The mock store accumulates writes from your dev session. Reload the page to reseed.
 
 ## Production builds
 
 `entry-client.tsx` gates the `mock/install` import behind `import.meta.env.DEV`. Vite tree-shakes the entire `mock/` subtree out of the production bundle. To verify after a `bun run build`:
 
 ```bash
-grep -r "mock-hash-for-dev" .output/  # → no matches
+grep -r "mock-session-token-dev" .output/  # → no matches
 ```
 
 ## Adding a new endpoint
@@ -82,4 +84,4 @@ grep -r "mock-hash-for-dev" .output/  # → no matches
 4. Register the handler in the `routes` array (also in `handlers.ts`).
 5. If the endpoint reads or writes new fixture shapes, extend `store.ts` and seed it in `seed.ts`.
 
-When the consolidated backend pass lands, the Rust server implements the same shape; this README and `types.ts` are the contract reference.
+When the real Rust server lands, it implements the same shape; this README and `types.ts` are the contract reference.

@@ -22,7 +22,7 @@ export type ThemeMeta = {
 
 export type ThemeId = "mondview-light" | "mondview-dark";
 
-/** The set of themes shipped with this build. Phase 1: mondview-native only. */
+/** The set of themes shipped with this build. v1 ships mondview-native only. */
 export const THEMES: Record<ThemeId, ThemeMeta> = {
   "mondview-light": {
     id: "mondview-light",

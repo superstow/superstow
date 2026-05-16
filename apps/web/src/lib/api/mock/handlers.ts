@@ -14,7 +14,7 @@
  *
  * Request body validation: the `as XxxRequest` casts on `await req.json()`
  * trust the caller's shape. Mocks aren't a security boundary; the real
- * Rust backend in the consolidated backend pass validates with serde.
+ * Rust backend validates with serde.
  */
 
 import type { ApiError, ApiErrorCode } from "../errors";
@@ -81,6 +81,13 @@ const now = (): string => new Date().toISOString();
  * then the seed token as a dev-mode convenience. The seed-fallback means
  * unauthenticated requests in dev act as the seed user — set an explicit
  * `Authorization: Bearer <bad-token>` header to test the 401 path.
+ *
+ * Dev-only quirk: a hard page reload wipes the in-memory bearer (the
+ * frontend keeps it in module memory only), so subsequent requests in
+ * the same tab hit the seed-fallback and render the seed account. In
+ * production, the real backend issues an HttpOnly cookie that persists
+ * across reloads, so this gap closes naturally when the real server
+ * lands — no frontend change required.
  */
 function getBearerToken(req: Request): string {
   const auth = req.headers.get("authorization");
@@ -349,7 +356,7 @@ const handleProposalsList = withAuth(async (_session, _req, statusFilter: string
 
 // Note: edited_ops in the accept body would apply modified ops before snapshot
 // rewrite. The mock doesn't simulate op application — it just transitions the
-// proposal to accepted. The real Phase 6.5 server consumes edited_ops.
+// proposal to accepted. The real server consumes edited_ops.
 const handleProposalAccept = withAuth(async (_session, _req, proposalId: string) => {
   const proposal = store.proposals.get(proposalId);
   if (!proposal) return error(404, "not_found", "proposal not found");

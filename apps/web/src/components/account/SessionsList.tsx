@@ -1,0 +1,103 @@
+import { createResource, createSignal, For, Show } from "solid-js";
+import { Button } from "@/components/primitives/Button";
+import { Card } from "@/components/primitives/Card";
+import { Eyebrow } from "@/components/primitives/Eyebrow";
+import { api } from "@/lib/api/client";
+import { ApiErrorResponse } from "@/lib/api/errors";
+import type { Session } from "@/lib/api/types";
+import { relativeTime } from "@/lib/format/datetime";
+
+const CONFIRM_TIMEOUT_MS = 5000;
+
+export function SessionsList() {
+  const [sessions, { refetch }] = createResource(() => api.sessions.list());
+  const [armedId, setArmedId] = createSignal<string | null>(null);
+  const [pendingId, setPendingId] = createSignal<string | null>(null);
+  const [error, setError] = createSignal<string | null>(null);
+  let disarmTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function arm(sessionId: string) {
+    if (disarmTimer) clearTimeout(disarmTimer);
+    setArmedId(sessionId);
+    disarmTimer = setTimeout(() => setArmedId(null), CONFIRM_TIMEOUT_MS);
+  }
+
+  async function commit(sessionId: string) {
+    if (disarmTimer) clearTimeout(disarmTimer);
+    setArmedId(null);
+    setPendingId(sessionId);
+    setError(null);
+    try {
+      await api.sessions.revoke(sessionId);
+      await refetch();
+    } catch (err) {
+      setError(err instanceof ApiErrorResponse ? err.message : "Couldn't revoke session.");
+    } finally {
+      setPendingId(null);
+    }
+  }
+
+  function onRevokeClick(session: Session) {
+    if (armedId() === session.session_id) {
+      void commit(session.session_id);
+    } else {
+      arm(session.session_id);
+    }
+  }
+
+  return (
+    <Card elevation="flat" class="flex flex-col gap-5">
+      <Eyebrow>Sessions</Eyebrow>
+
+      <Show
+        when={!sessions.loading}
+        fallback={<p class="font-sans text-caption text-fg-tertiary">Loading…</p>}
+      >
+        <Show
+          when={sessions()}
+          fallback={<p class="font-sans text-caption text-danger">Couldn't load sessions.</p>}
+        >
+          <ul class="flex flex-col gap-3">
+            <For each={sessions()}>
+              {(session) => (
+                <li class="flex items-center justify-between gap-4 py-2 border-b border-hairline-3 last:border-b-0">
+                  <div class="flex flex-col gap-1 min-w-0">
+                    <span class="font-sans text-ui text-fg truncate">
+                      {session.user_agent ?? "Unknown device"}
+                      <Show when={session.is_current}>
+                        <span class="ml-2 font-sans text-caption text-accent">This device</span>
+                      </Show>
+                    </span>
+                    <span class="font-sans text-caption text-fg-tertiary">
+                      Active {relativeTime(session.last_seen_at)}
+                    </span>
+                  </div>
+                  <Show when={!session.is_current}>
+                    <Button
+                      variant={armedId() === session.session_id ? "danger" : "secondary"}
+                      size="sm"
+                      disabled={pendingId() === session.session_id}
+                      onClick={() => onRevokeClick(session)}
+                    >
+                      {pendingId() === session.session_id
+                        ? "Revoking…"
+                        : armedId() === session.session_id
+                          ? "Click again to revoke"
+                          : "Revoke"}
+                    </Button>
+                  </Show>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+      </Show>
+
+      <Show when={error()}>
+        <p class="font-sans text-caption text-danger" role="alert">
+          {error()}
+        </p>
+      </Show>
+    </Card>
+  );
+}

@@ -1,6 +1,9 @@
+import { useNavigate } from "@solidjs/router";
+import { AppShell } from "@/components/chrome/AppShell";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Divider } from "@/components/primitives/Divider";
+import { clearBearer } from "@/lib/session";
 
 type SurfaceCard = {
   eyebrow: string;
@@ -27,9 +30,16 @@ const SURFACES: ReadonlyArray<SurfaceCard> = [
 ];
 
 export default function WelcomeRoute() {
+  const navigate = useNavigate();
+
+  function signOut() {
+    clearBearer();
+    navigate("/", { replace: true });
+  }
+
   return (
-    <main class="min-h-screen flex items-start justify-center px-6 py-16 bg-page">
-      <div class="w-full max-w-3xl flex flex-col gap-10">
+    <AppShell onSignOut={signOut}>
+      <div class="mx-auto w-full max-w-3xl flex flex-col gap-10 px-6 py-16">
         <header class="flex flex-col gap-3">
           <h1 class="font-serif text-hero text-fg">Welcome to mondview.</h1>
           <p class="font-sans text-body text-fg-secondary">
@@ -67,7 +77,7 @@ export default function WelcomeRoute() {
           <Button
             variant="primary"
             size="lg"
-            onClick={() => console.info("[top-up] stub — Phase 8 wires Polar")}
+            onClick={() => console.info("[top-up] stub — checkout wiring is deferred")}
           >
             Top up to start writing
           </Button>
@@ -76,6 +86,6 @@ export default function WelcomeRoute() {
           </Button>
         </section>
       </div>
-    </main>
+    </AppShell>
   );
 }
