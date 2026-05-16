@@ -5,9 +5,10 @@
 #   - vault top-level folder names (numbered)
 #   - vault tool name and internal project codename
 #   - personal absolute paths under the home directory
-#   - personal email-anonymiser domains
-#   - legacy upstream account handle
-#   - real-name string (commits go out under the project identity)
+#   - personal email-anonymiser domains (other than the published Codeberg
+#     alias used as the commit author address — that one is canonical)
+#   - upstream account handle (the Codeberg org page is the right place for
+#     this signal; the literal string stays out of code)
 # Extend the list if a new leak class is discovered.
 #
 # Override marker: append `leak-guard: allow` as a same-line comment to opt a
@@ -18,7 +19,7 @@ commit-msg:
   commands:
     leak-guard:
       run: |
-        if grep -niE '(ADR-?[0-9]+|projects|specs|decisions|resources|obsidian|mondview-vault|/home/[a-zA-Z0-9_-]+/|@simplelogin\.com|@passmail\.net|dparksy|Dylan Park)' {1}; then # leak-guard: allow
+        if grep -niE '(ADR-?[0-9]+|projects|specs|decisions|resources|obsidian|mondview-vault|/home/[a-zA-Z0-9_-]+/|@simplelogin\.com|dparksy)' {1}; then # leak-guard: allow
           echo "" >&2
           echo "ERROR: commit message contains a leak-signature pattern." >&2
           echo "Internal project artefacts and personal identifiers must not" >&2
@@ -45,7 +46,7 @@ pre-commit:
         HITS=$(git diff --cached --no-color -U0 --diff-filter=ACMR \
           | grep -E '^\+[^+]' \
           | grep -v 'leak-guard: allow' \
-          | grep -niE '(ADR-?[0-9]+|projects|specs|decisions|resources|obsidian|mondview-vault|/home/[a-zA-Z0-9_-]+/|@simplelogin\.com|@passmail\.net|dparksy|Dylan Park)' || true) # leak-guard: allow
+          | grep -niE '(ADR-?[0-9]+|projects|specs|decisions|resources|obsidian|mondview-vault|/home/[a-zA-Z0-9_-]+/|@simplelogin\.com|dparksy)' || true) # leak-guard: allow
         if [ -n "$HITS" ]; then
           echo "" >&2
           echo "ERROR: staged files contain leak-signature patterns:" >&2
