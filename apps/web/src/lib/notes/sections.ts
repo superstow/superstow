@@ -96,16 +96,50 @@ function freshId(): string {
 }
 
 /**
- * Build a `NoteStructure` from markdown, reusing ids from `previous`
- * where matches are found. Position-based for sections; content-hash
- * within section for paragraphs.
+ * Build a `NoteStructure` from markdown, reusing ids from `previous`.
+ *
+ * Section matching is two-pass:
+ *   1. Heading-text match (case-insensitive, whitespace-normalised) —
+ *      defends against insertion-before, deletion, and reorder.
+ *   2. Position-only fallback for what's left — defends against
+ *      heading rename, which clears the heading-text match.
+ *
+ * Paragraph matching: content hash within the matched section.
  */
 export function mergeStructure(previous: NoteStructure | null, markdown: string): NoteStructure {
   const parsed = parseRawSections(markdown);
   const prevSections = previous?.sections ?? [];
 
+  const prevByHeading = new Map<string, SectionStructure>();
+  for (const s of prevSections) {
+    const key = hashContent(s.heading);
+    if (!prevByHeading.has(key)) prevByHeading.set(key, s);
+  }
+  const consumed = new Set<string>();
+
+  // Pass 1: heading-text resolution. For sections that don't match by
+  // text, record `null` so pass 2 can fill them positionally.
+  const matched: Array<SectionStructure | null> = parsed.map((sec) => {
+    const key = hashContent(sec.heading);
+    const prev = prevByHeading.get(key);
+    if (prev && !consumed.has(prev.id)) {
+      consumed.add(prev.id);
+      return prev;
+    }
+    return null;
+  });
+
+  // Pass 2: positional fallback over unconsumed prev sections, in order.
+  const unconsumed = prevSections.filter((s) => !consumed.has(s.id));
+  let unconsumedCursor = 0;
+  for (let i = 0; i < matched.length; i++) {
+    if (matched[i] !== null) continue;
+    const prev = unconsumed[unconsumedCursor++];
+    if (prev) matched[i] = prev;
+  }
+
   const sections = parsed.map((sec, i): SectionStructure => {
-    const prev = prevSections[i];
+    const prev = matched[i];
     const sectionId = prev?.id ?? freshId();
 
     const prevByHash = new Map<string, string>();

@@ -49,6 +49,26 @@ describe("mergeStructure", () => {
     expect(s.sections[0]!.heading).toBe("Only heading");
   });
 
+  it("preserves a section's id when another section is inserted before it", () => {
+    const before = mergeStructure(null, "# Alpha\n\nbody-a\n\n# Bravo\n\nbody-b");
+    const after = mergeStructure(
+      before,
+      "# New\n\nbody-n\n\n# Alpha\n\nbody-a\n\n# Bravo\n\nbody-b",
+    );
+    const alphaBefore = before.sections.find((s) => s.heading === "Alpha")!;
+    const alphaAfter = after.sections.find((s) => s.heading === "Alpha")!;
+    expect(alphaAfter.id).toBe(alphaBefore.id);
+    const bravoBefore = before.sections.find((s) => s.heading === "Bravo")!;
+    const bravoAfter = after.sections.find((s) => s.heading === "Bravo")!;
+    expect(bravoAfter.id).toBe(bravoBefore.id);
+  });
+
+  it("preserves a section's id across heading rename when no text match exists", () => {
+    const before = mergeStructure(null, "# Alpha\n\nbody");
+    const after = mergeStructure(before, "# Renamed Alpha\n\nbody");
+    expect(after.sections[0]!.id).toBe(before.sections[0]!.id);
+  });
+
   it("sectionCount handles null and empty structures", () => {
     expect(sectionCount(null)).toBe(0);
     expect(sectionCount({ sections: [] })).toBe(0);

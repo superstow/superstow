@@ -17,6 +17,12 @@
  * Rust backend validates with serde.
  */
 
+import {
+  joinErrors,
+  validateFrontmatter,
+  validatePath,
+  validateStructure,
+} from "@/lib/notes/validate";
 import type { ApiError, ApiErrorCode } from "../errors";
 import type {
   Account,
@@ -52,8 +58,13 @@ const json = (body: unknown, init: ResponseInit = {}): Response =>
     headers: { "content-type": "application/json", ...init.headers },
   });
 
-const error = (status: number, code: ApiErrorCode, message: string): Response => {
-  const body: ApiError = { code, message };
+const error = (
+  status: number,
+  code: ApiErrorCode,
+  message: string,
+  details?: Record<string, unknown>,
+): Response => {
+  const body: ApiError = { code, message, ...(details !== undefined ? { details } : {}) };
   return json(body, { status });
 };
 
@@ -373,6 +384,14 @@ const handleNoteMetadataPatch = withAuth(async (_session, req, noteId: string) =
   if (!meta) return error(404, "not_found", "note not found");
   if (meta.deleted_at !== null) return error(404, "not_found", "note is deleted");
   const body = (await req.json()) as NoteMetadataPatchRequest;
+  const errors = joinErrors(
+    body.path !== undefined ? validatePath(body.path) : [],
+    body.frontmatter !== undefined ? validateFrontmatter(body.frontmatter) : [],
+    body.structure !== undefined ? validateStructure(body.structure) : [],
+  );
+  if (errors.length > 0) {
+    return error(400, "invalid_input", errors[0]!.reason, { errors });
+  }
   const updated = {
     ...meta,
     ...(body.path !== undefined ? { path: body.path } : {}),

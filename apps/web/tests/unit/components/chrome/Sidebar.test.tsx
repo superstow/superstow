@@ -150,6 +150,31 @@ describe("Sidebar", () => {
     expect(screen.queryByTestId("trash-folder")).toBeNull();
   });
 
+  it("opens the context menu via Shift+F10 on a note row", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("2026-05-16")).toBeInTheDocument());
+    const link = screen.getByText("2026-05-16").closest("a")!;
+    link.focus();
+    fireEvent.keyDown(link, { key: "F10", shiftKey: true });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    expect(screen.getByRole("menuitem", { name: /Rename/i })).toBeInTheDocument();
+  });
+
+  it("rejects an invalid rename path with a surfaced error", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("2026-05-16")).toBeInTheDocument());
+    const link = screen.getByText("2026-05-16").closest("a")!;
+    fireEvent.contextMenu(link, { clientX: 100, clientY: 100 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: /Rename/i }));
+    const input = await screen.findByTestId("rename-input");
+    fireEvent.input(input, { target: { value: "../escape" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(screen.getByText(/'\.\.' or '\.' is not allowed/)).toBeInTheDocument(),
+    );
+  });
+
   it("Delete forever requires two clicks and removes the note from the store", async () => {
     await api.notes.delete("note-002");
     await refetchNotes();

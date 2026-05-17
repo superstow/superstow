@@ -11,6 +11,7 @@ import {
   refetchNotes,
 } from "@/lib/notes/store";
 import { buildNoteTree, type TreeFolder, type TreeLeaf, type TreeNode } from "@/lib/notes/tree";
+import { validatePath } from "@/lib/notes/validate";
 
 const DELETE_CONFIRM_TIMEOUT_MS = 5000;
 const TRASH_FOLDER_PATH = "__trash__"; // collapse-state key only; never sent to the API
@@ -83,9 +84,21 @@ export function Sidebar() {
     }, DELETE_CONFIRM_TIMEOUT_MS);
   }
 
-  function openMenu(e: MouseEvent, target: MenuTarget) {
+  function openMenu(e: MouseEvent | KeyboardEvent, target: MenuTarget) {
     e.preventDefault();
-    setMenu({ target, x: e.clientX, y: e.clientY });
+    let x: number;
+    let y: number;
+    if ("clientX" in e) {
+      x = e.clientX;
+      y = e.clientY;
+    } else {
+      // Keyboard-initiated menu: anchor at the row's bottom-left.
+      const el = e.currentTarget as HTMLElement | null;
+      const rect = el?.getBoundingClientRect();
+      x = rect ? rect.left : 0;
+      y = rect ? rect.bottom : 0;
+    }
+    setMenu({ target, x, y });
   }
 
   function closeMenu() {
@@ -102,11 +115,21 @@ export function Sidebar() {
       if (target.kind === "note") {
         const path = next.length > 0 ? next : null;
         if (path === target.currentPath) return;
+        const errors = validatePath(path);
+        if (errors.length > 0) {
+          setMutationError(errors[0]!.reason);
+          return;
+        }
         await api.notes.updateMetadata(target.noteId, { path });
       } else {
         const oldPrefix = target.folderPath;
         const newPrefix = next;
         if (newPrefix === oldPrefix || newPrefix.length === 0) return;
+        const prefixErrors = validatePath(newPrefix);
+        if (prefixErrors.length > 0) {
+          setMutationError(prefixErrors[0]!.reason);
+          return;
+        }
         const list = liveNotes();
         const updates = list.filter((n) => isDescendant(n.path, oldPrefix));
         for (const note of updates) {
@@ -275,9 +298,14 @@ type RowProps = {
   editing: MenuTarget | null;
   onCommitRename: (target: MenuTarget, raw: string) => void;
   onCancelRename: () => void;
-  onOpenMenu: (e: MouseEvent, target: MenuTarget) => void;
+  onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
   inTrash: boolean;
 };
+
+/** Shift+F10 or the ContextMenu key opens the row's menu. */
+function isMenuShortcut(e: KeyboardEvent): boolean {
+  return e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
+}
 
 function TreeRow(props: RowProps) {
   return (
@@ -320,9 +348,15 @@ function FolderRow(props: RowProps & { folder: TreeFolder }) {
             onContextMenu={(e) =>
               props.onOpenMenu(e, { kind: "folder", folderPath: props.folder.path })
             }
+            onKeyDown={(e) => {
+              if (isMenuShortcut(e)) {
+                props.onOpenMenu(e, { kind: "folder", folderPath: props.folder.path });
+              }
+            }}
             class="flex items-center gap-1 w-full px-2 py-1 rounded-sm hover:bg-page focus-ring text-left font-sans text-caption text-fg-secondary"
             style={{ "padding-left": `${0.5 + props.depth * 0.75}rem` }}
             aria-expanded={expanded()}
+            aria-haspopup="menu"
           >
             <span
               aria-hidden="true"
@@ -359,7 +393,7 @@ type NoteRowProps = {
   editing: boolean;
   onCommitRename: (target: MenuTarget, raw: string) => void;
   onCancelRename: () => void;
-  onOpenMenu: (e: MouseEvent, target: MenuTarget) => void;
+  onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
   inTrash: boolean;
 };
 
@@ -379,6 +413,17 @@ function NoteRow(props: NoteRowProps) {
                 trashed: props.inTrash,
               })
             }
+            onKeyDown={(e) => {
+              if (isMenuShortcut(e)) {
+                props.onOpenMenu(e, {
+                  kind: "note",
+                  noteId: props.leaf.note_id,
+                  currentPath: props.leaf.path,
+                  trashed: props.inTrash,
+                });
+              }
+            }}
+            aria-haspopup="menu"
             class="flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-page focus-ring font-sans text-caption no-underline truncate"
             style={{ "padding-left": `${1.25 + props.depth * 0.75}rem` }}
             classList={{
@@ -417,7 +462,7 @@ function TrashFolder(props: {
   items: ReadonlyArray<TreeLeaf>;
   collapsed: boolean;
   onToggle: () => void;
-  onOpenMenu: (e: MouseEvent, target: MenuTarget) => void;
+  onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
   activeNoteId: string | null;
 }) {
   const expanded = () => !props.collapsed;
