@@ -3,7 +3,13 @@ import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { install } from "@/lib/api/mock/install";
 import { SEED_ACCOUNT_NUMBER, SEED_KDF_PARAMS, SEED_PASSPHRASE, seed } from "@/lib/api/mock/seed";
-import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
+import {
+  adForSnapshot,
+  computePassphraseHash,
+  decryptEnvelope,
+  defaultKdfParams,
+  deriveContentKey,
+} from "@/lib/crypto";
 import { clearBearer, setBearer } from "@/lib/session";
 
 const originalFetch = globalThis.fetch;
@@ -70,6 +76,14 @@ describe("mock API — notes", () => {
     const notes = await api.notes.list();
     expect(notes.length).toBe(3);
     expect(notes.map((n) => n.type).sort()).toEqual(["capture", "decision", "project"]);
+  });
+
+  it("the seeded note body is real ciphertext, decryptable with the seed content key", async () => {
+    const snapshot = await api.notes.get("note-001");
+    const contentKey = await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS);
+    const ad = adForSnapshot(snapshot.note_id, snapshot.snapshot_id);
+    const plaintext = decryptEnvelope(snapshot.ciphertext, contentKey, ad);
+    expect(new TextDecoder().decode(plaintext)).toContain("First capture body");
   });
 
   it("creates a note and reads it back", async () => {

@@ -3,7 +3,12 @@ import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
+import {
+  computePassphraseHash,
+  defaultKdfParams,
+  deriveContentKey,
+  setContentKey,
+} from "@/lib/crypto";
 import { setBearer } from "@/lib/session";
 import type { SignupController, StrengthLevel } from "@/lib/signup/state";
 
@@ -76,9 +81,13 @@ export function StepPassphrase(props: Props) {
     setError(null);
     try {
       const params = defaultKdfParams();
-      const hash = await computePassphraseHash(state.passphrase, params);
+      const [hash, contentKey] = await Promise.all([
+        computePassphraseHash(state.passphrase, params),
+        deriveContentKey(state.passphrase, params),
+      ]);
       const response = await api.auth.signup({ passphrase_hash: hash, kdf_params: params });
       setBearer(response.bearer_token);
+      setContentKey(contentKey);
       recordMintedAccount(response.account.account_id);
     } catch (err) {
       if (err instanceof ApiErrorResponse) {

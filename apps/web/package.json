@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@fontsource/newsreader": "^5.2.5",
+    "@noble/ciphers": "2.2.0",
     "@solidjs/router": "^0.15.3",
     "@solidjs/start": "^1.1.7",
     "@zxcvbn-ts/core": "3.0.4",

@@ -6,7 +6,12 @@ import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { KdfParams } from "@/lib/api/types";
 import { normalizeAccountNumber } from "@/lib/auth/normalize-account-number";
-import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
+import {
+  computePassphraseHash,
+  defaultKdfParams,
+  deriveContentKey,
+  setContentKey,
+} from "@/lib/crypto";
 import { createLoginState } from "@/lib/login/state";
 import { setBearer } from "@/lib/session";
 
@@ -74,12 +79,16 @@ export function LoginForm(props: Props) {
         return;
       }
 
-      const hash = await computePassphraseHash(state.passphrase, kdfParams);
+      const [hash, contentKey] = await Promise.all([
+        computePassphraseHash(state.passphrase, kdfParams),
+        deriveContentKey(state.passphrase, kdfParams),
+      ]);
       const response = await api.auth.login({
         account_id: accountId,
         passphrase_hash: hash,
       });
       setBearer(response.bearer_token);
+      setContentKey(contentKey);
       props.onSuccess();
     } catch (err) {
       if (err instanceof ApiErrorResponse) {

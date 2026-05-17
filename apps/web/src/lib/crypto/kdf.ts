@@ -1,5 +1,5 @@
 /**
- * Client-side crypto for the auth flow.
+ * Argon2id key derivation for the auth flow.
  *
  * Two derivations from the user's passphrase:
  *   - `deriveContentKey` — 32 bytes used to wrap/unwrap the per-account
@@ -79,15 +79,15 @@ function runArgon2(password: string, params: KdfParams, secret: Uint8Array): Pro
   });
 }
 
-/* ─────────────────────── Byte helpers ─────────────────────── */
+/* ─────────────────────── Byte helpers (shared) ─────────────────────── */
 
-function bytesToBase64(bytes: Uint8Array): string {
+export function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
   for (const b of bytes) binary += String.fromCharCode(b);
   return btoa(binary);
 }
 
-function base64ToBytes(b64: string): Uint8Array {
+export function base64ToBytes(b64: string): Uint8Array {
   const binary = atob(b64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);

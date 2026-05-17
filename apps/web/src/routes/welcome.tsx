@@ -3,7 +3,7 @@ import { AppShell } from "@/components/chrome/AppShell";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Divider } from "@/components/primitives/Divider";
-import { clearBearer } from "@/lib/session";
+import { endSession } from "@/lib/session";
 
 type SurfaceCard = {
   eyebrow: string;
@@ -33,7 +33,7 @@ export default function WelcomeRoute() {
   const navigate = useNavigate();
 
   function signOut() {
-    clearBearer();
+    endSession();
     navigate("/", { replace: true });
   }
 

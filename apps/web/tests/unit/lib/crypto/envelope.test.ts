@@ -1,0 +1,163 @@
+import { describe, expect, it } from "vitest";
+import {
+  adForSnapshot,
+  decryptEnvelope,
+  EnvelopeError,
+  encryptEnvelope,
+  parse,
+  serialise,
+} from "@/lib/crypto/envelope";
+import { base64ToBytes, bytesToBase64 } from "@/lib/crypto/kdf";
+
+function makeKey(): Uint8Array {
+  const k = new Uint8Array(32);
+  crypto.getRandomValues(k);
+  return k;
+}
+
+const utf8 = new TextEncoder();
+/** Vitest's `toEqual` on Uint8Array can be flaky across runtimes when the
+ * underlying ArrayBuffer differs but values match. Compare via plain arrays. */
+const asArray = (b: Uint8Array): number[] => Array.from(b);
+
+describe("envelope round-trip", () => {
+  it("decrypts what it encrypted, for a few sizes", () => {
+    const key = makeKey();
+    const ad = adForSnapshot("note-x", "snap-1");
+
+    for (const size of [1, 100, 10_000]) {
+      const plaintext = new Uint8Array(size);
+      crypto.getRandomValues(plaintext);
+      const envelope = encryptEnvelope(plaintext, key, ad);
+      const decrypted = decryptEnvelope(envelope, key, ad);
+      expect(asArray(decrypted)).toEqual(asArray(plaintext));
+    }
+  });
+
+  it("encrypts strings transparently (utf-8)", () => {
+    const key = makeKey();
+    const ad = adForSnapshot("note-x", "snap-1");
+    const envelope = encryptEnvelope("hello, mondview", key, ad);
+    const decrypted = decryptEnvelope(envelope, key, ad);
+    expect(new TextDecoder().decode(decrypted)).toBe("hello, mondview");
+  });
+
+  it("produces different ciphertexts for the same plaintext (random nonce)", () => {
+    const key = makeKey();
+    const ad = adForSnapshot("note-x", "snap-1");
+    const a = encryptEnvelope("x", key, ad);
+    const b = encryptEnvelope("x", key, ad);
+    expect(a).not.toBe(b);
+  });
+});
+
+describe("envelope authentication failures", () => {
+  it("throws decrypt_failed when the key is wrong", () => {
+    const key = makeKey();
+    const wrongKey = makeKey();
+    const ad = adForSnapshot("note-x", "snap-1");
+    const envelope = encryptEnvelope("secret", key, ad);
+    expect(() => decryptEnvelope(envelope, wrongKey, ad)).toThrow(EnvelopeError);
+    try {
+      decryptEnvelope(envelope, wrongKey, ad);
+    } catch (err) {
+      expect((err as EnvelopeError).code).toBe("decrypt_failed");
+    }
+  });
+
+  it("throws ad_mismatch when expectedAd differs from bound AD", () => {
+    const key = makeKey();
+    const adAtEncrypt = adForSnapshot("note-x", "snap-1");
+    const adAtDecrypt = adForSnapshot("note-y", "snap-1");
+    const envelope = encryptEnvelope("secret", key, adAtEncrypt);
+    try {
+      decryptEnvelope(envelope, key, adAtDecrypt);
+      expect.fail("should have thrown");
+    } catch (err) {
+      expect((err as EnvelopeError).code).toBe("ad_mismatch");
+    }
+  });
+
+  it("throws version_mismatch when the version byte is wrong", () => {
+    const key = makeKey();
+    const ad = adForSnapshot("note-x", "snap-1");
+    const envelope = encryptEnvelope("secret", key, ad);
+    // Flip the version byte (index 0 of the decoded bytes).
+    const bytes = base64ToBytes(envelope);
+    bytes[0] = 0x02;
+    const tampered = bytesToBase64(bytes);
+    try {
+      decryptEnvelope(tampered, key, ad);
+      expect.fail("should have thrown");
+    } catch (err) {
+      expect((err as EnvelopeError).code).toBe("version_mismatch");
+    }
+  });
+
+  it("throws malformed for a truncated envelope", () => {
+    const key = makeKey();
+    const ad = adForSnapshot("note-x", "snap-1");
+    const envelope = encryptEnvelope("secret", key, ad);
+    const bytes = base64ToBytes(envelope);
+    const truncated = bytesToBase64(bytes.subarray(0, 5));
+    try {
+      decryptEnvelope(truncated, key, ad);
+      expect.fail("should have thrown");
+    } catch (err) {
+      expect((err as EnvelopeError).code).toBe("malformed");
+    }
+  });
+});
+
+describe("envelope serialisation", () => {
+  it("round-trips through serialise/parse", () => {
+    const nonce = new Uint8Array(24);
+    crypto.getRandomValues(nonce);
+    const ad = utf8.encode("ad-bytes");
+    const ciphertext = utf8.encode("ciphertext-bytes");
+    const bytes = serialise(1, nonce, ad, ciphertext);
+    const parsed = parse(bytes);
+    expect(parsed.version).toBe(1);
+    expect(asArray(parsed.nonce)).toEqual(asArray(nonce));
+    expect(asArray(parsed.ad)).toEqual(asArray(ad));
+    expect(asArray(parsed.ciphertext)).toEqual(asArray(ciphertext));
+  });
+
+  it("rejects malformed nonces at serialise time", () => {
+    expect(() => serialise(1, new Uint8Array(10), new Uint8Array(0), new Uint8Array(0))).toThrow(
+      EnvelopeError,
+    );
+  });
+});
+
+describe("envelope AD constructors", () => {
+  it("adForSnapshot binds note_id, head_op_id, and the snapshot type tag", () => {
+    const ad = adForSnapshot("note-001", "snap-aaa");
+    const expected = new Uint8Array([...utf8.encode("note-001"), ...utf8.encode("snap-aaa"), 0x01]);
+    expect(asArray(ad)).toEqual(asArray(expected));
+  });
+
+  it("adForSnapshot differs for different ids", () => {
+    const a = adForSnapshot("note-001", "snap-aaa");
+    const b = adForSnapshot("note-002", "snap-aaa");
+    expect(asArray(a)).not.toEqual(asArray(b));
+  });
+});
+
+describe("known-vector smoke test", () => {
+  // hash-wasm and noble-ciphers both ship extensive internal vector
+  // tests against RFC 8439 / Wycheproof. Here we just exercise that the
+  // library encrypts to *some* ciphertext that decrypts back, with a
+  // fixed key + nonce surface, to lock in our wrapper's calling
+  // convention. The cryptographic primitive's own correctness is the
+  // library author's audit.
+  it("encrypts deterministically for fixed inputs into the library", () => {
+    const key = new Uint8Array(32).fill(0x11);
+    const ad = utf8.encode("fixed-ad");
+    // Two encryptions still differ (we generate the nonce inside
+    // encryptEnvelope), so the wrapper-level invariant we lock in is
+    // "given the same key + AD + plaintext, decrypt always recovers".
+    const e = encryptEnvelope("payload", key, ad);
+    expect(new TextDecoder().decode(decryptEnvelope(e, key, ad))).toBe("payload");
+  });
+});

@@ -6,12 +6,21 @@
  * real Argon2id KDF, so the dev-login flow (Step 1 of signup minus the
  * minting step) round-trips through `api.auth.login`.
  *
- * The ciphertext placeholder values aren't real ciphertext — base64 of
- * marker strings. Real client-side crypto for note bodies lands when
- * the drafting surface wires the editor through `lib/crypto.ts`.
+ * Seeded note bodies use the real envelope (XChaCha20-Poly1305 + AD
+ * binding) — the seed account's content key is derived once per process
+ * and the bodies encrypted at seed time. Proposal bodies, MCP wrapped
+ * keys, and note title fields stay as placeholders for now; their
+ * envelope AD shapes land with the surfaces that consume them.
  */
 
-import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
+import {
+  adForSnapshot,
+  bytesToBase64,
+  computePassphraseHash,
+  defaultKdfParams,
+  deriveContentKey,
+  encryptEnvelope,
+} from "@/lib/crypto";
 import type { KdfParams } from "../types";
 import { reset, store } from "./store";
 
@@ -31,25 +40,30 @@ export const SEED_KDF_PARAMS: KdfParams = {
 };
 
 const NOW = () => new Date().toISOString();
-const fakeCiphertext = (plain: string) =>
+const placeholderCiphertext = (plain: string) =>
   typeof btoa === "function" ? btoa(`encrypted:${plain}`) : `encrypted:${plain}`;
 
 /**
  * Argon2id is the slowest thing in `seed()`. The seed passphrase and KDF
  * params are fixed for the session, so the derived hash never changes —
  * compute it once per process and reuse on every reseed (dev HMR reloads,
- * test beforeEach).
+ * test beforeEach). Same caching applies to the seed content key.
  */
 let cachedSeedHash: string | null = null;
+let cachedSeedContentKey: Uint8Array | null = null;
 
 export async function seed(): Promise<void> {
   reset();
   const now = NOW();
 
-  if (cachedSeedHash === null) {
-    cachedSeedHash = await computePassphraseHash(SEED_PASSPHRASE, SEED_KDF_PARAMS);
+  if (cachedSeedHash === null || cachedSeedContentKey === null) {
+    [cachedSeedHash, cachedSeedContentKey] = await Promise.all([
+      computePassphraseHash(SEED_PASSPHRASE, SEED_KDF_PARAMS),
+      deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS),
+    ]);
   }
   const passphraseHash = cachedSeedHash;
+  const contentKey = cachedSeedContentKey;
 
   store.accounts.set(SEED_ACCOUNT_NUMBER, {
     account_id: SEED_ACCOUNT_NUMBER,
@@ -110,22 +124,37 @@ export async function seed(): Promise<void> {
   ];
 
   for (const spec of noteSpecs) {
+    const snapshotId = `snap-${spec.note_id}-1`;
+    const ad = adForSnapshot(spec.note_id, snapshotId);
+    const body = `${spec.title} body`;
+    const envelope = encryptEnvelope(body, contentKey, ad);
+
     store.notes.set(spec.note_id, {
       note_id: spec.note_id,
       type: spec.type,
-      title_ciphertext: fakeCiphertext(spec.title),
+      // Title ciphertext placeholder — real envelope shape lands with the
+      // editor that produces titles.
+      title_ciphertext: placeholderCiphertext(spec.title),
       path: spec.path,
       created_at: now,
       updated_at: now,
       deleted_at: null,
     });
-    const snapshotId = `snap-${spec.note_id}-1`;
     store.snapshots.set(spec.note_id, {
       note_id: spec.note_id,
       snapshot_id: snapshotId,
-      ciphertext: fakeCiphertext(`${spec.title} body`),
-      nonce: "mock-nonce",
-      associated_data: `${spec.note_id}|${snapshotId}`,
+      // The whole envelope (version ‖ nonce ‖ ad_length ‖ ad ‖ ciphertext)
+      // travels in `ciphertext` as a single base64 blob — that's how the
+      // envelope spec defines transport. The top-level `nonce` and
+      // `associated_data` fields on the wire type are vestigial under
+      // this scheme: the cipher's nonce is inside the envelope, and the
+      // AD is reconstructed by the server from routing IDs (it doesn't
+      // need to be sent). Slated to drop from the wire type when the
+      // editor surface lands; until then, populate with the AD bytes (for
+      // routing visibility) and leave nonce empty.
+      ciphertext: envelope,
+      nonce: "",
+      associated_data: bytesToBase64(ad),
       op_count: 0,
       created_at: now,
     });
@@ -139,7 +168,8 @@ export async function seed(): Promise<void> {
     last_used_at: now,
     revoked_at: null,
     bearer_token: "mock-mcp-token-dev",
-    wrapped_content_key: fakeCiphertext("wrapped-key"),
+    // Wrapped-key envelope shape lands with the MCP pairing surface.
+    wrapped_content_key: placeholderCiphertext("wrapped-key"),
   });
 
   const proposalSpecs = [
@@ -152,7 +182,8 @@ export async function seed(): Promise<void> {
       proposal_id: spec.proposal_id,
       target_note_id: spec.target,
       pairing_id: "pair-001",
-      body_ciphertext: fakeCiphertext(spec.body),
+      // Proposal envelope shape lands with the reviewing surface.
+      body_ciphertext: placeholderCiphertext(spec.body),
       nonce: "mock-nonce",
       associated_data: `${spec.proposal_id}|pair-001`,
       status: "pending",
