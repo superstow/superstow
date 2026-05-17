@@ -250,9 +250,26 @@ const handleSessionRevoke = withAuth(async (session, _req, sessionId: string) =>
 
 /* ─────────────────────── Notes ─────────────────────── */
 
-const handleNotesList = withAuth(async () =>
-  ok([...store.notes.values()].filter((n) => !n.deleted_at)),
+const handleNotesList = withAuth(async (_session, _req, includeDeleted: boolean) =>
+  ok([...store.notes.values()].filter((n) => (includeDeleted ? true : !n.deleted_at))),
 );
+
+const handleNoteRestore = withAuth(async (_session, _req, noteId: string) => {
+  const meta = store.notes.get(noteId);
+  if (!meta) return error(404, "not_found", "note not found");
+  const restored = { ...meta, deleted_at: null, updated_at: now() };
+  store.notes.set(noteId, restored);
+  return ok(restored);
+});
+
+const handleNotePurge = withAuth(async (_session, _req, noteId: string) => {
+  const meta = store.notes.get(noteId);
+  if (!meta) return error(404, "not_found", "note not found");
+  store.notes.delete(noteId);
+  store.snapshots.delete(noteId);
+  store.ops.delete(noteId);
+  return noContent();
+});
 
 const handleNoteGet = withAuth(async (_session, _req, noteId: string) => {
   const snapshot = store.snapshots.get(noteId);
@@ -504,7 +521,7 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: /^\/api\/v1\/account\/notes$/,
-    handle: (req) => handleNotesList(req),
+    handle: (req, _m, url) => handleNotesList(req, url.searchParams.get("include_deleted") === "1"),
   },
   { method: "POST", pattern: /^\/api\/v1\/notes$/, handle: (req) => handleNoteCreate(req) },
   {
@@ -529,8 +546,18 @@ const routes: Route[] = [
   },
   {
     method: "DELETE",
+    pattern: /^\/api\/v1\/notes\/([^/]+)\/permanent$/,
+    handle: (req, m) => handleNotePurge(req, m[1]!),
+  },
+  {
+    method: "DELETE",
     pattern: /^\/api\/v1\/notes\/([^/]+)$/,
     handle: (req, m) => handleNoteDelete(req, m[1]!),
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/notes\/([^/]+)\/restore$/,
+    handle: (req, m) => handleNoteRestore(req, m[1]!),
   },
   {
     method: "GET",

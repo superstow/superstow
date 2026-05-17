@@ -1,14 +1,22 @@
 import { A, useLocation } from "@solidjs/router";
-import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
+import {
+  allNotes,
+  allNotesResource,
+  ensureNotesLoaded,
+  liveNotes,
+  refetchNotes,
+} from "@/lib/notes/store";
 import { buildNoteTree, type TreeFolder, type TreeLeaf, type TreeNode } from "@/lib/notes/tree";
 
 const DELETE_CONFIRM_TIMEOUT_MS = 5000;
+const TRASH_FOLDER_PATH = "__trash__"; // collapse-state key only; never sent to the API
 
 type MenuTarget =
-  | { kind: "note"; noteId: string; currentPath: string | null }
+  | { kind: "note"; noteId: string; currentPath: string | null; trashed: boolean }
   | { kind: "folder"; folderPath: string };
 
 type OpenMenu = {
@@ -18,21 +26,20 @@ type OpenMenu = {
 };
 
 /**
- * Note-explorer sidebar with right-click context menus.
+ * Note-explorer sidebar with right-click context menus and a Trash
+ * pseudo-folder. The notes resource is shared at module scope (see
+ * `lib/notes/store`), so navigating between signed-in routes doesn't
+ * re-fetch; mutations call `refetchNotes()` and every Sidebar
+ * instance updates.
  *
- * State lives here, not in row components, so refetches don't reset
- * folder collapse or in-flight rename state. The notes resource is
- * also owned here; mutations refetch via `refetch()`.
- *
- * Context menus surface:
- *   • Note rows  → Rename (inline edit), Delete (two-click confirm).
- *   • Folder rows → Rename (cascades to all descendant notes).
- *
- * The active note (matching the current `/notes/[id]` route) gets
- * `aria-current="page"` and an accent foreground colour.
+ * Context menu surfaces:
+ *   • Live note → Rename (inline edit), Delete (two-click → soft).
+ *   • Folder    → Rename folder (bulk-rewrites descendant paths).
+ *   • Trashed note → Restore, Delete forever (two-click → purge).
  */
 export function Sidebar() {
-  const [notes, { refetch }] = createResource(() => api.notes.list());
+  ensureNotesLoaded();
+  const notes = allNotesResource;
   const location = useLocation();
 
   const activeNoteId = createMemo(() => {
@@ -40,13 +47,13 @@ export function Sidebar() {
     return m?.[1] ?? null;
   });
 
-  const tree = createMemo(() => {
-    const list = notes();
-    return list ? buildNoteTree(list) : [];
-  });
+  const tree = createMemo(() => buildNoteTree(allNotes()));
 
-  /** Folder collapse state, keyed by full path. Default expanded. */
-  const [collapsed, setCollapsed] = createSignal<ReadonlySet<string>>(new Set());
+  const trash = createMemo<ReadonlyArray<TreeLeaf>>(() => tree().trash);
+  const liveTop = createMemo<ReadonlyArray<TreeNode>>(() => tree().live);
+
+  /** Folder collapse state, keyed by full path. Default expanded; Trash defaults collapsed. */
+  const [collapsed, setCollapsed] = createSignal<ReadonlySet<string>>(new Set([TRASH_FOLDER_PATH]));
 
   function toggleFolder(path: string) {
     setCollapsed((prev) => {
@@ -59,8 +66,22 @@ export function Sidebar() {
 
   const [menu, setMenu] = createSignal<OpenMenu | null>(null);
   const [editing, setEditing] = createSignal<MenuTarget | null>(null);
-  const [armedDeleteId, setArmedDeleteId] = createSignal<string | null>(null);
+  const [armedNoteId, setArmedNoteId] = createSignal<string | null>(null);
   const [mutationError, setMutationError] = createSignal<string | null>(null);
+  let armTimer: ReturnType<typeof setTimeout> | null = null;
+
+  onCleanup(() => {
+    if (armTimer !== null) clearTimeout(armTimer);
+  });
+
+  function arm(noteId: string) {
+    setArmedNoteId(noteId);
+    if (armTimer !== null) clearTimeout(armTimer);
+    armTimer = setTimeout(() => {
+      setArmedNoteId((id) => (id === noteId ? null : id));
+      armTimer = null;
+    }, DELETE_CONFIRM_TIMEOUT_MS);
+  }
 
   function openMenu(e: MouseEvent, target: MenuTarget) {
     e.preventDefault();
@@ -83,70 +104,99 @@ export function Sidebar() {
         if (path === target.currentPath) return;
         await api.notes.updateMetadata(target.noteId, { path });
       } else {
-        // Folder rename: bulk-update every descendant note's path. The
-        // new prefix can be empty (effectively moving everything to the
-        // root / unfiled), but we treat that as a no-op for safety in
-        // C.2 — the user can rename children individually.
         const oldPrefix = target.folderPath;
         const newPrefix = next;
         if (newPrefix === oldPrefix || newPrefix.length === 0) return;
-        const list = notes() ?? [];
+        const list = liveNotes();
         const updates = list.filter((n) => isDescendant(n.path, oldPrefix));
         for (const note of updates) {
           const rewritten = rewritePathPrefix(note.path!, oldPrefix, newPrefix);
           await api.notes.updateMetadata(note.note_id, { path: rewritten });
         }
       }
-      await refetch();
+      await refetchNotes();
     } catch (err) {
       setMutationError(messageFor(err, "Rename failed."));
     }
   }
 
   async function commitDelete(noteId: string) {
-    setArmedDeleteId(null);
+    setArmedNoteId(null);
     setMutationError(null);
     try {
       await api.notes.delete(noteId);
-      await refetch();
+      await refetchNotes();
     } catch (err) {
       setMutationError(messageFor(err, "Delete failed."));
     }
   }
 
-  function armDelete(noteId: string) {
-    setArmedDeleteId(noteId);
-    setTimeout(() => {
-      setArmedDeleteId((id) => (id === noteId ? null : id));
-    }, DELETE_CONFIRM_TIMEOUT_MS);
+  async function commitRestore(noteId: string) {
+    setMutationError(null);
+    try {
+      await api.notes.restore(noteId);
+      await refetchNotes();
+    } catch (err) {
+      setMutationError(messageFor(err, "Restore failed."));
+    }
+  }
+
+  async function commitPurge(noteId: string) {
+    setArmedNoteId(null);
+    setMutationError(null);
+    try {
+      await api.notes.purge(noteId);
+      await refetchNotes();
+    } catch (err) {
+      setMutationError(messageFor(err, "Delete forever failed."));
+    }
   }
 
   /* ─────────── Menu items ─────────── */
 
   function menuItemsFor(target: MenuTarget): ContextMenuItem[] {
-    if (target.kind === "note") {
+    if (target.kind === "folder") {
       return [
         {
-          label: "Rename",
+          label: "Rename folder",
           icon: "i-lucide-pencil",
           onSelect: () => setEditing(target),
         },
+      ];
+    }
+    if (target.trashed) {
+      return [
         {
-          label: armedDeleteId() === target.noteId ? "Click again to delete" : "Delete",
+          label: "Restore",
+          icon: "i-lucide-rotate-ccw",
+          onSelect: () => void commitRestore(target.noteId),
+        },
+        {
+          label:
+            armedNoteId() === target.noteId ? "Click again to delete forever" : "Delete forever",
           icon: "i-lucide-trash-2",
           danger: true,
           onSelect: () => {
-            if (armedDeleteId() === target.noteId) void commitDelete(target.noteId);
-            else armDelete(target.noteId);
+            if (armedNoteId() === target.noteId) void commitPurge(target.noteId);
+            else arm(target.noteId);
           },
         },
       ];
     }
     return [
       {
-        label: "Rename folder",
+        label: "Rename",
         icon: "i-lucide-pencil",
         onSelect: () => setEditing(target),
+      },
+      {
+        label: armedNoteId() === target.noteId ? "Click again to delete" : "Delete",
+        icon: "i-lucide-trash-2",
+        danger: true,
+        onSelect: () => {
+          if (armedNoteId() === target.noteId) void commitDelete(target.noteId);
+          else arm(target.noteId);
+        },
       },
     ];
   }
@@ -162,18 +212,18 @@ export function Sidebar() {
       </div>
       <div class="flex-1 overflow-y-auto px-2 py-2">
         <Switch>
-          <Match when={notes.loading}>
+          <Match when={notes.loading && notes() === undefined}>
             <p class="px-2 py-1 font-sans text-caption text-fg-tertiary">Loading…</p>
           </Match>
-          <Match when={notes.error}>
+          <Match when={notes.error && notes() === undefined}>
             <p class="px-2 py-1 font-sans text-caption text-danger">Failed to load notes.</p>
           </Match>
-          <Match when={tree().length === 0 && !notes.loading}>
+          <Match when={liveTop().length === 0 && trash().length === 0}>
             <p class="px-2 py-1 font-sans text-caption text-fg-tertiary italic">No notes yet.</p>
           </Match>
-          <Match when={tree().length > 0}>
+          <Match when={liveTop().length > 0 || trash().length > 0}>
             <ul class="flex flex-col gap-0.5">
-              <For each={tree()}>
+              <For each={liveTop()}>
                 {(node) => (
                   <TreeRow
                     node={node}
@@ -185,9 +235,19 @@ export function Sidebar() {
                     onCommitRename={commitRename}
                     onCancelRename={() => setEditing(null)}
                     onOpenMenu={openMenu}
+                    inTrash={false}
                   />
                 )}
               </For>
+              <Show when={trash().length > 0}>
+                <TrashFolder
+                  items={trash()}
+                  collapsed={collapsed().has(TRASH_FOLDER_PATH)}
+                  onToggle={() => toggleFolder(TRASH_FOLDER_PATH)}
+                  onOpenMenu={openMenu}
+                  activeNoteId={activeNoteId()}
+                />
+              </Show>
             </ul>
           </Match>
         </Switch>
@@ -216,6 +276,7 @@ type RowProps = {
   onCommitRename: (target: MenuTarget, raw: string) => void;
   onCancelRename: () => void;
   onOpenMenu: (e: MouseEvent, target: MenuTarget) => void;
+  inTrash: boolean;
 };
 
 function TreeRow(props: RowProps) {
@@ -236,6 +297,7 @@ function TreeRow(props: RowProps) {
           onCommitRename={props.onCommitRename}
           onCancelRename={props.onCancelRename}
           onOpenMenu={props.onOpenMenu}
+          inTrash={props.inTrash}
         />
       </Match>
     </Switch>
@@ -298,6 +360,7 @@ type NoteRowProps = {
   onCommitRename: (target: MenuTarget, raw: string) => void;
   onCancelRename: () => void;
   onOpenMenu: (e: MouseEvent, target: MenuTarget) => void;
+  inTrash: boolean;
 };
 
 function NoteRow(props: NoteRowProps) {
@@ -313,13 +376,15 @@ function NoteRow(props: NoteRowProps) {
                 kind: "note",
                 noteId: props.leaf.note_id,
                 currentPath: props.leaf.path,
+                trashed: props.inTrash,
               })
             }
             class="flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-page focus-ring font-sans text-caption no-underline truncate"
             style={{ "padding-left": `${1.25 + props.depth * 0.75}rem` }}
             classList={{
               "text-fg-accent font-medium": props.active,
-              "text-fg-secondary": !props.active,
+              "text-fg-secondary": !props.active && !props.inTrash,
+              "text-fg-tertiary line-through": props.inTrash,
             }}
             aria-current={props.active ? "page" : undefined}
           >
@@ -331,13 +396,64 @@ function NoteRow(props: NoteRowProps) {
           initial={props.leaf.path ?? props.leaf.name}
           onCommit={(v) =>
             props.onCommitRename(
-              { kind: "note", noteId: props.leaf.note_id, currentPath: props.leaf.path },
+              {
+                kind: "note",
+                noteId: props.leaf.note_id,
+                currentPath: props.leaf.path,
+                trashed: props.inTrash,
+              },
               v,
             )
           }
           onCancel={props.onCancelRename}
           depth={props.depth + 1}
         />
+      </Show>
+    </li>
+  );
+}
+
+function TrashFolder(props: {
+  items: ReadonlyArray<TreeLeaf>;
+  collapsed: boolean;
+  onToggle: () => void;
+  onOpenMenu: (e: MouseEvent, target: MenuTarget) => void;
+  activeNoteId: string | null;
+}) {
+  const expanded = () => !props.collapsed;
+  return (
+    <li class="mt-4 pt-2 border-t border-hairline-2">
+      <button
+        type="button"
+        onClick={props.onToggle}
+        class="flex items-center gap-1 w-full px-2 py-1 rounded-sm hover:bg-page focus-ring text-left font-sans text-caption text-fg-tertiary"
+        aria-expanded={expanded()}
+        data-testid="trash-folder"
+      >
+        <span
+          aria-hidden="true"
+          class={`w-3.5 h-3.5 shrink-0 ${expanded() ? "i-lucide-chevron-down" : "i-lucide-chevron-right"}`}
+        />
+        <span aria-hidden="true" class="i-lucide-trash-2 w-3.5 h-3.5 shrink-0" />
+        <span class="truncate">Trash ({props.items.length})</span>
+      </button>
+      <Show when={expanded()}>
+        <ul class="flex flex-col gap-0.5">
+          <For each={props.items}>
+            {(leaf) => (
+              <NoteRow
+                leaf={leaf}
+                depth={0}
+                active={props.activeNoteId === leaf.note_id}
+                editing={false}
+                onCommitRename={() => {}}
+                onCancelRename={() => {}}
+                onOpenMenu={props.onOpenMenu}
+                inTrash={true}
+              />
+            )}
+          </For>
+        </ul>
       </Show>
     </li>
   );
@@ -385,11 +501,6 @@ function RenameInput(props: {
 
 /* ─────────────────────── Path helpers ─────────────────────── */
 
-/**
- * `true` when `notePath` lives under `prefix` (or *is* `prefix`'s leaf).
- * Match is exact prefix + `/`; otherwise `prefixed/foo` would match
- * `prefix`.
- */
 function isDescendant(notePath: string | null, prefix: string): boolean {
   if (!notePath) return false;
   return notePath === prefix || notePath.startsWith(`${prefix}/`);

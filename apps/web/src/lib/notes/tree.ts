@@ -34,16 +34,28 @@ export type TreeLeaf = {
 /** Bucket name for notes whose `path` is null or empty. */
 export const UNFILED = "Unfiled";
 
+export type BuildNoteTreeResult = {
+  /** Live tree (live notes + folders + Unfiled bucket). */
+  readonly live: ReadonlyArray<TreeNode>;
+  /** Flat list of soft-deleted notes, sorted by display name. */
+  readonly trash: ReadonlyArray<TreeLeaf>;
+};
+
 /**
- * Build the tree. Deleted notes (`deleted_at !== null`) are excluded
- * from C.1; Trash surfaces with C.3.
+ * Build the live tree and the trash list. Soft-deleted notes
+ * (`deleted_at !== null`) are pulled out of the main tree into a
+ * separate Trash bucket — the sidebar renders that as a pseudo-folder.
  */
-export function buildNoteTree(notes: ReadonlyArray<NoteMetadata>): ReadonlyArray<TreeNode> {
+export function buildNoteTree(notes: ReadonlyArray<NoteMetadata>): BuildNoteTreeResult {
   const root = newFolderShell("", "");
   const unfiled = newFolderShell(UNFILED, UNFILED);
+  const trashLeaves: TreeLeaf[] = [];
 
   for (const note of notes) {
-    if (note.deleted_at !== null) continue;
+    if (note.deleted_at !== null) {
+      trashLeaves.push(makeLeaf(note));
+      continue;
+    }
     const segments = splitPath(note.path);
     if (segments.length === 0) {
       addLeaf(unfiled, note);
@@ -62,7 +74,12 @@ export function buildNoteTree(notes: ReadonlyArray<NoteMetadata>): ReadonlyArray
   const unfiledHasNotes = unfiled._notes.length > 0;
   const top: TreeNode[] = [...freeze(root).children];
   if (unfiledHasNotes) top.push(freeze(unfiled));
-  return sortNodes(top);
+  return {
+    live: sortNodes(top),
+    trash: [...trashLeaves].sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+    ),
+  };
 }
 
 /* ─────────────────────── Internals ─────────────────────── */
@@ -88,13 +105,17 @@ function ensureFolder(parent: MutFolder, name: string): MutFolder {
 }
 
 function addLeaf(parent: MutFolder, note: NoteMetadata) {
-  parent._notes.push({
+  parent._notes.push(makeLeaf(note));
+}
+
+function makeLeaf(note: NoteMetadata): TreeLeaf {
+  return {
     kind: "note",
     note_id: note.note_id,
     name: displayName(note),
     type: note.type,
     path: note.path,
-  });
+  };
 }
 
 function freeze(folder: MutFolder): TreeFolder {

@@ -134,6 +134,30 @@ describe("mock API — notes", () => {
       api.notes.updateMetadata("note-missing", { path: "anywhere" }),
     ).rejects.toMatchObject({ code: "not_found" });
   });
+
+  it("list({ include_deleted }) returns soft-deleted records too", async () => {
+    await api.notes.delete("note-001");
+    const live = await api.notes.list();
+    expect(live.find((n) => n.note_id === "note-001")).toBeUndefined();
+    const all = await api.notes.list({ include_deleted: true });
+    expect(all.find((n) => n.note_id === "note-001")?.deleted_at).not.toBeNull();
+  });
+
+  it("restore clears deleted_at and reappears in the live list", async () => {
+    await api.notes.delete("note-003");
+    const restored = await api.notes.restore("note-003");
+    expect(restored.deleted_at).toBeNull();
+    const live = await api.notes.list();
+    expect(live.find((n) => n.note_id === "note-003")).toBeDefined();
+  });
+
+  it("purge removes the note entirely; subsequent reads 404", async () => {
+    await api.notes.delete("note-001");
+    await api.notes.purge("note-001");
+    const all = await api.notes.list({ include_deleted: true });
+    expect(all.find((n) => n.note_id === "note-001")).toBeUndefined();
+    await expect(api.notes.get("note-001")).rejects.toMatchObject({ code: "not_found" });
+  });
 });
 
 describe("mock API — proposals & pairings", () => {

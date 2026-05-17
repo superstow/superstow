@@ -93,7 +93,13 @@ export const api = {
   },
 
   notes: {
-    list: () => request<ReadonlyArray<NoteMetadata>>("GET", "/account/notes"),
+    list: (opts?: { include_deleted?: boolean }) =>
+      request<ReadonlyArray<NoteMetadata>>(
+        "GET",
+        `/account/notes${opts?.include_deleted ? "?include_deleted=1" : ""}`,
+      ),
+    restore: (noteId: string) => request<NoteMetadata>("POST", `/notes/${noteId}/restore`),
+    purge: (noteId: string) => request<void>("DELETE", `/notes/${noteId}/permanent`),
     get: (noteId: string) => request<NoteSnapshot>("GET", `/notes/${noteId}`),
     create: (body: NoteCreateRequest) => request<NoteMetadata>("POST", "/notes", body),
     patch: (noteId: string, body: NotePatchRequest) =>

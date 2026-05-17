@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { api } from "@/lib/api/client";
 import { install } from "@/lib/api/mock/install";
+import { refetchNotes } from "@/lib/notes/store";
 import { clearBearer } from "@/lib/session";
 
 function renderAt(path: string, component: () => JSX.Element) {
@@ -30,6 +31,9 @@ beforeEach(async () => {
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   clearBearer();
   await install();
+  // The shared notes resource was created at module load; flush it so
+  // each test sees a freshly-seeded store.
+  await refetchNotes();
 });
 
 afterEach(() => {
@@ -123,5 +127,50 @@ describe("Sidebar", () => {
     const list = await api.notes.list();
     const renamed = list.find((n) => n.note_id === "note-001");
     expect(renamed?.path).toBe("inbox/2026-05-16");
+  });
+
+  it("surfaces a Trash pseudo-folder containing soft-deleted notes; restore returns them", async () => {
+    await api.notes.delete("note-001");
+    await refetchNotes();
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("trash-folder")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    fireEvent.click(screen.getByTestId("trash-folder"));
+
+    const trashedRow = await screen.findByText("2026-05-16");
+    fireEvent.contextMenu(trashedRow.closest("a")!, { clientX: 100, clientY: 100 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: /Restore/i }));
+
+    // After restore the row exits Trash and reappears under captures.
+    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    expect(screen.queryByTestId("trash-folder")).toBeNull();
+  });
+
+  it("Delete forever requires two clicks and removes the note from the store", async () => {
+    await api.notes.delete("note-002");
+    await refetchNotes();
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("trash-folder")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    fireEvent.click(screen.getByTestId("trash-folder"));
+
+    const trashedRow = await screen.findByText("mock-layer");
+    const link = trashedRow.closest("a")!;
+    fireEvent.contextMenu(link, { clientX: 100, clientY: 100 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete forever$/i }));
+
+    fireEvent.contextMenu(link, { clientX: 100, clientY: 100 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: /Click again to delete forever/i }));
+
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull(), { timeout: 3000 });
+    const all = await api.notes.list({ include_deleted: true });
+    expect(all.find((n) => n.note_id === "note-002")).toBeUndefined();
   });
 });
