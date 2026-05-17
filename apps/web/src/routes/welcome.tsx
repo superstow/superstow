@@ -1,5 +1,6 @@
 import { A, useNavigate } from "@solidjs/router";
 import { AppShell } from "@/components/chrome/AppShell";
+import { Sidebar } from "@/components/chrome/Sidebar";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Divider } from "@/components/primitives/Divider";
@@ -43,7 +44,7 @@ export default function WelcomeRoute() {
   }
 
   return (
-    <AppShell onSignOut={signOut}>
+    <AppShell onSignOut={signOut} sidebar={<Sidebar />}>
       <div class="mx-auto w-full max-w-3xl flex flex-col gap-10 px-6 py-16">
         <header class="flex flex-col gap-3">
           <h1 class="font-serif text-hero text-fg">Welcome to mondview.</h1>

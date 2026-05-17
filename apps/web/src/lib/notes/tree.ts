@@ -1,0 +1,140 @@
+import type { NoteMetadata } from "@/lib/api/types";
+
+/**
+ * Pure utilities for building a sidebar tree from `NoteMetadata.path`.
+ *
+ * Paths are slash-separated virtual paths captured in the note's
+ * frontmatter (e.g. `captures/2026-05-16`). Notes without a path land
+ * in an "Unfiled" bucket so they remain reachable.
+ *
+ * The tree builder is deliberately pure: no rendering, no Solid
+ * primitives. Unit-testable in isolation; rendering decisions stay in
+ * the sidebar component.
+ */
+
+export type TreeNode = TreeFolder | TreeLeaf;
+
+export type TreeFolder = {
+  readonly kind: "folder";
+  readonly name: string;
+  /** Full path from root, slash-joined. Stable id for expand/collapse state. */
+  readonly path: string;
+  readonly children: ReadonlyArray<TreeNode>;
+};
+
+export type TreeLeaf = {
+  readonly kind: "note";
+  readonly note_id: string;
+  readonly name: string;
+  readonly type: NoteMetadata["type"];
+};
+
+/** Bucket name for notes whose `path` is null or empty. */
+export const UNFILED = "Unfiled";
+
+/**
+ * Build the tree. Deleted notes (`deleted_at !== null`) are excluded
+ * from C.1; Trash surfaces with C.3.
+ */
+export function buildNoteTree(notes: ReadonlyArray<NoteMetadata>): ReadonlyArray<TreeNode> {
+  const root = newFolderShell("", "");
+  const unfiled = newFolderShell(UNFILED, UNFILED);
+
+  for (const note of notes) {
+    if (note.deleted_at !== null) continue;
+    const segments = splitPath(note.path);
+    if (segments.length === 0) {
+      addLeaf(unfiled, note);
+      continue;
+    }
+    // The final segment is the note's display name; earlier segments
+    // are nested folders. So `captures/2026-05-16` puts a note labelled
+    // "2026-05-16" inside a folder labelled "captures".
+    let cursor = root;
+    for (let i = 0; i < segments.length - 1; i++) {
+      cursor = ensureFolder(cursor, segments[i]!);
+    }
+    addLeaf(cursor, note);
+  }
+
+  const unfiledHasNotes = unfiled._notes.length > 0;
+  const top: TreeNode[] = [...freeze(root).children];
+  if (unfiledHasNotes) top.push(freeze(unfiled));
+  return sortNodes(top);
+}
+
+/* ─────────────────────── Internals ─────────────────────── */
+
+type MutFolder = {
+  name: string;
+  path: string;
+  _folders: Map<string, MutFolder>;
+  _notes: TreeLeaf[];
+};
+
+function newFolderShell(name: string, path: string): MutFolder {
+  return { name, path, _folders: new Map(), _notes: [] };
+}
+
+function ensureFolder(parent: MutFolder, name: string): MutFolder {
+  const existing = parent._folders.get(name);
+  if (existing) return existing;
+  const path = parent.path === "" ? name : `${parent.path}/${name}`;
+  const folder = newFolderShell(name, path);
+  parent._folders.set(name, folder);
+  return folder;
+}
+
+function addLeaf(parent: MutFolder, note: NoteMetadata) {
+  parent._notes.push({
+    kind: "note",
+    note_id: note.note_id,
+    name: displayName(note),
+    type: note.type,
+  });
+}
+
+function freeze(folder: MutFolder): TreeFolder {
+  const children: TreeNode[] = [];
+  for (const sub of folder._folders.values()) children.push(freeze(sub));
+  for (const leaf of folder._notes) children.push(leaf);
+  return {
+    kind: "folder",
+    name: folder.name,
+    path: folder.path,
+    children: sortNodes(children),
+  };
+}
+
+/**
+ * Folders before notes, then alpha by name (case-insensitive). Stable
+ * across runs so the sidebar doesn't shuffle on refetch.
+ */
+function sortNodes(nodes: TreeNode[]): TreeNode[] {
+  return [...nodes].sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === "folder" ? -1 : 1;
+    return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+  });
+}
+
+function splitPath(p: string | null): string[] {
+  if (!p) return [];
+  return p
+    .split("/")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+/**
+ * Display name for a note. Titles are encrypted on the wire, so until
+ * a title-decryption pass lands the sidebar shows the path's basename
+ * (or a `note_id` tail as last-resort fallback).
+ */
+function displayName(note: NoteMetadata): string {
+  if (note.path) {
+    const segs = splitPath(note.path);
+    const tail = segs[segs.length - 1];
+    if (tail) return tail;
+  }
+  return `Note ${note.note_id.slice(-4)}`;
+}

@@ -11,6 +11,13 @@ type Props = {
    * logic so this component doesn't bind to any specific router.
    */
   onSignOut?: () => void;
+  /**
+   * Optional sidebar slot — typically the note explorer. When present,
+   * the body becomes a flex-row with the sidebar fixed-width on the
+   * left and the content area scrolling independently on the right.
+   * Auth screens pass nothing and keep the full-width content layout.
+   */
+  sidebar?: JSX.Element;
   children?: JSX.Element;
 };
 
@@ -49,7 +56,12 @@ export function AppShell(props: Props) {
           </div>
         </Show>
       </header>
-      <main class="flex-1">{props.children}</main>
+      <Show when={props.sidebar} fallback={<main class="flex-1">{props.children}</main>}>
+        <div class="flex-1 flex min-h-0">
+          {props.sidebar}
+          <main class="flex-1 overflow-y-auto">{props.children}</main>
+        </div>
+      </Show>
     </div>
   );
 }

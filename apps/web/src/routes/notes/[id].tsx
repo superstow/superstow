@@ -1,5 +1,6 @@
 import { useNavigate, useParams } from "@solidjs/router";
 import { AppShell } from "@/components/chrome/AppShell";
+import { Sidebar } from "@/components/chrome/Sidebar";
 import { NoteReadView } from "@/components/notes/NoteReadView";
 import { endSession } from "@/lib/session";
 
@@ -17,7 +18,7 @@ export default function NoteRoute() {
   }
 
   return (
-    <AppShell onSignOut={signOut}>
+    <AppShell onSignOut={signOut} sidebar={<Sidebar />}>
       <NoteReadView noteId={params.id} onUnauthorized={onUnauthorized} />
     </AppShell>
   );

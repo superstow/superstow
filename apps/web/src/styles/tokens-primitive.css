@@ -53,6 +53,9 @@
   /* ── Reading width (Appearance preference) ─────────────────── */
   --reading-width: 720px;
 
+  /* ── Sidebar (note explorer) ───────────────────────────────── */
+  --sidebar-width: 240px;
+
   /* ── Density (cosy default per appearance preference) ──────── */
   --space-row-y: 10px;
   --tree-row-h: 24px;
