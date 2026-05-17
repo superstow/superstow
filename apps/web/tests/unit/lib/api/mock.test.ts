@@ -110,6 +110,7 @@ describe("mock API — notes", () => {
       api.notes.patch(noteId, {
         previous_snapshot_id: "snap-stale-id",
         snapshot: {
+          snapshot_id: "snap-new-id",
           ciphertext: "new",
           nonce: "n",
           associated_data: "ad",

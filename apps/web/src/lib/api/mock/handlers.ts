@@ -304,7 +304,13 @@ const handleNotePatch = withAuth(async (_session, req, noteId: string) => {
     return error(409, "conflict", "note has been updated since this edit started");
   }
 
-  const snapshotId = newId("snap");
+  // Client supplies snapshot_id because the AD bound into the envelope
+  // depends on it. Fall back to a server mint when the client omits it
+  // (back-compat for the older tests that didn't carry one).
+  const snapshotId =
+    typeof body.snapshot.snapshot_id === "string" && body.snapshot.snapshot_id.length > 0
+      ? body.snapshot.snapshot_id
+      : newId("snap");
   const updatedAt = now();
   const snapshot: NoteSnapshot = {
     ...body.snapshot,

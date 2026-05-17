@@ -118,7 +118,13 @@ export type NoteCreateRequest = {
 };
 
 export type NotePatchRequest = {
-  readonly snapshot: Omit<NoteSnapshot, "snapshot_id" | "created_at" | "note_id">;
+  /**
+   * Client-supplied. The AD bound into the ciphertext envelope is built
+   * from this id (`adForSnapshot(note_id, snapshot_id)`), so the client
+   * has to know it before encrypting. Real Rust server will validate
+   * this is a fresh, well-formed id and not in use.
+   */
+  readonly snapshot: Omit<NoteSnapshot, "created_at" | "note_id">;
   readonly ops: ReadonlyArray<Omit<Op, "op_id" | "created_at" | "note_id">>;
   readonly previous_snapshot_id: string;
 };

@@ -1,4 +1,4 @@
-import { createEffect, createResource, Match, onMount, Show, Switch } from "solid-js";
+import { createEffect, createResource, createSignal, Match, onMount, Show, Switch } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Eyebrow } from "@/components/primitives/Eyebrow";
@@ -12,6 +12,7 @@ import {
   type EnvelopeErrorCode,
   getContentKey,
 } from "@/lib/crypto";
+import { NoteEditor } from "./NoteEditor";
 import { UnreadableNote } from "./UnreadableNote";
 
 const textDecoder = new TextDecoder();
@@ -83,6 +84,10 @@ export function NoteReadView(props: Props) {
     if (!getContentKey()) props.onUnauthorized?.();
   });
 
+  const [mode, setMode] = createSignal<"read" | "edit">("read");
+  const [encryptError, setEncryptError] = createSignal<EnvelopeErrorCode | null>(null);
+  const [liveSnapshot, setLiveSnapshot] = createSignal<NoteSnapshot | null>(null);
+
   // Source returns null when there's no key — createResource treats null
   // as "don't fetch", which is exactly what we want here.
   const [resource, { refetch }] = createResource(() => {
@@ -123,8 +128,16 @@ export function NoteReadView(props: Props) {
           </Card>
         </Match>
 
-        <Match when={readError()?.kind === "decrypt_failed"}>
-          <UnreadableNote code={readError()!.code as EnvelopeErrorCode} onRetry={() => refetch()} />
+        <Match when={readError()?.kind === "decrypt_failed" || encryptError() !== null}>
+          <UnreadableNote
+            code={(encryptError() ?? readError()?.code) as EnvelopeErrorCode}
+            onRetry={() => {
+              setEncryptError(null);
+              setLiveSnapshot(null);
+              setMode("read");
+              refetch();
+            }}
+          />
         </Match>
 
         <Match when={readError()?.kind === "network"}>
@@ -142,19 +155,47 @@ export function NoteReadView(props: Props) {
         <Match when={resource()}>
           {(data) => (
             <article class="flex flex-col gap-4">
-              <header class="flex flex-col gap-2">
-                <Eyebrow>{data().snapshot.note_id}</Eyebrow>
-              </header>
-              <Card elevation="flat" class="flex flex-col gap-4">
-                <Show
-                  when={data().body.length > 0}
-                  fallback={<p class="italic text-fg-tertiary">(empty)</p>}
-                >
-                  <pre class="font-mono text-body text-fg whitespace-pre-wrap break-words m-0">
-                    {data().body}
-                  </pre>
+              <header class="flex items-center justify-between gap-2">
+                <Eyebrow>{(liveSnapshot() ?? data().snapshot).note_id}</Eyebrow>
+                <Show when={mode() === "read"}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setMode("edit")}
+                    data-testid="edit-toggle"
+                  >
+                    Edit
+                  </Button>
                 </Show>
-              </Card>
+              </header>
+              <Show
+                when={mode() === "edit"}
+                fallback={
+                  <Card elevation="flat" class="flex flex-col gap-4">
+                    <Show
+                      when={data().body.length > 0}
+                      fallback={<p class="italic text-fg-tertiary">(empty)</p>}
+                    >
+                      <pre class="font-mono text-body text-fg whitespace-pre-wrap break-words m-0">
+                        {data().body}
+                      </pre>
+                    </Show>
+                  </Card>
+                }
+              >
+                <NoteEditor
+                  initialSnapshot={liveSnapshot() ?? data().snapshot}
+                  initialBody={data().body}
+                  contentKey={getContentKey()!}
+                  onSaved={(s) => setLiveSnapshot(s)}
+                  onEncryptError={(code) => setEncryptError(code)}
+                  onConflictReload={() => {
+                    setLiveSnapshot(null);
+                    setMode("read");
+                    refetch();
+                  }}
+                />
+              </Show>
             </article>
           )}
         </Match>
