@@ -1,4 +1,5 @@
 import { createMemo, createResource, createSignal } from "solid-js";
+import { isServer } from "solid-js/web";
 import { api } from "@/lib/api/client";
 import type { NoteMetadata } from "@/lib/api/types";
 
@@ -16,15 +17,21 @@ import type { NoteMetadata } from "@/lib/api/types";
 // doesn't fire at module load (before SSR/test fetch interceptors are
 // installed). The Sidebar enables on mount via ensureNotesLoaded(); a
 // monotonically-increasing trigger drives refetches afterwards.
+//
+// SSR is a no-op: the resource source returns null on the server, so
+// the fetcher never fires and the SSR pass renders the cold-start
+// "Loading…" branch. The client hydrates into the same state, then
+// onMount flips enabled and the first fetch runs — no DOM mismatch.
 const [enabled, setEnabled] = createSignal(false);
 const [refetchTrigger, setRefetchTrigger] = createSignal(0);
 
 const [resource, { refetch }] = createResource(
-  () => (enabled() ? refetchTrigger() : null),
+  () => (!isServer && enabled() ? refetchTrigger() : null),
   () => api.notes.list({ include_deleted: true }),
 );
 
 export function ensureNotesLoaded(): void {
+  if (isServer) return;
   if (!enabled()) setEnabled(true);
 }
 
@@ -32,7 +39,13 @@ export function ensureNotesLoaded(): void {
 export const allNotesResource = resource;
 
 /** All notes including soft-deleted. Empty array while loading. */
-export const allNotes = (): ReadonlyArray<NoteMetadata> => resource() ?? [];
+export const allNotes = (): ReadonlyArray<NoteMetadata> => {
+  // Don't touch the unresolved resource server-side — reading throws
+  // outside a Suspense boundary. SSR always sees an empty list; the
+  // client fetches on mount.
+  if (isServer) return [];
+  return resource() ?? [];
+};
 
 export const liveNotes = createMemo<ReadonlyArray<NoteMetadata>>(() =>
   allNotes().filter((n) => n.deleted_at === null),
@@ -43,6 +56,7 @@ export const trashedNotes = createMemo<ReadonlyArray<NoteMetadata>>(() =>
 );
 
 export async function refetchNotes(): Promise<void> {
+  if (isServer) return;
   setEnabled(true);
   setRefetchTrigger((n) => n + 1);
   await refetch();

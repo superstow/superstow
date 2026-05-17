@@ -1,5 +1,5 @@
 import { A, useLocation } from "@solidjs/router";
-import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
@@ -39,7 +39,16 @@ type OpenMenu = {
  *   • Trashed note → Restore, Delete forever (two-click → purge).
  */
 export function Sidebar() {
-  ensureNotesLoaded();
+  // Defer the resource trigger to the client. SSR renders a static
+  // "Loading…" shell; the client takes over on mount.
+  //
+  // KNOWN BUG: hydration mismatch on signed-in routes when loaded
+  // fresh — server and client take different Match branches and the
+  // dev overlay screams. The page still works (after dismissing the
+  // overlay) but doubled DOM is wrong. Proper fix is to route
+  // signed-in surfaces through clientOnly() or disable SSR for them.
+  // Tracked as a follow-up.
+  onMount(() => ensureNotesLoaded());
   const notes = allNotesResource;
   const location = useLocation();
 
@@ -235,10 +244,10 @@ export function Sidebar() {
       </div>
       <div class="flex-1 overflow-y-auto px-2 py-2">
         <Switch>
-          <Match when={notes.loading && notes() === undefined}>
+          <Match when={notes.loading && allNotes().length === 0}>
             <p class="px-2 py-1 font-sans text-caption text-fg-tertiary">Loading…</p>
           </Match>
-          <Match when={notes.error && notes() === undefined}>
+          <Match when={notes.error && allNotes().length === 0}>
             <p class="px-2 py-1 font-sans text-caption text-danger">Failed to load notes.</p>
           </Match>
           <Match when={liveTop().length === 0 && trash().length === 0}>
