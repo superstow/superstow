@@ -3,13 +3,7 @@ import { createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch 
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import {
-  allNotes,
-  allNotesResource,
-  ensureNotesLoaded,
-  liveNotes,
-  refetchNotes,
-} from "@/lib/notes/store";
+import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { buildNoteTree, type TreeFolder, type TreeLeaf, type TreeNode } from "@/lib/notes/tree";
 import { validatePath } from "@/lib/notes/validate";
 
@@ -39,17 +33,28 @@ type OpenMenu = {
  *   • Trashed note → Restore, Delete forever (two-click → purge).
  */
 export function Sidebar() {
-  // Defer the resource trigger to the client. SSR renders a static
-  // "Loading…" shell; the client takes over on mount.
+  // Per-instance resource so it has an owner and registers against
+  // SolidStart's per-request context (module-scoped createResource
+  // breaks SSR via prepareResource throws). Mutations from anywhere
+  // call refetchNotes() and every mounted Sidebar refetches.
   //
-  // KNOWN BUG: hydration mismatch on signed-in routes when loaded
-  // fresh — server and client take different Match branches and the
-  // dev overlay screams. The page still works (after dismissing the
-  // overlay) but doubled DOM is wrong. Proper fix is to route
-  // signed-in surfaces through clientOnly() or disable SSR for them.
-  // Tracked as a follow-up.
-  onMount(() => ensureNotesLoaded());
-  const notes = allNotesResource;
+  // `enable()` is the SSR-safe gate: the source returns null until
+  // mount fires on the client, so server and client render identical
+  // initial DOM and hydration succeeds.
+  const store = createNotesStore();
+  const notes = store.resource;
+  const allNotes = store.allNotes;
+  const liveNotes = store.liveNotes;
+  // `hydrated` stays false on both server and during the client's
+  // initial render. That makes the SSR HTML and the hydrating client
+  // produce byte-identical "Loading…" content (no Switch branching),
+  // which lets hydration complete cleanly. Then onMount flips the
+  // flag and the reactive branches start evaluating.
+  const [hydrated, setHydrated] = createSignal(false);
+  onMount(() => {
+    setHydrated(true);
+    enableNotesOnClient();
+  });
   const location = useLocation();
 
   const activeNoteId = createMemo(() => {
@@ -146,7 +151,7 @@ export function Sidebar() {
           await api.notes.updateMetadata(note.note_id, { path: rewritten });
         }
       }
-      await refetchNotes();
+      refetchNotes();
     } catch (err) {
       setMutationError(messageFor(err, "Rename failed."));
     }
@@ -157,7 +162,7 @@ export function Sidebar() {
     setMutationError(null);
     try {
       await api.notes.delete(noteId);
-      await refetchNotes();
+      refetchNotes();
     } catch (err) {
       setMutationError(messageFor(err, "Delete failed."));
     }
@@ -167,7 +172,7 @@ export function Sidebar() {
     setMutationError(null);
     try {
       await api.notes.restore(noteId);
-      await refetchNotes();
+      refetchNotes();
     } catch (err) {
       setMutationError(messageFor(err, "Restore failed."));
     }
@@ -178,7 +183,7 @@ export function Sidebar() {
     setMutationError(null);
     try {
       await api.notes.purge(noteId);
-      await refetchNotes();
+      refetchNotes();
     } catch (err) {
       setMutationError(messageFor(err, "Delete forever failed."));
     }
@@ -243,46 +248,51 @@ export function Sidebar() {
         <span class="font-sans text-eyebrow text-fg-tertiary uppercase tracking-wider">Notes</span>
       </div>
       <div class="flex-1 overflow-y-auto px-2 py-2">
-        <Switch>
-          <Match when={notes.loading && allNotes().length === 0}>
-            <p class="px-2 py-1 font-sans text-caption text-fg-tertiary">Loading…</p>
-          </Match>
-          <Match when={notes.error && allNotes().length === 0}>
-            <p class="px-2 py-1 font-sans text-caption text-danger">Failed to load notes.</p>
-          </Match>
-          <Match when={liveTop().length === 0 && trash().length === 0}>
-            <p class="px-2 py-1 font-sans text-caption text-fg-tertiary italic">No notes yet.</p>
-          </Match>
-          <Match when={liveTop().length > 0 || trash().length > 0}>
-            <ul class="flex flex-col gap-0.5">
-              <For each={liveTop()}>
-                {(node) => (
-                  <TreeRow
-                    node={node}
-                    depth={0}
-                    activeNoteId={activeNoteId()}
-                    collapsed={collapsed()}
-                    onToggleFolder={toggleFolder}
-                    editing={editing()}
-                    onCommitRename={commitRename}
-                    onCancelRename={() => setEditing(null)}
+        <Show
+          when={hydrated()}
+          fallback={<p class="px-2 py-1 font-sans text-caption text-fg-tertiary">Loading…</p>}
+        >
+          <Switch>
+            <Match when={notes.loading && allNotes().length === 0}>
+              <p class="px-2 py-1 font-sans text-caption text-fg-tertiary">Loading…</p>
+            </Match>
+            <Match when={notes.error && allNotes().length === 0}>
+              <p class="px-2 py-1 font-sans text-caption text-danger">Failed to load notes.</p>
+            </Match>
+            <Match when={liveTop().length === 0 && trash().length === 0}>
+              <p class="px-2 py-1 font-sans text-caption text-fg-tertiary italic">No notes yet.</p>
+            </Match>
+            <Match when={liveTop().length > 0 || trash().length > 0}>
+              <ul class="flex flex-col gap-0.5">
+                <For each={liveTop()}>
+                  {(node) => (
+                    <TreeRow
+                      node={node}
+                      depth={0}
+                      activeNoteId={activeNoteId()}
+                      collapsed={collapsed()}
+                      onToggleFolder={toggleFolder}
+                      editing={editing()}
+                      onCommitRename={commitRename}
+                      onCancelRename={() => setEditing(null)}
+                      onOpenMenu={openMenu}
+                      inTrash={false}
+                    />
+                  )}
+                </For>
+                <Show when={trash().length > 0}>
+                  <TrashFolder
+                    items={trash()}
+                    collapsed={collapsed().has(TRASH_FOLDER_PATH)}
+                    onToggle={() => toggleFolder(TRASH_FOLDER_PATH)}
                     onOpenMenu={openMenu}
-                    inTrash={false}
+                    activeNoteId={activeNoteId()}
                   />
-                )}
-              </For>
-              <Show when={trash().length > 0}>
-                <TrashFolder
-                  items={trash()}
-                  collapsed={collapsed().has(TRASH_FOLDER_PATH)}
-                  onToggle={() => toggleFolder(TRASH_FOLDER_PATH)}
-                  onOpenMenu={openMenu}
-                  activeNoteId={activeNoteId()}
-                />
-              </Show>
-            </ul>
-          </Match>
-        </Switch>
+                </Show>
+              </ul>
+            </Match>
+          </Switch>
+        </Show>
         <Show when={mutationError()}>
           <p class="px-2 py-2 font-sans text-caption text-danger">{mutationError()}</p>
         </Show>

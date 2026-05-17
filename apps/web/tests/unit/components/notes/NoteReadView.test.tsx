@@ -9,6 +9,7 @@ import { NoteReadView } from "@/components/notes/NoteReadView";
 import { install } from "@/lib/api/mock/install";
 import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
 import { clearContentKey, deriveContentKey, setContentKey } from "@/lib/crypto";
+import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { clearBearer } from "@/lib/session";
 
 const originalFetch = globalThis.fetch;
@@ -19,6 +20,7 @@ beforeEach(async () => {
   clearBearer();
   clearContentKey();
   await install();
+  _resetNotesStoreForTests();
 });
 
 afterEach(() => {

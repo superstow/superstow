@@ -13,7 +13,7 @@ import { Card } from "@/components/primitives/Card";
 import { Eyebrow } from "@/components/primitives/Eyebrow";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { Frontmatter, NoteSnapshot, NoteType } from "@/lib/api/types";
+import type { NoteSnapshot } from "@/lib/api/types";
 import {
   adForSnapshot,
   decryptEnvelope,
@@ -21,7 +21,7 @@ import {
   type EnvelopeErrorCode,
   getContentKey,
 } from "@/lib/crypto";
-import { allNotes, refetchNotes } from "@/lib/notes/store";
+import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { NoteEditor } from "./NoteEditor";
 import { UnreadableNote } from "./UnreadableNote";
 
@@ -98,10 +98,14 @@ export function NoteReadView(props: Props) {
   const [encryptError, setEncryptError] = createSignal<EnvelopeErrorCode | null>(null);
   const [liveSnapshot, setLiveSnapshot] = createSignal<NoteSnapshot | null>(null);
 
-  // The note's metadata (type + frontmatter) lives in the shared notes
-  // store, not on the snapshot. Reactive read — when the sidebar
-  // refetches after a mutation, the editor's frontmatter form updates.
-  const metadata = createMemo(() => allNotes().find((n) => n.note_id === props.noteId) ?? null);
+  // The note's metadata (type + frontmatter) lives in the notes store.
+  // We mount our own resource here so this component reactively reads
+  // updates when the sidebar refetches via the shared trigger.
+  const notesStore = createNotesStore();
+  onMount(enableNotesOnClient);
+  const metadata = createMemo(
+    () => notesStore.allNotes().find((n) => n.note_id === props.noteId) ?? null,
+  );
 
   // Source returns null when there's no key — createResource treats null
   // as "don't fetch", which is exactly what we want here.

@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { api } from "@/lib/api/client";
 import { install } from "@/lib/api/mock/install";
-import { refetchNotes } from "@/lib/notes/store";
+import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { clearBearer } from "@/lib/session";
 
 function renderAt(path: string, component: () => JSX.Element) {
@@ -31,9 +31,9 @@ beforeEach(async () => {
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   clearBearer();
   await install();
-  // The shared notes resource was created at module load; flush it so
-  // each test sees a freshly-seeded store.
-  await refetchNotes();
+  // Reset module-scoped enabled/trigger so each test starts cold and
+  // doesn't see stale state from a prior test's mutations.
+  _resetNotesStoreForTests();
 });
 
 afterEach(() => {
@@ -131,7 +131,6 @@ describe("Sidebar", () => {
 
   it("surfaces a Trash pseudo-folder containing soft-deleted notes; restore returns them", async () => {
     await api.notes.delete("note-001");
-    await refetchNotes();
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByTestId("trash-folder")).toBeInTheDocument(), {
       timeout: 3000,
@@ -177,7 +176,6 @@ describe("Sidebar", () => {
 
   it("Delete forever requires two clicks and removes the note from the store", async () => {
     await api.notes.delete("note-002");
-    await refetchNotes();
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByTestId("trash-folder")).toBeInTheDocument(), {
       timeout: 3000,
