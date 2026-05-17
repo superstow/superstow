@@ -5,7 +5,7 @@ import { Card } from "@/components/primitives/Card";
 import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { Frontmatter, NoteSnapshot, NoteType } from "@/lib/api/types";
+import type { Frontmatter, NoteSnapshot, NoteStructure, NoteType } from "@/lib/api/types";
 import {
   adForSnapshot,
   EnvelopeError,
@@ -14,6 +14,7 @@ import {
 } from "@/lib/crypto";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
 import { createEditor, type EditorHandle } from "@/lib/editor/view";
+import { mergeStructure, sectionCount } from "@/lib/notes/sections";
 import { FrontmatterForm } from "./FrontmatterForm";
 
 const SAVE_DEBOUNCE_MS = 1500;
@@ -27,8 +28,12 @@ type Props = {
   noteType: NoteType;
   /** Current structured frontmatter. */
   frontmatter: Frontmatter;
+  /** Previous structure to merge against — preserves ids across edits. */
+  structure: NoteStructure | null;
   /** Persist a frontmatter / type change. The caller refetches afterward. */
   onMetadataChange?: (next: { type: NoteType; frontmatter: Frontmatter }) => Promise<void> | void;
+  /** Persist a recomputed structure (after-save). The caller refetches afterward. */
+  onStructureChange?: (next: NoteStructure) => Promise<void> | void;
   onSaved?: (snapshot: NoteSnapshot) => void;
   onEncryptError?: (code: EnvelopeErrorCode) => void;
   onConflictReload?: () => void;
@@ -100,6 +105,11 @@ export function NoteEditor(props: Props) {
       currentSnapshotId = updated.snapshot_id;
       setState("saved");
       props.onSaved?.(updated);
+      // Recompute section/paragraph structure against the saved markdown
+      // and persist via the metadata channel. Stable ids survive heading
+      // renames and paragraph reorders (see lib/notes/sections).
+      const nextStructure = mergeStructure(props.structure, markdown);
+      void props.onStructureChange?.(nextStructure);
     } catch (err) {
       if (unmounted) return;
       if (err instanceof ApiErrorResponse && err.code === "conflict") {
@@ -189,6 +199,14 @@ export function NoteEditor(props: Props) {
       />
 
       <Card elevation="flat" class="flex flex-col gap-3">
+        <Show when={sectionCount(props.structure) > 0}>
+          <span
+            class="font-sans text-eyebrow text-fg-tertiary uppercase tracking-wider"
+            data-testid="section-count"
+          >
+            § {sectionCount(props.structure)} sections
+          </span>
+        </Show>
         <div
           ref={containerRef}
           class="mondview-editor font-mono text-body text-fg min-h-[12rem] outline-none focus:outline-none"

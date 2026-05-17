@@ -72,6 +72,7 @@ describe("NoteEditor", () => {
         contentKey={CONTENT_KEY}
         noteType="capture"
         frontmatter={{}}
+        structure={null}
       />
     ));
 
@@ -103,6 +104,7 @@ describe("NoteEditor", () => {
         contentKey={CONTENT_KEY}
         noteType="capture"
         frontmatter={{}}
+        structure={null}
       />
     ));
 
@@ -129,6 +131,7 @@ describe("NoteEditor", () => {
         contentKey={CONTENT_KEY}
         noteType="capture"
         frontmatter={{}}
+        structure={null}
         onConflictReload={onConflictReload}
       />
     ));

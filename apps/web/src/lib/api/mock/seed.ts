@@ -150,6 +150,7 @@ export async function seed(): Promise<void> {
       title_ciphertext: placeholderCiphertext(spec.title),
       path: spec.path,
       frontmatter: spec.frontmatter ?? {},
+      structure: null,
       created_at: now,
       updated_at: now,
       deleted_at: null,

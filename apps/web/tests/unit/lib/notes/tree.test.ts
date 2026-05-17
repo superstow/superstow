@@ -14,6 +14,7 @@ function note(partial: Partial<NoteMetadata> & { note_id: string }): NoteMetadat
     title_ciphertext: "x",
     path: partial.path ?? null,
     frontmatter: partial.frontmatter ?? {},
+    structure: partial.structure ?? null,
     created_at: "2026-05-17T00:00:00Z",
     updated_at: "2026-05-17T00:00:00Z",
     deleted_at: partial.deleted_at ?? null,

@@ -204,6 +204,7 @@ export function NoteReadView(props: Props) {
                   contentKey={getContentKey()!}
                   noteType={metadata()?.type ?? "capture"}
                   frontmatter={metadata()?.frontmatter ?? {}}
+                  structure={metadata()?.structure ?? null}
                   onMetadataChange={async (next) => {
                     try {
                       await api.notes.updateMetadata(props.noteId, {
@@ -215,6 +216,14 @@ export function NoteReadView(props: Props) {
                       // Surface via the next render's metadata() returning stale —
                       // the sidebar's mutation error has its own channel; the
                       // editor stays editable. Real backend will surface this.
+                    }
+                  }}
+                  onStructureChange={async (next) => {
+                    try {
+                      await api.notes.updateMetadata(props.noteId, { structure: next });
+                      await refetchNotes();
+                    } catch {
+                      // Best-effort; structure recomputes on the next save.
                     }
                   }}
                   onSaved={(s) => setLiveSnapshot(s)}

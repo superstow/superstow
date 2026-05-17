@@ -90,12 +90,36 @@ export type NoteType = "capture" | "decision" | "project" | "reference" | "compo
 export type FrontmatterValue = string | number | boolean | null | ReadonlyArray<string>;
 export type Frontmatter = Readonly<Record<string, FrontmatterValue>>;
 
+/**
+ * Stable structural identity for the op-log. Captures section + paragraph
+ * IDs so renames/reorders don't lose track of what's what. Heading text
+ * lives on the wire (routing-visible, same posture as path/frontmatter);
+ * paragraph bodies are hashed-only here — the ciphertext on the snapshot
+ * is the source of truth for their contents.
+ */
+export type NoteParagraphStructure = {
+  readonly id: string;
+  readonly content_hash: string;
+};
+
+export type NoteSectionStructure = {
+  readonly id: string;
+  readonly heading: string;
+  readonly paragraphs: ReadonlyArray<NoteParagraphStructure>;
+};
+
+export type NoteStructure = {
+  readonly sections: ReadonlyArray<NoteSectionStructure>;
+};
+
 export type NoteMetadata = {
   readonly note_id: string;
   readonly type: NoteType;
   readonly title_ciphertext: string; // titles are encrypted too
   readonly path: string | null; // virtual path from frontmatter
   readonly frontmatter: Frontmatter; // type-specific structured fields
+  /** Stable section + paragraph identity for the op-log (Slice E). */
+  readonly structure: NoteStructure | null;
   readonly created_at: string;
   readonly updated_at: string;
   readonly deleted_at: string | null;
@@ -137,6 +161,7 @@ export type NoteMetadataPatchRequest = {
   readonly path?: string | null;
   readonly type?: NoteType;
   readonly frontmatter?: Frontmatter;
+  readonly structure?: NoteStructure | null;
 };
 
 export type NotePatchRequest = {
