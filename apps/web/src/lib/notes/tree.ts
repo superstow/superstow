@@ -27,6 +27,8 @@ export type TreeLeaf = {
   readonly note_id: string;
   readonly name: string;
   readonly type: NoteMetadata["type"];
+  /** Original `NoteMetadata.path`, copied through so callers can rename. */
+  readonly path: string | null;
 };
 
 /** Bucket name for notes whose `path` is null or empty. */
@@ -91,6 +93,7 @@ function addLeaf(parent: MutFolder, note: NoteMetadata) {
     note_id: note.note_id,
     name: displayName(note),
     type: note.type,
+    path: note.path,
   });
 }
 

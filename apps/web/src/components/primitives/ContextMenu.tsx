@@ -1,0 +1,139 @@
+import { For, onCleanup, onMount } from "solid-js";
+import { Portal } from "solid-js/web";
+
+export type ContextMenuItem = {
+  label: string;
+  /** Optional Lucide icon class, e.g. `i-lucide-pencil`. */
+  icon?: string;
+  /** Render in danger style (red). Useful for delete actions. */
+  danger?: boolean;
+  /** Disable the item. */
+  disabled?: boolean;
+  onSelect: () => void;
+};
+
+type Props = {
+  /** Screen-coordinate anchor. The menu's top-left aligns here, clamped to viewport. */
+  x: number;
+  y: number;
+  items: ReadonlyArray<ContextMenuItem>;
+  onClose: () => void;
+};
+
+const MENU_MIN_WIDTH = 180;
+
+/**
+ * Lightweight popover menu. Portalled to <body> so it isn't clipped
+ * by ancestor `overflow` (the sidebar's scroll container, in our case).
+ * Escape and click-outside close it; selecting an item runs onSelect
+ * and then closes. Initial focus lands on the first non-disabled item;
+ * Arrow keys move focus.
+ *
+ * No focus-trap-on-tab — the menu is transient and Tab simply moves
+ * past it. This matches platform context menus.
+ */
+export function ContextMenu(props: Props) {
+  let containerRef: HTMLDivElement | undefined;
+
+  function close() {
+    props.onClose();
+  }
+
+  function activate(item: ContextMenuItem) {
+    if (item.disabled) return;
+    item.onSelect();
+    close();
+  }
+
+  function onKeyDown(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      moveFocus(e.key === "ArrowDown" ? 1 : -1);
+    }
+  }
+
+  function moveFocus(delta: 1 | -1) {
+    if (!containerRef) return;
+    const btns = Array.from(
+      containerRef.querySelectorAll<HTMLButtonElement>("button:not([disabled])"),
+    );
+    if (btns.length === 0) return;
+    const active = document.activeElement;
+    const idx = btns.findIndex((b) => b === active);
+    const next = btns[((idx === -1 ? 0 : idx) + delta + btns.length) % btns.length]!;
+    next.focus();
+  }
+
+  function onPointerDownOutside(e: PointerEvent) {
+    if (!containerRef) return;
+    if (e.target instanceof Node && !containerRef.contains(e.target)) close();
+  }
+
+  onMount(() => {
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDownOutside, true);
+    // Defer focus to the next microtask so the menu has mounted.
+    queueMicrotask(() => {
+      const first = containerRef?.querySelector<HTMLButtonElement>("button:not([disabled])");
+      first?.focus();
+    });
+  });
+
+  onCleanup(() => {
+    document.removeEventListener("keydown", onKeyDown);
+    document.removeEventListener("pointerdown", onPointerDownOutside, true);
+  });
+
+  // Clamp position so the menu stays inside the viewport.
+  function pos(): { left: string; top: string } {
+    if (typeof window === "undefined") return { left: `${props.x}px`, top: `${props.y}px` };
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const estW = MENU_MIN_WIDTH;
+    const estH = Math.min(40 * props.items.length + 8, 320);
+    const left = Math.min(props.x, vw - estW - 8);
+    const top = Math.min(props.y, vh - estH - 8);
+    return { left: `${Math.max(8, left)}px`, top: `${Math.max(8, top)}px` };
+  }
+
+  return (
+    <Portal>
+      <div
+        ref={containerRef}
+        role="menu"
+        aria-orientation="vertical"
+        class="fixed z-50 min-w-[180px] rounded-md border border-hairline-2 bg-surface shadow-lg py-1"
+        style={pos()}
+        data-testid="context-menu"
+      >
+        <For each={props.items}>
+          {(item) => (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={item.disabled}
+              onClick={() => activate(item)}
+              class="flex items-center gap-2 w-full px-3 py-1.5 font-sans text-caption text-left disabled:opacity-50 disabled:cursor-not-allowed enabled:hover:bg-page focus:outline-none focus:bg-page"
+              classList={{
+                "text-danger": !!item.danger,
+                "text-fg": !item.danger,
+              }}
+            >
+              {item.icon ? (
+                <span aria-hidden="true" class={`w-3.5 h-3.5 shrink-0 ${item.icon}`} />
+              ) : (
+                <span aria-hidden="true" class="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span class="truncate">{item.label}</span>
+            </button>
+          )}
+        </For>
+      </div>
+    </Portal>
+  );
+}

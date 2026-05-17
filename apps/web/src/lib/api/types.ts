@@ -117,6 +117,16 @@ export type NoteCreateRequest = {
   readonly initial_ops: ReadonlyArray<Omit<Op, "op_id" | "created_at" | "note_id">>;
 };
 
+/**
+ * Metadata-only mutation. Used by the explorer for rename / move. The
+ * server doesn't parse frontmatter from ciphertext, so the client tells
+ * the server the new path explicitly. Type is also mutable later (Slice
+ * D) and slotted here pre-emptively.
+ */
+export type NoteMetadataPatchRequest = {
+  readonly path?: string | null;
+};
+
 export type NotePatchRequest = {
   /**
    * Client-supplied. The AD bound into the ciphertext envelope is built

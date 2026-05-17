@@ -120,6 +120,20 @@ describe("mock API — notes", () => {
       }),
     ).rejects.toMatchObject({ code: "conflict" });
   });
+
+  it("updates note metadata via PATCH /notes/:id/metadata", async () => {
+    const updated = await api.notes.updateMetadata("note-001", { path: "inbox/today" });
+    expect(updated.note_id).toBe("note-001");
+    expect(updated.path).toBe("inbox/today");
+    const list = await api.notes.list();
+    expect(list.find((n) => n.note_id === "note-001")?.path).toBe("inbox/today");
+  });
+
+  it("returns 404 when patching metadata of an unknown note", async () => {
+    await expect(
+      api.notes.updateMetadata("note-missing", { path: "anywhere" }),
+    ).rejects.toMatchObject({ code: "not_found" });
+  });
 });
 
 describe("mock API — proposals & pairings", () => {

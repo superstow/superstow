@@ -20,6 +20,7 @@ import type {
   McpPairing,
   NoteCreateRequest,
   NoteMetadata,
+  NoteMetadataPatchRequest,
   NotePatchRequest,
   NoteSnapshot,
   Op,
@@ -97,6 +98,8 @@ export const api = {
     create: (body: NoteCreateRequest) => request<NoteMetadata>("POST", "/notes", body),
     patch: (noteId: string, body: NotePatchRequest) =>
       request<NoteSnapshot>("PATCH", `/notes/${noteId}`, body),
+    updateMetadata: (noteId: string, body: NoteMetadataPatchRequest) =>
+      request<NoteMetadata>("PATCH", `/notes/${noteId}/metadata`, body),
     opsSince: (noteId: string, since: string) =>
       request<ReadonlyArray<Op>>("GET", `/notes/${noteId}/ops?since=${encodeURIComponent(since)}`),
     delete: (noteId: string) => request<void>("DELETE", `/notes/${noteId}`),

@@ -30,6 +30,7 @@ import type {
   McpPairing,
   NoteCreateRequest,
   NoteMetadata,
+  NoteMetadataPatchRequest,
   NotePatchRequest,
   NoteSnapshot,
   Op,
@@ -348,6 +349,20 @@ const handleNoteDelete = withAuth(async (_session, _req, noteId: string) => {
   return noContent();
 });
 
+const handleNoteMetadataPatch = withAuth(async (_session, req, noteId: string) => {
+  const meta = store.notes.get(noteId);
+  if (!meta) return error(404, "not_found", "note not found");
+  if (meta.deleted_at !== null) return error(404, "not_found", "note is deleted");
+  const body = (await req.json()) as NoteMetadataPatchRequest;
+  const updated = {
+    ...meta,
+    ...(body.path !== undefined ? { path: body.path } : {}),
+    updated_at: now(),
+  };
+  store.notes.set(noteId, updated);
+  return ok(updated);
+});
+
 /* ─────────────────────── Proposals ─────────────────────── */
 
 const handleProposalsList = withAuth(async (_session, _req, statusFilter: string | null) => {
@@ -501,6 +516,11 @@ const routes: Route[] = [
     method: "PATCH",
     pattern: /^\/api\/v1\/notes\/([^/]+)$/,
     handle: (req, m) => handleNotePatch(req, m[1]!),
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/api\/v1\/notes\/([^/]+)\/metadata$/,
+    handle: (req, m) => handleNoteMetadataPatch(req, m[1]!),
   },
   {
     method: "GET",
