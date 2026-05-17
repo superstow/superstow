@@ -1,10 +1,19 @@
-import { createEffect, createResource, createSignal, Match, onMount, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createResource,
+  createSignal,
+  Match,
+  onMount,
+  Show,
+  Switch,
+} from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Eyebrow } from "@/components/primitives/Eyebrow";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { NoteSnapshot } from "@/lib/api/types";
+import type { Frontmatter, NoteSnapshot, NoteType } from "@/lib/api/types";
 import {
   adForSnapshot,
   decryptEnvelope,
@@ -12,6 +21,7 @@ import {
   type EnvelopeErrorCode,
   getContentKey,
 } from "@/lib/crypto";
+import { allNotes, refetchNotes } from "@/lib/notes/store";
 import { NoteEditor } from "./NoteEditor";
 import { UnreadableNote } from "./UnreadableNote";
 
@@ -87,6 +97,11 @@ export function NoteReadView(props: Props) {
   const [mode, setMode] = createSignal<"read" | "edit">("read");
   const [encryptError, setEncryptError] = createSignal<EnvelopeErrorCode | null>(null);
   const [liveSnapshot, setLiveSnapshot] = createSignal<NoteSnapshot | null>(null);
+
+  // The note's metadata (type + frontmatter) lives in the shared notes
+  // store, not on the snapshot. Reactive read — when the sidebar
+  // refetches after a mutation, the editor's frontmatter form updates.
+  const metadata = createMemo(() => allNotes().find((n) => n.note_id === props.noteId) ?? null);
 
   // Source returns null when there's no key — createResource treats null
   // as "don't fetch", which is exactly what we want here.
@@ -187,6 +202,21 @@ export function NoteReadView(props: Props) {
                   initialSnapshot={liveSnapshot() ?? data().snapshot}
                   initialBody={data().body}
                   contentKey={getContentKey()!}
+                  noteType={metadata()?.type ?? "capture"}
+                  frontmatter={metadata()?.frontmatter ?? {}}
+                  onMetadataChange={async (next) => {
+                    try {
+                      await api.notes.updateMetadata(props.noteId, {
+                        type: next.type,
+                        frontmatter: next.frontmatter,
+                      });
+                      await refetchNotes();
+                    } catch {
+                      // Surface via the next render's metadata() returning stale —
+                      // the sidebar's mutation error has its own channel; the
+                      // editor stays editable. Real backend will surface this.
+                    }
+                  }}
                   onSaved={(s) => setLiveSnapshot(s)}
                   onEncryptError={(code) => setEncryptError(code)}
                   onConflictReload={() => {

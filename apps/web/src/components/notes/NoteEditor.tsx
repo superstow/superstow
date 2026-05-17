@@ -5,7 +5,7 @@ import { Card } from "@/components/primitives/Card";
 import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { NoteSnapshot } from "@/lib/api/types";
+import type { Frontmatter, NoteSnapshot, NoteType } from "@/lib/api/types";
 import {
   adForSnapshot,
   EnvelopeError,
@@ -14,6 +14,7 @@ import {
 } from "@/lib/crypto";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
 import { createEditor, type EditorHandle } from "@/lib/editor/view";
+import { FrontmatterForm } from "./FrontmatterForm";
 
 const SAVE_DEBOUNCE_MS = 1500;
 const textEncoder = new TextEncoder();
@@ -22,6 +23,12 @@ type Props = {
   initialSnapshot: NoteSnapshot;
   initialBody: string;
   contentKey: Uint8Array;
+  /** Note type from the metadata record. Drives the frontmatter form. */
+  noteType: NoteType;
+  /** Current structured frontmatter. */
+  frontmatter: Frontmatter;
+  /** Persist a frontmatter / type change. The caller refetches afterward. */
+  onMetadataChange?: (next: { type: NoteType; frontmatter: Frontmatter }) => Promise<void> | void;
   onSaved?: (snapshot: NoteSnapshot) => void;
   onEncryptError?: (code: EnvelopeErrorCode) => void;
   onConflictReload?: () => void;
@@ -172,6 +179,14 @@ export function NoteEditor(props: Props) {
           </div>
         </Card>
       </Show>
+
+      <FrontmatterForm
+        type={props.noteType}
+        frontmatter={props.frontmatter}
+        onChange={(next) => {
+          void props.onMetadataChange?.(next);
+        }}
+      />
 
       <Card elevation="flat" class="flex flex-col gap-3">
         <div

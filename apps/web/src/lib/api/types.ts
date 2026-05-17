@@ -81,11 +81,21 @@ export type AuthLoginResponse = {
 
 export type NoteType = "capture" | "decision" | "project" | "reference" | "composer";
 
+/**
+ * Per-type structured frontmatter. Plain JSON values only (string,
+ * number, boolean, null, or arrays of strings); nested structures stay
+ * out of v1 to keep schemas predictable. Routing-visible metadata, not
+ * encrypted — same posture as `path`.
+ */
+export type FrontmatterValue = string | number | boolean | null | ReadonlyArray<string>;
+export type Frontmatter = Readonly<Record<string, FrontmatterValue>>;
+
 export type NoteMetadata = {
   readonly note_id: string;
   readonly type: NoteType;
   readonly title_ciphertext: string; // titles are encrypted too
   readonly path: string | null; // virtual path from frontmatter
+  readonly frontmatter: Frontmatter; // type-specific structured fields
   readonly created_at: string;
   readonly updated_at: string;
   readonly deleted_at: string | null;
@@ -125,6 +135,8 @@ export type NoteCreateRequest = {
  */
 export type NoteMetadataPatchRequest = {
   readonly path?: string | null;
+  readonly type?: NoteType;
+  readonly frontmatter?: Frontmatter;
 };
 
 export type NotePatchRequest = {

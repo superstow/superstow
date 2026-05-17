@@ -288,6 +288,7 @@ const handleNoteCreate = withAuth(async (_session, req) => {
     type: body.type,
     title_ciphertext: "",
     path: null,
+    frontmatter: {},
     created_at: createdAt,
     updated_at: createdAt,
     deleted_at: null,
@@ -374,6 +375,8 @@ const handleNoteMetadataPatch = withAuth(async (_session, req, noteId: string) =
   const updated = {
     ...meta,
     ...(body.path !== undefined ? { path: body.path } : {}),
+    ...(body.type !== undefined ? { type: body.type } : {}),
+    ...(body.frontmatter !== undefined ? { frontmatter: body.frontmatter } : {}),
     updated_at: now(),
   };
   store.notes.set(noteId, updated);

@@ -66,7 +66,13 @@ describe("NoteEditor", () => {
     });
 
     render(() => (
-      <NoteEditor initialSnapshot={makeSnapshot()} initialBody="Hello" contentKey={CONTENT_KEY} />
+      <NoteEditor
+        initialSnapshot={makeSnapshot()}
+        initialBody="Hello"
+        contentKey={CONTENT_KEY}
+        noteType="capture"
+        frontmatter={{}}
+      />
     ));
 
     typeInEditor(" world");
@@ -91,7 +97,13 @@ describe("NoteEditor", () => {
     });
 
     render(() => (
-      <NoteEditor initialSnapshot={makeSnapshot()} initialBody="a" contentKey={CONTENT_KEY} />
+      <NoteEditor
+        initialSnapshot={makeSnapshot()}
+        initialBody="a"
+        contentKey={CONTENT_KEY}
+        noteType="capture"
+        frontmatter={{}}
+      />
     ));
 
     typeInEditor("b");
@@ -115,6 +127,8 @@ describe("NoteEditor", () => {
         initialSnapshot={makeSnapshot()}
         initialBody="Hello"
         contentKey={CONTENT_KEY}
+        noteType="capture"
+        frontmatter={{}}
         onConflictReload={onConflictReload}
       />
     ));

@@ -102,24 +102,37 @@ export async function seed(): Promise<void> {
     bearer_token: "mock-other-session-token",
   });
 
-  const noteSpecs = [
+  const noteSpecs: ReadonlyArray<{
+    note_id: string;
+    type: "capture" | "decision" | "project" | "reference";
+    title: string;
+    path: string;
+    frontmatter?: Record<string, string | number | boolean | null | ReadonlyArray<string>>;
+  }> = [
     {
       note_id: "note-001",
-      type: "capture" as const,
+      type: "capture",
       title: "First capture",
       path: "captures/2026-05-16",
+      frontmatter: { captured_at: "2026-05-16", source: "browser" },
     },
     {
       note_id: "note-002",
-      type: "decision" as const,
+      type: "decision",
       title: "Mock-layer pattern",
       path: "decisions/mock-layer",
+      frontmatter: {
+        status: "accepted",
+        decided_at: "2026-05-16",
+        deciders: ["maintainer"],
+      },
     },
     {
       note_id: "note-003",
-      type: "project" as const,
+      type: "project",
       title: "Mondview MVP",
       path: "projects/mondview-mvp",
+      frontmatter: { status: "active", owner: "maintainer", due: "2026-09-01" },
     },
   ];
 
@@ -136,6 +149,7 @@ export async function seed(): Promise<void> {
       // editor that produces titles.
       title_ciphertext: placeholderCiphertext(spec.title),
       path: spec.path,
+      frontmatter: spec.frontmatter ?? {},
       created_at: now,
       updated_at: now,
       deleted_at: null,
