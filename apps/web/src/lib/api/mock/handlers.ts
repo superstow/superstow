@@ -406,6 +406,21 @@ const handleNoteMetadataPatch = withAuth(async (_session, req, noteId: string) =
 
 /* ─────────────────────── Proposals ─────────────────────── */
 
+/**
+ * Ownership invariant deferred to the backend pass.
+ *
+ * All four mock handlers below (`list`, `accept`, `reject`, `dismiss`,
+ * `undo`) accept any proposal id without verifying that the proposal's
+ * pairing belongs to the authed session's account. The single-account
+ * seed makes this invisible, but in a multi-tenant deployment the real
+ * Rust backend MUST resolve `proposal.pairing_id → pairing.account_id`
+ * and reject (404) when it doesn't match `session.account_id`.
+ *
+ * Also pending for the backend pass: per-pairing rate limits on
+ * resolution endpoints. `undo` in particular is unbounded today —
+ * idempotent on the mock, but a tight loop against a real server would
+ * be free CPU. Wire the same rate-limit infra the MCP path uses.
+ */
 const handleProposalsList = withAuth(async (_session, _req, statusFilter: string | null) => {
   let proposals = [...store.proposals.values()];
   if (statusFilter === "pending") {

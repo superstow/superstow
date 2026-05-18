@@ -7,11 +7,11 @@ import type { DecryptedProposal } from "./proposal-data";
 type Props = {
   item: DecryptedProposal;
   /**
-   * When omitted (or all callbacks are undefined), the card renders
-   * read-only — used by the history view. When set, the action row
-   * renders with Accept / Discard buttons. View-diff lands with the
-   * edit-first slice.
+   * "actionable" renders the action row (Accept + Discard); "readonly"
+   * suppresses it (history view). View-diff lands with the edit-first
+   * slice and will introduce a third mode.
    */
+  mode?: "actionable" | "readonly";
   onAccept?: (id: string) => void;
   onDiscard?: (id: string) => void;
   /** When true, this card's action handlers are mid-flight. */
@@ -67,8 +67,11 @@ export function ProposalCard(props: Props) {
         </Show>
       </p>
 
-      <Show when={props.onAccept || props.onDiscard}>
+      <Show when={(props.mode ?? "actionable") === "actionable"}>
         <div class="flex justify-end gap-2 pt-2 border-t border-hairline-3">
+          {/* Discard stays enabled even when the body can't be decrypted:
+              the more common case is "I want this gone" — undecryptable
+              proposals shouldn't be stranded in the queue. */}
           <Show when={props.onDiscard}>
             <Button
               variant="ghost"
@@ -80,14 +83,25 @@ export function ProposalCard(props: Props) {
             </Button>
           </Show>
           <Show when={props.onAccept}>
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={props.busy || props.item.body === null}
-              onClick={() => props.onAccept?.(props.item.proposal.proposal_id)}
-            >
-              Accept
-            </Button>
+            {(() => {
+              const cannotAccept = () => props.item.body === null;
+              const disabledTitle = () =>
+                cannotAccept()
+                  ? "Can't accept a proposal whose body failed to decrypt."
+                  : undefined;
+              return (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={props.busy || cannotAccept()}
+                  aria-disabled={props.busy || cannotAccept() ? "true" : undefined}
+                  title={disabledTitle()}
+                  onClick={() => props.onAccept?.(props.item.proposal.proposal_id)}
+                >
+                  Accept
+                </Button>
+              );
+            })()}
           </Show>
         </div>
       </Show>

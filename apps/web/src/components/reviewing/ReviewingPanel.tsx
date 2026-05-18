@@ -1,13 +1,5 @@
-import {
-  createMemo,
-  createResource,
-  createSignal,
-  For,
-  Match,
-  onMount,
-  Show,
-  Switch,
-} from "solid-js";
+import { createMemo, createResource, For, Match, onMount, Show, Switch } from "solid-js";
+import { createStore } from "solid-js/store";
 import { Card } from "@/components/primitives/Card";
 import { Eyebrow } from "@/components/primitives/Eyebrow";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
@@ -49,13 +41,14 @@ async function loadProposals(args: {
 }
 
 export function ReviewingPanel(props: Props) {
-  const view = () => props.view ?? "pending";
-  const isHistory = () => view() === "history";
-  const heading = () => (isHistory() ? "History" : "Pending review");
-  const subtitle = () =>
+  const view = createMemo(() => props.view ?? "pending");
+  const isHistory = createMemo(() => view() === "history");
+  const heading = createMemo(() => (isHistory() ? "History" : "Pending review"));
+  const subtitle = createMemo(() =>
     isHistory()
       ? "Proposals you've accepted, rejected, or dismissed."
-      : "Proposals from paired MCP clients waiting on your review.";
+      : "Proposals from paired MCP clients waiting on your review.",
+  );
 
   onMount(() => {
     if (!getContentKey()) props.onUnauthorized?.();
@@ -67,39 +60,35 @@ export function ReviewingPanel(props: Props) {
     return { status: isHistory() ? "resolved" : "pending", key } as const;
   }, loadProposals);
 
-  // Proposals whose optimistic action is in flight or queued for undo.
-  // Hides them from the rendered list without waiting for the next
-  // refetch — the undo toast can still restore them.
-  const [hidden, setHidden] = createSignal(new Set<string>());
-  const [busyIds, setBusyIds] = createSignal(new Set<string>());
+  // Per-proposal optimistic + busy flags. `createStore` gives O(1)
+  // fine-grained reactivity — toggling one id doesn't invalidate other
+  // cards' busy reads. `hidden` covers both optimistically-hidden cards
+  // (action in flight or pending toast auto-dismiss) and undo-restored
+  // ones once the refetch lands.
+  const [hidden, setHidden] = createStore<Record<string, boolean>>({});
+  const [busy, setBusy] = createStore<Record<string, boolean>>({});
   const toasts = createToastStack();
 
-  function hide(id: string) {
-    setHidden((prev) => new Set(prev).add(id));
-  }
-  function reveal(id: string) {
-    setHidden((prev) => {
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
-  }
-  function setBusy(id: string, on: boolean) {
-    setBusyIds((prev) => {
-      const next = new Set(prev);
-      if (on) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  }
-
-  async function commitAction(
+  /**
+   * Run an optimistic action with a 10-second undo affordance.
+   *
+   * Timing note: the toast is pushed *after* the API resolves. On a
+   * slow network the card hides for the duration of the request with
+   * no toast visible — the undo window starts counting from server-ack
+   * rather than user-click. Spec-wise this is slightly off (the user
+   * arguably expects the timer to start when they click), but the
+   * alternative (push-toast-then-rollback-on-error) introduces a
+   * window where Undo can be clicked before the action has reached
+   * the server, which needs careful cancellation. Revisit when
+   * real-world latency makes the gap visible.
+   */
+  async function runActionWithUndo(
     proposalId: string,
     label: string,
     fn: () => Promise<unknown>,
   ): Promise<void> {
     setBusy(proposalId, true);
-    hide(proposalId);
+    setHidden(proposalId, true);
     try {
       await fn();
       toasts.push({
@@ -109,7 +98,7 @@ export function ReviewingPanel(props: Props) {
         action: { label: "Undo", onAct: () => void undoAction(proposalId) },
       });
     } catch (err) {
-      reveal(proposalId);
+      setHidden(proposalId, false);
       const msg =
         err instanceof ApiErrorResponse
           ? err.message
@@ -127,7 +116,7 @@ export function ReviewingPanel(props: Props) {
     try {
       await api.proposals.undo(proposalId);
       await refetch();
-      reveal(proposalId);
+      setHidden(proposalId, false);
     } catch (err) {
       const msg =
         err instanceof ApiErrorResponse
@@ -142,17 +131,16 @@ export function ReviewingPanel(props: Props) {
   }
 
   function onAccept(proposalId: string) {
-    void commitAction(proposalId, "Accepted.", () => api.proposals.accept(proposalId, {}));
+    void runActionWithUndo(proposalId, "Accepted.", () => api.proposals.accept(proposalId, {}));
   }
 
   function onDiscard(proposalId: string) {
-    void commitAction(proposalId, "Discarded.", () => api.proposals.dismiss(proposalId));
+    void runActionWithUndo(proposalId, "Discarded.", () => api.proposals.dismiss(proposalId));
   }
 
   const visibleItems = createMemo(() => {
     const items = resource() ?? [];
-    const h = hidden();
-    return items.filter((item) => !h.has(item.proposal.proposal_id));
+    return items.filter((item) => !hidden[item.proposal.proposal_id]);
   });
 
   const loadError = createMemo<LoadError | null>(() => {
@@ -191,9 +179,10 @@ export function ReviewingPanel(props: Props) {
                   <li>
                     <ProposalCard
                       item={item}
+                      mode={isHistory() ? "readonly" : "actionable"}
                       onAccept={isHistory() ? undefined : onAccept}
                       onDiscard={isHistory() ? undefined : onDiscard}
-                      busy={busyIds().has(item.proposal.proposal_id)}
+                      busy={busy[item.proposal.proposal_id]}
                     />
                   </li>
                 )}

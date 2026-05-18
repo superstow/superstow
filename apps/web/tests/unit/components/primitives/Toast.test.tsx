@@ -76,6 +76,27 @@ describe("ToastStack", () => {
     vi.advanceTimersByTime(60_000);
     expect(onDismiss).not.toHaveBeenCalled();
   });
+
+  it("renders multiple toasts and dismisses them independently", () => {
+    const onDismiss = vi.fn();
+    render(() => (
+      <ToastStack
+        toasts={[
+          { id: "a", message: "Alpha", durationMs: Infinity },
+          { id: "b", message: "Bravo", durationMs: Infinity },
+        ]}
+        onDismiss={onDismiss}
+      />
+    ));
+    const dismisses = screen.getAllByRole("button", { name: /Dismiss/ });
+    expect(dismisses.length).toBe(2);
+    expect(screen.getByText("Alpha")).toBeInTheDocument();
+    expect(screen.getByText("Bravo")).toBeInTheDocument();
+    // Click the second dismiss button — that one should fire for "b".
+    dismisses[1]?.click();
+    expect(onDismiss).toHaveBeenCalledWith("b");
+    expect(onDismiss).not.toHaveBeenCalledWith("a");
+  });
 });
 
 describe("createToastStack controller", () => {

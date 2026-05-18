@@ -21,7 +21,7 @@ export type ToastItem = {
   /** Auto-dismiss timeout in ms. Default 5000. Use Infinity to pin. */
   readonly durationMs?: number;
   /** Visual tone. Default "neutral". */
-  readonly tone?: "neutral" | "success" | "danger";
+  readonly tone?: "neutral" | "danger";
 };
 
 type Props = {
@@ -31,7 +31,6 @@ type Props = {
 
 const TONE_CLASS: Record<NonNullable<ToastItem["tone"]>, string> = {
   neutral: "border-hairline-1 bg-surface text-fg",
-  success: "border-success bg-surface text-fg",
   danger: "border-danger bg-surface text-fg",
 };
 
@@ -82,6 +81,11 @@ function ToastView(props: ViewProps) {
     timeoutId = null;
   }
 
+  // Background tabs throttle both `setInterval` and `setTimeout` (usually
+  // to ~1Hz). Result: a 10-second undo window can stretch to many tens of
+  // seconds while the tab is inactive. Acceptable for the triage UX —
+  // a backgrounded user isn't actively triaging — and aligns with how
+  // browser notifications behave in the same conditions.
   onMount(() => {
     if (durationMs() === Infinity) return;
     timeoutId = setTimeout(() => props.onDismiss(), durationMs());
@@ -131,7 +135,7 @@ function ToastView(props: ViewProps) {
         aria-label="Dismiss"
         onClick={props.onDismiss}
       >
-        ×
+        <span aria-hidden="true" class="i-lucide-x w-3.5 h-3.5 inline-block" />
       </button>
     </div>
   );
@@ -152,11 +156,7 @@ export function createToastStack(): ToastStackController {
   const [toasts, setToasts] = createSignal<ReadonlyArray<ToastItem>>([]);
 
   function push(input: Omit<ToastItem, "id"> & { id?: string }): string {
-    const id =
-      input.id ??
-      (typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `toast-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    const id = input.id ?? crypto.randomUUID();
     const next: ToastItem = { ...input, id };
     setToasts((prev) => [...prev, next]);
     return id;
