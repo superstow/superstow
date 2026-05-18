@@ -1,0 +1,171 @@
+import { createUniqueId, type JSX, onCleanup, onMount, Show, splitProps } from "solid-js";
+import { Portal } from "solid-js/web";
+
+type ModalProps = {
+  open: boolean;
+  onClose: () => void;
+  /**
+   * Title text. Rendered inside `<ModalHeader>` and also wired to
+   * `aria-labelledby` on the dialog root.
+   */
+  labelledBy?: string;
+  /**
+   * If false, ESC and backdrop-click do nothing. Useful for short flows
+   * where dismissal must go through an explicit Close button. Default true.
+   */
+  dismissible?: boolean;
+  children: JSX.Element;
+};
+
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(",");
+
+export function Modal(props: ModalProps) {
+  return (
+    <Show when={props.open}>
+      <ModalInner {...props} />
+    </Show>
+  );
+}
+
+function ModalInner(props: ModalProps) {
+  let dialogRef: HTMLDivElement | undefined;
+  const previousActive: Element | null =
+    typeof document !== "undefined" ? document.activeElement : null;
+
+  function dismissible(): boolean {
+    return props.dismissible !== false;
+  }
+
+  function onKeyDown(e: KeyboardEvent) {
+    if (e.key === "Escape" && dismissible()) {
+      e.preventDefault();
+      props.onClose();
+      return;
+    }
+    if (e.key === "Tab" && dialogRef) {
+      const focusables = Array.from(
+        dialogRef.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+      ).filter((el) => !el.hasAttribute("data-modal-skip"));
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  }
+
+  function onBackdropPointerDown(e: PointerEvent) {
+    if (!dismissible()) return;
+    if (e.target === e.currentTarget) {
+      props.onClose();
+    }
+  }
+
+  // Lock background scroll while the modal is open. Snapshotting the
+  // prior value (instead of unconditionally clearing) keeps stacked
+  // modals safe — the outer one restores the original, the inner one
+  // restores "hidden". This is best-effort on the server (no document).
+  const priorBodyOverflow: string | null =
+    typeof document !== "undefined" ? document.body.style.overflow : null;
+
+  onMount(() => {
+    document.addEventListener("keydown", onKeyDown);
+    document.body.style.overflow = "hidden";
+    // Defer to next microtask so children have mounted before we hunt
+    // for the first focusable.
+    queueMicrotask(() => {
+      const first = dialogRef?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      first?.focus();
+    });
+  });
+
+  onCleanup(() => {
+    document.removeEventListener("keydown", onKeyDown);
+    if (priorBodyOverflow !== null) {
+      document.body.style.overflow = priorBodyOverflow;
+    }
+    if (previousActive instanceof HTMLElement && previousActive.isConnected) {
+      previousActive.focus();
+    }
+  });
+
+  return (
+    <Portal>
+      <div
+        class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-6"
+        onPointerDown={onBackdropPointerDown}
+        data-testid="modal-backdrop"
+      >
+        <div
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={props.labelledBy}
+          data-state="open"
+          class="bg-surface border border-hairline-2 rounded-md shadow-lg w-full max-w-md p-6 flex flex-col gap-4"
+        >
+          {props.children}
+        </div>
+      </div>
+    </Portal>
+  );
+}
+
+type ModalHeaderProps = {
+  id?: string;
+} & JSX.HTMLAttributes<HTMLHeadingElement>;
+
+export function ModalHeader(props: ModalHeaderProps) {
+  const [local, rest] = splitProps(props, ["id", "class", "children"]);
+  const fallbackId = createUniqueId();
+  return (
+    <h2
+      id={local.id ?? fallbackId}
+      class={`font-serif text-h3 text-fg ${local.class ?? ""}`}
+      {...rest}
+    >
+      {local.children}
+    </h2>
+  );
+}
+
+type ModalBodyProps = JSX.HTMLAttributes<HTMLDivElement>;
+
+export function ModalBody(props: ModalBodyProps) {
+  const [local, rest] = splitProps(props, ["class", "children"]);
+  return (
+    <div
+      class={`font-sans text-body text-fg-secondary flex flex-col gap-3 ${local.class ?? ""}`}
+      {...rest}
+    >
+      {local.children}
+    </div>
+  );
+}
+
+type ModalFooterProps = JSX.HTMLAttributes<HTMLDivElement>;
+
+export function ModalFooter(props: ModalFooterProps) {
+  const [local, rest] = splitProps(props, ["class", "children"]);
+  return (
+    <div class={`flex justify-end gap-2 mt-2 ${local.class ?? ""}`} {...rest}>
+      {local.children}
+    </div>
+  );
+}

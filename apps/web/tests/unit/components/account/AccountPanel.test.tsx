@@ -64,11 +64,16 @@ describe("AccountPanel", () => {
       timeout: 3000,
     });
 
-    const revokeBtn = screen.getByRole("button", { name: /^Revoke$/ });
+    // Sessions card sits above the MCP-clients card; multiple Revoke
+    // buttons now exist, so target the session row by its label and
+    // walk to the nearest button.
+    const sessionRow = screen.getByText("Firefox on Linux").closest("li") as HTMLElement;
+    const revokeBtn = within(sessionRow).getByRole("button", { name: /^Revoke$/ });
     fireEvent.click(revokeBtn);
 
-    // After first click, button arms — text flips, button hasn't fired.
-    const armedBtn = await screen.findByRole("button", { name: /Click again to revoke/ });
+    const armedBtn = await within(sessionRow).findByRole("button", {
+      name: /Click again to revoke/,
+    });
     expect(armedBtn).toBeInTheDocument();
     expect(screen.getByText("Firefox on Linux")).toBeInTheDocument();
 
@@ -84,11 +89,13 @@ describe("AccountPanel", () => {
     );
   });
 
-  it("renders the MCP-clients empty state with a disabled Pair button", async () => {
+  it("renders the MCP-clients list with the seeded pairing and an Add button", async () => {
     renderRouted(() => <AccountPanel />);
-    await waitFor(() => expect(screen.getByText("No MCP clients paired yet.")).toBeInTheDocument());
-    const pairBtn = screen.getByRole("button", { name: /Pair an MCP client/ });
-    expect(pairBtn).toBeDisabled();
+    await waitFor(() => expect(screen.getByText("Claude Code (dev)")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    const addBtn = screen.getByRole("button", { name: /Add MCP client/ });
+    expect(addBtn).toBeEnabled();
   });
 });
 

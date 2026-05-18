@@ -461,6 +461,9 @@ const handlePairingsList = withAuth(async () => {
 
 const handlePairingCreate = withAuth(async (_session, req) => {
   const body = (await req.json()) as PairingCreateRequest;
+  if (!body.label || !body.wrapped_content_key || !body.pairing_key) {
+    return error(400, "invalid_input", "label, wrapped_content_key, and pairing_key required");
+  }
   const pairingId = newId("pair");
   const token = newId("mcp-tok");
   const createdAt = now();
@@ -473,10 +476,11 @@ const handlePairingCreate = withAuth(async (_session, req) => {
     revoked_at: null,
     bearer_token: token,
     wrapped_content_key: body.wrapped_content_key,
+    pairing_key: body.pairing_key,
   };
   store.pairings.set(pairingId, pairingRecord);
 
-  const { bearer_token: _t, wrapped_content_key: _w, ...pairing } = pairingRecord;
+  const { bearer_token: _t, wrapped_content_key: _w, pairing_key: _p, ...pairing } = pairingRecord;
   const response: PairingCreateResponse = { pairing, bearer_token: token };
   return ok(response);
 });
@@ -489,6 +493,7 @@ const handlePairingRevoke = withAuth(async (_session, _req, pairingId: string) =
     revoked_at: now(),
     bearer_token: "",
     wrapped_content_key: "",
+    pairing_key: "",
   });
   return noContent();
 });

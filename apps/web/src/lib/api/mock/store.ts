@@ -32,6 +32,7 @@ export type MockSession = Session & {
 export type MockPairing = McpPairing & {
   bearer_token: string;
   wrapped_content_key: string;
+  pairing_key: string;
 };
 
 export type Store = {

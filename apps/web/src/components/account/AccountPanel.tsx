@@ -1,7 +1,7 @@
 import { createResource, Show } from "solid-js";
 import { api } from "@/lib/api/client";
 import { AccountInfoCard } from "./AccountInfoCard";
-import { McpClientsEmpty } from "./McpClientsEmpty";
+import { McpClientsList } from "./McpClientsList";
 import { SessionsList } from "./SessionsList";
 
 export function AccountPanel() {
@@ -21,12 +21,14 @@ export function AccountPanel() {
           when={account()}
           fallback={<p class="font-sans text-caption text-fg-tertiary">Loading account…</p>}
         >
-          {(acc) => <AccountInfoCard account={acc()} />}
+          {(acc) => (
+            <>
+              <AccountInfoCard account={acc()} />
+              <SessionsList />
+              <McpClientsList accountId={acc().account_id} />
+            </>
+          )}
         </Show>
-
-        <SessionsList />
-
-        <McpClientsEmpty />
       </div>
     </div>
   );

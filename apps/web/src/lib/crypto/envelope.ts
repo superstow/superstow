@@ -167,7 +167,7 @@ const TAG_SNAPSHOT = 0x01;
 // TAG_OP            = 0x02;  wired with the editor surface
 // TAG_EMBEDDING     = 0x03;  wired with the embeddings surface
 // TAG_PROPOSAL      = 0x04;  wired with the reviewing surface
-// TAG_MCP_WRAPPED   = 0x05;  wired with the MCP pairing surface
+export const TAG_MCP_WRAPPED = 0x05;
 // TAG_ACCOUNT       = 0x06;  wired when account-level secrets land
 
 /**
@@ -186,5 +186,26 @@ export function adForSnapshot(noteId: string, headOpId: string): Uint8Array {
   out.set(id, 0);
   out.set(head, id.length);
   out[id.length + head.length] = TAG_SNAPSHOT;
+  return out;
+}
+
+/**
+ * AD for an MCP-wrapped content key. Binds the wrapped envelope to
+ * (account_id, type tag) so a server can't move one user's wrapped key
+ * into another user's pairing slot without the unwrap failing.
+ *
+ * Encoding: UTF-8(account_id) ‖ 0x05. The Rust server implementation
+ * must mirror this byte-for-byte when verifying or unwrapping.
+ *
+ * Pairing-id binding is deliberately omitted at this layer: the
+ * pairing_id is server-generated and not known until after the request
+ * lands. Tightening to include pairing_id is a backend-pass concern
+ * (could be done with a two-call PATCH flow if the trade is worth it).
+ */
+export function adForMcpWrappedKey(accountId: string): Uint8Array {
+  const id = textEncoder.encode(accountId);
+  const out = new Uint8Array(id.length + 1);
+  out.set(id, 0);
+  out[id.length] = TAG_MCP_WRAPPED;
   return out;
 }

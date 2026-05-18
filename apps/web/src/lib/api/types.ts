@@ -215,7 +215,22 @@ export type McpPairing = {
 
 export type PairingCreateRequest = {
   readonly label: string;
-  readonly wrapped_content_key: string; // base64 — server stores opaque
+  /**
+   * Base64 XChaCha20-Poly1305 envelope of the content key, wrapped under
+   * `pairing_key`. AD binds (account_id || TAG_MCP_WRAPPED).
+   */
+  readonly wrapped_content_key: string;
+  /**
+   * Base64 raw 32-byte pairing key generated client-side. The server
+   * stores it so it can unwrap `wrapped_content_key` at MCP-call time
+   * and discards it on revocation (along with the wrapped key) per the
+   * pairing model's revocation invariant.
+   *
+   * Client-side generation keeps the wrap symmetric: same caller wraps
+   * and chose the wrapping key. Server holds both halves, which is the
+   * accepted trust escalation of the hosted-pairing flow.
+   */
+  readonly pairing_key: string;
 };
 
 export type PairingCreateResponse = {

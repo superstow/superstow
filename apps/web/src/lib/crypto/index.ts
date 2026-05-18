@@ -7,6 +7,7 @@
 export { clearContentKey, getContentKey, setContentKey } from "./content-key";
 
 export {
+  adForMcpWrappedKey,
   adForSnapshot,
   decryptEnvelope,
   EnvelopeError,
@@ -15,6 +16,7 @@ export {
   type ParsedEnvelope,
   parse,
   serialise,
+  TAG_MCP_WRAPPED,
 } from "./envelope";
 export {
   base64ToBytes,
