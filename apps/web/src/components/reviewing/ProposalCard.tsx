@@ -1,10 +1,21 @@
 import { Show } from "solid-js";
+import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
 import type { DecryptedProposal } from "./proposal-data";
 
 type Props = {
   item: DecryptedProposal;
+  /**
+   * When omitted (or all callbacks are undefined), the card renders
+   * read-only — used by the history view. When set, the action row
+   * renders with Accept / Discard buttons. View-diff lands with the
+   * edit-first slice.
+   */
+  onAccept?: (id: string) => void;
+  onDiscard?: (id: string) => void;
+  /** When true, this card's action handlers are mid-flight. */
+  busy?: boolean;
 };
 
 const BADGE_LABEL: Record<DecryptedProposal["badge"], string> = {
@@ -55,6 +66,31 @@ export function ProposalCard(props: Props) {
           <span class="text-fg-secondary">{props.item.proposal.target_note_id}</span>
         </Show>
       </p>
+
+      <Show when={props.onAccept || props.onDiscard}>
+        <div class="flex justify-end gap-2 pt-2 border-t border-hairline-3">
+          <Show when={props.onDiscard}>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={props.busy}
+              onClick={() => props.onDiscard?.(props.item.proposal.proposal_id)}
+            >
+              Discard
+            </Button>
+          </Show>
+          <Show when={props.onAccept}>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={props.busy || props.item.body === null}
+              onClick={() => props.onAccept?.(props.item.proposal.proposal_id)}
+            >
+              Accept
+            </Button>
+          </Show>
+        </div>
+      </Show>
     </Card>
   );
 }

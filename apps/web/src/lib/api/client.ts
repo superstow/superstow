@@ -122,6 +122,7 @@ export const api = {
     reject: (proposalId: string, body: ProposalRejectRequest) =>
       request<Proposal>("POST", `/proposals/${proposalId}/reject`, body),
     dismiss: (proposalId: string) => request<void>("DELETE", `/proposals/${proposalId}`),
+    undo: (proposalId: string) => request<Proposal>("POST", `/proposals/${proposalId}/undo`),
   },
 
   pairings: {

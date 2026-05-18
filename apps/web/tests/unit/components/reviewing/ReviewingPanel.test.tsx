@@ -1,10 +1,10 @@
 /**
  * Integration test: render ReviewingPanel against the seeded mock,
- * exercise pending + history views, decryption path, empty state, and
- * the no-key unauthorised redirect.
+ * exercise pending + history views, decryption path, empty state, the
+ * no-key unauthorised redirect, and the accept/undo action loop.
  */
 
-import { render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
 import { install } from "@/lib/api/mock/install";
@@ -83,5 +83,105 @@ describe("ReviewingPanel — history", () => {
       timeout: 5000,
     });
     expect(screen.getByText(/Nothing resolved yet/)).toBeInTheDocument();
+  });
+
+  it("does not render Accept/Discard buttons on history cards", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    const { api } = await import("@/lib/api/client");
+    await api.proposals.accept("prop-001", {});
+    render(() => <ReviewingPanel view="history" />);
+    await waitFor(
+      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+    expect(screen.queryByRole("button", { name: /Accept/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Discard/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("ReviewingPanel — action loop", () => {
+  it("accept hides the card and surfaces an undo toast", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+
+    const latencyCard = await waitFor(
+      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    const acceptBtn = within(latencyCard).getByRole("button", { name: /^Accept$/ });
+    fireEvent.click(acceptBtn);
+
+    // Card vanishes optimistically.
+    await waitFor(() =>
+      expect(screen.queryByText(/Proposed addition: latency simulator/)).not.toBeInTheDocument(),
+    );
+
+    // Undo toast appears.
+    const toast = await screen.findByTestId("toast");
+    expect(toast).toHaveTextContent("Accepted.");
+    expect(within(toast).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+  });
+
+  it("clicking Undo on the toast restores the card to the queue", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+
+    const latencyCard = await waitFor(
+      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(latencyCard).getByRole("button", { name: /^Accept$/ }));
+
+    const undoBtn = await within(await screen.findByTestId("toast")).findByRole("button", {
+      name: "Undo",
+    });
+    fireEvent.click(undoBtn);
+
+    await waitFor(
+      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+    expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
+  });
+
+  it("discard hides the card and shows the Discarded toast", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+
+    const card = await waitFor(
+      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(card).getByRole("button", { name: /^Discard$/ }));
+
+    await waitFor(() =>
+      expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded.");
+  });
+
+  it("toast auto-dismisses after the 10s undo window", async () => {
+    vi.useFakeTimers();
+    try {
+      setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+      render(() => <ReviewingPanel />);
+
+      // Cannot mix fake timers with the async resource fetch easily — run
+      // any pending real timers via the promise queue first.
+      await vi.runOnlyPendingTimersAsync();
+
+      const card = await waitFor(
+        () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+        { timeout: 5000 },
+      );
+      fireEvent.click(within(card).getByRole("button", { name: /^Accept$/ }));
+      const toast = await screen.findByTestId("toast");
+      expect(toast).toBeInTheDocument();
+
+      vi.advanceTimersByTime(10_500);
+      await waitFor(() => expect(screen.queryByTestId("toast")).not.toBeInTheDocument());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

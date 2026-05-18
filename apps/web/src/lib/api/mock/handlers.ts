@@ -448,6 +448,26 @@ const handleProposalDismiss = withAuth(async (_session, _req, proposalId: string
   return noContent();
 });
 
+/**
+ * Reverse the last accept/reject/dismiss on a proposal — used by the
+ * reviewing surface's 10-second undo flow. Idempotent: undoing a
+ * pending proposal is a no-op. Real backend will rebuild from the
+ * stored `resolution_op_ids`; the mock just flips status back.
+ */
+const handleProposalUndo = withAuth(async (_session, _req, proposalId: string) => {
+  const proposal = store.proposals.get(proposalId);
+  if (!proposal) return error(404, "not_found", "proposal not found");
+  if (proposal.status === "pending") return ok(proposal);
+  const updated: Proposal = {
+    ...proposal,
+    status: "pending",
+    resolved_at: null,
+    resolution_reason_ciphertext: null,
+  };
+  store.proposals.set(proposalId, updated);
+  return ok(updated);
+});
+
 /* ─────────────────────── Pairings ─────────────────────── */
 
 const handlePairingsList = withAuth(async () => {
@@ -607,6 +627,11 @@ const routes: Route[] = [
     method: "DELETE",
     pattern: /^\/api\/v1\/proposals\/([^/]+)$/,
     handle: (req, m) => handleProposalDismiss(req, m[1]!),
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/proposals\/([^/]+)\/undo$/,
+    handle: (req, m) => handleProposalUndo(req, m[1]!),
   },
   {
     method: "GET",

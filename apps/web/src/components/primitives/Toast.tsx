@@ -1,0 +1,175 @@
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { Portal } from "solid-js/web";
+
+/**
+ * Single toast descriptor. The id is opaque to the renderer — callers
+ * use it to dismiss or replace specific toasts (e.g., the undo flow
+ * dismisses its own toast when the user clicks Undo, while the
+ * auto-timer handles the no-action case).
+ */
+export type ToastItem = {
+  readonly id: string;
+  readonly message: string;
+  /**
+   * Optional inline action. Renders as a button next to the message
+   * (e.g. "Undo"). The action runs and then the toast is removed.
+   */
+  readonly action?: {
+    readonly label: string;
+    readonly onAct: () => void;
+  };
+  /** Auto-dismiss timeout in ms. Default 5000. Use Infinity to pin. */
+  readonly durationMs?: number;
+  /** Visual tone. Default "neutral". */
+  readonly tone?: "neutral" | "success" | "danger";
+};
+
+type Props = {
+  toasts: ReadonlyArray<ToastItem>;
+  onDismiss: (id: string) => void;
+};
+
+const TONE_CLASS: Record<NonNullable<ToastItem["tone"]>, string> = {
+  neutral: "border-hairline-1 bg-surface text-fg",
+  success: "border-success bg-surface text-fg",
+  danger: "border-danger bg-surface text-fg",
+};
+
+/**
+ * Stack of transient notifications. Portalled to <body> so it sits
+ * above any chrome and isn't clipped by ancestor overflow. Stacks
+ * bottom-up; visually consistent across surfaces (account, reviewing,
+ * etc.) because the same component owns the layout.
+ *
+ * The container holds zero or more `ToastItem`s; callers control the
+ * lifecycle via the toasts prop + onDismiss callback. The hook below
+ * (`createToastStack`) is the typical entry point.
+ */
+export function ToastStack(props: Props) {
+  return (
+    <Show when={props.toasts.length > 0}>
+      <Portal>
+        <section
+          class="fixed bottom-6 right-6 z-40 flex flex-col gap-2 max-w-sm"
+          aria-label="Notifications"
+          data-testid="toast-stack"
+        >
+          <For each={props.toasts}>
+            {(toast) => <ToastView toast={toast} onDismiss={() => props.onDismiss(toast.id)} />}
+          </For>
+        </section>
+      </Portal>
+    </Show>
+  );
+}
+
+type ViewProps = {
+  toast: ToastItem;
+  onDismiss: () => void;
+};
+
+function ToastView(props: ViewProps) {
+  const durationMs = () => props.toast.durationMs ?? 5000;
+  const [remaining, setRemaining] = createSignal(durationMs());
+  let intervalId: ReturnType<typeof setInterval> | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  const startedAt = Date.now();
+
+  function clearTimers() {
+    if (intervalId) clearInterval(intervalId);
+    if (timeoutId) clearTimeout(timeoutId);
+    intervalId = null;
+    timeoutId = null;
+  }
+
+  onMount(() => {
+    if (durationMs() === Infinity) return;
+    timeoutId = setTimeout(() => props.onDismiss(), durationMs());
+    intervalId = setInterval(() => {
+      const elapsed = Date.now() - startedAt;
+      setRemaining(Math.max(0, durationMs() - elapsed));
+    }, 100);
+  });
+
+  onCleanup(clearTimers);
+
+  function onActClick() {
+    clearTimers();
+    props.toast.action?.onAct();
+    props.onDismiss();
+  }
+
+  const tone = () => props.toast.tone ?? "neutral";
+  const countdownSec = () => Math.ceil(remaining() / 1000);
+
+  return (
+    <div
+      class={`border rounded-md px-4 py-3 shadow-md flex items-center gap-4 font-sans text-body ${TONE_CLASS[tone()]}`}
+      data-tone={tone()}
+      data-testid="toast"
+      role="status"
+      aria-live="polite"
+    >
+      <span class="flex-1">{props.toast.message}</span>
+      <Show when={props.toast.action && durationMs() !== Infinity}>
+        <span class="font-mono text-caption text-fg-tertiary tabular-nums">{countdownSec()}s</span>
+      </Show>
+      <Show when={props.toast.action}>
+        {(action) => (
+          <button
+            type="button"
+            class="font-sans text-caption text-accent hover:underline cursor-pointer focus-ring rounded-sm px-1"
+            onClick={onActClick}
+          >
+            {action().label}
+          </button>
+        )}
+      </Show>
+      <button
+        type="button"
+        class="font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer focus-ring rounded-sm px-1"
+        aria-label="Dismiss"
+        onClick={props.onDismiss}
+      >
+        ×
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Convenience hook that owns a toast list signal + the push/dismiss
+ * helpers. Returns the signal and the helpers; the surface renders
+ * `<ToastStack>` against the signal.
+ */
+export type ToastStackController = {
+  readonly toasts: () => ReadonlyArray<ToastItem>;
+  readonly push: (toast: Omit<ToastItem, "id"> & { id?: string }) => string;
+  readonly dismiss: (id: string) => void;
+};
+
+export function createToastStack(): ToastStackController {
+  const [toasts, setToasts] = createSignal<ReadonlyArray<ToastItem>>([]);
+
+  function push(input: Omit<ToastItem, "id"> & { id?: string }): string {
+    const id =
+      input.id ??
+      (typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `toast-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    const next: ToastItem = { ...input, id };
+    setToasts((prev) => [...prev, next]);
+    return id;
+  }
+
+  function dismiss(id: string) {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }
+
+  // Best-effort cleanup if the controller's owner unmounts mid-toast.
+  // Solid signals are inert after disposal but emptying the list lets
+  // any portaled DOM be reaped on the next paint.
+  onCleanup(() => setToasts([]));
+
+  return { toasts, push, dismiss };
+}
