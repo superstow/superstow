@@ -2,18 +2,26 @@ import { Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
+import { EditFirstPanel } from "./EditFirstPanel";
 import type { DecryptedProposal } from "./proposal-data";
 
 type Props = {
   item: DecryptedProposal;
   /**
-   * "actionable" renders the action row (Accept + Discard); "readonly"
-   * suppresses it (history view). View-diff lands with the edit-first
-   * slice and will introduce a third mode.
+   * "actionable" renders the full action row (Accept, Edit first,
+   * Discard); "readonly" suppresses the row entirely (history view).
    */
   mode?: "actionable" | "readonly";
+  /** When true the inline edit-first panel is expanded below the action row. */
+  editing?: boolean;
   onAccept?: (id: string) => void;
   onDiscard?: (id: string) => void;
+  /** Toggle the edit-first inline panel for this proposal. */
+  onEditFirst?: (id: string) => void;
+  /** Confirmation from the edit-first panel. */
+  onAcceptWithEdits?: (id: string, edited: { body: string; path: string | null }) => void;
+  /** Cancel button in edit-first collapses without acting. */
+  onCancelEdit?: (id: string) => void;
   /** When true, this card's action handlers are mid-flight. */
   busy?: boolean;
 };
@@ -82,6 +90,17 @@ export function ProposalCard(props: Props) {
               Discard
             </Button>
           </Show>
+          <Show when={props.onEditFirst}>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={props.busy || props.item.body === null}
+              onClick={() => props.onEditFirst?.(props.item.proposal.proposal_id)}
+              aria-expanded={props.editing ? "true" : "false"}
+            >
+              {props.editing ? "Hide edit" : "Edit first"}
+            </Button>
+          </Show>
           <Show when={props.onAccept}>
             {(() => {
               const cannotAccept = () => props.item.body === null;
@@ -104,6 +123,18 @@ export function ProposalCard(props: Props) {
             })()}
           </Show>
         </div>
+      </Show>
+
+      <Show when={props.editing && props.item.body !== null}>
+        <EditFirstPanel
+          proposal={props.item.proposal}
+          proposedBody={props.item.body ?? ""}
+          busy={props.busy}
+          onAcceptWithEdits={(edited) =>
+            props.onAcceptWithEdits?.(props.item.proposal.proposal_id, edited)
+          }
+          onCancel={() => props.onCancelEdit?.(props.item.proposal.proposal_id)}
+        />
       </Show>
     </Card>
   );

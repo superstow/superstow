@@ -166,3 +166,55 @@ describe("ReviewingPanel — action loop", () => {
   // derivation + mock fetch) is fragile; the toast primitive is the
   // honest place for the timing assertion.
 });
+
+describe("ReviewingPanel — edit-first", () => {
+  it("clicking Edit first reveals the inline edit panel for that card", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+
+    const card = await waitFor(
+      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(card).getByRole("button", { name: /^Edit first$/ }));
+    expect(within(card).getByTestId("edit-first-panel")).toBeInTheDocument();
+    // Toggle off.
+    fireEvent.click(within(card).getByRole("button", { name: /^Hide edit$/ }));
+    expect(within(card).queryByTestId("edit-first-panel")).not.toBeInTheDocument();
+  });
+
+  it("accept-with-edits hides the card and shows the Accepted with edits toast", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+
+    const card = await waitFor(
+      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(card).getByRole("button", { name: /^Edit first$/ }));
+    await waitFor(() => expect(within(card).getByTestId("edit-first-panel")).toBeInTheDocument());
+    fireEvent.click(within(card).getByRole("button", { name: /Accept with my edits/ }));
+
+    await waitFor(() =>
+      expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByTestId("toast")).toHaveTextContent("Accepted with edits.");
+  });
+
+  it("Cancel inside edit-first collapses the panel without acting", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+
+    const card = await waitFor(
+      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(card).getByRole("button", { name: /^Edit first$/ }));
+    await waitFor(() => expect(within(card).getByTestId("edit-first-panel")).toBeInTheDocument());
+
+    fireEvent.click(within(card).getByRole("button", { name: /^Cancel$/ }));
+    expect(within(card).queryByTestId("edit-first-panel")).not.toBeInTheDocument();
+    expect(screen.getByText(/Proposed new note: error handling spec/)).toBeInTheDocument();
+    expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
+  });
+});

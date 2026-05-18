@@ -60,13 +60,15 @@ export function ReviewingPanel(props: Props) {
     return { status: isHistory() ? "resolved" : "pending", key } as const;
   }, loadProposals);
 
-  // Per-proposal optimistic + busy flags. `createStore` gives O(1)
-  // fine-grained reactivity — toggling one id doesn't invalidate other
-  // cards' busy reads. `hidden` covers both optimistically-hidden cards
+  // Per-proposal optimistic + busy + editing flags. `createStore` gives
+  // O(1) fine-grained reactivity — toggling one id doesn't invalidate
+  // other cards' reads. `hidden` covers both optimistically-hidden cards
   // (action in flight or pending toast auto-dismiss) and undo-restored
-  // ones once the refetch lands.
+  // ones once the refetch lands. `editing` is the per-proposal expanded
+  // state for the edit-first panel.
   const [hidden, setHidden] = createStore<Record<string, boolean>>({});
   const [busy, setBusy] = createStore<Record<string, boolean>>({});
+  const [editing, setEditing] = createStore<Record<string, boolean>>({});
   const toasts = createToastStack();
 
   /**
@@ -138,6 +140,32 @@ export function ReviewingPanel(props: Props) {
     void runActionWithUndo(proposalId, "Discarded.", () => api.proposals.dismiss(proposalId));
   }
 
+  function onToggleEditFirst(proposalId: string) {
+    setEditing(proposalId, (prev) => !prev);
+  }
+
+  function onCancelEdit(proposalId: string) {
+    setEditing(proposalId, false);
+  }
+
+  /**
+   * Accept-with-edits flow.
+   *
+   * The mock backend ignores `edited_ops` entirely (and the wire type
+   * keeps ops opaque), so passing an empty array preserves the
+   * contract shape while deferring real op-construction to the
+   * backend pass. The edited body and destination path are computed
+   * client-side but cannot land on the mock until the real server
+   * teaches the proposal-accept path how to materialise ops from a
+   * (currentBody, editedBody) diff.
+   */
+  function onAcceptWithEdits(proposalId: string, _edited: { body: string; path: string | null }) {
+    setEditing(proposalId, false);
+    void runActionWithUndo(proposalId, "Accepted with edits.", () =>
+      api.proposals.accept(proposalId, { edited_ops: [] }),
+    );
+  }
+
   const visibleItems = createMemo(() => {
     const items = resource() ?? [];
     return items.filter((item) => !hidden[item.proposal.proposal_id]);
@@ -182,6 +210,10 @@ export function ReviewingPanel(props: Props) {
                       mode={isHistory() ? "readonly" : "actionable"}
                       onAccept={isHistory() ? undefined : onAccept}
                       onDiscard={isHistory() ? undefined : onDiscard}
+                      onEditFirst={isHistory() ? undefined : onToggleEditFirst}
+                      onAcceptWithEdits={isHistory() ? undefined : onAcceptWithEdits}
+                      onCancelEdit={isHistory() ? undefined : onCancelEdit}
+                      editing={editing[item.proposal.proposal_id]}
                       busy={busy[item.proposal.proposal_id]}
                     />
                   </li>
