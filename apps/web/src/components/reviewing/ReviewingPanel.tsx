@@ -1,4 +1,5 @@
 import {
+  createEffect,
   createMemo,
   createResource,
   createSignal,
@@ -16,10 +17,14 @@ import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { ConflictDetails, Op, ProposalStatus } from "@/lib/api/types";
 import { adForOpUnderProposal, EnvelopeError, encryptEnvelope, getContentKey } from "@/lib/crypto";
+import { useShortcutScope } from "@/lib/keyboard/registry";
+import { BulkActionBar } from "./BulkActionBar";
 import { ConflictDialog } from "./ConflictDialog";
 import { EmptyQueue } from "./EmptyQueue";
+import { DEFAULT_FILTER_STATE, FilterBar, type FilterState } from "./FilterBar";
 import { ProposalCard } from "./ProposalCard";
-import { projectProposals } from "./proposal-data";
+import { applyFilters, projectProposals } from "./proposal-data";
+import { ShortcutsPanel } from "./ShortcutsPanel";
 
 function asConflictDetails(value: unknown): ConflictDetails | null {
   if (!value || typeof value !== "object") return null;
@@ -97,6 +102,11 @@ export function ReviewingPanel(props: Props) {
   const [hidden, setHidden] = createStore<Record<string, boolean>>({});
   const [busy, setBusy] = createStore<Record<string, boolean>>({});
   const [editing, setEditing] = createStore<Record<string, boolean>>({});
+  const [selected, setSelected] = createStore<Record<string, boolean>>({});
+  const [filter, setFilter] = createSignal<FilterState>(DEFAULT_FILTER_STATE);
+  const [filterBarOpen, setFilterBarOpen] = createSignal(false);
+  const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
+  const [focusedIndex, setFocusedIndex] = createSignal(0);
   // Single-active conflict dialog. v1 funnels conflicts one-at-a-time
   // through this dialog; bulk-conflict surfaces are out of scope.
   const [conflict, setConflict] = createSignal<{
@@ -263,8 +273,259 @@ export function ReviewingPanel(props: Props) {
 
   const visibleItems = createMemo(() => {
     const items = resource() ?? [];
-    return items.filter((item) => !hidden[item.proposal.proposal_id]);
+    const unhidden = items.filter((item) => !hidden[item.proposal.proposal_id]);
+    return applyFilters(unhidden, filter());
   });
+
+  // Sources for the filter bar: dedupe by pairing_id across the
+  // resource. The pairings list itself isn't exposed by the existing
+  // load path (it's projected into pairingLabel), so we collect from
+  // the visible items.
+  const filterSources = createMemo(() => {
+    const items = resource() ?? [];
+    const seen = new Map<string, string>();
+    for (const item of items) {
+      if (!seen.has(item.proposal.pairing_id)) {
+        seen.set(item.proposal.pairing_id, item.pairingLabel);
+      }
+    }
+    return Array.from(seen.entries()).map(([id, label]) => ({ id, label }));
+  });
+
+  // O(1) per-read once derived. Recomputes only when `selected`
+  // mutates, not on every Card render. Used by JSX (BulkActionBar's
+  // `count={...}`) + the Shift+D + Escape handlers.
+  const selectedIds = createMemo(() => Object.keys(selected).filter((id) => selected[id]));
+
+  // Set to true while a bulk action is in flight so the BulkActionBar
+  // can disable its buttons. Distinct from per-proposal `busy[id]`
+  // because the bar acts on the *whole* selection, not one card.
+  const [bulkBusy, setBulkBusy] = createSignal(false);
+
+  function clearSelection() {
+    for (const id of Object.keys(selected)) setSelected(id, false);
+  }
+
+  function toggleSelected(proposalId: string) {
+    setSelected(proposalId, (prev) => !prev);
+  }
+
+  /**
+   * Bulk discard: hide all selected cards optimistically, fire the
+   * dismiss calls in parallel, push one combined toast whose Undo
+   * runs api.proposals.undo for each. Errors per-id surface as
+   * individual danger toasts after the parallel settles.
+   */
+  async function bulkDiscard(): Promise<void> {
+    const ids = selectedIds();
+    if (ids.length === 0) return;
+    clearSelection();
+    setBulkBusy(true);
+    for (const id of ids) {
+      setBusy(id, true);
+      setHidden(id, true);
+    }
+    const results = await Promise.allSettled(ids.map((id) => api.proposals.dismiss(id)));
+    const succeeded: string[] = [];
+    results.forEach((r, idx) => {
+      const id = ids[idx]!;
+      setBusy(id, false);
+      if (r.status === "fulfilled") {
+        succeeded.push(id);
+      } else {
+        setHidden(id, false);
+        toasts.push({
+          message: `Couldn't discard ${id}.`,
+          tone: "danger",
+          durationMs: 4_000,
+        });
+      }
+    });
+    setBulkBusy(false);
+    if (succeeded.length > 0) {
+      toasts.push({
+        message: `Discarded ${succeeded.length}.`,
+        tone: "neutral",
+        durationMs: UNDO_TIMEOUT_MS,
+        action: {
+          label: "Undo",
+          onAct: () => void bulkUndo(succeeded),
+        },
+      });
+    }
+  }
+
+  // Single source of truth for "which card is virtually focused."
+  // Visual ring + handler dispatch + DOM-focus effect all read from
+  // this so a stale focusedIndex (e.g. items shrank below it) can't
+  // produce divergent UI.
+  const clampedFocusedIndex = createMemo(() => {
+    const items = visibleItems();
+    if (items.length === 0) return -1;
+    return Math.max(0, Math.min(items.length - 1, focusedIndex()));
+  });
+
+  function focusedItem() {
+    const items = visibleItems();
+    const idx = clampedFocusedIndex();
+    if (idx < 0) return null;
+    return items[idx] ?? null;
+  }
+
+  function moveFocus(delta: 1 | -1) {
+    const items = visibleItems();
+    if (items.length === 0) return;
+    const next = clampedFocusedIndex() + delta;
+    setFocusedIndex(Math.max(0, Math.min(items.length - 1, next)));
+  }
+
+  // Per-li refs keyed by index. Solid's For doesn't expose a
+  // ref-by-index API; we collect them via a callback ref. Indexes are
+  // stable across visibleItems mutations because For uses keyed
+  // reconciliation by reference, so the array grows/shrinks at the
+  // tail and the ref Map matches what the user sees.
+  const liRefs = new Map<number, HTMLLIElement>();
+  let userKeyboardFocused = false;
+
+  // Move real DOM focus to the virtually-focused card whenever the
+  // user navigates with j/k. Without this, screen readers announce
+  // nothing on navigation — the ring is purely visual. We track
+  // whether the user has used the keyboard to drive focus to avoid
+  // stealing focus from the rest of the page on initial mount.
+  createEffect(() => {
+    const idx = clampedFocusedIndex();
+    if (!userKeyboardFocused || idx < 0) return;
+    const el = liRefs.get(idx);
+    el?.focus();
+  });
+
+  // Register the shortcut scope unconditionally so the scope's
+  // lifetime tracks the component's mount, not the value of
+  // `isHistory()` at setup time. Each handler short-circuits when in
+  // history view — the history surface's cards are read-only, j/k
+  // navigation would be the only thing that could apply, and the
+  // spec doesn't require it.
+  useShortcutScope([
+    {
+      keys: "j",
+      description: "Move focus down",
+      group: "Navigation",
+      handler: () => {
+        if (isHistory()) return;
+        userKeyboardFocused = true;
+        moveFocus(1);
+      },
+    },
+    {
+      keys: "k",
+      description: "Move focus up",
+      group: "Navigation",
+      handler: () => {
+        if (isHistory()) return;
+        userKeyboardFocused = true;
+        moveFocus(-1);
+      },
+    },
+    {
+      keys: "a",
+      description: "Accept focused proposal",
+      group: "Actions",
+      handler: () => {
+        if (isHistory()) return;
+        const item = focusedItem();
+        if (item && item.body !== null) onAccept(item.proposal.proposal_id);
+      },
+    },
+    {
+      keys: "e",
+      description: "Edit first on focused proposal",
+      group: "Actions",
+      handler: () => {
+        if (isHistory()) return;
+        const item = focusedItem();
+        if (item) onToggleEditFirst(item.proposal.proposal_id);
+      },
+    },
+    {
+      keys: "d",
+      description: "Discard focused proposal",
+      group: "Actions",
+      handler: () => {
+        if (isHistory()) return;
+        const item = focusedItem();
+        if (item) onDiscard(item.proposal.proposal_id);
+      },
+    },
+    {
+      keys: "Shift+D",
+      description: "Discard selected (bulk)",
+      group: "Actions",
+      handler: () => {
+        if (isHistory()) return;
+        if (selectedIds().length > 0) void bulkDiscard();
+      },
+    },
+    {
+      keys: "/",
+      description: "Toggle filter bar",
+      group: "Surface",
+      handler: () => {
+        if (isHistory()) return;
+        setFilterBarOpen((v) => !v);
+      },
+    },
+    {
+      keys: "?",
+      description: "Toggle shortcuts panel",
+      group: "Surface",
+      handler: () => {
+        if (isHistory()) return;
+        setShortcutsOpen((v) => !v);
+      },
+    },
+    {
+      keys: "Escape",
+      description: "Clear selection / close panels",
+      group: "Surface",
+      handler: () => {
+        if (isHistory()) return;
+        if (shortcutsOpen()) {
+          setShortcutsOpen(false);
+          return;
+        }
+        if (filterBarOpen()) {
+          setFilterBarOpen(false);
+          return;
+        }
+        if (selectedIds().length > 0) {
+          clearSelection();
+        }
+      },
+    },
+  ]);
+
+  async function bulkUndo(ids: ReadonlyArray<string>): Promise<void> {
+    setBulkBusy(true);
+    const results = await Promise.allSettled(ids.map((id) => api.proposals.undo(id)));
+    await refetch();
+    // Clear `hidden` regardless of outcome — a failed undo leaves the
+    // proposal stuck server-side as discarded, but stranding the card
+    // permanently hidden gives the user no recourse. Surfacing it with
+    // a danger toast lets them retry (the queue refetch above already
+    // reflects whichever entries the server kept).
+    results.forEach((r, idx) => {
+      const id = ids[idx]!;
+      setHidden(id, false);
+      if (r.status === "rejected") {
+        toasts.push({
+          message: `Couldn't restore ${id}.`,
+          tone: "danger",
+          durationMs: 4_000,
+        });
+      }
+    });
+    setBulkBusy(false);
+  }
 
   const loadError = createMemo<LoadError | null>(() => {
     const err = resource.error as unknown;
@@ -279,6 +540,15 @@ export function ReviewingPanel(props: Props) {
         <h1 class="font-serif text-h1 text-fg">{heading()}</h1>
         <p class="font-sans text-body text-fg-secondary">{subtitle()}</p>
       </header>
+
+      <Show when={!isHistory()}>
+        <FilterBar
+          open={filterBarOpen()}
+          sources={filterSources()}
+          state={filter()}
+          onChange={setFilter}
+        />
+      </Show>
 
       <Switch>
         <Match when={resource.loading}>
@@ -298,21 +568,37 @@ export function ReviewingPanel(props: Props) {
           <Show when={visibleItems().length > 0} fallback={<EmptyQueue variant={view()} />}>
             <ul class="flex flex-col gap-4" data-testid="proposal-queue">
               <For each={visibleItems()}>
-                {(item) => (
-                  <li>
-                    <ProposalCard
-                      item={item}
-                      mode={isHistory() ? "readonly" : "actionable"}
-                      onAccept={isHistory() ? undefined : onAccept}
-                      onDiscard={isHistory() ? undefined : onDiscard}
-                      onEditFirst={isHistory() ? undefined : onToggleEditFirst}
-                      onAcceptWithEdits={isHistory() ? undefined : onAcceptWithEdits}
-                      onCancelEdit={isHistory() ? undefined : onCancelEdit}
-                      editing={editing[item.proposal.proposal_id]}
-                      busy={busy[item.proposal.proposal_id]}
-                    />
-                  </li>
-                )}
+                {(item, index) => {
+                  const isFocused = () => !isHistory() && index() === clampedFocusedIndex();
+                  return (
+                    <li
+                      ref={(el) => {
+                        liRefs.set(index(), el);
+                      }}
+                      tabindex={isHistory() ? undefined : -1}
+                      data-focused={isFocused() ? "true" : undefined}
+                      data-selected={selected[item.proposal.proposal_id] ? "true" : undefined}
+                      class="rounded-md focus:outline-none"
+                      classList={{
+                        "ring-2 ring-accent ring-offset-2 ring-offset-page": isFocused(),
+                      }}
+                    >
+                      <ProposalCard
+                        item={item}
+                        mode={isHistory() ? "readonly" : "actionable"}
+                        onAccept={isHistory() ? undefined : onAccept}
+                        onDiscard={isHistory() ? undefined : onDiscard}
+                        onEditFirst={isHistory() ? undefined : onToggleEditFirst}
+                        onAcceptWithEdits={isHistory() ? undefined : onAcceptWithEdits}
+                        onCancelEdit={isHistory() ? undefined : onCancelEdit}
+                        onShiftSelect={isHistory() ? undefined : toggleSelected}
+                        selected={selected[item.proposal.proposal_id]}
+                        editing={editing[item.proposal.proposal_id]}
+                        busy={busy[item.proposal.proposal_id]}
+                      />
+                    </li>
+                  );
+                }}
               </For>
             </ul>
           </Show>
@@ -328,6 +614,16 @@ export function ReviewingPanel(props: Props) {
         onDiscard={onConflictDiscard}
         onCancel={onConflictCancel}
       />
+
+      <Show when={!isHistory()}>
+        <BulkActionBar
+          count={selectedIds().length}
+          busy={bulkBusy()}
+          onDiscard={() => void bulkDiscard()}
+          onClear={clearSelection}
+        />
+        <ShortcutsPanel open={shortcutsOpen()} onClose={() => setShortcutsOpen(false)} />
+      </Show>
     </div>
   );
 }

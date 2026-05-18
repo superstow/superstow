@@ -69,3 +69,43 @@ export function projectProposals(
     };
   });
 }
+
+/**
+ * Filter + sort the projected list per the reviewing-surface controls.
+ * Pure: no side effects, no caching — the caller wraps in a createMemo.
+ */
+export function applyFilters(
+  items: ReadonlyArray<DecryptedProposal>,
+  filter: {
+    readonly sources: ReadonlySet<string>;
+    readonly badges: ReadonlySet<ProposalBadge>;
+    readonly sort: "newest" | "oldest" | "by_source";
+  },
+): ReadonlyArray<DecryptedProposal> {
+  const filtered = items.filter((item) => {
+    if (filter.sources.size > 0 && !filter.sources.has(item.proposal.pairing_id)) {
+      return false;
+    }
+    if (filter.badges.size > 0 && !filter.badges.has(item.badge)) {
+      return false;
+    }
+    return true;
+  });
+  const sorted = [...filtered];
+  switch (filter.sort) {
+    case "newest":
+      sorted.sort((a, b) => b.proposal.created_at.localeCompare(a.proposal.created_at));
+      break;
+    case "oldest":
+      sorted.sort((a, b) => a.proposal.created_at.localeCompare(b.proposal.created_at));
+      break;
+    case "by_source":
+      sorted.sort((a, b) => {
+        const cmp = a.pairingLabel.localeCompare(b.pairingLabel);
+        if (cmp !== 0) return cmp;
+        return b.proposal.created_at.localeCompare(a.proposal.created_at);
+      });
+      break;
+  }
+  return sorted;
+}

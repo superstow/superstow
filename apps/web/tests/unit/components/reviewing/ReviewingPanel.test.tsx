@@ -10,6 +10,7 @@ import { ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
 import { install } from "@/lib/api/mock/install";
 import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
 import { clearContentKey, deriveContentKey, setContentKey } from "@/lib/crypto";
+import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 import { clearBearer } from "@/lib/session";
 
 const originalFetch = globalThis.fetch;
@@ -19,6 +20,7 @@ beforeEach(async () => {
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   clearBearer();
   clearContentKey();
+  _resetShortcutRegistryForTests();
   await install();
 });
 
@@ -26,6 +28,7 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
   clearBearer();
   clearContentKey();
+  _resetShortcutRegistryForTests();
 });
 
 describe("ReviewingPanel — pending", () => {
@@ -179,6 +182,225 @@ describe("ReviewingPanel — action loop", () => {
   // Mixing fake timers with the panel's real-async resource (Argon2id
   // derivation + mock fetch) is fragile; the toast primitive is the
   // honest place for the timing assertion.
+});
+
+describe("ReviewingPanel — keyboard + filters + bulk select", () => {
+  it("`/` toggles the filter bar; `?` toggles the shortcuts panel", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    await waitFor(
+      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+
+    expect(screen.queryByTestId("filter-bar")).not.toBeInTheDocument();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+    expect(screen.getByTestId("filter-bar")).toBeInTheDocument();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+    expect(screen.queryByTestId("filter-bar")).not.toBeInTheDocument();
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText("Keyboard shortcuts")).toBeInTheDocument();
+  });
+
+  it("`j` moves focus down the list", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    await waitFor(
+      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+    const queue = screen.getByTestId("proposal-queue");
+    const items = queue.querySelectorAll("li");
+    // First item is focused by default.
+    expect(items[0]).toHaveAttribute("data-focused", "true");
+    fireEvent.keyDown(document, { key: "j" });
+    expect(items[1]).toHaveAttribute("data-focused", "true");
+    expect(items[0]).not.toHaveAttribute("data-focused");
+  });
+
+  it("`a` accepts the focused proposal", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    await waitFor(
+      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+    // Default focused index is 0 → latency-simulator card.
+    fireEvent.keyDown(document, { key: "a" });
+    await waitFor(() =>
+      expect(screen.queryByText(/Proposed addition: latency simulator/)).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByTestId("toast")).toHaveTextContent("Accepted.");
+  });
+
+  it("shift+click on a card toggles bulk selection + reveals the action bar", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    const card = await waitFor(
+      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    const inner = within(card).getByTestId("proposal-card");
+    expect(screen.queryByTestId("bulk-action-bar")).not.toBeInTheDocument();
+    fireEvent.click(inner, { shiftKey: true });
+    expect(inner).toHaveAttribute("data-selected", "true");
+    expect(screen.getByTestId("bulk-action-bar")).toBeInTheDocument();
+  });
+
+  it("bulk discard from the action bar hides all selected cards and toasts once", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    const first = await waitFor(
+      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    const second = screen
+      .getByText(/Proposed new note: error handling spec/)
+      .closest("li") as HTMLElement;
+    fireEvent.click(within(first).getByTestId("proposal-card"), { shiftKey: true });
+    fireEvent.click(within(second).getByTestId("proposal-card"), { shiftKey: true });
+
+    const bar = screen.getByTestId("bulk-action-bar");
+    expect(bar).toHaveTextContent("2 selected");
+    fireEvent.click(within(bar).getByRole("button", { name: /^Discard$/ }));
+
+    await waitFor(() =>
+      expect(screen.queryByText(/Proposed addition: latency simulator/)).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument();
+    expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded 2.");
+  });
+
+  it("Escape clears bulk selection when the panels are closed", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    const card = await waitFor(
+      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(card).getByTestId("proposal-card"), { shiftKey: true });
+    expect(screen.getByTestId("bulk-action-bar")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("bulk-action-bar")).not.toBeInTheDocument();
+  });
+
+  it("`j` moves real DOM focus to the matching <li>", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    await waitFor(
+      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+    const queue = screen.getByTestId("proposal-queue");
+    const items = queue.querySelectorAll("li");
+    // Every item is virtually focusable.
+    for (const li of Array.from(items)) {
+      expect(li).toHaveAttribute("tabindex", "-1");
+    }
+    // Drive focus via j; the DOM's activeElement should match the
+    // newly-focused li.
+    fireEvent.keyDown(document, { key: "j" });
+    expect(document.activeElement).toBe(items[1]);
+  });
+
+  it("bulkUndo surfaces a danger toast when the underlying undo fails", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+
+    // Patch fetch so /undo always fails. Other endpoints route through
+    // the installed mock. The proposal genuinely stays dismissed
+    // server-side, so the card won't reappear — the danger toast is
+    // the only honest signal the user has.
+    const installedFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/undo") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ code: "server_error", message: "Synthetic undo failure" }),
+          { status: 500, headers: { "content-type": "application/json" } },
+        );
+      }
+      return installedFetch(input, init);
+    });
+
+    render(() => <ReviewingPanel />);
+    const card = await waitFor(
+      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(card).getByTestId("proposal-card"), { shiftKey: true });
+    fireEvent.click(
+      within(screen.getByTestId("bulk-action-bar")).getByRole("button", { name: /^Discard$/ }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText(/Proposed addition: latency simulator/)).not.toBeInTheDocument(),
+    );
+    const toast = await screen.findByTestId("toast");
+    fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
+
+    // Danger toast names the failure so the user isn't left guessing.
+    await waitFor(
+      () => {
+        const dangerToast = screen
+          .queryAllByTestId("toast")
+          .find((t) => t.textContent?.includes("Couldn't restore"));
+        expect(dangerToast).toBeDefined();
+      },
+      { timeout: 5000 },
+    );
+    // The proposal stays gone from the pending queue (it's discarded
+    // server-side; the undo didn't take effect).
+    expect(screen.queryByText(/Proposed addition: latency simulator/)).not.toBeInTheDocument();
+  });
+
+  it("focusedIndex clamps visually when items shrink", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    await waitFor(
+      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+    // Move focus to the last visible card (index 2).
+    fireEvent.keyDown(document, { key: "j" });
+    fireEvent.keyDown(document, { key: "j" });
+    const items = screen.getByTestId("proposal-queue").querySelectorAll("li");
+    expect(items[2]).toHaveAttribute("data-focused", "true");
+
+    // Filter to "new" badges only — the focused-card (the conflict
+    // edit-proposal at index 2) drops out of view. The clamp should
+    // re-aim the ring at the last remaining item.
+    fireEvent.keyDown(document, { key: "/" });
+    fireEvent.click(screen.getByRole("button", { name: "new note" }));
+    fireEvent.keyDown(document, { key: "/" });
+    const filteredItems = screen.getByTestId("proposal-queue").querySelectorAll("li");
+    // At least one li should still be focused — never zero.
+    const focusedCount = Array.from(filteredItems).filter(
+      (li) => li.getAttribute("data-focused") === "true",
+    ).length;
+    expect(focusedCount).toBe(1);
+  });
+
+  it("shortcuts are inert while focus is in an input", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    await waitFor(
+      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+    // Open edit-first to mount an input, focus it, dispatch `a` from it.
+    const card = screen
+      .getByText(/Proposed new note: error handling spec/)
+      .closest("li") as HTMLElement;
+    fireEvent.click(within(card).getByRole("button", { name: /^Edit first$/ }));
+    const input = within(card).getByTestId("edit-first-path") as HTMLInputElement;
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    // No accept happened — the panel is still up + the proposal is still in the queue.
+    expect(screen.getByText(/Proposed new note: error handling spec/)).toBeInTheDocument();
+    expect(within(card).getByTestId("edit-first-panel")).toBeInTheDocument();
+  });
 });
 
 describe("ReviewingPanel — edit-first", () => {

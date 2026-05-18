@@ -15,6 +15,8 @@ type Props = {
   mode?: "actionable" | "readonly";
   /** When true the inline edit-first panel is expanded below the action row. */
   editing?: boolean;
+  /** True when this card is part of the bulk-select. */
+  selected?: boolean;
   onAccept?: (id: string) => void;
   onDiscard?: (id: string) => void;
   /** Toggle the edit-first inline panel for this proposal. */
@@ -23,6 +25,8 @@ type Props = {
   onAcceptWithEdits?: (id: string, edited: { body: string; path: string | null }) => void;
   /** Cancel button in edit-first collapses without acting. */
   onCancelEdit?: (id: string) => void;
+  /** Fires on shift+click anywhere on the card body (not on inner buttons). */
+  onShiftSelect?: (id: string) => void;
   /** When true, this card's action handlers are mid-flight. */
   busy?: boolean;
 };
@@ -40,8 +44,30 @@ const BADGE_TONE: Record<DecryptedProposal["badge"], string> = {
 };
 
 export function ProposalCard(props: Props) {
+  function onCardClick(event: MouseEvent) {
+    if (!event.shiftKey) return;
+    if (!props.onShiftSelect) return;
+    // Don't toggle selection when the click landed on an interactive
+    // element inside the card — Accept / Edit first / Discard already
+    // own their own clicks, and the textarea/checkbox inside
+    // EditFirstPanel must not flip selection on shift.
+    const target = event.target;
+    if (target instanceof HTMLElement && target.closest("button, input, textarea, a")) {
+      return;
+    }
+    event.preventDefault();
+    props.onShiftSelect(props.item.proposal.proposal_id);
+  }
+
   return (
-    <Card elevation="flat" class="flex flex-col gap-3" data-testid="proposal-card">
+    <Card
+      elevation="flat"
+      class="flex flex-col gap-3"
+      classList={{ "ring-1 ring-accent": !!props.selected }}
+      data-testid="proposal-card"
+      data-selected={props.selected ? "true" : undefined}
+      onClick={onCardClick}
+    >
       <div class="flex items-center justify-between gap-3">
         <span
           class={`px-2 py-0.5 rounded-sm font-sans text-caption uppercase tracking-wide ${BADGE_TONE[props.item.badge]}`}

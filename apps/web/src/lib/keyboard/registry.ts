@@ -1,0 +1,204 @@
+/**
+ * Minimal global keyboard-shortcut registry.
+ *
+ * Surfaces register a scope with a list of shortcuts. The scope is
+ * active for the lifetime of the calling component (push on mount,
+ * pop on cleanup). A single document-level keydown listener
+ * dispatches against the most-recently-mounted scope.
+ *
+ * Suppression rules:
+ *   - Skip when the focused element is editable (input, textarea,
+ *     select, contenteditable) — typing should never trigger
+ *     surface shortcuts. The one exception is Escape: editable
+ *     elements get to handle Escape themselves first, but if they
+ *     don't prevent the default the registry still falls through.
+ *   - Skip when focus is inside an open dialog (any
+ *     `aria-modal="true"` ancestor). Modals own their own escape
+ *     story; surface shortcuts shouldn't leak through them.
+ *
+ * Combo format: case-insensitive key names joined with `+`. Order is
+ * fixed: `Shift+`, then `Alt+`, then `Mod+` (Ctrl on Linux/Windows,
+ * Cmd on macOS), then `Ctrl+`, then the key itself. Examples: `j`,
+ * `Shift+D`, `?`, `Escape`, `Mod+s`, `Shift+Ctrl+k`.
+ */
+
+import { onCleanup, onMount } from "solid-js";
+
+export type ShortcutHandler = (event: KeyboardEvent) => void;
+
+export type ShortcutDef = {
+  /** Canonical combo, e.g. `j`, `Shift+D`, `?`. Case-insensitive. */
+  readonly keys: string;
+  /** Human-readable label for the shortcuts panel. */
+  readonly description: string;
+  /** Section heading the shortcut belongs to in the panel. */
+  readonly group?: string;
+  /**
+   * If true, the registry calls `event.preventDefault()` after the
+   * handler. Most shortcuts want this; the ones that don't (e.g. a
+   * passthrough wrapper) opt out.
+   */
+  readonly preventDefault?: boolean;
+  readonly handler: ShortcutHandler;
+};
+
+type Scope = {
+  readonly id: number;
+  readonly shortcuts: ReadonlyArray<ShortcutDef>;
+};
+
+let nextScopeId = 1;
+const scopes: Scope[] = [];
+let listenerInstalled = false;
+
+function pushScope(shortcuts: ReadonlyArray<ShortcutDef>): Scope {
+  const scope: Scope = { id: nextScopeId++, shortcuts };
+  scopes.push(scope);
+  return scope;
+}
+
+function popScope(scope: Scope): void {
+  const idx = scopes.findIndex((s) => s.id === scope.id);
+  if (idx !== -1) scopes.splice(idx, 1);
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return false;
+}
+
+function isInsideOpenDialog(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.closest('[aria-modal="true"]') !== null;
+}
+
+function canonicalCombo(event: KeyboardEvent): string {
+  const parts: string[] = [];
+  if (event.shiftKey) parts.push("Shift");
+  if (event.altKey) parts.push("Alt");
+  // `Mod` = Cmd on macOS, Ctrl elsewhere. Map both for matching;
+  // emit the platform-appropriate label when describing combos in
+  // the panel (handled separately).
+  if (event.metaKey || event.ctrlKey) parts.push("Mod");
+  // Use the printable key, normalised. " " (space) is rendered as
+  // "Space" for the panel but matched on " " from the event.
+  const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+  parts.push(key);
+  return parts.join("+").toLowerCase();
+}
+
+function normaliseDef(combo: string): string {
+  return combo.toLowerCase();
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  // No scopes registered → nothing to do.
+  if (scopes.length === 0) return;
+  // Suppress when the user is typing into a form control or editing
+  // contenteditable content. Escape still gets a chance to escape
+  // text inputs at the browser level; we don't intercept it here.
+  if (isEditableTarget(event.target)) return;
+  // Suppress when focus is inside an open dialog — the dialog owns
+  // its own keyboard story via the Modal primitive.
+  if (isInsideOpenDialog(event.target)) return;
+
+  const combo = canonicalCombo(event);
+  // Top scope handles. We don't fall through to lower scopes — a
+  // pushed scope is meant to fully own the keyboard until it pops.
+  const top = scopes[scopes.length - 1];
+  if (!top) return;
+  for (const def of top.shortcuts) {
+    if (normaliseDef(def.keys) === combo) {
+      if (def.preventDefault !== false) event.preventDefault();
+      def.handler(event);
+      return;
+    }
+  }
+}
+
+function ensureListener(): void {
+  if (listenerInstalled) return;
+  if (typeof document === "undefined") return;
+  document.addEventListener("keydown", onKeydown);
+  listenerInstalled = true;
+}
+
+/**
+ * Component hook: register a shortcut scope for the calling
+ * component's lifetime. Pushes on mount, pops on cleanup.
+ */
+export function useShortcutScope(shortcuts: ReadonlyArray<ShortcutDef>): void {
+  let scope: Scope | null = null;
+  onMount(() => {
+    ensureListener();
+    scope = pushScope(shortcuts);
+  });
+  onCleanup(() => {
+    if (scope) popScope(scope);
+    scope = null;
+  });
+}
+
+/**
+ * Read the active scope's shortcut list — used by the shortcuts panel
+ * to render whatever the current surface has registered. Returns a
+ * snapshot at call time; callers re-read on demand.
+ */
+export function activeShortcuts(): ReadonlyArray<ShortcutDef> {
+  const top = scopes[scopes.length - 1];
+  return top?.shortcuts ?? [];
+}
+
+/**
+ * Test-only: clear all scopes + remove the document listener. Lets
+ * test beforeEach reset the registry between cases without leaking
+ * state.
+ */
+export function _resetShortcutRegistryForTests(): void {
+  scopes.length = 0;
+  if (listenerInstalled && typeof document !== "undefined") {
+    document.removeEventListener("keydown", onKeydown);
+    listenerInstalled = false;
+  }
+}
+
+/**
+ * Detect macOS for platform-appropriate modifier glyphs. Prefers the
+ * modern UA-data API where available (Chromium-based) and falls back
+ * to `navigator.platform` (deprecated but still defined in Firefox
+ * and Safari).
+ */
+function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const uaData = (navigator as { userAgentData?: { platform?: string } }).userAgentData;
+  if (uaData && typeof uaData.platform === "string") {
+    return /mac/i.test(uaData.platform);
+  }
+  // navigator.platform is deprecated but still defined in Firefox + Safari.
+  return /Mac|iPhone|iPad/.test(navigator.platform);
+}
+
+/**
+ * Pretty-print a combo for the shortcuts panel. Replaces `Mod` with
+ * the platform-appropriate label (`⌘` on macOS, `Ctrl` elsewhere)
+ * and capitalises individual keys.
+ */
+export function displayCombo(combo: string): string {
+  const isMac = isMacPlatform();
+  return combo
+    .split("+")
+    .map((part) => {
+      if (part.toLowerCase() === "mod") return isMac ? "⌘" : "Ctrl";
+      if (part.toLowerCase() === "shift") return "⇧";
+      if (part.toLowerCase() === "alt") return isMac ? "⌥" : "Alt";
+      if (part.toLowerCase() === "ctrl") return "Ctrl";
+      if (part.toLowerCase() === " ") return "Space";
+      if (part.toLowerCase() === "escape") return "Esc";
+      if (part.length === 1) return part.toUpperCase();
+      return part;
+    })
+    .join(" ");
+}
