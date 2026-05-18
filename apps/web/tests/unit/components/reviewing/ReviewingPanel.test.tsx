@@ -176,11 +176,14 @@ describe("ReviewingPanel — edit-first", () => {
       () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
       { timeout: 5000 },
     );
-    fireEvent.click(within(card).getByRole("button", { name: /^Edit first$/ }));
+    const editBtn = within(card).getByRole("button", { name: /^Edit first$/ });
+    fireEvent.click(editBtn);
     expect(within(card).getByTestId("edit-first-panel")).toBeInTheDocument();
-    // Toggle off.
-    fireEvent.click(within(card).getByRole("button", { name: /^Hide edit$/ }));
+    expect(editBtn).toHaveAttribute("aria-expanded", "true");
+    // Toggle off — label is unchanged, aria-expanded carries the state.
+    fireEvent.click(editBtn);
     expect(within(card).queryByTestId("edit-first-panel")).not.toBeInTheDocument();
+    expect(editBtn).toHaveAttribute("aria-expanded", "false");
   });
 
   it("accept-with-edits hides the card and shows the Accepted with edits toast", async () => {
@@ -199,6 +202,45 @@ describe("ReviewingPanel — edit-first", () => {
       expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument(),
     );
     expect(await screen.findByTestId("toast")).toHaveTextContent("Accepted with edits.");
+  });
+
+  it("accept-with-edits sends a single client-encrypted op in the request body", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+
+    // Capture the body of the accept call.
+    const captured: Record<string, unknown>[] = [];
+    const installedFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v1/proposals/prop-002/accept") && init?.method === "POST") {
+        captured.push(JSON.parse(init.body as string));
+      }
+      return installedFetch(input, init);
+    });
+
+    render(() => <ReviewingPanel />);
+    const card = await waitFor(
+      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(card).getByRole("button", { name: /^Edit first$/ }));
+    await waitFor(() => expect(within(card).getByTestId("edit-first-panel")).toBeInTheDocument());
+
+    // Edit the body so we can verify our edits made it through.
+    const body = within(card).getByTestId("edit-first-body") as HTMLTextAreaElement;
+    fireEvent.input(body, { target: { value: "My edited content goes here" } });
+    fireEvent.click(within(card).getByRole("button", { name: /Accept with my edits/ }));
+
+    await waitFor(() => expect(captured.length).toBe(1), { timeout: 5000 });
+    const payload = captured[0] as {
+      edited_ops?: Array<{ kind: string; payload_ciphertext: string }>;
+    };
+    expect(payload.edited_ops).toBeDefined();
+    expect(payload.edited_ops?.length).toBe(1);
+    expect(payload.edited_ops?.[0]?.kind).toBe("replace_body");
+    // Real ciphertext, not empty placeholder — locks the contract shape
+    // so the backend pass can land op-application without a wire change.
+    expect(payload.edited_ops?.[0]?.payload_ciphertext.length ?? 0).toBeGreaterThan(20);
   });
 
   it("Cancel inside edit-first collapses the panel without acting", async () => {

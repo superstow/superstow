@@ -137,4 +137,71 @@ describe("EditFirstPanel — edit proposal", () => {
       timeout: 3000,
     });
   });
+
+  it("rejects a server-returned snapshot whose note_id doesn't match the requested id", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    const installedFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v1/notes/note-002") && (init?.method ?? "GET") === "GET") {
+        // Return a snapshot whose note_id is for a different note.
+        return new Response(
+          JSON.stringify({
+            note_id: "note-evil",
+            snapshot_id: "snap-evil",
+            ciphertext: "AAAA",
+            nonce: "",
+            associated_data: "",
+            op_count: 0,
+            created_at: new Date().toISOString(),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return installedFetch(input, init);
+    });
+
+    render(() => (
+      <EditFirstPanel
+        proposal={makeProposal({ target_note_id: "note-002" })}
+        proposedBody="x"
+        onAcceptWithEdits={() => {}}
+        onCancel={() => {}}
+      />
+    ));
+    const err = await waitFor(() => screen.getByTestId("edit-first-diff-error"), {
+      timeout: 5000,
+    });
+    expect(err).toHaveTextContent(/different note/);
+  });
+
+  it("the diff updates live as the user types in the body textarea", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => (
+      <EditFirstPanel
+        proposal={makeProposal({ target_note_id: "note-002" })}
+        proposedBody="line-one"
+        onAcceptWithEdits={() => {}}
+        onCancel={() => {}}
+      />
+    ));
+    await waitFor(() => expect(screen.getByTestId("diff-view")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    // Snapshot the diff before the edit — the seeded note-002 body is
+    // "Mock-layer pattern body"; our after is "line-one"; expect the
+    // proposed text in the added column.
+    let diff = screen.getByTestId("diff-view");
+    expect(diff).toHaveTextContent("line-one");
+    expect(diff.textContent).not.toContain("after-edit");
+
+    // Type and watch the diff reflect the new `after` value.
+    const body = screen.getByTestId("edit-first-body") as HTMLTextAreaElement;
+    fireEvent.input(body, { target: { value: "after-edit" } });
+
+    diff = screen.getByTestId("diff-view");
+    expect(diff.textContent).toContain("after-edit");
+    expect(diff.textContent).not.toContain("line-one");
+  });
 });

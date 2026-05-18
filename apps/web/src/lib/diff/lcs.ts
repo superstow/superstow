@@ -30,7 +30,9 @@ function splitLines(text: string): ReadonlyArray<string> {
   // Empty input → empty array (not `[""]`). Keeps "no content" distinct
   // from "one blank line".
   if (text === "") return [];
-  return text.split("\n");
+  // Normalise CRLF + bare CR to LF so notes touched by mixed-OS clients
+  // don't surface spurious `\r` differences in the diff.
+  return text.replace(/\r\n?/g, "\n").split("\n");
 }
 
 function lcsDiff(a: ReadonlyArray<string>, b: ReadonlyArray<string>): ReadonlyArray<DiffOp> {

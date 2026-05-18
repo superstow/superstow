@@ -164,7 +164,7 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
  * (e.g. injecting an op payload where a snapshot is expected) fail.
  */
 const TAG_SNAPSHOT = 0x01;
-// TAG_OP            = 0x02;  wired with the editor surface
+export const TAG_OP = 0x02;
 // TAG_EMBEDDING     = 0x03;  wired with the embeddings surface
 export const TAG_PROPOSAL = 0x04;
 export const TAG_MCP_WRAPPED = 0x05;
@@ -218,6 +218,23 @@ export function adForProposal(proposalId: string, pairingId: string): Uint8Array
   out.set(pid, 0);
   out.set(pair, pid.length);
   out[pid.length + pair.length] = TAG_PROPOSAL;
+  return out;
+}
+
+/**
+ * AD for an op carried inside a proposal-accept request (the edit-first
+ * flow). Binds the op envelope to (proposal_id, type tag) so a server
+ * can't move one proposal's edited op into another proposal's accept
+ * slot without the unwrap failing.
+ *
+ * Encoding: UTF-8(proposal_id) ‖ 0x02. The Rust server implementation
+ * must mirror this byte-for-byte when validating accept-with-edits.
+ */
+export function adForOpUnderProposal(proposalId: string): Uint8Array {
+  const id = textEncoder.encode(proposalId);
+  const out = new Uint8Array(id.length + 1);
+  out.set(id, 0);
+  out[id.length] = TAG_OP;
   return out;
 }
 

@@ -98,7 +98,7 @@ export function ProposalCard(props: Props) {
               onClick={() => props.onEditFirst?.(props.item.proposal.proposal_id)}
               aria-expanded={props.editing ? "true" : "false"}
             >
-              {props.editing ? "Hide edit" : "Edit first"}
+              Edit first
             </Button>
           </Show>
           <Show when={props.onAccept}>

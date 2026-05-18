@@ -194,7 +194,14 @@ export type Proposal = {
 };
 
 export type ProposalAcceptRequest = {
-  readonly edited_ops?: ReadonlyArray<Omit<Op, "op_id" | "created_at">>;
+  /**
+   * Client-supplied ops describing the user's edits in the edit-first
+   * flow. The server resolves note_id from the proposal (target for
+   * edits, or a freshly-minted id for new-note proposals), so the
+   * client doesn't carry it on the wire — matches `NoteCreateRequest.
+   * initial_ops`.
+   */
+  readonly edited_ops?: ReadonlyArray<Omit<Op, "op_id" | "created_at" | "note_id">>;
 };
 
 export type ProposalRejectRequest = {

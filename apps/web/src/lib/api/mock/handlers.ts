@@ -407,7 +407,7 @@ const handleNoteMetadataPatch = withAuth(async (_session, req, noteId: string) =
 /* ─────────────────────── Proposals ─────────────────────── */
 
 /**
- * Ownership invariant deferred to the backend pass.
+ * FIXME(backend-pass): ownership invariant + rate limits deferred.
  *
  * All four mock handlers below (`list`, `accept`, `reject`, `dismiss`,
  * `undo`) accept any proposal id without verifying that the proposal's

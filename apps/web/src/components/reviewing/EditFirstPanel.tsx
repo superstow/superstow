@@ -1,4 +1,4 @@
-import { createResource, Show } from "solid-js";
+import { createResource, createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { api } from "@/lib/api/client";
@@ -18,8 +18,8 @@ type Props = {
   initialPath?: string;
   /**
    * Fires with the (possibly edited) body when the user confirms. The
-   * caller decides whether to send `edited_ops` on the accept request —
-   * see the comment block in the panel.
+   * caller is responsible for constructing the encrypted edited_ops
+   * payload for the accept request.
    */
   onAcceptWithEdits: (edited: { body: string; path: string | null }) => void;
   onCancel: () => void;
@@ -31,25 +31,23 @@ type Props = {
  * Inline edit-first surface for a single proposal. For new-note
  * proposals it shows a destination-path input + body textarea. For
  * edit proposals it fetches the target snapshot, decrypts it, and
- * surfaces a line-level diff above the textarea.
+ * surfaces a live line-level diff above the textarea — the diff
+ * updates as the user types so they can see their changes against
+ * the current note state in real time.
  *
  * Editor scope decision: `<textarea>` over ProseMirror. The proposal
  * body in v1 is plaintext markdown, ProseMirror's structured-doc
  * machinery doesn't earn its keep at this size. Upgrade when proposals
  * start carrying structured op lists on the wire.
- *
- * `edited_ops` is sent as an empty array today — the mock ignores the
- * field and there's no taxonomy on the wire type to construct a real
- * op from a textarea diff. The backend pass will reconstruct ops from
- * (current body, edited body) using the same line-diff this view
- * already computes.
  */
 export function EditFirstPanel(props: Props) {
   const isNew = () => props.proposal.target_note_id === null;
 
-  // Local working state, seeded once from props. Re-edits inside the
-  // panel don't bleed back to the parent until Accept fires.
-  let bodyRef!: HTMLTextAreaElement;
+  // Signal-driven body so the diff above can reflect the user's
+  // in-progress edits live. Seeded once from props at mount; further
+  // prop changes are ignored (the panel re-mounts on a new proposal
+  // via `Show`, which is the only legitimate trigger for a body swap).
+  const [editedBody, setEditedBody] = createSignal(props.proposedBody);
   let pathRef: HTMLInputElement | undefined;
 
   // Resource: fetch + decrypt the target snapshot when this is an edit
@@ -63,6 +61,13 @@ export function EditFirstPanel(props: Props) {
     if (!key) return { error: "Sign in again to view the diff." };
     try {
       const snapshot = await api.notes.get(targetId);
+      // Defence against an evil server that returns a different note's
+      // snapshot under the requested id. AD reconstruction below would
+      // happily verify Poly1305 against the server-supplied note_id and
+      // show the wrong note as "the target's current state."
+      if (snapshot.note_id !== targetId) {
+        return { error: "Server returned a snapshot for a different note." };
+      }
       const ad = adForSnapshot(snapshot.note_id, snapshot.snapshot_id);
       const plain = decryptEnvelope(snapshot.ciphertext, key, ad);
       return { body: textDecoder.decode(plain) };
@@ -78,7 +83,7 @@ export function EditFirstPanel(props: Props) {
   });
 
   function onConfirm() {
-    const body = bodyRef.value;
+    const body = editedBody();
     const path = isNew() ? (pathRef?.value.trim() ?? "") : null;
     props.onAcceptWithEdits({ body, path: path || null });
   }
@@ -128,7 +133,7 @@ export function EditFirstPanel(props: Props) {
                   </p>
                 }
               >
-                <DiffView before={"body" in state ? state.body : ""} after={props.proposedBody} />
+                <DiffView before={"body" in state ? state.body : ""} after={editedBody()} />
               </Show>
             )}
           </Show>
@@ -143,17 +148,14 @@ export function EditFirstPanel(props: Props) {
           Body
         </label>
         <textarea
-          ref={(el) => {
-            bodyRef = el;
-          }}
           id="edit-first-body-input"
           class="font-mono text-caption bg-transparent border border-hairline-2 hover:border-hairline-1 focus:border-accent focus:outline-none rounded-sm px-3 py-2 min-h-32 w-full resize-y"
           rows={6}
           spellcheck={false}
+          value={editedBody()}
+          onInput={(e) => setEditedBody((e.currentTarget as HTMLTextAreaElement).value)}
           data-testid="edit-first-body"
-        >
-          {props.proposedBody}
-        </textarea>
+        />
       </div>
 
       <div class="flex justify-end gap-2">

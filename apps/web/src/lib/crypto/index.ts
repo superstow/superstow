@@ -8,6 +8,7 @@ export { clearContentKey, getContentKey, setContentKey } from "./content-key";
 
 export {
   adForMcpWrappedKey,
+  adForOpUnderProposal,
   adForProposal,
   adForSnapshot,
   decryptEnvelope,
@@ -18,6 +19,7 @@ export {
   parse,
   serialise,
   TAG_MCP_WRAPPED,
+  TAG_OP,
   TAG_PROPOSAL,
 } from "./envelope";
 export {

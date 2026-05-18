@@ -5,8 +5,8 @@ import { Eyebrow } from "@/components/primitives/Eyebrow";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { ProposalStatus } from "@/lib/api/types";
-import { getContentKey } from "@/lib/crypto";
+import type { Op, ProposalStatus } from "@/lib/api/types";
+import { adForOpUnderProposal, EnvelopeError, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { EmptyQueue } from "./EmptyQueue";
 import { ProposalCard } from "./ProposalCard";
 import { projectProposals } from "./proposal-data";
@@ -151,18 +151,54 @@ export function ReviewingPanel(props: Props) {
   /**
    * Accept-with-edits flow.
    *
-   * The mock backend ignores `edited_ops` entirely (and the wire type
-   * keeps ops opaque), so passing an empty array preserves the
-   * contract shape while deferring real op-construction to the
-   * backend pass. The edited body and destination path are computed
-   * client-side but cannot land on the mock until the real server
-   * teaches the proposal-accept path how to materialise ops from a
-   * (currentBody, editedBody) diff.
+   * Builds a single client-encrypted op carrying the user's edited
+   * body, AD-bound to `(proposal_id, TAG_OP)`. Locks the on-wire
+   * shape so the backend pass can land op-application without
+   * touching the request envelope.
+   *
+   * FIXME(backend-pass): the `kind: "replace_body"` op kind is
+   * provisional. The real backend must accept it (or rename to match
+   * the spec's eventual op-taxonomy) and apply the ciphertext payload
+   * to either (a) materialise a brand-new note for new-note proposals
+   * — including honouring the optional path override — or (b) replace
+   * the target note's body for edit proposals. Until then the mock
+   * stores the op opaquely and acceptance status is the only visible
+   * change.
    */
-  function onAcceptWithEdits(proposalId: string, _edited: { body: string; path: string | null }) {
+  function onAcceptWithEdits(proposalId: string, edited: { body: string; path: string | null }) {
     setEditing(proposalId, false);
+    const key = getContentKey();
+    if (!key) {
+      toasts.push({
+        message: "Sign in again to apply edits.",
+        tone: "danger",
+        durationMs: 4_000,
+      });
+      return;
+    }
+    let payloadCiphertext: string;
+    try {
+      const ad = adForOpUnderProposal(proposalId);
+      payloadCiphertext = encryptEnvelope(edited.body, key, ad);
+    } catch (err) {
+      const msg =
+        err instanceof EnvelopeError
+          ? `Couldn't encrypt the edit (${err.code}).`
+          : "Couldn't encrypt the edit.";
+      toasts.push({ message: msg, tone: "danger", durationMs: 4_000 });
+      return;
+    }
+    const editedOp: Omit<Op, "op_id" | "created_at" | "note_id"> = {
+      kind: "replace_body",
+      payload_ciphertext: payloadCiphertext,
+      // `nonce` and `associated_data` on the wire type are vestigial —
+      // both live inside the envelope itself. Same vestigial-field
+      // story as the snapshot path.
+      nonce: "",
+      associated_data: "",
+    };
     void runActionWithUndo(proposalId, "Accepted with edits.", () =>
-      api.proposals.accept(proposalId, { edited_ops: [] }),
+      api.proposals.accept(proposalId, { edited_ops: [editedOp] }),
     );
   }
 
