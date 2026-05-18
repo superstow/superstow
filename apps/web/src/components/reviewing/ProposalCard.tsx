@@ -1,8 +1,9 @@
-import { Show } from "solid-js";
+import { For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
 import { EditFirstPanel } from "./EditFirstPanel";
+import { ProposalHint } from "./ProposalHint";
 import type { DecryptedProposal } from "./proposal-data";
 
 type Props = {
@@ -74,6 +75,12 @@ export function ProposalCard(props: Props) {
           <span class="text-fg-secondary">{props.item.proposal.target_note_id}</span>
         </Show>
       </p>
+
+      <Show when={(props.item.proposal.hints?.length ?? 0) > 0}>
+        <div class="flex flex-col gap-1.5" data-testid="proposal-hints">
+          <For each={props.item.proposal.hints}>{(hint) => <ProposalHint hint={hint} />}</For>
+        </div>
+      </Show>
 
       <Show when={(props.mode ?? "actionable") === "actionable"}>
         <div class="flex justify-end gap-2 pt-2 border-t border-hairline-3">

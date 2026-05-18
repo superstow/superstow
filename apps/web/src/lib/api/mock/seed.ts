@@ -188,9 +188,31 @@ export async function seed(): Promise<void> {
     pairing_key: placeholderCiphertext("pairing-key"),
   });
 
-  const proposalSpecs = [
-    { proposal_id: "prop-001", target: "note-002", body: "Proposed addition: latency simulator" },
+  const proposalSpecs: ReadonlyArray<{
+    proposal_id: string;
+    target: string | null;
+    body: string;
+    hints?: ReadonlyArray<import("../types").ProposalHint>;
+    force_conflict_on_accept?: boolean;
+  }> = [
+    {
+      proposal_id: "prop-001",
+      target: "note-002",
+      body: "Proposed addition: latency simulator",
+      hints: [
+        {
+          kind: "overlap",
+          similar_notes: [{ note_id: "note-003", path: "projects/mondview-mvp", similarity: 0.82 }],
+        },
+      ],
+    },
     { proposal_id: "prop-002", target: null, body: "Proposed new note: error handling spec" },
+    {
+      proposal_id: "prop-003",
+      target: "note-001",
+      body: "Proposed paragraph rewrite (will conflict on accept)",
+      force_conflict_on_accept: true,
+    },
   ];
 
   for (const spec of proposalSpecs) {
@@ -212,6 +234,8 @@ export async function seed(): Promise<void> {
       created_at: now,
       resolved_at: null,
       resolution_reason_ciphertext: null,
+      hints: spec.hints,
+      force_conflict_on_accept: spec.force_conflict_on_accept,
     });
   }
 }

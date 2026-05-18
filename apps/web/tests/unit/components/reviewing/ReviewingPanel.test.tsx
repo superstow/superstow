@@ -38,16 +38,18 @@ describe("ReviewingPanel — pending", () => {
     );
     expect(screen.getByText(/Proposed new note: error handling spec/)).toBeInTheDocument();
     const cards = screen.getAllByTestId("proposal-card");
-    expect(cards.length).toBe(2);
+    expect(cards.length).toBe(3);
   });
 
   it("renders the empty state when no proposals are pending", async () => {
     setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
-    // Pre-resolve both seeded proposals via the mock API so the list comes
-    // back empty for the pending view.
+    // Pre-resolve all seeded proposals via the mock API so the list comes
+    // back empty for the pending view. prop-003 has the force-conflict
+    // flag, so dismiss it (which bypasses the accept-side flag) instead.
     const { api } = await import("@/lib/api/client");
     await api.proposals.accept("prop-001", {});
     await api.proposals.dismiss("prop-002");
+    await api.proposals.dismiss("prop-003");
     render(() => <ReviewingPanel />);
     await waitFor(() => expect(screen.getByTestId("empty-queue")).toBeInTheDocument(), {
       timeout: 5000,
@@ -83,6 +85,18 @@ describe("ReviewingPanel — history", () => {
       timeout: 5000,
     });
     expect(screen.getByText(/Nothing resolved yet/)).toBeInTheDocument();
+  });
+
+  it("renders seeded hints inline on the card that carries them", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    const overlapCard = await waitFor(
+      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    const hint = within(overlapCard).getByTestId("proposal-hint");
+    expect(hint).toHaveAttribute("data-kind", "overlap");
+    expect(hint).toHaveTextContent(/Overlaps existing notes/);
   });
 
   it("does not render Accept/Discard buttons on history cards", async () => {
@@ -241,6 +255,113 @@ describe("ReviewingPanel — edit-first", () => {
     // Real ciphertext, not empty placeholder — locks the contract shape
     // so the backend pass can land op-application without a wire change.
     expect(payload.edited_ops?.[0]?.payload_ciphertext.length ?? 0).toBeGreaterThan(20);
+  });
+
+  it("accepting a conflict-flagged proposal opens the ConflictDialog with the changed paragraphs", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+
+    const conflictCard = await waitFor(
+      () =>
+        screen
+          .getByText(/Proposed paragraph rewrite \(will conflict on accept\)/)
+          .closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(conflictCard).getByRole("button", { name: /^Accept$/ }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Target note changed")).toBeInTheDocument();
+    expect(within(dialog).getByTestId("conflict-changed-paragraphs")).toHaveTextContent(
+      /para-mock-001/,
+    );
+
+    // Card was optimistically hidden during the failed accept; the
+    // conflict dialog absorbs the failure (no toast), and we expect the
+    // card to be restored to the queue once the conflict path runs.
+    expect(screen.getByText(/Proposed paragraph rewrite/)).toBeInTheDocument();
+    expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
+  });
+
+  it("ConflictDialog → Edit first closes the dialog and expands the card's edit panel", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+
+    const conflictCard = await waitFor(
+      () =>
+        screen
+          .getByText(/Proposed paragraph rewrite \(will conflict on accept\)/)
+          .closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(conflictCard).getByRole("button", { name: /^Accept$/ }));
+
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Edit first$/ }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    // Re-query the card — Solid's For may have replaced inner content.
+    const refreshedCard = screen
+      .getByText(/Proposed paragraph rewrite \(will conflict on accept\)/)
+      .closest("li") as HTMLElement;
+    await waitFor(() =>
+      expect(within(refreshedCard).getByTestId("edit-first-panel")).toBeInTheDocument(),
+    );
+  });
+
+  it("ConflictDialog → Cancel leaves the card pending in the queue without acting", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+
+    const conflictCard = await waitFor(
+      () =>
+        screen
+          .getByText(/Proposed paragraph rewrite \(will conflict on accept\)/)
+          .closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(conflictCard).getByRole("button", { name: /^Accept$/ }));
+
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Cancel$/ }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    // Card is still in the queue, no toast surfaced, no edit-first panel.
+    expect(
+      screen.getByText(/Proposed paragraph rewrite \(will conflict on accept\)/),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("edit-first-panel")).not.toBeInTheDocument();
+  });
+
+  it("ConflictDialog → Discard hides the card and shows the Discarded toast", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+
+    await waitFor(
+      () =>
+        expect(
+          screen.getByText(/Proposed paragraph rewrite \(will conflict on accept\)/),
+        ).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+    fireEvent.click(
+      within(
+        screen
+          .getByText(/Proposed paragraph rewrite \(will conflict on accept\)/)
+          .closest("li") as HTMLElement,
+      ).getByRole("button", { name: /^Accept$/ }),
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Discard$/ }));
+
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/Proposed paragraph rewrite \(will conflict on accept\)/),
+      ).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded.");
   });
 
   it("Cancel inside edit-first collapses the panel without acting", async () => {

@@ -180,6 +180,33 @@ export type NotePatchRequest = {
 
 export type ProposalStatus = "pending" | "accepted" | "rejected" | "dismissed";
 
+/**
+ * Server-computed hints attached to a proposal that the reviewing
+ * surface renders inline below the body. The server's analysis (e.g.
+ * embedding similarity for overlap, head_op_id comparison for stale
+ * reads, broken-link resolution for refs_deleted) lives in the
+ * backend; the client just renders. Threshold tuning lives there too.
+ */
+export type ProposalHint =
+  | {
+      readonly kind: "overlap";
+      readonly similar_notes: ReadonlyArray<{
+        readonly note_id: string;
+        readonly path: string;
+        readonly similarity: number;
+      }>;
+    }
+  | {
+      readonly kind: "stale_read";
+      readonly note_id: string;
+      readonly note_path: string;
+      readonly changed_paragraph_id: string;
+    }
+  | {
+      readonly kind: "refs_deleted";
+      readonly deleted_note_paths: ReadonlyArray<string>;
+    };
+
 export type Proposal = {
   readonly proposal_id: string;
   readonly target_note_id: string | null; // null if proposing a new note
@@ -191,6 +218,12 @@ export type Proposal = {
   readonly created_at: string;
   readonly resolved_at: string | null;
   readonly resolution_reason_ciphertext: string | null;
+  /**
+   * Optional server-computed hints. Present only on pending proposals
+   * (resolved ones won't be re-analysed). Empty array means "we
+   * checked, found nothing"; missing means "not yet computed."
+   */
+  readonly hints?: ReadonlyArray<ProposalHint>;
 };
 
 export type ProposalAcceptRequest = {
@@ -208,6 +241,20 @@ export type ProposalRejectRequest = {
   readonly reason_ciphertext?: string;
   readonly nonce?: string;
   readonly associated_data?: string;
+};
+
+/**
+ * Shape of `ApiErrorResponse.details` when accept rejects with
+ * `code: "conflict"`. The reviewing surface uses this to render the
+ * conflict-resolution dialog: surface the changed paragraphs and let
+ * the user retry via Edit first or discard the proposal entirely.
+ */
+export type ConflictDetails = {
+  readonly current_head_op_id: string;
+  readonly changed_paragraphs: ReadonlyArray<{
+    readonly paragraph_id: string;
+    readonly preview: string;
+  }>;
 };
 
 /* ─────────────────────── MCP pairings ─────────────────────── */

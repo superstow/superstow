@@ -48,7 +48,7 @@ import type {
   SiteConfig,
 } from "../types";
 import { SEED_BEARER_TOKEN } from "./seed";
-import { type MockSession, store } from "./store";
+import { type MockProposal, type MockSession, store } from "./store";
 
 /* ─────────────────────── Helpers ─────────────────────── */
 
@@ -421,6 +421,23 @@ const handleNoteMetadataPatch = withAuth(async (_session, req, noteId: string) =
  * idempotent on the mock, but a tight loop against a real server would
  * be free CPU. Wire the same rate-limit infra the MCP path uses.
  */
+/**
+ * Strip mock-only fields before sending a proposal on the wire. The
+ * `force_conflict_on_accept` flag is a test affordance and must never
+ * leak to the client (the real backend has no such concept).
+ *
+ * IMPORTANT: every handler that returns a proposal MUST route through
+ * this helper. TypeScript will not catch a direct `ok(proposal)` with
+ * a `MockProposal` because `MockProposal extends Proposal` is
+ * structurally assignable — the flag silently appears in the wire
+ * response. Grep `publicProposal` to confirm coverage when adding new
+ * proposal-returning handlers.
+ */
+function publicProposal(proposal: MockProposal): Proposal {
+  const { force_conflict_on_accept: _ignored, ...rest } = proposal;
+  return rest;
+}
+
 const handleProposalsList = withAuth(async (_session, _req, statusFilter: string | null) => {
   let proposals = [...store.proposals.values()];
   if (statusFilter === "pending") {
@@ -428,7 +445,7 @@ const handleProposalsList = withAuth(async (_session, _req, statusFilter: string
   } else if (statusFilter === "resolved") {
     proposals = proposals.filter((p) => p.status !== "pending");
   }
-  return ok(proposals);
+  return ok(proposals.map(publicProposal));
 });
 
 // Note: edited_ops in the accept body would apply modified ops before snapshot
@@ -437,23 +454,38 @@ const handleProposalsList = withAuth(async (_session, _req, statusFilter: string
 const handleProposalAccept = withAuth(async (_session, _req, proposalId: string) => {
   const proposal = store.proposals.get(proposalId);
   if (!proposal) return error(404, "not_found", "proposal not found");
-  const updated: Proposal = { ...proposal, status: "accepted", resolved_at: now() };
+  if (proposal.force_conflict_on_accept) {
+    return error(409, "conflict", "Target note changed since proposal was created", {
+      current_head_op_id: `head-${crypto.randomUUID().slice(0, 8)}`,
+      changed_paragraphs: [
+        {
+          paragraph_id: "para-mock-001",
+          preview: "The relevant paragraph has been edited since the agent read it.",
+        },
+      ],
+    });
+  }
+  const updated: MockProposal = {
+    ...proposal,
+    status: "accepted",
+    resolved_at: now(),
+  };
   store.proposals.set(proposalId, updated);
-  return ok(updated);
+  return ok(publicProposal(updated));
 });
 
 const handleProposalReject = withAuth(async (_session, req, proposalId: string) => {
   const proposal = store.proposals.get(proposalId);
   if (!proposal) return error(404, "not_found", "proposal not found");
   const body = (await req.json().catch(() => ({}))) as ProposalRejectRequest;
-  const updated: Proposal = {
+  const updated: MockProposal = {
     ...proposal,
     status: "rejected",
     resolved_at: now(),
     resolution_reason_ciphertext: body.reason_ciphertext ?? null,
   };
   store.proposals.set(proposalId, updated);
-  return ok(updated);
+  return ok(publicProposal(updated));
 });
 
 const handleProposalDismiss = withAuth(async (_session, _req, proposalId: string) => {
@@ -472,15 +504,15 @@ const handleProposalDismiss = withAuth(async (_session, _req, proposalId: string
 const handleProposalUndo = withAuth(async (_session, _req, proposalId: string) => {
   const proposal = store.proposals.get(proposalId);
   if (!proposal) return error(404, "not_found", "proposal not found");
-  if (proposal.status === "pending") return ok(proposal);
-  const updated: Proposal = {
+  if (proposal.status === "pending") return ok(publicProposal(proposal));
+  const updated: MockProposal = {
     ...proposal,
     status: "pending",
     resolved_at: null,
     resolution_reason_ciphertext: null,
   };
   store.proposals.set(proposalId, updated);
-  return ok(updated);
+  return ok(publicProposal(updated));
 });
 
 /* ─────────────────────── Pairings ─────────────────────── */

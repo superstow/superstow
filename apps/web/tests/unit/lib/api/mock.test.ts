@@ -163,8 +163,12 @@ describe("mock API — notes", () => {
 describe("mock API — proposals & pairings", () => {
   it("accepts a pending proposal and transitions it to accepted", async () => {
     const before = await api.proposals.list("pending");
-    expect(before.length).toBe(2);
-    const accepted = await api.proposals.accept(before[0]!.proposal_id, {});
+    expect(before.length).toBe(3);
+    // prop-003 is seeded with the force-conflict flag — accepting it
+    // would 409. Pick the first non-conflict proposal in the list.
+    const target = before.find((p) => p.proposal_id !== "prop-003");
+    expect(target).toBeDefined();
+    const accepted = await api.proposals.accept(target!.proposal_id, {});
     expect(accepted.status).toBe("accepted");
     expect(accepted.resolved_at).not.toBeNull();
   });

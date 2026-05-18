@@ -35,13 +35,22 @@ export type MockPairing = McpPairing & {
   pairing_key: string;
 };
 
+/**
+ * Mock proposals carry an optional flag that forces the accept handler
+ * to return a 409 conflict response. Only used by the seed + tests to
+ * exercise the conflict-resolution UI; not exposed on the wire type.
+ */
+export type MockProposal = Proposal & {
+  force_conflict_on_accept?: boolean;
+};
+
 export type Store = {
   accounts: Map<string, MockAccount>;
   sessions: Map<string, MockSession>;
   notes: Map<string, NoteMetadata>;
   snapshots: Map<string, NoteSnapshot>;
   ops: Map<string, Op[]>;
-  proposals: Map<string, Proposal>;
+  proposals: Map<string, MockProposal>;
   pairings: Map<string, MockPairing>;
   /** Set of active bearer tokens → session_id for fast lookup. */
   tokenIndex: Map<string, string>;
