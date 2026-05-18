@@ -166,7 +166,7 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
 const TAG_SNAPSHOT = 0x01;
 // TAG_OP            = 0x02;  wired with the editor surface
 // TAG_EMBEDDING     = 0x03;  wired with the embeddings surface
-// TAG_PROPOSAL      = 0x04;  wired with the reviewing surface
+export const TAG_PROPOSAL = 0x04;
 export const TAG_MCP_WRAPPED = 0x05;
 // TAG_ACCOUNT       = 0x06;  wired when account-level secrets land
 
@@ -202,6 +202,25 @@ export function adForSnapshot(noteId: string, headOpId: string): Uint8Array {
  * lands. Tightening to include pairing_id is a backend-pass concern
  * (could be done with a two-call PATCH flow if the trade is worth it).
  */
+/**
+ * AD for a proposal body. Binds the encrypted body to
+ * (proposal_id, pairing_id, type tag) so a server can't replay a
+ * proposal payload under a different proposal slot or swap the
+ * pairing-id provenance without the decrypt failing.
+ *
+ * Encoding: UTF-8(proposal_id) ‖ UTF-8(pairing_id) ‖ 0x04. The Rust
+ * server implementation must mirror this byte-for-byte.
+ */
+export function adForProposal(proposalId: string, pairingId: string): Uint8Array {
+  const pid = textEncoder.encode(proposalId);
+  const pair = textEncoder.encode(pairingId);
+  const out = new Uint8Array(pid.length + pair.length + 1);
+  out.set(pid, 0);
+  out.set(pair, pid.length);
+  out[pid.length + pair.length] = TAG_PROPOSAL;
+  return out;
+}
+
 export function adForMcpWrappedKey(accountId: string): Uint8Array {
   const id = textEncoder.encode(accountId);
   const out = new Uint8Array(id.length + 1);

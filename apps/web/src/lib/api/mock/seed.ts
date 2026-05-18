@@ -14,6 +14,7 @@
  */
 
 import {
+  adForProposal,
   adForSnapshot,
   bytesToBase64,
   computePassphraseHash,
@@ -193,14 +194,20 @@ export async function seed(): Promise<void> {
   ];
 
   for (const spec of proposalSpecs) {
+    const ad = adForProposal(spec.proposal_id, "pair-001");
+    const envelope = encryptEnvelope(spec.body, contentKey, ad);
     store.proposals.set(spec.proposal_id, {
       proposal_id: spec.proposal_id,
       target_note_id: spec.target,
       pairing_id: "pair-001",
-      // Proposal envelope shape lands with the reviewing surface.
-      body_ciphertext: placeholderCiphertext(spec.body),
-      nonce: "mock-nonce",
-      associated_data: `${spec.proposal_id}|pair-001`,
+      body_ciphertext: envelope,
+      // `nonce` and `associated_data` on the wire type are vestigial under
+      // the single-blob envelope scheme — the cipher's nonce lives inside
+      // the envelope and the AD is reconstructed by the server from the
+      // routing IDs. Same caveat as the snapshot path; both fields drop
+      // from the wire type at the backend pass.
+      nonce: "",
+      associated_data: bytesToBase64(ad),
       status: "pending",
       created_at: now,
       resolved_at: null,

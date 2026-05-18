@@ -1,0 +1,71 @@
+/**
+ * Shared types + decoder used by the reviewing surface to project the raw
+ * Proposal wire shape into something cards can render directly.
+ *
+ * Decryption is per-proposal and synchronous once the content key is in
+ * memory. AD reconstruction lives here so card components stay
+ * presentation-only.
+ */
+
+import type { McpPairing, Proposal } from "@/lib/api/types";
+import {
+  adForProposal,
+  decryptEnvelope,
+  EnvelopeError,
+  type EnvelopeErrorCode,
+} from "@/lib/crypto";
+
+const textDecoder = new TextDecoder();
+
+export type ProposalBadge = "new" | "edit" | "delete";
+
+export type DecryptedProposal = {
+  readonly proposal: Proposal;
+  readonly badge: ProposalBadge;
+  readonly pairingLabel: string;
+  readonly body: string | null;
+  readonly decryptError?: EnvelopeErrorCode;
+};
+
+/**
+ * Infer the card badge from the proposal shape. New proposals have no
+ * target (the agent is creating a note); edits target an existing note.
+ * Delete proposals aren't expressible in the v1 mock shape — when they
+ * land they'll get a dedicated marker on the wire and this can branch on
+ * it. Until then, edits and deletes both fall into "edit".
+ */
+export function badgeFor(proposal: Proposal): ProposalBadge {
+  return proposal.target_note_id === null ? "new" : "edit";
+}
+
+export function decryptProposalBody(
+  proposal: Proposal,
+  contentKey: Uint8Array,
+): { body: string } | { decryptError: EnvelopeErrorCode } {
+  const ad = adForProposal(proposal.proposal_id, proposal.pairing_id);
+  try {
+    const plain = decryptEnvelope(proposal.body_ciphertext, contentKey, ad);
+    return { body: textDecoder.decode(plain) };
+  } catch (err) {
+    if (err instanceof EnvelopeError) return { decryptError: err.code };
+    return { decryptError: "decrypt_failed" };
+  }
+}
+
+export function projectProposals(
+  proposals: ReadonlyArray<Proposal>,
+  pairings: ReadonlyArray<McpPairing>,
+  contentKey: Uint8Array,
+): ReadonlyArray<DecryptedProposal> {
+  const labels = new Map(pairings.map((p) => [p.pairing_id, p.label]));
+  return proposals.map((proposal) => {
+    const decrypted = decryptProposalBody(proposal, contentKey);
+    return {
+      proposal,
+      badge: badgeFor(proposal),
+      pairingLabel: labels.get(proposal.pairing_id) ?? "Unknown client",
+      body: "body" in decrypted ? decrypted.body : null,
+      decryptError: "decryptError" in decrypted ? decrypted.decryptError : undefined,
+    };
+  });
+}
