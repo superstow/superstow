@@ -18,6 +18,7 @@ import {
   type EnvelopeErrorCode,
   encryptEnvelope,
 } from "@/lib/crypto";
+import { docToPrompt } from "@/lib/editor/composer-export";
 import { composerSchema } from "@/lib/editor/composer-schema";
 import { docToJson, emptyComposerDoc, jsonToDoc } from "@/lib/editor/composer-serialise";
 import { invalidate, warmCache } from "@/lib/editor/ref-resolution";
@@ -312,7 +313,7 @@ export function ComposerEditor(props: Props) {
         data-testid="composer-editor-surface"
       />
 
-      <ComposerFooter doc={doc()} saveState={saveState()} />
+      <ComposerFooter doc={doc()} saveState={saveState()} onCopy={() => docToPrompt(doc())} />
 
       <Show when={pickerState()}>
         {(ps) => (
