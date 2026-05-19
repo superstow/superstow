@@ -1,4 +1,4 @@
-import { A, useLocation } from "@solidjs/router";
+import { A, useLocation, useNavigate } from "@solidjs/router";
 import { createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { PendingProposalsRow } from "@/components/chrome/PendingProposalsRow";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
@@ -7,6 +7,15 @@ import { ApiErrorResponse } from "@/lib/api/errors";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { buildNoteTree, type TreeFolder, type TreeLeaf, type TreeNode } from "@/lib/notes/tree";
 import { validatePath } from "@/lib/notes/validate";
+
+const COMPOSERS_FOLDER_PATH = "__composers__"; // collapse-state key only; never sent to the API
+// Load-bearing contract with 6.B: an empty `ciphertext` + `op_count: 0`
+// on a composer snapshot is the wire signal "fresh composer, never
+// saved yet, do not attempt to decrypt; the first edit must PATCH a
+// real envelope (note_id is known by then, so AD binding works)."
+// 6.B's snapshot-decode path keys off this; don't change without
+// updating that side.
+const COMPOSER_PLACEHOLDER_CIPHERTEXT = "";
 
 const DELETE_CONFIRM_TIMEOUT_MS = 5000;
 const TRASH_FOLDER_PATH = "__trash__"; // collapse-state key only; never sent to the API
@@ -57,19 +66,47 @@ export function Sidebar() {
     enableNotesOnClient();
   });
   const location = useLocation();
+  const navigate = useNavigate();
 
   const activeNoteId = createMemo(() => {
-    const m = location.pathname.match(/^\/notes\/([^/]+)/);
+    const m = location.pathname.match(/^\/(?:notes|composing)\/([^/]+)/);
     return m?.[1] ?? null;
   });
 
   const tree = createMemo(() => buildNoteTree(allNotes()));
 
   const trash = createMemo<ReadonlyArray<TreeLeaf>>(() => tree().trash);
+  const composers = createMemo<ReadonlyArray<TreeLeaf>>(() => tree().composers);
   const liveTop = createMemo<ReadonlyArray<TreeNode>>(() => tree().live);
 
   /** Folder collapse state, keyed by full path. Default expanded; Trash defaults collapsed. */
   const [collapsed, setCollapsed] = createSignal<ReadonlySet<string>>(new Set([TRASH_FOLDER_PATH]));
+
+  const [creatingComposer, setCreatingComposer] = createSignal(false);
+
+  async function createComposer() {
+    if (creatingComposer()) return;
+    setCreatingComposer(true);
+    setMutationError(null);
+    try {
+      const created = await api.notes.create({
+        type: "composer",
+        initial_snapshot: {
+          ciphertext: COMPOSER_PLACEHOLDER_CIPHERTEXT,
+          nonce: "",
+          associated_data: "",
+          op_count: 0,
+        },
+        initial_ops: [],
+      });
+      refetchNotes();
+      navigate(`/composing/${created.note_id}`);
+    } catch (err) {
+      setMutationError(messageFor(err, "Couldn't create composer."));
+    } finally {
+      setCreatingComposer(false);
+    }
+  }
 
   function toggleFolder(path: string) {
     setCollapsed((prev) => {
@@ -261,11 +298,21 @@ export function Sidebar() {
             <Match when={notes.error && allNotes().length === 0}>
               <p class="px-2 py-1 font-sans text-caption text-danger">Failed to load notes.</p>
             </Match>
-            <Match when={liveTop().length === 0 && trash().length === 0}>
+            <Match
+              when={liveTop().length === 0 && composers().length === 0 && trash().length === 0}
+            >
               <p class="px-2 py-1 font-sans text-caption text-fg-tertiary italic">No notes yet.</p>
             </Match>
-            <Match when={liveTop().length > 0 || trash().length > 0}>
+            <Match when={liveTop().length > 0 || composers().length > 0 || trash().length > 0}>
               <ul class="flex flex-col gap-0.5">
+                <ComposersFolder
+                  items={composers()}
+                  collapsed={collapsed().has(COMPOSERS_FOLDER_PATH)}
+                  onToggle={() => toggleFolder(COMPOSERS_FOLDER_PATH)}
+                  onCreate={() => void createComposer()}
+                  creating={creatingComposer()}
+                  activeNoteId={activeNoteId()}
+                />
                 <For each={liveTop()}>
                   {(node) => (
                     <TreeRow
@@ -475,6 +522,82 @@ function NoteRow(props: NoteRowProps) {
           depth={props.depth + 1}
         />
       </Show>
+    </li>
+  );
+}
+
+function ComposersFolder(props: {
+  items: ReadonlyArray<TreeLeaf>;
+  collapsed: boolean;
+  onToggle: () => void;
+  onCreate: () => void;
+  creating: boolean;
+  activeNoteId: string | null;
+}) {
+  const expanded = () => !props.collapsed;
+  return (
+    <li class="mb-2 pb-2 border-b border-hairline-2" data-testid="composers-group">
+      <div class="flex items-center">
+        <button
+          type="button"
+          onClick={props.onToggle}
+          class="flex items-center gap-1 flex-1 px-2 py-1 rounded-sm hover:bg-page focus-ring text-left font-sans text-caption text-fg-secondary"
+          aria-expanded={expanded()}
+          data-testid="composers-folder"
+        >
+          <span
+            aria-hidden="true"
+            class={`w-3.5 h-3.5 shrink-0 ${expanded() ? "i-lucide-chevron-down" : "i-lucide-chevron-right"}`}
+          />
+          <span aria-hidden="true" class="i-lucide-square-pen w-3.5 h-3.5 shrink-0" />
+          <span class="truncate">Composers ({props.items.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={props.onCreate}
+          disabled={props.creating}
+          aria-label="New composer"
+          class="flex items-center justify-center w-7 h-7 rounded-sm text-fg-tertiary hover:text-fg hover:bg-page focus-ring disabled:opacity-50"
+          data-testid="new-composer-button"
+        >
+          <span aria-hidden="true" class="i-lucide-plus w-3.5 h-3.5" />
+        </button>
+      </div>
+      <Show when={expanded()}>
+        <ul class="flex flex-col gap-0.5">
+          <Show
+            when={props.items.length > 0}
+            fallback={
+              <li class="px-2 py-1 pl-7 font-sans text-caption text-fg-tertiary italic">
+                No composers yet.
+              </li>
+            }
+          >
+            <For each={props.items}>
+              {(leaf) => <ComposerRow leaf={leaf} active={props.activeNoteId === leaf.note_id} />}
+            </For>
+          </Show>
+        </ul>
+      </Show>
+    </li>
+  );
+}
+
+function ComposerRow(props: { leaf: TreeLeaf; active: boolean }) {
+  return (
+    <li>
+      <A
+        href={`/composing/${props.leaf.note_id}`}
+        class="flex items-center gap-1 px-2 py-1 pl-7 rounded-sm hover:bg-page focus-ring font-sans text-caption no-underline truncate"
+        classList={{
+          "text-fg-accent font-medium": props.active,
+          "text-fg-secondary": !props.active,
+        }}
+        aria-current={props.active ? "page" : undefined}
+        data-testid="composer-row"
+      >
+        <span class="truncate">{props.leaf.name}</span>
+      </A>
     </li>
   );
 }

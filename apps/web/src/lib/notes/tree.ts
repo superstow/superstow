@@ -35,8 +35,14 @@ export type TreeLeaf = {
 export const UNFILED = "Unfiled";
 
 export type BuildNoteTreeResult = {
-  /** Live tree (live notes + folders + Unfiled bucket). */
+  /** Live tree (live notes + folders + Unfiled bucket). Composer notes excluded. */
   readonly live: ReadonlyArray<TreeNode>;
+  /**
+   * Flat list of live composer notes, sorted by display name. Composer
+   * is a system-only built-in note type — surfaced in its own sidebar
+   * group rather than mixed with drafting-type folders.
+   */
+  readonly composers: ReadonlyArray<TreeLeaf>;
   /** Flat list of soft-deleted notes, sorted by display name. */
   readonly trash: ReadonlyArray<TreeLeaf>;
 };
@@ -50,10 +56,15 @@ export function buildNoteTree(notes: ReadonlyArray<NoteMetadata>): BuildNoteTree
   const root = newFolderShell("", "");
   const unfiled = newFolderShell(UNFILED, UNFILED);
   const trashLeaves: TreeLeaf[] = [];
+  const composerLeaves: TreeLeaf[] = [];
 
   for (const note of notes) {
     if (note.deleted_at !== null) {
       trashLeaves.push(makeLeaf(note));
+      continue;
+    }
+    if (note.type === "composer") {
+      composerLeaves.push(makeLeaf(note));
       continue;
     }
     const segments = splitPath(note.path);
@@ -61,9 +72,6 @@ export function buildNoteTree(notes: ReadonlyArray<NoteMetadata>): BuildNoteTree
       addLeaf(unfiled, note);
       continue;
     }
-    // The final segment is the note's display name; earlier segments
-    // are nested folders. So `captures/2026-05-16` puts a note labelled
-    // "2026-05-16" inside a folder labelled "captures".
     let cursor = root;
     for (let i = 0; i < segments.length - 1; i++) {
       cursor = ensureFolder(cursor, segments[i]!);
@@ -76,10 +84,13 @@ export function buildNoteTree(notes: ReadonlyArray<NoteMetadata>): BuildNoteTree
   if (unfiledHasNotes) top.push(freeze(unfiled));
   return {
     live: sortNodes(top),
-    trash: [...trashLeaves].sort((a, b) =>
-      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
-    ),
+    composers: [...composerLeaves].sort(byNameAlpha),
+    trash: [...trashLeaves].sort(byNameAlpha),
   };
+}
+
+function byNameAlpha(a: TreeLeaf, b: TreeLeaf): number {
+  return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
 }
 
 /* ─────────────────────── Internals ─────────────────────── */

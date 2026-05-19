@@ -174,6 +174,63 @@ describe("Sidebar", () => {
     );
   });
 
+  it("renders the Composers group above the live tree with an empty state when seed has none", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("composers-folder")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    expect(screen.getByText(/^Composers \(0\)$/)).toBeInTheDocument();
+    expect(screen.getByText(/No composers yet\./)).toBeInTheDocument();
+    // New-composer button is co-located with the group header.
+    expect(screen.getByTestId("new-composer-button")).toBeInTheDocument();
+  });
+
+  it("clicking New composer creates a composer note and surfaces it in the group", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("new-composer-button")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.click(screen.getByTestId("new-composer-button"));
+
+    await waitFor(() => expect(screen.getByTestId("composer-row")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    // The group's counter updates from 0 → 1.
+    expect(screen.getByText(/^Composers \(1\)$/)).toBeInTheDocument();
+    // And the new note is a composer in the underlying store.
+    const all = await api.notes.list();
+    const created = all.find((n) => n.type === "composer");
+    expect(created).toBeDefined();
+  });
+
+  it("a composer row links to /composing/[id], not /notes/[id]", async () => {
+    const created = await api.notes.create({
+      type: "composer",
+      initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+      initial_ops: [],
+    });
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("composer-row")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    const row = screen.getByTestId("composer-row") as HTMLAnchorElement;
+    expect(row.getAttribute("href")).toBe(`/composing/${created.note_id}`);
+  });
+
+  it("active-row highlighting works for the composing route", async () => {
+    const created = await api.notes.create({
+      type: "composer",
+      initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+      initial_ops: [],
+    });
+    renderAt(`/composing/${created.note_id}`, () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("composer-row")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    expect(screen.getByTestId("composer-row").getAttribute("aria-current")).toBe("page");
+  });
+
   it("Delete forever requires two clicks and removes the note from the store", async () => {
     await api.notes.delete("note-002");
     renderAt("/welcome", () => <Sidebar />);
