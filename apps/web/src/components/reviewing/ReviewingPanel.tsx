@@ -5,6 +5,7 @@ import {
   createSignal,
   For,
   Match,
+  onCleanup,
   onMount,
   Show,
   Switch,
@@ -15,6 +16,7 @@ import { Eyebrow } from "@/components/primitives/Eyebrow";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
+import { subscribeToEvents } from "@/lib/api/realtime";
 import type { ConflictDetails, Op, ProposalStatus } from "@/lib/api/types";
 import { adForOpUnderProposal, EnvelopeError, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { useShortcutScope } from "@/lib/keyboard/registry";
@@ -25,6 +27,17 @@ import { DEFAULT_FILTER_STATE, FilterBar, type FilterState } from "./FilterBar";
 import { ProposalCard } from "./ProposalCard";
 import { applyFilters, projectProposals } from "./proposal-data";
 import { ShortcutsPanel } from "./ShortcutsPanel";
+
+/**
+ * Shape check for a proposal id arriving over the realtime transport.
+ * The wire format is server-defined (UUID-segment prefixed by `prop-`),
+ * but until the prod parser exists we treat anything from the bus as
+ * untrusted. The regex rejects prototype-tampering keys (`__proto__`,
+ * `constructor`) and any non-conforming string.
+ */
+function isValidProposalId(id: unknown): id is string {
+  return typeof id === "string" && /^prop-[a-z0-9-]+$/i.test(id);
+}
 
 function asConflictDetails(value: unknown): ConflictDetails | null {
   if (!value || typeof value !== "object") return null;
@@ -114,6 +127,60 @@ export function ReviewingPanel(props: Props) {
     details: ConflictDetails | null;
   } | null>(null);
   const toasts = createToastStack();
+
+  // Subscribe to realtime events for the lifetime of the surface.
+  // History view doesn't subscribe — it's a static read of resolved
+  // proposals; live mutations there aren't useful and would just churn
+  // the resource. Dispatching by `event.type` keeps the handler
+  // exhaustive against the WsEvent union; the `_exhaustive` const in
+  // the default branch surfaces a missing case as a type error when
+  // WsEvent gains a variant.
+  onMount(() => {
+    if (isHistory()) return;
+    const unsubscribe = subscribeToEvents((event) => {
+      switch (event.type) {
+        case "proposal.created":
+          // A new pending proposal appeared (real backend on agent
+          // submission, mock via undo or the dev affordance). Refetch
+          // is honest, cheap, and survives whatever normalisation the
+          // server applies. Splicing optimistically would risk drift.
+          void refetch();
+          break;
+        case "proposal.resolved": {
+          // Skip refetch for proposals we're already optimistically
+          // hiding — our own action loop is the source of truth and a
+          // refetch would race the undo toast. Other tabs / other
+          // sources will not appear in `hidden`, so they refetch.
+          //
+          // Defensive: validate the id shape before using it as a
+          // Solid store key. A wire-supplied `"__proto__"` or
+          // `"constructor"` would otherwise resolve to a truthy
+          // prototype lookup and bypass the refetch. Mock-only path
+          // today (ids are crypto-UUIDs), but the prod WS transport
+          // will land this same code path against untrusted frames.
+          const id = event.proposal.proposal_id;
+          if (!isValidProposalId(id)) {
+            void refetch();
+            break;
+          }
+          if (hidden[id]) break;
+          void refetch();
+          break;
+        }
+        case "note.updated":
+          // Out of scope for the reviewing surface; Phase 6 (composing)
+          // will consume this for live-edit collisions.
+          break;
+        default: {
+          // Exhaustiveness guard — a new WsEvent variant will fail
+          // type-checking here until a case is added above.
+          const _exhaustive: never = event;
+          void _exhaustive;
+        }
+      }
+    });
+    onCleanup(unsubscribe);
+  });
 
   /**
    * Run an optimistic action with a 10-second undo affordance.
@@ -539,6 +606,26 @@ export function ReviewingPanel(props: Props) {
         <Eyebrow>Reviewing</Eyebrow>
         <h1 class="font-serif text-h1 text-fg">{heading()}</h1>
         <p class="font-sans text-body text-fg-secondary">{subtitle()}</p>
+        {/* Tree-shake gate: `import.meta.env.DEV` is replaced with a
+            literal at build time, so in prod this expression folds to
+            `false && ...` and Rollup eliminates the entire JSX subtree
+            — including the dynamic import statement inside the onClick
+            closure. Using `<Show when={...}>` would NOT achieve this
+            because the JSX children are still evaluated and passed to
+            Show, leaving the import() call site in the bundle graph.
+            See https://vitejs.dev/guide/env-and-mode.html#production-replacement */}
+        {import.meta.env.DEV && !isHistory() && (
+          <button
+            type="button"
+            class="self-start font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer focus-ring rounded-sm border border-dashed border-hairline-2 px-2 py-1"
+            data-testid="dev-emit-proposal"
+            onClick={() => {
+              void import("@/lib/api/mock/handlers").then((mod) => mod.mockEmitProposal());
+            }}
+          >
+            dev: emit proposal
+          </button>
+        )}
       </header>
 
       <Show when={!isHistory()}>

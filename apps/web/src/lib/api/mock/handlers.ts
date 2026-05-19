@@ -49,6 +49,7 @@ import type {
 } from "../types";
 import { SEED_BEARER_TOKEN } from "./seed";
 import { type MockProposal, type MockSession, store } from "./store";
+import { publish as publishWsEvent } from "./ws";
 
 /* ─────────────────────── Helpers ─────────────────────── */
 
@@ -471,7 +472,9 @@ const handleProposalAccept = withAuth(async (_session, _req, proposalId: string)
     resolved_at: now(),
   };
   store.proposals.set(proposalId, updated);
-  return ok(publicProposal(updated));
+  const wire = publicProposal(updated);
+  publishWsEvent({ type: "proposal.resolved", proposal: wire });
+  return ok(wire);
 });
 
 const handleProposalReject = withAuth(async (_session, req, proposalId: string) => {
@@ -485,13 +488,17 @@ const handleProposalReject = withAuth(async (_session, req, proposalId: string) 
     resolution_reason_ciphertext: body.reason_ciphertext ?? null,
   };
   store.proposals.set(proposalId, updated);
-  return ok(publicProposal(updated));
+  const wire = publicProposal(updated);
+  publishWsEvent({ type: "proposal.resolved", proposal: wire });
+  return ok(wire);
 });
 
 const handleProposalDismiss = withAuth(async (_session, _req, proposalId: string) => {
   const proposal = store.proposals.get(proposalId);
   if (!proposal) return error(404, "not_found", "proposal not found");
-  store.proposals.set(proposalId, { ...proposal, status: "dismissed", resolved_at: now() });
+  const updated: MockProposal = { ...proposal, status: "dismissed", resolved_at: now() };
+  store.proposals.set(proposalId, updated);
+  publishWsEvent({ type: "proposal.resolved", proposal: publicProposal(updated) });
   return noContent();
 });
 
@@ -512,8 +519,46 @@ const handleProposalUndo = withAuth(async (_session, _req, proposalId: string) =
     resolution_reason_ciphertext: null,
   };
   store.proposals.set(proposalId, updated);
-  return ok(publicProposal(updated));
+  const wire = publicProposal(updated);
+  // Undo re-introduces the proposal to the pending queue, so subscribers
+  // should see it as a fresh `proposal.created` from their perspective.
+  publishWsEvent({ type: "proposal.created", proposal: wire });
+  return ok(wire);
 });
+
+/**
+ * Dev-only: synthesise a new pending proposal, insert it into the
+ * store, and publish a `proposal.created` event so the live-update
+ * pipeline is demoable without scripting the console. Mirrors the
+ * `force_conflict_on_accept` mock affordance — strictly never reaches
+ * the real backend.
+ *
+ * Returns the wire-shape `Proposal` (mock-only fields stripped) so the
+ * caller can show it in a toast if they care.
+ */
+export function mockEmitProposal(): Proposal {
+  // Reuse the first available pairing; tests + seed both set pair-001.
+  const pairing = store.pairings.values().next().value;
+  if (!pairing) throw new Error("mockEmitProposal: no pairing seeded");
+  const proposalId = newId("prop");
+  const createdAt = now();
+  const record: MockProposal = {
+    proposal_id: proposalId,
+    target_note_id: null,
+    pairing_id: pairing.pairing_id,
+    body_ciphertext: "",
+    nonce: "",
+    associated_data: "",
+    status: "pending",
+    created_at: createdAt,
+    resolved_at: null,
+    resolution_reason_ciphertext: null,
+  };
+  store.proposals.set(proposalId, record);
+  const wire = publicProposal(record);
+  publishWsEvent({ type: "proposal.created", proposal: wire });
+  return wire;
+}
 
 /* ─────────────────────── Pairings ─────────────────────── */
 

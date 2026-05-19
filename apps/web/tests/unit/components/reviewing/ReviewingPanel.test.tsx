@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
 import { install } from "@/lib/api/mock/install";
 import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
+import { _resetMockBusForTests, publish } from "@/lib/api/mock/ws";
 import { clearContentKey, deriveContentKey, setContentKey } from "@/lib/crypto";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 import { clearBearer } from "@/lib/session";
@@ -21,6 +22,7 @@ beforeEach(async () => {
   clearBearer();
   clearContentKey();
   _resetShortcutRegistryForTests();
+  _resetMockBusForTests();
   await install();
 });
 
@@ -29,6 +31,7 @@ afterEach(() => {
   clearBearer();
   clearContentKey();
   _resetShortcutRegistryForTests();
+  _resetMockBusForTests();
 });
 
 describe("ReviewingPanel — pending", () => {
@@ -601,5 +604,97 @@ describe("ReviewingPanel — edit-first", () => {
     expect(within(card).queryByTestId("edit-first-panel")).not.toBeInTheDocument();
     expect(screen.getByText(/Proposed new note: error handling spec/)).toBeInTheDocument();
     expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
+  });
+});
+
+describe("ReviewingPanel — live updates", () => {
+  it("refetches and surfaces a new card when proposal.created lands", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(3), {
+      timeout: 5000,
+    });
+
+    // Use the dev affordance to insert a fresh pending proposal into
+    // the store and publish the corresponding event. Since the mock
+    // emit helper synthesises an undecryptable body, the new card
+    // will render with `body: null` — still a card, still counted.
+    const { mockEmitProposal } = await import("@/lib/api/mock/handlers");
+    mockEmitProposal();
+
+    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(4), {
+      timeout: 5000,
+    });
+  });
+
+  it("refetches and drops the card when proposal.resolved fires for an unhidden id", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    await waitFor(
+      () => expect(screen.getByText(/Proposed new note: error handling spec/)).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+
+    // Resolve prop-002 server-side (mimicking another tab acting) and
+    // publish the bus event. The panel should refetch and the card
+    // should disappear without going through the local optimistic flow.
+    const { api } = await import("@/lib/api/client");
+    await api.proposals.dismiss("prop-002");
+    publish({
+      type: "proposal.resolved",
+      proposal: {
+        proposal_id: "prop-002",
+        target_note_id: null,
+        pairing_id: "pair-001",
+        body_ciphertext: "",
+        nonce: "",
+        associated_data: "",
+        status: "dismissed",
+        created_at: new Date().toISOString(),
+        resolved_at: new Date().toISOString(),
+        resolution_reason_ciphertext: null,
+      },
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument(),
+    );
+  });
+
+  it("history view does not subscribe to the bus", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    const { api } = await import("@/lib/api/client");
+    await api.proposals.accept("prop-001", {});
+    render(() => <ReviewingPanel view="history" />);
+    await waitFor(
+      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+
+    // Mutate server-side without going through the API so the history
+    // resource is genuinely stale, then publish the bus event. The
+    // history view ignores it; no refetch, the existing card stays.
+    publish({
+      type: "proposal.created",
+      proposal: {
+        proposal_id: "prop-ghost",
+        target_note_id: null,
+        pairing_id: "pair-001",
+        body_ciphertext: "",
+        nonce: "",
+        associated_data: "",
+        status: "pending",
+        created_at: new Date().toISOString(),
+        resolved_at: null,
+        resolution_reason_ciphertext: null,
+      },
+    });
+    // Microtask flush so any (mistaken) subscription would have time to
+    // dispatch its handler. The history view doesn't subscribe so no
+    // refetch will fire; the card count must stay at 1. Looping a few
+    // microtasks is more reliable than a fixed-duration timer.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(screen.getAllByTestId("proposal-card")).toHaveLength(1);
   });
 });

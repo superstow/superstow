@@ -1,5 +1,6 @@
 import { A, useLocation } from "@solidjs/router";
 import { createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { PendingProposalsRow } from "@/components/chrome/PendingProposalsRow";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
@@ -247,6 +248,7 @@ export function Sidebar() {
       <div class="px-4 py-3 border-b border-hairline-2">
         <span class="font-sans text-eyebrow text-fg-tertiary uppercase tracking-wider">Notes</span>
       </div>
+      <PendingProposalsRow />
       <div class="flex-1 overflow-y-auto px-2 py-2">
         <Show
           when={hydrated()}
