@@ -7,7 +7,7 @@ import { EditorView } from "prosemirror-view";
 import { batch, createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
+import type { SaveState } from "@/components/primitives/SaveStatus";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { subscribeToEvents } from "@/lib/api/realtime";
@@ -21,6 +21,7 @@ import {
 import { composerSchema } from "@/lib/editor/composer-schema";
 import { docToJson, emptyComposerDoc, jsonToDoc } from "@/lib/editor/composer-serialise";
 import { invalidate, warmCache } from "@/lib/editor/ref-resolution";
+import { ComposerFooter } from "./ComposerFooter";
 import { RefPicker } from "./RefPicker";
 
 const SAVE_DEBOUNCE_MS = 1500;
@@ -84,6 +85,9 @@ export function ComposerEditor(props: Props) {
   let suppressedTriggerPos: number | null = null;
 
   const [saveState, setSaveState] = createSignal<SaveState>("idle");
+  const [doc, setDoc] = createSignal<Node>(
+    props.initialBody !== null ? jsonToDoc(props.initialBody) : emptyComposerDoc(),
+  );
   const [mention, setMention] = createSignal<Mention | null>(null);
   const [pickerAnchor, setPickerAnchor] = createSignal<{ left: number; bottom: number } | null>(
     null,
@@ -106,11 +110,11 @@ export function ComposerEditor(props: Props) {
 
   async function flushSave() {
     clearDebounce();
-    const doc = pendingDoc;
-    if (!doc) return;
+    const dirtyDoc = pendingDoc;
+    if (!dirtyDoc) return;
     pendingDoc = null;
 
-    const json = docToJson(doc);
+    const json = docToJson(dirtyDoc);
     const newSnapshotId = crypto.randomUUID();
     const noteId = props.initialSnapshot.note_id;
     const ad = adForSnapshot(noteId, newSnapshotId);
@@ -185,11 +189,8 @@ export function ComposerEditor(props: Props) {
   onMount(() => {
     if (!containerRef) return;
 
-    const initialDoc =
-      props.initialBody !== null ? jsonToDoc(props.initialBody) : emptyComposerDoc();
-
     const editorState = EditorState.create({
-      doc: initialDoc,
+      doc: doc(),
       schema: composerSchema,
       plugins: [
         history(),
@@ -240,13 +241,14 @@ export function ComposerEditor(props: Props) {
           } else {
             setPickerAnchor(null);
           }
+          if (tr.docChanged) {
+            pendingDoc = newState.doc;
+            setDoc(newState.doc);
+            setSaveState("dirty");
+          }
         });
 
-        if (tr.docChanged) {
-          pendingDoc = newState.doc;
-          setSaveState("dirty");
-          scheduleSave();
-        }
+        if (tr.docChanged) scheduleSave();
       },
     });
 
@@ -310,9 +312,7 @@ export function ComposerEditor(props: Props) {
         data-testid="composer-editor-surface"
       />
 
-      <div class="flex items-center justify-end">
-        <SaveStatus state={saveState()} />
-      </div>
+      <ComposerFooter doc={doc()} saveState={saveState()} />
 
       <Show when={pickerState()}>
         {(ps) => (
