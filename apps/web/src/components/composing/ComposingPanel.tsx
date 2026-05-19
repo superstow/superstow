@@ -20,6 +20,8 @@ type ErrorReason = "not_found" | "wrong_type" | "network";
 type Props = {
   noteId: string;
   onUnauthorized?: () => void;
+  /** Invoked when a ref chip in the editor is clicked. */
+  onRefClick?: (targetNoteId: string) => void;
 };
 
 type View =
@@ -185,6 +187,7 @@ export function ComposingPanel(props: Props) {
                 availableNotes={availableNotes()}
                 onEncryptError={setEncryptError}
                 onConflictReload={refetchBody}
+                onRefClick={props.onRefClick}
               />
             )}
           </Show>

@@ -86,7 +86,7 @@ describe("ComposerEditor", () => {
     await vi.advanceTimersByTimeAsync(1500);
     await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
 
-    const body = patchSpy.mock.calls[0]![1] as NotePatchRequest;
+    const body = patchSpy.mock.calls[0]?.[1] as NotePatchRequest;
     expect(body.previous_snapshot_id).toBe(INITIAL_SNAPSHOT_ID);
 
     const ad = adForSnapshot(NOTE_ID, body.snapshot.snapshot_id);
@@ -160,7 +160,129 @@ describe("ComposerEditor", () => {
     await vi.advanceTimersByTimeAsync(1500);
     await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(2));
 
-    const secondCall = patchSpy.mock.calls[1]![1] as NotePatchRequest;
+    const secondCall = patchSpy.mock.calls[1]?.[1] as NotePatchRequest;
     expect(secondCall.previous_snapshot_id).toBe(secondId);
+  });
+
+  describe("ref chip click", () => {
+    const REF_DOC = JSON.stringify({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "ref",
+              attrs: {
+                target_note_id: "note-target-xyz",
+                section_id: null,
+                display_label: "Target",
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    it("fires onRefClick with the target note id on plain left click", () => {
+      const onRefClick = vi.fn();
+      render(() => (
+        <ComposerEditor
+          initialSnapshot={makeSnapshot()}
+          initialBody={REF_DOC}
+          contentKey={CONTENT_KEY}
+          onRefClick={onRefClick}
+        />
+      ));
+      const chip = screen.getByTestId("ref-chip");
+      fireEvent.click(chip, { button: 0 });
+      expect(onRefClick).toHaveBeenCalledWith("note-target-xyz");
+    });
+
+    it("does not fire onRefClick for modifier-clicks (so browser can open in new tab)", () => {
+      const onRefClick = vi.fn();
+      render(() => (
+        <ComposerEditor
+          initialSnapshot={makeSnapshot()}
+          initialBody={REF_DOC}
+          contentKey={CONTENT_KEY}
+          onRefClick={onRefClick}
+        />
+      ));
+      const chip = screen.getByTestId("ref-chip");
+      fireEvent.click(chip, { button: 0, metaKey: true });
+      fireEvent.click(chip, { button: 0, ctrlKey: true });
+      fireEvent.click(chip, { button: 0, shiftKey: true });
+      expect(onRefClick).not.toHaveBeenCalled();
+    });
+
+    it("does not crash when no onRefClick is provided", () => {
+      render(() => (
+        <ComposerEditor
+          initialSnapshot={makeSnapshot()}
+          initialBody={REF_DOC}
+          contentKey={CONTENT_KEY}
+        />
+      ));
+      const chip = screen.getByTestId("ref-chip");
+      expect(() => fireEvent.click(chip, { button: 0 })).not.toThrow();
+    });
+
+    it("clicking a chip does not trigger a save (no doc change)", async () => {
+      const onRefClick = vi.fn();
+      render(() => (
+        <ComposerEditor
+          initialSnapshot={makeSnapshot()}
+          initialBody={REF_DOC}
+          contentKey={CONTENT_KEY}
+          onRefClick={onRefClick}
+        />
+      ));
+      fireEvent.click(screen.getByTestId("ref-chip"), { button: 0 });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(patchSpy).not.toHaveBeenCalled();
+    });
+
+    it("fires onRefClick on Enter key for keyboard accessibility", () => {
+      const onRefClick = vi.fn();
+      render(() => (
+        <ComposerEditor
+          initialSnapshot={makeSnapshot()}
+          initialBody={REF_DOC}
+          contentKey={CONTENT_KEY}
+          onRefClick={onRefClick}
+        />
+      ));
+      fireEvent.keyDown(screen.getByTestId("ref-chip"), { key: "Enter" });
+      expect(onRefClick).toHaveBeenCalledWith("note-target-xyz");
+    });
+
+    it("fires onRefClick on Space key for keyboard accessibility", () => {
+      const onRefClick = vi.fn();
+      render(() => (
+        <ComposerEditor
+          initialSnapshot={makeSnapshot()}
+          initialBody={REF_DOC}
+          contentKey={CONTENT_KEY}
+          onRefClick={onRefClick}
+        />
+      ));
+      fireEvent.keyDown(screen.getByTestId("ref-chip"), { key: " " });
+      expect(onRefClick).toHaveBeenCalledWith("note-target-xyz");
+    });
+
+    it("exposes role=link, tabindex, and a title for accessibility", () => {
+      render(() => (
+        <ComposerEditor
+          initialSnapshot={makeSnapshot()}
+          initialBody={REF_DOC}
+          contentKey={CONTENT_KEY}
+        />
+      ));
+      const chip = screen.getByTestId("ref-chip");
+      expect(chip.getAttribute("role")).toBe("link");
+      expect(chip.getAttribute("tabindex")).toBe("0");
+      expect(chip.getAttribute("title")).toBe("Open referenced note");
+    });
   });
 });

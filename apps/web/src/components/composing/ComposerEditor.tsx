@@ -39,6 +39,12 @@ type Props = {
   onSaved?: (snapshot: NoteSnapshot) => void;
   onEncryptError?: (code: EnvelopeErrorCode) => void;
   onConflictReload?: () => void;
+  /**
+   * Invoked when the user clicks a ref chip. Receives the target note
+   * id. Router-coupling lives in the parent so tests don't need a
+   * router context.
+   */
+  onRefClick?: (targetNoteId: string) => void;
 };
 
 /**
@@ -213,11 +219,43 @@ export function ComposerEditor(props: Props) {
           const dom = document.createElement("span");
           dom.setAttribute("data-ref-id", node.attrs.target_note_id as string);
           dom.setAttribute("data-testid", "ref-chip");
+          dom.setAttribute("role", "link");
+          dom.setAttribute("tabindex", "0");
+          dom.setAttribute("title", "Open referenced note");
           dom.draggable = false;
           dom.contentEditable = "false";
           dom.className = "composer-ref-chip";
+          dom.style.cursor = "pointer";
           dom.textContent = `@${node.attrs.display_label as string}`;
-          return { dom };
+          // Reading attrs at activation time keeps the click correct if
+          // ProseMirror ever swaps the node in place via an update path.
+          function activate() {
+            props.onRefClick?.(node.attrs.target_note_id as string);
+          }
+          function onClick(e: MouseEvent) {
+            // Plain left click navigates; modifier-clicks are no-ops here
+            // since the chip is a <span>, not an anchor.
+            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            e.stopPropagation();
+            activate();
+          }
+          function onKeyDown(e: KeyboardEvent) {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              e.stopPropagation();
+              activate();
+            }
+          }
+          dom.addEventListener("click", onClick);
+          dom.addEventListener("keydown", onKeyDown);
+          return {
+            dom,
+            destroy() {
+              dom.removeEventListener("click", onClick);
+              dom.removeEventListener("keydown", onKeyDown);
+            },
+          };
         },
       },
       dispatchTransaction(tr: Transaction) {
