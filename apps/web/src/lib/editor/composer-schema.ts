@@ -1,0 +1,90 @@
+import { Schema } from "prosemirror-model";
+
+/**
+ * ProseMirror schema for the composing surface.
+ *
+ * Separate from the notes schema (prosemirror-markdown) because the
+ * composer needs an inline `ref` node that Markdown cannot represent.
+ * The doc serialises to JSON (not Markdown) so the ref attrs survive
+ * round-trips through the snapshot pipeline.
+ */
+export const composerSchema = new Schema({
+  nodes: {
+    doc: { content: "block+" },
+
+    paragraph: {
+      content: "inline*",
+      group: "block",
+      parseDOM: [{ tag: "p" }],
+      toDOM() {
+        return ["p", 0] as const;
+      },
+    },
+
+    text: { group: "inline" },
+
+    /**
+     * Inline reference to another note (or a section within it).
+     * Inserted by the @-trigger in 6.C; typed attrs only — no free-text
+     * content (atom: true). The display_label is the text shown in the
+     * chip; the target_note_id + section_id attrs drive resolution.
+     */
+    ref: {
+      group: "inline",
+      inline: true,
+      atom: true,
+      attrs: {
+        target_note_id: {},
+        section_id: { default: null },
+        display_label: {},
+      },
+      parseDOM: [
+        {
+          tag: "span[data-ref-id]",
+          getAttrs(dom) {
+            const el = dom as Element;
+            const id = el.getAttribute("data-ref-id");
+            const label = el.getAttribute("data-display-label");
+            if (!id || !label) return false;
+            return {
+              target_note_id: id,
+              section_id: el.getAttribute("data-section-id") ?? null,
+              display_label: label,
+            };
+          },
+        },
+      ],
+      toDOM(node) {
+        const attrs: Record<string, string> = {
+          "data-ref-id": node.attrs.target_note_id as string,
+          "data-display-label": node.attrs.display_label as string,
+        };
+        if (node.attrs.section_id !== null) {
+          attrs["data-section-id"] = node.attrs.section_id as string;
+        }
+        return ["span", attrs] as const;
+      },
+    },
+  },
+
+  marks: {
+    strong: {
+      parseDOM: [{ tag: "strong" }, { tag: "b" }],
+      toDOM() {
+        return ["strong", 0] as const;
+      },
+    },
+    em: {
+      parseDOM: [{ tag: "em" }, { tag: "i" }],
+      toDOM() {
+        return ["em", 0] as const;
+      },
+    },
+    code: {
+      parseDOM: [{ tag: "code" }],
+      toDOM() {
+        return ["code", 0] as const;
+      },
+    },
+  },
+});

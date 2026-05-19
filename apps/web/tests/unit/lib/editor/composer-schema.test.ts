@@ -1,0 +1,100 @@
+import { describe, expect, it } from "vitest";
+import { composerSchema } from "@/lib/editor/composer-schema";
+import {
+  ComposerParseError,
+  docToJson,
+  emptyComposerDoc,
+  jsonToDoc,
+} from "@/lib/editor/composer-serialise";
+
+describe("composer schema", () => {
+  it("emptyComposerDoc creates a valid doc with one paragraph", () => {
+    const doc = emptyComposerDoc();
+    expect(doc.type.name).toBe("doc");
+    expect(doc.childCount).toBe(1);
+    expect(doc.child(0).type.name).toBe("paragraph");
+  });
+
+  it("plain text round-trips through JSON serialisation", () => {
+    const json = JSON.stringify({
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "hello world" }] }],
+    });
+    const doc = jsonToDoc(json);
+    const back = docToJson(doc);
+    const reparsed = jsonToDoc(back);
+    expect(reparsed.textContent).toBe("hello world");
+  });
+
+  it("ref node round-trips with all attrs preserved", () => {
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [
+        composerSchema.node("ref", {
+          target_note_id: "note-abc",
+          section_id: "sec-1",
+          display_label: "My Note",
+        }),
+      ]),
+    ]);
+    const json = docToJson(doc);
+    const parsed = jsonToDoc(json);
+    const refNode = parsed.child(0).child(0);
+    expect(refNode.type.name).toBe("ref");
+    expect(refNode.attrs.target_note_id).toBe("note-abc");
+    expect(refNode.attrs.section_id).toBe("sec-1");
+    expect(refNode.attrs.display_label).toBe("My Note");
+  });
+
+  it("ref node round-trips with null section_id", () => {
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [
+        composerSchema.node("ref", {
+          target_note_id: "note-xyz",
+          section_id: null,
+          display_label: "Other Note",
+        }),
+      ]),
+    ]);
+    const json = docToJson(doc);
+    const parsed = jsonToDoc(json);
+    const refNode = parsed.child(0).child(0);
+    expect(refNode.attrs.section_id).toBeNull();
+  });
+
+  it("jsonToDoc throws ComposerParseError on malformed JSON", () => {
+    expect(() => jsonToDoc("not json at all {")).toThrow(ComposerParseError);
+  });
+
+  it("jsonToDoc throws ComposerParseError on unknown node type", () => {
+    const bad = JSON.stringify({
+      type: "doc",
+      content: [{ type: "unknown_node_type_xyz" }],
+    });
+    expect(() => jsonToDoc(bad)).toThrow(ComposerParseError);
+  });
+
+  it("parseDOM rejects a span missing required ref attributes", () => {
+    // A span without data-ref-id should not produce a ref node.
+    // ProseMirror uses DOMParser internally; simulate via schema's parseDOM
+    // getAttrs returning false (non-match).
+    const spanSpec = composerSchema.nodes.ref.spec.parseDOM?.[0];
+    expect(spanSpec).toBeDefined();
+    const fakeEl = document.createElement("span");
+    // Missing data-ref-id and data-display-label — getAttrs should return false
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const getAttrs = (spanSpec as unknown as { getAttrs: (el: HTMLElement) => unknown }).getAttrs;
+    const attrs = getAttrs(fakeEl);
+    expect(attrs).toBe(false);
+  });
+
+  it("strong mark survives round-trip", () => {
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [
+        composerSchema.text("bold", [composerSchema.mark("strong")]),
+      ]),
+    ]);
+    const parsed = jsonToDoc(docToJson(doc));
+    const textNode = parsed.child(0).child(0);
+    expect(textNode.marks[0]?.type.name).toBe("strong");
+  });
+});

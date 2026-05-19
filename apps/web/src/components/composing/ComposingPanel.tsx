@@ -1,13 +1,25 @@
-import { createMemo, Match, onMount, Switch } from "solid-js";
+import { createMemo, createResource, createSignal, Match, onMount, Show, Switch } from "solid-js";
 import { Card } from "@/components/primitives/Card";
 import { Eyebrow } from "@/components/primitives/Eyebrow";
-import type { NoteMetadata } from "@/lib/api/types";
+import { api } from "@/lib/api/client";
+import { ApiErrorResponse } from "@/lib/api/errors";
+import type { NoteMetadata, NoteSnapshot } from "@/lib/api/types";
+import {
+  adForSnapshot,
+  decryptEnvelope,
+  EnvelopeError,
+  type EnvelopeErrorCode,
+  getContentKey,
+} from "@/lib/crypto";
+import { jsonToDoc } from "@/lib/editor/composer-serialise";
 import { createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
+import { ComposerEditor } from "./ComposerEditor";
 
 type ErrorReason = "not_found" | "wrong_type" | "network";
 
 type Props = {
   noteId: string;
+  onUnauthorized?: () => void;
 };
 
 type View =
@@ -15,30 +27,67 @@ type View =
   | { kind: "error"; reason: ErrorReason }
   | { kind: "ready"; meta: NoteMetadata };
 
+type BodyResult =
+  | { kind: "fresh"; snapshot: NoteSnapshot }
+  | { kind: "loaded"; snapshot: NoteSnapshot; body: string }
+  | { kind: "unreadable" };
+
+type EditorInput = { snapshot: NoteSnapshot; body: string | null; key: Uint8Array };
+
+async function fetchBody(input: { noteId: string; key: Uint8Array }): Promise<BodyResult> {
+  let snapshot: NoteSnapshot;
+  try {
+    snapshot = await api.notes.get(input.noteId);
+  } catch (err) {
+    if (err instanceof ApiErrorResponse) {
+      // not_found / not_authenticated — surface as unreadable; the
+      // metadata view-state already owns the "not found" error path.
+    }
+    return { kind: "unreadable" };
+  }
+
+  if (snapshot.ciphertext === "") {
+    return { kind: "fresh", snapshot };
+  }
+
+  const ad = adForSnapshot(snapshot.note_id, snapshot.snapshot_id);
+  let plain: Uint8Array;
+  try {
+    plain = decryptEnvelope(snapshot.ciphertext, input.key, ad);
+  } catch (err) {
+    if (err instanceof EnvelopeError) return { kind: "unreadable" };
+    return { kind: "unreadable" };
+  }
+
+  const json = new TextDecoder().decode(plain);
+  try {
+    jsonToDoc(json); // validate schema shape — throws ComposerParseError on mismatch
+  } catch {
+    return { kind: "unreadable" };
+  }
+
+  return { kind: "loaded", snapshot, body: json };
+}
+
 /**
- * Composing surface — Phase 6.A scaffold. Crumb bar + target-model
- * display read from the composer note's frontmatter; placeholder body
- * until 6.B lands the ProseMirror editor with the ref-node schema.
+ * Composing surface. Reads note metadata from the shared store (same
+ * SSR-safe gate as the sidebar), then fetches and decrypts the composer's
+ * snapshot to seed the ProseMirror editor.
  *
- * Reads through the shared notes store rather than a per-panel fetch:
- * SSR-safe (the store's source returns null on the server, fetcher
- * never fires) and avoids a redundant `/notes` request immediately
- * after the sidebar's create-then-navigate path.
+ * Fresh composers (ciphertext === "") skip decryption entirely; the first
+ * edit PATCHes a real encrypted envelope with proper AD binding.
  */
 export function ComposingPanel(props: Props) {
   const store = createNotesStore();
 
   onMount(() => {
     enableNotesOnClient();
+    if (!getContentKey()) props.onUnauthorized?.();
   });
 
   const view = createMemo<View>(() => {
     const res = store.resource;
     if (res.error) return { kind: "error", reason: "network" };
-    // Gate on "do we have what we need?", not "is the resource fetching?".
-    // If the target id is already in `allNotes()` we render against it
-    // even while a sibling-mutation refetch is in flight; only fall back
-    // to the loading state when the target genuinely isn't present yet.
     const meta = store.allNotes().find((n) => n.note_id === props.noteId);
     if (meta) {
       return meta.type === "composer"
@@ -69,6 +118,30 @@ export function ComposingPanel(props: Props) {
       if (tail) return tail;
     }
     return `Composer ${v.meta.note_id.slice(-4)}`;
+  });
+
+  // Fetch + decrypt the snapshot. Source is null when the metadata isn't
+  // ready or the content key is absent; createResource treats null as
+  // "don't fetch." The onMount redirect handles the no-key path.
+  const [encryptError, setEncryptError] = createSignal<EnvelopeErrorCode | null>(null);
+
+  const [bodyResource, { refetch: refetchBody }] = createResource(() => {
+    const v = view();
+    if (v.kind !== "ready") return null;
+    const key = getContentKey();
+    if (!key) return null;
+    return { noteId: props.noteId, key };
+  }, fetchBody);
+
+  // Derived: the props to pass to ComposerEditor once the body is ready.
+  // Null while loading, while errored, or when no key is present.
+  const editorInput = createMemo<EditorInput | null>(() => {
+    const r = bodyResource();
+    const key = getContentKey();
+    if (!key) return null;
+    if (r?.kind === "fresh") return { snapshot: r.snapshot, body: null, key };
+    if (r?.kind === "loaded") return { snapshot: r.snapshot, body: r.body, key };
+    return null;
   });
 
   return (
@@ -106,14 +179,36 @@ export function ComposingPanel(props: Props) {
           </div>
           <Eyebrow>Composing</Eyebrow>
           <h2 class="mt-2 mb-6 font-serif text-h2">{composerName()}</h2>
-          <Card>
-            <p
-              class="font-serif text-body text-fg-tertiary italic"
-              data-testid="composer-placeholder"
-            >
-              Editor lands in Phase 6.B. Type your prompt, or @ to reference a note.
-            </p>
-          </Card>
+
+          <Show when={bodyResource.loading}>
+            <p class="font-sans text-caption text-fg-tertiary">Loading editor…</p>
+          </Show>
+          <Show when={bodyResource()?.kind === "unreadable"}>
+            <Card elevation="flat" class="flex flex-col gap-3">
+              <p class="font-sans text-body text-fg">
+                Couldn't read this composer. The content may have been encrypted with a different
+                key.
+              </p>
+            </Card>
+          </Show>
+          <Show when={encryptError() !== null}>
+            <Card elevation="flat" class="flex flex-col gap-2">
+              <p class="font-sans text-body text-danger" data-testid="composer-encrypt-error">
+                Couldn't encrypt your edits. Try reloading the page.
+              </p>
+            </Card>
+          </Show>
+          <Show when={editorInput()}>
+            {(input) => (
+              <ComposerEditor
+                initialSnapshot={input().snapshot}
+                initialBody={input().body}
+                contentKey={input().key}
+                onEncryptError={setEncryptError}
+                onConflictReload={refetchBody}
+              />
+            )}
+          </Show>
         </Match>
       </Switch>
     </div>

@@ -13,9 +13,13 @@ export default function ComposingRoute() {
     navigate("/", { replace: true });
   }
 
+  function onUnauthorized() {
+    navigate("/signin", { replace: true });
+  }
+
   return (
     <AppShell onSignOut={signOut} sidebar={<Sidebar />}>
-      <ComposingPanel noteId={params.id} />
+      <ComposingPanel noteId={params.id} onUnauthorized={onUnauthorized} />
     </AppShell>
   );
 }
