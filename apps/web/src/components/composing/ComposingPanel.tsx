@@ -14,6 +14,7 @@ import { jsonToDoc } from "@/lib/editor/composer-serialise";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { ComposerEditor } from "./ComposerEditor";
 import { ComposerHeader } from "./ComposerHeader";
+import { TrashedComposerCard } from "./TrashedComposerCard";
 
 type ErrorReason = "not_found" | "wrong_type" | "network";
 
@@ -27,6 +28,7 @@ type Props = {
 type View =
   | { kind: "loading" }
   | { kind: "error"; reason: ErrorReason }
+  | { kind: "trashed"; meta: NoteMetadata }
   | { kind: "ready"; meta: NoteMetadata };
 
 type BodyResult =
@@ -89,13 +91,18 @@ export function ComposingPanel(props: Props) {
 
   const view = createMemo<View>(() => {
     const res = store.resource;
-    if (res.error) return { kind: "error", reason: "network" };
+    // Look up the target first so a transient refetch error doesn't
+    // blank a note we already have metadata for — Solid resources keep
+    // their last successful value alongside .error.
+    // Order also matters within the meta branch: wrong-type takes
+    // precedence over trashed so a hard mis-route surfaces clearly.
     const meta = store.allNotes().find((n) => n.note_id === props.noteId);
     if (meta) {
-      return meta.type === "composer"
-        ? { kind: "ready", meta }
-        : { kind: "error", reason: "wrong_type" };
+      if (meta.type !== "composer") return { kind: "error", reason: "wrong_type" };
+      if (meta.deleted_at !== null) return { kind: "trashed", meta };
+      return { kind: "ready", meta };
     }
+    if (res.error) return { kind: "error", reason: "network" };
     if (res.loading) return { kind: "loading" };
     return { kind: "error", reason: "not_found" };
   });
@@ -112,6 +119,11 @@ export function ComposingPanel(props: Props) {
   const readyMeta = createMemo<NoteMetadata | null>(() => {
     const v = view();
     return v.kind === "ready" ? v.meta : null;
+  });
+
+  const trashedMeta = createMemo<NoteMetadata | null>(() => {
+    const v = view();
+    return v.kind === "trashed" ? v.meta : null;
   });
 
   // Fetch + decrypt the snapshot. Source is null when the metadata isn't
@@ -155,6 +167,7 @@ export function ComposingPanel(props: Props) {
         <Match when={errorReason() === "network"}>
           <p class="font-sans text-caption text-danger">Couldn't load this composer.</p>
         </Match>
+        <Match when={trashedMeta()}>{(meta) => <TrashedComposerCard meta={meta()} />}</Match>
         <Match when={view().kind === "ready"}>
           <Show when={readyMeta()}>
             {(meta) => <ComposerHeader meta={meta()} onMetadataChanged={refetchNotes} />}

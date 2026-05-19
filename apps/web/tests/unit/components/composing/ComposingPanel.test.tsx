@@ -201,6 +201,21 @@ describe("ComposingPanel", () => {
     expect(screen.queryByTestId("composer-encrypt-error")).toBeNull();
   });
 
+  it("renders the trashed-card (not the editor) when the composer has been soft-deleted", async () => {
+    const created = await api.notes.create({
+      type: "composer",
+      initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+      initial_ops: [],
+    });
+    await api.notes.delete(created.note_id);
+    renderAt(`/composing/${created.note_id}`, () => <ComposingPanel noteId={created.note_id} />);
+    await waitFor(() => expect(screen.getByTestId("trashed-composer-card")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    // Editor surface must not be rendered for a trashed composer.
+    expect(screen.queryByTestId("composer-editor-surface")).toBeNull();
+  });
+
   it("uses the trailing path segment as the composer name when path is set", async () => {
     const created = await api.notes.create({
       type: "composer",
