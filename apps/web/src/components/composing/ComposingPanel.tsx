@@ -98,6 +98,10 @@ export function ComposingPanel(props: Props) {
     return { kind: "error", reason: "not_found" };
   });
 
+  const availableNotes = createMemo<ReadonlyArray<NoteMetadata>>(() =>
+    store.liveNotes().filter((n) => n.note_id !== props.noteId),
+  );
+
   const errorReason = createMemo<ErrorReason | null>(() => {
     const v = view();
     return v.kind === "error" ? v.reason : null;
@@ -204,6 +208,7 @@ export function ComposingPanel(props: Props) {
                 initialSnapshot={input().snapshot}
                 initialBody={input().body}
                 contentKey={input().key}
+                availableNotes={availableNotes()}
                 onEncryptError={setEncryptError}
                 onConflictReload={refetchBody}
               />

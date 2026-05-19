@@ -2,15 +2,16 @@ import { baseKeymap } from "prosemirror-commands";
 import { history, redo, undo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import type { Node } from "prosemirror-model";
-import { EditorState, type Transaction } from "prosemirror-state";
+import { EditorState, TextSelection, type Transaction } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
-import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { NoteSnapshot } from "@/lib/api/types";
+import { subscribeToEvents } from "@/lib/api/realtime";
+import type { NoteMetadata, NoteSnapshot } from "@/lib/api/types";
 import {
   adForSnapshot,
   EnvelopeError,
@@ -19,19 +20,57 @@ import {
 } from "@/lib/crypto";
 import { composerSchema } from "@/lib/editor/composer-schema";
 import { docToJson, emptyComposerDoc, jsonToDoc } from "@/lib/editor/composer-serialise";
+import { invalidate, warmCache } from "@/lib/editor/ref-resolution";
+import { RefPicker } from "./RefPicker";
 
 const SAVE_DEBOUNCE_MS = 1500;
 const textEncoder = new TextEncoder();
+
+type Mention = { query: string; from: number; to: number };
 
 type Props = {
   initialSnapshot: NoteSnapshot;
   /** Decrypted JSON string, or null for a fresh composer (empty ciphertext). */
   initialBody: string | null;
   contentKey: Uint8Array;
+  availableNotes?: ReadonlyArray<NoteMetadata>;
   onSaved?: (snapshot: NoteSnapshot) => void;
   onEncryptError?: (code: EnvelopeErrorCode) => void;
   onConflictReload?: () => void;
 };
+
+/**
+ * Scans backwards from the cursor to find an active @-mention trigger.
+ * Returns the query text and the span [from, to) where from is the `@`
+ * and to is the cursor. Returns null if the cursor is not inside a
+ * valid trigger region.
+ */
+function findAtMention(state: EditorState): Mention | null {
+  const { selection } = state;
+  if (!(selection instanceof TextSelection) || !selection.empty) return null;
+  const { $from } = selection;
+  const to = $from.pos;
+  const minPos = Math.max($from.start(), to - 64);
+  let pos = to - 1;
+  while (pos >= minPos) {
+    const char = state.doc.textBetween(pos, pos + 1, null, "\0");
+    if (char === "\0") return null;
+    if (char === "@") {
+      // Require whitespace or paragraph start before `@` to avoid
+      // treating `user@email` as a mention trigger.
+      if (pos > $from.start()) {
+        const before = state.doc.textBetween(pos - 1, pos, null, "\0");
+        if (/[\w-]/.test(before)) return null;
+      }
+      const query = state.doc.textBetween(pos + 1, to);
+      if (query.includes("\0")) return null;
+      return { query, from: pos, to };
+    }
+    if (!/[\w-]/.test(char)) return null;
+    pos--;
+  }
+  return null;
+}
 
 export function ComposerEditor(props: Props) {
   let containerRef: HTMLDivElement | undefined;
@@ -40,8 +79,23 @@ export function ComposerEditor(props: Props) {
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let unmounted = false;
   let currentSnapshotId = props.initialSnapshot.snapshot_id;
+  // Tracks the `from` position of a dismissed @-trigger so the picker
+  // doesn't re-open while the cursor is still within the same trigger span.
+  let suppressedTriggerPos: number | null = null;
 
-  const [state, setState] = createSignal<SaveState>("idle");
+  const [saveState, setSaveState] = createSignal<SaveState>("idle");
+  const [mention, setMention] = createSignal<Mention | null>(null);
+  const [pickerAnchor, setPickerAnchor] = createSignal<{ left: number; bottom: number } | null>(
+    null,
+  );
+
+  // Combined picker state — non-null only when both mention and anchor are present.
+  // Avoids non-null assertions in JSX.
+  const pickerState = () => {
+    const m = mention();
+    const a = pickerAnchor();
+    return m !== null && a !== null ? { mention: m, anchor: a } : null;
+  };
 
   function clearDebounce() {
     if (debounceTimer !== null) {
@@ -72,7 +126,7 @@ export function ComposerEditor(props: Props) {
       throw err;
     }
 
-    setState("saving");
+    setSaveState("saving");
     try {
       const updated = await api.notes.patch(noteId, {
         snapshot: {
@@ -87,15 +141,15 @@ export function ComposerEditor(props: Props) {
       });
       if (unmounted) return;
       currentSnapshotId = updated.snapshot_id;
-      setState("saved");
+      setSaveState("saved");
       props.onSaved?.(updated);
     } catch (err) {
       if (unmounted) return;
       if (err instanceof ApiErrorResponse && err.code === "conflict") {
-        setState("conflict");
+        setSaveState("conflict");
         return;
       }
-      setState("error");
+      setSaveState("error");
     }
   }
 
@@ -104,6 +158,28 @@ export function ComposerEditor(props: Props) {
     debounceTimer = setTimeout(() => {
       void flushSave();
     }, SAVE_DEBOUNCE_MS);
+  }
+
+  function insertRef(noteId: string, name: string, sectionId: string | null) {
+    const m = mention();
+    if (!m || !editorView) return;
+    const refNode = composerSchema.node("ref", {
+      target_note_id: noteId,
+      section_id: sectionId,
+      display_label: name,
+    });
+    // Replace `@query` span with the ref node, then add a trailing space
+    // so the cursor lands outside the atom and the picker closes.
+    const tr = editorView.state.tr.replaceWith(m.from, m.to, [refNode, composerSchema.text(" ")]);
+    editorView.dispatch(tr);
+    editorView.focus();
+  }
+
+  function closePicker() {
+    const m = mention();
+    if (m) suppressedTriggerPos = m.from;
+    setMention(null);
+    setPickerAnchor(null);
   }
 
   onMount(() => {
@@ -146,15 +222,42 @@ export function ComposerEditor(props: Props) {
         if (!editorView) return;
         const newState = editorView.state.apply(tr);
         editorView.updateState(newState);
+
+        // Update the @-mention picker state on every transaction.
+        // Any content change lifts suppression — the old `@` is gone and a
+        // new one at the same position should open the picker fresh.
+        if (tr.docChanged) suppressedTriggerPos = null;
+        const found = findAtMention(newState);
+        if (found === null || found.from !== suppressedTriggerPos) {
+          suppressedTriggerPos = null;
+        }
+        const effective = suppressedTriggerPos !== null ? null : found;
+        batch(() => {
+          setMention(effective);
+          if (effective !== null) {
+            const coords = editorView?.coordsAtPos(effective.from);
+            setPickerAnchor(coords ? { left: coords.left, bottom: coords.bottom } : null);
+          } else {
+            setPickerAnchor(null);
+          }
+        });
+
         if (tr.docChanged) {
           pendingDoc = newState.doc;
-          setState("dirty");
+          setSaveState("dirty");
           scheduleSave();
         }
       },
     });
 
     editorView.focus();
+
+    // Invalidate the resolution cache when a note is updated elsewhere so
+    // future picker opens show current names.
+    const unsub = subscribeToEvents((event) => {
+      if (event.type === "note.updated" && event.note_id.length > 0) invalidate(event.note_id);
+    });
+    onCleanup(unsub);
   });
 
   onCleanup(() => {
@@ -163,17 +266,22 @@ export function ComposerEditor(props: Props) {
     editorView?.destroy();
   });
 
+  // Keep the resolution cache warm for synchronous NodeView lookups.
   createEffect(() => {
-    if (state() !== "saved") return;
+    warmCache(props.availableNotes ?? []);
+  });
+
+  createEffect(() => {
+    if (saveState() !== "saved") return;
     const t = setTimeout(() => {
-      if (state() === "saved") setState("idle");
+      if (saveState() === "saved") setSaveState("idle");
     }, 2000);
     onCleanup(() => clearTimeout(t));
   });
 
   return (
     <div class="flex flex-col gap-4" data-testid="composer-editor">
-      <Show when={state() === "conflict"}>
+      <Show when={saveState() === "conflict"}>
         <Card elevation="flat" class="flex items-start gap-3 border border-danger">
           <span
             aria-hidden="true"
@@ -203,8 +311,20 @@ export function ComposerEditor(props: Props) {
       />
 
       <div class="flex items-center justify-end">
-        <SaveStatus state={state()} />
+        <SaveStatus state={saveState()} />
       </div>
+
+      <Show when={pickerState()}>
+        {(ps) => (
+          <RefPicker
+            anchorRect={ps().anchor}
+            query={ps().mention.query}
+            availableNotes={props.availableNotes ?? []}
+            onInsert={insertRef}
+            onClose={closePicker}
+          />
+        )}
+      </Show>
     </div>
   );
 }
