@@ -1,6 +1,5 @@
 import { createMemo, createResource, createSignal, Match, onMount, Show, Switch } from "solid-js";
 import { Card } from "@/components/primitives/Card";
-import { Eyebrow } from "@/components/primitives/Eyebrow";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { NoteMetadata, NoteSnapshot } from "@/lib/api/types";
@@ -12,8 +11,9 @@ import {
   getContentKey,
 } from "@/lib/crypto";
 import { jsonToDoc } from "@/lib/editor/composer-serialise";
-import { createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
+import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { ComposerEditor } from "./ComposerEditor";
+import { ComposerHeader } from "./ComposerHeader";
 
 type ErrorReason = "not_found" | "wrong_type" | "network";
 
@@ -107,21 +107,9 @@ export function ComposingPanel(props: Props) {
     return v.kind === "error" ? v.reason : null;
   });
 
-  const targetModel = createMemo<string | null>(() => {
+  const readyMeta = createMemo<NoteMetadata | null>(() => {
     const v = view();
-    if (v.kind !== "ready") return null;
-    const raw = v.meta.frontmatter.target_model;
-    return typeof raw === "string" && raw.length > 0 ? raw : null;
-  });
-
-  const composerName = createMemo<string | null>(() => {
-    const v = view();
-    if (v.kind !== "ready") return null;
-    if (v.meta.path) {
-      const tail = v.meta.path.split("/").filter(Boolean).pop();
-      if (tail) return tail;
-    }
-    return `Composer ${v.meta.note_id.slice(-4)}`;
+    return v.kind === "ready" ? v.meta : null;
   });
 
   // Fetch + decrypt the snapshot. Source is null when the metadata isn't
@@ -166,23 +154,9 @@ export function ComposingPanel(props: Props) {
           <p class="font-sans text-caption text-danger">Couldn't load this composer.</p>
         </Match>
         <Match when={view().kind === "ready"}>
-          <div class="flex items-baseline justify-between mb-4">
-            <div class="flex items-center gap-2 font-mono text-caption text-fg-tertiary">
-              <span>Composers</span>
-              <span aria-hidden="true">/</span>
-              <span class="text-fg-secondary" data-testid="composer-crumb-name">
-                {composerName()}
-              </span>
-            </div>
-            <span
-              class="font-mono text-caption text-fg-tertiary"
-              data-testid="composer-target-model"
-            >
-              {targetModel() === null ? "no target model" : `target: ${targetModel()}`}
-            </span>
-          </div>
-          <Eyebrow>Composing</Eyebrow>
-          <h2 class="mt-2 mb-6 font-serif text-h2">{composerName()}</h2>
+          <Show when={readyMeta()}>
+            {(meta) => <ComposerHeader meta={meta()} onMetadataChanged={refetchNotes} />}
+          </Show>
 
           <Show when={bodyResource.loading}>
             <p class="font-sans text-caption text-fg-tertiary">Loading editor…</p>

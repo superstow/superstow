@@ -1,0 +1,225 @@
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ComposerHeader } from "@/components/composing/ComposerHeader";
+import { api } from "@/lib/api/client";
+import { ApiErrorResponse } from "@/lib/api/errors";
+import type { Frontmatter, NoteMetadata } from "@/lib/api/types";
+
+function makeMeta(overrides: Partial<NoteMetadata> = {}): NoteMetadata {
+  return {
+    note_id: "composer-abcd",
+    type: "composer",
+    title_ciphertext: "",
+    path: null,
+    frontmatter: {},
+    structure: null,
+    created_at: "2026-05-19T00:00:00Z",
+    updated_at: "2026-05-19T00:00:00Z",
+    deleted_at: null,
+    ...overrides,
+  };
+}
+
+describe("ComposerHeader", () => {
+  // biome-ignore lint/suspicious/noExplicitAny: vi spy generics
+  let patchSpy: any;
+  let onMetadataChanged: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    patchSpy = vi.spyOn(api.notes, "updateMetadata").mockResolvedValue(makeMeta());
+    onMetadataChanged = vi.fn();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("renders the fallback name when path is null and 'no target model'", () => {
+    render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+    expect(screen.getByTestId("composer-crumb-name")).toHaveTextContent("Composer abcd");
+    expect(screen.getByTestId("composer-name-h2")).toHaveTextContent("Composer abcd");
+    expect(screen.getByTestId("composer-target-model")).toHaveTextContent("no target model");
+  });
+
+  it("uses the trailing path segment as the displayed name", () => {
+    render(() => (
+      <ComposerHeader
+        meta={makeMeta({ path: "prompts/code-review" })}
+        onMetadataChanged={onMetadataChanged}
+      />
+    ));
+    expect(screen.getByTestId("composer-name-h2")).toHaveTextContent("code-review");
+  });
+
+  it("shows the current target_model when set", () => {
+    render(() => (
+      <ComposerHeader
+        meta={makeMeta({ frontmatter: { target_model: "Claude Sonnet 4.6" } })}
+        onMetadataChanged={onMetadataChanged}
+      />
+    ));
+    expect(screen.getByTestId("composer-target-model")).toHaveTextContent(
+      "target: Claude Sonnet 4.6",
+    );
+  });
+
+  describe("name editing", () => {
+    it("clicking the h2 opens an input pre-filled with the current path", () => {
+      render(() => (
+        <ComposerHeader
+          meta={makeMeta({ path: "prompts/foo" })}
+          onMetadataChanged={onMetadataChanged}
+        />
+      ));
+      fireEvent.click(screen.getByTestId("composer-name-h2"));
+      const input = screen.getByTestId("composer-name-input") as HTMLInputElement;
+      expect(input.value).toBe("prompts/foo");
+    });
+
+    it("Enter commits the new path via updateMetadata and notifies the parent", async () => {
+      render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+      fireEvent.click(screen.getByTestId("composer-name-h2"));
+      const input = screen.getByTestId("composer-name-input") as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "my-new-prompt" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() =>
+        expect(patchSpy).toHaveBeenCalledWith("composer-abcd", { path: "my-new-prompt" }),
+      );
+      await waitFor(() => expect(onMetadataChanged).toHaveBeenCalled());
+    });
+
+    it("Escape cancels and does not call updateMetadata", () => {
+      render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+      fireEvent.click(screen.getByTestId("composer-name-h2"));
+      const input = screen.getByTestId("composer-name-input") as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "abandoned" } });
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(patchSpy).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("composer-name-input")).toBeNull();
+    });
+
+    it("empty input commits null path (move to Unfiled)", async () => {
+      render(() => (
+        <ComposerHeader
+          meta={makeMeta({ path: "old-name" })}
+          onMetadataChanged={onMetadataChanged}
+        />
+      ));
+      fireEvent.click(screen.getByTestId("composer-name-h2"));
+      const input = screen.getByTestId("composer-name-input") as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "  " } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() => expect(patchSpy).toHaveBeenCalledWith("composer-abcd", { path: null }));
+    });
+
+    it("no-op commit when path is unchanged", () => {
+      render(() => (
+        <ComposerHeader meta={makeMeta({ path: "same" })} onMetadataChanged={onMetadataChanged} />
+      ));
+      fireEvent.click(screen.getByTestId("composer-name-h2"));
+      const input = screen.getByTestId("composer-name-input") as HTMLInputElement;
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(patchSpy).not.toHaveBeenCalled();
+    });
+
+    it("shows a validation error for an invalid path (`..`)", async () => {
+      render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+      fireEvent.click(screen.getByTestId("composer-name-h2"));
+      const input = screen.getByTestId("composer-name-input") as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "../escape" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() => expect(screen.getByTestId("composer-header-error")).toBeInTheDocument());
+      expect(patchSpy).not.toHaveBeenCalled();
+    });
+
+    it("surfaces an API error from updateMetadata inline", async () => {
+      patchSpy.mockRejectedValueOnce(
+        new ApiErrorResponse(409, { code: "conflict", message: "path conflict" }),
+      );
+      render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+      fireEvent.click(screen.getByTestId("composer-name-h2"));
+      const input = screen.getByTestId("composer-name-input") as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "new-name" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() =>
+        expect(screen.getByTestId("composer-header-error")).toHaveTextContent("path conflict"),
+      );
+      expect(onMetadataChanged).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("target_model editing", () => {
+    it("clicking the target_model badge opens an input pre-filled with the current value", () => {
+      render(() => (
+        <ComposerHeader
+          meta={makeMeta({ frontmatter: { target_model: "GPT-5" } })}
+          onMetadataChanged={onMetadataChanged}
+        />
+      ));
+      fireEvent.click(screen.getByTestId("composer-target-model"));
+      const input = screen.getByTestId("composer-target-model-input") as HTMLInputElement;
+      expect(input.value).toBe("GPT-5");
+    });
+
+    it("Enter commits the new target_model into frontmatter", async () => {
+      render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+      fireEvent.click(screen.getByTestId("composer-target-model"));
+      const input = screen.getByTestId("composer-target-model-input") as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "Claude Sonnet 4.6" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() =>
+        expect(patchSpy).toHaveBeenCalledWith("composer-abcd", {
+          frontmatter: { target_model: "Claude Sonnet 4.6" },
+        }),
+      );
+    });
+
+    it("clearing the input drops the target_model key from frontmatter", async () => {
+      const fm: Frontmatter = { target_model: "old-model", tags: ["x", "y"] };
+      render(() => (
+        <ComposerHeader
+          meta={makeMeta({ frontmatter: fm })}
+          onMetadataChanged={onMetadataChanged}
+        />
+      ));
+      fireEvent.click(screen.getByTestId("composer-target-model"));
+      const input = screen.getByTestId("composer-target-model-input") as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+      const call = patchSpy.mock.calls[0] as [string, { frontmatter: Frontmatter }];
+      expect(call[1].frontmatter).toEqual({ tags: ["x", "y"] });
+      expect("target_model" in call[1].frontmatter).toBe(false);
+    });
+
+    it("does not fire a second PATCH on double-Enter while the first is in flight", async () => {
+      // Hold the first call pending so we can attempt a second commit.
+      let resolveFirst: ((value: NoteMetadata) => void) | undefined;
+      patchSpy.mockImplementationOnce(
+        () =>
+          new Promise<NoteMetadata>((res) => {
+            resolveFirst = res;
+          }),
+      );
+      render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+      fireEvent.click(screen.getByTestId("composer-name-h2"));
+      const input = screen.getByTestId("composer-name-input") as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "first-name" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      // Second Enter while first is pending must be a no-op.
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(patchSpy).toHaveBeenCalledTimes(1);
+      resolveFirst?.(makeMeta({ path: "first-name" }));
+      await waitFor(() => expect(onMetadataChanged).toHaveBeenCalledTimes(1));
+    });
+
+    it("Escape cancels target_model edit without calling the API", () => {
+      render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+      fireEvent.click(screen.getByTestId("composer-target-model"));
+      const input = screen.getByTestId("composer-target-model-input") as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "abandoned" } });
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(patchSpy).not.toHaveBeenCalled();
+    });
+  });
+});
