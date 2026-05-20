@@ -4,6 +4,7 @@ import { EditorState, TextSelection, type Transaction } from "prosemirror-state"
 import { describe, expect, it } from "vitest";
 import {
   composerInputRulesPlugin,
+  headingInputRule,
   markInputRule,
   markKeymap,
   toggleMarkSkipIf,
@@ -126,6 +127,44 @@ describe("markInputRule — inCodeMark guard", () => {
     const rule = markInputRule(/\*\*([^*]+)\*\*$/, STRONG);
     const flag = (rule as unknown as { inCodeMark: boolean | "only" }).inCodeMark;
     expect(flag).toBe(false);
+  });
+});
+
+describe("heading input rule (`# `, `## `, `### `)", () => {
+  const headingType = composerSchema.nodes.heading;
+  if (!headingType) throw new Error("composer schema missing heading node");
+
+  function applyHeading(text: string) {
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [composerSchema.text(text)]),
+    ]);
+    const state = EditorState.create({
+      doc,
+      schema: composerSchema,
+      selection: TextSelection.create(doc, 1 + text.length),
+    });
+    const rule = headingInputRule(headingType);
+    const match = /^(#{1,3})\s$/.exec(text);
+    if (!match) throw new Error("regex must match");
+    const tr = handlerOf(rule)(state, match, 1, 1 + text.length);
+    if (tr === null) throw new Error("heading rule returned null");
+    return state.apply(tr);
+  }
+
+  it("converts a paragraph to an h1 when `# ` is matched at the start", () => {
+    const next = applyHeading("# ");
+    expect(next.doc.firstChild?.type.name).toBe("heading");
+    expect(next.doc.firstChild?.attrs.level).toBe(1);
+  });
+
+  it("derives level from the captured hash count (`## ` → level 2)", () => {
+    const next = applyHeading("## ");
+    expect(next.doc.firstChild?.attrs.level).toBe(2);
+  });
+
+  it("derives level from the captured hash count (`### ` → level 3)", () => {
+    const next = applyHeading("### ");
+    expect(next.doc.firstChild?.attrs.level).toBe(3);
   });
 });
 

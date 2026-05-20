@@ -87,6 +87,50 @@ describe("composer schema", () => {
     expect(attrs).toBe(false);
   });
 
+  it("heading node round-trips with level preserved", () => {
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("heading", { level: 2 }, [composerSchema.text("Section")]),
+    ]);
+    const parsed = jsonToDoc(docToJson(doc));
+    const h = parsed.child(0);
+    expect(h.type.name).toBe("heading");
+    expect(h.attrs.level).toBe(2);
+    expect(h.textContent).toBe("Section");
+  });
+
+  it("heading level defaults to 1 when omitted on construction", () => {
+    const h = composerSchema.node("heading", null, [composerSchema.text("x")]);
+    expect(h.attrs.level).toBe(1);
+  });
+
+  it("jsonToDoc rejects an out-of-range heading level (validate guard)", () => {
+    const bad = JSON.stringify({
+      type: "doc",
+      content: [
+        {
+          type: "heading",
+          attrs: { level: 7 },
+          content: [{ type: "text", text: "deep" }],
+        },
+      ],
+    });
+    expect(() => jsonToDoc(bad)).toThrow(ComposerParseError);
+  });
+
+  it("jsonToDoc rejects a non-integer heading level (validate guard)", () => {
+    const bad = JSON.stringify({
+      type: "doc",
+      content: [
+        {
+          type: "heading",
+          attrs: { level: 1.5 },
+          content: [{ type: "text", text: "x" }],
+        },
+      ],
+    });
+    expect(() => jsonToDoc(bad)).toThrow(ComposerParseError);
+  });
+
   it("strong mark survives round-trip", () => {
     const doc = composerSchema.node("doc", null, [
       composerSchema.node("paragraph", null, [

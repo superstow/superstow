@@ -1,6 +1,11 @@
 import { toggleMark } from "prosemirror-commands";
-import { InputRule, inputRules, undoInputRule } from "prosemirror-inputrules";
-import type { MarkType, Schema } from "prosemirror-model";
+import {
+  InputRule,
+  inputRules,
+  textblockTypeInputRule,
+  undoInputRule,
+} from "prosemirror-inputrules";
+import type { MarkType, NodeType, Schema } from "prosemirror-model";
 import type { Command, EditorState, Plugin } from "prosemirror-state";
 
 /**
@@ -68,11 +73,29 @@ function requireMarks(schema: Schema): {
  * Plugin wiring the composer's markdown-style input rules.
  * Exposed as a function (not a const) so tests can build a fresh
  * plugin against the same schema without module-level singletons.
+ *
+ * Block rule: `# `, `## `, `### ` at the start of a textblock turns
+ * the block into a heading of the matching level.
  */
 export function composerInputRulesPlugin(schema: Schema): Plugin {
   const { strong, code } = requireMarks(schema);
+  const heading = schema.nodes.heading;
+  if (!heading) throw new Error("composer schema missing heading node");
   return inputRules({
-    rules: [markInputRule(/\*\*([^*]+)\*\*$/, strong), markInputRule(/`([^`]+)`$/, code)],
+    rules: [
+      headingInputRule(heading),
+      markInputRule(/\*\*([^*]+)\*\*$/, strong),
+      markInputRule(/`([^`]+)`$/, code),
+    ],
+  });
+}
+
+export function headingInputRule(headingType: NodeType): InputRule {
+  return textblockTypeInputRule(/^(#{1,3})\s$/, headingType, (match) => {
+    const hashes = match[1];
+    // Regex guarantees 1–3 hashes; this assertion just narrows the type.
+    if (!hashes) throw new Error("heading input rule: empty match");
+    return { level: hashes.length };
   });
 }
 

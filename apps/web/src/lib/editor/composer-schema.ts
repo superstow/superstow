@@ -21,6 +21,37 @@ export const composerSchema = new Schema({
       },
     },
 
+    /**
+     * Markdown-style heading, levels 1–3. Cap matches the typical
+     * structure of an LLM prompt (Section / Subsection / Subsubsection);
+     * deeper levels rarely survive the round-trip into chat surfaces.
+     * `defining: true` ensures paste/lift operations don't silently
+     * collapse a heading into a plain paragraph.
+     */
+    heading: {
+      attrs: {
+        level: {
+          default: 1,
+          validate: (v: unknown) => {
+            if (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > 3) {
+              throw new RangeError(`invalid heading level: ${String(v)}`);
+            }
+          },
+        },
+      },
+      content: "inline*",
+      group: "block",
+      defining: true,
+      parseDOM: [
+        { tag: "h1", attrs: { level: 1 } },
+        { tag: "h2", attrs: { level: 2 } },
+        { tag: "h3", attrs: { level: 3 } },
+      ],
+      toDOM(node) {
+        return [`h${node.attrs.level as number}`, 0] as const;
+      },
+    },
+
     text: { group: "inline" },
 
     /**

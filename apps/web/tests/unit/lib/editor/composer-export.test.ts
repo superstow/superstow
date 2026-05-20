@@ -179,6 +179,56 @@ describe("docToPrompt", () => {
     expect(docToPrompt(doc, { resolveName })).toBe("@fallback-label");
   });
 
+  it("emits heading nodes with the matching number of hashes", () => {
+    const headingNode = (level: number, text: string) =>
+      composerSchema.node("heading", { level }, [composerSchema.text(text)]);
+    const doc = composerSchema.node("doc", null, [
+      headingNode(1, "Context"),
+      composerSchema.node("paragraph", null, [composerSchema.text("body line")]),
+      headingNode(2, "Task"),
+      composerSchema.node("paragraph", null, [composerSchema.text("do the thing")]),
+      headingNode(3, "Notes"),
+    ]);
+    expect(docToPrompt(doc)).toBe("# Context\n\nbody line\n\n## Task\n\ndo the thing\n\n### Notes");
+  });
+
+  it("collapses an empty heading to a blank block (no stray '## ')", () => {
+    // A heading with no inline content shouldn't emit a bare '## '
+    // delimiter — that would render as an empty section header in chat
+    // surfaces. The block becomes empty and gets trimmed if trailing.
+    const headingNode = (level: number) => composerSchema.node("heading", { level });
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [composerSchema.text("before")]),
+      headingNode(2),
+      composerSchema.node("paragraph", null, [composerSchema.text("after")]),
+    ]);
+    expect(docToPrompt(doc)).toBe("before\n\n\n\nafter");
+  });
+
+  it("applies inline marks inside a heading (bold within `# title`)", () => {
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("heading", { level: 1 }, [
+        composerSchema.text("Bold ", []),
+        composerSchema.text("title", [composerSchema.mark("strong")]),
+      ]),
+    ]);
+    expect(docToPrompt(doc)).toBe("# Bold **title**");
+  });
+
+  it("renders refs inside headings via the resolver, same as paragraphs", () => {
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("heading", { level: 2 }, [
+        composerSchema.text("see "),
+        composerSchema.node("ref", {
+          target_note_id: "note-a",
+          section_id: null,
+          display_label: "old",
+        }),
+      ]),
+    ]);
+    expect(docToPrompt(doc, { resolveName: () => "new" })).toBe("## see @new");
+  });
+
   it("emits strong / em / code marks as markdown delimiters", () => {
     const doc = paraDoc([
       [

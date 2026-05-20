@@ -30,25 +30,39 @@ export type ExportOptions = {
  * gate clipboard writes on length.
  */
 export function docToPrompt(doc: Node, opts: ExportOptions = {}): string {
-  const paragraphs: string[] = [];
+  const blocks: string[] = [];
 
   doc.forEach((block) => {
-    if (block.type.name !== "paragraph") return;
-    paragraphs.push(renderParagraph(block, opts));
+    if (block.type.name === "heading") {
+      const level = block.attrs.level as number;
+      const inner = renderInline(block, opts);
+      // Empty headings collapse to nothing; emitting `## ` alone would
+      // confuse a chat surface into rendering an empty section header.
+      if (inner.length === 0) {
+        blocks.push("");
+        return;
+      }
+      blocks.push(`${"#".repeat(level)} ${inner}`);
+      return;
+    }
+    if (block.type.name === "paragraph") {
+      blocks.push(renderInline(block, opts));
+      return;
+    }
   });
 
-  // Drop trailing empty paragraphs so a fresh-ish composer (one empty
+  // Drop trailing empty blocks so a fresh-ish composer (one empty
   // line) emits "" rather than a stray blank line.
-  while (paragraphs.length > 0 && paragraphs[paragraphs.length - 1] === "") {
-    paragraphs.pop();
+  while (blocks.length > 0 && blocks[blocks.length - 1] === "") {
+    blocks.pop();
   }
 
-  return paragraphs.join("\n\n");
+  return blocks.join("\n\n");
 }
 
-function renderParagraph(paragraph: Node, opts: ExportOptions): string {
+function renderInline(block: Node, opts: ExportOptions): string {
   let out = "";
-  paragraph.forEach((child) => {
+  block.forEach((child) => {
     if (child.type.name === "ref") {
       // TODO(section_id): refs carry a section_id we currently drop on
       // export. Plumbing it through will need a wider resolver signature.
