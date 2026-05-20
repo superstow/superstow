@@ -90,6 +90,95 @@ describe("docToPrompt", () => {
     expect(docToPrompt(doc)).toBe("see @design-doc for context");
   });
 
+  it("uses resolveName for ref labels when provided (overrides stored display_label)", () => {
+    const doc = paraDoc([
+      [
+        composerSchema.text("see "),
+        composerSchema.node("ref", {
+          target_note_id: "note-a",
+          section_id: null,
+          display_label: "old-name",
+        }),
+      ],
+    ]);
+    const resolveName = (id: string) => (id === "note-a" ? "new-name" : null);
+    expect(docToPrompt(doc, { resolveName })).toBe("see @new-name");
+  });
+
+  it("falls back to stored display_label when resolveName throws", () => {
+    // A misbehaving resolver must not break clipboard copy. The chip's
+    // authored display_label is always present and acts as the safety
+    // net.
+    const doc = paraDoc([
+      [
+        composerSchema.node("ref", {
+          target_note_id: "note-a",
+          section_id: null,
+          display_label: "safe-fallback",
+        }),
+      ],
+    ]);
+    const resolveName = () => {
+      throw new Error("boom");
+    };
+    expect(docToPrompt(doc, { resolveName })).toBe("@safe-fallback");
+  });
+
+  it("ignores resolveName when target_note_id is empty (malformed chip)", () => {
+    // A chip with an empty target_note_id should never hit the resolver;
+    // an accidental "" entry in the cache would otherwise win silently.
+    const doc = paraDoc([
+      [
+        composerSchema.node("ref", {
+          target_note_id: "",
+          section_id: null,
+          display_label: "stored",
+        }),
+      ],
+    ]);
+    let called = false;
+    const resolveName = () => {
+      called = true;
+      return "should-not-win";
+    };
+    expect(docToPrompt(doc, { resolveName })).toBe("@stored");
+    expect(called).toBe(false);
+  });
+
+  it("handles multiple refs in one paragraph with mixed hits and misses", () => {
+    const doc = paraDoc([
+      [
+        composerSchema.node("ref", {
+          target_note_id: "note-a",
+          section_id: null,
+          display_label: "old-a",
+        }),
+        composerSchema.text(" then "),
+        composerSchema.node("ref", {
+          target_note_id: "note-b",
+          section_id: null,
+          display_label: "old-b",
+        }),
+      ],
+    ]);
+    const resolveName = (id: string) => (id === "note-a" ? "new-a" : null);
+    expect(docToPrompt(doc, { resolveName })).toBe("@new-a then @old-b");
+  });
+
+  it("falls back to stored display_label when resolveName returns null", () => {
+    const doc = paraDoc([
+      [
+        composerSchema.node("ref", {
+          target_note_id: "note-missing",
+          section_id: null,
+          display_label: "fallback-label",
+        }),
+      ],
+    ]);
+    const resolveName = () => null;
+    expect(docToPrompt(doc, { resolveName })).toBe("@fallback-label");
+  });
+
   it("emits strong / em / code marks as markdown delimiters", () => {
     const doc = paraDoc([
       [

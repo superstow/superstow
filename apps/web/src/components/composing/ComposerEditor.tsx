@@ -405,7 +405,11 @@ export function ComposerEditor(props: Props) {
         data-testid="composer-editor-surface"
       />
 
-      <ComposerFooter doc={doc()} saveState={saveState()} onCopy={() => docToPrompt(doc())} />
+      <ComposerFooter
+        doc={doc()}
+        saveState={saveState()}
+        onCopy={() => docToPrompt(doc(), { resolveName: resolve })}
+      />
 
       <Show when={pickerState()}>
         {(ps) => (

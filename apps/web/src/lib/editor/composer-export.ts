@@ -1,23 +1,40 @@
 import type { Mark, Node } from "prosemirror-model";
 
+export type ExportOptions = {
+  /**
+   * Override the name emitted for a ref node, given its target note id.
+   * Used to feed the live resolution cache through so renames propagate
+   * into the clipboard output — same source of truth the chip uses to
+   * render its visible label. Returning null falls back to the chip's
+   * stored `display_label` (the value at insertion time).
+   *
+   * Staleness contract: the resolver is trusted as live. If the cache
+   * holds an out-of-date name (e.g. between a remote rename and the
+   * WS `note.updated` invalidation landing) the prompt will reflect
+   * that stale name. The window is bounded by the realtime stream
+   * the chip display already depends on.
+   */
+  resolveName?: (targetNoteId: string) => string | null;
+};
+
 /**
  * Serialise a composer doc into the plain-text-ish form that lands in
  * the clipboard. The composer's terminus is the user's chat client, so
  * the output trades structure for predictability: paragraphs separated
- * by a blank line, refs rendered as `@display_label` (matching what the
- * user sees on the chip), and the three composer marks (strong / em /
- * code) emitted with their markdown delimiters since most LLM chat
- * surfaces interpret markdown sensibly.
+ * by a blank line, refs rendered as `@name` (matching what the user
+ * sees on the chip), and the three composer marks (strong / em / code)
+ * emitted with their markdown delimiters since most LLM chat surfaces
+ * interpret markdown sensibly.
  *
  * Returns "" for an empty doc (single empty paragraph) so callers can
  * gate clipboard writes on length.
  */
-export function docToPrompt(doc: Node): string {
+export function docToPrompt(doc: Node, opts: ExportOptions = {}): string {
   const paragraphs: string[] = [];
 
   doc.forEach((block) => {
     if (block.type.name !== "paragraph") return;
-    paragraphs.push(renderParagraph(block));
+    paragraphs.push(renderParagraph(block, opts));
   });
 
   // Drop trailing empty paragraphs so a fresh-ish composer (one empty
@@ -29,12 +46,15 @@ export function docToPrompt(doc: Node): string {
   return paragraphs.join("\n\n");
 }
 
-function renderParagraph(paragraph: Node): string {
+function renderParagraph(paragraph: Node, opts: ExportOptions): string {
   let out = "";
   paragraph.forEach((child) => {
     if (child.type.name === "ref") {
-      const label = child.attrs.display_label as string;
-      out += `@${label}`;
+      // TODO(section_id): refs carry a section_id we currently drop on
+      // export. Plumbing it through will need a wider resolver signature.
+      const stored = child.attrs.display_label as string;
+      const targetId = child.attrs.target_note_id as string;
+      out += `@${resolveRefName(targetId, stored, opts)}`;
       return;
     }
     if (child.isText && child.text) {
@@ -42,6 +62,20 @@ function renderParagraph(paragraph: Node): string {
     }
   });
   return out;
+}
+
+function resolveRefName(targetId: string, stored: string, opts: ExportOptions): string {
+  // An empty target id means the chip is malformed; never ask the cache
+  // for it (a cached `""` entry would silently win and emit the wrong
+  // name).
+  if (!targetId || !opts.resolveName) return stored;
+  try {
+    return opts.resolveName(targetId) ?? stored;
+  } catch {
+    // Clipboard path: a misbehaving resolver must not break copy. Fall
+    // through to the authored label, which is always present.
+    return stored;
+  }
 }
 
 // Mark delimiters keyed by mark name. The order in which we wrap is
