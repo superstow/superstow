@@ -1,0 +1,192 @@
+import type { InputRule } from "prosemirror-inputrules";
+import type { Mark, Node } from "prosemirror-model";
+import { EditorState, TextSelection, type Transaction } from "prosemirror-state";
+import { describe, expect, it } from "vitest";
+import { composerInputRulesPlugin, markInputRule, markKeymap } from "@/lib/editor/composer-marks";
+import { composerSchema } from "@/lib/editor/composer-schema";
+
+// The `handler` field on InputRule is marked @internal in the type
+// definitions but exists at runtime. We access it directly so the
+// rule's effect can be tested in isolation without driving the full
+// inputrules plugin through simulated keystrokes.
+type InputRuleHandler = (
+  state: EditorState,
+  match: RegExpMatchArray,
+  start: number,
+  end: number,
+) => Transaction | null;
+function handlerOf(rule: InputRule): InputRuleHandler {
+  return (rule as unknown as { handler: InputRuleHandler }).handler;
+}
+
+// Schema marks are typed as MarkType | undefined; assert presence once
+// so each test reads cleanly without re-narrowing.
+const { strong: STRONG, code: CODE } = composerSchema.marks;
+if (!STRONG || !CODE) throw new Error("composer schema missing required marks");
+
+function paragraphState(text: string): EditorState {
+  const doc = composerSchema.node("doc", null, [
+    composerSchema.node("paragraph", null, text ? [composerSchema.text(text)] : []),
+  ]);
+  return EditorState.create({
+    doc,
+    schema: composerSchema,
+    selection: TextSelection.create(doc, doc.content.size - 1),
+  });
+}
+
+function collectMarks(doc: Node, markName: string): { text: string; mark: Mark }[] {
+  const hits: { text: string; mark: Mark }[] = [];
+  doc.descendants((node) => {
+    if (!node.isText) return;
+    const mark = node.marks.find((m) => m.type.name === markName);
+    if (mark) hits.push({ text: node.text ?? "", mark });
+  });
+  return hits;
+}
+
+describe("markInputRule", () => {
+  it("strips ** delimiters and applies strong over the inner span", () => {
+    const text = "**hello**";
+    const state = paragraphState(text);
+    const rule = markInputRule(/\*\*([^*]+)\*\*$/, STRONG);
+    const match = /\*\*([^*]+)\*\*$/.exec(text);
+    if (!match) throw new Error("regex must match");
+    // The text sits inside the first paragraph: position 1 is the start
+    // of the inline content; the match spans positions [1, 1 + text.length].
+    const start = 1;
+    const end = start + text.length;
+    const tr = handlerOf(rule)(state, match, start, end);
+    expect(tr).not.toBeNull();
+    const next = state.apply(tr as NonNullable<typeof tr>);
+    expect(next.doc.textContent).toBe("hello");
+    const strongs = collectMarks(next.doc, "strong");
+    expect(strongs).toHaveLength(1);
+    expect(strongs[0]?.text).toBe("hello");
+  });
+
+  it("strips backtick delimiters and applies code over the inner span", () => {
+    const text = "`snippet`";
+    const state = paragraphState(text);
+    const rule = markInputRule(/`([^`]+)`$/, CODE);
+    const match = /`([^`]+)`$/.exec(text);
+    if (!match) throw new Error("regex must match");
+    const start = 1;
+    const end = start + text.length;
+    const tr = handlerOf(rule)(state, match, start, end);
+    expect(tr).not.toBeNull();
+    const next = state.apply(tr as NonNullable<typeof tr>);
+    expect(next.doc.textContent).toBe("snippet");
+    const codes = collectMarks(next.doc, "code");
+    expect(codes).toHaveLength(1);
+    expect(codes[0]?.text).toBe("snippet");
+  });
+
+  it("returns null when the capture group is empty", () => {
+    // The regex requires at least one char between delimiters, so this
+    // is a defensive check on the handler's empty-inner guard rather
+    // than the regex itself.
+    const rule = markInputRule(/\*\*([^*]*)\*\*$/, STRONG);
+    const state = paragraphState("****");
+    const match = /\*\*([^*]*)\*\*$/.exec("****");
+    if (!match) throw new Error("regex must match");
+    const tr = handlerOf(rule)(state, match, 1, 1 + "****".length);
+    expect(tr).toBeNull();
+  });
+
+  it("clears the stored mark so subsequent typing isn't bolded", () => {
+    const text = "**bold**";
+    const state = paragraphState(text);
+    const rule = markInputRule(/\*\*([^*]+)\*\*$/, STRONG);
+    const match = /\*\*([^*]+)\*\*$/.exec(text);
+    if (!match) throw new Error("regex must match");
+    const tr = handlerOf(rule)(state, match, 1, 1 + text.length);
+    expect(tr).not.toBeNull();
+    const next = state.apply(tr as NonNullable<typeof tr>);
+    // storedMarks of null means "not explicitly set" (inherits from
+    // surrounding marks); the active stored mark for the next input
+    // should not include strong.
+    const stored = next.storedMarks ?? [];
+    expect(stored.some((m) => m.type.name === "strong")).toBe(false);
+  });
+});
+
+describe("markInputRule — inCodeMark guard", () => {
+  it("declares inCodeMark=false so the rule does not fire inside a code-marked span", () => {
+    // The PM inputrules plugin reads this flag and skips matching when
+    // the cursor is inside the named mark. Without the guard, typing
+    // `**foo**` inside an inline-code region would produce a nested
+    // code+strong span, which the schema permits but the prompt
+    // semantics do not.
+    const rule = markInputRule(/\*\*([^*]+)\*\*$/, STRONG);
+    const flag = (rule as unknown as { inCodeMark: boolean | "only" }).inCodeMark;
+    expect(flag).toBe(false);
+  });
+});
+
+describe("composerInputRulesPlugin", () => {
+  it("returns a plugin (no-throw construction)", () => {
+    const plugin = composerInputRulesPlugin(composerSchema);
+    expect(plugin).toBeTruthy();
+    // Plugin instances expose a `spec` property; just verify it's an object.
+    expect(typeof plugin.spec).toBe("object");
+  });
+
+  it("can be installed into an EditorState without error", () => {
+    const plugin = composerInputRulesPlugin(composerSchema);
+    const state = EditorState.create({ schema: composerSchema, plugins: [plugin] });
+    expect(state.plugins).toContain(plugin);
+  });
+});
+
+describe("markKeymap", () => {
+  it("binds Mod-b/Mod-i/Mod-Shift-c to the mark toggles and Backspace to undoInputRule", () => {
+    const km = markKeymap(composerSchema);
+    expect(Object.keys(km).sort()).toEqual(["Backspace", "Mod-Shift-c", "Mod-b", "Mod-i"]);
+    for (const cmd of Object.values(km)) {
+      expect(typeof cmd).toBe("function");
+    }
+  });
+
+  it("Mod-b applied with a text selection adds the strong mark", () => {
+    const text = "hello";
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [composerSchema.text(text)]),
+    ]);
+    const state = EditorState.create({
+      doc,
+      schema: composerSchema,
+      selection: TextSelection.create(doc, 1, 1 + text.length),
+    });
+    const km = markKeymap(composerSchema);
+    const bold = km["Mod-b"];
+    if (!bold) throw new Error("Mod-b not bound");
+    let dispatched: EditorState | null = null;
+    const ok = bold(state, (tr) => {
+      dispatched = state.apply(tr);
+    });
+    expect(ok).toBe(true);
+    expect(dispatched).not.toBeNull();
+    const strongs = collectMarks((dispatched as unknown as EditorState).doc, "strong");
+    expect(strongs.map((s) => s.text)).toEqual(["hello"]);
+  });
+
+  it("Mod-i with an empty selection sets a stored em mark for subsequent input", () => {
+    const doc = composerSchema.node("doc", null, [composerSchema.node("paragraph")]);
+    const state = EditorState.create({
+      doc,
+      schema: composerSchema,
+      selection: TextSelection.create(doc, 1),
+    });
+    const km = markKeymap(composerSchema);
+    const italic = km["Mod-i"];
+    if (!italic) throw new Error("Mod-i not bound");
+    let dispatched: EditorState | null = null;
+    const ok = italic(state, (tr) => {
+      dispatched = state.apply(tr);
+    });
+    expect(ok).toBe(true);
+    const stored = (dispatched as unknown as EditorState).storedMarks ?? [];
+    expect(stored.some((m) => m.type.name === "em")).toBe(true);
+  });
+});

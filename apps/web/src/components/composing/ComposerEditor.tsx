@@ -19,6 +19,7 @@ import {
   encryptEnvelope,
 } from "@/lib/crypto";
 import { docToPrompt } from "@/lib/editor/composer-export";
+import { composerInputRulesPlugin, markKeymap } from "@/lib/editor/composer-marks";
 import { composerSchema } from "@/lib/editor/composer-schema";
 import { docToJson, emptyComposerDoc, jsonToDoc } from "@/lib/editor/composer-serialise";
 import { invalidate, resolve, warmCache } from "@/lib/editor/ref-resolution";
@@ -229,6 +230,8 @@ export function ComposerEditor(props: Props) {
             return true;
           },
         }),
+        keymap(markKeymap(composerSchema)),
+        composerInputRulesPlugin(composerSchema),
         keymap(baseKeymap),
       ],
     });
