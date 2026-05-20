@@ -5,13 +5,20 @@ import type { NoteMetadata } from "@/lib/api/types";
  *
  * Exists so ProseMirror NodeViews can resolve names synchronously
  * without Solid signal access. Warmed from the notes store; WS
- * `note.updated` events call `invalidate(noteId)` to clear stale
- * entries so the next `@` picker open shows current names.
+ * `note.updated` events call `invalidate(noteId)` to evict stale
+ * entries so the next read recomputes from fresh metadata.
+ *
+ * Upsert semantics (no clear-on-warm): callers contribute entries
+ * additively. This keeps multiple composers — each potentially
+ * `warmCache`-ing a different subset of `availableNotes` — from
+ * clobbering each other's entries. Eviction is the explicit
+ * responsibility of `invalidate(noteId)` on note-updated/deleted
+ * events. A later `warmCache` for the same id overwrites the prior
+ * name, which is the rename-wins behaviour we want.
  */
 const cache = new Map<string, string>();
 
 export function warmCache(notes: ReadonlyArray<NoteMetadata>): void {
-  cache.clear();
   for (const note of notes) {
     cache.set(note.note_id, resolveDisplayName(note));
   }

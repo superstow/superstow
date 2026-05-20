@@ -13,7 +13,7 @@ import { ApiErrorResponse } from "@/lib/api/errors";
 import type { NoteMetadata, NotePatchRequest, NoteSnapshot } from "@/lib/api/types";
 import { adForSnapshot, decryptEnvelope } from "@/lib/crypto";
 import { jsonToDoc } from "@/lib/editor/composer-serialise";
-import { _resetCacheForTests } from "@/lib/editor/ref-resolution";
+import { _resetCacheForTests, invalidate } from "@/lib/editor/ref-resolution";
 
 const CONTENT_KEY = new Uint8Array(32).fill(0x7a);
 const NOTE_ID = "composer-test";
@@ -337,7 +337,7 @@ describe("ComposerEditor", () => {
       expect(chip.getAttribute("aria-label")).toBe("Open referenced note Target");
     });
 
-    it("reverts the chip label to display_label when a previously-cached target leaves availableNotes", async () => {
+    it("reverts the chip label to display_label after invalidate evicts the cache entry", async () => {
       function makeMeta(path: string): NoteMetadata {
         return {
           note_id: "note-target-xyz",
@@ -365,9 +365,11 @@ describe("ComposerEditor", () => {
       const chip = screen.getByTestId("ref-chip");
       expect(chip.textContent).toBe("@cached-name");
 
-      // Target is removed from availableNotes (e.g. trashed / filtered out).
-      // The chip must fall back to the authored display_label ("Target")
-      // rather than retaining the stale cache name.
+      // Simulate the WS note.updated/deleted path: invalidate evicts the
+      // cache entry, then a subsequent availableNotes change (which the
+      // store would emit alongside the WS event) drives the refresh
+      // effect. The chip falls back to the authored display_label.
+      invalidate("note-target-xyz");
       setNotes([]);
       await waitFor(() => expect(chip.textContent).toBe("@Target"));
     });

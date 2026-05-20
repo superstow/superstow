@@ -35,12 +35,21 @@ describe("ref-resolution", () => {
     expect(resolve("note-001")).toBe("my-note");
   });
 
-  it("warmCache replaces any previously cached entries", () => {
+  it("warmCache merges entries additively (no clobber across disjoint calls)", () => {
+    // Two composers — each calling warmCache with a different subset of
+    // availableNotes — must not wipe each other's entries.
     warmCache([makeNote("note-a", "old/name")]);
     expect(resolve("note-a")).toBe("name");
     warmCache([makeNote("note-b", "new/other")]);
-    expect(resolve("note-a")).toBeNull();
+    expect(resolve("note-a")).toBe("name");
     expect(resolve("note-b")).toBe("other");
+  });
+
+  it("warmCache overwrites the prior name when the same id is warmed again (rename wins)", () => {
+    warmCache([makeNote("note-a", "folder/old-name")]);
+    expect(resolve("note-a")).toBe("old-name");
+    warmCache([makeNote("note-a", "folder/new-name")]);
+    expect(resolve("note-a")).toBe("new-name");
   });
 
   it("invalidate removes a specific entry", () => {
