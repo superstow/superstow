@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { composerSchema } from "@/lib/editor/composer-schema";
 import {
+  COMPOSER_SCHEMA_VERSION,
   ComposerParseError,
   docToJson,
   emptyComposerDoc,
@@ -181,5 +182,49 @@ describe("composer schema", () => {
     const parsed = jsonToDoc(docToJson(doc));
     const textNode = parsed.child(0).child(0);
     expect(textNode.marks[0]?.type.name).toBe("strong");
+  });
+
+  describe("schemaVersion envelope", () => {
+    it("docToJson wraps the doc in a versioned envelope", () => {
+      const doc = emptyComposerDoc();
+      const out = JSON.parse(docToJson(doc)) as { schemaVersion: number; doc: unknown };
+      expect(out.schemaVersion).toBe(COMPOSER_SCHEMA_VERSION);
+      expect(typeof out.doc).toBe("object");
+    });
+
+    it("jsonToDoc accepts bare PM JSON for backward compat (no envelope)", () => {
+      // Snapshots written before the envelope landed are bare doc JSON.
+      // Reading them must still succeed — implicit v1 treatment.
+      const bare = JSON.stringify({
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text: "legacy" }] }],
+      });
+      const doc = jsonToDoc(bare);
+      expect(doc.textContent).toBe("legacy");
+    });
+
+    it("jsonToDoc accepts a versioned envelope", () => {
+      const envelope = JSON.stringify({
+        schemaVersion: 1,
+        doc: {
+          type: "doc",
+          content: [{ type: "paragraph", content: [{ type: "text", text: "wrapped" }] }],
+        },
+      });
+      const doc = jsonToDoc(envelope);
+      expect(doc.textContent).toBe("wrapped");
+    });
+
+    it("jsonToDoc rejects an envelope with a schemaVersion newer than this build", () => {
+      // Forward-only door: a future-version snapshot opened in this
+      // build is surfaced as a structured parse error rather than the
+      // generic "unknown node type" error that bare-doc parsing would
+      // produce when the future doc carries a new node type.
+      const envelope = JSON.stringify({
+        schemaVersion: COMPOSER_SCHEMA_VERSION + 1,
+        doc: { type: "doc", content: [] },
+      });
+      expect(() => jsonToDoc(envelope)).toThrow(ComposerParseError);
+    });
   });
 });
