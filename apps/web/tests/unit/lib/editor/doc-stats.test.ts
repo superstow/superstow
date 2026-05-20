@@ -101,6 +101,25 @@ describe("computeDocStats", () => {
     expect(stats.chars).toBe("foobarbaz".length);
   });
 
+  it("excludes code_block text from the word count (chars stays inclusive)", () => {
+    // A code sample shouldn't read as N prose-words in a prompt-length
+    // estimate, but the byte cost is still real for context budget so
+    // chars stay inclusive.
+    const code = 'fn hi() {\n  println!("hello");\n}';
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [composerSchema.text("see the snippet")]),
+      composerSchema.node("code_block", null, [composerSchema.text(code)]),
+      composerSchema.node("paragraph", null, [composerSchema.text("end")]),
+    ]);
+    const stats = computeDocStats(doc);
+    // Prose words: "see", "the", "snippet", "end" → 4. Code tokens
+    // (println, fn, hi, hello, etc.) do not contribute.
+    expect(stats.words).toBe(4);
+    // Chars cover the whole doc including the code text — explicit
+    // total: "see the snippet" + "\n" + code + "\n" + "end".
+    expect(stats.chars).toBe("see the snippet".length + 1 + code.length + 1 + "end".length);
+  });
+
   it("aggregates text across multiple paragraphs", () => {
     const doc = jsonToDoc(
       JSON.stringify({
