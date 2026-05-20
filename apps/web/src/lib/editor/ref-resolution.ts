@@ -1,4 +1,5 @@
 import type { NoteMetadata } from "@/lib/api/types";
+import { noteDisplayName } from "@/lib/notes/display-name";
 
 /**
  * Module-level resolution cache: note_id → display name.
@@ -20,7 +21,7 @@ const cache = new Map<string, string>();
 
 export function warmCache(notes: ReadonlyArray<NoteMetadata>): void {
   for (const note of notes) {
-    cache.set(note.note_id, resolveDisplayName(note));
+    cache.set(note.note_id, noteDisplayName(note));
   }
 }
 
@@ -36,13 +37,4 @@ export function resolve(noteId: string): string | null {
 /** Test-only: clears the cache so each test starts cold. */
 export function _resetCacheForTests(): void {
   cache.clear();
-}
-
-export function resolveDisplayName(note: NoteMetadata): string {
-  if (note.path) {
-    const segs = note.path.split("/").filter(Boolean);
-    const tail = segs[segs.length - 1];
-    if (tail) return tail;
-  }
-  return `Note ${note.note_id.slice(-4)}`;
 }

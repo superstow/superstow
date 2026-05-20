@@ -1,12 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { NoteMetadata } from "@/lib/api/types";
-import {
-  _resetCacheForTests,
-  invalidate,
-  resolve,
-  resolveDisplayName,
-  warmCache,
-} from "@/lib/editor/ref-resolution";
+import { _resetCacheForTests, invalidate, resolve, warmCache } from "@/lib/editor/ref-resolution";
 
 function makeNote(id: string, path: string | null = null): NoteMetadata {
   return {
@@ -65,27 +59,7 @@ describe("ref-resolution", () => {
     expect(resolve("note-z")).toBe("z");
   });
 
-  describe("resolveDisplayName", () => {
-    it("returns the last path segment when path is set", () => {
-      expect(resolveDisplayName(makeNote("x", "a/b/my-note"))).toBe("my-note");
-    });
-
-    it("handles a single-segment path", () => {
-      expect(resolveDisplayName(makeNote("x", "just-a-name"))).toBe("just-a-name");
-    });
-
-    it("strips leading slashes from the path", () => {
-      expect(resolveDisplayName(makeNote("x", "/leading/slash"))).toBe("slash");
-    });
-
-    it("falls back to 'Note XXXX' when path is null", () => {
-      const note = makeNote("abcd1234");
-      expect(resolveDisplayName(note)).toBe("Note 1234");
-    });
-
-    it("falls back to 'Note XXXX' when path is empty string", () => {
-      const note = makeNote("abcdef", "");
-      expect(resolveDisplayName(note)).toBe("Note cdef");
-    });
-  });
+  // The display-name helper now lives in @/lib/notes/display-name and
+  // is covered comprehensively in display-name.test.ts. Tests removed
+  // here to avoid duplicate coverage of the same pure function.
 });

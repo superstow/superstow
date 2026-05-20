@@ -3,6 +3,7 @@ import { Eyebrow } from "@/components/primitives/Eyebrow";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Frontmatter, NoteMetadata } from "@/lib/api/types";
+import { composerDisplayName } from "@/lib/notes/display-name";
 import { validateFrontmatter, validatePath } from "@/lib/notes/validate";
 
 type Props = {
@@ -12,14 +13,6 @@ type Props = {
 };
 
 type EditingField = "name" | "target_model" | null;
-
-function displayName(meta: NoteMetadata): string {
-  if (meta.path) {
-    const tail = meta.path.split("/").filter(Boolean).pop();
-    if (tail) return tail;
-  }
-  return `Composer ${meta.note_id.slice(-4)}`;
-}
 
 function readTargetModel(meta: NoteMetadata): string | null {
   const raw = meta.frontmatter.target_model;
@@ -122,7 +115,7 @@ export function ComposerHeader(props: Props) {
           <span>Composers</span>
           <span aria-hidden="true">/</span>
           <span class="text-fg-secondary truncate" data-testid="composer-crumb-name">
-            {displayName(props.meta)}
+            {composerDisplayName(props.meta)}
           </span>
         </div>
         <Show
@@ -182,7 +175,7 @@ export function ComposerHeader(props: Props) {
               title="Click to rename"
               data-testid="composer-name-h2"
             >
-              {displayName(props.meta)}
+              {composerDisplayName(props.meta)}
             </button>
           </h2>
         }

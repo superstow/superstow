@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import type { NoteMetadata } from "@/lib/api/types";
-import { resolveDisplayName } from "@/lib/editor/ref-resolution";
+import { noteDisplayName } from "@/lib/notes/display-name";
 
 type NoteItem = {
   noteId: string;
@@ -31,7 +31,7 @@ export function RefPicker(props: Props) {
     return props.availableNotes
       .map((n) => ({
         noteId: n.note_id,
-        name: resolveDisplayName(n),
+        name: noteDisplayName(n),
         sections: (n.structure?.sections ?? [])
           .filter((s) => s.heading.length > 0)
           .map((s) => ({ id: s.id, heading: s.heading })),

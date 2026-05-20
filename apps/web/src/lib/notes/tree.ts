@@ -1,4 +1,5 @@
 import type { NoteMetadata } from "@/lib/api/types";
+import { noteDisplayName } from "@/lib/notes/display-name";
 
 /**
  * Pure utilities for building a sidebar tree from `NoteMetadata.path`.
@@ -123,7 +124,7 @@ function makeLeaf(note: NoteMetadata): TreeLeaf {
   return {
     kind: "note",
     note_id: note.note_id,
-    name: displayName(note),
+    name: noteDisplayName(note),
     type: note.type,
     path: note.path,
   };
@@ -158,18 +159,4 @@ function splitPath(p: string | null): string[] {
     .split("/")
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
-}
-
-/**
- * Display name for a note. Titles are encrypted on the wire, so until
- * a title-decryption pass lands the sidebar shows the path's basename
- * (or a `note_id` tail as last-resort fallback).
- */
-function displayName(note: NoteMetadata): string {
-  if (note.path) {
-    const segs = splitPath(note.path);
-    const tail = segs[segs.length - 1];
-    if (tail) return tail;
-  }
-  return `Note ${note.note_id.slice(-4)}`;
 }

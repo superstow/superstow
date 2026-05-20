@@ -5,19 +5,12 @@ import { Eyebrow } from "@/components/primitives/Eyebrow";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { NoteMetadata } from "@/lib/api/types";
+import { composerDisplayName } from "@/lib/notes/display-name";
 import { refetchNotes } from "@/lib/notes/store";
 
 type Props = {
   meta: NoteMetadata;
 };
-
-function displayName(meta: NoteMetadata): string {
-  if (meta.path) {
-    const tail = meta.path.split("/").filter(Boolean).pop();
-    if (tail) return tail;
-  }
-  return `Composer ${meta.note_id.slice(-4)}`;
-}
 
 function messageFor(err: unknown, fallback: string): string {
   if (err instanceof ApiErrorResponse) return err.message || fallback;
@@ -54,10 +47,10 @@ export function TrashedComposerCard(props: Props) {
       <div class="flex items-center gap-2 mb-4 font-mono text-caption text-fg-tertiary">
         <span>Composers</span>
         <span aria-hidden="true">/</span>
-        <span class="text-fg-secondary">{displayName(props.meta)}</span>
+        <span class="text-fg-secondary">{composerDisplayName(props.meta)}</span>
       </div>
       <Eyebrow>Trashed</Eyebrow>
-      <h2 class="mt-2 mb-6 font-serif text-h2">{displayName(props.meta)}</h2>
+      <h2 class="mt-2 mb-6 font-serif text-h2">{composerDisplayName(props.meta)}</h2>
       <Card elevation="flat" class="flex flex-col gap-4">
         <p class="font-sans text-body text-fg">
           This composer is in the trash. Restore it to edit, or leave it for permanent deletion when
