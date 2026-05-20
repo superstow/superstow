@@ -52,3 +52,23 @@ a {
 a:hover {
   text-decoration-color: var(--color-accent);
 }
+
+/* Composer placeholder. The plugin (composerPlaceholderPlugin) adds the
+ * `composer-placeholder-host` class to the editor's DOM so this rule
+ * scopes to ONLY editors that opted in — the drafting editor shares
+ * `.mondview-editor` and shouldn't inherit a positioning context it
+ * didn't ask for. `data-placeholder` is set only while the doc is
+ * visually empty; the pseudo-element reads the text from the attribute
+ * so the placeholder is not part of the doc and cannot be selected,
+ * copied, or accidentally promoted into content. */
+.composer-placeholder-host {
+  position: relative;
+}
+.composer-placeholder-host[data-placeholder]::before {
+  content: attr(data-placeholder);
+  color: var(--color-fg-tertiary);
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+}

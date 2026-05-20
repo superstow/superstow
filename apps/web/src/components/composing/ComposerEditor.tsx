@@ -20,6 +20,7 @@ import {
 } from "@/lib/crypto";
 import { docToPrompt } from "@/lib/editor/composer-export";
 import { composerInputRulesPlugin, markKeymap } from "@/lib/editor/composer-marks";
+import { composerPlaceholderPlugin } from "@/lib/editor/composer-placeholder";
 import { composerSchema } from "@/lib/editor/composer-schema";
 import { docToJson, emptyComposerDoc, jsonToDoc } from "@/lib/editor/composer-serialise";
 import { invalidate, resolve, warmCache } from "@/lib/editor/ref-resolution";
@@ -232,6 +233,7 @@ export function ComposerEditor(props: Props) {
         }),
         keymap(markKeymap(composerSchema)),
         composerInputRulesPlugin(composerSchema),
+        composerPlaceholderPlugin("Type your prompt — use @ to reference other notes."),
         keymap(baseKeymap),
       ],
     });
