@@ -83,23 +83,37 @@ function findAtMention(state: EditorState): Mention | null {
 }
 
 /**
+ * Composes the visible chip text from a resolved name and an optional
+ * section anchor. Mirrors the @-trigger's input syntax (`@name#anchor`)
+ * so the on-screen chip reads the same way the user originally typed
+ * the reference.
+ */
+function chipLabel(name: string, sectionId: string | null): string {
+  return sectionId ? `@${name}#${sectionId}` : `@${name}`;
+}
+
+/**
  * Walks every ref chip in the editor DOM and syncs its visible text to
  * the resolution cache. Used after `warmCache` runs so chips reflect
  * renames without dispatching a transaction (no doc dirty, no save).
  * On a cache miss we fall back to the per-chip `data-display-label`
  * attribute (the value baked into the doc at insertion time) so chips
  * whose target was previously cached but is now absent revert to the
- * authored label rather than retaining stale live-cache text.
+ * authored label rather than retaining stale live-cache text. The
+ * `data-section-id` attribute carries the anchor for round-trip after
+ * a remote rename.
  */
 function refreshChipLabels(view: EditorView): void {
   view.dom.querySelectorAll<HTMLElement>("[data-ref-id]").forEach((el) => {
     const noteId = el.getAttribute("data-ref-id");
     if (!noteId) return;
     const fallback = el.getAttribute("data-display-label") ?? "";
+    const sectionId = el.getAttribute("data-section-id");
     const name = resolve(noteId) ?? fallback;
-    el.textContent = `@${name}`;
-    el.setAttribute("title", `Open referenced note: ${name}`);
-    el.setAttribute("aria-label", `Open referenced note ${name}`);
+    const label = chipLabel(name, sectionId);
+    el.textContent = label;
+    el.setAttribute("title", `Open referenced note: ${label.slice(1)}`);
+    el.setAttribute("aria-label", `Open referenced note ${label.slice(1)}`);
   });
 }
 
@@ -248,8 +262,10 @@ export function ComposerEditor(props: Props) {
           let currentNode = node;
           const dom = document.createElement("span");
           const initialDisplayLabel = node.attrs.display_label as string;
+          const initialSectionId = node.attrs.section_id as string | null;
           dom.setAttribute("data-ref-id", node.attrs.target_note_id as string);
           dom.setAttribute("data-display-label", initialDisplayLabel);
+          if (initialSectionId) dom.setAttribute("data-section-id", initialSectionId);
           dom.setAttribute("data-testid", "ref-chip");
           dom.setAttribute("role", "link");
           dom.setAttribute("tabindex", "0");
@@ -262,9 +278,10 @@ export function ComposerEditor(props: Props) {
           // is stashed on the DOM (via data-display-label above) so
           // `refreshChipLabels` can revert to it on cache miss.
           const initialName = resolve(node.attrs.target_note_id as string) ?? initialDisplayLabel;
-          dom.textContent = `@${initialName}`;
-          dom.setAttribute("title", `Open referenced note: ${initialName}`);
-          dom.setAttribute("aria-label", `Open referenced note ${initialName}`);
+          const initialLabel = chipLabel(initialName, initialSectionId);
+          dom.textContent = initialLabel;
+          dom.setAttribute("title", `Open referenced note: ${initialLabel.slice(1)}`);
+          dom.setAttribute("aria-label", `Open referenced note ${initialLabel.slice(1)}`);
           function activate() {
             props.onRefClick?.(currentNode.attrs.target_note_id as string);
           }
@@ -292,12 +309,16 @@ export function ComposerEditor(props: Props) {
               currentNode = newNode;
               const targetId = newNode.attrs.target_note_id as string;
               const displayLabel = newNode.attrs.display_label as string;
+              const sectionId = newNode.attrs.section_id as string | null;
               const name = resolve(targetId) ?? displayLabel;
+              const label = chipLabel(name, sectionId);
               dom.setAttribute("data-ref-id", targetId);
               dom.setAttribute("data-display-label", displayLabel);
-              dom.textContent = `@${name}`;
-              dom.setAttribute("title", `Open referenced note: ${name}`);
-              dom.setAttribute("aria-label", `Open referenced note ${name}`);
+              if (sectionId) dom.setAttribute("data-section-id", sectionId);
+              else dom.removeAttribute("data-section-id");
+              dom.textContent = label;
+              dom.setAttribute("title", `Open referenced note: ${label.slice(1)}`);
+              dom.setAttribute("aria-label", `Open referenced note ${label.slice(1)}`);
               return true;
             },
             destroy() {

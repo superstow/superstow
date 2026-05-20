@@ -90,6 +90,35 @@ describe("docToPrompt", () => {
     expect(docToPrompt(doc)).toBe("see @design-doc for context");
   });
 
+  it("appends #section_id to the @-syntax when a ref carries a section anchor", () => {
+    // Anchor syntax matches the @-trigger's input form so a copy-paste
+    // round-trip survives.
+    const doc = paraDoc([
+      [
+        composerSchema.text("see "),
+        composerSchema.node("ref", {
+          target_note_id: "note-a",
+          section_id: "decision",
+          display_label: "design-doc",
+        }),
+      ],
+    ]);
+    expect(docToPrompt(doc)).toBe("see @design-doc#decision");
+  });
+
+  it("section_id export honours the resolver (live name + anchor)", () => {
+    const doc = paraDoc([
+      [
+        composerSchema.node("ref", {
+          target_note_id: "note-a",
+          section_id: "staging",
+          display_label: "old-name",
+        }),
+      ],
+    ]);
+    expect(docToPrompt(doc, { resolveName: () => "new-name" })).toBe("@new-name#staging");
+  });
+
   it("uses resolveName for ref labels when provided (overrides stored display_label)", () => {
     const doc = paraDoc([
       [

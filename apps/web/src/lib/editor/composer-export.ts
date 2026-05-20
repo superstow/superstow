@@ -82,11 +82,13 @@ function renderInline(block: Node, opts: ExportOptions): string {
   let out = "";
   block.forEach((child) => {
     if (child.type.name === "ref") {
-      // TODO(section_id): refs carry a section_id we currently drop on
-      // export. Plumbing it through will need a wider resolver signature.
       const stored = child.attrs.display_label as string;
       const targetId = child.attrs.target_note_id as string;
-      out += `@${resolveRefName(targetId, stored, opts)}`;
+      const sectionId = child.attrs.section_id as string | null;
+      const name = resolveRefName(targetId, stored, opts);
+      // Anchor syntax matches the @-trigger's input form (`@name#section`)
+      // so the export round-trips through copy → paste → re-author.
+      out += sectionId ? `@${name}#${sectionId}` : `@${name}`;
       return;
     }
     if (child.isText && child.text) {

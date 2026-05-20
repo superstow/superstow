@@ -322,6 +322,37 @@ describe("ComposerEditor", () => {
       expect(screen.getByTestId("ref-chip").textContent).toBe("@Target");
     });
 
+    it("displays the section_id anchor in the chip text when set", () => {
+      const REF_WITH_SECTION = JSON.stringify({
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "ref",
+                attrs: {
+                  target_note_id: "note-target-xyz",
+                  section_id: "decision",
+                  display_label: "design-doc",
+                },
+              },
+            ],
+          },
+        ],
+      });
+      render(() => (
+        <ComposerEditor
+          initialSnapshot={makeSnapshot()}
+          initialBody={REF_WITH_SECTION}
+          contentKey={CONTENT_KEY}
+        />
+      ));
+      const chip = screen.getByTestId("ref-chip");
+      expect(chip.textContent).toBe("@design-doc#decision");
+      expect(chip.getAttribute("data-section-id")).toBe("decision");
+    });
+
     it("exposes role=link, tabindex, and a title for accessibility", () => {
       render(() => (
         <ComposerEditor
