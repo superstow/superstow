@@ -81,6 +81,15 @@ export const composerSchema = new Schema({
       },
     },
     code: {
+      // Code is the "atomic" inline mark: nesting strong/em inside it
+      // is semantically wrong (markdown renders the delimiters as
+      // literal characters), so the schema forbids the combination.
+      // When `code` is added to a range carrying `strong`/`em`, those
+      // marks are removed in the same step; conversely PM refuses to
+      // add `strong`/`em` onto code-marked text. The command-level
+      // `toggleMarkSkipIf` guard wraps this with a key-swallow so the
+      // keystroke also doesn't leak to the browser default.
+      excludes: "_ strong em",
       parseDOM: [{ tag: "code" }],
       toDOM() {
         return ["code", 0] as const;

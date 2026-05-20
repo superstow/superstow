@@ -1,7 +1,7 @@
 import { toggleMark } from "prosemirror-commands";
 import { InputRule, inputRules, undoInputRule } from "prosemirror-inputrules";
 import type { MarkType, Schema } from "prosemirror-model";
-import type { Command, Plugin } from "prosemirror-state";
+import type { Command, EditorState, Plugin } from "prosemirror-state";
 
 /**
  * Markdown-style mark affordances for the composer:
@@ -77,19 +77,51 @@ export function composerInputRulesPlugin(schema: Schema): Plugin {
 }
 
 /**
+ * True if `markType` is "active" at the current selection: either the
+ * selection range contains the mark, or — for an empty selection — the
+ * mark is in the stored marks or at the cursor's position.
+ */
+function isMarkActive(state: EditorState, markType: MarkType): boolean {
+  if (state.selection.empty) {
+    const stored = state.storedMarks ?? state.selection.$from.marks();
+    return stored.some((m) => m.type === markType);
+  }
+  return state.doc.rangeHasMark(state.selection.from, state.selection.to, markType);
+}
+
+/**
+ * Wraps `toggleMark(markType)` with a guard that bails when `blockedBy`
+ * is active on the selection. Prevents toggling `strong`/`em` onto
+ * code-marked text — a state the schema forbids anyway, but bailing
+ * at command time also swallows the keystroke so the browser default
+ * (e.g. Firefox `Ctrl+B` → bookmarks sidebar) doesn't fire.
+ *
+ * Returns `true` (intentional no-op) when blocked, matching the PM
+ * convention for "I handled this, just didn't dispatch."
+ */
+export function toggleMarkSkipIf(markType: MarkType, blockedBy: MarkType): Command {
+  const inner = toggleMark(markType);
+  return (state, dispatch, view) => {
+    if (isMarkActive(state, blockedBy)) return true;
+    return inner(state, dispatch, view);
+  };
+}
+
+/**
  * Keymap bindings for mark toggles plus the conventional `Backspace`
  * binding for `undoInputRule` so a literal `**foo**` or `` `foo` ``
  * can be recovered when the input rule fires unintentionally.
  *
  * `Mod-Shift-c` is the code shortcut (matches Notion/Linear convention
  * and avoids the `Mod-e` collision with browser "use selection for find"
- * and Linux "focus search bar").
+ * and Linux "focus search bar"). Strong/em are guarded so the user
+ * can't stack them on top of a code-marked region.
  */
 export function markKeymap(schema: Schema): Record<string, Command> {
   const { strong, em, code } = requireMarks(schema);
   return {
-    "Mod-b": toggleMark(strong),
-    "Mod-i": toggleMark(em),
+    "Mod-b": toggleMarkSkipIf(strong, code),
+    "Mod-i": toggleMarkSkipIf(em, code),
     "Mod-Shift-c": toggleMark(code),
     Backspace: undoInputRule,
   };

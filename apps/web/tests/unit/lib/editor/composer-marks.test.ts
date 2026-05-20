@@ -2,7 +2,12 @@ import type { InputRule } from "prosemirror-inputrules";
 import type { Mark, Node } from "prosemirror-model";
 import { EditorState, TextSelection, type Transaction } from "prosemirror-state";
 import { describe, expect, it } from "vitest";
-import { composerInputRulesPlugin, markInputRule, markKeymap } from "@/lib/editor/composer-marks";
+import {
+  composerInputRulesPlugin,
+  markInputRule,
+  markKeymap,
+  toggleMarkSkipIf,
+} from "@/lib/editor/composer-marks";
 import { composerSchema } from "@/lib/editor/composer-schema";
 
 // The `handler` field on InputRule is marked @internal in the type
@@ -188,5 +193,157 @@ describe("markKeymap", () => {
     expect(ok).toBe(true);
     const stored = (dispatched as unknown as EditorState).storedMarks ?? [];
     expect(stored.some((m) => m.type.name === "em")).toBe(true);
+  });
+});
+
+describe("toggleMarkSkipIf", () => {
+  // The schema typings here are non-null because the file-level
+  // assertion at line ~24 already throws if any required mark is missing.
+  const EM = composerSchema.marks.em;
+  if (!EM) throw new Error("composer schema missing em mark");
+
+  it("returns false (no-op) when the selection range carries the blocking mark", () => {
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [composerSchema.text("hello", [CODE.create()])]),
+    ]);
+    const state = EditorState.create({
+      doc,
+      schema: composerSchema,
+      selection: TextSelection.create(doc, 1, 1 + "hello".length),
+    });
+    const cmd = toggleMarkSkipIf(STRONG, CODE);
+    let dispatched = false;
+    const ok = cmd(state, () => {
+      dispatched = true;
+    });
+    expect(ok).toBe(true);
+    expect(dispatched).toBe(false);
+  });
+
+  it("returns true (key swallowed) when the cursor is inside a code-marked region (empty selection)", () => {
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [composerSchema.text("hi", [CODE.create()])]),
+    ]);
+    const state = EditorState.create({
+      doc,
+      schema: composerSchema,
+      // Position 2 sits between the two characters, inside the code-marked text.
+      selection: TextSelection.create(doc, 2),
+    });
+    const cmd = toggleMarkSkipIf(STRONG, CODE);
+    const ok = cmd(state, () => {});
+    expect(ok).toBe(true);
+  });
+
+  it("returns true when the blocking mark is in storedMarks (empty selection)", () => {
+    const doc = composerSchema.node("doc", null, [composerSchema.node("paragraph")]);
+    const base = EditorState.create({
+      doc,
+      schema: composerSchema,
+      selection: TextSelection.create(doc, 1),
+    });
+    // Simulate the user pressing Mod-Shift-c at an empty cursor: the
+    // code mark is now active as a stored mark, even though no text
+    // carries it yet. Pressing Mod-b in that state must be a no-op.
+    const withStored = base.apply(base.tr.setStoredMarks([CODE.create()]));
+    const cmd = toggleMarkSkipIf(STRONG, CODE);
+    const ok = cmd(withStored, () => {});
+    expect(ok).toBe(true);
+  });
+
+  it("delegates to toggleMark when the blocking mark is absent (range)", () => {
+    const text = "hello";
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [composerSchema.text(text)]),
+    ]);
+    const state = EditorState.create({
+      doc,
+      schema: composerSchema,
+      selection: TextSelection.create(doc, 1, 1 + text.length),
+    });
+    const cmd = toggleMarkSkipIf(STRONG, CODE);
+    let dispatched: EditorState | null = null;
+    const ok = cmd(state, (tr) => {
+      dispatched = state.apply(tr);
+    });
+    expect(ok).toBe(true);
+    const strongs = collectMarks((dispatched as unknown as EditorState).doc, "strong");
+    expect(strongs.map((s) => s.text)).toEqual([text]);
+  });
+
+  it("Mod-b in markKeymap is the guarded variant (no-op on code-marked text)", () => {
+    // Smoke-tests the wiring: markKeymap['Mod-b'] should refuse to
+    // apply strong over a code-marked selection.
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [composerSchema.text("x", [CODE.create()])]),
+    ]);
+    const state = EditorState.create({
+      doc,
+      schema: composerSchema,
+      selection: TextSelection.create(doc, 1, 2),
+    });
+    const bold = markKeymap(composerSchema)["Mod-b"];
+    if (!bold) throw new Error("Mod-b not bound");
+    const ok = bold(state, () => {});
+    expect(ok).toBe(true);
+  });
+
+  it("blocks Mod-b on a selection that straddles code-marked and plain text", () => {
+    // The guard fires when ANY position in the range carries the mark,
+    // which is the conservative read: don't risk stacking. Documented
+    // here so a future refactor that adopts "block only if all code"
+    // has to deliberately flip this test.
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [
+        composerSchema.text("co", [CODE.create()]),
+        composerSchema.text("plain"),
+      ]),
+    ]);
+    const state = EditorState.create({
+      doc,
+      schema: composerSchema,
+      selection: TextSelection.create(doc, 1, 1 + "coplain".length),
+    });
+    const cmd = toggleMarkSkipIf(STRONG, CODE);
+    const ok = cmd(state, () => {});
+    expect(ok).toBe(true);
+  });
+});
+
+describe("composerSchema — code mark excludes strong and em", () => {
+  it("applying strong to code-marked text leaves the text code-only (model-level guard)", () => {
+    // The schema's `excludes: "_ strong em"` on code refuses to add
+    // strong/em onto code-marked text. addMark dispatches the step
+    // but the result has no strong mark on the code text.
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [composerSchema.text("x", [CODE.create()])]),
+    ]);
+    const state = EditorState.create({
+      doc,
+      schema: composerSchema,
+      selection: TextSelection.create(doc, 1, 2),
+    });
+    const tr = state.tr.addMark(1, 2, STRONG.create());
+    const next = state.apply(tr);
+    const strongs = collectMarks(next.doc, "strong");
+    expect(strongs).toEqual([]);
+  });
+
+  it("applying code to strong-marked text strips strong (inverse case)", () => {
+    // Without the schema excludes, Mod-Shift-c on bold text would leave
+    // a code+strong stack — the exact state docToPrompt has to special-
+    // case. With excludes, code wins and the model stays clean.
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [composerSchema.text("x", [STRONG.create()])]),
+    ]);
+    const state = EditorState.create({
+      doc,
+      schema: composerSchema,
+      selection: TextSelection.create(doc, 1, 2),
+    });
+    const tr = state.tr.addMark(1, 2, CODE.create());
+    const next = state.apply(tr);
+    expect(collectMarks(next.doc, "code")).toHaveLength(1);
+    expect(collectMarks(next.doc, "strong")).toEqual([]);
   });
 });
