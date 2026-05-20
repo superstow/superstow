@@ -21,7 +21,7 @@ import {
 import { docToPrompt } from "@/lib/editor/composer-export";
 import { composerSchema } from "@/lib/editor/composer-schema";
 import { docToJson, emptyComposerDoc, jsonToDoc } from "@/lib/editor/composer-serialise";
-import { invalidate, warmCache } from "@/lib/editor/ref-resolution";
+import { invalidate, resolve, warmCache } from "@/lib/editor/ref-resolution";
 import { ComposerFooter } from "./ComposerFooter";
 import { RefPicker } from "./RefPicker";
 
@@ -78,6 +78,27 @@ function findAtMention(state: EditorState): Mention | null {
     pos--;
   }
   return null;
+}
+
+/**
+ * Walks every ref chip in the editor DOM and syncs its visible text to
+ * the resolution cache. Used after `warmCache` runs so chips reflect
+ * renames without dispatching a transaction (no doc dirty, no save).
+ * On a cache miss we fall back to the per-chip `data-display-label`
+ * attribute (the value baked into the doc at insertion time) so chips
+ * whose target was previously cached but is now absent revert to the
+ * authored label rather than retaining stale live-cache text.
+ */
+function refreshChipLabels(view: EditorView): void {
+  view.dom.querySelectorAll<HTMLElement>("[data-ref-id]").forEach((el) => {
+    const noteId = el.getAttribute("data-ref-id");
+    if (!noteId) return;
+    const fallback = el.getAttribute("data-display-label") ?? "";
+    const name = resolve(noteId) ?? fallback;
+    el.textContent = `@${name}`;
+    el.setAttribute("title", `Open referenced note: ${name}`);
+    el.setAttribute("aria-label", `Open referenced note ${name}`);
+  });
 }
 
 export function ComposerEditor(props: Props) {
@@ -216,21 +237,31 @@ export function ComposerEditor(props: Props) {
       state: editorState,
       nodeViews: {
         ref(node) {
+          // Mutable so `update()` and `activate()` always see the latest
+          // attrs if ProseMirror reuses this NodeView (e.g. on undo/redo
+          // that swaps the node in place).
+          let currentNode = node;
           const dom = document.createElement("span");
+          const initialDisplayLabel = node.attrs.display_label as string;
           dom.setAttribute("data-ref-id", node.attrs.target_note_id as string);
+          dom.setAttribute("data-display-label", initialDisplayLabel);
           dom.setAttribute("data-testid", "ref-chip");
           dom.setAttribute("role", "link");
           dom.setAttribute("tabindex", "0");
-          dom.setAttribute("title", "Open referenced note");
           dom.draggable = false;
           dom.contentEditable = "false";
           dom.className = "composer-ref-chip";
           dom.style.cursor = "pointer";
-          dom.textContent = `@${node.attrs.display_label as string}`;
-          // Reading attrs at activation time keeps the click correct if
-          // ProseMirror ever swaps the node in place via an update path.
+          // Prefer the resolution cache so a chip rendered after a rename
+          // shows the current name immediately. The authored `display_label`
+          // is stashed on the DOM (via data-display-label above) so
+          // `refreshChipLabels` can revert to it on cache miss.
+          const initialName = resolve(node.attrs.target_note_id as string) ?? initialDisplayLabel;
+          dom.textContent = `@${initialName}`;
+          dom.setAttribute("title", `Open referenced note: ${initialName}`);
+          dom.setAttribute("aria-label", `Open referenced note ${initialName}`);
           function activate() {
-            props.onRefClick?.(node.attrs.target_note_id as string);
+            props.onRefClick?.(currentNode.attrs.target_note_id as string);
           }
           function onClick(e: MouseEvent) {
             // Plain left click navigates; modifier-clicks are no-ops here
@@ -251,6 +282,19 @@ export function ComposerEditor(props: Props) {
           dom.addEventListener("keydown", onKeyDown);
           return {
             dom,
+            update(newNode) {
+              if (newNode.type !== currentNode.type) return false;
+              currentNode = newNode;
+              const targetId = newNode.attrs.target_note_id as string;
+              const displayLabel = newNode.attrs.display_label as string;
+              const name = resolve(targetId) ?? displayLabel;
+              dom.setAttribute("data-ref-id", targetId);
+              dom.setAttribute("data-display-label", displayLabel);
+              dom.textContent = `@${name}`;
+              dom.setAttribute("title", `Open referenced note: ${name}`);
+              dom.setAttribute("aria-label", `Open referenced note ${name}`);
+              return true;
+            },
             destroy() {
               dom.removeEventListener("click", onClick);
               dom.removeEventListener("keydown", onKeyDown);
@@ -307,9 +351,16 @@ export function ComposerEditor(props: Props) {
     editorView?.destroy();
   });
 
-  // Keep the resolution cache warm for synchronous NodeView lookups.
+  // Keep the resolution cache warm for synchronous NodeView lookups, and
+  // refresh existing chip labels so renames propagate without dirtying the
+  // doc. `editorView` is undefined on the first run (before onMount); the
+  // NodeView already consults the cache on creation in that case.
   createEffect(() => {
     warmCache(props.availableNotes ?? []);
+    // `editorView` is undefined before onMount; after onCleanup,
+    // `unmounted` is true. Touching `view.dom` after `view.destroy()`
+    // is undefined behaviour, so gate the imperative DOM walk on both.
+    if (editorView && !unmounted) refreshChipLabels(editorView);
   });
 
   createEffect(() => {

@@ -5,13 +5,15 @@
  */
 
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComposerEditor } from "@/components/composing/ComposerEditor";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { NotePatchRequest, NoteSnapshot } from "@/lib/api/types";
+import type { NoteMetadata, NotePatchRequest, NoteSnapshot } from "@/lib/api/types";
 import { adForSnapshot, decryptEnvelope } from "@/lib/crypto";
 import { jsonToDoc } from "@/lib/editor/composer-serialise";
+import { _resetCacheForTests } from "@/lib/editor/ref-resolution";
 
 const CONTENT_KEY = new Uint8Array(32).fill(0x7a);
 const NOTE_ID = "composer-test";
@@ -45,6 +47,7 @@ describe("ComposerEditor", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     patchSpy = vi.spyOn(api.notes, "patch");
+    _resetCacheForTests();
   });
 
   afterEach(() => {
@@ -271,6 +274,54 @@ describe("ComposerEditor", () => {
       expect(onRefClick).toHaveBeenCalledWith("note-target-xyz");
     });
 
+    it("updates the chip label when availableNotes is updated with a renamed target", async () => {
+      function makeMeta(path: string | null): NoteMetadata {
+        return {
+          note_id: "note-target-xyz",
+          type: "reference",
+          title_ciphertext: "",
+          path,
+          frontmatter: {},
+          structure: null,
+          created_at: "2026-05-19T00:00:00Z",
+          updated_at: "2026-05-19T00:00:00Z",
+          deleted_at: null,
+        };
+      }
+      const [notes, setNotes] = createSignal<ReadonlyArray<NoteMetadata>>([
+        makeMeta("stuff/old-name"),
+      ]);
+      render(() => (
+        <ComposerEditor
+          initialSnapshot={makeSnapshot()}
+          initialBody={REF_DOC}
+          contentKey={CONTENT_KEY}
+          availableNotes={notes()}
+        />
+      ));
+      // Chip text reflects the cache (current path tail), not the stored
+      // display_label which was "Target".
+      const chip = screen.getByTestId("ref-chip");
+      expect(chip.textContent).toBe("@old-name");
+
+      setNotes([makeMeta("stuff/new-name")]);
+      await waitFor(() => expect(chip.textContent).toBe("@new-name"));
+    });
+
+    it("preserves the stored display_label when target is not in availableNotes", () => {
+      render(() => (
+        <ComposerEditor
+          initialSnapshot={makeSnapshot()}
+          initialBody={REF_DOC}
+          contentKey={CONTENT_KEY}
+          availableNotes={[]}
+        />
+      ));
+      // Cache has no entry for the target id, so the chip falls back to
+      // the display_label baked into the doc at insertion time.
+      expect(screen.getByTestId("ref-chip").textContent).toBe("@Target");
+    });
+
     it("exposes role=link, tabindex, and a title for accessibility", () => {
       render(() => (
         <ComposerEditor
@@ -282,7 +333,43 @@ describe("ComposerEditor", () => {
       const chip = screen.getByTestId("ref-chip");
       expect(chip.getAttribute("role")).toBe("link");
       expect(chip.getAttribute("tabindex")).toBe("0");
-      expect(chip.getAttribute("title")).toBe("Open referenced note");
+      expect(chip.getAttribute("title")).toBe("Open referenced note: Target");
+      expect(chip.getAttribute("aria-label")).toBe("Open referenced note Target");
+    });
+
+    it("reverts the chip label to display_label when a previously-cached target leaves availableNotes", async () => {
+      function makeMeta(path: string): NoteMetadata {
+        return {
+          note_id: "note-target-xyz",
+          type: "reference",
+          title_ciphertext: "",
+          path,
+          frontmatter: {},
+          structure: null,
+          created_at: "2026-05-19T00:00:00Z",
+          updated_at: "2026-05-19T00:00:00Z",
+          deleted_at: null,
+        };
+      }
+      const [notes, setNotes] = createSignal<ReadonlyArray<NoteMetadata>>([
+        makeMeta("stuff/cached-name"),
+      ]);
+      render(() => (
+        <ComposerEditor
+          initialSnapshot={makeSnapshot()}
+          initialBody={REF_DOC}
+          contentKey={CONTENT_KEY}
+          availableNotes={notes()}
+        />
+      ));
+      const chip = screen.getByTestId("ref-chip");
+      expect(chip.textContent).toBe("@cached-name");
+
+      // Target is removed from availableNotes (e.g. trashed / filtered out).
+      // The chip must fall back to the authored display_label ("Target")
+      // rather than retaining the stale cache name.
+      setNotes([]);
+      await waitFor(() => expect(chip.textContent).toBe("@Target"));
     });
   });
 });
