@@ -142,6 +142,26 @@ describe("composer schema", () => {
     expect(cb.textContent).toBe(snippet);
   });
 
+  it("code_block round-trips intact when content itself contains triple backticks", () => {
+    // Markdown-about-markdown is a real use case: a prompt that includes
+    // a sample of fenced markdown must survive the snapshot round-trip
+    // without the inner backticks being escaped, transformed, or losing
+    // line structure. The export-side fence-widen is covered separately;
+    // this asserts the parse direction (jsonToDoc → docToJson → jsonToDoc)
+    // is also faithful.
+    const inner = "before\n```\ninside\n```\nafter";
+    const original = composerSchema.node("doc", null, [
+      composerSchema.node("code_block", null, [composerSchema.text(inner)]),
+    ]);
+    const first = jsonToDoc(docToJson(original));
+    expect(first.child(0).textContent).toBe(inner);
+    // Second round-trip for paranoia — confirms idempotence.
+    const second = jsonToDoc(docToJson(first));
+    expect(second.child(0).textContent).toBe(inner);
+    // And the JSON shape is stable across rounds (no drift).
+    expect(docToJson(second)).toBe(docToJson(first));
+  });
+
   it("code_block forbids inline marks (schema-level guarantee)", () => {
     // marks: "" on the node spec means the schema refuses to construct
     // a text node carrying any marks inside this block.
