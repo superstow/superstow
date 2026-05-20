@@ -165,3 +165,84 @@ export function mergeStructure(previous: NoteStructure | null, markdown: string)
 export function sectionCount(structure: NoteStructure | null): number {
   return structure?.sections.length ?? 0;
 }
+
+/**
+ * Returns the raw markdown for the section in `structure` whose `id`
+ * matches `sectionId`. Preserves the original heading prefix and line
+ * formatting (no re-serialisation), which matters because the wrapper-
+ * format renderer treats the returned text as opaque markdown.
+ *
+ * Returns null if the structure is absent or the id isn't present.
+ * Indexing follows `parseRawSections`: a leading preamble with no
+ * heading and no content is skipped, so the i-th section in
+ * `structure.sections` is the i-th section by `parseRawSections`.
+ */
+export function extractSectionMarkdown(
+  body: string,
+  sectionId: string,
+  structure: NoteStructure | null,
+): string | null {
+  if (!structure) return null;
+  const idx = structure.sections.findIndex((s) => s.id === sectionId);
+  if (idx < 0) return null;
+  const lines = body.split("\n");
+  const ranges = sectionLineRangesFromLines(lines);
+  const range = ranges[idx];
+  if (!range) return null;
+  // Drift guard: if the structure was built from a different body than
+  // the one we just decrypted, index alignment can land on the wrong
+  // span. Cross-check the heading text at the computed range against
+  // what `structure` claims it should be; on mismatch, return null so
+  // the caller surfaces `section_missing` rather than silently emitting
+  // the wrong section's content.
+  const expectedHeading = structure.sections[idx]?.heading ?? "";
+  if (!headingAtRangeMatches(lines[range.start] ?? "", expectedHeading)) {
+    return null;
+  }
+  return lines.slice(range.start, range.end).join("\n").replace(/\n+$/, "");
+}
+
+/**
+ * True iff the body line at the range's start position is consistent
+ * with `structure`'s claimed heading text. For a preamble section
+ * (`heading === ""`) the line must NOT match the heading pattern. For
+ * a headed section the line must match AND the captured heading text
+ * must align (case-insensitive, whitespace-normalised — same hash
+ * function `mergeStructure` uses for its heading-text match).
+ */
+function headingAtRangeMatches(line: string, expectedHeading: string): boolean {
+  const match = line.match(HEADING_PATTERN);
+  if (expectedHeading === "") return match === null;
+  if (!match) return false;
+  return hashContent(match[2] ?? "") === hashContent(expectedHeading);
+}
+
+type LineRange = { readonly start: number; readonly end: number };
+
+function sectionLineRangesFromLines(lines: ReadonlyArray<string>): ReadonlyArray<LineRange> {
+  type Span = { start: number; end: number; hasContent: boolean };
+  const spans: Span[] = [];
+  let cursor: Span = { start: 0, end: 0, hasContent: false };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    if (HEADING_PATTERN.test(line)) {
+      cursor.end = i;
+      spans.push(cursor);
+      // The heading line itself counts as content for its own span.
+      cursor = { start: i, end: i, hasContent: true };
+    } else if (line.trim().length > 0) {
+      cursor.hasContent = true;
+    }
+  }
+  cursor.end = lines.length;
+  spans.push(cursor);
+
+  // Drop a leading empty preamble (no heading, no content) — matches
+  // parseRawSections's preamble-drop so index alignment with
+  // `structure.sections` holds.
+  if (spans[0] && !spans[0].hasContent) {
+    spans.shift();
+  }
+  return spans.map(({ start, end }) => ({ start, end }));
+}

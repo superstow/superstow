@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeStructure, sectionCount } from "@/lib/notes/sections";
+import { extractSectionMarkdown, mergeStructure, sectionCount } from "@/lib/notes/sections";
 
 describe("mergeStructure", () => {
   it("assigns ids to a fresh document", () => {
@@ -73,5 +73,84 @@ describe("mergeStructure", () => {
     expect(sectionCount(null)).toBe(0);
     expect(sectionCount({ sections: [] })).toBe(0);
     expect(sectionCount({ sections: [{ id: "x", heading: "H", paragraphs: [] }] })).toBe(1);
+  });
+});
+
+describe("extractSectionMarkdown", () => {
+  it("returns null for null structure", () => {
+    expect(extractSectionMarkdown("# H\n\nbody", "id-1", null)).toBeNull();
+  });
+
+  it("returns null when the requested sectionId isn't in the structure", () => {
+    const body = "# Alpha\n\nbody A";
+    const structure = mergeStructure(null, body);
+    expect(extractSectionMarkdown(body, "id-that-does-not-exist", structure)).toBeNull();
+  });
+
+  it("returns the verbatim markdown for a single-section document (heading + body)", () => {
+    const body = "# Alpha\n\nbody A";
+    const structure = mergeStructure(null, body);
+    const id = structure.sections[0]!.id;
+    expect(extractSectionMarkdown(body, id, structure)).toBe("# Alpha\n\nbody A");
+  });
+
+  it("extracts the correct section in a multi-section document, preserving heading level", () => {
+    const body = "# Alpha\n\nA body\n\n## Beta\n\nB body\n\n# Gamma\n\nG body";
+    const structure = mergeStructure(null, body);
+    const [alpha, beta, gamma] = structure.sections;
+    expect(extractSectionMarkdown(body, alpha!.id, structure)).toBe("# Alpha\n\nA body");
+    expect(extractSectionMarkdown(body, beta!.id, structure)).toBe("## Beta\n\nB body");
+    expect(extractSectionMarkdown(body, gamma!.id, structure)).toBe("# Gamma\n\nG body");
+  });
+
+  it("handles a preamble-bearing document (text before the first heading is section 0)", () => {
+    // Mirrors parseRawSections: a non-empty preamble becomes section 0
+    // with empty heading; index alignment must hold.
+    const body = "preamble line\n\n# Alpha\n\nA body";
+    const structure = mergeStructure(null, body);
+    expect(structure.sections).toHaveLength(2);
+    const [preamble, alpha] = structure.sections;
+    expect(extractSectionMarkdown(body, preamble!.id, structure)).toBe("preamble line");
+    expect(extractSectionMarkdown(body, alpha!.id, structure)).toBe("# Alpha\n\nA body");
+  });
+
+  it("drops a leading empty preamble (only the headed sections are indexed)", () => {
+    // Leading whitespace before the first heading shouldn't shift indices.
+    const body = "\n\n# Alpha\n\nA body";
+    const structure = mergeStructure(null, body);
+    expect(structure.sections).toHaveLength(1);
+    expect(extractSectionMarkdown(body, structure.sections[0]!.id, structure)).toBe(
+      "# Alpha\n\nA body",
+    );
+  });
+
+  it("returns null on heading-text drift (structure built from a different body)", () => {
+    // Structure says section 0 is "Alpha" but the body we have says
+    // "Beta" at that position. Without the drift guard the function
+    // would silently return Beta's content; with it, the caller gets
+    // null and surfaces section_missing.
+    const oldBody = "# Alpha\n\nold body";
+    const structure = mergeStructure(null, oldBody);
+    const newBody = "# Beta\n\nnew body";
+    expect(extractSectionMarkdown(newBody, structure.sections[0]!.id, structure)).toBeNull();
+  });
+
+  it("returns null when structure claims a heading but the body has none at that position", () => {
+    const structure = mergeStructure(null, "# Alpha\n\nA");
+    const bodyWithNoHeading = "just prose, no heading";
+    expect(
+      extractSectionMarkdown(bodyWithNoHeading, structure.sections[0]!.id, structure),
+    ).toBeNull();
+  });
+
+  it("tolerates case + whitespace variation in the heading text (matches mergeStructure's hashing)", () => {
+    // mergeStructure normalises heading text for its match; the drift
+    // guard does the same so cosmetic edits don't false-positive.
+    const oldBody = "# Hello World\n\nbody";
+    const structure = mergeStructure(null, oldBody);
+    const newBody = "#   hello   world\n\nbody";
+    expect(extractSectionMarkdown(newBody, structure.sections[0]!.id, structure)).toBe(
+      "#   hello   world\n\nbody",
+    );
   });
 });

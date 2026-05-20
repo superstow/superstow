@@ -72,3 +72,20 @@ a:hover {
   top: 0;
   left: 0;
 }
+
+/* Composer ref-chip resolution states. The chip's `data-state` is set
+ * by `paintChip` (composing/ComposerEditor.tsx) from the ref content
+ * cache — `warning` for soft issues (section-anchor missing, oversized
+ * inlined content) and `danger` for hard ones (target not found, decrypt
+ * failure). Tooltip text carries the human explanation; styling here is
+ * the visual cue. Default chips (no data-state) keep the surface's
+ * accent-coloured chip styling. */
+.composer-ref-chip[data-state="warning"] {
+  text-decoration: underline wavy var(--color-warning, currentColor);
+  text-underline-offset: 3px;
+}
+.composer-ref-chip[data-state="danger"] {
+  color: var(--color-danger);
+  text-decoration: underline wavy var(--color-danger);
+  text-underline-offset: 3px;
+}

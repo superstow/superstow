@@ -13,6 +13,7 @@ import { ApiErrorResponse } from "@/lib/api/errors";
 import type { NoteMetadata, NotePatchRequest, NoteSnapshot } from "@/lib/api/types";
 import { adForSnapshot, decryptEnvelope } from "@/lib/crypto";
 import { jsonToDoc } from "@/lib/editor/composer-serialise";
+import { _resetContentCacheForTests } from "@/lib/editor/ref-content-cache";
 import { _resetCacheForTests, invalidate } from "@/lib/editor/ref-resolution";
 
 const CONTENT_KEY = new Uint8Array(32).fill(0x7a);
@@ -48,6 +49,7 @@ describe("ComposerEditor", () => {
     vi.useFakeTimers();
     patchSpy = vi.spyOn(api.notes, "patch");
     _resetCacheForTests();
+    _resetContentCacheForTests();
   });
 
   afterEach(() => {
@@ -322,6 +324,22 @@ describe("ComposerEditor", () => {
       expect(screen.getByTestId("ref-chip").textContent).toBe("@Target");
     });
 
+    it("paints data-state=danger on the chip when the target note is absent from availableNotes", async () => {
+      // No availableNotes supplied → the doc-walk effect calls
+      // ensureResolution with meta=null → cache writes `not_found`
+      // synchronously → repaintAllChips picks up `danger`.
+      render(() => (
+        <ComposerEditor
+          initialSnapshot={makeSnapshot()}
+          initialBody={REF_DOC}
+          contentKey={CONTENT_KEY}
+        />
+      ));
+      const chip = screen.getByTestId("ref-chip");
+      await waitFor(() => expect(chip.getAttribute("data-state")).toBe("danger"));
+      expect(chip.getAttribute("title")).toContain("note not found");
+    });
+
     it("displays the section_id anchor in the chip text when set", () => {
       const REF_WITH_SECTION = JSON.stringify({
         type: "doc",
@@ -364,8 +382,12 @@ describe("ComposerEditor", () => {
       const chip = screen.getByTestId("ref-chip");
       expect(chip.getAttribute("role")).toBe("link");
       expect(chip.getAttribute("tabindex")).toBe("0");
-      expect(chip.getAttribute("title")).toBe("Open referenced note: Target");
-      expect(chip.getAttribute("aria-label")).toBe("Open referenced note Target");
+      // The chip's tooltip / aria-label start with the same human prefix
+      // and include the target name; the cache-driven state suffix (e.g.
+      // " — note not found" when meta is absent) is asserted separately
+      // in the content-cache tests below.
+      expect(chip.getAttribute("title")).toMatch(/^Open referenced note: Target/);
+      expect(chip.getAttribute("aria-label")).toMatch(/^Open referenced note Target/);
     });
 
     it("reverts the chip label to display_label after invalidate evicts the cache entry", async () => {

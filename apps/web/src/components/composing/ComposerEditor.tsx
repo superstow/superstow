@@ -23,6 +23,15 @@ import { composerInputRulesPlugin, markKeymap } from "@/lib/editor/composer-mark
 import { composerPlaceholderPlugin } from "@/lib/editor/composer-placeholder";
 import { composerSchema } from "@/lib/editor/composer-schema";
 import { docToJson, emptyComposerDoc, jsonToDoc } from "@/lib/editor/composer-serialise";
+import {
+  chipStateFromResolution,
+  chipTooltipSuffix,
+  ensureResolution,
+  invalidateNote as invalidateContent,
+  type ResolutionState,
+  resolutionFor,
+  subscribeResolution,
+} from "@/lib/editor/ref-content-cache";
 import { invalidate, resolve, warmCache } from "@/lib/editor/ref-resolution";
 import { ComposerFooter } from "./ComposerFooter";
 import { RefPicker } from "./RefPicker";
@@ -93,27 +102,63 @@ function chipLabel(name: string, sectionId: string | null): string {
 }
 
 /**
- * Walks every ref chip in the editor DOM and syncs its visible text to
- * the resolution cache. Used after `warmCache` runs so chips reflect
- * renames without dispatching a transaction (no doc dirty, no save).
- * On a cache miss we fall back to the per-chip `data-display-label`
- * attribute (the value baked into the doc at insertion time) so chips
- * whose target was previously cached but is now absent revert to the
- * authored label rather than retaining stale live-cache text. The
- * `data-section-id` attribute carries the anchor for round-trip after
- * a remote rename.
+ * Writes every chip-derived attribute consistently from the given
+ * inputs. Called from NodeView creation, NodeView `update()`, and
+ * the editor-wide repaint pass (`repaintAllChips`) so the three paths
+ * can't drift. `state` may be null when no resolution has been
+ * attempted yet — chip falls back to its default styling and the
+ * tooltip omits a state suffix.
  */
-function refreshChipLabels(view: EditorView): void {
+function paintChip(
+  el: HTMLElement,
+  name: string,
+  sectionId: string | null,
+  state: ResolutionState | null,
+): void {
+  const label = chipLabel(name, sectionId);
+  el.textContent = label;
+  const human = label.slice(1);
+  const suffix = chipTooltipSuffix(state);
+  el.setAttribute("title", `Open referenced note: ${human}${suffix}`);
+  el.setAttribute("aria-label", `Open referenced note ${human}${suffix}`);
+  const dataState = chipStateFromResolution(state);
+  if (dataState) {
+    el.setAttribute("data-state", dataState);
+  } else {
+    el.removeAttribute("data-state");
+  }
+  // Non-text cue for AT users: a danger-state chip is announced as an
+  // invalid link in addition to the suffix the tooltip carries. Warning
+  // states only differ by underline-style, which the suffix already
+  // explains in text, so no aria-invalid for warning.
+  if (dataState === "danger") {
+    el.setAttribute("aria-invalid", "true");
+  } else {
+    el.removeAttribute("aria-invalid");
+  }
+}
+
+/**
+ * Walks every ref chip in the editor DOM and repaints from the two
+ * caches — display-name (via `resolve`) for the visible label, and
+ * the content-resolution cache (via `resolutionFor`) for the state-
+ * driven styling. Used after either cache notifies so chips converge
+ * without dispatching a transaction (no doc dirty, no save). On a
+ * display-name cache miss we fall back to the per-chip
+ * `data-display-label` attribute (the value baked into the doc at
+ * insertion time) so chips whose target was previously cached but is
+ * now absent revert to the authored label rather than retaining stale
+ * live-cache text.
+ */
+function repaintAllChips(view: EditorView): void {
   view.dom.querySelectorAll<HTMLElement>("[data-ref-id]").forEach((el) => {
     const noteId = el.getAttribute("data-ref-id");
     if (!noteId) return;
     const fallback = el.getAttribute("data-display-label") ?? "";
     const sectionId = el.getAttribute("data-section-id");
     const name = resolve(noteId) ?? fallback;
-    const label = chipLabel(name, sectionId);
-    el.textContent = label;
-    el.setAttribute("title", `Open referenced note: ${label.slice(1)}`);
-    el.setAttribute("aria-label", `Open referenced note ${label.slice(1)}`);
+    const state = resolutionFor(noteId, sectionId);
+    paintChip(el, name, sectionId, state);
   });
 }
 
@@ -276,12 +321,14 @@ export function ComposerEditor(props: Props) {
           // Prefer the resolution cache so a chip rendered after a rename
           // shows the current name immediately. The authored `display_label`
           // is stashed on the DOM (via data-display-label above) so
-          // `refreshChipLabels` can revert to it on cache miss.
-          const initialName = resolve(node.attrs.target_note_id as string) ?? initialDisplayLabel;
-          const initialLabel = chipLabel(initialName, initialSectionId);
-          dom.textContent = initialLabel;
-          dom.setAttribute("title", `Open referenced note: ${initialLabel.slice(1)}`);
-          dom.setAttribute("aria-label", `Open referenced note ${initialLabel.slice(1)}`);
+          // `repaintAllChips` can revert to it on cache miss. State pass
+          // is included so a chip mounted against an already-resolved key
+          // (e.g. after a doc reload) shows its error/warning style on
+          // first paint without waiting for the next repaint cycle.
+          const initialTargetId = node.attrs.target_note_id as string;
+          const initialName = resolve(initialTargetId) ?? initialDisplayLabel;
+          const initialState = resolutionFor(initialTargetId, initialSectionId);
+          paintChip(dom, initialName, initialSectionId, initialState);
           function activate() {
             props.onRefClick?.(currentNode.attrs.target_note_id as string);
           }
@@ -310,15 +357,12 @@ export function ComposerEditor(props: Props) {
               const targetId = newNode.attrs.target_note_id as string;
               const displayLabel = newNode.attrs.display_label as string;
               const sectionId = newNode.attrs.section_id as string | null;
-              const name = resolve(targetId) ?? displayLabel;
-              const label = chipLabel(name, sectionId);
               dom.setAttribute("data-ref-id", targetId);
               dom.setAttribute("data-display-label", displayLabel);
               if (sectionId) dom.setAttribute("data-section-id", sectionId);
               else dom.removeAttribute("data-section-id");
-              dom.textContent = label;
-              dom.setAttribute("title", `Open referenced note: ${label.slice(1)}`);
-              dom.setAttribute("aria-label", `Open referenced note ${label.slice(1)}`);
+              const name = resolve(targetId) ?? displayLabel;
+              paintChip(dom, name, sectionId, resolutionFor(targetId, sectionId));
               return true;
             },
             destroy() {
@@ -363,12 +407,24 @@ export function ComposerEditor(props: Props) {
 
     editorView.focus();
 
-    // Invalidate the resolution cache when a note is updated elsewhere so
-    // future picker opens show current names.
-    const unsub = subscribeToEvents((event) => {
-      if (event.type === "note.updated" && event.note_id.length > 0) invalidate(event.note_id);
+    // Invalidate both caches when a note is updated elsewhere so future
+    // picker opens show current names AND existing chips re-fetch their
+    // resolved content (rename or body edit can both shift the prompt).
+    const unsubWs = subscribeToEvents((event) => {
+      if (event.type !== "note.updated" || event.note_id.length === 0) return;
+      invalidate(event.note_id);
+      invalidateContent(event.note_id);
     });
-    onCleanup(unsub);
+    // Repaint chip state whenever the content cache notifies (lifecycle
+    // transitions: loading → resolved/error/not_found, or an invalidate
+    // clears an entry). Cheap idempotent DOM walk; bounded by chip count.
+    const unsubContent = subscribeResolution(() => {
+      if (editorView && !unmounted) repaintAllChips(editorView);
+    });
+    onCleanup(() => {
+      unsubWs();
+      unsubContent();
+    });
   });
 
   onCleanup(() => {
@@ -377,16 +433,40 @@ export function ComposerEditor(props: Props) {
     editorView?.destroy();
   });
 
-  // Keep the resolution cache warm for synchronous NodeView lookups, and
-  // refresh existing chip labels so renames propagate without dirtying the
-  // doc. `editorView` is undefined on the first run (before onMount); the
+  // Keep the display-name cache warm for synchronous NodeView lookups,
+  // and repaint chips so renames propagate without dirtying the doc.
+  // `editorView` is undefined on the first run (before onMount); the
   // NodeView already consults the cache on creation in that case.
   createEffect(() => {
     warmCache(props.availableNotes ?? []);
     // `editorView` is undefined before onMount; after onCleanup,
     // `unmounted` is true. Touching `view.dom` after `view.destroy()`
     // is undefined behaviour, so gate the imperative DOM walk on both.
-    if (editorView && !unmounted) refreshChipLabels(editorView);
+    if (editorView && !unmounted) repaintAllChips(editorView);
+  });
+
+  // Observe every ref in the doc and ensure its content is resolved.
+  // `ensureResolution` is idempotent — already-cached and in-flight
+  // keys are no-ops — so re-running on every doc/availableNotes change
+  // costs only the descendants walk + map lookups. The resulting state
+  // transitions notify `subscribeResolution` and the WS-subscribed
+  // repaint pass converges chip styling.
+  createEffect(() => {
+    const currentDoc = doc();
+    const notes = props.availableNotes ?? [];
+    const metaById = new Map(notes.map((n) => [n.note_id, n]));
+    currentDoc.descendants((node) => {
+      if (node.type.name !== "ref") return true;
+      const noteId = node.attrs.target_note_id as string;
+      if (!noteId) return false;
+      ensureResolution({
+        noteId,
+        sectionId: node.attrs.section_id as string | null,
+        meta: metaById.get(noteId) ?? null,
+        contentKey: props.contentKey,
+      });
+      return false;
+    });
   });
 
   createEffect(() => {
