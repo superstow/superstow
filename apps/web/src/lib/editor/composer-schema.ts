@@ -55,6 +55,27 @@ export const composerSchema = new Schema({
     text: { group: "inline" },
 
     /**
+     * Fenced code block. Plain text only — inline marks (strong / em /
+     * code) are disallowed inside via `marks: ""` so the content survives
+     * round-trips as literal characters. `code: true` makes PM treat the
+     * block as a code-like context, which the input-rule plugin reads to
+     * skip firing markdown rules inside (preserving `**`, `_`, `` ` ``
+     * as literal characters in code samples). Whitespace is preserved on
+     * parse so multi-line snippets round-trip intact.
+     */
+    code_block: {
+      content: "text*",
+      marks: "",
+      group: "block",
+      code: true,
+      defining: true,
+      parseDOM: [{ tag: "pre", preserveWhitespace: "full" }],
+      toDOM() {
+        return ["pre", ["code", 0]] as const;
+      },
+    },
+
+    /**
      * Inline reference to another note (or a section within it).
      * Inserted by the @-trigger in 6.C; typed attrs only — no free-text
      * content (atom: true). The display_label is the text shown in the

@@ -45,6 +45,15 @@ export function docToPrompt(doc: Node, opts: ExportOptions = {}): string {
       blocks.push(`${"#".repeat(level)} ${inner}`);
       return;
     }
+    if (block.type.name === "code_block") {
+      // Fenced block. Per CommonMark, the opening fence must be at
+      // least one backtick longer than the longest backtick run inside
+      // the block — otherwise a sample that itself contains ``` (e.g.
+      // markdown about markdown, AI prompts about code) closes the
+      // outer fence early and corrupts the rest of the clipboard.
+      blocks.push(fencedCodeBlock(block.textContent));
+      return;
+    }
     if (block.type.name === "paragraph") {
       blocks.push(renderInline(block, opts));
       return;
@@ -58,6 +67,15 @@ export function docToPrompt(doc: Node, opts: ExportOptions = {}): string {
   }
 
   return blocks.join("\n\n");
+}
+
+function fencedCodeBlock(text: string): string {
+  // Find the longest run of consecutive backticks anywhere in the
+  // content; fence with one more than that, with a floor of three.
+  const runs = text.match(/`+/g) ?? [];
+  const longest = runs.reduce((max, run) => Math.max(max, run.length), 0);
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}\n${text}\n${fence}`;
 }
 
 function renderInline(block: Node, opts: ExportOptions): string {

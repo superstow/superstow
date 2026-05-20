@@ -3,6 +3,7 @@ import type { Mark, Node } from "prosemirror-model";
 import { EditorState, TextSelection, type Transaction } from "prosemirror-state";
 import { describe, expect, it } from "vitest";
 import {
+  codeBlockInputRule,
   composerInputRulesPlugin,
   headingInputRule,
   markInputRule,
@@ -165,6 +166,30 @@ describe("heading input rule (`# `, `## `, `### `)", () => {
   it("derives level from the captured hash count (`### ` → level 3)", () => {
     const next = applyHeading("### ");
     expect(next.doc.firstChild?.attrs.level).toBe(3);
+  });
+});
+
+describe("code block input rule (` ``` `)", () => {
+  const codeBlockType = composerSchema.nodes.code_block;
+  if (!codeBlockType) throw new Error("composer schema missing code_block node");
+
+  it("converts an empty paragraph to a code_block when ``` is typed", () => {
+    const text = "```";
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [composerSchema.text(text)]),
+    ]);
+    const state = EditorState.create({
+      doc,
+      schema: composerSchema,
+      selection: TextSelection.create(doc, 1 + text.length),
+    });
+    const rule = codeBlockInputRule(codeBlockType);
+    const match = /^```$/.exec(text);
+    if (!match) throw new Error("regex must match");
+    const tr = handlerOf(rule)(state, match, 1, 1 + text.length);
+    if (tr === null) throw new Error("code block rule returned null");
+    const next = state.apply(tr);
+    expect(next.doc.firstChild?.type.name).toBe("code_block");
   });
 });
 

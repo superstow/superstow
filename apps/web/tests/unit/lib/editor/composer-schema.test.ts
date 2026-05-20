@@ -131,6 +131,27 @@ describe("composer schema", () => {
     expect(() => jsonToDoc(bad)).toThrow(ComposerParseError);
   });
 
+  it("code_block round-trips with multi-line text preserved", () => {
+    const snippet = "function hi() {\n  return 1;\n}";
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("code_block", null, [composerSchema.text(snippet)]),
+    ]);
+    const parsed = jsonToDoc(docToJson(doc));
+    const cb = parsed.child(0);
+    expect(cb.type.name).toBe("code_block");
+    expect(cb.textContent).toBe(snippet);
+  });
+
+  it("code_block forbids inline marks (schema-level guarantee)", () => {
+    // marks: "" on the node spec means the schema refuses to construct
+    // a text node carrying any marks inside this block.
+    expect(() =>
+      composerSchema.node("code_block", null, [
+        composerSchema.text("bold-attempt", [composerSchema.mark("strong")]),
+      ]),
+    ).toThrow();
+  });
+
   it("strong mark survives round-trip", () => {
     const doc = composerSchema.node("doc", null, [
       composerSchema.node("paragraph", null, [

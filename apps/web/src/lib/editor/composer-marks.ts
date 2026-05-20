@@ -48,12 +48,12 @@ export function markInputRule(regexp: RegExp, markType: MarkType): InputRule {
       tr.removeStoredMark(markType);
       return tr;
     },
-    // Don't fire inside an existing code-marked span — otherwise typing
-    // `**foo**` inside inline code would silently strip the asterisks
-    // and produce a nested code+strong region, which is semantically
-    // wrong. The same guard makes the code rule a no-op inside code,
-    // which is correct (you can't nest `code` in `code`).
-    { inCodeMark: false },
+    // Don't fire inside an existing code-marked span or a code_block:
+    // typing `**foo**` inside inline code would silently strip the
+    // asterisks and produce a nested code+strong region (semantically
+    // wrong), and the same delimiters in a fenced code block must
+    // survive as literal characters so the snippet round-trips intact.
+    { inCode: false, inCodeMark: false },
   );
 }
 
@@ -80,10 +80,13 @@ function requireMarks(schema: Schema): {
 export function composerInputRulesPlugin(schema: Schema): Plugin {
   const { strong, code } = requireMarks(schema);
   const heading = schema.nodes.heading;
+  const codeBlock = schema.nodes.code_block;
   if (!heading) throw new Error("composer schema missing heading node");
+  if (!codeBlock) throw new Error("composer schema missing code_block node");
   return inputRules({
     rules: [
       headingInputRule(heading),
+      codeBlockInputRule(codeBlock),
       markInputRule(/\*\*([^*]+)\*\*$/, strong),
       markInputRule(/`([^`]+)`$/, code),
     ],
@@ -97,6 +100,15 @@ export function headingInputRule(headingType: NodeType): InputRule {
     if (!hashes) throw new Error("heading input rule: empty match");
     return { level: hashes.length };
   });
+}
+
+/**
+ * Typing three backticks at the start of an otherwise-empty textblock
+ * converts the block into a fenced `code_block`. The literal backticks
+ * are consumed as the rule fires.
+ */
+export function codeBlockInputRule(codeBlockType: NodeType): InputRule {
+  return textblockTypeInputRule(/^```$/, codeBlockType);
 }
 
 /**

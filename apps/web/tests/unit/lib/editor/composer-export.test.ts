@@ -229,6 +229,43 @@ describe("docToPrompt", () => {
     expect(docToPrompt(doc, { resolveName: () => "new" })).toBe("## see @new");
   });
 
+  it("emits a code_block as a triple-backtick fenced block", () => {
+    const snippet = 'fn hi() {\n  println!("x");\n}';
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("paragraph", null, [composerSchema.text("see:")]),
+      composerSchema.node("code_block", null, [composerSchema.text(snippet)]),
+      composerSchema.node("paragraph", null, [composerSchema.text("end")]),
+    ]);
+    expect(docToPrompt(doc)).toBe(`see:\n\n\`\`\`\n${snippet}\n\`\`\`\n\nend`);
+  });
+
+  it("widens the fence when the code contains a triple-backtick run", () => {
+    // Per CommonMark, a fenced block must use one more backtick than
+    // the longest run inside. Without this, a markdown-about-markdown
+    // snippet would close the outer fence early.
+    const inner = "before\n```\ninside\n```\nafter";
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("code_block", null, [composerSchema.text(inner)]),
+    ]);
+    expect(docToPrompt(doc)).toBe(`\`\`\`\`\n${inner}\n\`\`\`\``);
+  });
+
+  it("widens further when the content has runs of four or more backticks", () => {
+    const inner = "see `````` literal";
+    const doc = composerSchema.node("doc", null, [
+      composerSchema.node("code_block", null, [composerSchema.text(inner)]),
+    ]);
+    expect(docToPrompt(doc)).toBe(`\`\`\`\`\`\`\`\n${inner}\n\`\`\`\`\`\`\``);
+  });
+
+  it("emits an empty code_block as `````\\n\\n``````", () => {
+    // An empty fenced block still rounds out the doc — markdown
+    // surfaces render this as an empty code region. We don't collapse
+    // it because the user typed ``` deliberately.
+    const doc = composerSchema.node("doc", null, [composerSchema.node("code_block")]);
+    expect(docToPrompt(doc)).toBe("```\n\n```");
+  });
+
   it("emits strong / em / code marks as markdown delimiters", () => {
     const doc = paraDoc([
       [
