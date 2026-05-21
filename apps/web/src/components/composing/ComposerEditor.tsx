@@ -19,7 +19,12 @@ import {
   encryptEnvelope,
 } from "@/lib/crypto";
 import { docToPrompt, refBreadcrumb } from "@/lib/editor/composer-export";
-import { composerInputRulesPlugin, markKeymap } from "@/lib/editor/composer-marks";
+import {
+  type ComposerShortcutHandlers,
+  composerInputRulesPlugin,
+  composerShortcutsKeymap,
+  markKeymap,
+} from "@/lib/editor/composer-marks";
 import { composerPlaceholderPlugin } from "@/lib/editor/composer-placeholder";
 import { composerSchema } from "@/lib/editor/composer-schema";
 import { docToJson, emptyComposerDoc, jsonToDoc } from "@/lib/editor/composer-serialise";
@@ -72,6 +77,8 @@ type Props = {
   composerName?: string;
   /** Composer frontmatter — embedded in the exported .md's YAML block. */
   frontmatter?: Frontmatter;
+  /** Invoked by the ⌘M shortcut to open the header's target-model editor. */
+  onFocusModel?: () => void;
   onSaved?: (snapshot: NoteSnapshot) => void;
   onEncryptError?: (code: EnvelopeErrorCode) => void;
   onConflictReload?: () => void;
@@ -188,6 +195,14 @@ export function ComposerEditor(props: Props) {
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let unmounted = false;
   let currentSnapshotId = props.initialSnapshot.snapshot_id;
+  // Action-row + footer register their handlers here so the editor keymap
+  // (built once at init) can dispatch to them at keypress time.
+  let actionCommands: {
+    copy: () => void;
+    copyWithoutContent: () => void;
+    preview: () => void;
+  } | null = null;
+  let focusFormatSelect: (() => void) | null = null;
   // Tracks the `from` position of a dismissed @-trigger so the picker
   // doesn't re-open while the cursor is still within the same trigger span.
   let suppressedTriggerPos: number | null = null;
@@ -360,6 +375,15 @@ export function ComposerEditor(props: Props) {
           },
         }),
         keymap(markKeymap(composerSchema)),
+        keymap(
+          composerShortcutsKeymap(composerSchema, {
+            onCopy: () => actionCommands?.copy(),
+            onCopyWithoutContent: () => actionCommands?.copyWithoutContent(),
+            onPreview: () => actionCommands?.preview(),
+            onFocusModel: () => props.onFocusModel?.(),
+            onFocusFormat: () => focusFormatSelect?.(),
+          } satisfies ComposerShortcutHandlers),
+        ),
         composerInputRulesPlugin(composerSchema),
         composerPlaceholderPlugin("Type your prompt — use @ to reference other notes."),
         keymap(baseKeymap),
@@ -587,10 +611,16 @@ export function ComposerEditor(props: Props) {
         tokenBudgetWarnAt={props.tokenBudgetWarnAt ?? DEFAULT_TOKEN_BUDGET_WARN_AT}
         wrapperFormat={wrapperFormat()}
         onWrapperFormatChange={changeWrapperFormat}
+        registerFocusFormat={(fn) => {
+          focusFormatSelect = fn;
+        }}
       />
 
       <ComposerActionRow
         canCopy={canCopy()}
+        registerCommands={(c) => {
+          actionCommands = c;
+        }}
         composerName={props.composerName ?? "composer"}
         frontmatter={props.frontmatter ?? {}}
         buildPrompt={() =>

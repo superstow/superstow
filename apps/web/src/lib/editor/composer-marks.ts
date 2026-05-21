@@ -1,4 +1,4 @@
-import { toggleMark } from "prosemirror-commands";
+import { chainCommands, exitCode, setBlockType, toggleMark } from "prosemirror-commands";
 import {
   InputRule,
   inputRules,
@@ -159,5 +159,68 @@ export function markKeymap(schema: Schema): Record<string, Command> {
     "Mod-i": toggleMarkSkipIf(em, code),
     "Mod-Shift-c": toggleMark(code),
     Backspace: undoInputRule,
+  };
+}
+
+/** Action handlers the composer shortcuts dispatch to (live outside the editor). */
+export type ComposerShortcutHandlers = {
+  onCopy: () => void;
+  onCopyWithoutContent: () => void;
+  onPreview: () => void;
+  onFocusModel: () => void;
+  onFocusFormat: () => void;
+};
+
+/**
+ * Sets the current textblock to a heading of `level`, or back to a
+ * paragraph if it's already that heading level — so the same chord
+ * toggles the heading off. Returns false (lets the chord fall through)
+ * only when neither block type applies at the selection.
+ */
+function toggleHeading(headingType: NodeType, paragraphType: NodeType, level: number): Command {
+  return (state, dispatch, view) => {
+    const block = state.selection.$from.parent;
+    if (block.type === headingType && block.attrs.level === level) {
+      return setBlockType(paragraphType)(state, dispatch, view);
+    }
+    return setBlockType(headingType, { level })(state, dispatch, view);
+  };
+}
+
+/**
+ * Composer keyboard model: the action-row chords (copy / copy-without-
+ * content / preview), focus jumps to the model + wrapper-format
+ * controls, and heading-level toggles. The action/focus chords swallow
+ * the keystroke (return true) so `Mod-p` / `Mod-f` override the browser
+ * print / find defaults while the editor is focused; the handlers reach
+ * out to the surrounding components (the editor wires them).
+ */
+export function composerShortcutsKeymap(
+  schema: Schema,
+  handlers: ComposerShortcutHandlers,
+): Record<string, Command> {
+  const heading = schema.nodes.heading;
+  const paragraph = schema.nodes.paragraph;
+  if (!heading || !paragraph) {
+    throw new Error("composer schema missing heading/paragraph node");
+  }
+  const fire =
+    (fn: () => void): Command =>
+    () => {
+      fn();
+      return true;
+    };
+  return {
+    // `exitCode` first so ⌘⏎ still escapes a trailing fenced code block
+    // (its only keyboard exit); it returns false outside that case, so
+    // Copy fires normally everywhere else.
+    "Mod-Enter": chainCommands(exitCode, fire(handlers.onCopy)),
+    "Mod-Shift-Enter": fire(handlers.onCopyWithoutContent),
+    "Mod-p": fire(handlers.onPreview),
+    "Mod-m": fire(handlers.onFocusModel),
+    "Mod-f": fire(handlers.onFocusFormat),
+    "Mod-Alt-1": toggleHeading(heading, paragraph, 1),
+    "Mod-Alt-2": toggleHeading(heading, paragraph, 2),
+    "Mod-Alt-3": toggleHeading(heading, paragraph, 3),
   };
 }

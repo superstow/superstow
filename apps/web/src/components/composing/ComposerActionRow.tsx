@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { createSignal, onMount } from "solid-js";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import type { Frontmatter } from "@/lib/api/types";
@@ -18,6 +18,12 @@ type Props = {
   canCopy: boolean;
   /** Test seam for the export timestamp + filename clock. */
   now?: () => Date;
+  /** Exposes the copy/preview handlers so the editor keymap can fire them. */
+  registerCommands?: (commands: {
+    copy: () => void;
+    copyWithoutContent: () => void;
+    preview: () => void;
+  }) => void;
 };
 
 /**
@@ -73,6 +79,18 @@ export function ComposerActionRow(props: Props) {
     triggerDownload(filename, file);
     toasts.push({ message: `Exported ${filename}`, durationMs: 2500 });
   }
+
+  // The editor's keymap dispatches the action-row chords (⌘⏎ / ⌘⇧⏎ / ⌘P)
+  // through these same handlers, so a shortcut and a button-click are the
+  // identical path. A keymap-fired copy still no-ops on an empty doc
+  // because buildPrompt() returns "" and writeClipboard guards on length.
+  onMount(() => {
+    props.registerCommands?.({
+      copy: onCopy,
+      copyWithoutContent: onCopyWithoutContent,
+      preview: onPreview,
+    });
+  });
 
   const btnClass =
     "font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer underline decoration-hairline-1 underline-offset-2 disabled:opacity-40 disabled:cursor-not-allowed disabled:no-underline";

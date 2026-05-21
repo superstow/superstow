@@ -139,6 +139,11 @@ export function ComposingPanel(props: Props) {
   });
   const exportFrontmatter = createMemo<Frontmatter>(() => readyMeta()?.frontmatter ?? {});
 
+  // ⌘M bridge: the header (a sibling of the editor) registers its
+  // open-model-editor handler here; the editor's keymap reaches it through
+  // onFocusModel.
+  let focusModel: (() => void) | null = null;
+
   // Fetch + decrypt the snapshot. Source is null when the metadata isn't
   // ready or the content key is absent; createResource treats null as
   // "don't fetch." The onMount redirect handles the no-key path.
@@ -222,6 +227,9 @@ export function ComposingPanel(props: Props) {
                 meta={meta()}
                 defaults={profileDefaults()}
                 onMetadataChanged={refetchNotes}
+                registerFocusModel={(fn) => {
+                  focusModel = fn;
+                }}
               />
             )}
           </Show>
@@ -253,6 +261,7 @@ export function ComposingPanel(props: Props) {
                 availableNotes={availableNotes()}
                 composerName={exportName()}
                 frontmatter={exportFrontmatter()}
+                onFocusModel={() => focusModel?.()}
                 initialWrapperFormat={composerSettings()?.wrapperFormat}
                 contextWindow={composerSettings()?.contextWindow}
                 tokenBudgetWarnAt={composerSettings()?.tokenBudgetWarnAt}

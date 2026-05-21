@@ -223,6 +223,26 @@ describe("ComposerHeader", () => {
     });
   });
 
+  describe("⌘M focus-model registration", () => {
+    it("registerFocusModel opens the inline target-model editor", async () => {
+      let focusModel: (() => void) | undefined;
+      render(() => (
+        <ComposerHeader
+          meta={makeMeta()}
+          onMetadataChanged={onMetadataChanged}
+          registerFocusModel={(fn) => {
+            focusModel = fn;
+          }}
+        />
+      ));
+      expect(screen.queryByTestId("composer-target-model-input")).toBeNull();
+      focusModel?.();
+      await waitFor(() =>
+        expect(screen.getByTestId("composer-target-model-input")).toBeInTheDocument(),
+      );
+    });
+  });
+
   describe("settings disclosure", () => {
     it("is collapsed by default and opens on toggle, seeding fields from frontmatter", () => {
       render(() => (

@@ -130,6 +130,30 @@ describe("ComposerFooter", () => {
     expect(screen.queryByTestId("composer-copy-button")).toBeNull();
   });
 
+  it("registerFocusFormat focuses the wrapper-format select (⌘F target)", () => {
+    let focusFormat: (() => void) | undefined;
+    render(
+      (): JSX.Element => (
+        <ComposerFooter
+          doc={emptyComposerDoc()}
+          saveState="idle"
+          tokens={0}
+          contextWindow={null}
+          tokenBudgetWarnAt={80}
+          wrapperFormat="xml"
+          onWrapperFormatChange={() => {}}
+          registerFocusFormat={(fn) => {
+            focusFormat = fn;
+          }}
+        />
+      ),
+    );
+    const select = screen.getByTestId("composer-wrapper-format");
+    expect(document.activeElement).not.toBe(select);
+    focusFormat?.();
+    expect(document.activeElement).toBe(select);
+  });
+
   describe("wrapper-format select", () => {
     it("reflects the active wrapper format as the selected option", () => {
       renderFooter({ wrapperFormat: "markdown" });

@@ -88,6 +88,29 @@ describe("ComposerActionRow", () => {
     await waitFor(() => expect(writeTextMock).toHaveBeenCalledWith("PREVIEW BODY"));
   });
 
+  it("registers copy/preview handlers so the editor keymap fires the same paths", async () => {
+    let commands:
+      | { copy: () => void; copyWithoutContent: () => void; preview: () => void }
+      | undefined;
+    render(() => (
+      <ComposerActionRow
+        buildPrompt={() => "KEYMAP COPY"}
+        buildReferenceOnly={() => "@ref"}
+        composerName="x"
+        frontmatter={{}}
+        canCopy={true}
+        registerCommands={(c) => {
+          commands = c;
+        }}
+      />
+    ));
+    expect(commands).toBeDefined();
+    commands?.copy();
+    await waitFor(() => expect(writeTextMock).toHaveBeenCalledWith("KEYMAP COPY"));
+    commands?.preview();
+    await waitFor(() => expect(screen.getByTestId("composer-preview-text")).toBeInTheDocument());
+  });
+
   it("Export triggers a download and toasts the filename", () => {
     // jsdom doesn't implement the Blob-URL APIs, so define mocks rather
     // than spy on (non-existent) methods.

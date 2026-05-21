@@ -1,4 +1,4 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, onMount, Show } from "solid-js";
 import { Eyebrow } from "@/components/primitives/Eyebrow";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
@@ -27,6 +27,8 @@ type Props = {
   defaults?: ComposerSettingsDefaults;
   /** Called after a successful metadata patch so the parent can refetch. */
   onMetadataChanged: () => void;
+  /** Exposes an open-the-model-editor handler so the ⌘M shortcut can fire it. */
+  registerFocusModel?: (fn: () => void) => void;
 };
 
 type EditingField = "name" | "target_model" | null;
@@ -52,6 +54,11 @@ export function ComposerHeader(props: Props) {
   const [editing, setEditing] = createSignal<EditingField>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [inFlight, setInFlight] = createSignal(false);
+
+  // ⌘M opens the inline model editor (the input auto-focuses on mount).
+  onMount(() => {
+    props.registerFocusModel?.(() => startEdit("target_model"));
+  });
 
   // Settings disclosure (context window / warn-at / tags). Fields are
   // seeded into local signals on open and committed together via an

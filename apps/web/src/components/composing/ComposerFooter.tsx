@@ -1,5 +1,5 @@
 import type { Node } from "prosemirror-model";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, onMount, Show } from "solid-js";
 import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
 import { computeDocStats } from "@/lib/editor/doc-stats";
 import {
@@ -26,6 +26,8 @@ type Props = {
   wrapperFormat: WrapperFormat;
   /** Called when the user picks a different wrapper format. */
   onWrapperFormatChange: (format: WrapperFormat) => void;
+  /** Exposes a focus-the-select handler so the ⌘F shortcut can jump here. */
+  registerFocusFormat?: (fn: () => void) => void;
 };
 
 const BUDGET_COLOR: Record<BudgetState, string> = {
@@ -41,6 +43,11 @@ const BUDGET_COLOR: Record<BudgetState, string> = {
  */
 export function ComposerFooter(props: Props) {
   const stats = createMemo(() => computeDocStats(props.doc));
+  let formatSelect: HTMLSelectElement | undefined;
+
+  onMount(() => {
+    props.registerFocusFormat?.(() => formatSelect?.focus());
+  });
 
   const budgetState = createMemo<BudgetState>(() =>
     tokenBudgetState(props.tokens, props.contextWindow, props.tokenBudgetWarnAt),
@@ -93,8 +100,9 @@ export function ComposerFooter(props: Props) {
         <label class="flex items-center gap-1.5 font-mono text-caption text-fg-tertiary">
           <span class="sr-only">Wrapper format</span>
           <select
+            ref={formatSelect}
             data-testid="composer-wrapper-format"
-            class="bg-transparent font-mono text-caption text-fg-tertiary hover:text-fg cursor-pointer outline-none"
+            class="bg-transparent font-mono text-caption text-fg-tertiary hover:text-fg cursor-pointer outline-none focus-ring"
             value={props.wrapperFormat}
             onChange={(e) => props.onWrapperFormatChange(e.currentTarget.value as WrapperFormat)}
           >
