@@ -17,78 +17,111 @@ export type ExportOptions = {
   resolveName?: (targetNoteId: string) => string | null;
 };
 
+/** Raw attrs of a `ref` node, handed to a `RefRenderer`. */
+export type RefInfo = {
+  readonly targetId: string;
+  readonly sectionId: string | null;
+  /** The `display_label` baked into the doc at insertion time. */
+  readonly storedLabel: string;
+};
+
 /**
- * Serialise a composer doc into the plain-text-ish form that lands in
- * the clipboard. The composer's terminus is the user's chat client, so
- * the output trades structure for predictability: paragraphs separated
- * by a blank line, refs rendered as `@name` (matching what the user
- * sees on the chip), and the three composer marks (strong / em / code)
- * emitted with their markdown delimiters since most LLM chat surfaces
- * interpret markdown sensibly.
+ * Decides what text a `ref` node contributes to the rendered output.
+ * The plain breadcrumb form (`@name#section`) and each wrapper format
+ * supply their own renderer; the block/inline walker is shared.
+ */
+export type RefRenderer = (ref: RefInfo) => string;
+
+/**
+ * The canonical `@name#section` breadcrumb string for a ref. This is
+ * the @-trigger's input syntax, the chip's visible label, the
+ * reference-only export form, and the fallback every wrapper format
+ * degrades to when content is unresolved — all the same string by
+ * design, so it lives in one place. Section anchor is omitted when null.
+ */
+export function refBreadcrumb(name: string, sectionId: string | null): string {
+  return sectionId ? `@${name}#${sectionId}` : `@${name}`;
+}
+
+/**
+ * Walks the doc's top-level blocks and renders each to a string,
+ * delegating `ref` nodes to `renderRef`. Shared by `docToPrompt` (the
+ * reference-only breadcrumb form) and `assemblePrompt` (the wrapper
+ * formats) so prose/heading/code-block rendering can't drift between
+ * them. Returns one string per block (callers join + trim).
+ */
+export function renderDocBlocks(doc: Node, renderRef: RefRenderer): string[] {
+  const blocks: string[] = [];
+  doc.forEach((block) => {
+    if (block.type.name === "heading") {
+      const level = block.attrs.level as number;
+      const inner = renderInline(block, renderRef);
+      // Empty headings collapse to nothing; emitting `## ` alone would
+      // confuse a chat surface into rendering an empty section header.
+      blocks.push(inner.length === 0 ? "" : `${"#".repeat(level)} ${inner}`);
+      return;
+    }
+    if (block.type.name === "code_block") {
+      blocks.push(fencedCodeBlock(block.textContent));
+      return;
+    }
+    if (block.type.name === "paragraph") {
+      blocks.push(renderInline(block, renderRef));
+      return;
+    }
+  });
+  return blocks;
+}
+
+/** Drops trailing empty blocks so a near-empty doc emits "" not blank lines. */
+export function trimTrailingEmpty(blocks: ReadonlyArray<string>): string[] {
+  const out = [...blocks];
+  while (out.length > 0 && out[out.length - 1] === "") out.pop();
+  return out;
+}
+
+/**
+ * Serialise a composer doc into the reference-only breadcrumb form:
+ * paragraphs separated by a blank line, refs rendered as `@name`
+ * (matching what the user sees on the chip), marks emitted with their
+ * markdown delimiters. No ref content is inlined — this is the form
+ * the footer copy used pre-wrapper-formats and the basis for the
+ * "copy without content" variant.
  *
  * Returns "" for an empty doc (single empty paragraph) so callers can
  * gate clipboard writes on length.
  */
 export function docToPrompt(doc: Node, opts: ExportOptions = {}): string {
-  const blocks: string[] = [];
-
-  doc.forEach((block) => {
-    if (block.type.name === "heading") {
-      const level = block.attrs.level as number;
-      const inner = renderInline(block, opts);
-      // Empty headings collapse to nothing; emitting `## ` alone would
-      // confuse a chat surface into rendering an empty section header.
-      if (inner.length === 0) {
-        blocks.push("");
-        return;
-      }
-      blocks.push(`${"#".repeat(level)} ${inner}`);
-      return;
-    }
-    if (block.type.name === "code_block") {
-      // Fenced block. Per CommonMark, the opening fence must be at
-      // least one backtick longer than the longest backtick run inside
-      // the block — otherwise a sample that itself contains ``` (e.g.
-      // markdown about markdown, AI prompts about code) closes the
-      // outer fence early and corrupts the rest of the clipboard.
-      blocks.push(fencedCodeBlock(block.textContent));
-      return;
-    }
-    if (block.type.name === "paragraph") {
-      blocks.push(renderInline(block, opts));
-      return;
-    }
-  });
-
-  // Drop trailing empty blocks so a fresh-ish composer (one empty
-  // line) emits "" rather than a stray blank line.
-  while (blocks.length > 0 && blocks[blocks.length - 1] === "") {
-    blocks.pop();
-  }
-
-  return blocks.join("\n\n");
+  const renderRef: RefRenderer = (ref) => {
+    const name = resolveRefName(ref.targetId, ref.storedLabel, opts);
+    // Anchor syntax matches the @-trigger's input form so the export
+    // round-trips through copy → paste → re-author.
+    return refBreadcrumb(name, ref.sectionId);
+  };
+  return trimTrailingEmpty(renderDocBlocks(doc, renderRef)).join("\n\n");
 }
 
-function fencedCodeBlock(text: string): string {
-  // Find the longest run of consecutive backticks anywhere in the
-  // content; fence with one more than that, with a floor of three.
+/**
+ * Fence width adapts to the longest backtick run inside the content
+ * per CommonMark — a sample that itself contains ``` (markdown about
+ * markdown, AI prompts about code) doesn't close the outer fence early.
+ */
+export function fencedCodeBlock(text: string): string {
   const runs = text.match(/`+/g) ?? [];
   const longest = runs.reduce((max, run) => Math.max(max, run.length), 0);
   const fence = "`".repeat(Math.max(3, longest + 1));
   return `${fence}\n${text}\n${fence}`;
 }
 
-function renderInline(block: Node, opts: ExportOptions): string {
+function renderInline(block: Node, renderRef: RefRenderer): string {
   let out = "";
   block.forEach((child) => {
     if (child.type.name === "ref") {
-      const stored = child.attrs.display_label as string;
-      const targetId = child.attrs.target_note_id as string;
-      const sectionId = child.attrs.section_id as string | null;
-      const name = resolveRefName(targetId, stored, opts);
-      // Anchor syntax matches the @-trigger's input form (`@name#section`)
-      // so the export round-trips through copy → paste → re-author.
-      out += sectionId ? `@${name}#${sectionId}` : `@${name}`;
+      out += renderRef({
+        targetId: child.attrs.target_note_id as string,
+        sectionId: child.attrs.section_id as string | null,
+        storedLabel: child.attrs.display_label as string,
+      });
       return;
     }
     if (child.isText && child.text) {
@@ -98,7 +131,13 @@ function renderInline(block: Node, opts: ExportOptions): string {
   return out;
 }
 
-function resolveRefName(targetId: string, stored: string, opts: ExportOptions): string {
+/**
+ * Resolves a ref's display name via the caller's live resolver,
+ * falling back to the stored label. Exported so wrapper-format
+ * renderers share the same empty-id guard and throw-safety the
+ * breadcrumb form uses.
+ */
+export function resolveRefName(targetId: string, stored: string, opts: ExportOptions): string {
   // An empty target id means the chip is malformed; never ask the cache
   // for it (a cached `""` entry would silently win and emit the wrong
   // name).

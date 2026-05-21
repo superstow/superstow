@@ -1,11 +1,20 @@
 import type { Node } from "prosemirror-model";
-import { createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
 import { computeDocStats } from "@/lib/editor/doc-stats";
+import {
+  WRAPPER_FORMAT_LABELS,
+  WRAPPER_FORMATS,
+  type WrapperFormat,
+} from "@/lib/editor/wrapper-format";
 
 type Props = {
   doc: Node;
   saveState: SaveState;
+  /** The active wrapper format; drives how `onCopy` wraps each ref. */
+  wrapperFormat: WrapperFormat;
+  /** Called when the user picks a different wrapper format. */
+  onWrapperFormatChange: (format: WrapperFormat) => void;
   /**
    * Builds the clipboard payload from the live doc. Returns the string
    * that will be written; an empty string disables the copy button. The
@@ -83,6 +92,19 @@ export function ComposerFooter(props: Props) {
         </span>
       </div>
       <div class="flex items-center gap-4">
+        <label class="flex items-center gap-1.5 font-mono text-caption text-fg-tertiary">
+          <span class="sr-only">Wrapper format</span>
+          <select
+            data-testid="composer-wrapper-format"
+            class="bg-transparent font-mono text-caption text-fg-tertiary hover:text-fg cursor-pointer outline-none"
+            value={props.wrapperFormat}
+            onChange={(e) => props.onWrapperFormatChange(e.currentTarget.value as WrapperFormat)}
+          >
+            <For each={WRAPPER_FORMATS}>
+              {(fmt) => <option value={fmt}>{WRAPPER_FORMAT_LABELS[fmt]}</option>}
+            </For>
+          </select>
+        </label>
         <button
           type="button"
           disabled={!canCopy()}

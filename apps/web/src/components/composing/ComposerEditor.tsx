@@ -18,7 +18,7 @@ import {
   type EnvelopeErrorCode,
   encryptEnvelope,
 } from "@/lib/crypto";
-import { docToPrompt } from "@/lib/editor/composer-export";
+import { refBreadcrumb } from "@/lib/editor/composer-export";
 import { composerInputRulesPlugin, markKeymap } from "@/lib/editor/composer-marks";
 import { composerPlaceholderPlugin } from "@/lib/editor/composer-placeholder";
 import { composerSchema } from "@/lib/editor/composer-schema";
@@ -33,6 +33,12 @@ import {
   subscribeResolution,
 } from "@/lib/editor/ref-content-cache";
 import { invalidate, resolve, warmCache } from "@/lib/editor/ref-resolution";
+import {
+  assemblePrompt,
+  DEFAULT_WRAPPER_FORMAT,
+  type ResolvedRef,
+  type WrapperFormat,
+} from "@/lib/editor/wrapper-format";
 import { ComposerFooter } from "./ComposerFooter";
 import { RefPicker } from "./RefPicker";
 
@@ -91,15 +97,9 @@ function findAtMention(state: EditorState): Mention | null {
   return null;
 }
 
-/**
- * Composes the visible chip text from a resolved name and an optional
- * section anchor. Mirrors the @-trigger's input syntax (`@name#anchor`)
- * so the on-screen chip reads the same way the user originally typed
- * the reference.
- */
-function chipLabel(name: string, sectionId: string | null): string {
-  return sectionId ? `@${name}#${sectionId}` : `@${name}`;
-}
+// The chip's visible label is the same `@name#section` breadcrumb the
+// export path emits — shared so chip display and copy output can't drift.
+const chipLabel = refBreadcrumb;
 
 /**
  * Writes every chip-derived attribute consistently from the given
@@ -181,6 +181,21 @@ export function ComposerEditor(props: Props) {
   const [pickerAnchor, setPickerAnchor] = createSignal<{ left: number; bottom: number } | null>(
     null,
   );
+  // Local state for this slice; per-composer `wrapper_format` frontmatter
+  // (which overrides this default) lands in a later slice.
+  const [wrapperFormat, setWrapperFormat] = createSignal<WrapperFormat>(DEFAULT_WRAPPER_FORMAT);
+
+  // Maps a ref's target to the routing path + resolved body the wrapper
+  // formats inline. Path comes from the live notes list; content from
+  // the resolution cache (null while loading / unreadable, which the
+  // wrapper renderer degrades to a `@name` breadcrumb).
+  function resolveRef(noteId: string, sectionId: string | null): ResolvedRef {
+    const state = resolutionFor(noteId, sectionId);
+    const content =
+      state?.kind === "resolved" || state?.kind === "section_missing" ? state.content : null;
+    const meta = props.availableNotes?.find((n) => n.note_id === noteId) ?? null;
+    return { path: meta?.path ?? null, content };
+  }
 
   // Combined picker state — non-null only when both mention and anchor are present.
   // Avoids non-null assertions in JSX.
@@ -511,7 +526,15 @@ export function ComposerEditor(props: Props) {
       <ComposerFooter
         doc={doc()}
         saveState={saveState()}
-        onCopy={() => docToPrompt(doc(), { resolveName: resolve })}
+        wrapperFormat={wrapperFormat()}
+        onWrapperFormatChange={setWrapperFormat}
+        onCopy={() =>
+          assemblePrompt(doc(), {
+            wrapperFormat: wrapperFormat(),
+            resolveRef,
+            resolveName: resolve,
+          })
+        }
       />
 
       <Show when={pickerState()}>

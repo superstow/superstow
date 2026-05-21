@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { docToPrompt } from "@/lib/editor/composer-export";
+import { docToPrompt, refBreadcrumb } from "@/lib/editor/composer-export";
 import { composerSchema } from "@/lib/editor/composer-schema";
 import { emptyComposerDoc, jsonToDoc } from "@/lib/editor/composer-serialise";
+
+describe("refBreadcrumb", () => {
+  it("omits the anchor when sectionId is null", () => {
+    expect(refBreadcrumb("design-doc", null)).toBe("@design-doc");
+  });
+
+  it("appends #sectionId when set", () => {
+    expect(refBreadcrumb("design-doc", "staging")).toBe("@design-doc#staging");
+  });
+});
 
 function paraDoc(children: ReadonlyArray<ReadonlyArray<unknown>>) {
   // Helper: each inner array is a paragraph's children.
