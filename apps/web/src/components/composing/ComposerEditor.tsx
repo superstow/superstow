@@ -4,7 +4,7 @@ import { keymap } from "prosemirror-keymap";
 import type { Node } from "prosemirror-model";
 import { EditorState, TextSelection, type Transaction } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
-import { batch, createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { SaveState } from "@/components/primitives/SaveStatus";
@@ -33,6 +33,11 @@ import {
   subscribeResolution,
 } from "@/lib/editor/ref-content-cache";
 import { invalidate, resolve, warmCache } from "@/lib/editor/ref-resolution";
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_TOKEN_BUDGET_WARN_AT,
+  estimateTokens,
+} from "@/lib/editor/token-estimate";
 import {
   assemblePrompt,
   DEFAULT_WRAPPER_FORMAT,
@@ -184,6 +189,10 @@ export function ComposerEditor(props: Props) {
   // Local state for this slice; per-composer `wrapper_format` frontmatter
   // (which overrides this default) lands in a later slice.
   const [wrapperFormat, setWrapperFormat] = createSignal<WrapperFormat>(DEFAULT_WRAPPER_FORMAT);
+  // Bumped whenever the content cache notifies (a ref resolves, errors,
+  // or is invalidated). The token memo depends on it so the live count
+  // climbs as refs pull in their resolved content.
+  const [resolutionVersion, setResolutionVersion] = createSignal(0);
 
   // Maps a ref's target to the routing path + resolved body the wrapper
   // formats inline. Path comes from the live notes list; content from
@@ -196,6 +205,23 @@ export function ComposerEditor(props: Props) {
     const meta = props.availableNotes?.find((n) => n.note_id === noteId) ?? null;
     return { path: meta?.path ?? null, content };
   }
+
+  // Live token estimate of the *assembled* prompt — i.e. what would land
+  // on the clipboard at the current wrapper format, with resolved ref
+  // content inlined. Recomputes on doc edits, format switches, and
+  // resolution transitions. Assembly is concatenation over cached
+  // strings; cheap for bounded prompts (debounce is a future option if a
+  // very large inlined ref makes typing janky).
+  const promptTokens = createMemo(() => {
+    resolutionVersion();
+    return estimateTokens(
+      assemblePrompt(doc(), {
+        wrapperFormat: wrapperFormat(),
+        resolveRef,
+        resolveName: resolve,
+      }),
+    );
+  });
 
   // Combined picker state — non-null only when both mention and anchor are present.
   // Avoids non-null assertions in JSX.
@@ -435,6 +461,8 @@ export function ComposerEditor(props: Props) {
     // clears an entry). Cheap idempotent DOM walk; bounded by chip count.
     const unsubContent = subscribeResolution(() => {
       if (editorView && !unmounted) repaintAllChips(editorView);
+      // Re-estimate the token count as content resolves in the background.
+      setResolutionVersion((v) => v + 1);
     });
     onCleanup(() => {
       unsubWs();
@@ -526,6 +554,9 @@ export function ComposerEditor(props: Props) {
       <ComposerFooter
         doc={doc()}
         saveState={saveState()}
+        tokens={promptTokens()}
+        contextWindow={DEFAULT_CONTEXT_WINDOW}
+        tokenBudgetWarnAt={DEFAULT_TOKEN_BUDGET_WARN_AT}
         wrapperFormat={wrapperFormat()}
         onWrapperFormatChange={setWrapperFormat}
         onCopy={() =>

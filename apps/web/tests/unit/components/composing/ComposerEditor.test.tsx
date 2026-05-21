@@ -57,6 +57,26 @@ describe("ComposerEditor", () => {
     vi.restoreAllMocks();
   });
 
+  it("surfaces a token estimate of the assembled prompt in the footer", () => {
+    // 12 chars of prose → ceil(12/4) = ~3 tokens; the default context
+    // window (200K) shows in the budget readout. Confirms promptTokens
+    // flows from the editor's assemble path into the footer.
+    const body = JSON.stringify({
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "hello world!" }] }],
+    });
+    render(() => (
+      <ComposerEditor
+        initialSnapshot={makeSnapshot()}
+        initialBody={body}
+        contentKey={CONTENT_KEY}
+      />
+    ));
+    const tokens = screen.getByTestId("composer-footer-tokens");
+    expect(tokens).toHaveTextContent("~3 / 200K tokens");
+    expect(tokens.getAttribute("data-budget-state")).toBe("neutral");
+  });
+
   it("mounts with an empty doc for a fresh composer (null initialBody)", () => {
     render(() => (
       <ComposerEditor
