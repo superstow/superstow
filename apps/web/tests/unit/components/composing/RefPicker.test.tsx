@@ -244,6 +244,52 @@ describe("RefPicker", () => {
     expect(screen.getByText("gamma")).toBeInTheDocument();
   });
 
+  describe("ranking (recency + fuzzy)", () => {
+    function makeNoteAt(id: string, path: string, updated: string): NoteMetadata {
+      return { ...makeNote(id, path), updated_at: updated };
+    }
+
+    it("orders by recency (most recent first) when the query is empty", () => {
+      const notes = [
+        makeNoteAt("note-a", "alpha", "2026-05-01T00:00:00Z"),
+        makeNoteAt("note-b", "beta", "2026-05-20T00:00:00Z"),
+        makeNoteAt("note-c", "gamma", "2026-05-10T00:00:00Z"),
+      ];
+      render(() => (
+        <RefPicker
+          anchorRect={ANCHOR}
+          query=""
+          availableNotes={notes}
+          onInsert={onInsert}
+          onClose={onClose}
+        />
+      ));
+      expect(screen.getByTestId("ref-picker-item-0")).toHaveTextContent("beta");
+      expect(screen.getByTestId("ref-picker-item-1")).toHaveTextContent("gamma");
+      expect(screen.getByTestId("ref-picker-item-2")).toHaveTextContent("alpha");
+    });
+
+    it("fuzzy-matches a subsequence and ranks the stronger match first", () => {
+      const notes = [
+        makeNoteAt("note-1", "architecture", "2026-05-01T00:00:00Z"),
+        makeNoteAt("note-2", "a-radical-choice", "2026-05-01T00:00:00Z"),
+        makeNoteAt("note-3", "zebra", "2026-05-01T00:00:00Z"),
+      ];
+      render(() => (
+        <RefPicker
+          anchorRect={ANCHOR}
+          query="arc"
+          availableNotes={notes}
+          onInsert={onInsert}
+          onClose={onClose}
+        />
+      ));
+      expect(screen.getByTestId("ref-picker-item-0")).toHaveTextContent("architecture");
+      expect(screen.getByTestId("ref-picker-item-1")).toHaveTextContent("a-radical-choice");
+      expect(screen.queryByTestId("ref-picker-item-2")).toBeNull(); // zebra has no 'arc' subsequence
+    });
+  });
+
   describe("initialSectionNoteId (#-trigger)", () => {
     it("opens directly on the section step for the given note", () => {
       render(() => (

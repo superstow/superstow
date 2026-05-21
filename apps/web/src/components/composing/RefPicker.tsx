@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import type { NoteMetadata } from "@/lib/api/types";
 import { noteDisplayName } from "@/lib/notes/display-name";
+import { rankByFuzzy } from "@/lib/notes/fuzzy";
 
 type NoteItem = {
   noteId: string;
@@ -48,17 +49,21 @@ export function RefPicker(props: Props) {
   });
 
   const noteItems = createMemo<ReadonlyArray<NoteItem>>(() => {
-    const q = props.query.toLowerCase();
-    return props.availableNotes
+    // Empty query → recency-ranked; non-empty → fuzzy-subsequence matches
+    // by score then recency. Rank the metadata (which carries updated_at),
+    // then project the top results to the picker's item shape.
+    return rankByFuzzy(props.availableNotes, props.query, {
+      text: noteDisplayName,
+      recency: (n) => Date.parse(n.updated_at),
+    })
+      .slice(0, MAX_RESULTS)
       .map((n) => ({
         noteId: n.note_id,
         name: noteDisplayName(n),
         sections: (n.structure?.sections ?? [])
           .filter((s) => s.heading.length > 0)
           .map((s) => ({ id: s.id, heading: s.heading })),
-      }))
-      .filter((item) => (q.length === 0 ? true : item.name.toLowerCase().includes(q)))
-      .slice(0, MAX_RESULTS);
+      }));
   });
 
   const visibleItems = createMemo<ReadonlyArray<{ id: string; label: string }>>(() => {
