@@ -14,6 +14,12 @@ type Props = {
   anchorRect: { left: number; bottom: number };
   query: string;
   availableNotes: ReadonlyArray<NoteMetadata>;
+  /**
+   * When set, the picker opens directly on the section step for this
+   * note (the `#`-after-a-ref trigger), skipping note selection. Ignored
+   * if the note is absent or has no sections.
+   */
+  initialSectionNoteId?: string;
   onInsert: (noteId: string, name: string, sectionId: string | null) => void;
   onClose: () => void;
 };
@@ -25,6 +31,21 @@ export function RefPicker(props: Props) {
 
   const [step, setStep] = createSignal<Step>({ kind: "note" });
   const [index, setIndex] = createSignal(0);
+
+  // `#`-trigger: open straight on the section step for the given note.
+  // Built from availableNotes directly (not the query-filtered list) so a
+  // note past the result cap still resolves; bails if it has no sections.
+  onMount(() => {
+    const id = props.initialSectionNoteId;
+    if (!id) return;
+    const meta = props.availableNotes.find((n) => n.note_id === id);
+    if (!meta) return;
+    const sections = (meta.structure?.sections ?? [])
+      .filter((s) => s.heading.length > 0)
+      .map((s) => ({ id: s.id, heading: s.heading }));
+    if (sections.length === 0) return;
+    setStep({ kind: "section", note: { noteId: id, name: noteDisplayName(meta), sections } });
+  });
 
   const noteItems = createMemo<ReadonlyArray<NoteItem>>(() => {
     const q = props.query.toLowerCase();

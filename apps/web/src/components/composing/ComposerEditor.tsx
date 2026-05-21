@@ -123,6 +123,46 @@ function findAtMention(state: EditorState): Mention | null {
   return null;
 }
 
+export type SectionTrigger = { refPos: number; targetNoteId: string; hashPos: number };
+
+/**
+ * Detects the `#`-after-a-ref section trigger: a `#` just typed at the
+ * cursor, with a `ref` node immediately before it (allowing the single
+ * trailing space that `insertRef` leaves). Returns the ref's position,
+ * its target note id, and the `#` position so the caller can open the
+ * section picker and later strip the `#`. Null when the pattern doesn't
+ * hold. Exported for unit testing the detection in isolation.
+ */
+export function findSectionTrigger(state: EditorState): SectionTrigger | null {
+  const { selection } = state;
+  if (!(selection instanceof TextSelection) || !selection.empty) return null;
+  const pos = selection.$from.pos;
+  if (pos < 2) return null;
+  if (state.doc.textBetween(pos - 1, pos, null, "\0") !== "#") return null;
+
+  const refImmediatelyBefore = state.doc.nodeAt(pos - 2);
+  if (refImmediatelyBefore?.type.name === "ref") {
+    return {
+      refPos: pos - 2,
+      targetNoteId: refImmediatelyBefore.attrs.target_note_id as string,
+      hashPos: pos - 1,
+    };
+  }
+  // Allow one space between the ref and the `#` — the trailing space
+  // insertRef adds means the common path is `[ref] #`.
+  if (pos >= 3 && state.doc.textBetween(pos - 2, pos - 1, null, "\0") === " ") {
+    const refBeforeSpace = state.doc.nodeAt(pos - 3);
+    if (refBeforeSpace?.type.name === "ref") {
+      return {
+        refPos: pos - 3,
+        targetNoteId: refBeforeSpace.attrs.target_note_id as string,
+        hashPos: pos - 1,
+      };
+    }
+  }
+  return null;
+}
+
 // The chip's visible label is the same `@name#section` breadcrumb the
 // export path emits — shared so chip display and copy output can't drift.
 const chipLabel = refBreadcrumb;
@@ -206,6 +246,9 @@ export function ComposerEditor(props: Props) {
   // Tracks the `from` position of a dismissed @-trigger so the picker
   // doesn't re-open while the cursor is still within the same trigger span.
   let suppressedTriggerPos: number | null = null;
+  // Same dismissal-suppression for the `#`-after-a-ref section trigger,
+  // keyed on the `#` position so an Escape doesn't immediately reopen.
+  let suppressedSectionPos: number | null = null;
 
   const [saveState, setSaveState] = createSignal<SaveState>("idle");
   const [doc, setDoc] = createSignal<Node>(
@@ -213,6 +256,10 @@ export function ComposerEditor(props: Props) {
   );
   const [mention, setMention] = createSignal<Mention | null>(null);
   const [pickerAnchor, setPickerAnchor] = createSignal<{ left: number; bottom: number } | null>(
+    null,
+  );
+  const [sectionTrigger, setSectionTrigger] = createSignal<SectionTrigger | null>(null);
+  const [sectionAnchor, setSectionAnchor] = createSignal<{ left: number; bottom: number } | null>(
     null,
   );
   // Live wrapper-format for instant UI; seeded from the composer's
@@ -240,6 +287,13 @@ export function ComposerEditor(props: Props) {
       state?.kind === "resolved" || state?.kind === "section_missing" ? state.content : null;
     const meta = props.availableNotes?.find((n) => n.note_id === noteId) ?? null;
     return { path: meta?.path ?? null, content };
+  }
+
+  // Whether a ref's target has at least one headed section — gates the
+  // `#`-trigger so it never opens an empty section picker.
+  function noteHasSections(noteId: string): boolean {
+    const meta = props.availableNotes?.find((n) => n.note_id === noteId);
+    return (meta?.structure?.sections ?? []).some((s) => s.heading.length > 0);
   }
 
   // Live token estimate of the *assembled* prompt — i.e. what would land
@@ -272,6 +326,14 @@ export function ComposerEditor(props: Props) {
     const m = mention();
     const a = pickerAnchor();
     return m !== null && a !== null ? { mention: m, anchor: a } : null;
+  };
+
+  // Section-picker state — the `#`-after-a-ref trigger. Mutually exclusive
+  // with the @-mention picker (one needs `@`, the other `#` after a ref).
+  const sectionPickerState = () => {
+    const t = sectionTrigger();
+    const a = sectionAnchor();
+    return t !== null && a !== null ? { trigger: t, anchor: a } : null;
   };
 
   function clearDebounce() {
@@ -357,6 +419,29 @@ export function ComposerEditor(props: Props) {
     if (m) suppressedTriggerPos = m.from;
     setMention(null);
     setPickerAnchor(null);
+  }
+
+  // Section-picker commit: strip the `#` trigger and set the existing
+  // ref's section_id (a null id clears it). The ref's NodeView repaints
+  // the chip label from the new attrs.
+  function setRefSection(sectionId: string | null) {
+    const trig = sectionTrigger();
+    if (!trig || !editorView) return;
+    const tr = editorView.state.tr.delete(trig.hashPos, trig.hashPos + 1);
+    const node = tr.doc.nodeAt(trig.refPos);
+    if (node?.type.name === "ref") {
+      tr.setNodeMarkup(trig.refPos, undefined, { ...node.attrs, section_id: sectionId });
+    }
+    editorView.dispatch(tr);
+    editorView.focus();
+    closeSectionTrigger();
+  }
+
+  function closeSectionTrigger() {
+    const t = sectionTrigger();
+    if (t) suppressedSectionPos = t.hashPos;
+    setSectionTrigger(null);
+    setSectionAnchor(null);
   }
 
   onMount(() => {
@@ -479,6 +564,21 @@ export function ComposerEditor(props: Props) {
           suppressedTriggerPos = null;
         }
         const effective = suppressedTriggerPos !== null ? null : found;
+
+        // Section trigger (`#` after a ref). Same suppression model; only
+        // opens when the ref's target actually has sections to pick.
+        if (tr.docChanged) suppressedSectionPos = null;
+        const sectionFound = findSectionTrigger(newState);
+        if (sectionFound === null || sectionFound.hashPos !== suppressedSectionPos) {
+          suppressedSectionPos = null;
+        }
+        const sectionEffective =
+          suppressedSectionPos !== null || sectionFound === null
+            ? null
+            : noteHasSections(sectionFound.targetNoteId)
+              ? sectionFound
+              : null;
+
         batch(() => {
           setMention(effective);
           if (effective !== null) {
@@ -486,6 +586,13 @@ export function ComposerEditor(props: Props) {
             setPickerAnchor(coords ? { left: coords.left, bottom: coords.bottom } : null);
           } else {
             setPickerAnchor(null);
+          }
+          setSectionTrigger(sectionEffective);
+          if (sectionEffective !== null) {
+            const coords = editorView?.coordsAtPos(sectionEffective.hashPos);
+            setSectionAnchor(coords ? { left: coords.left, bottom: coords.bottom } : null);
+          } else {
+            setSectionAnchor(null);
           }
           if (tr.docChanged) {
             pendingDoc = newState.doc;
@@ -641,6 +748,19 @@ export function ComposerEditor(props: Props) {
             availableNotes={props.availableNotes ?? []}
             onInsert={insertRef}
             onClose={closePicker}
+          />
+        )}
+      </Show>
+
+      <Show when={sectionPickerState()}>
+        {(sp) => (
+          <RefPicker
+            anchorRect={sp().anchor}
+            query=""
+            availableNotes={props.availableNotes ?? []}
+            initialSectionNoteId={sp().trigger.targetNoteId}
+            onInsert={(_id, _name, sectionId) => setRefSection(sectionId)}
+            onClose={closeSectionTrigger}
           />
         )}
       </Show>

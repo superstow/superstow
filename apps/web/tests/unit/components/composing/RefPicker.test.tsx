@@ -243,4 +243,40 @@ describe("RefPicker", () => {
     fireEvent.mouseDown(screen.getByTestId("ref-picker-item-2")); // gamma → section step
     expect(screen.getByText("gamma")).toBeInTheDocument();
   });
+
+  describe("initialSectionNoteId (#-trigger)", () => {
+    it("opens directly on the section step for the given note", () => {
+      render(() => (
+        <RefPicker
+          anchorRect={ANCHOR}
+          query=""
+          availableNotes={NOTES}
+          initialSectionNoteId="note-c"
+          onInsert={onInsert}
+          onClose={onClose}
+        />
+      ));
+      // No note-selection step — straight to gamma's sections.
+      expect(screen.getByTestId("ref-picker-item-0")).toHaveTextContent("No section");
+      expect(screen.getByTestId("ref-picker-item-1")).toHaveTextContent("Overview");
+      expect(screen.getByTestId("ref-picker-item-2")).toHaveTextContent("Details");
+      fireEvent.mouseDown(screen.getByTestId("ref-picker-item-1"));
+      expect(onInsert).toHaveBeenCalledWith("note-c", "gamma", "sec-1");
+    });
+
+    it("falls back to the note step when the target has no sections", () => {
+      render(() => (
+        <RefPicker
+          anchorRect={ANCHOR}
+          query=""
+          availableNotes={NOTES}
+          initialSectionNoteId="note-a"
+          onInsert={onInsert}
+          onClose={onClose}
+        />
+      ));
+      // note-a has no sections → seeding bails, normal note list shows.
+      expect(screen.getByTestId("ref-picker-item-0")).toHaveTextContent("alpha");
+    });
+  });
 });
