@@ -11,6 +11,8 @@ import {
   getContentKey,
 } from "@/lib/crypto";
 import { jsonToDoc } from "@/lib/editor/composer-serialise";
+import { readComposerSettings, withSettingPatched } from "@/lib/editor/composer-settings";
+import type { WrapperFormat } from "@/lib/editor/wrapper-format";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { ComposerEditor } from "./ComposerEditor";
 import { ComposerHeader } from "./ComposerHeader";
@@ -139,6 +141,32 @@ export function ComposingPanel(props: Props) {
     return { noteId: props.noteId, key };
   }, fetchBody);
 
+  // Effective per-composer settings (frontmatter over defaults). Reactive
+  // so the token counter re-bands and the wrapper select reflects changes
+  // after the header's settings form commits + the store refetches.
+  const composerSettings = createMemo(() => {
+    const v = view();
+    return v.kind === "ready" ? readComposerSettings(v.meta.frontmatter) : null;
+  });
+
+  // Persist a wrapper-format change from the footer select into the
+  // composer's frontmatter, then refetch so the value survives reload.
+  // The editor keeps a local signal for instant UI; this is the durable
+  // write behind it.
+  async function persistWrapperFormat(format: WrapperFormat) {
+    const v = view();
+    if (v.kind !== "ready") return;
+    const nextFm = withSettingPatched(v.meta.frontmatter, "wrapper_format", format);
+    try {
+      await api.notes.updateMetadata(v.meta.note_id, { frontmatter: nextFm });
+      refetchNotes();
+    } catch {
+      // Non-fatal: the local signal already updated the UI; a failed
+      // persist just means the choice won't survive reload. The editor
+      // surfaces no error here — the format is still applied this session.
+    }
+  }
+
   // Derived: the props to pass to ComposerEditor once the body is ready.
   // Null while loading, while errored, or when no key is present.
   const editorInput = createMemo<EditorInput | null>(() => {
@@ -198,6 +226,10 @@ export function ComposingPanel(props: Props) {
                 initialBody={input().body}
                 contentKey={input().key}
                 availableNotes={availableNotes()}
+                initialWrapperFormat={composerSettings()?.wrapperFormat}
+                contextWindow={composerSettings()?.contextWindow}
+                tokenBudgetWarnAt={composerSettings()?.tokenBudgetWarnAt}
+                onWrapperFormatChange={persistWrapperFormat}
                 onEncryptError={setEncryptError}
                 onConflictReload={refetchBody}
                 onRefClick={props.onRefClick}

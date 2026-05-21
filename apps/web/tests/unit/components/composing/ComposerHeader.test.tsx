@@ -222,4 +222,143 @@ describe("ComposerHeader", () => {
       expect(patchSpy).not.toHaveBeenCalled();
     });
   });
+
+  describe("settings disclosure", () => {
+    it("is collapsed by default and opens on toggle, seeding fields from frontmatter", () => {
+      render(() => (
+        <ComposerHeader
+          meta={makeMeta({
+            frontmatter: { context_window: 128000, token_budget_warn_at: 70, tags: ["a", "b"] },
+          })}
+          onMetadataChanged={onMetadataChanged}
+        />
+      ));
+      expect(screen.queryByTestId("composer-settings-panel")).toBeNull();
+      fireEvent.click(screen.getByTestId("composer-settings-toggle"));
+      expect(screen.getByTestId("composer-settings-panel")).toBeInTheDocument();
+      expect((screen.getByTestId("composer-context-window-input") as HTMLInputElement).value).toBe(
+        "128000",
+      );
+      expect((screen.getByTestId("composer-warn-at-input") as HTMLInputElement).value).toBe("70");
+      expect((screen.getByTestId("composer-tags-input") as HTMLInputElement).value).toBe("a, b");
+    });
+
+    it("seeds defaults when frontmatter is empty", () => {
+      render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+      fireEvent.click(screen.getByTestId("composer-settings-toggle"));
+      expect((screen.getByTestId("composer-context-window-input") as HTMLInputElement).value).toBe(
+        "200000",
+      );
+      expect((screen.getByTestId("composer-warn-at-input") as HTMLInputElement).value).toBe("80");
+      expect((screen.getByTestId("composer-tags-input") as HTMLInputElement).value).toBe("");
+    });
+
+    function openSettings() {
+      fireEvent.click(screen.getByTestId("composer-settings-toggle"));
+    }
+    function setField(testId: string, value: string) {
+      fireEvent.input(screen.getByTestId(testId), { target: { value } });
+    }
+    function save() {
+      fireEvent.click(screen.getByTestId("composer-settings-save"));
+    }
+
+    it("Save commits only the non-default override (context window) in one patch", async () => {
+      render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+      openSettings();
+      setField("composer-context-window-input", "128000");
+      save();
+      await waitFor(() =>
+        expect(patchSpy).toHaveBeenCalledWith("composer-abcd", {
+          frontmatter: { context_window: 128000 },
+        }),
+      );
+      // Untouched defaults (warn-at 80, empty tags) are dropped, not pinned.
+      expect(onMetadataChanged).toHaveBeenCalled();
+    });
+
+    it("Save writes all edited fields in a single patch (no multi-field clobber)", async () => {
+      render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+      openSettings();
+      setField("composer-context-window-input", "128000");
+      setField("composer-warn-at-input", "70");
+      setField("composer-tags-input", "code-review, daily");
+      save();
+      await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+      expect(patchSpy).toHaveBeenCalledWith("composer-abcd", {
+        frontmatter: {
+          context_window: 128000,
+          token_budget_warn_at: 70,
+          tags: ["code-review", "daily"],
+        },
+      });
+    });
+
+    it("rejects a negative context window without patching and flags the field", () => {
+      render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+      openSettings();
+      setField("composer-context-window-input", "-1");
+      save();
+      expect(patchSpy).not.toHaveBeenCalled();
+      expect(screen.getByTestId("composer-settings-error")).toBeInTheDocument();
+      expect(screen.getByTestId("composer-context-window-input").getAttribute("aria-invalid")).toBe(
+        "true",
+      );
+    });
+
+    it("rejects a non-digit context window (1e3 / 0x10 are not accepted)", () => {
+      render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+      openSettings();
+      setField("composer-context-window-input", "1e3");
+      save();
+      expect(patchSpy).not.toHaveBeenCalled();
+    });
+
+    it("rejects an out-of-range warn-at without patching and flags the field", () => {
+      render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+      openSettings();
+      setField("composer-warn-at-input", "40");
+      save();
+      expect(patchSpy).not.toHaveBeenCalled();
+      expect(screen.getByTestId("composer-settings-error")).toHaveTextContent("Warn-at");
+      expect(screen.getByTestId("composer-warn-at-input").getAttribute("aria-invalid")).toBe(
+        "true",
+      );
+    });
+
+    it("commits parsed tags (trimmed, de-duplicated) on Save", async () => {
+      render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+      openSettings();
+      setField("composer-tags-input", " x , y , x ");
+      save();
+      await waitFor(() =>
+        expect(patchSpy).toHaveBeenCalledWith("composer-abcd", {
+          frontmatter: { tags: ["x", "y"] },
+        }),
+      );
+    });
+
+    it("clears the context window key when emptied (reverts to default)", async () => {
+      render(() => (
+        <ComposerHeader
+          meta={makeMeta({ frontmatter: { context_window: 128000 } })}
+          onMetadataChanged={onMetadataChanged}
+        />
+      ));
+      openSettings();
+      setField("composer-context-window-input", "");
+      save();
+      await waitFor(() =>
+        expect(patchSpy).toHaveBeenCalledWith("composer-abcd", { frontmatter: {} }),
+      );
+    });
+
+    it("the toggle's aria-controls points at the panel region", () => {
+      render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
+      const toggle = screen.getByTestId("composer-settings-toggle");
+      expect(toggle.getAttribute("aria-controls")).toBe("composer-settings-region");
+      openSettings();
+      expect(screen.getByTestId("composer-settings-panel").id).toBe("composer-settings-region");
+    });
+  });
 });

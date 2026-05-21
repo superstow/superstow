@@ -1,5 +1,5 @@
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComposingPanel } from "@/components/composing/ComposingPanel";
@@ -51,6 +51,43 @@ describe("ComposingPanel", () => {
     // has no path yet.
     const crumb = screen.getByTestId("composer-crumb-name");
     expect(crumb.textContent).toMatch(/^Composer /);
+  });
+
+  it("applies a per-composer context_window to the footer token budget", async () => {
+    const created = await api.notes.create({
+      type: "composer",
+      initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+      initial_ops: [],
+    });
+    await api.notes.updateMetadata(created.note_id, { frontmatter: { context_window: 128000 } });
+    renderAt(`/composing/${created.note_id}`, () => <ComposingPanel noteId={created.note_id} />);
+    await waitFor(
+      () => expect(screen.getByTestId("composer-footer-tokens").textContent).toContain("/ 128K"),
+      { timeout: 3000 },
+    );
+  });
+
+  it("seeds the footer wrapper-format select from frontmatter and persists a change", async () => {
+    const created = await api.notes.create({
+      type: "composer",
+      initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+      initial_ops: [],
+    });
+    await api.notes.updateMetadata(created.note_id, {
+      frontmatter: { wrapper_format: "markdown" },
+    });
+    const patchSpy = vi.spyOn(api.notes, "updateMetadata");
+    renderAt(`/composing/${created.note_id}`, () => <ComposingPanel noteId={created.note_id} />);
+    const select = (await waitFor(() => screen.getByTestId("composer-wrapper-format"), {
+      timeout: 3000,
+    })) as HTMLSelectElement;
+    expect(select.value).toBe("markdown");
+    fireEvent.change(select, { target: { value: "json" } });
+    await waitFor(() =>
+      expect(patchSpy).toHaveBeenCalledWith(created.note_id, {
+        frontmatter: { wrapper_format: "json" },
+      }),
+    );
   });
 
   it("shows 'no target model' when the composer's frontmatter has no target_model", async () => {

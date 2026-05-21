@@ -58,6 +58,14 @@ type Props = {
   initialBody: string | null;
   contentKey: Uint8Array;
   availableNotes?: ReadonlyArray<NoteMetadata>;
+  /** Seeds the wrapper-format select; defaults to xml when unset. */
+  initialWrapperFormat?: WrapperFormat;
+  /** Per-composer context window for the budget readout; defaults when unset. */
+  contextWindow?: number;
+  /** Per-composer warn-at percentage; defaults when unset. */
+  tokenBudgetWarnAt?: number;
+  /** Persists a wrapper-format change to the composer's frontmatter. */
+  onWrapperFormatChange?: (format: WrapperFormat) => void;
   onSaved?: (snapshot: NoteSnapshot) => void;
   onEncryptError?: (code: EnvelopeErrorCode) => void;
   onConflictReload?: () => void;
@@ -186,9 +194,16 @@ export function ComposerEditor(props: Props) {
   const [pickerAnchor, setPickerAnchor] = createSignal<{ left: number; bottom: number } | null>(
     null,
   );
-  // Local state for this slice; per-composer `wrapper_format` frontmatter
-  // (which overrides this default) lands in a later slice.
-  const [wrapperFormat, setWrapperFormat] = createSignal<WrapperFormat>(DEFAULT_WRAPPER_FORMAT);
+  // Live wrapper-format for instant UI; seeded from the composer's
+  // frontmatter (via `initialWrapperFormat`) and persisted back through
+  // `onWrapperFormatChange` so the choice survives reload.
+  const [wrapperFormat, setWrapperFormat] = createSignal<WrapperFormat>(
+    props.initialWrapperFormat ?? DEFAULT_WRAPPER_FORMAT,
+  );
+  function changeWrapperFormat(format: WrapperFormat) {
+    setWrapperFormat(format);
+    props.onWrapperFormatChange?.(format);
+  }
   // Bumped whenever the content cache notifies (a ref resolves, errors,
   // or is invalidated). The token memo depends on it so the live count
   // climbs as refs pull in their resolved content.
@@ -555,10 +570,10 @@ export function ComposerEditor(props: Props) {
         doc={doc()}
         saveState={saveState()}
         tokens={promptTokens()}
-        contextWindow={DEFAULT_CONTEXT_WINDOW}
-        tokenBudgetWarnAt={DEFAULT_TOKEN_BUDGET_WARN_AT}
+        contextWindow={props.contextWindow ?? DEFAULT_CONTEXT_WINDOW}
+        tokenBudgetWarnAt={props.tokenBudgetWarnAt ?? DEFAULT_TOKEN_BUDGET_WARN_AT}
         wrapperFormat={wrapperFormat()}
-        onWrapperFormatChange={setWrapperFormat}
+        onWrapperFormatChange={changeWrapperFormat}
         onCopy={() =>
           assemblePrompt(doc(), {
             wrapperFormat: wrapperFormat(),
