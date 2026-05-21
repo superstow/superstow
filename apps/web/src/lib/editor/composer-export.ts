@@ -65,12 +65,57 @@ export function renderDocBlocks(doc: Node, renderRef: RefRenderer): string[] {
       blocks.push(fencedCodeBlock(block.textContent));
       return;
     }
+    if (block.type.name === "bullet_list" || block.type.name === "ordered_list") {
+      blocks.push(renderList(block, renderRef, 0).join("\n"));
+      return;
+    }
     if (block.type.name === "paragraph") {
       blocks.push(renderInline(block, renderRef));
       return;
     }
   });
   return blocks;
+}
+
+/**
+ * Renders a list node to markdown-style lines (`- ` for bullets, `N. `
+ * for ordered, two spaces per nesting level). Lists serialise the same
+ * across every wrapper format — like headings, the doc's own structure
+ * is markdown-shaped; only injected ref *content* is format-wrapped.
+ * Recurses for nested sub-lists; a continuation paragraph in an item is
+ * indented under the marker. Ordered numbering starts from the list's
+ * `order` attr.
+ */
+function renderList(list: Node, renderRef: RefRenderer, depth: number): string[] {
+  const ordered = list.type.name === "ordered_list";
+  const start = ordered ? (list.attrs.order as number) : 1;
+  const indent = "  ".repeat(depth);
+  const lines: string[] = [];
+  let i = 0;
+  list.forEach((item) => {
+    const marker = ordered ? `${start + i}. ` : "- ";
+    let seenMarkerLine = false;
+    item.forEach((child) => {
+      if (child.type.name === "bullet_list" || child.type.name === "ordered_list") {
+        lines.push(...renderList(child, renderRef, depth + 1));
+        return;
+      }
+      if (child.type.name === "paragraph") {
+        const text = renderInline(child, renderRef);
+        if (!seenMarkerLine) {
+          lines.push(`${indent}${marker}${text}`);
+          seenMarkerLine = true;
+        } else {
+          // Continuation paragraph: indent one level past the marker.
+          lines.push(`${indent}  ${text}`);
+        }
+      }
+    });
+    // An item whose leading paragraph is empty still gets a marker line.
+    if (!seenMarkerLine) lines.push(`${indent}${marker}`);
+    i++;
+  });
+  return lines;
 }
 
 /** Drops trailing empty blocks so a near-empty doc emits "" not blank lines. */

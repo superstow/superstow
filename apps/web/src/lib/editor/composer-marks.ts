@@ -4,8 +4,10 @@ import {
   inputRules,
   textblockTypeInputRule,
   undoInputRule,
+  wrappingInputRule,
 } from "prosemirror-inputrules";
 import type { MarkType, NodeType, Schema } from "prosemirror-model";
+import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
 import type { Command, EditorState, Plugin } from "prosemirror-state";
 
 /**
@@ -87,10 +89,37 @@ export function composerInputRulesPlugin(schema: Schema): Plugin {
     rules: [
       headingInputRule(heading),
       codeBlockInputRule(codeBlock),
+      ...listInputRules(schema),
       markInputRule(/\*\*([^*]+)\*\*$/, strong),
       markInputRule(/`([^`]+)`$/, code),
     ],
   });
+}
+
+/**
+ * `- ` / `* ` at the start of a textblock wraps it in a bullet list;
+ * `N. ` wraps it in an ordered list starting at N. The ordered rule's
+ * join predicate merges into a preceding ordered list only when the
+ * typed number continues the sequence (so `1.`…`2.` joins, but a fresh
+ * `5.` after a bullet list starts its own). Standard
+ * prosemirror-schema-list shapes.
+ */
+export function listInputRules(schema: Schema): InputRule[] {
+  const bulletList = schema.nodes.bullet_list;
+  const orderedList = schema.nodes.ordered_list;
+  if (!bulletList || !orderedList) {
+    throw new Error("composer schema missing list nodes");
+  }
+  return [
+    wrappingInputRule(/^\s*([-*])\s$/, bulletList),
+    wrappingInputRule(
+      /^(\d+)\.\s$/,
+      orderedList,
+      (match) => ({ order: Number.parseInt(match[1] as string, 10) }),
+      (match, node) =>
+        node.childCount + (node.attrs.order as number) === Number.parseInt(match[1] as string, 10),
+    ),
+  ];
 }
 
 export function headingInputRule(headingType: NodeType): InputRule {
@@ -159,6 +188,23 @@ export function markKeymap(schema: Schema): Record<string, Command> {
     "Mod-i": toggleMarkSkipIf(em, code),
     "Mod-Shift-c": toggleMark(code),
     Backspace: undoInputRule,
+  };
+}
+
+/**
+ * List-editing keymap. `Enter` splits the current list item (and falls
+ * through to the default paragraph-split when not in a list, since
+ * `splitListItem` returns false there). `Tab` / `Shift-Tab` nest /
+ * un-nest the item; both no-op (return false) outside a list, so `Tab`
+ * still moves focus out of the editor when there's no list to indent.
+ */
+export function listKeymap(schema: Schema): Record<string, Command> {
+  const listItem = schema.nodes.list_item;
+  if (!listItem) throw new Error("composer schema missing list_item node");
+  return {
+    Enter: splitListItem(listItem),
+    Tab: sinkListItem(listItem),
+    "Shift-Tab": liftListItem(listItem),
   };
 }
 

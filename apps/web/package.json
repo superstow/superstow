@@ -27,6 +27,7 @@
     "prosemirror-markdown": "1.13.4",
     "prosemirror-model": "1.25.6",
     "prosemirror-schema-basic": "1.2.4",
+    "prosemirror-schema-list": "1.5.1",
     "prosemirror-state": "1.4.4",
     "prosemirror-view": "1.41.8",
     "solid-js": "^1.9.5",

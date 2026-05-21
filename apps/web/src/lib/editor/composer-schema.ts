@@ -76,6 +76,63 @@ export const composerSchema = new Schema({
     },
 
     /**
+     * Bullet / ordered lists (standard prosemirror-schema-list shapes).
+     * `list_item` content is `paragraph (paragraph | bullet_list |
+     * ordered_list)*` — a leading paragraph plus optional continuation
+     * paragraphs and nested sub-lists, no headings/code inside an item
+     * (keeps list structure clean for a prompt). Nesting capability is
+     * present at the schema level; the Tab/Shift-Tab keymap drives it.
+     */
+    bullet_list: {
+      content: "list_item+",
+      group: "block",
+      parseDOM: [{ tag: "ul" }],
+      toDOM() {
+        return ["ul", 0] as const;
+      },
+    },
+
+    ordered_list: {
+      content: "list_item+",
+      group: "block",
+      attrs: {
+        order: {
+          default: 1,
+          // Guard against a malformed/hostile envelope: a non-positive or
+          // non-integer `order` would otherwise emit gibberish markers
+          // ("NaN. ") through the prompt renderer.
+          validate: (v: unknown) => {
+            if (typeof v !== "number" || !Number.isInteger(v) || v < 1) {
+              throw new RangeError(`invalid ordered_list order: ${String(v)}`);
+            }
+          },
+        },
+      },
+      parseDOM: [
+        {
+          tag: "ol",
+          getAttrs(dom) {
+            const start = (dom as Element).getAttribute("start");
+            return { order: start ? Number.parseInt(start, 10) || 1 : 1 };
+          },
+        },
+      ],
+      toDOM(node) {
+        const order = node.attrs.order as number;
+        return order === 1 ? (["ol", 0] as const) : (["ol", { start: order }, 0] as const);
+      },
+    },
+
+    list_item: {
+      content: "paragraph (paragraph | bullet_list | ordered_list)*",
+      defining: true,
+      parseDOM: [{ tag: "li" }],
+      toDOM() {
+        return ["li", 0] as const;
+      },
+    },
+
+    /**
      * Inline reference to another note (or a section within it).
      * Inserted by the @-trigger in 6.C; typed attrs only — no free-text
      * content (atom: true). The display_label is the text shown in the

@@ -12,8 +12,12 @@ import { composerSchema } from "./composer-schema";
  * Backward compatibility: snapshots written before the envelope landed
  * are bare PM doc JSON (`{"type":"doc",...}`). `jsonToDoc` accepts
  * both shapes — bare-doc JSON is treated as v1 implicitly.
+ *
+ * v2 adds the list nodes (bullet_list / ordered_list / list_item). A
+ * pre-list build reading a v2 snapshot refuses it (newer-than-build)
+ * rather than choking on an unknown node — the envelope's whole point.
  */
-export const COMPOSER_SCHEMA_VERSION = 1;
+export const COMPOSER_SCHEMA_VERSION = 2;
 
 type ComposerEnvelope = {
   readonly schemaVersion: number;

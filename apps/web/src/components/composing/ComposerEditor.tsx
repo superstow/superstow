@@ -23,6 +23,7 @@ import {
   type ComposerShortcutHandlers,
   composerInputRulesPlugin,
   composerShortcutsKeymap,
+  listKeymap,
   markKeymap,
 } from "@/lib/editor/composer-marks";
 import { composerPlaceholderPlugin } from "@/lib/editor/composer-placeholder";
@@ -471,6 +472,9 @@ export function ComposerEditor(props: Props) {
         ),
         composerInputRulesPlugin(composerSchema),
         composerPlaceholderPlugin("Type your prompt — use @ to reference other notes."),
+        // List Enter/Tab/Shift-Tab before baseKeymap so splitListItem wins
+        // over the default paragraph split when the cursor is in a list.
+        keymap(listKeymap(composerSchema)),
         keymap(baseKeymap),
       ],
     });
