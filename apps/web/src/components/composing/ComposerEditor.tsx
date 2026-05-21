@@ -11,18 +11,19 @@ import type { SaveState } from "@/components/primitives/SaveStatus";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { subscribeToEvents } from "@/lib/api/realtime";
-import type { NoteMetadata, NoteSnapshot } from "@/lib/api/types";
+import type { Frontmatter, NoteMetadata, NoteSnapshot } from "@/lib/api/types";
 import {
   adForSnapshot,
   EnvelopeError,
   type EnvelopeErrorCode,
   encryptEnvelope,
 } from "@/lib/crypto";
-import { refBreadcrumb } from "@/lib/editor/composer-export";
+import { docToPrompt, refBreadcrumb } from "@/lib/editor/composer-export";
 import { composerInputRulesPlugin, markKeymap } from "@/lib/editor/composer-marks";
 import { composerPlaceholderPlugin } from "@/lib/editor/composer-placeholder";
 import { composerSchema } from "@/lib/editor/composer-schema";
 import { docToJson, emptyComposerDoc, jsonToDoc } from "@/lib/editor/composer-serialise";
+import { computeDocStats } from "@/lib/editor/doc-stats";
 import {
   chipStateFromResolution,
   chipTooltipSuffix,
@@ -44,6 +45,7 @@ import {
   type ResolvedRef,
   type WrapperFormat,
 } from "@/lib/editor/wrapper-format";
+import { ComposerActionRow } from "./ComposerActionRow";
 import { ComposerFooter } from "./ComposerFooter";
 import { RefPicker } from "./RefPicker";
 
@@ -66,6 +68,10 @@ type Props = {
   tokenBudgetWarnAt?: number;
   /** Persists a wrapper-format change to the composer's frontmatter. */
   onWrapperFormatChange?: (format: WrapperFormat) => void;
+  /** Composer display name — seeds the export filename. */
+  composerName?: string;
+  /** Composer frontmatter — embedded in the exported .md's YAML block. */
+  frontmatter?: Frontmatter;
   onSaved?: (snapshot: NoteSnapshot) => void;
   onEncryptError?: (code: EnvelopeErrorCode) => void;
   onConflictReload?: () => void;
@@ -236,6 +242,13 @@ export function ComposerEditor(props: Props) {
         resolveName: resolve,
       }),
     );
+  });
+
+  // Gate the action-row buttons: anything to copy/export? Mirrors the
+  // footer's old gate — non-empty text or at least one ref.
+  const canCopy = createMemo(() => {
+    const s = computeDocStats(doc());
+    return s.chars > 0 || s.refs > 0;
   });
 
   // Combined picker state — non-null only when both mention and anchor are present.
@@ -574,13 +587,20 @@ export function ComposerEditor(props: Props) {
         tokenBudgetWarnAt={props.tokenBudgetWarnAt ?? DEFAULT_TOKEN_BUDGET_WARN_AT}
         wrapperFormat={wrapperFormat()}
         onWrapperFormatChange={changeWrapperFormat}
-        onCopy={() =>
+      />
+
+      <ComposerActionRow
+        canCopy={canCopy()}
+        composerName={props.composerName ?? "composer"}
+        frontmatter={props.frontmatter ?? {}}
+        buildPrompt={() =>
           assemblePrompt(doc(), {
             wrapperFormat: wrapperFormat(),
             resolveRef,
             resolveName: resolve,
           })
         }
+        buildReferenceOnly={() => docToPrompt(doc(), { resolveName: resolve })}
       />
 
       <Show when={pickerState()}>

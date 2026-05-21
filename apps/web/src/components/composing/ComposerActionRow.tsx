@@ -1,0 +1,182 @@
+import { createSignal } from "solid-js";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
+import { createToastStack, ToastStack } from "@/components/primitives/Toast";
+import type { Frontmatter } from "@/lib/api/types";
+import { buildExportFilename, buildExportMarkdown } from "@/lib/editor/composer-export-file";
+import { estimateTokens } from "@/lib/editor/token-estimate";
+
+type Props = {
+  /** Assembles the prompt with ref content inlined at the active wrapper format. */
+  buildPrompt: () => string;
+  /** Assembles the reference-only form (breadcrumbs, no inlined content). */
+  buildReferenceOnly: () => string;
+  /** Composer display name — seeds the export filename. */
+  composerName: string;
+  /** Composer frontmatter — embedded in the exported .md's YAML block. */
+  frontmatter: Frontmatter;
+  /** Whether there's anything to copy/export (gates the buttons). */
+  canCopy: boolean;
+  /** Test seam for the export timestamp + filename clock. */
+  now?: () => Date;
+};
+
+/**
+ * The composer's terminus: assemble the prompt and get it out. Per the
+ * composing spec's action row — Preview (verify before copy), Copy
+ * (content inlined), Copy without content (reference-only breadcrumbs),
+ * and Export .md (download with frontmatter). Copy/Export confirm via a
+ * toast carrying the token estimate; no network call is ever made.
+ */
+export function ComposerActionRow(props: Props) {
+  const toasts = createToastStack();
+  const [previewOpen, setPreviewOpen] = createSignal(false);
+  const [previewText, setPreviewText] = createSignal("");
+
+  async function writeClipboard(text: string, label: string): Promise<void> {
+    if (text.length === 0) return;
+    try {
+      // Synchronous within the click gesture so the clipboard write keeps
+      // the user-activation; no awaited work before this call.
+      await navigator.clipboard.writeText(text);
+      toasts.push({
+        message: `${label} · ~${estimateTokens(text).toLocaleString()} tokens`,
+        durationMs: 2500,
+      });
+    } catch {
+      toasts.push({
+        message: "Clipboard access denied — check browser permissions.",
+        tone: "danger",
+        durationMs: 4000,
+      });
+    }
+  }
+
+  function onCopy() {
+    void writeClipboard(props.buildPrompt(), "Copied");
+  }
+
+  function onCopyWithoutContent() {
+    void writeClipboard(props.buildReferenceOnly(), "Copied (references only)");
+  }
+
+  function onPreview() {
+    setPreviewText(props.buildPrompt());
+    setPreviewOpen(true);
+  }
+
+  function onExport() {
+    const prompt = props.buildPrompt();
+    if (prompt.length === 0) return;
+    const now = (props.now ?? (() => new Date()))();
+    const file = buildExportMarkdown(prompt, props.frontmatter, now.toISOString());
+    const filename = buildExportFilename(props.composerName, now);
+    triggerDownload(filename, file);
+    toasts.push({ message: `Exported ${filename}`, durationMs: 2500 });
+  }
+
+  const btnClass =
+    "font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer underline decoration-hairline-1 underline-offset-2 disabled:opacity-40 disabled:cursor-not-allowed disabled:no-underline";
+
+  return (
+    <div
+      class="flex items-center gap-5 pt-3 border-t border-hairline-2"
+      data-testid="composer-action-row"
+    >
+      <button
+        type="button"
+        class={btnClass}
+        disabled={!props.canCopy}
+        onClick={onPreview}
+        data-testid="composer-preview-button"
+      >
+        Preview
+      </button>
+      <button
+        type="button"
+        class={btnClass}
+        disabled={!props.canCopy}
+        onClick={onCopy}
+        data-testid="composer-copy-button"
+      >
+        Copy
+      </button>
+      <button
+        type="button"
+        class={btnClass}
+        disabled={!props.canCopy}
+        onClick={onCopyWithoutContent}
+        data-testid="composer-copy-refs-only-button"
+      >
+        Copy without content
+      </button>
+      <button
+        type="button"
+        class={btnClass}
+        disabled={!props.canCopy}
+        onClick={onExport}
+        data-testid="composer-export-button"
+      >
+        Export .md
+      </button>
+
+      <Modal
+        open={previewOpen()}
+        onClose={() => setPreviewOpen(false)}
+        labelledBy="composer-preview-title"
+      >
+        <ModalHeader id="composer-preview-title">Prompt preview</ModalHeader>
+        <ModalBody>
+          <p class="text-caption text-fg-tertiary">
+            Exactly what lands on the clipboard at the current wrapper format.
+          </p>
+          <section
+            tabindex="0"
+            aria-label="Prompt preview"
+            class="bg-page border border-hairline-2 rounded-sm p-3 max-h-[50vh] overflow-auto focus-ring"
+            data-testid="composer-preview-text"
+          >
+            <pre class="font-mono text-caption text-fg whitespace-pre-wrap">{previewText()}</pre>
+          </section>
+        </ModalBody>
+        <ModalFooter>
+          <button
+            type="button"
+            class={btnClass}
+            onClick={() => void writeClipboard(previewText(), "Copied")}
+            data-testid="composer-preview-copy"
+          >
+            Copy
+          </button>
+          <button
+            type="button"
+            class={btnClass}
+            onClick={() => setPreviewOpen(false)}
+            data-testid="composer-preview-close"
+          >
+            Close
+          </button>
+        </ModalFooter>
+      </Modal>
+
+      <ToastStack toasts={toasts.toasts()} onDismiss={toasts.dismiss} />
+    </div>
+  );
+}
+
+/**
+ * Triggers a client-side download of `content` as `filename`. Uses a
+ * Blob object URL (revoked after the click) so large prompts don't bloat
+ * a data: URL. No network is involved.
+ */
+function triggerDownload(filename: string, content: string): void {
+  if (typeof document === "undefined") return;
+  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}

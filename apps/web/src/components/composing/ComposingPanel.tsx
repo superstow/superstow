@@ -3,7 +3,7 @@ import { Card } from "@/components/primitives/Card";
 import { readProfileDefaults } from "@/lib/account/composer-defaults";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { NoteMetadata, NoteSnapshot } from "@/lib/api/types";
+import type { Frontmatter, NoteMetadata, NoteSnapshot } from "@/lib/api/types";
 import {
   adForSnapshot,
   decryptEnvelope,
@@ -14,6 +14,7 @@ import {
 import { jsonToDoc } from "@/lib/editor/composer-serialise";
 import { readComposerSettings, withSettingPatched } from "@/lib/editor/composer-settings";
 import type { WrapperFormat } from "@/lib/editor/wrapper-format";
+import { composerDisplayName } from "@/lib/notes/display-name";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { ComposerEditor } from "./ComposerEditor";
 import { ComposerHeader } from "./ComposerHeader";
@@ -129,6 +130,15 @@ export function ComposingPanel(props: Props) {
     return v.kind === "trashed" ? v.meta : null;
   });
 
+  // Export needs the composer's display name (filename) + frontmatter
+  // (embedded YAML). Reactive so a rename/frontmatter edit flows into the
+  // next export.
+  const exportName = createMemo(() => {
+    const m = readyMeta();
+    return m ? composerDisplayName(m) : "composer";
+  });
+  const exportFrontmatter = createMemo<Frontmatter>(() => readyMeta()?.frontmatter ?? {});
+
   // Fetch + decrypt the snapshot. Source is null when the metadata isn't
   // ready or the content key is absent; createResource treats null as
   // "don't fetch." The onMount redirect handles the no-key path.
@@ -241,6 +251,8 @@ export function ComposingPanel(props: Props) {
                 initialBody={input().body}
                 contentKey={input().key}
                 availableNotes={availableNotes()}
+                composerName={exportName()}
+                frontmatter={exportFrontmatter()}
                 initialWrapperFormat={composerSettings()?.wrapperFormat}
                 contextWindow={composerSettings()?.contextWindow}
                 tokenBudgetWarnAt={composerSettings()?.tokenBudgetWarnAt}

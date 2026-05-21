@@ -1,13 +1,11 @@
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen } from "@solidjs/testing-library";
 import type { Node } from "prosemirror-model";
 import type { JSX } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ComposerFooter } from "@/components/composing/ComposerFooter";
 import { composerSchema } from "@/lib/editor/composer-schema";
 import { emptyComposerDoc, jsonToDoc } from "@/lib/editor/composer-serialise";
 import type { WrapperFormat } from "@/lib/editor/wrapper-format";
-
-const noopCopy = () => "";
 
 // Footer has grown a fair few props; a small builder keeps each test
 // focused on the one or two it actually exercises.
@@ -20,7 +18,6 @@ function renderFooter(
     tokenBudgetWarnAt?: number;
     wrapperFormat?: WrapperFormat;
     onWrapperFormatChange?: (f: WrapperFormat) => void;
-    onCopy?: () => string;
   } = {},
 ): void {
   const props = {
@@ -31,7 +28,6 @@ function renderFooter(
     tokenBudgetWarnAt: overrides.tokenBudgetWarnAt ?? 80,
     wrapperFormat: overrides.wrapperFormat ?? ("xml" as const),
     onWrapperFormatChange: overrides.onWrapperFormatChange ?? (() => {}),
-    onCopy: overrides.onCopy ?? noopCopy,
   };
   render((): JSX.Element => <ComposerFooter {...props} />);
 }
@@ -129,55 +125,9 @@ describe("ComposerFooter", () => {
     });
   });
 
-  describe("copy button", () => {
-    let writeTextMock: ReturnType<typeof vi.fn>;
-    let originalClipboard: typeof navigator.clipboard;
-
-    beforeEach(() => {
-      writeTextMock = vi.fn().mockResolvedValue(undefined);
-      originalClipboard = navigator.clipboard;
-      Object.defineProperty(navigator, "clipboard", {
-        value: { writeText: writeTextMock },
-        configurable: true,
-      });
-    });
-
-    afterEach(() => {
-      Object.defineProperty(navigator, "clipboard", {
-        value: originalClipboard,
-        configurable: true,
-      });
-    });
-
-    it("is disabled for an empty doc", () => {
-      renderFooter({ onCopy: () => "" });
-      const button = screen.getByTestId("composer-copy-button") as HTMLButtonElement;
-      expect(button.disabled).toBe(true);
-    });
-
-    it("writes the onCopy result to the clipboard and shows 'copied ✓' briefly", async () => {
-      renderFooter({ doc: docWithText("hello"), onCopy: () => "the prompt text" });
-      fireEvent.click(screen.getByTestId("composer-copy-button"));
-      await waitFor(() => expect(writeTextMock).toHaveBeenCalledWith("the prompt text"));
-      await waitFor(() =>
-        expect(screen.getByTestId("composer-copy-button").textContent).toContain("copied ✓"),
-      );
-    });
-
-    it("shows 'copy failed' if writeText rejects", async () => {
-      writeTextMock.mockRejectedValueOnce(new Error("not allowed"));
-      renderFooter({ doc: docWithText("hello"), onCopy: () => "prompt" });
-      fireEvent.click(screen.getByTestId("composer-copy-button"));
-      await waitFor(() =>
-        expect(screen.getByTestId("composer-copy-button").textContent).toContain("copy failed"),
-      );
-    });
-
-    it("does not call writeText when onCopy returns empty string", () => {
-      renderFooter({ doc: docWithText("x"), onCopy: () => "" });
-      fireEvent.click(screen.getByTestId("composer-copy-button"));
-      expect(writeTextMock).not.toHaveBeenCalled();
-    });
+  it("no longer renders a copy button (the action row owns copy/preview/export)", () => {
+    renderFooter({ doc: docWithText("hello") });
+    expect(screen.queryByTestId("composer-copy-button")).toBeNull();
   });
 
   describe("wrapper-format select", () => {
