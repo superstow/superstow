@@ -54,20 +54,23 @@ export function readComposerSettings(
   };
 }
 
-function parseWrapperFormat(value: unknown): WrapperFormat | null {
+// Exported so the profile-defaults store (which holds the same three
+// settings under camelCase keys) reuses the exact same validation —
+// the parsers care only about the value, not the key it came from.
+export function parseWrapperFormat(value: unknown): WrapperFormat | null {
   return typeof value === "string" && (WRAPPER_FORMATS as ReadonlyArray<string>).includes(value)
     ? (value as WrapperFormat)
     : null;
 }
 
-function parseContextWindow(value: unknown): number | null {
+export function parseContextWindow(value: unknown): number | null {
   // Non-negative integer. 0 is a valid value (disables budget), so the
   // null sentinel is reserved for absent/invalid.
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) return null;
   return value;
 }
 
-function parseWarnAt(value: unknown): number | null {
+export function parseWarnAt(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isInteger(value)) return null;
   if (value < TOKEN_BUDGET_WARN_AT_MIN || value > TOKEN_BUDGET_WARN_AT_MAX) return null;
   return value;

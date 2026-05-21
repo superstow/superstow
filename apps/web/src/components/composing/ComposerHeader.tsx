@@ -4,6 +4,7 @@ import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Frontmatter, NoteMetadata } from "@/lib/api/types";
 import {
+  type ComposerSettingsDefaults,
   HARDCODED_DEFAULTS,
   parseTagInput,
   readComposerSettings,
@@ -17,6 +18,13 @@ import { validateFrontmatter, validatePath } from "@/lib/notes/validate";
 
 type Props = {
   meta: NoteMetadata;
+  /**
+   * Account profile defaults — the under-layer this composer's frontmatter
+   * overrides. Used to seed the settings form with effective values and to
+   * decide drop-if-default on Save. Falls back to the hardcoded baseline
+   * when omitted (tests / standalone render).
+   */
+  defaults?: ComposerSettingsDefaults;
   /** Called after a successful metadata patch so the parent can refetch. */
   onMetadataChanged: () => void;
 };
@@ -62,7 +70,7 @@ export function ComposerHeader(props: Props) {
       setSettingsOpen(false);
       return;
     }
-    const s = readComposerSettings(props.meta.frontmatter);
+    const s = readComposerSettings(props.meta.frontmatter, props.defaults ?? HARDCODED_DEFAULTS);
     setCtxWindowInput(String(s.contextWindow));
     setWarnAtInput(String(s.tokenBudgetWarnAt));
     setTagsInput(tagsToInput(s.tags));
@@ -114,13 +122,14 @@ export function ComposerHeader(props: Props) {
       return;
     }
 
-    // Persist only genuine overrides: a value equal to the default (or an
-    // empty field) drops the key so the composer keeps inheriting the
-    // default rather than pinning it. Keeps frontmatter minimal and means
-    // a future profile-default change still flows through. (When profile
-    // defaults land, compare against those instead of HARDCODED_DEFAULTS.)
-    const cwValue = cw.value === HARDCODED_DEFAULTS.contextWindow ? null : cw.value;
-    const waValue = wa.value === HARDCODED_DEFAULTS.tokenBudgetWarnAt ? null : wa.value;
+    // Persist only genuine overrides: a value equal to the effective
+    // (profile) default — or an empty field — drops the key so the
+    // composer keeps inheriting the default rather than pinning it. Keeps
+    // frontmatter minimal and means a later profile-default change still
+    // flows through.
+    const defaults = props.defaults ?? HARDCODED_DEFAULTS;
+    const cwValue = cw.value === defaults.contextWindow ? null : cw.value;
+    const waValue = wa.value === defaults.tokenBudgetWarnAt ? null : wa.value;
     let nextFm: Frontmatter = withSettingPatched(props.meta.frontmatter, "context_window", cwValue);
     nextFm = withSettingPatched(nextFm, "token_budget_warn_at", waValue);
     nextFm = withSettingPatched(nextFm, "tags", parseTagInput(tagsInput()));

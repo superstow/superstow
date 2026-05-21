@@ -353,6 +353,45 @@ describe("ComposerHeader", () => {
       );
     });
 
+    it("drop-if-default uses the supplied profile defaults, not the hardcoded baseline", async () => {
+      // Profile default context window is 128000. Setting the field to
+      // 128000 should DROP the key (inherit the profile default), while
+      // 200000 (the hardcoded baseline, but NOT this profile's default)
+      // should PERSIST as a genuine override.
+      render(() => (
+        <ComposerHeader
+          meta={makeMeta()}
+          defaults={{ wrapperFormat: "xml", contextWindow: 128000, tokenBudgetWarnAt: 80 }}
+          onMetadataChanged={onMetadataChanged}
+        />
+      ));
+      openSettings();
+      // Seeds 128000 (the profile default). Change to 200000 → persists.
+      setField("composer-context-window-input", "200000");
+      save();
+      await waitFor(() =>
+        expect(patchSpy).toHaveBeenCalledWith("composer-abcd", {
+          frontmatter: { context_window: 200000 },
+        }),
+      );
+    });
+
+    it("drops the key when the value equals the supplied profile default", async () => {
+      render(() => (
+        <ComposerHeader
+          meta={makeMeta({ frontmatter: { context_window: 999 } })}
+          defaults={{ wrapperFormat: "xml", contextWindow: 128000, tokenBudgetWarnAt: 80 }}
+          onMetadataChanged={onMetadataChanged}
+        />
+      ));
+      openSettings();
+      setField("composer-context-window-input", "128000");
+      save();
+      await waitFor(() =>
+        expect(patchSpy).toHaveBeenCalledWith("composer-abcd", { frontmatter: {} }),
+      );
+    });
+
     it("the toggle's aria-controls points at the panel region", () => {
       render(() => <ComposerHeader meta={makeMeta()} onMetadataChanged={onMetadataChanged} />);
       const toggle = screen.getByTestId("composer-settings-toggle");

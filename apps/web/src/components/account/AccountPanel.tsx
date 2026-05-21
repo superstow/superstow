@@ -1,6 +1,7 @@
 import { createResource, Show } from "solid-js";
 import { api } from "@/lib/api/client";
 import { AccountInfoCard } from "./AccountInfoCard";
+import { ComposerDefaultsCard } from "./ComposerDefaultsCard";
 import { McpClientsList } from "./McpClientsList";
 import { SessionsList } from "./SessionsList";
 
@@ -24,6 +25,7 @@ export function AccountPanel() {
           {(acc) => (
             <>
               <AccountInfoCard account={acc()} />
+              <ComposerDefaultsCard />
               <SessionsList />
               <McpClientsList accountId={acc().account_id} />
             </>

@@ -1,5 +1,6 @@
 import { createMemo, createResource, createSignal, Match, onMount, Show, Switch } from "solid-js";
 import { Card } from "@/components/primitives/Card";
+import { readProfileDefaults } from "@/lib/account/composer-defaults";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { NoteMetadata, NoteSnapshot } from "@/lib/api/types";
@@ -141,12 +142,20 @@ export function ComposingPanel(props: Props) {
     return { noteId: props.noteId, key };
   }, fetchBody);
 
+  // Account profile defaults, read once for this mount (localStorage
+  // isn't reactive; settings live on a separate route, so a change there
+  // is picked up on the next mount). Shared by the settings memo and the
+  // header prop so we don't read + parse storage twice per render.
+  const profileDefaults = createMemo(() => readProfileDefaults());
+
   // Effective per-composer settings (frontmatter over defaults). Reactive
   // so the token counter re-bands and the wrapper select reflects changes
   // after the header's settings form commits + the store refetches.
   const composerSettings = createMemo(() => {
     const v = view();
-    return v.kind === "ready" ? readComposerSettings(v.meta.frontmatter) : null;
+    // Override hierarchy: composer frontmatter → account profile defaults
+    // → hardcoded baseline (the fallback inside readProfileDefaults).
+    return v.kind === "ready" ? readComposerSettings(v.meta.frontmatter, profileDefaults()) : null;
   });
 
   // Persist a wrapper-format change from the footer select into the
@@ -198,7 +207,13 @@ export function ComposingPanel(props: Props) {
         <Match when={trashedMeta()}>{(meta) => <TrashedComposerCard meta={meta()} />}</Match>
         <Match when={view().kind === "ready"}>
           <Show when={readyMeta()}>
-            {(meta) => <ComposerHeader meta={meta()} onMetadataChanged={refetchNotes} />}
+            {(meta) => (
+              <ComposerHeader
+                meta={meta()}
+                defaults={profileDefaults()}
+                onMetadataChanged={refetchNotes}
+              />
+            )}
           </Show>
 
           <Show when={bodyResource.loading}>

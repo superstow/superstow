@@ -2,6 +2,49 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@solidjs/testing-library";
 import { afterEach } from "vitest";
 
+// Deterministic localStorage for the test environment. Node 24 ships an
+// experimental `globalThis.localStorage` that is undefined unless
+// `--localstorage-file` is passed; under vitest's worker pool it can
+// shadow jsdom's localStorage and leave it `undefined` for some test
+// files (intermittent — depends on file/worker scheduling). Installing an
+// in-memory Storage unconditionally removes that dependency so
+// localStorage-backed modules (theme prefs, composer defaults) are
+// reliably testable. Semantics match jsdom's: a per-file store with no
+// auto-clear between tests (suites that need isolation reset their own keys).
+{
+  const store = new Map<string, string>();
+  const memoryStorage: Storage = {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? (store.get(key) as string) : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+  try {
+    Object.defineProperty(globalThis, "localStorage", {
+      value: memoryStorage,
+      configurable: true,
+      writable: true,
+    });
+  } catch {
+    // If the global is locked down, fall back to a best-effort assignment.
+    (globalThis as { localStorage?: Storage }).localStorage = memoryStorage;
+  }
+}
+
 // jsdom doesn't implement layout APIs; ProseMirror's scroll-to-selection
 // and DOM-observer paths reach for them. Stub conservatively.
 if (typeof Range !== "undefined") {
