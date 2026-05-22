@@ -1,5 +1,5 @@
 import { A } from "@solidjs/router";
-import { createMemo, createResource, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { api } from "@/lib/api/client";
 import { subscribeToEvents } from "@/lib/api/realtime";
 import type { Proposal } from "@/lib/api/types";
@@ -31,21 +31,30 @@ function isConflicted(p: Proposal): boolean {
 }
 
 export function PendingProposalsRow() {
-  const [proposals, { refetch }] = createResource(() =>
-    api.proposals.list("pending").catch((err) => {
-      // Swallow so a transient API failure doesn't pop a noisy
-      // sidebar error — the row just stays hidden when the queue
-      // is unknown. Surface to the dev console so the failure
-      // isn't completely invisible during debugging.
+  // `mounted` mirrors the `hydrated` pattern in Sidebar: false on both
+  // server and client's initial synchronous render, flipped in onMount.
+  // This ensures server and client emit the same empty DOM structure
+  // during hydration. Without this gate, the inner <Show when={count > 0}>
+  // emits <!--$--><!--/--> on the client but the server renders an empty
+  // <div> with no boundary marker, causing a key-cascade mismatch that
+  // crashes the entire sidebar hydration.
+  const [mounted, setMounted] = createSignal(false);
+  const [proposals, setProposals] = createSignal<ReadonlyArray<Proposal>>([]);
+
+  async function fetchProposals() {
+    try {
+      setProposals(await api.proposals.list("pending"));
+    } catch (err) {
       console.warn("[mondview] pending proposals list failed", err);
-      return [] as Proposal[];
-    }),
-  );
+    }
+  }
 
   onMount(() => {
+    setMounted(true);
+    void fetchProposals();
     const unsubscribe = subscribeToEvents((event) => {
       if (event.type === "proposal.created" || event.type === "proposal.resolved") {
-        void refetch();
+        void fetchProposals();
       }
     });
     onCleanup(unsubscribe);
@@ -54,36 +63,35 @@ export function PendingProposalsRow() {
   // Memoised so multiple JSX reads (Show + span) share one computation.
   // pendingCount is O(1) but consistency with conflictedCount keeps the
   // pattern uniform; conflictedCount is O(n) and matters.
-  const pendingCount = createMemo(() => proposals()?.length ?? 0);
-  const conflictedCount = createMemo(() => (proposals() ?? []).filter(isConflicted).length);
+  const pendingCount = createMemo(() => proposals().length);
+  const conflictedCount = createMemo(() => proposals().filter(isConflicted).length);
 
-  // Stable aria-live container: the live region exists for the full
-  // lifetime of the sidebar so subsequent count changes are announced
-  // by screen readers. Mounting a live region with content already
-  // populated is unreliable across SRs — keep the wrapper persistent
-  // and toggle the inner content via Show.
   return (
-    <div aria-live="polite">
-      <Show when={pendingCount() > 0}>
-        <div class="px-2 py-2 border-b border-hairline-2" data-testid="pending-proposals-row">
-          <A
-            href="/reviewing"
-            class="flex flex-col gap-0.5 px-2 py-1.5 rounded-sm hover:bg-surface-raised focus-ring transition-colors duration-fast ease-mondview"
-          >
-            <span class="font-sans text-caption text-fg">
-              <span data-testid="pending-count" class="font-medium">
-                {pendingCount()}
-              </span>{" "}
-              to review
-            </span>
-            <Show when={conflictedCount() > 0}>
-              <span class="font-sans text-caption text-fg-tertiary">
-                <span data-testid="conflicted-count">{conflictedCount()}</span> conflicted
+    <Show when={mounted()}>
+      {/* aria-live wrapper is inside the mounted gate — it only exists
+          client-side, avoiding the server/client DOM structure divergence. */}
+      <div aria-live="polite">
+        <Show when={pendingCount() > 0}>
+          <div class="px-2 py-2 border-b border-hairline-2" data-testid="pending-proposals-row">
+            <A
+              href="/reviewing"
+              class="flex flex-col gap-0.5 px-2 py-1.5 rounded-sm hover:bg-surface-raised focus-ring transition-colors duration-fast ease-mondview"
+            >
+              <span class="font-sans text-caption text-fg">
+                <span data-testid="pending-count" class="font-medium">
+                  {pendingCount()}
+                </span>{" "}
+                to review
               </span>
-            </Show>
-          </A>
-        </div>
-      </Show>
-    </div>
+              <Show when={conflictedCount() > 0}>
+                <span class="font-sans text-caption text-fg-tertiary">
+                  <span data-testid="conflicted-count">{conflictedCount()}</span> conflicted
+                </span>
+              </Show>
+            </A>
+          </div>
+        </Show>
+      </div>
+    </Show>
   );
 }

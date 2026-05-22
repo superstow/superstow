@@ -32,6 +32,12 @@ type Props = {
  */
 export function AppShell(props: Props) {
   const authed = () => props.authed ?? true;
+  // Capture once so the getter (which instantiates the sidebar component) is
+  // only called once per render. Accessing props.sidebar twice — once for
+  // Show's `when` check and once for the slot — would instantiate two separate
+  // components in different hydration contexts, diverging the key counters
+  // between server and client and causing a hydration mismatch.
+  const sidebar = props.sidebar;
 
   return (
     <div class="min-h-screen flex flex-col bg-page">
@@ -56,9 +62,9 @@ export function AppShell(props: Props) {
           </div>
         </Show>
       </header>
-      <Show when={props.sidebar} fallback={<main class="flex-1">{props.children}</main>}>
+      <Show when={sidebar} fallback={<main class="flex-1">{props.children}</main>}>
         <div class="flex-1 flex min-h-0">
-          {props.sidebar}
+          {sidebar}
           <main class="flex-1 overflow-y-auto">{props.children}</main>
         </div>
       </Show>
