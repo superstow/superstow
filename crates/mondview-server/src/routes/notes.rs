@@ -1,6 +1,8 @@
 //! Notes endpoints: list, create, get, patch, metadata-patch, ops,
 //! delete, restore, permanent-delete.
 
+use std::sync::Arc;
+
 use axum::{
     extract::{Extension, Path, Query, State},
     http::StatusCode,
@@ -8,7 +10,7 @@ use axum::{
 };
 use mondview_core::{new_note_id, new_op_id, new_snapshot_id};
 use mondview_db::{
-    notes,
+    events, notes,
     notes::{force_update_metadata, MetadataPatch, NoteRow},
     ops,
     ops::OpRow,
@@ -367,6 +369,24 @@ pub async fn patch(
         ops::insert_batch(&state.db, &op_rows).await?;
     }
     notes::touch_updated_at(&state.db, &note_id, &ctx.account_id, &now).await?;
+
+    let event_payload = serde_json::json!({
+        "type": "note.updated",
+        "note_id": &note_id,
+        "snapshot_id": &req.snapshot.snapshot_id
+    });
+    let payload_str = event_payload.to_string();
+    events::insert(
+        &state.db,
+        &ctx.account_id,
+        "note.updated",
+        &payload_str,
+        &now,
+    )
+    .await?;
+    state
+        .event_bus
+        .publish(&ctx.account_id, Arc::new(payload_str));
 
     Ok(Json(snapshot_from_row(&snapshot_row)))
 }

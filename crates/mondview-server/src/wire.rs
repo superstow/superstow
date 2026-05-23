@@ -2,7 +2,7 @@
 //! TypeScript `apps/web/src/lib/api/types.ts` contract byte-for-byte —
 //! these structs are the Rust side of the same wire format.
 
-use mondview_db::{AccountStatus, NoteType};
+use mondview_db::{AccountStatus, NoteType, ProposalStatus};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Deserializer for `Option<Option<T>>` that distinguishes "field absent"
@@ -206,4 +206,54 @@ pub struct NoteOpsQuery {
     /// ISO 8601 timestamp. Ops strictly newer than this are returned.
     /// Absent or empty string returns all ops.
     pub since: Option<String>,
+}
+
+/* ─────────────────────── Proposals ───────────────────────── */
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Proposal {
+    pub proposal_id: String,
+    pub target_note_id: Option<String>,
+    pub pairing_id: String,
+    pub body_ciphertext: String,
+    pub nonce: String,
+    pub associated_data: String,
+    pub status: ProposalStatus,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+    pub resolution_reason_ciphertext: Option<String>,
+    /// `None` = hints not yet computed; present = array of hint objects
+    /// (empty array means computed and nothing found).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hints: Option<Vec<serde_json::Value>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProposalListQuery {
+    /// "pending" | "resolved". Absent = all.
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProposalAcceptRequest {
+    pub edited_ops: Option<Vec<OpInput>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProposalRejectRequest {
+    pub reason_ciphertext: Option<String>,
+    pub nonce: Option<String>,
+    pub associated_data: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChangedParagraph {
+    pub paragraph_id: String,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConflictDetails {
+    pub current_head_op_id: String,
+    pub changed_paragraphs: Vec<ChangedParagraph>,
 }

@@ -75,6 +75,18 @@ pub async fn list_since(
     Ok(rows)
 }
 
+/// Delete ops for a note where `created_at` equals `at`. Used by proposal
+/// undo to reverse ops that were inserted when the proposal was accepted.
+/// Returns the number of rows deleted.
+pub async fn delete_for_note_at(pool: &DbPool, note_id: &str, at: &str) -> Result<u64, DbError> {
+    let result = sqlx::query("DELETE FROM ops WHERE note_id = ? AND created_at = ?")
+        .bind(note_id)
+        .bind(at)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

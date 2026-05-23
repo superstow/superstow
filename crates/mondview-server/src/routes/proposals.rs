@@ -1,0 +1,352 @@
+//! Proposal review endpoints: list, accept, reject, dismiss, undo.
+
+use std::sync::Arc;
+
+use axum::{
+    extract::{Extension, Path, Query, State},
+    http::StatusCode,
+    Json,
+};
+use mondview_core::new_op_id;
+use mondview_db::{
+    events, notes, ops,
+    ops::OpRow,
+    proposals::{self, ProposalRow},
+    snapshots, ProposalStatus,
+};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+use crate::auth::AuthContext;
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+use crate::wire::{
+    ChangedParagraph, ConflictDetails, OpInput, Proposal, ProposalAcceptRequest, ProposalListQuery,
+    ProposalRejectRequest,
+};
+
+fn now_iso() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .expect("Rfc3339 formatting is infallible")
+}
+
+fn proposal_from_row(row: &ProposalRow) -> Proposal {
+    Proposal {
+        proposal_id: row.proposal_id.clone(),
+        target_note_id: row.target_note_id.clone(),
+        pairing_id: row.pairing_id.clone(),
+        body_ciphertext: row.body_ciphertext.clone(),
+        nonce: row.nonce.clone(),
+        associated_data: row.associated_data.clone(),
+        status: row.status,
+        created_at: row.created_at.clone(),
+        resolved_at: row.resolved_at.clone(),
+        resolution_reason_ciphertext: row.resolution_reason_ciphertext.clone(),
+        hints: None, // Phase 7 will populate
+    }
+}
+
+async fn publish_event(
+    state: &AppState,
+    account_id: &str,
+    event_type: &str,
+    payload: serde_json::Value,
+    at: &str,
+) -> ApiResult<()> {
+    let s = serde_json::to_string(&payload)?;
+    events::insert(&state.db, account_id, event_type, &s, at).await?;
+    state.event_bus.publish(account_id, Arc::new(s));
+    Ok(())
+}
+
+// ─── handlers ──────────────────────────────────────────────────────────────
+
+pub async fn list(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Query(query): Query<ProposalListQuery>,
+) -> ApiResult<Json<Vec<Proposal>>> {
+    // Fetch all, then filter in Rust. "resolved" = any non-pending status.
+    let all = proposals::list_for_account(&state.db, &ctx.account_id, None).await?;
+
+    let filtered: Vec<Proposal> = all
+        .iter()
+        .filter(|row| match query.status.as_deref() {
+            Some("pending") => row.status == ProposalStatus::Pending,
+            Some("resolved") => row.status != ProposalStatus::Pending,
+            _ => true,
+        })
+        .map(proposal_from_row)
+        .collect();
+
+    Ok(Json(filtered))
+}
+
+pub async fn accept(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(proposal_id): Path<String>,
+    Json(req): Json<ProposalAcceptRequest>,
+) -> ApiResult<Json<Proposal>> {
+    let proposal = proposals::get_by_id(&state.db, &proposal_id, &ctx.account_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("proposal not found"))?;
+
+    if proposal.status != ProposalStatus::Pending {
+        return Err(ApiError::invalid_input("proposal is not pending"));
+    }
+
+    let now = now_iso();
+
+    // If there's a target note, check for conflict and optionally apply ops.
+    if let Some(note_id) = &proposal.target_note_id {
+        // Validate new-note path: no target + edited_ops is deferred.
+        // (handled below when target_note_id is None)
+        let note = notes::get_by_id(&state.db, note_id, &ctx.account_id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("target note not found"))?;
+
+        // Conflict: note was updated after this proposal was created.
+        if note.updated_at > proposal.created_at {
+            let latest_ops = ops::list_since(&state.db, note_id, &ctx.account_id, "").await?;
+            let current_head_op_id = latest_ops
+                .last()
+                .map(|o| o.op_id.clone())
+                .unwrap_or_default();
+            let details = ConflictDetails {
+                current_head_op_id,
+                changed_paragraphs: Vec::<ChangedParagraph>::new(),
+            };
+            return Err(ApiError::conflict(
+                "target note has been updated since this proposal was created",
+            )
+            .with_details(serde_json::to_value(&details)?));
+        }
+
+        // Apply edited_ops if any.
+        if let Some(ops_input) = &req.edited_ops {
+            if !ops_input.is_empty() {
+                let op_rows = build_op_rows(ops_input, note_id, &ctx.account_id, &now);
+                ops::insert_batch(&state.db, &op_rows).await?;
+                notes::touch_updated_at(&state.db, note_id, &ctx.account_id, &now).await?;
+            }
+        }
+    } else if req.edited_ops.as_ref().is_some_and(|v| !v.is_empty()) {
+        return Err(ApiError::invalid_input(
+            "edited_ops requires a target_note_id; new-note acceptance is not yet supported",
+        ));
+    }
+
+    proposals::update_status(
+        &state.db,
+        &proposal_id,
+        &ctx.account_id,
+        ProposalStatus::Accepted,
+        Some(&now),
+        None,
+    )
+    .await?;
+
+    let updated = proposals::get_by_id(&state.db, &proposal_id, &ctx.account_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("proposal not found"))?;
+
+    publish_event(
+        &state,
+        &ctx.account_id,
+        "proposal.resolved",
+        serde_json::json!({
+            "type": "proposal.resolved",
+            "proposal": proposal_from_row(&updated)
+        }),
+        &now,
+    )
+    .await?;
+
+    Ok(Json(proposal_from_row(&updated)))
+}
+
+pub async fn reject(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(proposal_id): Path<String>,
+    Json(req): Json<ProposalRejectRequest>,
+) -> ApiResult<Json<Proposal>> {
+    let proposal = proposals::get_by_id(&state.db, &proposal_id, &ctx.account_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("proposal not found"))?;
+
+    if proposal.status != ProposalStatus::Pending {
+        return Err(ApiError::invalid_input("proposal is not pending"));
+    }
+
+    let now = now_iso();
+
+    proposals::update_status(
+        &state.db,
+        &proposal_id,
+        &ctx.account_id,
+        ProposalStatus::Rejected,
+        Some(&now),
+        req.reason_ciphertext.as_deref(),
+    )
+    .await?;
+
+    let updated = proposals::get_by_id(&state.db, &proposal_id, &ctx.account_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("proposal not found"))?;
+
+    publish_event(
+        &state,
+        &ctx.account_id,
+        "proposal.resolved",
+        serde_json::json!({
+            "type": "proposal.resolved",
+            "proposal": proposal_from_row(&updated)
+        }),
+        &now,
+    )
+    .await?;
+
+    Ok(Json(proposal_from_row(&updated)))
+}
+
+pub async fn dismiss(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(proposal_id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let proposal = proposals::get_by_id(&state.db, &proposal_id, &ctx.account_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("proposal not found"))?;
+
+    if proposal.status != ProposalStatus::Pending {
+        return Err(ApiError::invalid_input("proposal is not pending"));
+    }
+
+    let now = now_iso();
+
+    proposals::update_status(
+        &state.db,
+        &proposal_id,
+        &ctx.account_id,
+        ProposalStatus::Dismissed,
+        Some(&now),
+        None,
+    )
+    .await?;
+
+    let updated = proposals::get_by_id(&state.db, &proposal_id, &ctx.account_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("proposal not found"))?;
+
+    publish_event(
+        &state,
+        &ctx.account_id,
+        "proposal.resolved",
+        serde_json::json!({
+            "type": "proposal.resolved",
+            "proposal": proposal_from_row(&updated)
+        }),
+        &now,
+    )
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn undo(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(proposal_id): Path<String>,
+) -> ApiResult<Json<Proposal>> {
+    let proposal = proposals::get_by_id(&state.db, &proposal_id, &ctx.account_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("proposal not found"))?;
+
+    // Already pending is idempotent.
+    if proposal.status == ProposalStatus::Pending {
+        return Ok(Json(proposal_from_row(&proposal)));
+    }
+
+    let resolved_at = proposal
+        .resolved_at
+        .as_deref()
+        .ok_or_else(|| ApiError::invalid_input("proposal has no resolved_at timestamp"))?;
+
+    // 10-second undo window.
+    let resolved = OffsetDateTime::parse(resolved_at, &Rfc3339)
+        .map_err(|_| ApiError::invalid_input("invalid resolved_at timestamp"))?;
+    let window = OffsetDateTime::now_utc() - resolved;
+    if window.whole_seconds() > 10 {
+        return Err(ApiError::invalid_input(
+            "undo window has expired (10 seconds)",
+        ));
+    }
+
+    let now = now_iso();
+
+    // If this was an accepted proposal with a target note, reverse the inserted ops.
+    if proposal.status == ProposalStatus::Accepted {
+        if let Some(note_id) = &proposal.target_note_id {
+            ops::delete_for_note_at(&state.db, note_id, resolved_at).await?;
+
+            // Restore updated_at to the latest remaining op or snapshot timestamp.
+            let remaining = ops::list_since(&state.db, note_id, &ctx.account_id, "").await?;
+            let snap = snapshots::get_latest_for_note(&state.db, note_id, &ctx.account_id).await?;
+            let snap_at = snap.as_ref().map(|s| s.created_at.as_str()).unwrap_or("");
+            let op_at = remaining
+                .last()
+                .map(|o| o.created_at.as_str())
+                .unwrap_or("");
+            let restored_at = if op_at > snap_at { op_at } else { snap_at };
+            if !restored_at.is_empty() {
+                notes::touch_updated_at(&state.db, note_id, &ctx.account_id, restored_at).await?;
+            }
+        }
+    }
+
+    proposals::update_status(
+        &state.db,
+        &proposal_id,
+        &ctx.account_id,
+        ProposalStatus::Pending,
+        None,
+        None,
+    )
+    .await?;
+
+    let updated = proposals::get_by_id(&state.db, &proposal_id, &ctx.account_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("proposal not found"))?;
+
+    publish_event(
+        &state,
+        &ctx.account_id,
+        "proposal.created",
+        serde_json::json!({
+            "type": "proposal.created",
+            "proposal": proposal_from_row(&updated)
+        }),
+        &now,
+    )
+    .await?;
+
+    Ok(Json(proposal_from_row(&updated)))
+}
+
+fn build_op_rows(inputs: &[OpInput], note_id: &str, account_id: &str, at: &str) -> Vec<OpRow> {
+    inputs
+        .iter()
+        .map(|o| OpRow {
+            op_id: new_op_id(),
+            note_id: note_id.to_string(),
+            account_id: account_id.to_string(),
+            kind: o.kind.clone(),
+            payload_ciphertext: o.payload_ciphertext.clone(),
+            nonce: o.nonce.clone(),
+            associated_data: o.associated_data.clone(),
+            created_at: at.to_string(),
+        })
+        .collect()
+}

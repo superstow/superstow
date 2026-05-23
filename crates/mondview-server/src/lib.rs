@@ -6,10 +6,12 @@
 
 pub mod auth;
 pub mod error;
+pub mod event_bus;
 pub mod rate_limit;
 pub mod routes;
 pub mod state;
 pub mod wire;
+pub mod ws;
 
 use axum::{
     middleware as axum_middleware,
@@ -42,6 +44,18 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/notes/:id/ops", get(routes::notes::list_ops))
         .route("/api/v1/notes/:id/restore", post(routes::notes::restore))
         .route("/api/v1/notes/:id/permanent", delete(routes::notes::purge))
+        .route("/api/v1/account/proposals", get(routes::proposals::list))
+        .route(
+            "/api/v1/proposals/:id/accept",
+            post(routes::proposals::accept),
+        )
+        .route(
+            "/api/v1/proposals/:id/reject",
+            post(routes::proposals::reject),
+        )
+        .route("/api/v1/proposals/:id", delete(routes::proposals::dismiss))
+        .route("/api/v1/proposals/:id/undo", post(routes::proposals::undo))
+        .route("/api/v1/ws", get(ws::handler))
         .route_layer(axum_middleware::from_fn_with_state(
             state.clone(),
             auth::middleware,
