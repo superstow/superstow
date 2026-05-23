@@ -8,6 +8,11 @@ authors.workspace = true
 rust-version.workspace = true
 description = "SQLite persistence layer (sqlx); ciphertext + metadata storage."
 
+[features]
+# Exposes `pool::test_pool()` to external crates. Internal tests get it
+# unconditionally via #[cfg(test)].
+test-support = []
+
 [dependencies]
 sqlx = { version = "0.8", default-features = false, features = [
   "runtime-tokio",

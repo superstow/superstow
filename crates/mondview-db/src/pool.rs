@@ -41,8 +41,8 @@ pub async fn run_migrations(pool: &DbPool) -> Result<(), DbError> {
 /// only — note that `max_connections=1` so all queries share the same
 /// underlying in-memory DB (separate connections to `:memory:` get
 /// independent databases under sqlx).
-#[cfg(test)]
-pub(crate) async fn test_pool() -> DbPool {
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_pool() -> DbPool {
     let options = SqliteConnectOptions::from_str("sqlite::memory:")
         .unwrap()
         .foreign_keys(true)

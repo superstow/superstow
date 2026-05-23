@@ -1,0 +1,93 @@
+//! Tiny in-memory fixed-window rate limiter, keyed by IP.
+//!
+//! Used by `auth/login-params` which exposes a per-account oracle if not
+//! rate-limited. Login-failure tracking is separate (persisted in the
+//! `auth_failures` table, queried per-account).
+
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// When the map grows beyond this threshold, the next `check` opportunistically
+/// evicts entries whose window has expired. Bounds memory under a flood of
+/// unique source IPs.
+const PRUNE_THRESHOLD: usize = 10_000;
+
+#[derive(Debug)]
+pub struct IpRateLimiter {
+    inner: Mutex<HashMap<IpAddr, Window>>,
+    max_per_window: u32,
+    window: Duration,
+}
+
+#[derive(Debug)]
+struct Window {
+    started: Instant,
+    count: u32,
+}
+
+impl IpRateLimiter {
+    pub fn new(max_per_window: u32, window: Duration) -> Self {
+        Self {
+            inner: Mutex::new(HashMap::new()),
+            max_per_window,
+            window,
+        }
+    }
+
+    /// Returns `true` when the request is allowed, `false` when over budget.
+    /// Fixed-window: bursts at the boundary are accepted by design — the
+    /// cost of full sliding-window accuracy isn't worth it at the rates we
+    /// gate on (20/min).
+    pub fn check(&self, ip: IpAddr) -> bool {
+        let now = Instant::now();
+        let mut map = self.inner.lock().expect("rate limiter mutex poisoned");
+
+        // Opportunistic eviction: when the table grows past the threshold,
+        // drop entries whose window has already expired. Amortised O(1) per
+        // check; only iterates the full map under a flood, not at steady state.
+        if map.len() > PRUNE_THRESHOLD {
+            map.retain(|_, w| now.duration_since(w.started) < self.window);
+        }
+
+        let entry = map.entry(ip).or_insert(Window {
+            started: now,
+            count: 0,
+        });
+        if now.duration_since(entry.started) >= self.window {
+            entry.started = now;
+            entry.count = 0;
+        }
+        entry.count += 1;
+        entry.count <= self.max_per_window
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    fn ip(last: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, last))
+    }
+
+    #[test]
+    fn allows_within_budget() {
+        let limiter = IpRateLimiter::new(3, Duration::from_secs(60));
+        for _ in 0..3 {
+            assert!(limiter.check(ip(1)));
+        }
+        assert!(!limiter.check(ip(1)));
+    }
+
+    #[test]
+    fn isolates_by_ip() {
+        let limiter = IpRateLimiter::new(1, Duration::from_secs(60));
+        assert!(limiter.check(ip(1)));
+        assert!(!limiter.check(ip(1)));
+        // Different IP starts fresh.
+        assert!(limiter.check(ip(2)));
+    }
+}

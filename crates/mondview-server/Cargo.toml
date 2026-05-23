@@ -12,4 +12,23 @@ description = "mondview HTTP/REST + WebSocket server; embeds the SolidStart bund
 name = "mondview-server"
 path = "src/main.rs"
 
+[lib]
+path = "src/lib.rs"
+
 [dependencies]
+axum = "0.7"
+tokio = { version = "1", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+http = "1"
+time = { version = "0.3", features = ["formatting", "macros"] }
+mondview-core = { version = "0.0.0", path = "../mondview-core" }
+mondview-db = { version = "0.0.0", path = "../mondview-db" }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+mondview-db = { version = "0.0.0", path = "../mondview-db", features = ["test-support"] }
