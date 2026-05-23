@@ -200,6 +200,57 @@ pub async fn update_metadata(
     Ok(result.rows_affected() > 0)
 }
 
+/// Apply a metadata patch without an optimistic-concurrency guard. Used
+/// for user-initiated rename/move operations where last-write-wins is
+/// the correct semantics (there is no `previous_updated_at` on the wire
+/// for that path). Sets `updated_at` to `new_updated_at`.
+/// Returns `true` if a matching row was modified.
+pub async fn force_update_metadata(
+    pool: &DbPool,
+    note_id: &str,
+    account_id: &str,
+    new_updated_at: &str,
+    patch: &MetadataPatch<'_>,
+) -> Result<bool, DbError> {
+    let mut sets: Vec<&'static str> = Vec::with_capacity(5);
+    if patch.note_type.is_some() {
+        sets.push("type = ?");
+    }
+    if patch.path.is_some() {
+        sets.push("path = ?");
+    }
+    if patch.frontmatter.is_some() {
+        sets.push("frontmatter = ?");
+    }
+    if patch.structure.is_some() {
+        sets.push("structure = ?");
+    }
+    sets.push("updated_at = ?");
+
+    let sql = format!(
+        "UPDATE notes SET {} WHERE note_id = ? AND account_id = ?",
+        sets.join(", ")
+    );
+
+    let mut query = sqlx::query(&sql);
+    if let Some(t) = patch.note_type {
+        query = query.bind(t);
+    }
+    if let Some(p) = patch.path {
+        query = query.bind(p);
+    }
+    if let Some(f) = patch.frontmatter {
+        query = query.bind(f);
+    }
+    if let Some(s) = patch.structure {
+        query = query.bind(s);
+    }
+    query = query.bind(new_updated_at).bind(note_id).bind(account_id);
+
+    let result = query.execute(pool).await?;
+    Ok(result.rows_affected() > 0)
+}
+
 /// Bump only `updated_at` — used after a new snapshot/op batch lands.
 pub async fn touch_updated_at(
     pool: &DbPool,

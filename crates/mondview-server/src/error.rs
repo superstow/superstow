@@ -102,6 +102,10 @@ impl ApiError {
             message,
         )
     }
+
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, ApiErrorCode::Conflict, message)
+    }
 }
 
 #[derive(Serialize)]

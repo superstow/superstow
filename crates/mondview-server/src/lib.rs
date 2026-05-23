@@ -13,7 +13,7 @@ pub mod wire;
 
 use axum::{
     middleware as axum_middleware,
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Router,
 };
 
@@ -25,8 +25,23 @@ pub use state::AppState;
 pub fn build_router(state: AppState) -> Router {
     let authed = Router::new()
         .route("/api/v1/account", get(routes::account::get))
+        .route("/api/v1/account/notes", get(routes::notes::list))
         .route("/api/v1/sessions", get(routes::sessions::list))
         .route("/api/v1/sessions/:id", delete(routes::sessions::delete))
+        .route("/api/v1/notes", post(routes::notes::create))
+        .route(
+            "/api/v1/notes/:id",
+            get(routes::notes::get_snapshot)
+                .patch(routes::notes::patch)
+                .delete(routes::notes::delete),
+        )
+        .route(
+            "/api/v1/notes/:id/metadata",
+            patch(routes::notes::patch_metadata),
+        )
+        .route("/api/v1/notes/:id/ops", get(routes::notes::list_ops))
+        .route("/api/v1/notes/:id/restore", post(routes::notes::restore))
+        .route("/api/v1/notes/:id/permanent", delete(routes::notes::purge))
         .route_layer(axum_middleware::from_fn_with_state(
             state.clone(),
             auth::middleware,

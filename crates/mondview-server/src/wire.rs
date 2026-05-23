@@ -2,8 +2,25 @@
 //! TypeScript `apps/web/src/lib/api/types.ts` contract byte-for-byte —
 //! these structs are the Rust side of the same wire format.
 
-use mondview_db::AccountStatus;
-use serde::{Deserialize, Serialize};
+use mondview_db::{AccountStatus, NoteType};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// Deserializer for `Option<Option<T>>` that distinguishes "field absent"
+/// from "field explicitly null". Used with `#[serde(default)]`.
+///
+/// - Absent field (via `#[serde(default)]`): outer `None`.
+/// - Present `null`: `Some(None)`.
+/// - Present value: `Some(Some(value))`.
+///
+/// Plain serde conflates absent and null for `Option<Option<T>>` by
+/// treating both as the outer `None`; this helper fixes that.
+fn deser_opt_nullable<'de, D, T>(de: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(de).map(Some)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KdfParams {
@@ -68,4 +85,125 @@ pub struct AuthLoginResponse {
     pub account: Account,
     pub session: Session,
     pub bearer_token: String,
+}
+
+/* ─────────────────────── Notes & ops ─────────────────────── */
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteMetadata {
+    pub note_id: String,
+    #[serde(rename = "type")]
+    pub note_type: NoteType,
+    pub title_ciphertext: String,
+    pub path: Option<String>,
+    /// Parsed from the DB JSON TEXT column; serialised as an object on the wire.
+    pub frontmatter: serde_json::Value,
+    /// Parsed from the DB JSON TEXT column; serialised as an object or null.
+    pub structure: Option<serde_json::Value>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub deleted_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteSnapshot {
+    pub note_id: String,
+    pub snapshot_id: String,
+    pub ciphertext: String,
+    pub nonce: String,
+    pub associated_data: String,
+    pub op_count: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Op {
+    pub op_id: String,
+    pub note_id: String,
+    pub kind: String,
+    pub payload_ciphertext: String,
+    pub nonce: String,
+    pub associated_data: String,
+    pub created_at: String,
+}
+
+/// `Omit<NoteSnapshot, "snapshot_id" | "created_at" | "note_id">` —
+/// server generates snapshot_id and created_at on create.
+#[derive(Debug, Clone, Deserialize)]
+pub struct InitialSnapshot {
+    pub ciphertext: String,
+    pub nonce: String,
+    pub associated_data: String,
+    pub op_count: i64,
+}
+
+/// `Omit<Op, "op_id" | "created_at" | "note_id">` — server mints op_id.
+#[derive(Debug, Clone, Deserialize)]
+pub struct OpInput {
+    pub kind: String,
+    pub payload_ciphertext: String,
+    pub nonce: String,
+    pub associated_data: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NoteCreateRequest {
+    #[serde(rename = "type")]
+    pub note_type: NoteType,
+    pub initial_snapshot: InitialSnapshot,
+    pub initial_ops: Vec<OpInput>,
+}
+
+/// `Omit<NoteSnapshot, "created_at" | "note_id">` — client supplies
+/// `snapshot_id` because the AD envelope is built from it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PatchSnapshot {
+    pub snapshot_id: String,
+    pub ciphertext: String,
+    pub nonce: String,
+    pub associated_data: String,
+    pub op_count: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NotePatchRequest {
+    pub snapshot: PatchSnapshot,
+    pub ops: Vec<OpInput>,
+    pub previous_snapshot_id: String,
+}
+
+/// Optional fields: absent = leave unchanged, `null` = clear to null.
+/// Uses `Option<Option<T>>` to distinguish "absent" from "explicitly null".
+#[derive(Debug, Clone, Deserialize)]
+pub struct NoteMetadataPatchRequest {
+    #[serde(default, rename = "type")]
+    pub note_type: Option<NoteType>,
+    /// Outer `Some` = field was present in request; inner `None` = JSON null.
+    #[serde(default, deserialize_with = "deser_opt_nullable")]
+    pub path: Option<Option<String>>,
+    #[serde(default)]
+    pub frontmatter: Option<serde_json::Value>,
+    /// Outer `Some` = field was present; inner `None` = clear structure.
+    #[serde(default, deserialize_with = "deser_opt_nullable")]
+    pub structure: Option<Option<serde_json::Value>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NoteListQuery {
+    /// Accepts "1" or "true"; anything else (or absent) means false.
+    #[serde(default)]
+    pub include_deleted: Option<String>,
+}
+
+impl NoteListQuery {
+    pub fn include_deleted_flag(&self) -> bool {
+        matches!(self.include_deleted.as_deref(), Some("1") | Some("true"))
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NoteOpsQuery {
+    /// ISO 8601 timestamp. Ops strictly newer than this are returned.
+    /// Absent or empty string returns all ops.
+    pub since: Option<String>,
 }
