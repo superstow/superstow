@@ -1,0 +1,450 @@
+//! Note storage. Every read/update/delete takes `account_id` so the
+//! WHERE clause gates on ownership — calling with the wrong `account_id`
+//! returns `None` (reads) or `false` (mutations) without leaking whether
+//! the note exists under a different account.
+
+use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
+
+use crate::error::DbError;
+use crate::pool::DbPool;
+use crate::types::NoteType;
+
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct NoteRow {
+    pub note_id: String,
+    pub account_id: String,
+    #[sqlx(rename = "type")]
+    pub note_type: NoteType,
+    pub title_ciphertext: String,
+    pub path: Option<String>,
+    /// JSON `Frontmatter` map.
+    pub frontmatter: String,
+    /// JSON `NoteStructure` or NULL.
+    pub structure: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub deleted_at: Option<String>,
+}
+
+pub async fn insert(pool: &DbPool, row: &NoteRow) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO notes \
+         (note_id, account_id, type, title_ciphertext, path, frontmatter, structure, \
+          created_at, updated_at, deleted_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&row.note_id)
+    .bind(&row.account_id)
+    .bind(row.note_type)
+    .bind(&row.title_ciphertext)
+    .bind(&row.path)
+    .bind(&row.frontmatter)
+    .bind(&row.structure)
+    .bind(&row.created_at)
+    .bind(&row.updated_at)
+    .bind(&row.deleted_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn get_by_id(
+    pool: &DbPool,
+    note_id: &str,
+    account_id: &str,
+) -> Result<Option<NoteRow>, DbError> {
+    let row =
+        sqlx::query_as::<_, NoteRow>("SELECT * FROM notes WHERE note_id = ? AND account_id = ?")
+            .bind(note_id)
+            .bind(account_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row)
+}
+
+pub async fn list_for_account(
+    pool: &DbPool,
+    account_id: &str,
+    include_deleted: bool,
+) -> Result<Vec<NoteRow>, DbError> {
+    let sql = if include_deleted {
+        "SELECT * FROM notes WHERE account_id = ? ORDER BY updated_at DESC"
+    } else {
+        "SELECT * FROM notes WHERE account_id = ? AND deleted_at IS NULL \
+         ORDER BY updated_at DESC"
+    };
+    let rows = sqlx::query_as::<_, NoteRow>(sql)
+        .bind(account_id)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows)
+}
+
+/// Soft-delete a note belonging to `account_id`. Bumps `updated_at` so
+/// clients doing incremental "what changed since T" sync see the
+/// tombstone. Returns `true` if a matching row was modified.
+pub async fn soft_delete(
+    pool: &DbPool,
+    note_id: &str,
+    account_id: &str,
+    when: &str,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE notes SET deleted_at = ?, updated_at = ? \
+         WHERE note_id = ? AND account_id = ?",
+    )
+    .bind(when)
+    .bind(when)
+    .bind(note_id)
+    .bind(account_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+pub async fn restore(
+    pool: &DbPool,
+    note_id: &str,
+    account_id: &str,
+    when: &str,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE notes SET deleted_at = NULL, updated_at = ? \
+         WHERE note_id = ? AND account_id = ?",
+    )
+    .bind(when)
+    .bind(note_id)
+    .bind(account_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Permanently delete a note belonging to `account_id`. FK
+/// ON DELETE CASCADE drops snapshots + ops.
+pub async fn purge(pool: &DbPool, note_id: &str, account_id: &str) -> Result<bool, DbError> {
+    let result = sqlx::query("DELETE FROM notes WHERE note_id = ? AND account_id = ?")
+        .bind(note_id)
+        .bind(account_id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Apply a metadata patch with optimistic concurrency. Each `Some`
+/// field in `patch` becomes a SET clause; absent fields are left alone.
+/// `expected_updated_at` must match the note's current `updated_at` —
+/// concurrent writers collide and one of them gets `false`, signalling
+/// the server to return 409.
+#[derive(Debug, Default, Clone)]
+pub struct MetadataPatch<'a> {
+    pub note_type: Option<NoteType>,
+    /// Outer `Some` = "change this field"; inner `Option` = the new
+    /// value (which may be `None` to set the column NULL).
+    pub path: Option<Option<&'a str>>,
+    pub frontmatter: Option<&'a str>,
+    pub structure: Option<Option<&'a str>>,
+}
+
+pub async fn update_metadata(
+    pool: &DbPool,
+    note_id: &str,
+    account_id: &str,
+    expected_updated_at: &str,
+    new_updated_at: &str,
+    patch: &MetadataPatch<'_>,
+) -> Result<bool, DbError> {
+    // Build the SET clause dynamically. We still use bound parameters, so
+    // there's no injection vector — only the column-name fragment varies.
+    let mut sets: Vec<&'static str> = Vec::with_capacity(5);
+    if patch.note_type.is_some() {
+        sets.push("type = ?");
+    }
+    if patch.path.is_some() {
+        sets.push("path = ?");
+    }
+    if patch.frontmatter.is_some() {
+        sets.push("frontmatter = ?");
+    }
+    if patch.structure.is_some() {
+        sets.push("structure = ?");
+    }
+    sets.push("updated_at = ?");
+
+    let sql = format!(
+        "UPDATE notes SET {} WHERE note_id = ? AND account_id = ? AND updated_at = ?",
+        sets.join(", ")
+    );
+
+    let mut query = sqlx::query(&sql);
+    if let Some(t) = patch.note_type {
+        query = query.bind(t);
+    }
+    if let Some(p) = patch.path {
+        query = query.bind(p);
+    }
+    if let Some(f) = patch.frontmatter {
+        query = query.bind(f);
+    }
+    if let Some(s) = patch.structure {
+        query = query.bind(s);
+    }
+    query = query
+        .bind(new_updated_at)
+        .bind(note_id)
+        .bind(account_id)
+        .bind(expected_updated_at);
+
+    let result = query.execute(pool).await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Bump only `updated_at` — used after a new snapshot/op batch lands.
+pub async fn touch_updated_at(
+    pool: &DbPool,
+    note_id: &str,
+    account_id: &str,
+    when: &str,
+) -> Result<bool, DbError> {
+    let result =
+        sqlx::query("UPDATE notes SET updated_at = ? WHERE note_id = ? AND account_id = ?")
+            .bind(when)
+            .bind(note_id)
+            .bind(account_id)
+            .execute(pool)
+            .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::accounts::{self, tests::sample as account_sample};
+    use crate::pool::test_pool;
+
+    pub(crate) fn note_sample(note_id: &str, account_id: &str) -> NoteRow {
+        NoteRow {
+            note_id: note_id.into(),
+            account_id: account_id.into(),
+            note_type: NoteType::Capture,
+            title_ciphertext: "encrypted_title".into(),
+            path: Some("captures/2026-05-23".into()),
+            frontmatter: r#"{"captured_at":"2026-05-23"}"#.into(),
+            structure: None,
+            created_at: "2026-05-23T00:00:00Z".into(),
+            updated_at: "2026-05-23T00:00:00Z".into(),
+            deleted_at: None,
+        }
+    }
+
+    pub(crate) async fn pool_with_account(account_id: &str) -> DbPool {
+        let pool = test_pool().await;
+        accounts::insert(&pool, &account_sample(account_id))
+            .await
+            .unwrap();
+        pool
+    }
+
+    pub(crate) async fn pool_with_two_accounts() -> DbPool {
+        let pool = test_pool().await;
+        accounts::insert(&pool, &account_sample("ACRN-OWN"))
+            .await
+            .unwrap();
+        accounts::insert(&pool, &account_sample("ACRN-OTHER"))
+            .await
+            .unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    async fn insert_and_get() {
+        let pool = pool_with_account("ACRN-NOTE").await;
+        let row = note_sample("note_aaa", "ACRN-NOTE");
+        insert(&pool, &row).await.unwrap();
+        let got = get_by_id(&pool, "note_aaa", "ACRN-NOTE")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.note_id, "note_aaa");
+        assert_eq!(got.note_type, NoteType::Capture);
+    }
+
+    #[tokio::test]
+    async fn get_returns_none_for_wrong_owner() {
+        let pool = pool_with_two_accounts().await;
+        insert(&pool, &note_sample("note_o", "ACRN-OWN"))
+            .await
+            .unwrap();
+        assert!(get_by_id(&pool, "note_o", "ACRN-OTHER")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn list_excludes_deleted_by_default() {
+        let pool = pool_with_account("ACRN-LIST").await;
+        let mut a = note_sample("note_a", "ACRN-LIST");
+        let mut b = note_sample("note_b", "ACRN-LIST");
+        b.deleted_at = Some("2026-05-23T01:00:00Z".into());
+        a.updated_at = "2026-05-23T02:00:00Z".into();
+        insert(&pool, &a).await.unwrap();
+        insert(&pool, &b).await.unwrap();
+
+        let active = list_for_account(&pool, "ACRN-LIST", false).await.unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].note_id, "note_a");
+
+        let all = list_for_account(&pool, "ACRN-LIST", true).await.unwrap();
+        assert_eq!(all.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn soft_delete_bumps_updated_at() {
+        let pool = pool_with_account("ACRN-SOFT").await;
+        insert(&pool, &note_sample("note_x", "ACRN-SOFT"))
+            .await
+            .unwrap();
+        assert!(
+            soft_delete(&pool, "note_x", "ACRN-SOFT", "2026-05-23T03:00:00Z")
+                .await
+                .unwrap()
+        );
+        let got = get_by_id(&pool, "note_x", "ACRN-SOFT")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.deleted_at.as_deref(), Some("2026-05-23T03:00:00Z"));
+        // Critical: updated_at must change so incremental sync sees the tombstone.
+        assert_eq!(got.updated_at, "2026-05-23T03:00:00Z");
+    }
+
+    #[tokio::test]
+    async fn soft_delete_rejects_wrong_owner() {
+        let pool = pool_with_two_accounts().await;
+        insert(&pool, &note_sample("note_o", "ACRN-OWN"))
+            .await
+            .unwrap();
+        assert!(
+            !soft_delete(&pool, "note_o", "ACRN-OTHER", "2026-05-23T03:00:00Z")
+                .await
+                .unwrap()
+        );
+        // Note is still alive.
+        assert!(get_by_id(&pool, "note_o", "ACRN-OWN")
+            .await
+            .unwrap()
+            .unwrap()
+            .deleted_at
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn restore_clears_deleted_at() {
+        let pool = pool_with_account("ACRN-RES").await;
+        insert(&pool, &note_sample("note_r", "ACRN-RES"))
+            .await
+            .unwrap();
+        soft_delete(&pool, "note_r", "ACRN-RES", "2026-05-23T03:00:00Z")
+            .await
+            .unwrap();
+        assert!(restore(&pool, "note_r", "ACRN-RES", "2026-05-23T04:00:00Z")
+            .await
+            .unwrap());
+        let got = get_by_id(&pool, "note_r", "ACRN-RES")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(got.deleted_at.is_none());
+        assert_eq!(got.updated_at, "2026-05-23T04:00:00Z");
+    }
+
+    #[tokio::test]
+    async fn update_metadata_with_matching_token() {
+        let pool = pool_with_account("ACRN-META").await;
+        insert(&pool, &note_sample("note_m", "ACRN-META"))
+            .await
+            .unwrap();
+
+        let applied = update_metadata(
+            &pool,
+            "note_m",
+            "ACRN-META",
+            "2026-05-23T00:00:00Z",
+            "2026-05-23T05:00:00Z",
+            &MetadataPatch {
+                note_type: Some(NoteType::Decision),
+                path: Some(Some("decisions/foo")),
+                frontmatter: Some(r#"{"status":"accepted"}"#),
+                structure: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(applied);
+
+        let got = get_by_id(&pool, "note_m", "ACRN-META")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.note_type, NoteType::Decision);
+        assert_eq!(got.path.as_deref(), Some("decisions/foo"));
+        assert_eq!(got.frontmatter, r#"{"status":"accepted"}"#);
+    }
+
+    #[tokio::test]
+    async fn update_metadata_rejects_stale_token() {
+        let pool = pool_with_account("ACRN-STAL").await;
+        insert(&pool, &note_sample("note_s", "ACRN-STAL"))
+            .await
+            .unwrap();
+
+        let applied = update_metadata(
+            &pool,
+            "note_s",
+            "ACRN-STAL",
+            "2099-01-01T00:00:00Z", // wrong expected timestamp
+            "2026-05-23T05:00:00Z",
+            &MetadataPatch {
+                note_type: Some(NoteType::Project),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!applied);
+        // Note still has original type.
+        let got = get_by_id(&pool, "note_s", "ACRN-STAL")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.note_type, NoteType::Capture);
+    }
+
+    #[tokio::test]
+    async fn update_metadata_path_to_null() {
+        let pool = pool_with_account("ACRN-NULP").await;
+        insert(&pool, &note_sample("note_n", "ACRN-NULP"))
+            .await
+            .unwrap();
+        update_metadata(
+            &pool,
+            "note_n",
+            "ACRN-NULP",
+            "2026-05-23T00:00:00Z",
+            "2026-05-23T05:00:00Z",
+            &MetadataPatch {
+                path: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let got = get_by_id(&pool, "note_n", "ACRN-NULP")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(got.path.is_none());
+    }
+}

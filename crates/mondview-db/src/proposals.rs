@@ -1,0 +1,236 @@
+use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
+
+use crate::error::DbError;
+use crate::pool::DbPool;
+use crate::types::ProposalStatus;
+
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct ProposalRow {
+    pub proposal_id: String,
+    pub account_id: String,
+    pub target_note_id: Option<String>,
+    pub pairing_id: String,
+    pub body_ciphertext: String,
+    pub nonce: String,
+    pub associated_data: String,
+    pub status: ProposalStatus,
+    pub resolution_reason_ciphertext: Option<String>,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+}
+
+pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO proposals \
+         (proposal_id, account_id, target_note_id, pairing_id, body_ciphertext, \
+          nonce, associated_data, status, resolution_reason_ciphertext, \
+          created_at, resolved_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&row.proposal_id)
+    .bind(&row.account_id)
+    .bind(&row.target_note_id)
+    .bind(&row.pairing_id)
+    .bind(&row.body_ciphertext)
+    .bind(&row.nonce)
+    .bind(&row.associated_data)
+    .bind(row.status)
+    .bind(&row.resolution_reason_ciphertext)
+    .bind(&row.created_at)
+    .bind(&row.resolved_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn get_by_id(
+    pool: &DbPool,
+    proposal_id: &str,
+    account_id: &str,
+) -> Result<Option<ProposalRow>, DbError> {
+    let row = sqlx::query_as::<_, ProposalRow>(
+        "SELECT * FROM proposals WHERE proposal_id = ? AND account_id = ?",
+    )
+    .bind(proposal_id)
+    .bind(account_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+pub async fn list_for_account(
+    pool: &DbPool,
+    account_id: &str,
+    status: Option<ProposalStatus>,
+) -> Result<Vec<ProposalRow>, DbError> {
+    let rows = if let Some(status) = status {
+        sqlx::query_as::<_, ProposalRow>(
+            "SELECT * FROM proposals \
+             WHERE account_id = ? AND status = ? \
+             ORDER BY created_at DESC",
+        )
+        .bind(account_id)
+        .bind(status)
+        .fetch_all(pool)
+        .await?
+    } else {
+        sqlx::query_as::<_, ProposalRow>(
+            "SELECT * FROM proposals WHERE account_id = ? ORDER BY created_at DESC",
+        )
+        .bind(account_id)
+        .fetch_all(pool)
+        .await?
+    };
+    Ok(rows)
+}
+
+/// Transition a proposal to a new status, gated by `account_id` so a
+/// caller can't resolve someone else's proposal. Returns `true` if the
+/// row was modified.
+pub async fn update_status(
+    pool: &DbPool,
+    proposal_id: &str,
+    account_id: &str,
+    status: ProposalStatus,
+    resolved_at: Option<&str>,
+    resolution_reason_ciphertext: Option<&str>,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE proposals \
+         SET status = ?, resolved_at = ?, resolution_reason_ciphertext = ? \
+         WHERE proposal_id = ? AND account_id = ?",
+    )
+    .bind(status)
+    .bind(resolved_at)
+    .bind(resolution_reason_ciphertext)
+    .bind(proposal_id)
+    .bind(account_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pairings::{self, tests::pairing_sample, tests::pool_with_account};
+
+    fn proposal_sample(
+        proposal_id: &str,
+        account_id: &str,
+        pairing_id: &str,
+        status: ProposalStatus,
+    ) -> ProposalRow {
+        ProposalRow {
+            proposal_id: proposal_id.into(),
+            account_id: account_id.into(),
+            target_note_id: None,
+            pairing_id: pairing_id.into(),
+            body_ciphertext: "envelope".into(),
+            nonce: String::new(),
+            associated_data: "ad".into(),
+            status,
+            resolution_reason_ciphertext: None,
+            created_at: "2026-05-23T00:00:00Z".into(),
+            resolved_at: None,
+        }
+    }
+
+    async fn setup_with_pairing() -> DbPool {
+        let pool = pool_with_account("ACRN-PROP").await;
+        pairings::insert(&pool, &pairing_sample("pair_p", "ACRN-PROP"))
+            .await
+            .unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    async fn insert_and_get() {
+        let pool = setup_with_pairing().await;
+        insert(
+            &pool,
+            &proposal_sample("prop_a", "ACRN-PROP", "pair_p", ProposalStatus::Pending),
+        )
+        .await
+        .unwrap();
+        let got = get_by_id(&pool, "prop_a", "ACRN-PROP")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.status, ProposalStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn list_filters_by_status() {
+        let pool = setup_with_pairing().await;
+        insert(
+            &pool,
+            &proposal_sample("prop_pend", "ACRN-PROP", "pair_p", ProposalStatus::Pending),
+        )
+        .await
+        .unwrap();
+        insert(
+            &pool,
+            &proposal_sample("prop_acc", "ACRN-PROP", "pair_p", ProposalStatus::Accepted),
+        )
+        .await
+        .unwrap();
+
+        let pending = list_for_account(&pool, "ACRN-PROP", Some(ProposalStatus::Pending))
+            .await
+            .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].proposal_id, "prop_pend");
+
+        let all = list_for_account(&pool, "ACRN-PROP", None).await.unwrap();
+        assert_eq!(all.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn update_status_requires_owning_account() {
+        let pool = setup_with_pairing().await;
+        // Second account so we can attempt cross-account update.
+        crate::accounts::insert(&pool, &crate::accounts::tests::sample("ACRN-OTHR"))
+            .await
+            .unwrap();
+
+        insert(
+            &pool,
+            &proposal_sample("prop_u", "ACRN-PROP", "pair_p", ProposalStatus::Pending),
+        )
+        .await
+        .unwrap();
+
+        // Wrong account: no rows modified.
+        assert!(!update_status(
+            &pool,
+            "prop_u",
+            "ACRN-OTHR",
+            ProposalStatus::Rejected,
+            Some("2026-05-24T00:00:00Z"),
+            Some("reason"),
+        )
+        .await
+        .unwrap());
+
+        // Owner: succeeds.
+        assert!(update_status(
+            &pool,
+            "prop_u",
+            "ACRN-PROP",
+            ProposalStatus::Rejected,
+            Some("2026-05-24T00:00:00Z"),
+            Some("reason_enc"),
+        )
+        .await
+        .unwrap());
+
+        let got = get_by_id(&pool, "prop_u", "ACRN-PROP")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.status, ProposalStatus::Rejected);
+        assert_eq!(got.resolved_at.as_deref(), Some("2026-05-24T00:00:00Z"));
+    }
+}

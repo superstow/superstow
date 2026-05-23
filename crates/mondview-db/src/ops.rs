@@ -1,0 +1,178 @@
+//! Op-log storage. Reads gate on `account_id` via a join with notes;
+//! `account_id` on the ops table is informational duplication for that
+//! join's cheap WHERE-clause path.
+
+use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
+
+use crate::error::DbError;
+use crate::pool::DbPool;
+
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct OpRow {
+    pub op_id: String,
+    pub note_id: String,
+    pub account_id: String,
+    pub kind: String,
+    pub payload_ciphertext: String,
+    pub nonce: String,
+    pub associated_data: String,
+    pub created_at: String,
+}
+
+/// Insert a batch of ops atomically. Empty batches are a no-op.
+/// Trust-the-server: every op's `account_id` is expected to match the
+/// calling account; the server's auth middleware sets it.
+pub async fn insert_batch(pool: &DbPool, ops: &[OpRow]) -> Result<(), DbError> {
+    if ops.is_empty() {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    for op in ops {
+        sqlx::query(
+            "INSERT INTO ops \
+             (op_id, note_id, account_id, kind, payload_ciphertext, nonce, \
+              associated_data, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&op.op_id)
+        .bind(&op.note_id)
+        .bind(&op.account_id)
+        .bind(&op.kind)
+        .bind(&op.payload_ciphertext)
+        .bind(&op.nonce)
+        .bind(&op.associated_data)
+        .bind(&op.created_at)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Return all ops for `note_id` strictly newer than `since`, ordered
+/// ascending. Gated by `account_id` via a join with notes — a caller who
+/// guesses a note id from another account gets an empty list.
+pub async fn list_since(
+    pool: &DbPool,
+    note_id: &str,
+    account_id: &str,
+    since: &str,
+) -> Result<Vec<OpRow>, DbError> {
+    let rows = sqlx::query_as::<_, OpRow>(
+        "SELECT o.op_id, o.note_id, o.account_id, o.kind, o.payload_ciphertext, \
+                o.nonce, o.associated_data, o.created_at \
+         FROM ops o \
+         JOIN notes n ON o.note_id = n.note_id \
+         WHERE o.note_id = ? AND n.account_id = ? AND o.created_at > ? \
+         ORDER BY o.created_at ASC",
+    )
+    .bind(note_id)
+    .bind(account_id)
+    .bind(since)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notes::{self, tests::pool_with_two_accounts};
+
+    fn op_sample(op_id: &str, note_id: &str, account_id: &str, created_at: &str) -> OpRow {
+        OpRow {
+            op_id: op_id.into(),
+            note_id: note_id.into(),
+            account_id: account_id.into(),
+            kind: "paragraph.replace".into(),
+            payload_ciphertext: "envelope_b64".into(),
+            nonce: String::new(),
+            associated_data: String::new(),
+            created_at: created_at.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn insert_batch_and_list_since() {
+        let pool = pool_with_two_accounts().await;
+        notes::insert(&pool, &notes::tests::note_sample("note_o", "ACRN-OWN"))
+            .await
+            .unwrap();
+
+        let batch = vec![
+            op_sample("op_1", "note_o", "ACRN-OWN", "2026-05-23T01:00:00Z"),
+            op_sample("op_2", "note_o", "ACRN-OWN", "2026-05-23T02:00:00Z"),
+            op_sample("op_3", "note_o", "ACRN-OWN", "2026-05-23T03:00:00Z"),
+        ];
+        insert_batch(&pool, &batch).await.unwrap();
+
+        let after_1 = list_since(&pool, "note_o", "ACRN-OWN", "2026-05-23T01:00:00Z")
+            .await
+            .unwrap();
+        assert_eq!(after_1.len(), 2);
+        assert_eq!(after_1[0].op_id, "op_2");
+    }
+
+    #[tokio::test]
+    async fn other_account_sees_no_ops() {
+        let pool = pool_with_two_accounts().await;
+        notes::insert(&pool, &notes::tests::note_sample("note_x", "ACRN-OWN"))
+            .await
+            .unwrap();
+        insert_batch(
+            &pool,
+            &[op_sample(
+                "op_x",
+                "note_x",
+                "ACRN-OWN",
+                "2026-05-23T00:00:00Z",
+            )],
+        )
+        .await
+        .unwrap();
+
+        assert!(list_since(&pool, "note_x", "ACRN-OTHER", "")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn empty_batch_is_noop() {
+        let pool = pool_with_two_accounts().await;
+        notes::insert(&pool, &notes::tests::note_sample("note_e", "ACRN-OWN"))
+            .await
+            .unwrap();
+        insert_batch(&pool, &[]).await.unwrap();
+        assert!(list_since(&pool, "note_e", "ACRN-OWN", "")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn purge_note_cascades_to_ops() {
+        let pool = pool_with_two_accounts().await;
+        notes::insert(&pool, &notes::tests::note_sample("note_p", "ACRN-OWN"))
+            .await
+            .unwrap();
+        insert_batch(
+            &pool,
+            &[op_sample(
+                "op_p",
+                "note_p",
+                "ACRN-OWN",
+                "2026-05-23T00:00:00Z",
+            )],
+        )
+        .await
+        .unwrap();
+
+        notes::purge(&pool, "note_p", "ACRN-OWN").await.unwrap();
+        assert!(list_since(&pool, "note_p", "ACRN-OWN", "")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+}
