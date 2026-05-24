@@ -257,3 +257,40 @@ pub struct ConflictDetails {
     pub current_head_op_id: String,
     pub changed_paragraphs: Vec<ChangedParagraph>,
 }
+
+/* ─────────────────────── MCP pairings ────────────────────── */
+
+/// Public-facing pairing shape. Secret-material fields (`wrapped_content_key`,
+/// `pairing_key`, `bearer_token_hash`) are never included.
+#[derive(Debug, Clone, Serialize)]
+pub struct McpPairing {
+    pub pairing_id: String,
+    pub label: String,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+    pub revoked_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PairingCreateRequest {
+    pub label: String,
+    pub wrapped_content_key: String,
+    pub pairing_key: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PairingCreateResponse {
+    pub pairing: McpPairing,
+    /// Returned exactly once — the plaintext bearer token. Store securely;
+    /// the server only holds the hash from this point on.
+    pub bearer_token: String,
+}
+
+/* ─────────────────────── Site config ─────────────────────── */
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SiteConfig {
+    pub billing_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<serde_json::Value>,
+}

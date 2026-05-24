@@ -13,21 +13,25 @@ pub mod state;
 pub mod wire;
 pub mod ws;
 
+use std::path::PathBuf;
+
 use axum::{
     middleware as axum_middleware,
     routing::{delete, get, patch, post},
     Router,
 };
+use tower_http::services::ServeDir;
 
 pub use state::AppState;
 
-/// Build the public-facing API router. The `tests` integration harness
-/// uses this directly via `tower::ServiceExt::oneshot`; the binary wraps
-/// it with the static-asset router and listens on a port.
+/// Build the API-only router. The integration tests use this directly via
+/// `tower::ServiceExt::oneshot`. Production callers should use
+/// [`build_full_router`] to also get static-asset serving.
 pub fn build_router(state: AppState) -> Router {
     let authed = Router::new()
         .route("/api/v1/account", get(routes::account::get))
         .route("/api/v1/account/notes", get(routes::notes::list))
+        .route("/api/v1/account/proposals", get(routes::proposals::list))
         .route("/api/v1/sessions", get(routes::sessions::list))
         .route("/api/v1/sessions/:id", delete(routes::sessions::delete))
         .route("/api/v1/notes", post(routes::notes::create))
@@ -44,7 +48,6 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/notes/:id/ops", get(routes::notes::list_ops))
         .route("/api/v1/notes/:id/restore", post(routes::notes::restore))
         .route("/api/v1/notes/:id/permanent", delete(routes::notes::purge))
-        .route("/api/v1/account/proposals", get(routes::proposals::list))
         .route(
             "/api/v1/proposals/:id/accept",
             post(routes::proposals::accept),
@@ -55,6 +58,9 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/proposals/:id", delete(routes::proposals::dismiss))
         .route("/api/v1/proposals/:id/undo", post(routes::proposals::undo))
+        .route("/api/v1/mcp/pairings", post(routes::mcp::create))
+        .route("/api/v1/mcp/pairings", get(routes::mcp::list))
+        .route("/api/v1/mcp/pairings/:id", delete(routes::mcp::revoke))
         .route("/api/v1/ws", get(ws::handler))
         .route_layer(axum_middleware::from_fn_with_state(
             state.clone(),
@@ -64,7 +70,20 @@ pub fn build_router(state: AppState) -> Router {
     let public = Router::new()
         .route("/api/v1/auth/signup", post(routes::auth::signup))
         .route("/api/v1/auth/login-params", get(routes::auth::login_params))
-        .route("/api/v1/auth/login", post(routes::auth::login));
+        .route("/api/v1/auth/login", post(routes::auth::login))
+        .route("/api/v1/site-config", get(routes::site_config::get));
 
     Router::new().merge(public).merge(authed).with_state(state)
+}
+
+/// Full production router: API routes + static file serving from `assets_path`.
+///
+/// When `assets_path` is `None`, falls back to the API-only router (dev mode).
+/// The static file server is mounted as a fallback — API routes always win.
+pub fn build_full_router(state: AppState, assets_path: Option<PathBuf>) -> Router {
+    let api = build_router(state);
+    match assets_path {
+        None => api,
+        Some(path) => api.fallback_service(ServeDir::new(path)),
+    }
 }
