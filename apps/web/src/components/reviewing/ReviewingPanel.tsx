@@ -20,6 +20,7 @@ import { subscribeToEvents } from "@/lib/api/realtime";
 import type { ConflictDetails, Op, ProposalStatus } from "@/lib/api/types";
 import { adForOpUnderProposal, EnvelopeError, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { useShortcutScope } from "@/lib/keyboard/registry";
+import { refetchNotes } from "@/lib/notes/store";
 import { BulkActionBar } from "./BulkActionBar";
 import { ConflictDialog } from "./ConflictDialog";
 import { EmptyQueue } from "./EmptyQueue";
@@ -168,8 +169,7 @@ export function ReviewingPanel(props: Props) {
           break;
         }
         case "note.updated":
-          // Out of scope for the reviewing surface; Phase 6 (composing)
-          // will consume this for live-edit collisions.
+          refetchNotes();
           break;
         default: {
           // Exhaustiveness guard — a new WsEvent variant will fail
@@ -199,11 +199,13 @@ export function ReviewingPanel(props: Props) {
     proposalId: string,
     label: string,
     fn: () => Promise<unknown>,
+    onSuccess?: () => void,
   ): Promise<void> {
     setBusy(proposalId, true);
     setHidden(proposalId, true);
     try {
       await fn();
+      onSuccess?.();
       toasts.push({
         message: label,
         durationMs: UNDO_TIMEOUT_MS,
@@ -251,7 +253,12 @@ export function ReviewingPanel(props: Props) {
   }
 
   function onAccept(proposalId: string) {
-    void runActionWithUndo(proposalId, "Accepted.", () => api.proposals.accept(proposalId, {}));
+    void runActionWithUndo(
+      proposalId,
+      "Accepted.",
+      () => api.proposals.accept(proposalId, {}),
+      refetchNotes,
+    );
   }
 
   function onDiscard(proposalId: string) {
@@ -667,7 +674,7 @@ export function ReviewingPanel(props: Props) {
                       data-selected={selected[item.proposal.proposal_id] ? "true" : undefined}
                       class="rounded-md focus:outline-none"
                       classList={{
-                        "ring-2 ring-accent ring-offset-2 ring-offset-page": isFocused(),
+                        "ring-2 ring-accent ring-offset-2 ring-offset-page list-none": isFocused(),
                       }}
                     >
                       <ProposalCard

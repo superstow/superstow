@@ -405,7 +405,7 @@ export function Sidebar() {
                 <ul class="flex flex-col gap-0.5">
                   <For each={searchResults()}>
                     {(note) => (
-                      <li>
+                      <li class="list-none">
                         <A
                           href={`/notes/${note.note_id}`}
                           class="flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-page focus-ring font-sans text-caption no-underline truncate text-fg-secondary"

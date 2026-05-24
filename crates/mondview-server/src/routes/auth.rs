@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use axum::{
     extract::{ConnectInfo, Query, State},
     http::HeaderMap,
+    response::{IntoResponse, Response},
     Json,
 };
 use mondview_core::{new_account_id, new_session_id, verify_passphrase_hash};
@@ -30,6 +31,14 @@ const PASSPHRASE_HASH_LENGTH: usize = 64;
 /// missing accounts. Any 64-char string of distinct content works — the
 /// caller's hash will never equal this by accident.
 const DUMMY_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// Build the Set-Cookie value for the session cookie.
+/// `HttpOnly` prevents JS access; `SameSite=Strict` prevents CSRF.
+/// `Secure` is included: modern browsers honour it on localhost, and
+/// production always runs behind an HTTPS reverse proxy.
+fn session_cookie(session_id: &str) -> String {
+    format!("mondview_session={session_id}; HttpOnly; SameSite=Strict; Path=/; Secure")
+}
 
 fn now_iso() -> String {
     OffsetDateTime::now_utc()
@@ -135,7 +144,7 @@ pub async fn signup(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<AuthSignupRequest>,
-) -> ApiResult<Json<AuthSignupResponse>> {
+) -> ApiResult<Response> {
     validate_signup(&req)?;
 
     let account_id = new_account_id();
@@ -165,11 +174,15 @@ pub async fn signup(
     };
     sessions::insert(&state.db, &session_row).await?;
 
-    Ok(Json(AuthSignupResponse {
-        account: account_from_row(&account_row),
-        session: session_from_row(&session_row, true),
-        bearer_token: session_id,
-    }))
+    Ok((
+        [(http::header::SET_COOKIE, session_cookie(&session_id))],
+        Json(AuthSignupResponse {
+            account: account_from_row(&account_row),
+            session: session_from_row(&session_row, true),
+            bearer_token: session_id,
+        }),
+    )
+        .into_response())
 }
 
 pub async fn login_params(
@@ -198,7 +211,7 @@ pub async fn login(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<AuthLoginRequest>,
-) -> ApiResult<Json<AuthLoginResponse>> {
+) -> ApiResult<Response> {
     // Per-IP brute-force cap: regardless of which account_id the attacker
     // targets, they can't spam logins from a single source.
     if !state.login_limiter.check(addr.ip()) {
@@ -276,9 +289,13 @@ pub async fn login(
     };
     sessions::insert(&state.db, &session_row).await?;
 
-    Ok(Json(AuthLoginResponse {
-        account: account_from_row(&refreshed_account),
-        session: session_from_row(&session_row, true),
-        bearer_token: session_id,
-    }))
+    Ok((
+        [(http::header::SET_COOKIE, session_cookie(&session_id))],
+        Json(AuthLoginResponse {
+            account: account_from_row(&refreshed_account),
+            session: session_from_row(&session_row, true),
+            bearer_token: session_id,
+        }),
+    )
+        .into_response())
 }
