@@ -40,10 +40,14 @@ pub async fn insert(pool: &DbPool, row: &SessionRow) -> Result<(), DbError> {
 /// so the caller doesn't know the account_id yet. The session row is
 /// what tells them.
 pub async fn get_by_bearer(pool: &DbPool, bearer: &str) -> Result<Option<SessionRow>, DbError> {
-    let row = sqlx::query_as::<_, SessionRow>("SELECT * FROM sessions WHERE session_id = ?")
-        .bind(bearer)
-        .fetch_optional(pool)
-        .await?;
+    let row = sqlx::query_as::<_, SessionRow>(
+        "SELECT * FROM sessions \
+         WHERE session_id = ? \
+           AND (expires_at IS NULL OR expires_at > datetime('now'))",
+    )
+    .bind(bearer)
+    .fetch_optional(pool)
+    .await?;
     Ok(row)
 }
 
@@ -149,6 +153,15 @@ mod tests {
         // Owner can.
         assert!(delete(&pool, "sess_x", "ACRN-SESS-A").await.unwrap());
         assert!(get_by_bearer(&pool, "sess_x").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn expired_session_not_returned_by_get_by_bearer() {
+        let pool = pool_with_accounts().await;
+        let mut row = session_sample("sess_exp", "ACRN-SESS-A");
+        row.expires_at = Some("2000-01-01T00:00:00Z".into()); // expired
+        insert(&pool, &row).await.unwrap();
+        assert!(get_by_bearer(&pool, "sess_exp").await.unwrap().is_none());
     }
 
     #[tokio::test]

@@ -4,7 +4,14 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []
+ignore = [
+  # number_prefix 0.4.0 (via indicatif → hf-hub → fastembed): unmaintained,
+  # no upgrade path from fastembed's side. Permissive crate, no CVE.
+  "RUSTSEC-2025-0119",
+  # paste 1.0.15 (via tokenizers/rav1e → fastembed): archived by author,
+  # no upgrade path from fastembed's side. Proc-macro only, no CVE.
+  "RUSTSEC-2024-0436",
+]
 
 [licenses]
 version = 2
@@ -26,6 +33,11 @@ allow = [
   "Unicode-DFS-2016",
   "Unlicense",
   "Zlib",
+  # Transitive deps pulled in by fastembed:
+  # NCSA: libfuzzer-sys (build dep of rav1e → ravif → image). OSI-approved, FSF-free.
+  "NCSA",
+  # CDLA-Permissive-2.0: webpki-roots (Mozilla TLS root cert bundle). Permissive data license.
+  "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.93
 

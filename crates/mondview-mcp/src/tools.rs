@@ -158,17 +158,29 @@ pub async fn propose_note(
         .decode(body_ciphertext)
         .map_err(|_| (-32602, "body_ciphertext must be valid base64".to_string()))?;
 
+    if body_ciphertext.len() > 1_400_000 {
+        return Err((-32602, "body_ciphertext exceeds 1 MiB limit".to_string()));
+    }
+
     let nonce = args
         .get("nonce")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
 
+    if nonce.len() > 256 {
+        return Err((-32602, "nonce exceeds 256-byte limit".to_string()));
+    }
+
     let associated_data = args
         .get("associated_data")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+
+    if associated_data.len() > 4096 {
+        return Err((-32602, "associated_data exceeds 4 KiB limit".to_string()));
+    }
 
     let target_note_id = args
         .get("target_note_id")

@@ -47,12 +47,13 @@ pub async fn list_for_account(
     pool: &DbPool,
     account_id: &str,
 ) -> Result<Vec<EmbeddingRow>, DbError> {
-    Ok(
-        sqlx::query_as::<_, EmbeddingRow>("SELECT * FROM embeddings WHERE account_id = ?")
-            .bind(account_id)
-            .fetch_all(pool)
-            .await?,
+    // Capped at 500 to bound memory and CPU during similarity scans.
+    Ok(sqlx::query_as::<_, EmbeddingRow>(
+        "SELECT * FROM embeddings WHERE account_id = ? ORDER BY updated_at DESC LIMIT 500",
     )
+    .bind(account_id)
+    .fetch_all(pool)
+    .await?)
 }
 
 pub async fn count(pool: &DbPool, account_id: &str) -> Result<i64, DbError> {

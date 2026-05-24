@@ -309,6 +309,25 @@ pub async fn search(
     Ok(rows)
 }
 
+/// Fetch multiple notes by ID in a single query. Only returns rows that
+/// belong to `account_id` — cross-account IDs are silently omitted.
+pub async fn get_by_ids_for_account(
+    pool: &DbPool,
+    note_ids: &[&str],
+    account_id: &str,
+) -> Result<Vec<NoteRow>, DbError> {
+    if note_ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let placeholders = note_ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+    let sql = format!("SELECT * FROM notes WHERE account_id = ? AND note_id IN ({placeholders})");
+    let mut q = sqlx::query_as::<_, NoteRow>(&sql).bind(account_id);
+    for id in note_ids {
+        q = q.bind(*id);
+    }
+    Ok(q.fetch_all(pool).await?)
+}
+
 /// Convert a raw user query into a safe FTS5 prefix-match expression.
 ///
 /// Each whitespace-separated token is double-quoted (to prevent injection

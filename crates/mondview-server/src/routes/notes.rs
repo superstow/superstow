@@ -237,6 +237,11 @@ pub async fn search(
     Query(query): Query<NoteSearchQuery>,
 ) -> ApiResult<Json<Vec<NoteMetadata>>> {
     let q = query.q.as_deref().unwrap_or("").trim().to_string();
+    if q.len() > 512 {
+        return Err(ApiError::invalid_input(
+            "search query exceeds 512-character limit",
+        ));
+    }
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let rows = notes::search(&state.db, &ctx.account_id, &q, limit).await?;
     let metadata: ApiResult<Vec<NoteMetadata>> = rows.iter().map(note_metadata_from_row).collect();

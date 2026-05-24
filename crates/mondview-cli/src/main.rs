@@ -136,6 +136,14 @@ async fn cmd_migrate(database_url: &str, check: bool) -> Result<(), Box<dyn std:
 // ── seed ──────────────────────────────────────────────────────────────────────
 
 async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::var("MONDVIEW_ALLOW_SEED").as_deref() != Ok("1") {
+        eprintln!(
+            "error: seed inserts fixed dev credentials and must not run against a live database.\n\
+             Set MONDVIEW_ALLOW_SEED=1 to confirm this is a development environment."
+        );
+        std::process::exit(1);
+    }
+
     let db = mondview_db::connect(database_url).await?;
     mondview_db::run_migrations(&db).await?;
 

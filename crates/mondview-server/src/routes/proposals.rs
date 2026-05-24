@@ -1,5 +1,6 @@
 //! Proposal review endpoints: list, accept, reject, dismiss, undo.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::{
@@ -9,7 +10,9 @@ use axum::{
 };
 use mondview_core::new_op_id;
 use mondview_db::{
-    events, notes, ops,
+    events, notes,
+    notes::NoteRow,
+    ops,
     ops::OpRow,
     proposals::{self, ProposalRow},
     snapshots, ProposalStatus,
@@ -46,7 +49,7 @@ fn proposal_from_row(row: &ProposalRow) -> Proposal {
     }
 }
 
-async fn proposal_from_row_async(row: &ProposalRow, db: &mondview_db::DbPool) -> Proposal {
+fn proposal_with_hints(row: &ProposalRow, notes: &HashMap<String, NoteRow>) -> Proposal {
     // Only compute hints for pending proposals.
     if row.status != ProposalStatus::Pending {
         return proposal_from_row(row);
@@ -67,11 +70,11 @@ async fn proposal_from_row_async(row: &ProposalRow, db: &mondview_db::DbPool) ->
 
     // stale_read: target note updated since proposal was created.
     if let Some(ref nid) = row.target_note_id {
-        if let Ok(Some(note)) = mondview_db::notes::get_by_id(db, nid, &row.account_id).await {
+        if let Some(note) = notes.get(nid) {
             if note.updated_at > row.created_at {
                 hints.push(ProposalHint::StaleRead {
                     note_id: nid.clone(),
-                    note_path: note.path.unwrap_or_default(),
+                    note_path: note.path.clone().unwrap_or_default(),
                     changed_paragraph_id: String::new(),
                 });
             }
@@ -125,10 +128,26 @@ pub async fn list(
         })
         .collect();
 
-    let mut result = Vec::with_capacity(filtered.len());
-    for row in filtered {
-        result.push(proposal_from_row_async(row, &state.db).await);
-    }
+    // Batch-fetch all target notes in a single query to avoid N+1 round-trips.
+    let pending_note_ids: Vec<&str> = filtered
+        .iter()
+        .filter(|r| r.status == ProposalStatus::Pending)
+        .filter_map(|r| r.target_note_id.as_deref())
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect();
+
+    let target_notes: HashMap<String, NoteRow> =
+        notes::get_by_ids_for_account(&state.db, &pending_note_ids, &ctx.account_id)
+            .await?
+            .into_iter()
+            .map(|n| (n.note_id.clone(), n))
+            .collect();
+
+    let result = filtered
+        .iter()
+        .map(|row| proposal_with_hints(row, &target_notes))
+        .collect();
 
     Ok(Json(result))
 }
