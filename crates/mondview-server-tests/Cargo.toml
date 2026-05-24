@@ -1,0 +1,25 @@
+[package]
+name = "mondview-server-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Integration tests for mondview-server + mondview-mcp."
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dev-dependencies]
+axum = { version = "0.7", features = ["ws"] }
+base64 = "0.22"
+http-body-util = "0.1"
+mondview-core = { version = "0.0.0", path = "../mondview-core" }
+mondview-db = { version = "0.0.0", path = "../mondview-db", features = ["test-support"] }
+mondview-mcp = { version = "0.0.0", path = "../mondview-mcp" }
+mondview-server = { version = "0.0.0", path = "../mondview-server" }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }

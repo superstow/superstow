@@ -1,0 +1,589 @@
+//! Integration tests for the MCP JSON-RPC server (slice 6.5.G).
+//!
+//! Tests drive `POST /mcp` through the full router via `tower::oneshot`.
+//! Auth uses the pairing bearer format: `<pairing_id>.<secret>`.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+
+use axum::{
+    body::Body,
+    extract::ConnectInfo,
+    http::{header, Method, Request, StatusCode},
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use http_body_util::BodyExt;
+use mondview_db::{
+    notes::NoteRow,
+    pool::test_pool,
+    snapshots::SnapshotRow,
+    types::{NoteType, ProposalStatus},
+    DbPool,
+};
+use mondview_server::{build_router, AppState};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+// ─── helpers ──────────────────────────────────────────────────────────────────
+
+const FAKE_HASH: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+
+fn fake_addr() -> SocketAddr {
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 12345)
+}
+
+async fn read_json(body: Body) -> Value {
+    let bytes = body.collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+struct TestCtx {
+    pool: DbPool,
+    router: axum::Router,
+}
+
+impl TestCtx {
+    async fn new() -> Self {
+        let pool = test_pool().await;
+        let state = AppState::for_tests(pool.clone());
+        let mcp_state = mondview_mcp::McpState::new(pool.clone(), Arc::new(|_, _| {}));
+        let router = build_router(state).merge(mondview_mcp::build_mcp_router(mcp_state));
+        TestCtx { pool, router }
+    }
+
+    fn req_json(method: Method, uri: &str, body: Value, bearer: Option<&str>) -> Request<Body> {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(b) = bearer {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {b}"));
+        }
+        let mut req = builder.body(Body::from(body.to_string())).unwrap();
+        req.extensions_mut().insert(ConnectInfo(fake_addr()));
+        req
+    }
+
+    async fn send_mcp(&self, body: Value, bearer: Option<&str>) -> (StatusCode, Value) {
+        let req = Self::req_json(Method::POST, "/mcp", body, bearer);
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let json = read_json(res.into_body()).await;
+        (status, json)
+    }
+
+    /// Sign up via HTTP and return account_id + session bearer token.
+    async fn signup(&self) -> (String, String) {
+        let req = Self::req_json(
+            Method::POST,
+            "/api/v1/auth/signup",
+            json!({
+                "passphrase_hash": FAKE_HASH,
+                "kdf_params": {
+                    "algorithm": "argon2id",
+                    "v": 19, "t": 2, "m": 19456, "p": 1,
+                    "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
+                }
+            }),
+            None,
+        );
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        let body = read_json(res.into_body()).await;
+        let account_id = body["account"]["account_id"].as_str().unwrap().to_string();
+        let token = body["bearer_token"].as_str().unwrap().to_string();
+        (account_id, token)
+    }
+
+    /// Create a pairing with a known content_key and return the MCP bearer token.
+    async fn create_pairing(
+        &self,
+        account_id: &str,
+        session_token: &str,
+        content_key: &[u8; 32],
+    ) -> String {
+        // Generate a random pairing key; use it to wrap the content key.
+        let pairing_key: [u8; 32] = {
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            content_key.hash(&mut h);
+            let seed = h.finish();
+            let mut k = [0u8; 32];
+            k[..8].copy_from_slice(&seed.to_le_bytes());
+            k[8..16].copy_from_slice(&seed.wrapping_add(1).to_le_bytes());
+            k[16..24].copy_from_slice(&seed.wrapping_add(2).to_le_bytes());
+            k[24..32].copy_from_slice(&seed.wrapping_add(3).to_le_bytes());
+            k
+        };
+
+        let ad = mondview_core::ad_for_mcp_wrapped_key(account_id);
+        let wrapped = mondview_core::encrypt_envelope(content_key, &pairing_key, &ad).unwrap();
+
+        let req = Self::req_json(
+            Method::POST,
+            "/api/v1/mcp/pairings",
+            json!({
+                "label": "Test pairing",
+                "wrapped_content_key": wrapped,
+                "pairing_key": STANDARD.encode(pairing_key)
+            }),
+            Some(session_token),
+        );
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        let body = read_json(res.into_body()).await;
+        body["bearer_token"].as_str().unwrap().to_string()
+    }
+
+    /// Insert a note + snapshot directly into the DB with properly encrypted content.
+    async fn insert_encrypted_note(
+        &self,
+        account_id: &str,
+        content_key: &[u8; 32],
+        body_text: &str,
+    ) -> (String, String) {
+        let note_id = mondview_core::new_note_id();
+        let snapshot_id = mondview_core::new_snapshot_id();
+        let now = "2026-01-01T00:00:00Z";
+
+        let note = NoteRow {
+            note_id: note_id.clone(),
+            account_id: account_id.to_string(),
+            note_type: NoteType::Capture,
+            title_ciphertext: "dGl0bGU=".to_string(),
+            path: None,
+            frontmatter: "{}".to_string(),
+            structure: None,
+            created_at: now.to_string(),
+            updated_at: now.to_string(),
+            deleted_at: None,
+        };
+        mondview_db::notes::insert(&self.pool, &note).await.unwrap();
+
+        let ad = mondview_core::ad_for_snapshot(&note_id, &snapshot_id);
+        let ciphertext =
+            mondview_core::encrypt_envelope(body_text.as_bytes(), content_key, &ad).unwrap();
+
+        let snap = SnapshotRow {
+            snapshot_id: snapshot_id.clone(),
+            note_id: note_id.clone(),
+            ciphertext,
+            nonce: String::new(),
+            associated_data: String::new(),
+            op_count: 0,
+            created_at: now.to_string(),
+        };
+        mondview_db::snapshots::insert(&self.pool, &snap)
+            .await
+            .unwrap();
+
+        (note_id, snapshot_id)
+    }
+}
+
+fn jrpc(id: u64, method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+}
+
+// ─── initialize (no auth) ────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn initialize_returns_protocol_version() {
+    let ctx = TestCtx::new().await;
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(1, "initialize", json!({"protocolVersion": "2025-11-25"})),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["protocolVersion"], "2025-11-25");
+    assert_eq!(body["result"]["serverInfo"]["name"], "mondview-mcp");
+    assert!(body["error"].is_null());
+}
+
+#[tokio::test]
+async fn ping_returns_empty_result() {
+    let ctx = TestCtx::new().await;
+    let (status, body) = ctx.send_mcp(jrpc(2, "ping", json!({})), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["error"].is_null());
+}
+
+#[tokio::test]
+async fn unknown_method_returns_32601() {
+    let ctx = TestCtx::new().await;
+    let (status, body) = ctx.send_mcp(jrpc(3, "bogus/method", json!({})), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["error"]["code"], -32601);
+}
+
+// ─── tools/list ──────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn tools_list_requires_auth() {
+    let ctx = TestCtx::new().await;
+    let (status, body) = ctx.send_mcp(jrpc(4, "tools/list", json!({})), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["error"]["code"], -32001);
+}
+
+#[tokio::test]
+async fn tools_list_returns_three_tools() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x42u8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+
+    let (status, body) = ctx
+        .send_mcp(jrpc(5, "tools/list", json!({})), Some(&mcp_bearer))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let tools = body["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 3);
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"list_notes"));
+    assert!(names.contains(&"read_note"));
+    assert!(names.contains(&"propose_note"));
+}
+
+// ─── tools/call → list_notes ─────────────────────────────────────────────────
+
+#[tokio::test]
+async fn list_notes_empty_account() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x01u8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(
+                6,
+                "tools/call",
+                json!({"name": "list_notes", "arguments": {}}),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["error"].is_null());
+    assert_eq!(body["result"]["isError"], false);
+    // Content is a JSON array serialized as text.
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    let list: Value = serde_json::from_str(text).unwrap();
+    assert!(list.as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn list_notes_returns_inserted_note() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x02u8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+    let (note_id, _) = ctx
+        .insert_encrypted_note(&account_id, &content_key, "# Hello\nworld")
+        .await;
+
+    let (_, body) = ctx
+        .send_mcp(
+            jrpc(
+                7,
+                "tools/call",
+                json!({"name": "list_notes", "arguments": {}}),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    let list: Value = serde_json::from_str(text).unwrap();
+    let arr = list.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["note_id"], note_id);
+}
+
+// ─── tools/call → read_note ──────────────────────────────────────────────────
+
+#[tokio::test]
+async fn read_note_missing_note_id_returns_invalid_params() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x03u8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(
+                8,
+                "tools/call",
+                json!({"name": "read_note", "arguments": {}}),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    // Missing required arg returns JSON-RPC -32602, not an isError content block.
+    assert_eq!(body["error"]["code"], -32602);
+}
+
+#[tokio::test]
+async fn read_note_decrypts_content() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0xAAu8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+
+    let expected = "# My Note\nSome content here.";
+    let (note_id, _snapshot_id) = ctx
+        .insert_encrypted_note(&account_id, &content_key, expected)
+        .await;
+
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(
+                9,
+                "tools/call",
+                json!({"name": "read_note", "arguments": {"note_id": note_id}}),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["error"].is_null());
+    assert_eq!(body["result"]["isError"], false);
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(text, expected);
+    assert_eq!(body["result"]["note_id"], note_id);
+}
+
+#[tokio::test]
+async fn read_note_wrong_account_returns_not_found_error() {
+    let ctx = TestCtx::new().await;
+    let (account_a, session_a) = ctx.signup().await;
+    let (account_b, session_b) = ctx.signup().await;
+
+    let ck_a = [0x10u8; 32];
+    let ck_b = [0x20u8; 32];
+    let bearer_b = ctx.create_pairing(&account_b, &session_b, &ck_b).await;
+    let (note_id, _) = ctx.insert_encrypted_note(&account_a, &ck_a, "secret").await;
+    let _ = session_a;
+
+    let (_, body) = ctx
+        .send_mcp(
+            jrpc(
+                10,
+                "tools/call",
+                json!({"name": "read_note", "arguments": {"note_id": note_id}}),
+            ),
+            Some(&bearer_b),
+        )
+        .await;
+    // Ownership check returns a JSON-RPC -32000 error (note not found for account B).
+    assert_eq!(body["error"]["code"], -32000);
+}
+
+// ─── tools/call → propose_note ───────────────────────────────────────────────
+
+#[tokio::test]
+async fn propose_note_creates_row() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x0Bu8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+
+    let body_ct = STANDARD.encode(b"encrypted proposal body");
+
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(
+                11,
+                "tools/call",
+                json!({
+                    "name": "propose_note",
+                    "arguments": {
+                        "body_ciphertext": body_ct,
+                        "nonce": "dGVzdA==",
+                        "associated_data": "YWQ="
+                    }
+                }),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["error"].is_null());
+    assert_eq!(body["result"]["isError"], false);
+
+    let proposal_id = body["result"]["proposal_id"].as_str().unwrap();
+    assert!(proposal_id.starts_with("prop_"));
+
+    // Verify the proposal exists in the DB.
+    let row = mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, &account_id)
+        .await
+        .unwrap()
+        .expect("proposal should exist");
+    assert_eq!(row.status, ProposalStatus::Pending);
+    assert_eq!(row.body_ciphertext, body_ct);
+}
+
+#[tokio::test]
+async fn propose_note_with_target_creates_linked_row() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x0Cu8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+    let (note_id, _) = ctx
+        .insert_encrypted_note(&account_id, &content_key, "target note")
+        .await;
+
+    let body_ct = STANDARD.encode(b"proposal for target");
+
+    let (_, body) = ctx
+        .send_mcp(
+            jrpc(
+                12,
+                "tools/call",
+                json!({
+                    "name": "propose_note",
+                    "arguments": {
+                        "target_note_id": note_id,
+                        "body_ciphertext": body_ct,
+                        "nonce": "",
+                        "associated_data": ""
+                    }
+                }),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    let proposal_id = body["result"]["proposal_id"].as_str().unwrap();
+    let row = mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, &account_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.target_note_id.as_deref(), Some(note_id.as_str()));
+}
+
+#[tokio::test]
+async fn propose_note_invalid_target_returns_error() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x0Du8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(
+                13,
+                "tools/call",
+                json!({
+                    "name": "propose_note",
+                    "arguments": {
+                        "target_note_id": "note_nonexistent",
+                        "body_ciphertext": STANDARD.encode(b"body"),
+                        "nonce": "",
+                        "associated_data": ""
+                    }
+                }),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["error"]["code"], -32602);
+}
+
+// ─── auth failure paths ───────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn missing_auth_header_returns_32001() {
+    let ctx = TestCtx::new().await;
+    let (_, body) = ctx.send_mcp(jrpc(14, "tools/list", json!({})), None).await;
+    assert_eq!(body["error"]["code"], -32001);
+}
+
+#[tokio::test]
+async fn bad_bearer_format_returns_32001() {
+    let ctx = TestCtx::new().await;
+    let (_, body) = ctx
+        .send_mcp(
+            jrpc(15, "tools/list", json!({})),
+            Some("not-a-valid-bearer"),
+        )
+        .await;
+    assert_eq!(body["error"]["code"], -32001);
+}
+
+#[tokio::test]
+async fn revoked_pairing_returns_32001() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x0Eu8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+
+    // Revoke the pairing via the REST API.
+    let pairing_id = mcp_bearer.split('.').next().unwrap();
+    let req = {
+        let mut req = Request::builder()
+            .method(Method::DELETE)
+            .uri(format!("/api/v1/mcp/pairings/{pairing_id}"))
+            .header(header::AUTHORIZATION, format!("Bearer {session}"))
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(fake_addr()));
+        req
+    };
+    ctx.router.clone().oneshot(req).await.unwrap();
+
+    // MCP call should now fail with 32001.
+    let (_, body) = ctx
+        .send_mcp(jrpc(16, "tools/list", json!({})), Some(&mcp_bearer))
+        .await;
+    assert_eq!(body["error"]["code"], -32001);
+}
+
+// ─── rate limiting ────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn rate_limit_enforced_after_60_calls() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x0Fu8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+
+    // 60 calls within the window should all succeed.
+    for i in 0..60 {
+        let (_, body) = ctx
+            .send_mcp(jrpc(i, "tools/list", json!({})), Some(&mcp_bearer))
+            .await;
+        assert!(
+            body["error"].is_null(),
+            "call {i} should succeed, got: {body}"
+        );
+    }
+
+    // The 61st call should be rate-limited.
+    let (_, body) = ctx
+        .send_mcp(jrpc(61, "tools/list", json!({})), Some(&mcp_bearer))
+        .await;
+    assert_eq!(body["error"]["code"], -32002, "expected rate limit error");
+}
