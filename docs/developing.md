@@ -25,14 +25,24 @@ cargo run -p mondview-cli -- migrate
 # 4. Seed the dev fixture account
 MONDVIEW_ALLOW_SEED=1 cargo run -p mondview-cli -- seed
 
-# 5. Build the frontend
-cd apps/web && bun install && bun run build && cd ../..
+# 5. Install frontend dependencies
+cd apps/web && bun install && cd ../..
 
-# 6. Start the server
-ASSETS_PATH=apps/web/.output/public cargo run -p mondview-cli -- serve
+# 6. Start both servers
+just dev
 ```
 
-Open `http://127.0.0.1:3000/signin`. Sign in with the dev account — see [Dev credentials](#dev-credentials) below.
+Open `http://127.0.0.1:3001`. Sign in with the dev account — see [Dev credentials](#dev-credentials) below.
+
+`just dev` starts the Rust API server on `:3000` and the Bun dev server on `:3001`. The dev server proxies `/api` and `/mcp` to Rust and provides hot module replacement for frontend changes. After editing Rust code, stop the session (Ctrl-C) and re-run `just dev` to recompile.
+
+**Production-like mode** (single server, no HMR):
+
+```sh
+cd apps/web && bun run build && cd ../..
+ASSETS_PATH=apps/web/.output/public cargo run -p mondview-cli -- serve
+# Open http://127.0.0.1:3000
+```
 
 ## Dev credentials
 

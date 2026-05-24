@@ -3,14 +3,23 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 default:
     @just --list
 
+# Start both servers for local development.
+# Rust API runs on :3000 (no ASSETS_PATH = API-only).
+# Bun dev server runs on :3001 with HMR and proxies /api + /mcp to Rust.
+# Ctrl-C kills both. Re-run after changing Rust code to pick up backend changes.
 dev:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ -f apps/web/package.json ]; then
-        (cd apps/web && bun run dev)
-    else
-        echo "[skip] apps/web not scaffolded yet"
-    fi
+    cargo build -p mondview-cli
+    ASSETS_PATH= cargo run -p mondview-cli -- serve &
+    RUST_PID=$!
+    trap "kill $RUST_PID 2>/dev/null || true; wait $RUST_PID 2>/dev/null || true" EXIT INT TERM
+    sleep 1  # let the DB open before the first proxied request
+    (cd apps/web && bun run dev)
+
+# Run only the Rust API server (API-only, no frontend bundle).
+serve-api:
+    cargo run -p mondview-cli -- serve
 
 build:
     #!/usr/bin/env bash

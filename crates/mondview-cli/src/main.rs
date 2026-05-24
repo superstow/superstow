@@ -88,7 +88,10 @@ async fn cmd_serve(
     let bind_addr: SocketAddr = env::var("BIND_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:3000".to_string())
         .parse()?;
-    let assets_path = env::var("ASSETS_PATH").ok().map(PathBuf::from);
+    let assets_path = env::var("ASSETS_PATH")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
 
     let db = mondview_db::connect(database_url).await?;
     mondview_db::run_migrations(&db).await?;
