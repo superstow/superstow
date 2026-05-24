@@ -268,6 +268,59 @@ pub async fn touch_updated_at(
     Ok(result.rows_affected() > 0)
 }
 
+/// Full-text search over routing-visible fields (path, headings, frontmatter).
+///
+/// The `query` string is converted to an FTS5 prefix-match expression so
+/// that partial words ("auth" matches "authentication"). Returns at most
+/// `limit` live (non-deleted) notes owned by `account_id`, ordered by
+/// FTS5 rank (best match first).
+pub async fn search(
+    pool: &DbPool,
+    account_id: &str,
+    query: &str,
+    limit: i64,
+) -> Result<Vec<NoteRow>, DbError> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(vec![]);
+    }
+    let fts_query = fts_prefix_query(trimmed);
+    // CTE captures the ranked FTS results first; the outer query applies
+    // the ownership + deletion gate so the FTS index never leaks cross-account.
+    let rows = sqlx::query_as::<_, NoteRow>(
+        "WITH fts AS (
+             SELECT note_id, rank
+             FROM notes_fts
+             WHERE notes_fts MATCH ?
+         )
+         SELECT n.*
+         FROM notes n
+         JOIN fts f ON n.note_id = f.note_id
+         WHERE n.account_id = ?
+           AND n.deleted_at IS NULL
+         ORDER BY f.rank
+         LIMIT ?",
+    )
+    .bind(&fts_query)
+    .bind(account_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// Convert a raw user query into a safe FTS5 prefix-match expression.
+///
+/// Each whitespace-separated token is double-quoted (to prevent injection
+/// of FTS5 operators) then suffixed with `*` for prefix matching, so that
+/// "auth log" becomes `"auth"* "log"*` (AND semantics — all terms must match).
+fn fts_prefix_query(q: &str) -> String {
+    q.split_whitespace()
+        .map(|tok| format!("\"{}\"*", tok.replace('"', "")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

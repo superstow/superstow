@@ -266,6 +266,23 @@ const handleNotesList = withAuth(async (_session, _req, includeDeleted: boolean)
   ok([...store.notes.values()].filter((n) => (includeDeleted ? true : !n.deleted_at))),
 );
 
+const handleNotesSearch = withAuth(async (_session, _req, q: string, limit: number) => {
+  if (!q.trim()) return ok([]);
+  const lower = q.toLowerCase();
+  const results = [...store.notes.values()]
+    .filter((n) => !n.deleted_at)
+    .filter((n) => {
+      const path = (n.path ?? "").toLowerCase();
+      const fm = JSON.stringify(n.frontmatter ?? {}).toLowerCase();
+      const headings = JSON.stringify(n.structure ?? {}).toLowerCase();
+      return lower
+        .split(/\s+/)
+        .every((tok) => path.includes(tok) || fm.includes(tok) || headings.includes(tok));
+    })
+    .slice(0, limit);
+  return ok(results);
+});
+
 const handleNoteRestore = withAuth(async (_session, _req, noteId: string) => {
   const meta = store.notes.get(noteId);
   if (!meta) return error(404, "not_found", "note not found");
@@ -391,7 +408,7 @@ const handleNoteMetadataPatch = withAuth(async (_session, req, noteId: string) =
     body.structure !== undefined ? validateStructure(body.structure) : [],
   );
   if (errors.length > 0) {
-    return error(400, "invalid_input", errors[0]!.reason, { errors });
+    return error(400, "invalid_input", errors[0]?.reason ?? "invalid input", { errors });
   }
   const updated = {
     ...meta,
@@ -657,48 +674,59 @@ const routes: Route[] = [
   {
     method: "DELETE",
     pattern: /^\/api\/v1\/sessions\/([^/]+)$/,
-    handle: (req, m) => handleSessionRevoke(req, m[1]!),
+    handle: (req, m) => handleSessionRevoke(req, m[1] ?? ""),
   },
   {
     method: "GET",
     pattern: /^\/api\/v1\/account\/notes$/,
     handle: (req, _m, url) => handleNotesList(req, url.searchParams.get("include_deleted") === "1"),
   },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/account\/notes\/search$/,
+    handle: (req, _m, url) =>
+      handleNotesSearch(
+        req,
+        url.searchParams.get("q") ?? "",
+        Number(url.searchParams.get("limit") ?? "20"),
+      ),
+  },
   { method: "POST", pattern: /^\/api\/v1\/notes$/, handle: (req) => handleNoteCreate(req) },
   {
     method: "GET",
     pattern: /^\/api\/v1\/notes\/([^/]+)$/,
-    handle: (req, m) => handleNoteGet(req, m[1]!),
+    handle: (req, m) => handleNoteGet(req, m[1] ?? ""),
   },
   {
     method: "PATCH",
     pattern: /^\/api\/v1\/notes\/([^/]+)$/,
-    handle: (req, m) => handleNotePatch(req, m[1]!),
+    handle: (req, m) => handleNotePatch(req, m[1] ?? ""),
   },
   {
     method: "PATCH",
     pattern: /^\/api\/v1\/notes\/([^/]+)\/metadata$/,
-    handle: (req, m) => handleNoteMetadataPatch(req, m[1]!),
+    handle: (req, m) => handleNoteMetadataPatch(req, m[1] ?? ""),
   },
   {
     method: "GET",
     pattern: /^\/api\/v1\/notes\/([^/]+)\/ops$/,
-    handle: (req, m, url) => handleNoteOpsSince(req, m[1]!, url.searchParams.get("since") ?? ""),
+    handle: (req, m, url) =>
+      handleNoteOpsSince(req, m[1] ?? "", url.searchParams.get("since") ?? ""),
   },
   {
     method: "DELETE",
     pattern: /^\/api\/v1\/notes\/([^/]+)\/permanent$/,
-    handle: (req, m) => handleNotePurge(req, m[1]!),
+    handle: (req, m) => handleNotePurge(req, m[1] ?? ""),
   },
   {
     method: "DELETE",
     pattern: /^\/api\/v1\/notes\/([^/]+)$/,
-    handle: (req, m) => handleNoteDelete(req, m[1]!),
+    handle: (req, m) => handleNoteDelete(req, m[1] ?? ""),
   },
   {
     method: "POST",
     pattern: /^\/api\/v1\/notes\/([^/]+)\/restore$/,
-    handle: (req, m) => handleNoteRestore(req, m[1]!),
+    handle: (req, m) => handleNoteRestore(req, m[1] ?? ""),
   },
   {
     method: "GET",
@@ -708,22 +736,22 @@ const routes: Route[] = [
   {
     method: "POST",
     pattern: /^\/api\/v1\/proposals\/([^/]+)\/accept$/,
-    handle: (req, m) => handleProposalAccept(req, m[1]!),
+    handle: (req, m) => handleProposalAccept(req, m[1] ?? ""),
   },
   {
     method: "POST",
     pattern: /^\/api\/v1\/proposals\/([^/]+)\/reject$/,
-    handle: (req, m) => handleProposalReject(req, m[1]!),
+    handle: (req, m) => handleProposalReject(req, m[1] ?? ""),
   },
   {
     method: "DELETE",
     pattern: /^\/api\/v1\/proposals\/([^/]+)$/,
-    handle: (req, m) => handleProposalDismiss(req, m[1]!),
+    handle: (req, m) => handleProposalDismiss(req, m[1] ?? ""),
   },
   {
     method: "POST",
     pattern: /^\/api\/v1\/proposals\/([^/]+)\/undo$/,
-    handle: (req, m) => handleProposalUndo(req, m[1]!),
+    handle: (req, m) => handleProposalUndo(req, m[1] ?? ""),
   },
   {
     method: "GET",
@@ -738,7 +766,7 @@ const routes: Route[] = [
   {
     method: "DELETE",
     pattern: /^\/api\/v1\/mcp\/pairings\/([^/]+)$/,
-    handle: (req, m) => handlePairingRevoke(req, m[1]!),
+    handle: (req, m) => handlePairingRevoke(req, m[1] ?? ""),
   },
   { method: "GET", pattern: /^\/api\/v1\/site-config$/, handle: () => handleSiteConfig() },
   {

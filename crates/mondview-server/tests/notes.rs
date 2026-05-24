@@ -587,6 +587,159 @@ async fn notes_are_isolated_between_accounts() {
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
+// ─── search tests ──────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn search_empty_query_returns_empty() {
+    let app = build_app().await;
+    let token = signup_and_token(&app).await;
+    let req = authed(
+        req_empty(Method::GET, "/api/v1/account/notes/search?q="),
+        &token,
+    );
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = read_json(res.into_body()).await;
+    assert_eq!(body.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn search_matches_path() {
+    let app = build_app().await;
+    let token = signup_and_token(&app).await;
+
+    // Create a note with a distinct path.
+    let note_id = {
+        let req = authed(
+            req_json(
+                Method::POST,
+                "/api/v1/notes",
+                json!({
+                    "type": "capture",
+                    "initial_snapshot": {"ciphertext": "aGVsbG8=", "nonce": "", "associated_data": "", "op_count": 0},
+                    "initial_ops": []
+                }),
+            ),
+            &token,
+        );
+        let res = app.clone().oneshot(req).await.unwrap();
+        let body = read_json(res.into_body()).await;
+        body["note_id"].as_str().unwrap().to_string()
+    };
+    // Give it a searchable path.
+    let patch_req = authed(
+        req_json(
+            Method::PATCH,
+            &format!("/api/v1/notes/{note_id}/metadata"),
+            json!({"path": "captures/searchable-term"}),
+        ),
+        &token,
+    );
+    let res = app.clone().oneshot(patch_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Search for a token in the path.
+    let search_req = authed(
+        req_empty(Method::GET, "/api/v1/account/notes/search?q=searchable"),
+        &token,
+    );
+    let res = app.clone().oneshot(search_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = read_json(res.into_body()).await;
+    let results = body.as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["note_id"].as_str().unwrap(), note_id);
+}
+
+#[tokio::test]
+async fn search_isolated_between_accounts() {
+    let app = build_app().await;
+    let token_a = signup_and_token(&app).await;
+    let token_b = signup_and_token(&app).await;
+
+    // Account A creates a note with path "a-only/secret-term".
+    let note_req = authed(
+        req_json(
+            Method::POST,
+            "/api/v1/notes",
+            json!({
+                "type": "capture",
+                "initial_snapshot": {"ciphertext": "aGVsbG8=", "nonce": "", "associated_data": "", "op_count": 0},
+                "initial_ops": []
+            }),
+        ),
+        &token_a,
+    );
+    let res = app.clone().oneshot(note_req).await.unwrap();
+    let note_body = read_json(res.into_body()).await;
+    let note_id = note_body["note_id"].as_str().unwrap().to_string();
+    let patch_req = authed(
+        req_json(
+            Method::PATCH,
+            &format!("/api/v1/notes/{note_id}/metadata"),
+            json!({"path": "a-only/secret-term"}),
+        ),
+        &token_a,
+    );
+    app.clone().oneshot(patch_req).await.unwrap();
+
+    // Account B searching for "secret-term" must get zero results.
+    let search_req = authed(
+        req_empty(Method::GET, "/api/v1/account/notes/search?q=secret-term"),
+        &token_b,
+    );
+    let res = app.oneshot(search_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = read_json(res.into_body()).await;
+    assert_eq!(body.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn search_deleted_notes_excluded() {
+    let app = build_app().await;
+    let token = signup_and_token(&app).await;
+
+    let note_req = authed(
+        req_json(
+            Method::POST,
+            "/api/v1/notes",
+            json!({
+                "type": "capture",
+                "initial_snapshot": {"ciphertext": "aGVsbG8=", "nonce": "", "associated_data": "", "op_count": 0},
+                "initial_ops": []
+            }),
+        ),
+        &token,
+    );
+    let res = app.clone().oneshot(note_req).await.unwrap();
+    let note_body = read_json(res.into_body()).await;
+    let note_id = note_body["note_id"].as_str().unwrap().to_string();
+
+    // Set a path, then soft-delete the note.
+    let patch_req = authed(
+        req_json(
+            Method::PATCH,
+            &format!("/api/v1/notes/{note_id}/metadata"),
+            json!({"path": "trash/gone-term"}),
+        ),
+        &token,
+    );
+    app.clone().oneshot(patch_req).await.unwrap();
+    let del_req = authed(
+        req_empty(Method::DELETE, &format!("/api/v1/notes/{note_id}")),
+        &token,
+    );
+    app.clone().oneshot(del_req).await.unwrap();
+
+    let search_req = authed(
+        req_empty(Method::GET, "/api/v1/account/notes/search?q=gone-term"),
+        &token,
+    );
+    let res = app.oneshot(search_req).await.unwrap();
+    let body = read_json(res.into_body()).await;
+    assert_eq!(body.as_array().unwrap().len(), 0);
+}
+
 #[tokio::test]
 async fn unauthenticated_request_returns_401() {
     let app = build_app().await;

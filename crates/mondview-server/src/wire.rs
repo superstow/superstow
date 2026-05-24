@@ -208,6 +208,13 @@ pub struct NoteOpsQuery {
     pub since: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct NoteSearchQuery {
+    pub q: Option<String>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
 /* ─────────────────────── Proposals ───────────────────────── */
 
 #[derive(Debug, Clone, Serialize)]

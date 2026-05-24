@@ -1,9 +1,20 @@
 import { A, useLocation, useNavigate } from "@solidjs/router";
-import { createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  onCleanup,
+  onMount,
+  Show,
+  Switch,
+} from "solid-js";
 import { PendingProposalsRow } from "@/components/chrome/PendingProposalsRow";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
+import type { NoteMetadata } from "@/lib/api/types";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { buildNoteTree, type TreeFolder, type TreeLeaf, type TreeNode } from "@/lib/notes/tree";
 import { validatePath } from "@/lib/notes/validate";
@@ -81,6 +92,30 @@ export function Sidebar() {
 
   /** Folder collapse state, keyed by full path. Default expanded; Trash defaults collapsed. */
   const [collapsed, setCollapsed] = createSignal<ReadonlySet<string>>(new Set([TRASH_FOLDER_PATH]));
+
+  /* ─────────── Search ─────────── */
+
+  const [searchQuery, setSearchQuery] = createSignal("");
+  const [searchResults, setSearchResults] = createSignal<ReadonlyArray<NoteMetadata>>([]);
+  const [searching, setSearching] = createSignal(false);
+
+  createEffect(() => {
+    const q = searchQuery();
+    setSearchResults([]);
+    if (!q.trim()) return;
+    setSearching(true);
+    const timer = setTimeout(() => {
+      api.notes
+        .search(q)
+        .then((r) => setSearchResults(r))
+        .catch(() => setSearchResults([]))
+        .finally(() => setSearching(false));
+    }, 300);
+    onCleanup(() => {
+      clearTimeout(timer);
+      setSearching(false);
+    });
+  });
 
   const [creatingComposer, setCreatingComposer] = createSignal(false);
 
@@ -169,7 +204,7 @@ export function Sidebar() {
         if (path === target.currentPath) return;
         const errors = validatePath(path);
         if (errors.length > 0) {
-          setMutationError(errors[0]!.reason);
+          setMutationError(errors[0]?.reason ?? null);
           return;
         }
         await api.notes.updateMetadata(target.noteId, { path });
@@ -179,13 +214,13 @@ export function Sidebar() {
         if (newPrefix === oldPrefix || newPrefix.length === 0) return;
         const prefixErrors = validatePath(newPrefix);
         if (prefixErrors.length > 0) {
-          setMutationError(prefixErrors[0]!.reason);
+          setMutationError(prefixErrors[0]?.reason ?? null);
           return;
         }
         const list = liveNotes();
         const updates = list.filter((n) => isDescendant(n.path, oldPrefix));
         for (const note of updates) {
-          const rewritten = rewritePathPrefix(note.path!, oldPrefix, newPrefix);
+          const rewritten = rewritePathPrefix(note.path ?? oldPrefix, oldPrefix, newPrefix);
           await api.notes.updateMetadata(note.note_id, { path: rewritten });
         }
       }
@@ -285,62 +320,109 @@ export function Sidebar() {
       <div class="px-4 py-3 border-b border-hairline-2">
         <span class="font-sans text-eyebrow text-fg-tertiary uppercase tracking-wider">Notes</span>
       </div>
+      <div class="px-3 py-2 border-b border-hairline-2">
+        <input
+          type="search"
+          placeholder="Search notes…"
+          value={searchQuery()}
+          onInput={(e) => setSearchQuery(e.currentTarget.value)}
+          aria-label="Search notes"
+          class="w-full px-2 py-1 font-sans text-caption bg-surface-2 border border-hairline-2 rounded text-fg-primary placeholder:text-fg-tertiary focus:outline-none focus:ring-1 focus:ring-accent"
+        />
+      </div>
       <PendingProposalsRow />
       <div class="flex-1 overflow-y-auto px-2 py-2">
         <Show
           when={hydrated()}
           fallback={<p class="px-2 py-1 font-sans text-caption text-fg-tertiary">Loading…</p>}
         >
-          <Switch>
-            <Match when={notes.loading && allNotes().length === 0}>
-              <p class="px-2 py-1 font-sans text-caption text-fg-tertiary">Loading…</p>
-            </Match>
-            <Match when={notes.error && allNotes().length === 0}>
-              <p class="px-2 py-1 font-sans text-caption text-danger">Failed to load notes.</p>
-            </Match>
-            <Match
-              when={liveTop().length === 0 && composers().length === 0 && trash().length === 0}
-            >
-              <p class="px-2 py-1 font-sans text-caption text-fg-tertiary italic">No notes yet.</p>
-            </Match>
-            <Match when={liveTop().length > 0 || composers().length > 0 || trash().length > 0}>
-              <ul class="flex flex-col gap-0.5">
-                <ComposersFolder
-                  items={composers()}
-                  collapsed={collapsed().has(COMPOSERS_FOLDER_PATH)}
-                  onToggle={() => toggleFolder(COMPOSERS_FOLDER_PATH)}
-                  onCreate={() => void createComposer()}
-                  creating={creatingComposer()}
-                  activeNoteId={activeNoteId()}
-                />
-                <For each={liveTop()}>
-                  {(node) => (
-                    <TreeRow
-                      node={node}
-                      depth={0}
+          <Show
+            when={searchQuery().trim()}
+            fallback={
+              <Switch>
+                <Match when={notes.loading && allNotes().length === 0}>
+                  <p class="px-2 py-1 font-sans text-caption text-fg-tertiary">Loading…</p>
+                </Match>
+                <Match when={notes.error && allNotes().length === 0}>
+                  <p class="px-2 py-1 font-sans text-caption text-danger">Failed to load notes.</p>
+                </Match>
+                <Match
+                  when={liveTop().length === 0 && composers().length === 0 && trash().length === 0}
+                >
+                  <p class="px-2 py-1 font-sans text-caption text-fg-tertiary italic">
+                    No notes yet.
+                  </p>
+                </Match>
+                <Match when={liveTop().length > 0 || composers().length > 0 || trash().length > 0}>
+                  <ul class="flex flex-col gap-0.5">
+                    <ComposersFolder
+                      items={composers()}
+                      collapsed={collapsed().has(COMPOSERS_FOLDER_PATH)}
+                      onToggle={() => toggleFolder(COMPOSERS_FOLDER_PATH)}
+                      onCreate={() => void createComposer()}
+                      creating={creatingComposer()}
                       activeNoteId={activeNoteId()}
-                      collapsed={collapsed()}
-                      onToggleFolder={toggleFolder}
-                      editing={editing()}
-                      onCommitRename={commitRename}
-                      onCancelRename={() => setEditing(null)}
-                      onOpenMenu={openMenu}
-                      inTrash={false}
                     />
-                  )}
-                </For>
-                <Show when={trash().length > 0}>
-                  <TrashFolder
-                    items={trash()}
-                    collapsed={collapsed().has(TRASH_FOLDER_PATH)}
-                    onToggle={() => toggleFolder(TRASH_FOLDER_PATH)}
-                    onOpenMenu={openMenu}
-                    activeNoteId={activeNoteId()}
-                  />
-                </Show>
-              </ul>
-            </Match>
-          </Switch>
+                    <For each={liveTop()}>
+                      {(node) => (
+                        <TreeRow
+                          node={node}
+                          depth={0}
+                          activeNoteId={activeNoteId()}
+                          collapsed={collapsed()}
+                          onToggleFolder={toggleFolder}
+                          editing={editing()}
+                          onCommitRename={commitRename}
+                          onCancelRename={() => setEditing(null)}
+                          onOpenMenu={openMenu}
+                          inTrash={false}
+                        />
+                      )}
+                    </For>
+                    <Show when={trash().length > 0}>
+                      <TrashFolder
+                        items={trash()}
+                        collapsed={collapsed().has(TRASH_FOLDER_PATH)}
+                        onToggle={() => toggleFolder(TRASH_FOLDER_PATH)}
+                        onOpenMenu={openMenu}
+                        activeNoteId={activeNoteId()}
+                      />
+                    </Show>
+                  </ul>
+                </Match>
+              </Switch>
+            }
+          >
+            {/* Search results */}
+            <Switch>
+              <Match when={searching()}>
+                <p class="px-2 py-1 font-sans text-caption text-fg-tertiary">Searching…</p>
+              </Match>
+              <Match when={!searching() && searchResults().length === 0}>
+                <p class="px-2 py-1 font-sans text-caption text-fg-tertiary italic">No results.</p>
+              </Match>
+              <Match when={searchResults().length > 0}>
+                <ul class="flex flex-col gap-0.5">
+                  <For each={searchResults()}>
+                    {(note) => (
+                      <li>
+                        <A
+                          href={`/notes/${note.note_id}`}
+                          class="flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-page focus-ring font-sans text-caption no-underline truncate text-fg-secondary"
+                          classList={{
+                            "text-fg-accent font-medium": activeNoteId() === note.note_id,
+                          }}
+                          aria-current={activeNoteId() === note.note_id ? "page" : undefined}
+                        >
+                          <span class="truncate">{note.path ?? note.note_id}</span>
+                        </A>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Match>
+            </Switch>
+          </Show>
         </Show>
         <Show when={mutationError()}>
           <p class="px-2 py-2 font-sans text-caption text-danger">{mutationError()}</p>

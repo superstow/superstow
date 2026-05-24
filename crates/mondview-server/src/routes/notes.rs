@@ -25,7 +25,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::wire::{
     NoteCreateRequest, NoteListQuery, NoteMetadata, NoteMetadataPatchRequest, NoteOpsQuery,
-    NotePatchRequest, NoteSnapshot, Op,
+    NotePatchRequest, NoteSearchQuery, NoteSnapshot, Op,
 };
 
 fn now_iso() -> String {
@@ -227,6 +227,18 @@ pub async fn list(
 ) -> ApiResult<Json<Vec<NoteMetadata>>> {
     let rows =
         notes::list_for_account(&state.db, &ctx.account_id, query.include_deleted_flag()).await?;
+    let metadata: ApiResult<Vec<NoteMetadata>> = rows.iter().map(note_metadata_from_row).collect();
+    Ok(Json(metadata?))
+}
+
+pub async fn search(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Query(query): Query<NoteSearchQuery>,
+) -> ApiResult<Json<Vec<NoteMetadata>>> {
+    let q = query.q.as_deref().unwrap_or("").trim().to_string();
+    let limit = query.limit.unwrap_or(20).clamp(1, 100);
+    let rows = notes::search(&state.db, &ctx.account_id, &q, limit).await?;
     let metadata: ApiResult<Vec<NoteMetadata>> = rows.iter().map(note_metadata_from_row).collect();
     Ok(Json(metadata?))
 }
