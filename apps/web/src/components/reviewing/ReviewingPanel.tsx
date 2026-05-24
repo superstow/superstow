@@ -660,7 +660,7 @@ export function ReviewingPanel(props: Props) {
 
         <Match when={resource() !== undefined}>
           <Show when={visibleItems().length > 0} fallback={<EmptyQueue variant={view()} />}>
-            <ul class="flex flex-col gap-4" data-testid="proposal-queue">
+            <ul class="flex flex-col gap-4 list-none pl-0" data-testid="proposal-queue">
               <For each={visibleItems()}>
                 {(item, index) => {
                   const isFocused = () => !isHistory() && index() === clampedFocusedIndex();
@@ -672,7 +672,7 @@ export function ReviewingPanel(props: Props) {
                       tabindex={isHistory() ? undefined : -1}
                       data-focused={isFocused() ? "true" : undefined}
                       data-selected={selected[item.proposal.proposal_id] ? "true" : undefined}
-                      class="rounded-md focus:outline-none"
+                      class="rounded-md focus:outline-none list-none"
                       classList={{
                         "ring-2 ring-accent ring-offset-2 ring-offset-page list-none": isFocused(),
                       }}

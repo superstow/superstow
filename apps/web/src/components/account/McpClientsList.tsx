@@ -78,7 +78,7 @@ export function McpClientsList(props: Props) {
                 <p class="font-sans text-body text-fg-secondary">No MCP clients paired yet.</p>
               }
             >
-              <ul class="flex flex-col gap-3">
+              <ul class="flex flex-col gap-3 list-none pl-0">
                 <For each={activePairings()}>
                   {(pairing) => (
                     <li class="flex items-center justify-between gap-4 py-2 border-b border-hairline-3 last:border-b-0">

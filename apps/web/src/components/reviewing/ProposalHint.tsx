@@ -68,7 +68,7 @@ function renderDetail(hint: Hint) {
 
 function OverlapDetail(props: { hint: Extract<Hint, { kind: "overlap" }> }) {
   return (
-    <ul class="flex flex-col gap-1">
+    <ul class="flex flex-col gap-1 list-none pl-0">
       <For each={props.hint.similar_notes}>
         {(note) => (
           <li class="flex items-center justify-between gap-2 font-mono">
@@ -93,7 +93,7 @@ function StaleReadDetail(props: { hint: Extract<Hint, { kind: "stale_read" }> })
 
 function RefsDeletedDetail(props: { hint: Extract<Hint, { kind: "refs_deleted" }> }) {
   return (
-    <ul class="flex flex-col gap-1">
+    <ul class="flex flex-col gap-1 list-none pl-0">
       <For each={props.hint.deleted_note_paths}>
         {(path) => <li class="font-mono text-fg-secondary">{path}</li>}
       </For>

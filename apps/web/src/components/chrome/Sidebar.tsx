@@ -354,7 +354,7 @@ export function Sidebar() {
                   </p>
                 </Match>
                 <Match when={liveTop().length > 0 || composers().length > 0 || trash().length > 0}>
-                  <ul class="flex flex-col gap-0.5">
+                  <ul class="flex flex-col gap-0.5 list-none pl-0">
                     <ComposersFolder
                       items={composers()}
                       collapsed={collapsed().has(COMPOSERS_FOLDER_PATH)}
@@ -402,7 +402,7 @@ export function Sidebar() {
                 <p class="px-2 py-1 font-sans text-caption text-fg-tertiary italic">No results.</p>
               </Match>
               <Match when={searchResults().length > 0}>
-                <ul class="flex flex-col gap-0.5">
+                <ul class="flex flex-col gap-0.5 list-none pl-0">
                   <For each={searchResults()}>
                     {(note) => (
                       <li class="list-none">
@@ -488,7 +488,7 @@ function FolderRow(props: RowProps & { folder: TreeFolder }) {
     props.editing?.kind === "folder" && props.editing.folderPath === props.folder.path;
 
   return (
-    <li>
+    <li class="list-none">
       <Show
         when={isEditing()}
         fallback={
@@ -526,7 +526,7 @@ function FolderRow(props: RowProps & { folder: TreeFolder }) {
         />
       </Show>
       <Show when={expanded()}>
-        <ul class="flex flex-col gap-0.5">
+        <ul class="flex flex-col gap-0.5 list-none pl-0">
           <For each={props.folder.children}>
             {(child) => <TreeRow {...props} node={child} depth={props.depth + 1} />}
           </For>
@@ -549,7 +549,7 @@ type NoteRowProps = {
 
 function NoteRow(props: NoteRowProps) {
   return (
-    <li>
+    <li class="list-none">
       <Show
         when={props.editing}
         fallback={
@@ -618,7 +618,7 @@ function ComposersFolder(props: {
 }) {
   const expanded = () => !props.collapsed;
   return (
-    <li class="mb-2 pb-2 border-b border-hairline-2" data-testid="composers-group">
+    <li class="mb-2 pb-2 border-b border-hairline-2 list-none" data-testid="composers-group">
       <div class="flex items-center">
         <button
           type="button"
@@ -646,11 +646,11 @@ function ComposersFolder(props: {
         </button>
       </div>
       <Show when={expanded()}>
-        <ul class="flex flex-col gap-0.5">
+        <ul class="flex flex-col gap-0.5 list-none pl-0">
           <Show
             when={props.items.length > 0}
             fallback={
-              <li class="px-2 py-1 pl-7 font-sans text-caption text-fg-tertiary italic">
+              <li class="px-2 py-1 font-sans text-caption text-fg-tertiary italic list-none">
                 No composers yet.
               </li>
             }
@@ -667,7 +667,7 @@ function ComposersFolder(props: {
 
 function ComposerRow(props: { leaf: TreeLeaf; active: boolean }) {
   return (
-    <li>
+    <li class="list-none">
       <A
         href={`/composing/${props.leaf.note_id}`}
         class="flex items-center gap-1 px-2 py-1 pl-7 rounded-sm hover:bg-page focus-ring font-sans text-caption no-underline truncate"
@@ -709,7 +709,7 @@ function TrashFolder(props: {
         <span class="truncate">Trash ({props.items.length})</span>
       </button>
       <Show when={expanded()}>
-        <ul class="flex flex-col gap-0.5">
+        <ul class="flex flex-col gap-0.5 list-none pl-0">
           <For each={props.items}>
             {(leaf) => (
               <NoteRow

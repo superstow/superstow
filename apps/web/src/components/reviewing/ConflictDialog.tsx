@@ -42,7 +42,7 @@ export function ConflictDialog(props: Props) {
             <p class="font-sans text-caption text-fg-tertiary uppercase tracking-wide">
               Changed paragraphs
             </p>
-            <ul class="flex flex-col gap-1">
+            <ul class="flex flex-col gap-1 list-none pl-0">
               <For each={props.details?.changed_paragraphs ?? []}>
                 {(paragraph) => (
                   <li class="font-mono text-caption text-fg-secondary">

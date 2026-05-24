@@ -45,7 +45,7 @@ export function ShortcutsPanel(props: Props) {
                 <h3 class="font-sans text-caption text-fg-tertiary uppercase tracking-wide">
                   {section.group}
                 </h3>
-                <ul class="flex flex-col gap-1">
+                <ul class="flex flex-col gap-1 list-none pl-0">
                   <For each={section.defs}>
                     {(def) => (
                       <li class="flex items-center justify-between gap-4">

@@ -57,7 +57,7 @@ export function SessionsList() {
           when={sessions()}
           fallback={<p class="font-sans text-caption text-danger">Couldn't load sessions.</p>}
         >
-          <ul class="flex flex-col gap-3">
+          <ul class="flex flex-col gap-3 list-none pl-0">
             <For each={sessions()}>
               {(session) => (
                 <li class="flex items-center justify-between gap-4 py-2 border-b border-hairline-3 last:border-b-0">
