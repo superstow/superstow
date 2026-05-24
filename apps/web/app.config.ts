@@ -4,7 +4,7 @@ import unocss from "unocss/vite";
 const includeDesignRoute = process.env.VITE_INCLUDE_DESIGN_ROUTE !== "false";
 
 export default defineConfig({
-  ssr: true,
+  ssr: false,
   vite: {
     plugins: [unocss()],
     resolve: {

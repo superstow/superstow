@@ -13,7 +13,7 @@ use mondview_db::{
     sessions::SessionRow, snapshots::SnapshotRow, AccountStatus, NoteType, ProposalStatus,
 };
 use mondview_embeddings::EmbeddingWorker;
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 
 // ── CLI definition ────────────────────────────────────────────────────────────
 
@@ -56,6 +56,8 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Load .env if present; silently ignored if the file doesn't exist.
+    dotenvy::dotenv().ok();
     let cli = Cli::parse();
     let database_url =
         env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://./data/mondview.db".to_string());
@@ -107,7 +109,9 @@ async fn cmd_serve(
     let app = mondview_server::build_router(state).merge(mondview_mcp::build_mcp_router(mcp_state));
     let app = match assets_path {
         None => app,
-        Some(path) => app.fallback_service(ServeDir::new(path)),
+        Some(path) => app.fallback_service(
+            ServeDir::new(&path).fallback(ServeFile::new(path.join("index.html"))),
+        ),
     };
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;

@@ -1894,6 +1894,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "clap",
+ "dotenvy",
  "hex",
  "mondview-core",
  "mondview-db",
