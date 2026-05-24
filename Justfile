@@ -49,7 +49,7 @@ test:
     fi
 
 migrate *args:
-    @echo "TBC: sqlx migrate {{ args }} — first migration lands with mondview-db"
+    cargo run -p mondview-cli -- migrate {{ args }}
 
 release version:
     @echo "TBC release {{ version }}: cargo build --release; cosign sign; cargo cyclonedx; git tag; git push --tags"
