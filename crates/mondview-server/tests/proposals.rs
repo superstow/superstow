@@ -132,6 +132,7 @@ impl TestApp {
                 resolution_reason_ciphertext: None,
                 created_at: "2026-05-23T00:00:00Z".to_string(),
                 resolved_at: resolved_at.map(String::from),
+                hints_json: None,
             },
         )
         .await
@@ -349,6 +350,7 @@ async fn accept_proposal_conflict_409() {
             // Older than the note's created_at.
             created_at: "2020-01-01T00:00:00Z".to_string(),
             resolved_at: None,
+            hints_json: None,
         },
     )
     .await
@@ -398,6 +400,7 @@ async fn accept_with_edited_ops_inserts_ops() {
             resolution_reason_ciphertext: None,
             created_at: note_updated_at.clone(),
             resolved_at: None,
+            hints_json: None,
         },
     )
     .await
@@ -775,6 +778,60 @@ async fn edited_ops_without_target_note_returns_400() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+// ─── Hints tests ───────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn stale_read_hint_when_note_updated() {
+    let app = TestApp::new().await;
+    let (account_id, token) = app.signup().await;
+    // Create a note — this gives us a note with a real updated_at.
+    let note_meta = app.create_note(&token).await;
+    let note_id = note_meta["note_id"].as_str().unwrap();
+
+    app.insert_pairing("pair_sr", &account_id).await;
+
+    // Insert a proposal with a created_at older than the note's updated_at.
+    proposals::insert(
+        &app.pool,
+        &ProposalRow {
+            proposal_id: "prop_sr".to_string(),
+            account_id: account_id.clone(),
+            target_note_id: Some(note_id.to_string()),
+            pairing_id: "pair_sr".to_string(),
+            body_ciphertext: "body".to_string(),
+            nonce: String::new(),
+            associated_data: "ad".to_string(),
+            status: ProposalStatus::Pending,
+            resolution_reason_ciphertext: None,
+            // Older than the note's created_at.
+            created_at: "2020-01-01T00:00:00Z".to_string(),
+            resolved_at: None,
+            hints_json: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let res = app
+        .router
+        .clone()
+        .oneshot(authed(
+            req_empty(Method::GET, "/api/v1/account/proposals?status=pending"),
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = read_json(res.into_body()).await;
+    let proposals = body.as_array().unwrap();
+    assert_eq!(proposals.len(), 1);
+    let hints = proposals[0]["hints"].as_array().unwrap();
+    assert!(
+        hints.iter().any(|h| h["kind"] == "stale_read"),
+        "expected a stale_read hint, got: {hints:?}"
+    );
 }
 
 // ─── WebSocket tests ───────────────────────────────────────────────────────

@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 mondview-core = { version = "0.0.0", path = "../mondview-core" }
 mondview-db = { version = "0.0.0", path = "../mondview-db" }
+mondview-embeddings = { version = "0.0.0", path = "../mondview-embeddings" }
 mondview-mcp = { version = "0.0.0", path = "../mondview-mcp" }
 mondview-server = { version = "0.0.0", path = "../mondview-server" }
 argon2 = "0.5"

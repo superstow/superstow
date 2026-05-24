@@ -33,6 +33,8 @@
 
 pub mod accounts;
 pub mod auth_failures;
+pub mod embedding_jobs;
+pub mod embeddings;
 pub mod error;
 pub mod events;
 pub mod notes;

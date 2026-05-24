@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use mondview_db::{events, notes, proposals::ProposalRow, snapshots, DbPool, ProposalStatus};
+use mondview_embeddings::EmbeddingWorker;
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use zeroize::Zeroizing;
 
 use crate::{sections, EventPublisher};
 
@@ -59,6 +61,7 @@ pub async fn read_note(
     db: &DbPool,
     account_id: &str,
     content_key: &[u8; 32],
+    embedding_worker: &Option<Arc<EmbeddingWorker>>,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
     let note_id = args
@@ -99,6 +102,30 @@ pub async fn read_note(
         body
     };
 
+    // Compute and store embedding if worker available.
+    if let Some(worker) = embedding_worker {
+        let worker_clone = Arc::clone(worker);
+        let db_clone = db.clone();
+        let account_id_str = account_id.to_string();
+        let note_id_str = note_id.to_string();
+        let text_for_embedding = content.clone();
+        let ck = Zeroizing::new(*content_key);
+        tokio::spawn(async move {
+            if let Err(e) = worker_clone
+                .embed_and_store(
+                    &db_clone,
+                    &account_id_str,
+                    &note_id_str,
+                    &text_for_embedding,
+                    &ck,
+                )
+                .await
+            {
+                tracing::warn!(note_id = %note_id_str, error = %e, "embedding computation failed");
+            }
+        });
+    }
+
     Ok(json!({
         "content": [{"type": "text", "text": content}],
         "isError": false,
@@ -113,7 +140,9 @@ pub async fn propose_note(
     db: &DbPool,
     account_id: &str,
     pairing_id: &str,
+    content_key: &[u8; 32],
     event_publisher: &EventPublisher,
+    embedding_worker: &Option<Arc<EmbeddingWorker>>,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
     let body_ciphertext = args
@@ -172,11 +201,66 @@ pub async fn propose_note(
         resolution_reason_ciphertext: None,
         created_at: now.clone(),
         resolved_at: None,
+        hints_json: None,
     };
 
     mondview_db::proposals::insert(db, &row)
         .await
         .map_err(|_| (-32000, "database error".to_string()))?;
+
+    // Compute overlap hints if embeddings available.
+    let mut computed_hints: Vec<serde_json::Value> = vec![];
+    if let (Some(worker), Some(ref target_id)) = (embedding_worker, &row.target_note_id) {
+        if let Ok(Some(target_emb)) = mondview_db::embeddings::get_for_note(db, target_id).await {
+            if let Some(target_vec) = EmbeddingWorker::decrypt_vector(
+                &target_emb.vector_ciphertext,
+                content_key,
+                target_id,
+            ) {
+                if let Ok(all_embs) =
+                    mondview_db::embeddings::list_for_account(db, account_id).await
+                {
+                    let mut similar = vec![];
+                    for emb in &all_embs {
+                        if emb.note_id == *target_id {
+                            continue;
+                        }
+                        if let Some(vec) = EmbeddingWorker::decrypt_vector(
+                            &emb.vector_ciphertext,
+                            content_key,
+                            &emb.note_id,
+                        ) {
+                            let sim = EmbeddingWorker::cosine_similarity(&target_vec, &vec);
+                            if sim > 0.85 {
+                                if let Ok(Some(note)) =
+                                    mondview_db::notes::get_by_id(db, &emb.note_id, account_id)
+                                        .await
+                                {
+                                    similar.push(serde_json::json!({
+                                        "note_id": &emb.note_id,
+                                        "path": note.path.unwrap_or_default(),
+                                        "similarity": sim
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                    if !similar.is_empty() {
+                        computed_hints.push(serde_json::json!({
+                            "kind": "overlap",
+                            "similar_notes": similar
+                        }));
+                    }
+                }
+            }
+        }
+        let _ = worker; // suppress unused warning when hints path not taken
+    }
+    // Store hints in proposal row if computed.
+    if !computed_hints.is_empty() {
+        let hints_json = serde_json::to_string(&computed_hints).unwrap_or_default();
+        let _ = mondview_db::proposals::set_hints(db, &proposal_id, account_id, &hints_json).await;
+    }
 
     // Emit a proposal.created event to the events ring-buffer so WS clients
     // can replay it on reconnect, and publish to the in-process event bus for

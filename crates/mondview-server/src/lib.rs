@@ -33,6 +33,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/account/notes", get(routes::notes::list))
         .route("/api/v1/account/notes/search", get(routes::notes::search))
         .route("/api/v1/account/proposals", get(routes::proposals::list))
+        .route(
+            "/api/v1/account/embeddings/status",
+            get(routes::embeddings::status),
+        )
         .route("/api/v1/sessions", get(routes::sessions::list))
         .route("/api/v1/sessions/:id", delete(routes::sessions::delete))
         .route("/api/v1/notes", post(routes::notes::create))

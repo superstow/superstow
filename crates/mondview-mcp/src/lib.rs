@@ -66,14 +66,20 @@ impl McpRateLimiter {
 pub struct McpState {
     pub db: DbPool,
     pub event_publisher: EventPublisher,
+    pub embedding_worker: Option<Arc<mondview_embeddings::EmbeddingWorker>>,
     rate_limiter: Arc<McpRateLimiter>,
 }
 
 impl McpState {
-    pub fn new(db: DbPool, event_publisher: EventPublisher) -> Self {
+    pub fn new(
+        db: DbPool,
+        event_publisher: EventPublisher,
+        embedding_worker: Option<Arc<mondview_embeddings::EmbeddingWorker>>,
+    ) -> Self {
         Self {
             db,
             event_publisher,
+            embedding_worker,
             rate_limiter: Arc::new(McpRateLimiter::new()),
         }
     }
@@ -134,6 +140,10 @@ async fn authenticate(
         .await
         .map_err(|_| (-32001, "authentication failed"))?
         .ok_or((-32001, "authentication failed"))?;
+
+    if row.revoked_at.is_some() {
+        return Err((-32001, "authentication failed"));
+    }
 
     let stored_hash = row
         .bearer_token_hash
@@ -239,14 +249,23 @@ async fn dispatch(
             let result = match name {
                 "list_notes" => tools::list_notes(&state.db, &auth.account_id, &args).await,
                 "read_note" => {
-                    tools::read_note(&state.db, &auth.account_id, &auth.content_key, &args).await
+                    tools::read_note(
+                        &state.db,
+                        &auth.account_id,
+                        &auth.content_key,
+                        &state.embedding_worker,
+                        &args,
+                    )
+                    .await
                 }
                 "propose_note" => {
                     tools::propose_note(
                         &state.db,
                         &auth.account_id,
                         &auth.pairing_id,
+                        &auth.content_key,
                         &state.event_publisher,
+                        &state.embedding_worker,
                         &args,
                     )
                     .await

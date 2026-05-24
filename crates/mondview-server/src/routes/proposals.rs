@@ -20,8 +20,8 @@ use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::wire::{
-    ChangedParagraph, ConflictDetails, OpInput, Proposal, ProposalAcceptRequest, ProposalListQuery,
-    ProposalRejectRequest,
+    ChangedParagraph, ConflictDetails, OpInput, Proposal, ProposalAcceptRequest, ProposalHint,
+    ProposalListQuery, ProposalRejectRequest,
 };
 
 fn now_iso() -> String {
@@ -42,7 +42,54 @@ fn proposal_from_row(row: &ProposalRow) -> Proposal {
         created_at: row.created_at.clone(),
         resolved_at: row.resolved_at.clone(),
         resolution_reason_ciphertext: row.resolution_reason_ciphertext.clone(),
-        hints: None, // Phase 7 will populate
+        hints: None,
+    }
+}
+
+async fn proposal_from_row_async(row: &ProposalRow, db: &mondview_db::DbPool) -> Proposal {
+    // Only compute hints for pending proposals.
+    if row.status != ProposalStatus::Pending {
+        return proposal_from_row(row);
+    }
+
+    let mut hints: Vec<ProposalHint> = vec![];
+
+    // Merge stored hints (computed during MCP propose_note).
+    if let Some(ref hj) = row.hints_json {
+        if let Ok(stored) = serde_json::from_str::<Vec<serde_json::Value>>(hj) {
+            for v in stored {
+                if let Ok(hint) = serde_json::from_value::<ProposalHint>(v) {
+                    hints.push(hint);
+                }
+            }
+        }
+    }
+
+    // stale_read: target note updated since proposal was created.
+    if let Some(ref nid) = row.target_note_id {
+        if let Ok(Some(note)) = mondview_db::notes::get_by_id(db, nid, &row.account_id).await {
+            if note.updated_at > row.created_at {
+                hints.push(ProposalHint::StaleRead {
+                    note_id: nid.clone(),
+                    note_path: note.path.unwrap_or_default(),
+                    changed_paragraph_id: String::new(),
+                });
+            }
+        }
+    }
+
+    Proposal {
+        proposal_id: row.proposal_id.clone(),
+        target_note_id: row.target_note_id.clone(),
+        pairing_id: row.pairing_id.clone(),
+        body_ciphertext: row.body_ciphertext.clone(),
+        nonce: row.nonce.clone(),
+        associated_data: row.associated_data.clone(),
+        status: row.status,
+        created_at: row.created_at.clone(),
+        resolved_at: row.resolved_at.clone(),
+        resolution_reason_ciphertext: row.resolution_reason_ciphertext.clone(),
+        hints: Some(hints),
     }
 }
 
@@ -69,17 +116,21 @@ pub async fn list(
     // Fetch all, then filter in Rust. "resolved" = any non-pending status.
     let all = proposals::list_for_account(&state.db, &ctx.account_id, None).await?;
 
-    let filtered: Vec<Proposal> = all
+    let filtered: Vec<&ProposalRow> = all
         .iter()
         .filter(|row| match query.status.as_deref() {
             Some("pending") => row.status == ProposalStatus::Pending,
             Some("resolved") => row.status != ProposalStatus::Pending,
             _ => true,
         })
-        .map(proposal_from_row)
         .collect();
 
-    Ok(Json(filtered))
+    let mut result = Vec::with_capacity(filtered.len());
+    for row in filtered {
+        result.push(proposal_from_row_async(row, &state.db).await);
+    }
+
+    Ok(Json(result))
 }
 
 pub async fn accept(

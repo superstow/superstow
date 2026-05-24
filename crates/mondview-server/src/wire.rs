@@ -217,6 +217,29 @@ pub struct NoteSearchQuery {
 
 /* ─────────────────────── Proposals ───────────────────────── */
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimilarNote {
+    pub note_id: String,
+    pub path: String,
+    pub similarity: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProposalHint {
+    Overlap {
+        similar_notes: Vec<SimilarNote>,
+    },
+    StaleRead {
+        note_id: String,
+        note_path: String,
+        changed_paragraph_id: String,
+    },
+    RefsDeleted {
+        deleted_note_paths: Vec<String>,
+    },
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Proposal {
     pub proposal_id: String,
@@ -232,7 +255,7 @@ pub struct Proposal {
     /// `None` = hints not yet computed; present = array of hint objects
     /// (empty array means computed and nothing found).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub hints: Option<Vec<serde_json::Value>>,
+    pub hints: Option<Vec<ProposalHint>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

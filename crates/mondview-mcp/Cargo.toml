@@ -18,3 +18,6 @@ time = { version = "0.3", features = ["formatting"] }
 base64 = "0.22"
 mondview-core = { version = "0.0.0", path = "../mondview-core" }
 mondview-db = { version = "0.0.0", path = "../mondview-db" }
+mondview-embeddings = { version = "0.0.0", path = "../mondview-embeddings" }
+tracing = "0.1"
+zeroize = "1"

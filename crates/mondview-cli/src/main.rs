@@ -12,6 +12,7 @@ use mondview_db::{
     accounts::AccountRow, notes::NoteRow, pairings::PairingRow, proposals::ProposalRow,
     sessions::SessionRow, snapshots::SnapshotRow, AccountStatus, NoteType, ProposalStatus,
 };
+use mondview_embeddings::EmbeddingWorker;
 use tower_http::services::ServeDir;
 
 // ── CLI definition ────────────────────────────────────────────────────────────
@@ -26,7 +27,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Start the HTTP + MCP server.
-    Serve,
+    Serve {
+        /// Optional path to a directory containing the BGE-small-en-v1.5 model.
+        /// When provided the embedding worker is loaded on startup.
+        #[arg(long)]
+        model_path: Option<std::path::PathBuf>,
+    },
     /// Apply (or verify) database migrations.
     Migrate {
         #[arg(long, help = "Verify the schema is current without applying changes.")]
@@ -55,11 +61,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://./data/mondview.db".to_string());
 
     match cli.command {
-        Command::Serve => cmd_serve(&database_url).await?,
+        Command::Serve { model_path } => cmd_serve(&database_url, model_path).await?,
         Command::Migrate { check } => cmd_migrate(&database_url, check).await?,
         Command::Seed { dev: _ } => cmd_seed(&database_url).await?,
         Command::QueueStats => {
-            println!("queue-stats: embedding queue not yet implemented (Phase 7)");
+            let db = mondview_db::connect(&database_url).await?;
+            mondview_db::run_migrations(&db).await?;
+            println!("queue-stats: use the embeddings status endpoint for per-account data");
         }
         Command::ModelStatus => {
             println!("model-status: embedding model not yet loaded (Phase 7)");
@@ -71,7 +79,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 // ── serve ─────────────────────────────────────────────────────────────────────
 
-async fn cmd_serve(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
+async fn cmd_serve(
+    database_url: &str,
+    model_path: Option<std::path::PathBuf>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let bind_addr: SocketAddr = env::var("BIND_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:3000".to_string())
         .parse()?;
@@ -80,12 +91,18 @@ async fn cmd_serve(database_url: &str) -> Result<(), Box<dyn std::error::Error>>
     let db = mondview_db::connect(database_url).await?;
     mondview_db::run_migrations(&db).await?;
 
+    let embedding_worker = model_path.as_ref().and_then(|p| {
+        EmbeddingWorker::try_new(Some(p.as_path()))
+            .map_err(|e| eprintln!("warn: embedding model failed to load: {e}"))
+            .ok()
+    });
+
     let state = mondview_server::AppState::new(db.clone());
     let event_bus = state.event_bus.clone();
     let event_publisher: mondview_mcp::EventPublisher = Arc::new(move |account_id, payload| {
         event_bus.publish(&account_id, payload);
     });
-    let mcp_state = mondview_mcp::McpState::new(db, event_publisher);
+    let mcp_state = mondview_mcp::McpState::new(db, event_publisher, embedding_worker);
 
     let app = mondview_server::build_router(state).merge(mondview_mcp::build_mcp_router(mcp_state));
     let app = match assets_path {
@@ -373,6 +390,7 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
                 resolution_reason_ciphertext: None,
                 created_at: now.clone(),
                 resolved_at: None,
+                hints_json: None,
             },
         )
         .await?;

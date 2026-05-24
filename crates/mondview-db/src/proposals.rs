@@ -18,6 +18,7 @@ pub struct ProposalRow {
     pub resolution_reason_ciphertext: Option<String>,
     pub created_at: String,
     pub resolved_at: Option<String>,
+    pub hints_json: Option<String>,
 }
 
 pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
@@ -111,6 +112,21 @@ pub async fn update_status(
     Ok(result.rows_affected() > 0)
 }
 
+pub async fn set_hints(
+    pool: &DbPool,
+    proposal_id: &str,
+    account_id: &str,
+    hints_json: &str,
+) -> Result<(), DbError> {
+    sqlx::query("UPDATE proposals SET hints_json = ? WHERE proposal_id = ? AND account_id = ?")
+        .bind(hints_json)
+        .bind(proposal_id)
+        .bind(account_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +150,7 @@ mod tests {
             resolution_reason_ciphertext: None,
             created_at: "2026-05-23T00:00:00Z".into(),
             resolved_at: None,
+            hints_json: None,
         }
     }
 

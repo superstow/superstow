@@ -46,7 +46,7 @@ impl TestCtx {
     async fn new() -> Self {
         let pool = test_pool().await;
         let state = AppState::for_tests(pool.clone());
-        let mcp_state = mondview_mcp::McpState::new(pool.clone(), Arc::new(|_, _| {}));
+        let mcp_state = mondview_mcp::McpState::new(pool.clone(), Arc::new(|_, _| {}), None);
         let router = build_router(state).merge(mondview_mcp::build_mcp_router(mcp_state));
         TestCtx { pool, router }
     }

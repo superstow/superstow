@@ -4,6 +4,7 @@ const TAG_SNAPSHOT: u8 = 0x01;
 const TAG_OP: u8 = 0x02;
 const TAG_PROPOSAL: u8 = 0x04;
 const TAG_MCP_WRAPPED: u8 = 0x05;
+const TAG_EMBEDDING: u8 = 0x06;
 
 /// AD for a note snapshot.
 ///
@@ -65,6 +66,22 @@ pub fn ad_for_proposal(proposal_id: &str, pairing_id: &str) -> Vec<u8> {
     out
 }
 
+/// AD for an embedding vector stored under a note.
+///
+/// Encoding: `UTF-8(note_id) ‖ 0x00 ‖ UTF-8(model_version) ‖ 0x06`
+///
+/// The `\0` separator prevents delimiter-free collisions when `model_version`
+/// has a different length across versions (unlike the fixed-length IDs used in
+/// other AD constructors).
+pub fn ad_for_embedding(note_id: &str, model_version: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(note_id.len() + 1 + model_version.len() + 1);
+    out.extend_from_slice(note_id.as_bytes());
+    out.push(0x00);
+    out.extend_from_slice(model_version.as_bytes());
+    out.push(TAG_EMBEDDING);
+    out
+}
+
 /// AD for an MCP-wrapped content key.
 ///
 /// Encoding: `UTF-8(account_id) ‖ 0x05`
@@ -99,6 +116,19 @@ mod tests {
     fn proposal_ad_layout() {
         let ad = ad_for_proposal("prop-001", "pair-001");
         assert_eq!(ad, b"prop-001pair-001\x04".as_ref());
+    }
+
+    #[test]
+    fn embedding_ad_layout() {
+        let ad = ad_for_embedding("note_A", "bge");
+        assert_eq!(ad, b"note_A\x00bge\x06".as_ref());
+    }
+
+    #[test]
+    fn embedding_ad_no_collision_with_variable_model_version() {
+        let a = ad_for_embedding("note_Abge-small", "en-v1.5");
+        let b = ad_for_embedding("note_A", "bge-small-en-v1.5");
+        assert_ne!(a, b, "null separator prevents delimiter-free collision");
     }
 
     #[test]
