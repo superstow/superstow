@@ -15,6 +15,38 @@ docs/          In-repo documentation
 scripts/       Cross-ecosystem helpers
 ```
 
+## Running locally
+
+```sh
+cp .env.example .env
+cargo run -p mondview-cli -- migrate
+MONDVIEW_ALLOW_SEED=1 cargo run -p mondview-cli -- seed
+cd apps/web && bun install && bun run build && cd ../..
+cargo run -p mondview-cli -- serve --assets apps/web/.output
+```
+
+Open `http://127.0.0.1:3000` and sign in with the dev account (`ACRN-A3F2-7B7C-4D6E-2F2C` / `correcthorsebatterystaple`).
+
+See [`docs/running.md`](./docs/running.md) for the full runbook: env vars, CLI reference, VPS deployment, and reverse-proxy setup.
+
+## MCP setup
+
+Connect Claude Code or any MCP-compatible client to your running mondview instance. Create a pairing in **Settings → MCP Pairings**, then add to `~/.claude/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "mondview": {
+      "type": "http",
+      "url": "http://127.0.0.1:3000/mcp",
+      "headers": { "Authorization": "Bearer <pairing-token>" }
+    }
+  }
+}
+```
+
+See [`docs/mcp-setup.md`](./docs/mcp-setup.md) for the full pairing guide, project-level config, and tool reference.
+
 ## Development
 
 ```sh

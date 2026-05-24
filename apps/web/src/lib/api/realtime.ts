@@ -4,11 +4,7 @@
  * One public primitive — `subscribeToEvents` — and two underlying
  * transports: the in-memory mock bus in dev/test, and a real
  * `WebSocket` to `/api/v1/ws` in production. Callers never branch on
- * transport; they get a `WsEvent` stream and an unsubscribe.
- *
- * The production branch is intentionally a stub until the backend pass
- * lands the real socket endpoint. Building reconnect logic against a
- * non-existent server is speculative work.
+ * transport; they get a `WsEvent` stream and an unsubscribe function.
  */
 
 import { subscribe as mockSubscribe } from "./mock/ws";
@@ -25,6 +21,8 @@ export type WsEventHandler = (event: WsEvent) => void;
  */
 const USE_MOCK_TRANSPORT = import.meta.env.DEV || import.meta.env.MODE === "test";
 
+const KNOWN_TYPES = new Set<string>(["note.updated", "proposal.created", "proposal.resolved"]);
+
 /**
  * Subscribe to the realtime event stream. Returns an unsubscribe
  * function — call it from `onCleanup` so the listener doesn't outlive
@@ -32,10 +30,63 @@ const USE_MOCK_TRANSPORT = import.meta.env.DEV || import.meta.env.MODE === "test
  */
 export function subscribeToEvents(handler: WsEventHandler): () => void {
   if (USE_MOCK_TRANSPORT) return mockSubscribe(handler);
-  // FIXME(backend-pass): wire the production WebSocket. Open
-  // `/api/v1/ws` (the auth cookie rides along automatically), parse
-  // incoming frames as `WsEvent`, validate the discriminator before
-  // dispatch, reconnect with exponential backoff (1s → 30s, jitter)
-  // on close. Until then no-op so production builds compile.
-  return () => {};
+  // Guard: `location` is unavailable in non-browser environments (Bun native test runner).
+  if (typeof location === "undefined") return () => {};
+
+  const BASE_DELAY = 1000;
+  const MAX_DELAY = 30_000;
+
+  let cancelled = false;
+  let ws: WebSocket | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryCount = 0;
+
+  function connect() {
+    if (cancelled) return;
+
+    const url = `${location.origin.replace(/^http/, "ws")}/api/v1/ws`;
+    ws = new WebSocket(url);
+
+    ws.addEventListener("open", () => {
+      retryCount = 0;
+    });
+
+    ws.addEventListener("error", () => {
+      // close event follows; reconnect logic lives there
+    });
+
+    ws.addEventListener("message", (ev) => {
+      try {
+        const raw: unknown = JSON.parse(ev.data as string);
+        if (
+          raw !== null &&
+          typeof raw === "object" &&
+          "type" in raw &&
+          KNOWN_TYPES.has((raw as { type: string }).type)
+        ) {
+          handler(raw as WsEvent);
+        }
+      } catch {
+        console.warn("[realtime] unparseable frame", ev.data);
+      }
+    });
+
+    ws.addEventListener("close", (ev) => {
+      // 4401/4403: auth failure — reconnecting won't help
+      if (ev.code === 4401 || ev.code === 4403 || cancelled) return;
+
+      const base = Math.min(BASE_DELAY * 2 ** retryCount, MAX_DELAY);
+      const jitter = base * 0.2 * (Math.random() * 2 - 1);
+      retryCount++;
+      retryTimer = setTimeout(connect, Math.round(base + jitter));
+    });
+  }
+
+  connect();
+
+  return () => {
+    cancelled = true;
+    if (retryTimer !== null) clearTimeout(retryTimer);
+    ws?.close(1000);
+  };
 }
