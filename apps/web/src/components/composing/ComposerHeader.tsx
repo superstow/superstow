@@ -1,4 +1,5 @@
 import { createSignal, onMount, Show } from "solid-js";
+import { Button } from "@/components/primitives/Button";
 import { Eyebrow } from "@/components/primitives/Eyebrow";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
@@ -332,13 +333,17 @@ export function ComposerHeader(props: Props) {
 
       <button
         type="button"
-        class="font-mono text-caption text-fg-tertiary hover:text-fg cursor-pointer underline decoration-hairline-1 underline-offset-2"
+        class="inline-flex items-center gap-1.5 font-mono text-caption text-fg-tertiary hover:text-fg cursor-pointer focus-ring rounded-sm px-2 py-1 hover-surface"
         onClick={toggleSettings}
         aria-expanded={settingsOpen()}
         aria-controls="composer-settings-region"
         data-testid="composer-settings-toggle"
       >
-        {settingsOpen() ? "− settings" : "+ settings"}
+        <span
+          aria-hidden="true"
+          class={`icon-sm ${settingsOpen() ? "i-lucide-chevron-down" : "i-lucide-chevron-right"}`}
+        />
+        Settings
       </button>
 
       <Show when={settingsOpen()}>
@@ -354,11 +359,12 @@ export function ComposerHeader(props: Props) {
           return (
             <div
               id="composer-settings-region"
-              class="mt-3 mb-6 flex flex-col gap-3 border border-hairline-2 rounded-sm p-4"
+              class="mt-3 mb-6 flex flex-col gap-4 border border-hairline-2 rounded-md bg-surface-2 p-5"
               data-testid="composer-settings-panel"
             >
-              <label class="flex flex-col gap-1 font-mono text-caption text-fg-tertiary">
-                <span>Context window (tokens; 0 disables the budget readout)</span>
+              <label class="flex flex-col gap-1.5 font-mono text-caption text-fg-tertiary">
+                <span class="eyebrow-label">Context window</span>
+                <span>0 disables the budget readout.</span>
                 <input
                   type="text"
                   inputmode="numeric"
@@ -368,14 +374,15 @@ export function ComposerHeader(props: Props) {
                   onKeyDown={onEnterSave}
                   aria-invalid={settingsErrorField() === "context_window"}
                   aria-describedby={describedBy("context_window")}
-                  class="bg-page border border-hairline-2 rounded-sm px-2 py-1 outline-none focus-ring max-w-xs disabled:opacity-60"
+                  class="bg-surface border border-hairline-2 rounded-sm h-8 px-2 outline-none focus-ring max-w-xs text-fg disabled:opacity-60 transition-colors duration-fast ease-mondview hover:border-hairline-1 focus:border-accent"
                   data-testid="composer-context-window-input"
                 />
               </label>
 
-              <label class="flex flex-col gap-1 font-mono text-caption text-fg-tertiary">
+              <label class="flex flex-col gap-1.5 font-mono text-caption text-fg-tertiary">
+                <span class="eyebrow-label">Warn at</span>
                 <span>
-                  Warn at ({TOKEN_BUDGET_WARN_AT_MIN}–{TOKEN_BUDGET_WARN_AT_MAX}% of the window)
+                  {TOKEN_BUDGET_WARN_AT_MIN}–{TOKEN_BUDGET_WARN_AT_MAX}% of the window.
                 </span>
                 <input
                   type="text"
@@ -386,13 +393,14 @@ export function ComposerHeader(props: Props) {
                   onKeyDown={onEnterSave}
                   aria-invalid={settingsErrorField() === "token_budget_warn_at"}
                   aria-describedby={describedBy("token_budget_warn_at")}
-                  class="bg-page border border-hairline-2 rounded-sm px-2 py-1 outline-none focus-ring max-w-xs disabled:opacity-60"
+                  class="bg-surface border border-hairline-2 rounded-sm h-8 px-2 outline-none focus-ring max-w-xs text-fg disabled:opacity-60 transition-colors duration-fast ease-mondview hover:border-hairline-1 focus:border-accent"
                   data-testid="composer-warn-at-input"
                 />
               </label>
 
-              <label class="flex flex-col gap-1 font-mono text-caption text-fg-tertiary">
-                <span>Tags (comma-separated)</span>
+              <label class="flex flex-col gap-1.5 font-mono text-caption text-fg-tertiary">
+                <span class="eyebrow-label">Tags</span>
+                <span>Comma-separated.</span>
                 <input
                   type="text"
                   value={tagsInput()}
@@ -407,16 +415,16 @@ export function ComposerHeader(props: Props) {
                 />
               </label>
 
-              <div class="flex items-center gap-3">
-                <button
-                  type="button"
+              <div class="flex items-center gap-3 pt-1">
+                <Button
+                  variant="secondary"
+                  size="sm"
                   onClick={() => void commitSettings()}
                   disabled={inFlight()}
-                  class="font-mono text-caption text-fg hover:text-accent cursor-pointer underline decoration-hairline-1 underline-offset-2 disabled:opacity-60 disabled:cursor-not-allowed"
                   data-testid="composer-settings-save"
                 >
                   {inFlight() ? "Saving…" : "Save settings"}
-                </button>
+                </Button>
               </div>
 
               <Show when={settingsError()}>
@@ -484,7 +492,7 @@ function InlineInput(props: {
       }}
       onKeyDown={onKeyDown}
       placeholder={props.placeholder}
-      class={`${props.sizeClass} bg-page border border-hairline-2 rounded-sm px-2 py-1 focus-ring outline-none w-full max-w-md disabled:opacity-60`}
+      class={`${props.sizeClass} bg-surface-2 border border-hairline-2 rounded-sm px-2 py-1 focus-ring outline-none w-full max-w-md text-fg disabled:opacity-60 transition-colors duration-fast ease-mondview hover:border-hairline-1 focus:border-accent`}
       data-testid={props.testId}
     />
   );

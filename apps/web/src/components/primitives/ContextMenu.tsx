@@ -64,7 +64,7 @@ export function ContextMenu(props: Props) {
     );
     if (btns.length === 0) return;
     const active = document.activeElement;
-    const idx = btns.findIndex((b) => b === active);
+    const idx = active instanceof HTMLButtonElement ? btns.indexOf(active) : -1;
     const next = btns[((idx === -1 ? 0 : idx) + delta + btns.length) % btns.length]!;
     next.focus();
   }
@@ -107,7 +107,7 @@ export function ContextMenu(props: Props) {
         ref={containerRef}
         role="menu"
         aria-orientation="vertical"
-        class="fixed z-50 min-w-[180px] rounded-md border border-hairline-2 bg-surface shadow-lg py-1"
+        class="fixed z-context-menu min-w-[180px] rounded-md border border-hairline-1 bg-surface-raised shadow-popover py-1"
         style={pos()}
         data-testid="context-menu"
       >
@@ -118,16 +118,16 @@ export function ContextMenu(props: Props) {
               role="menuitem"
               disabled={item.disabled}
               onClick={() => activate(item)}
-              class="flex items-center gap-2 w-full px-3 py-1.5 font-sans text-caption text-left disabled:opacity-50 disabled:cursor-not-allowed enabled:hover:bg-page focus:outline-none focus:bg-page"
+              class="flex items-center gap-2 w-full px-3 py-1.5 font-sans text-caption text-left transition-colors duration-fast ease-mondview disabled:opacity-50 disabled:cursor-not-allowed enabled:hover:bg-surface focus:outline-none focus:bg-surface"
               classList={{
                 "text-danger": !!item.danger,
                 "text-fg": !item.danger,
               }}
             >
               {item.icon ? (
-                <span aria-hidden="true" class={`w-3.5 h-3.5 shrink-0 ${item.icon}`} />
+                <span aria-hidden="true" class={`${item.icon} icon-sm`} />
               ) : (
-                <span aria-hidden="true" class="w-3.5 h-3.5 shrink-0" />
+                <span aria-hidden="true" class="icon-sm" />
               )}
               <span class="truncate">{item.label}</span>
             </button>

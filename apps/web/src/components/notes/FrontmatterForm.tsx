@@ -46,26 +46,32 @@ export function FrontmatterForm(props: Props) {
   });
 
   return (
-    <Card elevation="flat" class="flex flex-col gap-4">
-      <header class="flex items-center justify-between gap-3">
-        <label class="flex items-center gap-2 font-sans text-caption text-fg-secondary">
-          <span>Type</span>
-          <select
-            value={props.type}
-            onChange={(e) => switchType(e.currentTarget.value as NoteType)}
-            class="px-2 py-1 font-sans text-caption bg-page border border-hairline-2 rounded-sm focus-ring outline-none"
-            data-testid="type-select"
-          >
-            <For each={NOTE_TYPES}>{(t) => <option value={t}>{SCHEMAS[t].label}</option>}</For>
-            <Show when={props.type === "composer"}>
-              <option value="composer">Composer</option>
-            </Show>
-          </select>
-        </label>
-      </header>
-
+    <Card
+      elevation="flat"
+      padding="md"
+      class="bg-accent-soft/40"
+      header={
+        <div class="flex items-center justify-between gap-3">
+          <span class="eyebrow-label">Frontmatter</span>
+          <label class="flex items-center gap-2 font-sans text-caption text-fg-secondary">
+            <span class="eyebrow-label">Type</span>
+            <select
+              value={props.type}
+              onChange={(e) => switchType(e.currentTarget.value as NoteType)}
+              class="px-2 py-1 font-mono text-caption bg-surface-2 border border-hairline-2 rounded-sm focus-ring outline-none text-fg"
+              data-testid="type-select"
+            >
+              <For each={NOTE_TYPES}>{(t) => <option value={t}>{SCHEMAS[t].label}</option>}</For>
+              <Show when={props.type === "composer"}>
+                <option value="composer">Composer</option>
+              </Show>
+            </select>
+          </label>
+        </div>
+      }
+    >
       <Show when={isEditable()}>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <For each={SCHEMAS[props.type as Exclude<NoteType, "composer">].fields}>
             {(field) => (
               <FrontmatterFieldRow
@@ -80,13 +86,10 @@ export function FrontmatterForm(props: Props) {
 
       <Show when={orphans().length > 0}>
         <div
-          class="flex items-start gap-2 px-3 py-2 rounded-sm border border-hairline-2 bg-page"
+          class="flex items-start gap-2 px-3 py-2 mt-4 rounded-sm border border-warning/40 bg-warning-soft"
           data-testid="orphan-warning"
         >
-          <span
-            aria-hidden="true"
-            class="i-lucide-triangle-alert w-4 h-4 text-fg-tertiary shrink-0 mt-0.5"
-          />
+          <span aria-hidden="true" class="i-lucide-triangle-alert icon-md text-warning mt-0.5" />
           <p class="font-sans text-caption text-fg-secondary">
             <span class="text-fg">Fields not in the {props.type} schema:</span>{" "}
             <For each={orphans()}>
@@ -113,14 +116,14 @@ function FrontmatterFieldRow(props: {
   const display = () => displayFieldValue(props.value);
 
   return (
-    <label class="flex flex-col gap-1 font-sans text-caption">
-      <span class="text-fg-secondary">{props.field.label}</span>
+    <label class="flex flex-col gap-1.5">
+      <span class="eyebrow-label">{props.field.label}</span>
       <Switch>
         <Match when={props.field.kind === "enum"}>
           <select
             value={display()}
             onChange={(e) => props.onChange(coerceFieldValue(props.field, e.currentTarget.value))}
-            class="px-2 py-1 font-sans text-body bg-page border border-hairline-2 rounded-sm focus-ring outline-none"
+            class="px-2 py-1 font-mono text-ui bg-surface-2 border border-hairline-2 rounded-sm focus-ring outline-none text-fg"
             data-testid={`field-${props.field.key}`}
           >
             <option value="">—</option>

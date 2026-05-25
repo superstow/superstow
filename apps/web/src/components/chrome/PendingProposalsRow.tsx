@@ -1,5 +1,6 @@
 import { A } from "@solidjs/router";
 import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { Badge } from "@/components/primitives/Badge";
 import { api } from "@/lib/api/client";
 import { subscribeToEvents } from "@/lib/api/realtime";
 import type { Proposal } from "@/lib/api/types";
@@ -72,22 +73,25 @@ export function PendingProposalsRow() {
           client-side, avoiding the server/client DOM structure divergence. */}
       <div aria-live="polite">
         <Show when={pendingCount() > 0}>
-          <div class="px-2 py-2 border-b border-hairline-2" data-testid="pending-proposals-row">
+          <div class="px-3 py-2 border-b border-hairline-2" data-testid="pending-proposals-row">
             <A
               href="/reviewing"
-              class="flex flex-col gap-0.5 px-2 py-1.5 rounded-sm hover:bg-surface-raised focus-ring transition-colors duration-fast ease-mondview"
+              class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-sm hover-surface focus-ring no-underline"
             >
-              <span class="font-sans text-caption text-fg">
-                <span data-testid="pending-count" class="font-medium">
-                  {pendingCount()}
-                </span>{" "}
-                to review
+              <span class="flex items-center gap-2 min-w-0">
+                <span class="i-lucide-inbox icon-sm text-fg-tertiary" aria-hidden="true" />
+                <span class="font-sans text-caption text-fg truncate">To review</span>
               </span>
-              <Show when={conflictedCount() > 0}>
-                <span class="font-sans text-caption text-fg-tertiary">
-                  <span data-testid="conflicted-count">{conflictedCount()}</span> conflicted
-                </span>
-              </Show>
+              <span class="flex items-center gap-1.5 shrink-0">
+                <Badge tone="accent">
+                  <span data-testid="pending-count">{pendingCount()}</span>
+                </Badge>
+                <Show when={conflictedCount() > 0}>
+                  <Badge tone="warning">
+                    <span data-testid="conflicted-count">{conflictedCount()}</span>
+                  </Badge>
+                </Show>
+              </span>
             </A>
           </div>
         </Show>

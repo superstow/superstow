@@ -168,24 +168,23 @@ export function NoteEditor(props: Props) {
   return (
     <div class="flex flex-col gap-4">
       <Show when={state() === "conflict"}>
-        <Card elevation="flat" class="flex items-start gap-3 border border-danger">
-          <span
-            aria-hidden="true"
-            class="i-lucide-triangle-alert w-5 h-5 text-danger shrink-0 mt-0.5"
-          />
-          <div class="flex flex-col gap-2 min-w-0">
-            <p class="font-sans text-body text-fg">
-              This note was changed elsewhere. Reload to see the latest version before editing
-              further.
-            </p>
-            <Button
-              variant="secondary"
-              size="sm"
-              class="self-start"
-              onClick={() => props.onConflictReload?.()}
-            >
-              Reload
-            </Button>
+        <Card elevation="flat" tone="danger" padding="sm">
+          <div class="flex items-start gap-3">
+            <span aria-hidden="true" class="i-lucide-triangle-alert icon-lg text-danger mt-0.5" />
+            <div class="flex flex-col gap-2 min-w-0">
+              <p class="font-sans text-body text-fg">
+                This note was changed elsewhere. Reload to see the latest version before editing
+                further.
+              </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                class="self-start"
+                onClick={() => props.onConflictReload?.()}
+              >
+                Reload
+              </Button>
+            </div>
           </div>
         </Card>
       </Show>
@@ -198,18 +197,15 @@ export function NoteEditor(props: Props) {
         }}
       />
 
-      <Card elevation="flat" class="flex flex-col gap-3">
+      <Card elevation="flat" padding="md">
         <Show when={sectionCount(props.structure) > 0}>
-          <span
-            class="font-sans text-eyebrow text-fg-tertiary uppercase tracking-wider"
-            data-testid="section-count"
-          >
+          <span class="eyebrow-label block mb-3" data-testid="section-count">
             § {sectionCount(props.structure)} sections
           </span>
         </Show>
         <div
           ref={containerRef}
-          class="mondview-editor font-mono text-body text-fg min-h-[12rem] outline-none focus:outline-none"
+          class="mondview-editor font-mono text-body text-fg min-h-[16rem] outline-none focus:outline-none"
           data-testid="note-editor-surface"
         />
       </Card>

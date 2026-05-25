@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { Badge, type BadgeTone } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
@@ -37,10 +38,10 @@ const BADGE_LABEL: Record<DecryptedProposal["badge"], string> = {
   delete: "delete",
 };
 
-const BADGE_TONE: Record<DecryptedProposal["badge"], string> = {
-  new: "bg-accent-soft text-accent",
-  edit: "bg-surface-raised text-fg-secondary",
-  delete: "bg-danger-soft text-danger",
+const BADGE_TONE: Record<DecryptedProposal["badge"], BadgeTone> = {
+  new: "accent",
+  edit: "default",
+  delete: "danger",
 };
 
 export function ProposalCard(props: Props) {
@@ -62,21 +63,20 @@ export function ProposalCard(props: Props) {
   return (
     <Card
       elevation="flat"
-      class="flex flex-col gap-3"
-      classList={{ "ring-1 ring-accent": !!props.selected }}
+      padding="md"
+      tone={props.item.badge === "delete" ? "danger" : "default"}
+      class="gap-3"
+      classList={{ "ring-1 ring-accent shadow-popover": !!props.selected }}
       data-testid="proposal-card"
       data-selected={props.selected ? "true" : undefined}
       onClick={onCardClick}
     >
       <div class="flex items-center justify-between gap-3">
-        <span
-          class={`px-2 py-0.5 rounded-sm font-sans text-caption uppercase tracking-wide ${BADGE_TONE[props.item.badge]}`}
-          data-badge={props.item.badge}
-        >
+        <Badge tone={BADGE_TONE[props.item.badge]} data-badge={props.item.badge}>
           {BADGE_LABEL[props.item.badge]}
-        </span>
+        </Badge>
         <span
-          class="font-sans text-caption text-fg-tertiary"
+          class="font-sans text-caption text-fg-tertiary tabular-nums"
           title={shortDate(props.item.proposal.created_at)}
         >
           {relativeTime(props.item.proposal.created_at)}
@@ -94,13 +94,16 @@ export function ProposalCard(props: Props) {
         <p class="font-sans text-body text-fg line-clamp-2">{props.item.body}</p>
       </Show>
 
-      <p class="font-mono text-caption text-fg-tertiary">
-        from <span class="text-fg-secondary">{props.item.pairingLabel}</span>
+      <div class="flex items-center gap-2 flex-wrap font-mono text-caption text-fg-tertiary">
+        <span class="i-lucide-arrow-up-right icon-xs" aria-hidden="true" />
+        <span>from</span>
+        <span class="text-fg-secondary">{props.item.pairingLabel}</span>
         <Show when={props.item.proposal.target_note_id}>
-          {" · target "}
-          <span class="text-fg-secondary">{props.item.proposal.target_note_id}</span>
+          <span aria-hidden="true">·</span>
+          <span>target</span>
+          <span class="text-fg-secondary truncate">{props.item.proposal.target_note_id}</span>
         </Show>
-      </p>
+      </div>
 
       <Show when={(props.item.proposal.hints?.length ?? 0) > 0}>
         <div class="flex flex-col gap-1.5" data-testid="proposal-hints">

@@ -1,6 +1,6 @@
 import { createSignal, Show } from "solid-js";
+import { Badge, type BadgeTone } from "@/components/primitives/Badge";
 import { Card } from "@/components/primitives/Card";
-import { Eyebrow } from "@/components/primitives/Eyebrow";
 import type { Account } from "@/lib/api/types";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
 
@@ -15,11 +15,11 @@ const STATUS_LABEL: Record<Account["status"], string> = {
   closed: "Closed",
 };
 
-const STATUS_TONE: Record<Account["status"], string> = {
-  active: "text-success",
-  lapsed: "text-fg-secondary",
-  closed_pending: "text-danger",
-  closed: "text-danger",
+const STATUS_TONE: Record<Account["status"], BadgeTone> = {
+  active: "success",
+  lapsed: "default",
+  closed_pending: "danger",
+  closed: "danger",
 };
 
 export function AccountInfoCard(props: Props) {
@@ -36,16 +36,16 @@ export function AccountInfoCard(props: Props) {
   }
 
   return (
-    <Card elevation="flat" class="flex flex-col gap-5">
-      <Eyebrow>Account</Eyebrow>
-
-      <div class="grid grid-cols-[max-content_1fr] gap-x-8 gap-y-3 items-center">
+    <Card elevation="flat" header={<span class="eyebrow-label">Account</span>}>
+      <div class="grid grid-cols-[max-content_1fr] gap-x-8 gap-y-4 items-center">
         <span class="font-sans text-caption text-fg-tertiary">Number</span>
-        <div class="flex items-center gap-3">
-          <code class="font-mono text-ui text-fg select-all">{props.account.account_id}</code>
+        <div class="flex items-center gap-3 min-w-0">
+          <code class="font-mono text-ui text-fg select-all truncate">
+            {props.account.account_id}
+          </code>
           <button
             type="button"
-            class="font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer underline decoration-hairline-1 underline-offset-2"
+            class="font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer underline decoration-hairline-1 underline-offset-2 shrink-0"
             onClick={onCopy}
           >
             {copied() ? "copied ✓" : "copy"}
@@ -53,9 +53,9 @@ export function AccountInfoCard(props: Props) {
         </div>
 
         <span class="font-sans text-caption text-fg-tertiary">Status</span>
-        <span class={`font-sans text-ui ${STATUS_TONE[props.account.status]}`}>
+        <Badge tone={STATUS_TONE[props.account.status]} class="justify-self-start">
           {STATUS_LABEL[props.account.status]}
-        </span>
+        </Badge>
 
         <Show when={props.account.paid_through_at}>
           <span class="font-sans text-caption text-fg-tertiary">Active until</span>

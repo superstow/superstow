@@ -97,12 +97,12 @@ export function ComposerFooter(props: Props) {
         </span>
       </div>
       <div class="flex items-center gap-4">
-        <label class="flex items-center gap-1.5 font-mono text-caption text-fg-tertiary">
+        <label class="flex items-center gap-1.5">
           <span class="sr-only">Wrapper format</span>
           <select
             ref={formatSelect}
             data-testid="composer-wrapper-format"
-            class="bg-transparent font-mono text-caption text-fg-tertiary hover:text-fg cursor-pointer outline-none focus-ring"
+            class="bg-surface-2 border border-hairline-2 rounded-sm px-2 h-7 font-mono text-caption text-fg cursor-pointer outline-none focus-ring transition-colors duration-fast ease-mondview hover:border-hairline-1"
             value={props.wrapperFormat}
             onChange={(e) => props.onWrapperFormatChange(e.currentTarget.value as WrapperFormat)}
           >

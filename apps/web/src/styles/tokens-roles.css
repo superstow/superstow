@@ -13,6 +13,7 @@
   /* ── Surfaces ──────────────────────────────────────────────── */
   --color-bg: initial;
   --color-surface: initial;
+  --color-surface-2: initial;
   --color-surface-raised: initial;
   --color-sidebar-bg: initial;
 
@@ -29,9 +30,26 @@
   /* ── Accent ────────────────────────────────────────────────── */
   --color-accent: initial;
   --color-accent-soft: initial;
+  --color-accent-soft-2: initial;
 
   /* ── Status ────────────────────────────────────────────────── */
   --color-danger: initial;
   --color-danger-soft: initial;
   --color-success: initial;
+  --color-success-soft: initial;
+  --color-warning: initial;
+  --color-warning-soft: initial;
+
+  /* ── Elevation (shadows for floating surfaces) ─────────────── */
+  --shadow-popover: initial;
+  --shadow-modal: initial;
+
+  /* ── Layer stack (z-index) ─────────────────────────────────── */
+  --z-topbar: 30;
+  --z-toast: 40;
+  --z-modal: 50;
+  --z-context-menu: 60;
+
+  /* ── Effects ───────────────────────────────────────────────── */
+  --blur-topbar: 8px;
 }

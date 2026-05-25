@@ -1,4 +1,5 @@
 import { createSignal, onMount } from "solid-js";
+import { Button } from "@/components/primitives/Button";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import type { Frontmatter } from "@/lib/api/types";
@@ -92,50 +93,50 @@ export function ComposerActionRow(props: Props) {
     });
   });
 
-  const btnClass =
-    "font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer underline decoration-hairline-1 underline-offset-2 disabled:opacity-40 disabled:cursor-not-allowed disabled:no-underline";
-
   return (
     <div
-      class="flex items-center gap-5 pt-3 border-t border-hairline-2"
+      class="flex items-center flex-wrap gap-2 pt-3 border-t border-hairline-2"
       data-testid="composer-action-row"
     >
-      <button
-        type="button"
-        class={btnClass}
+      <Button
+        variant="secondary"
+        size="sm"
         disabled={!props.canCopy}
         onClick={onPreview}
         data-testid="composer-preview-button"
       >
+        <span class="i-lucide-eye icon-sm" aria-hidden="true" />
         Preview
-      </button>
-      <button
-        type="button"
-        class={btnClass}
+      </Button>
+      <Button
+        variant="primary"
+        size="sm"
         disabled={!props.canCopy}
         onClick={onCopy}
         data-testid="composer-copy-button"
       >
+        <span class="i-lucide-clipboard-copy icon-sm" aria-hidden="true" />
         Copy
-      </button>
-      <button
-        type="button"
-        class={btnClass}
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
         disabled={!props.canCopy}
         onClick={onCopyWithoutContent}
         data-testid="composer-copy-refs-only-button"
       >
         Copy without content
-      </button>
-      <button
-        type="button"
-        class={btnClass}
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
         disabled={!props.canCopy}
         onClick={onExport}
         data-testid="composer-export-button"
       >
+        <span class="i-lucide-download icon-sm" aria-hidden="true" />
         Export .md
-      </button>
+      </Button>
 
       <Modal
         open={previewOpen()}
@@ -157,22 +158,22 @@ export function ComposerActionRow(props: Props) {
           </section>
         </ModalBody>
         <ModalFooter>
-          <button
-            type="button"
-            class={btnClass}
-            onClick={() => void writeClipboard(previewText(), "Copied")}
-            data-testid="composer-preview-copy"
-          >
-            Copy
-          </button>
-          <button
-            type="button"
-            class={btnClass}
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => setPreviewOpen(false)}
             data-testid="composer-preview-close"
           >
             Close
-          </button>
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => void writeClipboard(previewText(), "Copied")}
+            data-testid="composer-preview-copy"
+          >
+            Copy
+          </Button>
         </ModalFooter>
       </Modal>
 

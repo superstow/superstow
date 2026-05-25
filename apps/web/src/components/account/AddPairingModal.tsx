@@ -140,10 +140,7 @@ export function AddPairingModal(props: Props) {
       <Show when={step() === "name"}>
         <ModalBody>
           <div class="flex flex-col gap-2">
-            <label
-              for="add-pairing-label"
-              class="font-sans text-caption text-fg-tertiary uppercase tracking-wide"
-            >
+            <label for="add-pairing-label" class="eyebrow-label">
               Name this client
             </label>
             <Input
@@ -176,10 +173,7 @@ export function AddPairingModal(props: Props) {
             Enter your passphrase to wrap the content key for <strong>{trimmedLabel()}</strong>.
           </p>
           <div class="flex flex-col gap-2">
-            <label
-              for="add-pairing-passphrase"
-              class="font-sans text-caption text-fg-tertiary uppercase tracking-wide"
-            >
+            <label for="add-pairing-passphrase" class="eyebrow-label">
               Passphrase
             </label>
             <PassphraseInput

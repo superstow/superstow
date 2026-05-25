@@ -42,15 +42,13 @@ export function ShortcutsPanel(props: Props) {
           <For each={grouped()}>
             {(section) => (
               <div class="flex flex-col gap-2" data-testid="shortcuts-section">
-                <h3 class="font-sans text-caption text-fg-tertiary uppercase tracking-wide">
-                  {section.group}
-                </h3>
+                <h3 class="eyebrow-label">{section.group}</h3>
                 <ul class="flex flex-col gap-1 list-none pl-0">
                   <For each={section.defs}>
                     {(def) => (
                       <li class="flex items-center justify-between gap-4">
                         <span class="font-sans text-body text-fg">{def.description}</span>
-                        <kbd class="font-mono text-caption text-fg-secondary px-1.5 py-0.5 border border-hairline-2 rounded-sm bg-surface-raised">
+                        <kbd class="font-mono text-caption text-fg-secondary px-2 py-0.5 border border-hairline-1 rounded-sm bg-surface-2 shadow-[inset_0_-1px_0_var(--hairline-2)]">
                           {displayCombo(def.keys)}
                         </kbd>
                       </li>

@@ -108,7 +108,7 @@ function ModalInner(props: ModalProps) {
   return (
     <Portal>
       <div
-        class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-6"
+        class="fixed inset-0 z-modal bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-6"
         onPointerDown={onBackdropPointerDown}
         data-testid="modal-backdrop"
       >
@@ -118,7 +118,7 @@ function ModalInner(props: ModalProps) {
           aria-modal="true"
           aria-labelledby={props.labelledBy}
           data-state="open"
-          class="bg-surface border border-hairline-2 rounded-md shadow-lg w-full max-w-md p-6 flex flex-col gap-4"
+          class="bg-surface-raised border border-hairline-1 rounded-lg shadow-modal w-full max-w-md p-6 flex flex-col gap-4"
         >
           {props.children}
         </div>
@@ -137,7 +137,7 @@ export function ModalHeader(props: ModalHeaderProps) {
   return (
     <h2
       id={local.id ?? fallbackId}
-      class={`font-serif text-h3 text-fg ${local.class ?? ""}`}
+      class={`font-serif text-h2 text-fg ${local.class ?? ""}`}
       {...rest}
     >
       {local.children}

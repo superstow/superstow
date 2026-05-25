@@ -12,7 +12,7 @@ import {
 } from "solid-js";
 import { createStore } from "solid-js/store";
 import { Card } from "@/components/primitives/Card";
-import { Eyebrow } from "@/components/primitives/Eyebrow";
+import { PageHeader } from "@/components/primitives/PageHeader";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
@@ -608,32 +608,28 @@ export function ReviewingPanel(props: Props) {
   });
 
   return (
-    <div class="mx-auto w-full max-w-3xl px-6 py-12 flex flex-col gap-6">
-      <header class="flex flex-col gap-2">
-        <Eyebrow>Reviewing</Eyebrow>
-        <h1 class="font-serif text-h1 text-fg">{heading()}</h1>
-        <p class="font-sans text-body text-fg-secondary">{subtitle()}</p>
-        {/* Tree-shake gate: `import.meta.env.DEV` is replaced with a
-            literal at build time, so in prod this expression folds to
-            `false && ...` and Rollup eliminates the entire JSX subtree
-            — including the dynamic import statement inside the onClick
-            closure. Using `<Show when={...}>` would NOT achieve this
-            because the JSX children are still evaluated and passed to
-            Show, leaving the import() call site in the bundle graph.
-            See https://vitejs.dev/guide/env-and-mode.html#production-replacement */}
-        {import.meta.env.DEV && !isHistory() && (
-          <button
-            type="button"
-            class="self-start font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer focus-ring rounded-sm border border-dashed border-hairline-2 px-2 py-1"
-            data-testid="dev-emit-proposal"
-            onClick={() => {
-              void import("@/lib/api/mock/handlers").then((mod) => mod.mockEmitProposal());
-            }}
-          >
-            dev: emit proposal
-          </button>
-        )}
-      </header>
+    <div class="mx-auto w-full max-w-3xl px-8 py-12 flex flex-col gap-8">
+      <PageHeader eyebrow="Reviewing" title={heading()} description={subtitle()} />
+      {/* Tree-shake gate: `import.meta.env.DEV` is replaced with a
+          literal at build time, so in prod this expression folds to
+          `false && ...` and Rollup eliminates the entire JSX subtree
+          — including the dynamic import statement inside the onClick
+          closure. Using `<Show when={...}>` would NOT achieve this
+          because the JSX children are still evaluated and passed to
+          Show, leaving the import() call site in the bundle graph.
+          See https://vitejs.dev/guide/env-and-mode.html#production-replacement */}
+      {import.meta.env.DEV && !isHistory() && (
+        <button
+          type="button"
+          class="self-start font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer focus-ring rounded-sm border border-dashed border-hairline-2 px-2 py-1"
+          data-testid="dev-emit-proposal"
+          onClick={() => {
+            void import("@/lib/api/mock/handlers").then((mod) => mod.mockEmitProposal());
+          }}
+        >
+          dev: emit proposal
+        </button>
+      )}
 
       <Show when={!isHistory()}>
         <FilterBar
@@ -650,9 +646,9 @@ export function ReviewingPanel(props: Props) {
         </Match>
 
         <Match when={loadError() === "network"}>
-          <Card elevation="flat" class="flex flex-col gap-2">
+          <Card elevation="flat" tone="danger" padding="md">
             <h2 class="font-serif text-h3 text-fg">Couldn't load proposals.</h2>
-            <p class="font-sans text-body text-fg-secondary">
+            <p class="font-sans text-body text-fg-secondary mt-2">
               Check your connection and refresh the page.
             </p>
           </Card>

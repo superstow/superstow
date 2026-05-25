@@ -36,6 +36,7 @@ export default defineConfig({
     colors: {
       page: "var(--color-bg)",
       surface: "var(--color-surface)",
+      "surface-2": "var(--color-surface-2)",
       "surface-raised": "var(--color-surface-raised)",
       sidebar: "var(--color-sidebar-bg)",
       fg: "var(--color-text)",
@@ -43,9 +44,13 @@ export default defineConfig({
       "fg-tertiary": "var(--color-text-tertiary)",
       accent: "var(--color-accent)",
       "accent-soft": "var(--color-accent-soft)",
+      "accent-soft-2": "var(--color-accent-soft-2)",
       danger: "var(--color-danger)",
       "danger-soft": "var(--color-danger-soft)",
       success: "var(--color-success)",
+      "success-soft": "var(--color-success-soft)",
+      warning: "var(--color-warning)",
+      "warning-soft": "var(--color-warning-soft)",
       // Hairlines are exposed as colors too (for `bg-hairline-N` on dividers
       // and similar). borderColor entries below alias the same values for
       // border-utility ergonomics.
@@ -57,6 +62,16 @@ export default defineConfig({
       "hairline-1": "var(--hairline-1)",
       "hairline-2": "var(--hairline-2)",
       "hairline-3": "var(--hairline-3)",
+    },
+    boxShadow: {
+      popover: "var(--shadow-popover)",
+      modal: "var(--shadow-modal)",
+    },
+    zIndex: {
+      topbar: "var(--z-topbar)",
+      toast: "var(--z-toast)",
+      modal: "var(--z-modal)",
+      "context-menu": "var(--z-context-menu)",
     },
     fontFamily: {
       serif: "var(--font-serif)",
@@ -88,5 +103,20 @@ export default defineConfig({
     /** Reusable focus ring matching :focus-visible from global.css. */
     "focus-ring":
       "focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2",
+    /** Token-aware hover surface for interactive rows/buttons. */
+    "hover-surface": "hover:bg-surface transition-colors duration-fast ease-mondview",
+    /** Compose: a left-aligned interactive row (sidebar items, list entries). */
+    "interactive-row":
+      "flex items-center gap-2 rounded-sm hover-surface focus-ring transition-colors duration-fast ease-mondview",
+    /** Uppercase, tracked, tertiary label used for section eyebrows. */
+    "eyebrow-label": "font-sans text-eyebrow text-fg-tertiary uppercase tracking-wider",
+    /** Frosted, sticky top-of-page chrome. */
+    "topbar-surface":
+      "sticky top-0 z-topbar backdrop-blur-[var(--blur-topbar)] bg-page/92 border-b border-hairline-2",
+    /** Canonical icon sizes — kept centralized to avoid w-3.5/w-4/w-5 drift. */
+    "icon-xs": "w-3 h-3 shrink-0",
+    "icon-sm": "w-3.5 h-3.5 shrink-0",
+    "icon-md": "w-4 h-4 shrink-0",
+    "icon-lg": "w-5 h-5 shrink-0",
   },
 });

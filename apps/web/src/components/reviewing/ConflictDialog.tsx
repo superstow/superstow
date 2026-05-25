@@ -36,12 +36,10 @@ export function ConflictDialog(props: Props) {
         </p>
         <Show when={props.details && props.details.changed_paragraphs.length > 0}>
           <div
-            class="rounded-md border border-hairline-2 bg-surface-raised p-3 flex flex-col gap-2"
+            class="rounded-md border border-hairline-2 bg-surface-2 p-3 flex flex-col gap-2"
             data-testid="conflict-changed-paragraphs"
           >
-            <p class="font-sans text-caption text-fg-tertiary uppercase tracking-wide">
-              Changed paragraphs
-            </p>
+            <p class="eyebrow-label">Changed paragraphs</p>
             <ul class="flex flex-col gap-1 list-none pl-0">
               <For each={props.details?.changed_paragraphs ?? []}>
                 {(paragraph) => (

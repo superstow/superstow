@@ -30,8 +30,8 @@ type Props = {
 };
 
 const TONE_CLASS: Record<NonNullable<ToastItem["tone"]>, string> = {
-  neutral: "border-hairline-1 bg-surface text-fg",
-  danger: "border-danger bg-surface text-fg",
+  neutral: "border-hairline-1 bg-surface-raised text-fg",
+  danger: "border-danger/60 bg-surface-raised text-fg",
 };
 
 /**
@@ -49,7 +49,7 @@ export function ToastStack(props: Props) {
     <Show when={props.toasts.length > 0}>
       <Portal>
         <section
-          class="fixed bottom-6 right-6 z-40 flex flex-col gap-2 max-w-sm"
+          class="fixed bottom-6 right-6 z-toast flex flex-col gap-2 max-w-sm"
           aria-label="Notifications"
           data-testid="toast-stack"
         >
@@ -108,7 +108,7 @@ function ToastView(props: ViewProps) {
 
   return (
     <div
-      class={`border rounded-md px-4 py-3 shadow-md flex items-center gap-4 font-sans text-body ${TONE_CLASS[tone()]}`}
+      class={`border rounded-md px-4 py-3 shadow-popover flex items-center gap-4 font-sans text-body ${TONE_CLASS[tone()]}`}
       data-tone={tone()}
       data-testid="toast"
       role="status"
@@ -135,7 +135,7 @@ function ToastView(props: ViewProps) {
         aria-label="Dismiss"
         onClick={props.onDismiss}
       >
-        <span aria-hidden="true" class="i-lucide-x w-3.5 h-3.5 inline-block" />
+        <span aria-hidden="true" class="i-lucide-x icon-sm inline-block" />
       </button>
     </div>
   );

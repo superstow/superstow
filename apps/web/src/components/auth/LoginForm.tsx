@@ -101,7 +101,7 @@ export function LoginForm(props: Props) {
 
   return (
     <form class="flex flex-col gap-8" onSubmit={onSubmit} noValidate>
-      <header class="flex flex-col gap-3">
+      <header class="flex flex-col gap-2">
         <h2 class="font-serif text-h2 text-fg">Sign in</h2>
         <p class="text-body text-fg-secondary leading-relaxed">
           Enter the account number from your recovery card and the passphrase you chose at signup.
@@ -110,7 +110,7 @@ export function LoginForm(props: Props) {
 
       <div class="flex flex-col gap-5">
         <div class="flex flex-col gap-2">
-          <label for="login-account" class="font-sans text-caption text-fg-secondary">
+          <label for="login-account" class="eyebrow-label">
             Account number
           </label>
           <Input
@@ -129,7 +129,7 @@ export function LoginForm(props: Props) {
         </div>
 
         <div class="flex flex-col gap-2">
-          <label for="login-passphrase" class="font-sans text-caption text-fg-secondary">
+          <label for="login-passphrase" class="eyebrow-label">
             Passphrase
           </label>
           <PassphraseInput

@@ -20,15 +20,19 @@ export function BulkActionBar(props: Props) {
     <Show when={props.count > 0}>
       <Portal>
         <section
-          class="fixed bottom-6 left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 rounded-md border border-hairline-1 bg-surface px-4 py-2 shadow-lg"
+          class="fixed bottom-6 left-1/2 -translate-x-1/2 z-toast flex items-center gap-3 rounded-full border border-hairline-1 bg-surface-raised pl-5 pr-2 py-2 shadow-popover"
           aria-label="Bulk actions"
           data-testid="bulk-action-bar"
         >
-          <span class="font-sans text-caption text-fg-secondary">{props.count} selected</span>
+          <span class="font-sans text-caption text-fg">
+            <span class="font-medium text-fg">{props.count}</span>
+            <span class="text-fg-secondary"> selected</span>
+          </span>
           <Button variant="ghost" size="sm" disabled={props.busy} onClick={props.onClear}>
             Clear
           </Button>
           <Button variant="danger" size="sm" disabled={props.busy} onClick={props.onDiscard}>
+            <span class="i-lucide-trash-2 icon-sm" aria-hidden="true" />
             Discard
           </Button>
         </section>

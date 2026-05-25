@@ -131,16 +131,16 @@ export function NoteReadView(props: Props) {
   });
 
   return (
-    <div class="mx-auto w-full max-w-3xl px-6 py-12 flex flex-col gap-6">
+    <div class="mx-auto w-full max-w-3xl px-8 py-12 flex flex-col gap-6">
       <Switch>
         <Match when={resource.loading}>
           <p class="font-sans text-caption text-fg-tertiary">Loading…</p>
         </Match>
 
         <Match when={readError()?.kind === "not_found"}>
-          <Card elevation="flat" class="flex flex-col gap-3">
+          <Card elevation="flat" tone="warning" padding="md">
             <h2 class="font-serif text-h3 text-fg">Note not found.</h2>
-            <p class="font-sans text-body text-fg-secondary">
+            <p class="font-sans text-body text-fg-secondary mt-2">
               No note with id <code class="font-mono">{props.noteId}</code> exists, or it's been
               deleted.
             </p>
@@ -160,12 +160,12 @@ export function NoteReadView(props: Props) {
         </Match>
 
         <Match when={readError()?.kind === "network"}>
-          <Card elevation="flat" class="flex flex-col gap-3">
+          <Card elevation="flat" tone="danger" padding="md">
             <h2 class="font-serif text-h3 text-fg">Couldn't load this note.</h2>
-            <p class="font-sans text-body text-fg-secondary">
+            <p class="font-sans text-body text-fg-secondary mt-2 mb-4">
               Check your connection and try again.
             </p>
-            <Button variant="secondary" size="sm" class="self-start" onClick={() => refetch()}>
+            <Button variant="secondary" size="sm" onClick={() => refetch()}>
               Try again
             </Button>
           </Card>
@@ -173,7 +173,7 @@ export function NoteReadView(props: Props) {
 
         <Match when={resource()}>
           {(data) => (
-            <article class="flex flex-col gap-4">
+            <article class="flex flex-col gap-6">
               <header class="flex items-center justify-between gap-2">
                 <Eyebrow>{(liveSnapshot() ?? data().snapshot).note_id}</Eyebrow>
                 <Show when={mode() === "read"}>
@@ -183,6 +183,7 @@ export function NoteReadView(props: Props) {
                     onClick={() => setMode("edit")}
                     data-testid="edit-toggle"
                   >
+                    <span class="i-lucide-pencil icon-sm" aria-hidden="true" />
                     Edit
                   </Button>
                 </Show>
@@ -190,7 +191,7 @@ export function NoteReadView(props: Props) {
               <Show
                 when={mode() === "edit"}
                 fallback={
-                  <Card elevation="flat" class="flex flex-col gap-4">
+                  <Card elevation="flat" padding="lg">
                     <Show
                       when={data().body.length > 0}
                       fallback={<p class="italic text-fg-tertiary">(empty)</p>}

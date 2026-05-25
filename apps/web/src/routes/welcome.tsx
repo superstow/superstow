@@ -1,9 +1,11 @@
 import { useNavigate } from "@solidjs/router";
+import { For } from "solid-js";
 import { AppShell } from "@/components/chrome/AppShell";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Divider } from "@/components/primitives/Divider";
+import { PageHeader } from "@/components/primitives/PageHeader";
 import { endSession } from "@/lib/session";
 
 type SurfaceCard = {
@@ -40,31 +42,29 @@ export default function WelcomeRoute() {
 
   return (
     <AppShell onSignOut={signOut} sidebar={<Sidebar />}>
-      <div class="mx-auto w-full max-w-3xl flex flex-col gap-10 px-6 py-16">
-        <header class="flex flex-col gap-3">
-          <h1 class="font-serif text-hero text-fg">Welcome to mondview.</h1>
-          <p class="font-sans text-body text-fg-secondary">
-            Open a note from the sidebar to get started. Here's what you'll find in each part of the
-            app.
-          </p>
-        </header>
+      <div class="mx-auto w-full max-w-3xl flex flex-col gap-12 px-8 py-16">
+        <PageHeader
+          eyebrow="Welcome"
+          title="A calm place for your notes."
+          description="Open a note from the sidebar to get started. Here's what you'll find in each part of the app."
+        />
 
         <div class="grid gap-4">
-          {SURFACES.map((surface) => (
-            <Card elevation="flat" class="flex flex-col gap-2">
-              <span class="font-sans text-eyebrow text-fg-tertiary uppercase tracking-wider">
-                {surface.eyebrow}
-              </span>
-              <h2 class="font-serif text-h3 text-fg">{surface.title}</h2>
-              <p class="font-sans text-body text-fg-secondary">{surface.desc}</p>
-            </Card>
-          ))}
+          <For each={SURFACES}>
+            {(surface) => (
+              <Card elevation="flat" padding="md" class="gap-2">
+                <span class="eyebrow-label">{surface.eyebrow}</span>
+                <h2 class="font-serif text-h3 text-fg">{surface.title}</h2>
+                <p class="font-sans text-body text-fg-secondary">{surface.desc}</p>
+              </Card>
+            )}
+          </For>
         </div>
 
-        <Divider />
+        <Divider weight="default" />
 
         <section class="flex flex-col items-center gap-4 text-center">
-          <p class="font-sans text-body text-fg-secondary">
+          <p class="font-sans text-body text-fg-secondary max-w-md">
             mondview is in preview mode. Writing is paused until you top up.
           </p>
           <Button

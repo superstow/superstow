@@ -73,26 +73,24 @@ export function FilterBar(props: Props) {
   return (
     <Show when={props.open}>
       <div
-        class="rounded-md border border-hairline-2 bg-surface-raised p-3 flex flex-col gap-3"
+        class="rounded-md border border-hairline-2 bg-surface-2 p-4 flex flex-col gap-4"
         data-testid="filter-bar"
       >
         <div class="flex items-center justify-between gap-3">
-          <span class="font-sans text-caption text-fg-tertiary uppercase tracking-wide">
-            Filter
-          </span>
+          <span class="eyebrow-label">Filter</span>
           <button
             type="button"
-            class="font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer focus-ring rounded-sm disabled:opacity-40 disabled:cursor-not-allowed"
+            class="font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer focus-ring rounded-sm px-2 py-0.5 hover-surface disabled:opacity-40 disabled:cursor-not-allowed"
             disabled={!hasAny()}
             onClick={clear}
             data-testid="filter-clear"
           >
-            clear
+            Clear
           </button>
         </div>
 
-        <div class="flex flex-col gap-1">
-          <span class="font-sans text-caption text-fg-tertiary">Source</span>
+        <div class="flex flex-col gap-2">
+          <span class="eyebrow-label">Source</span>
           <div class="flex flex-wrap gap-1.5" data-testid="filter-sources">
             <For each={props.sources}>
               {(source) => (
@@ -106,8 +104,8 @@ export function FilterBar(props: Props) {
           </div>
         </div>
 
-        <div class="flex flex-col gap-1">
-          <span class="font-sans text-caption text-fg-tertiary">Type</span>
+        <div class="flex flex-col gap-2">
+          <span class="eyebrow-label">Type</span>
           <div class="flex flex-wrap gap-1.5" data-testid="filter-badges">
             <For each={BADGE_OPTIONS}>
               {(opt) => (
@@ -121,8 +119,8 @@ export function FilterBar(props: Props) {
           </div>
         </div>
 
-        <div class="flex flex-col gap-1">
-          <span id="filter-sort-label" class="font-sans text-caption text-fg-tertiary">
+        <div class="flex flex-col gap-2">
+          <span id="filter-sort-label" class="eyebrow-label">
             Sort
           </span>
           <div

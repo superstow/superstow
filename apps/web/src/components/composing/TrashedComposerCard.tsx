@@ -43,41 +43,50 @@ export function TrashedComposerCard(props: Props) {
   }
 
   return (
-    <div data-testid="trashed-composer-card">
-      <div class="flex items-center gap-2 mb-4 font-mono text-caption text-fg-tertiary">
+    <div class="flex flex-col gap-6" data-testid="trashed-composer-card">
+      <div class="flex items-center gap-2 font-mono text-caption text-fg-tertiary">
         <span>Composers</span>
         <span aria-hidden="true">/</span>
         <span class="text-fg-secondary">{composerDisplayName(props.meta)}</span>
       </div>
-      <Eyebrow>Trashed</Eyebrow>
-      <h2 class="mt-2 mb-6 font-serif text-h2">{composerDisplayName(props.meta)}</h2>
-      <Card elevation="flat" class="flex flex-col gap-4">
-        <p class="font-sans text-body text-fg">
-          This composer is in the trash. Restore it to edit, or leave it for permanent deletion when
-          the trash is emptied.
-        </p>
-        <div class="flex items-center gap-3">
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={inFlight()}
-            onClick={() => void restore()}
-            data-testid="trashed-composer-restore"
-          >
-            {inFlight() ? "Restoring…" : "Restore"}
-          </Button>
-        </div>
-        <Show when={error()}>
-          {(msg) => (
-            <p
-              role="alert"
-              class="font-sans text-caption text-danger"
-              data-testid="trashed-composer-error"
-            >
-              {msg()}
+      <div class="flex flex-col gap-2">
+        <Eyebrow>Trashed</Eyebrow>
+        <h2 class="font-serif text-h1 line-through decoration-hairline-1 text-fg-secondary">
+          {composerDisplayName(props.meta)}
+        </h2>
+      </div>
+      <Card elevation="flat" tone="warning" padding="md">
+        <div class="flex items-start gap-3">
+          <span aria-hidden="true" class="i-lucide-trash-2 icon-md text-warning mt-0.5" />
+          <div class="flex flex-col gap-4 min-w-0">
+            <p class="font-sans text-body text-fg">
+              This composer is in the trash. Restore it to edit, or leave it for permanent deletion
+              when the trash is emptied.
             </p>
-          )}
-        </Show>
+            <Button
+              variant="primary"
+              size="sm"
+              class="self-start"
+              disabled={inFlight()}
+              onClick={() => void restore()}
+              data-testid="trashed-composer-restore"
+            >
+              <span class="i-lucide-rotate-ccw icon-sm" aria-hidden="true" />
+              {inFlight() ? "Restoring…" : "Restore"}
+            </Button>
+            <Show when={error()}>
+              {(msg) => (
+                <p
+                  role="alert"
+                  class="font-sans text-caption text-danger"
+                  data-testid="trashed-composer-error"
+                >
+                  {msg()}
+                </p>
+              )}
+            </Show>
+          </div>
+        </div>
       </Card>
     </div>
   );

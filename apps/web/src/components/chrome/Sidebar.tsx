@@ -1,4 +1,4 @@
-import { A, useLocation, useNavigate } from "@solidjs/router";
+import { useLocation, useNavigate } from "@solidjs/router";
 import {
   createEffect,
   createMemo,
@@ -12,6 +12,8 @@ import {
 } from "solid-js";
 import { PendingProposalsRow } from "@/components/chrome/PendingProposalsRow";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
+import { ListRow } from "@/components/primitives/ListRow";
+import { SearchInput } from "@/components/primitives/SearchInput";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { NoteMetadata } from "@/lib/api/types";
@@ -47,30 +49,12 @@ type OpenMenu = {
  * `lib/notes/store`), so navigating between signed-in routes doesn't
  * re-fetch; mutations call `refetchNotes()` and every Sidebar
  * instance updates.
- *
- * Context menu surfaces:
- *   • Live note → Rename (inline edit), Delete (two-click → soft).
- *   • Folder    → Rename folder (bulk-rewrites descendant paths).
- *   • Trashed note → Restore, Delete forever (two-click → purge).
  */
 export function Sidebar() {
-  // Per-instance resource so it has an owner and registers against
-  // SolidStart's per-request context (module-scoped createResource
-  // breaks SSR via prepareResource throws). Mutations from anywhere
-  // call refetchNotes() and every mounted Sidebar refetches.
-  //
-  // `enable()` is the SSR-safe gate: the source returns null until
-  // mount fires on the client, so server and client render identical
-  // initial DOM and hydration succeeds.
   const store = createNotesStore();
   const notes = store.resource;
   const allNotes = store.allNotes;
   const liveNotes = store.liveNotes;
-  // `hydrated` stays false on both server and during the client's
-  // initial render. That makes the SSR HTML and the hydrating client
-  // produce byte-identical "Loading…" content (no Switch branching),
-  // which lets hydration complete cleanly. Then onMount flips the
-  // flag and the reactive branches start evaluating.
   const [hydrated, setHydrated] = createSignal(false);
   onMount(() => {
     setHydrated(true);
@@ -179,7 +163,6 @@ export function Sidebar() {
       x = e.clientX;
       y = e.clientY;
     } else {
-      // Keyboard-initiated menu: anchor at the row's bottom-left.
       const el = e.currentTarget as HTMLElement | null;
       const rect = el?.getBoundingClientRect();
       x = rect ? rect.left : 0;
@@ -313,21 +296,19 @@ export function Sidebar() {
 
   return (
     <aside
-      class="w-[--sidebar-width] shrink-0 border-r border-hairline-2 bg-surface flex flex-col"
+      class="w-[--sidebar-width] shrink-0 border-r border-hairline-2 bg-sidebar flex flex-col"
       aria-label="Note explorer"
       data-testid="sidebar"
     >
       <div class="px-4 py-3 border-b border-hairline-2">
-        <span class="font-sans text-eyebrow text-fg-tertiary uppercase tracking-wider">Notes</span>
+        <span class="eyebrow-label">Notes</span>
       </div>
       <div class="px-3 py-2 border-b border-hairline-2">
-        <input
-          type="search"
+        <SearchInput
           placeholder="Search notes…"
           value={searchQuery()}
           onInput={(e) => setSearchQuery(e.currentTarget.value)}
           aria-label="Search notes"
-          class="w-full px-2 py-1 font-sans text-caption bg-surface-2 border border-hairline-2 rounded text-fg-primary placeholder:text-fg-tertiary focus:outline-none focus:ring-1 focus:ring-accent"
         />
       </div>
       <PendingProposalsRow />
@@ -406,16 +387,13 @@ export function Sidebar() {
                   <For each={searchResults()}>
                     {(note) => (
                       <li class="list-none">
-                        <A
+                        <ListRow
+                          as="a"
                           href={`/notes/${note.note_id}`}
-                          class="flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-page focus-ring font-sans text-caption no-underline truncate text-fg-secondary"
-                          classList={{
-                            "text-fg-accent font-medium": activeNoteId() === note.note_id,
-                          }}
-                          aria-current={activeNoteId() === note.note_id ? "page" : undefined}
+                          active={activeNoteId() === note.note_id}
                         >
                           <span class="truncate">{note.path ?? note.note_id}</span>
-                        </A>
+                        </ListRow>
                       </li>
                     )}
                   </For>
@@ -492,8 +470,8 @@ function FolderRow(props: RowProps & { folder: TreeFolder }) {
       <Show
         when={isEditing()}
         fallback={
-          <button
-            type="button"
+          <ListRow
+            depth={props.depth}
             onClick={() => props.onToggleFolder(props.folder.path)}
             onContextMenu={(e) =>
               props.onOpenMenu(e, { kind: "folder", folderPath: props.folder.path })
@@ -503,17 +481,15 @@ function FolderRow(props: RowProps & { folder: TreeFolder }) {
                 props.onOpenMenu(e, { kind: "folder", folderPath: props.folder.path });
               }
             }}
-            class="flex items-center gap-1 w-full px-2 py-1 rounded-sm hover:bg-page focus-ring text-left font-sans text-caption text-fg-secondary"
-            style={{ "padding-left": `${0.5 + props.depth * 0.75}rem` }}
             aria-expanded={expanded()}
             aria-haspopup="menu"
           >
             <span
               aria-hidden="true"
-              class={`w-3.5 h-3.5 shrink-0 ${expanded() ? "i-lucide-chevron-down" : "i-lucide-chevron-right"}`}
+              class={`icon-sm ${expanded() ? "i-lucide-chevron-down" : "i-lucide-chevron-right"}`}
             />
             <span class="truncate">{props.folder.name}</span>
-          </button>
+          </ListRow>
         }
       >
         <RenameInput
@@ -553,8 +529,14 @@ function NoteRow(props: NoteRowProps) {
       <Show
         when={props.editing}
         fallback={
-          <A
+          <ListRow
+            as="a"
+            // Notes nest one level deeper than their parent folder to give the
+            // tree its visual rhythm; the +1 lives here so callers stay simple.
+            depth={props.depth + 1}
             href={`/notes/${props.leaf.note_id}`}
+            tone={props.inTrash ? "trashed" : "secondary"}
+            active={props.active}
             onContextMenu={(e) =>
               props.onOpenMenu(e, {
                 kind: "note",
@@ -574,17 +556,9 @@ function NoteRow(props: NoteRowProps) {
               }
             }}
             aria-haspopup="menu"
-            class="flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-page focus-ring font-sans text-caption no-underline truncate"
-            style={{ "padding-left": `${1.25 + props.depth * 0.75}rem` }}
-            classList={{
-              "text-fg-accent font-medium": props.active,
-              "text-fg-secondary": !props.active && !props.inTrash,
-              "text-fg-tertiary line-through": props.inTrash,
-            }}
-            aria-current={props.active ? "page" : undefined}
           >
             <span class="truncate">{props.leaf.name}</span>
-          </A>
+          </ListRow>
         }
       >
         <RenameInput
@@ -618,31 +592,30 @@ function ComposersFolder(props: {
 }) {
   const expanded = () => !props.collapsed;
   return (
-    <li class="mb-2 pb-2 border-b border-hairline-2 list-none" data-testid="composers-group">
-      <div class="flex items-center">
-        <button
-          type="button"
+    <li class="mb-2 pb-2 border-b border-hairline-3 list-none" data-testid="composers-group">
+      <div class="flex items-center gap-1">
+        <ListRow
+          class="flex-1"
           onClick={props.onToggle}
-          class="flex items-center gap-1 flex-1 px-2 py-1 rounded-sm hover:bg-page focus-ring text-left font-sans text-caption text-fg-secondary"
           aria-expanded={expanded()}
           data-testid="composers-folder"
         >
           <span
             aria-hidden="true"
-            class={`w-3.5 h-3.5 shrink-0 ${expanded() ? "i-lucide-chevron-down" : "i-lucide-chevron-right"}`}
+            class={`icon-sm ${expanded() ? "i-lucide-chevron-down" : "i-lucide-chevron-right"}`}
           />
-          <span aria-hidden="true" class="i-lucide-square-pen w-3.5 h-3.5 shrink-0" />
+          <span aria-hidden="true" class="i-lucide-square-pen icon-sm" />
           <span class="truncate">Composers ({props.items.length})</span>
-        </button>
+        </ListRow>
         <button
           type="button"
           onClick={props.onCreate}
           disabled={props.creating}
           aria-label="New composer"
-          class="flex items-center justify-center w-7 h-7 rounded-sm text-fg-tertiary hover:text-fg hover:bg-page focus-ring disabled:opacity-50"
+          class="flex items-center justify-center w-7 h-7 rounded-sm text-fg-tertiary hover:text-fg hover-surface focus-ring disabled:opacity-50"
           data-testid="new-composer-button"
         >
-          <span aria-hidden="true" class="i-lucide-plus w-3.5 h-3.5" />
+          <span aria-hidden="true" class="i-lucide-plus icon-sm" />
         </button>
       </div>
       <Show when={expanded()}>
@@ -650,7 +623,7 @@ function ComposersFolder(props: {
           <Show
             when={props.items.length > 0}
             fallback={
-              <li class="px-2 py-1 font-sans text-caption text-fg-tertiary italic list-none">
+              <li class="px-2 py-1 pl-7 font-sans text-caption text-fg-tertiary italic list-none">
                 No composers yet.
               </li>
             }
@@ -668,18 +641,15 @@ function ComposersFolder(props: {
 function ComposerRow(props: { leaf: TreeLeaf; active: boolean }) {
   return (
     <li class="list-none">
-      <A
+      <ListRow
+        as="a"
         href={`/composing/${props.leaf.note_id}`}
-        class="flex items-center gap-1 px-2 py-1 pl-7 rounded-sm hover:bg-page focus-ring font-sans text-caption no-underline truncate"
-        classList={{
-          "text-fg-accent font-medium": props.active,
-          "text-fg-secondary": !props.active,
-        }}
-        aria-current={props.active ? "page" : undefined}
+        depth={1}
+        active={props.active}
         data-testid="composer-row"
       >
         <span class="truncate">{props.leaf.name}</span>
-      </A>
+      </ListRow>
     </li>
   );
 }
@@ -693,21 +663,20 @@ function TrashFolder(props: {
 }) {
   const expanded = () => !props.collapsed;
   return (
-    <li class="mt-4 pt-2 border-t border-hairline-2">
-      <button
-        type="button"
+    <li class="mt-4 pt-2 border-t border-hairline-3 list-none">
+      <ListRow
+        tone="tertiary"
         onClick={props.onToggle}
-        class="flex items-center gap-1 w-full px-2 py-1 rounded-sm hover:bg-page focus-ring text-left font-sans text-caption text-fg-tertiary"
         aria-expanded={expanded()}
         data-testid="trash-folder"
       >
         <span
           aria-hidden="true"
-          class={`w-3.5 h-3.5 shrink-0 ${expanded() ? "i-lucide-chevron-down" : "i-lucide-chevron-right"}`}
+          class={`icon-sm ${expanded() ? "i-lucide-chevron-down" : "i-lucide-chevron-right"}`}
         />
-        <span aria-hidden="true" class="i-lucide-trash-2 w-3.5 h-3.5 shrink-0" />
+        <span aria-hidden="true" class="i-lucide-trash-2 icon-sm" />
         <span class="truncate">Trash ({props.items.length})</span>
-      </button>
+      </ListRow>
       <Show when={expanded()}>
         <ul class="flex flex-col gap-0.5 list-none pl-0">
           <For each={props.items}>
@@ -762,8 +731,13 @@ function RenameInput(props: {
       onInput={(e) => setValue(e.currentTarget.value)}
       onBlur={() => props.onCancel()}
       onKeyDown={onKeyDown}
-      class="w-full px-2 py-1 font-sans text-caption bg-page border border-hairline-2 rounded-sm focus-ring outline-none"
-      style={{ "padding-left": `${0.5 + props.depth * 0.75}rem` }}
+      // Mirror ListRow's padding-left calc so the rename input lines up with
+      // the row it replaced (otherwise the text jumps by 4–12px at edit time).
+      style={{
+        "--depth": String(props.depth),
+        "padding-left": "calc(0.5rem + var(--depth, 0) * 0.75rem)",
+      }}
+      class="w-full pr-2 py-1 font-sans text-caption bg-surface-2 border border-hairline-2 rounded-sm focus-ring outline-none"
       aria-label="Rename"
       data-testid="rename-input"
     />

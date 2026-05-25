@@ -1,31 +1,74 @@
-import { type JSX, splitProps } from "solid-js";
+import { type JSX, Show, splitProps } from "solid-js";
 import { cva } from "@/lib/variants";
 
 export type CardElevation = "flat" | "raised";
+export type CardPadding = "none" | "sm" | "md" | "lg";
+export type CardTone = "default" | "danger" | "warning" | "accent";
 
 type CardProps = {
   elevation?: CardElevation;
+  padding?: CardPadding;
+  tone?: CardTone;
+  /** Optional pre-rendered header — sits above the body with a hairline. */
+  header?: JSX.Element;
+  /** Optional pre-rendered footer — sits below the body with a hairline. */
+  footer?: JSX.Element;
 } & JSX.HTMLAttributes<HTMLDivElement>;
 
-const cardClass = cva("border rounded-md p-6", {
+const cardClass = cva("border rounded-md flex flex-col", {
   variants: {
     elevation: {
       flat: "bg-surface border-hairline-2",
       raised: "bg-surface-raised border-hairline-1",
     },
+    tone: {
+      default: "",
+      danger: "border-danger/40",
+      warning: "border-warning/40",
+      accent: "border-accent/40",
+    },
   },
-  defaults: { elevation: "flat" },
+  defaults: { elevation: "flat", tone: "default" },
 });
 
+const paddingMap: Record<CardPadding, string> = {
+  none: "p-0",
+  sm: "p-4",
+  md: "p-6",
+  lg: "p-8",
+};
+
 export function Card(props: CardProps) {
-  const [local, rest] = splitProps(props, ["elevation", "class", "children"]);
+  const [local, rest] = splitProps(props, [
+    "elevation",
+    "padding",
+    "tone",
+    "header",
+    "footer",
+    "class",
+    "children",
+  ]);
+  const padding = (): CardPadding => local.padding ?? "md";
+  const bodyPad = () => paddingMap[padding()];
+  const hasFraming = () => local.header !== undefined || local.footer !== undefined;
   return (
     <div
       data-elevation={local.elevation ?? "flat"}
-      class={`${cardClass({ elevation: local.elevation })} ${local.class ?? ""}`}
+      data-tone={local.tone ?? "default"}
+      class={`${cardClass({ elevation: local.elevation, tone: local.tone })} ${
+        hasFraming() ? "" : bodyPad()
+      } ${local.class ?? ""}`}
       {...rest}
     >
-      {local.children}
+      <Show when={local.header}>
+        <div class={`${bodyPad()} border-b border-hairline-2`}>{local.header}</div>
+      </Show>
+      <Show when={hasFraming()} fallback={local.children}>
+        <div class={bodyPad()}>{local.children}</div>
+      </Show>
+      <Show when={local.footer}>
+        <div class={`${bodyPad()} border-t border-hairline-2`}>{local.footer}</div>
+      </Show>
     </div>
   );
 }

@@ -90,15 +90,15 @@ export function EditFirstPanel(props: Props) {
 
   return (
     <div
-      class="flex flex-col gap-3 pt-3 mt-3 border-t border-hairline-3"
+      class="flex flex-col gap-4 pt-4 mt-3 border-t-2 border-accent"
       data-testid="edit-first-panel"
     >
+      <div class="-mt-4 self-start bg-accent-soft-2 text-accent px-2 py-0.5 rounded-b-sm font-mono text-eyebrow uppercase tracking-wider">
+        Editing before accept
+      </div>
       <Show when={isNew()}>
-        <div class="flex flex-col gap-1">
-          <label
-            for="edit-first-path-input"
-            class="font-sans text-caption text-fg-tertiary uppercase tracking-wide"
-          >
+        <div class="flex flex-col gap-1.5">
+          <label for="edit-first-path-input" class="eyebrow-label">
             Destination path
           </label>
           <Input
@@ -140,16 +140,13 @@ export function EditFirstPanel(props: Props) {
         </Show>
       </Show>
 
-      <div class="flex flex-col gap-1">
-        <label
-          for="edit-first-body-input"
-          class="font-sans text-caption text-fg-tertiary uppercase tracking-wide"
-        >
+      <div class="flex flex-col gap-1.5">
+        <label for="edit-first-body-input" class="eyebrow-label">
           Body
         </label>
         <textarea
           id="edit-first-body-input"
-          class="font-mono text-caption bg-transparent border border-hairline-2 hover:border-hairline-1 focus:border-accent focus:outline-none rounded-sm px-3 py-2 min-h-32 w-full resize-y"
+          class="font-mono text-caption bg-surface-2 text-fg border border-hairline-2 hover:border-hairline-1 focus:border-accent focus:outline-none rounded-sm px-3 py-2 min-h-32 w-full resize-y transition-colors duration-fast ease-mondview"
           rows={6}
           spellcheck={false}
           value={editedBody()}

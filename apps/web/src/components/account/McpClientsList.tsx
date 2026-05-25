@@ -1,7 +1,6 @@
 import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { Eyebrow } from "@/components/primitives/Eyebrow";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { McpPairing } from "@/lib/api/types";
@@ -61,9 +60,18 @@ export function McpClientsList(props: Props) {
 
   return (
     <>
-      <Card elevation="flat" class="flex flex-col gap-5">
-        <Eyebrow>MCP clients</Eyebrow>
-
+      <Card
+        elevation="flat"
+        header={
+          <div class="flex items-center justify-between gap-3">
+            <span class="eyebrow-label">MCP clients</span>
+            <Button variant="secondary" size="sm" onClick={() => setAddOpen(true)}>
+              <span class="i-lucide-plus icon-sm" aria-hidden="true" />
+              Add MCP client
+            </Button>
+          </div>
+        }
+      >
         <Show
           when={!pairings.loading}
           fallback={<p class="font-sans text-caption text-fg-tertiary">Loading…</p>}
@@ -78,10 +86,10 @@ export function McpClientsList(props: Props) {
                 <p class="font-sans text-body text-fg-secondary">No MCP clients paired yet.</p>
               }
             >
-              <ul class="flex flex-col gap-3 list-none pl-0">
+              <ul class="flex flex-col list-none pl-0">
                 <For each={activePairings()}>
                   {(pairing) => (
-                    <li class="flex items-center justify-between gap-4 py-2 border-b border-hairline-3 last:border-b-0">
+                    <li class="flex items-center justify-between gap-4 py-3 border-b border-hairline-3 last:border-b-0">
                       <div class="flex flex-col gap-1 min-w-0">
                         <span class="font-sans text-ui text-fg truncate">{pairing.label}</span>
                         <span class="font-sans text-caption text-fg-tertiary">
@@ -114,14 +122,10 @@ export function McpClientsList(props: Props) {
         </Show>
 
         <Show when={error()}>
-          <p class="font-sans text-caption text-danger" role="alert">
+          <p class="font-sans text-caption text-danger pt-3" role="alert">
             {error()}
           </p>
         </Show>
-
-        <Button variant="secondary" size="md" class="self-start" onClick={() => setAddOpen(true)}>
-          Add MCP client
-        </Button>
       </Card>
 
       <AddPairingModal

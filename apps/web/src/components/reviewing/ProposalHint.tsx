@@ -26,23 +26,23 @@ export function ProposalHint(props: Props) {
 
   return (
     <div
-      class="rounded-md border border-hairline-2 bg-surface-raised px-3 py-2 flex flex-col gap-1"
+      class="rounded-md border border-warning/30 bg-warning-soft px-3 py-2 flex flex-col gap-1"
       data-testid="proposal-hint"
       data-kind={props.hint.kind}
     >
       <button
         type="button"
-        class="flex items-center justify-between gap-2 text-left font-sans text-caption text-fg-secondary hover:text-fg cursor-pointer focus-ring rounded-sm"
+        class="flex items-center justify-between gap-2 text-left font-sans text-caption text-fg hover:text-fg cursor-pointer focus-ring rounded-sm"
         aria-expanded={expanded() ? "true" : "false"}
         onClick={() => setExpanded((v) => !v)}
       >
         <span class="flex items-center gap-2">
-          <span aria-hidden="true" class="i-lucide-info w-3.5 h-3.5 shrink-0 text-fg-tertiary" />
+          <span aria-hidden="true" class="i-lucide-triangle-alert icon-sm text-warning" />
           <span>{label()}</span>
         </span>
         <span
           aria-hidden="true"
-          class={`${expanded() ? "i-lucide-chevron-down" : "i-lucide-chevron-right"} w-3.5 h-3.5 shrink-0 text-fg-tertiary`}
+          class={`${expanded() ? "i-lucide-chevron-down" : "i-lucide-chevron-right"} icon-sm text-fg-tertiary`}
         />
       </button>
 

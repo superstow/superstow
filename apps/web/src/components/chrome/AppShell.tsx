@@ -1,5 +1,6 @@
 import { A } from "@solidjs/router";
 import { type JSX, Show } from "solid-js";
+import { Topbar } from "@/components/chrome/Topbar";
 import { Button } from "@/components/primitives/Button";
 import { Wordmark } from "@/components/primitives/Wordmark";
 
@@ -22,9 +23,8 @@ type Props = {
 };
 
 /**
- * Minimal app shell — topbar + content slot. The drafting surface will
- * extend this with the sidebar/explorer; for now the content area is
- * whatever the surface puts in `children`.
+ * Minimal app shell — frosted topbar + content slot. The drafting surface
+ * extends this with a sidebar (note explorer); auth screens pass none.
  *
  * Wordmark links home. When `authed`, the topbar also surfaces an
  * account-shortcut icon (client-side nav so the in-memory bearer
@@ -41,27 +41,29 @@ export function AppShell(props: Props) {
 
   return (
     <div class="min-h-screen flex flex-col bg-page">
-      <header class="flex items-center justify-between px-6 py-4 border-b border-hairline-2">
-        <A href="/" class="flex items-center gap-2 focus-ring rounded-sm">
-          <Wordmark size={22} />
-        </A>
-        <Show when={authed()}>
-          <div class="flex items-center gap-2">
+      <Topbar
+        leading={
+          <A href="/" class="inline-flex items-center gap-2 focus-ring rounded-sm no-underline">
+            <Wordmark size="md" />
+          </A>
+        }
+        trailing={
+          <Show when={authed()}>
             <A
               href="/account"
               aria-label="Account"
-              class="flex items-center justify-center w-9 h-9 rounded-md text-fg-secondary hover:text-fg hover:bg-surface focus-ring transition-colors duration-fast ease-mondview"
+              class="inline-flex items-center justify-center w-9 h-9 rounded-md text-fg-secondary hover-surface hover:text-fg focus-ring no-underline"
             >
-              <span class="i-lucide-circle-user w-5 h-5" aria-hidden="true" />
+              <span class="i-lucide-circle-user icon-lg" aria-hidden="true" />
             </A>
             <Show when={props.onSignOut}>
               <Button variant="ghost" size="sm" onClick={props.onSignOut}>
                 Sign out
               </Button>
             </Show>
-          </div>
-        </Show>
-      </header>
+          </Show>
+        }
+      />
       <Show when={sidebar} fallback={<main class="flex-1">{props.children}</main>}>
         <div class="flex-1 flex min-h-0">
           {sidebar}

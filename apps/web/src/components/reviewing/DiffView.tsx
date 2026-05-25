@@ -10,8 +10,8 @@ type Props = {
 
 const LINE_CLASS = {
   equal: "text-fg-secondary",
-  removed: "text-danger bg-danger-soft",
-  added: "text-success bg-accent-soft",
+  removed: "text-fg-tertiary bg-danger-soft line-through decoration-danger/60",
+  added: "text-success bg-success-soft",
 } as const;
 
 const LINE_PREFIX = {
@@ -31,7 +31,7 @@ export function DiffView(props: Props) {
   const ops = createMemo(() => diffLines(props.before, props.after));
   return (
     <pre
-      class="font-mono text-caption leading-snug whitespace-pre-wrap rounded-md border border-hairline-3 bg-surface-raised p-3 overflow-x-auto"
+      class="font-mono text-caption leading-snug whitespace-pre-wrap rounded-md border border-hairline-2 bg-surface-2 p-3 overflow-x-auto m-0"
       data-testid="diff-view"
     >
       <For each={ops()}>
