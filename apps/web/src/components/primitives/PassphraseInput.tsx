@@ -35,16 +35,20 @@ export function PassphraseInput(props: PassphraseInputProps) {
         invalid={local.invalid}
         autocomplete={rest.autocomplete ?? "current-password"}
         spellcheck={false}
+        class="pr-10"
         {...rest}
       />
       <button
         type="button"
-        class="absolute right-3 top-1/2 -translate-y-1/2 font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer"
+        class="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center p-1.5 rounded-sm bg-transparent border-none text-fg-tertiary hover:text-fg transition-colors duration-fast ease-mondview cursor-pointer focus-ring"
         onClick={() => setVisible(!visible())}
         aria-label={visible() ? "Hide passphrase" : "Show passphrase"}
         aria-pressed={visible()}
       >
-        {visible() ? "hide" : "show"}
+        <span
+          aria-hidden="true"
+          class={`${visible() ? "i-lucide-eye-off" : "i-lucide-eye"} w-4 h-4`}
+        />
       </button>
     </div>
   );

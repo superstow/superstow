@@ -20,6 +20,18 @@ import { defineConfig, presetIcons, presetWind3 } from "unocss";
  */
 
 export default defineConfig({
+  preflights: [
+    {
+      // presetWind3 (Tailwind v4-based) expects the browser to have
+      // `border-style: solid` as the default so that `border` utilities only
+      // need to set the width. Without this, `border` renders nothing because
+      // border-style stays at its initial value `none`.
+      // Using `border: 0 solid` matches Tailwind v4's own preflight exactly:
+      // width=0 so no border shows by default, style=solid so adding any
+      // border-width utility (e.g. `border`) immediately shows the border.
+      getCSS: () => `*, *::before, *::after { border: 0 solid; }`,
+    },
+  ],
   presets: [
     presetWind3(),
     presetIcons({
@@ -67,6 +79,14 @@ export default defineConfig({
       popover: "var(--shadow-popover)",
       modal: "var(--shadow-modal)",
     },
+    borderRadius: {
+      sm: "var(--radius-sm)",
+      md: "var(--radius-md)",
+      lg: "var(--radius-lg)",
+      // keep full/none pass-through for pill shapes
+      full: "9999px",
+      none: "0px",
+    },
     zIndex: {
       topbar: "var(--z-topbar)",
       toast: "var(--z-toast)",
@@ -113,6 +133,19 @@ export default defineConfig({
     /** Frosted, sticky top-of-page chrome. */
     "topbar-surface":
       "sticky top-0 z-topbar backdrop-blur-[var(--blur-topbar)] bg-page/92 border-b border-hairline-2",
+    /**
+     * Shared chrome for every Button variant: layout, font, transitions, focus ring,
+     * disabled states. Used as a single scannable token to avoid template-literal
+     * class-string interpolation which UnoCSS cannot statically extract.
+     */
+    "btn-base":
+      "inline-flex items-center justify-center gap-2 font-sans leading-none border border-solid rounded-md transition-colors duration-fast ease-mondview cursor-pointer focus-ring disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap",
+    /** Inset hairline used for the selected pill in `SegmentedControl`. */
+    "shadow-seg-on": "shadow-[inset_0_0_0_1px_var(--hairline-2)]",
+    /** Showcase chrome — mono · accent · letter-tracked, used for spec headings on `/_design`. */
+    "spec-name": "font-mono text-caption text-accent tracking-wide",
+    /** Showcase chrome — mono · tertiary · 11px caption for token-row legends. */
+    "spec-cap": "font-mono text-[11px] text-fg-tertiary tracking-wider",
     /** Canonical icon sizes — kept centralized to avoid w-3.5/w-4/w-5 drift. */
     "icon-xs": "w-3 h-3 shrink-0",
     "icon-sm": "w-3.5 h-3.5 shrink-0",

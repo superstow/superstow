@@ -65,8 +65,8 @@ export function ContextMenu(props: Props) {
     if (btns.length === 0) return;
     const active = document.activeElement;
     const idx = active instanceof HTMLButtonElement ? btns.indexOf(active) : -1;
-    const next = btns[((idx === -1 ? 0 : idx) + delta + btns.length) % btns.length]!;
-    next.focus();
+    const next = btns[((idx === -1 ? 0 : idx) + delta + btns.length) % btns.length];
+    next?.focus();
   }
 
   function onPointerDownOutside(e: PointerEvent) {
@@ -118,7 +118,7 @@ export function ContextMenu(props: Props) {
               role="menuitem"
               disabled={item.disabled}
               onClick={() => activate(item)}
-              class="flex items-center gap-2 w-full px-3 py-1.5 font-sans text-caption text-left transition-colors duration-fast ease-mondview disabled:opacity-50 disabled:cursor-not-allowed enabled:hover:bg-surface focus:outline-none focus:bg-surface"
+              class="flex items-center gap-2 w-full px-3 py-1.5 font-sans text-caption text-left rounded-sm transition-colors duration-fast ease-mondview disabled:opacity-50 disabled:cursor-not-allowed enabled:hover:bg-accent-soft focus:outline-none focus:bg-accent-soft focus-ring"
               classList={{
                 "text-danger": !!item.danger,
                 "text-fg": !item.danger,

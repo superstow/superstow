@@ -8,7 +8,7 @@ type BadgeProps = {
 } & JSX.HTMLAttributes<HTMLSpanElement>;
 
 const badgeClass = cva(
-  "inline-flex items-center font-mono text-eyebrow uppercase tracking-wider px-1.5 py-px rounded-sm border",
+  "inline-flex items-center font-mono text-[0.625rem] leading-[1.6] uppercase tracking-wider px-[7px] py-[2px] rounded-[3px] border",
   {
     variants: {
       tone: {
@@ -17,8 +17,7 @@ const badgeClass = cva(
         success: "border-transparent bg-success-soft text-success",
         danger: "border-transparent bg-danger-soft text-danger",
         warning: "border-transparent bg-warning-soft text-warning",
-        optional:
-          "border-hairline-2 border-dashed text-fg-tertiary bg-transparent italic normal-case",
+        optional: "border-hairline-2 border-dashed text-fg-tertiary bg-transparent italic",
       },
     },
     defaults: { tone: "default" },

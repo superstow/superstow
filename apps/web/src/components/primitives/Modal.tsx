@@ -1,5 +1,6 @@
 import { createUniqueId, type JSX, onCleanup, onMount, Show, splitProps } from "solid-js";
 import { Portal } from "solid-js/web";
+import { ModalCloseButton } from "./ModalCloseButton";
 
 type ModalProps = {
   open: boolean;
@@ -57,8 +58,9 @@ function ModalInner(props: ModalProps) {
         e.preventDefault();
         return;
       }
-      const first = focusables[0]!;
-      const last = focusables[focusables.length - 1]!;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!first || !last) return;
       const active = document.activeElement as HTMLElement | null;
       if (e.shiftKey && active === first) {
         e.preventDefault();
@@ -118,8 +120,11 @@ function ModalInner(props: ModalProps) {
           aria-modal="true"
           aria-labelledby={props.labelledBy}
           data-state="open"
-          class="bg-surface-raised border border-hairline-1 rounded-lg shadow-modal w-full max-w-md p-6 flex flex-col gap-4"
+          class="relative bg-surface-raised border border-hairline-1 rounded-lg shadow-modal w-full max-w-md p-6 flex flex-col gap-4"
         >
+          <Show when={dismissible()}>
+            <ModalCloseButton onClick={() => props.onClose()} data-modal-skip="" />
+          </Show>
           {props.children}
         </div>
       </div>

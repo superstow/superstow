@@ -15,7 +15,7 @@ type CardProps = {
   footer?: JSX.Element;
 } & JSX.HTMLAttributes<HTMLDivElement>;
 
-const cardClass = cva("border rounded-md flex flex-col", {
+const cardClass = cva("border rounded-md flex flex-col overflow-hidden", {
   variants: {
     elevation: {
       flat: "bg-surface border-hairline-2",
@@ -23,9 +23,9 @@ const cardClass = cva("border rounded-md flex flex-col", {
     },
     tone: {
       default: "",
-      danger: "border-danger/40",
-      warning: "border-warning/40",
-      accent: "border-accent/40",
+      danger: "border-t-2 border-t-danger",
+      warning: "border-t-2 border-t-warning",
+      accent: "border-t-2 border-t-accent",
     },
   },
   defaults: { elevation: "flat", tone: "default" },

@@ -20,26 +20,28 @@ type Props = {
  * pairing so every screen lines up on the same baseline.
  */
 export function PageHeader(props: Props) {
+  const Tag = (): "h1" | "h2" => props.as ?? "h1";
   const titleClass = () =>
-    props.as === "h2" ? "font-serif text-h2 text-fg" : "font-serif text-h1 text-fg";
+    Tag() === "h2"
+      ? "font-serif font-normal text-h2 text-fg m-0"
+      : "font-serif font-normal text-h1 text-fg m-0";
   return (
-    <header
-      class={`flex items-start justify-between gap-6 ${props.class ?? ""}`}
-      data-component="page-header"
-    >
-      <div class="flex flex-col gap-2 min-w-0">
-        <Show when={props.eyebrow}>
-          <span class="eyebrow-label">{props.eyebrow}</span>
-        </Show>
-        <Show when={props.as === "h2"} fallback={<h1 class={titleClass()}>{props.title}</h1>}>
+    <header class={`w-full ${props.class ?? ""}`} data-component="page-header">
+      <Show when={props.eyebrow}>
+        <span class="eyebrow-label">{props.eyebrow}</span>
+      </Show>
+      <div class="flex items-end justify-between gap-4 mt-2">
+        <Show when={Tag() === "h2"} fallback={<h1 class={titleClass()}>{props.title}</h1>}>
           <h2 class={titleClass()}>{props.title}</h2>
         </Show>
-        <Show when={props.description}>
-          <p class="font-sans text-body text-fg-secondary">{props.description}</p>
+        <Show when={props.actions}>
+          <div class="flex items-center gap-2 shrink-0 pb-0.5">{props.actions}</div>
         </Show>
       </div>
-      <Show when={props.actions}>
-        <div class="flex items-center gap-2 shrink-0">{props.actions}</div>
+      <Show when={props.description}>
+        <p class="font-sans text-caption text-fg-tertiary max-w-[520px] leading-[1.5] mt-2 mb-0">
+          {props.description}
+        </p>
       </Show>
     </header>
   );

@@ -3,13 +3,19 @@ import { createSignal, For, onMount, Show } from "solid-js";
 import { Badge } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
+import type { ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { Divider } from "@/components/primitives/Divider";
-import { Eyebrow } from "@/components/primitives/Eyebrow";
+import { DividerLabelled } from "@/components/primitives/DividerLabelled";
+import { FieldHint } from "@/components/primitives/FieldHint";
 import { Input } from "@/components/primitives/Input";
 import { ListRow } from "@/components/primitives/ListRow";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 import { PageHeader } from "@/components/primitives/PageHeader";
+import { PassphraseInput } from "@/components/primitives/PassphraseInput";
+import { SaveStatus } from "@/components/primitives/SaveStatus";
 import { SearchInput } from "@/components/primitives/SearchInput";
 import { SegmentedControl } from "@/components/primitives/SegmentedControl";
+import { type ToastItem, ToastStack } from "@/components/primitives/Toast";
 import { Toggle } from "@/components/primitives/Toggle";
 import { Wordmark } from "@/components/primitives/Wordmark";
 import { applyTheme, getThemePreference, THEMES, type ThemeId } from "@/lib/theme";
@@ -48,19 +54,6 @@ const TYPE_SAMPLES: Array<{ token: string; sample: string; family: string }> = [
   { token: "--type-eyebrow", sample: "Eyebrow label", family: "sans" },
   { token: "--type-code", sample: "const accent = '#7a92c4';", family: "mono" },
 ];
-
-const SPACE_TOKENS = [
-  "--space-1",
-  "--space-2",
-  "--space-3",
-  "--space-4",
-  "--space-6",
-  "--space-8",
-  "--space-12",
-  "--space-16",
-  "--space-24",
-  "--space-32",
-] as const;
 
 const RADIUS_TOKENS = ["--radius-sm", "--radius-md", "--radius-lg"] as const;
 
@@ -114,6 +107,30 @@ function DesignPage() {
   const [segValue, setSegValue] = createSignal<"first" | "second" | "third">("second");
   const [toggleA, setToggleA] = createSignal(true);
   const [toggleB, setToggleB] = createSignal(false);
+  const [passphrase, setPassphrase] = createSignal("correct-horse-battery");
+  const [passphraseRevealed, setPassphraseRevealed] = createSignal("correct-horse-battery");
+  const [modalOpen, setModalOpen] = createSignal(false);
+
+  const showcaseToasts: ReadonlyArray<ToastItem> = [
+    {
+      id: "info",
+      message: "Copied to clipboard · ~4,218 tokens",
+      tone: "neutral",
+      durationMs: Infinity,
+    },
+    {
+      id: "err",
+      message: "Decryption failed — this note could not be opened.",
+      tone: "danger",
+      durationMs: Infinity,
+    },
+  ];
+
+  const menuItems: ReadonlyArray<ContextMenuItem> = [
+    { label: "Rename", icon: "i-lucide-pencil", onSelect: () => {} },
+    { label: "Duplicate", icon: "i-lucide-copy", onSelect: () => {} },
+    { label: "Move to trash", icon: "i-lucide-trash-2", danger: true, onSelect: () => {} },
+  ];
 
   return (
     <main class="max-w-5xl mx-auto px-8 py-12 flex flex-col gap-10">
@@ -123,7 +140,7 @@ function DesignPage() {
       </header>
 
       <section class="flex flex-col gap-4">
-        <Eyebrow>01 — Identity</Eyebrow>
+        <span class="spec-name">01 — Identity</span>
         <div class="flex items-baseline gap-8 flex-wrap">
           <Wordmark size="hero" />
           <Wordmark size="lg" />
@@ -136,32 +153,32 @@ function DesignPage() {
       <Divider weight="default" />
 
       <section class="flex flex-col gap-4">
-        <Eyebrow>02 — Tokens · Surfaces</Eyebrow>
+        <span class="spec-name">02 — Tokens · Surfaces</span>
         <div class="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
           <For each={SURFACE_TOKENS}>{(t) => <TokenSwatch token={t} kind="surface" />}</For>
         </div>
 
-        <Eyebrow>02 — Tokens · Text</Eyebrow>
+        <span class="spec-name">02 — Tokens · Text</span>
         <div class="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
           <For each={TEXT_TOKENS}>{(t) => <TokenSwatch token={t} kind="text" />}</For>
         </div>
 
-        <Eyebrow>02 — Tokens · Hairlines</Eyebrow>
+        <span class="spec-name">02 — Tokens · Hairlines</span>
         <div class="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
           <For each={HAIRLINE_TOKENS}>{(t) => <TokenSwatch token={t} kind="hairline" />}</For>
         </div>
 
-        <Eyebrow>02 — Tokens · Accent</Eyebrow>
+        <span class="spec-name">02 — Tokens · Accent</span>
         <div class="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
           <For each={ACCENT_TOKENS}>{(t) => <TokenSwatch token={t} kind="accent" />}</For>
         </div>
 
-        <Eyebrow>02 — Tokens · Status</Eyebrow>
+        <span class="spec-name">02 — Tokens · Status</span>
         <div class="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
           <For each={STATUS_TOKENS}>{(t) => <TokenSwatch token={t} kind="status" />}</For>
         </div>
 
-        <Eyebrow>02 — Tokens · Elevation</Eyebrow>
+        <span class="spec-name">02 — Tokens · Elevation</span>
         <div class="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
           <div class="flex items-center gap-3">
             <div class="w-9 h-9 rounded-md bg-surface-raised border border-hairline-1 shadow-popover" />
@@ -177,7 +194,7 @@ function DesignPage() {
       <Divider weight="default" />
 
       <section class="flex flex-col gap-4">
-        <Eyebrow>03 — Type scale</Eyebrow>
+        <span class="spec-name">03 — Type scale</span>
         <ul class="list-none p-0 m-0 flex flex-col gap-3">
           <For each={TYPE_SAMPLES}>
             {(t) => (
@@ -194,91 +211,125 @@ function DesignPage() {
 
       <Divider weight="default" />
 
-      <section class="flex flex-col gap-4">
-        <Eyebrow>04 — Spacing scale</Eyebrow>
-        <div class="flex flex-col gap-2">
-          <For each={SPACE_TOKENS}>
-            {(t) => (
-              <div class="grid grid-cols-[120px_1fr] items-center gap-4">
-                <code class="font-mono text-caption text-fg-tertiary">{t}</code>
-                <div class="h-2 bg-accent rounded-sm" style={{ width: `var(${t})` }} />
-              </div>
-            )}
-          </For>
-        </div>
-
-        <Eyebrow>04 — Radius</Eyebrow>
-        <div class="flex gap-6 items-end">
-          <For each={RADIUS_TOKENS}>
-            {(t) => (
-              <div class="flex flex-col items-center gap-2">
-                <div
-                  class="w-16 h-16 bg-surface border border-hairline-1"
-                  style={{ "border-radius": `var(${t})` }}
-                />
-                <code class="font-mono text-caption text-fg-tertiary">{t}</code>
-              </div>
-            )}
-          </For>
+      <section class="flex flex-col gap-5">
+        <span class="spec-name">spacing · radii · shadow</span>
+        <div class="flex flex-wrap items-start gap-12">
+          <div class="flex flex-col gap-2">
+            <div class="flex items-end gap-1">
+              <span
+                class="bg-accent block"
+                style={{ width: "var(--space-1)", height: "var(--space-1)" }}
+              />
+              <span
+                class="bg-accent block"
+                style={{ width: "var(--space-2)", height: "var(--space-2)" }}
+              />
+              <span
+                class="bg-accent block"
+                style={{ width: "var(--space-3)", height: "var(--space-3)" }}
+              />
+              <span
+                class="bg-accent block"
+                style={{ width: "var(--space-4)", height: "var(--space-4)" }}
+              />
+              <span
+                class="bg-accent block"
+                style={{ width: "var(--space-6)", height: "var(--space-6)" }}
+              />
+              <span
+                class="bg-accent block"
+                style={{ width: "var(--space-8)", height: "var(--space-8)" }}
+              />
+            </div>
+            <span class="spec-cap">space 1 · 2 · 3 · 4 · 6 · 8</span>
+          </div>
+          <div class="flex flex-col gap-2">
+            <div class="flex items-end gap-3">
+              <For each={RADIUS_TOKENS}>
+                {(t) => (
+                  <span
+                    class="w-10 h-10 bg-surface-raised border border-hairline-1 block"
+                    style={{ "border-radius": `var(${t})` }}
+                  />
+                )}
+              </For>
+            </div>
+            <span class="spec-cap">radius sm · md · lg</span>
+          </div>
+          <div class="flex flex-col gap-2">
+            <div class="flex items-end gap-3">
+              <span class="w-14 h-10 bg-surface-raised rounded-md shadow-popover block" />
+              <span class="w-14 h-10 bg-surface-raised rounded-md shadow-modal block" />
+            </div>
+            <span class="spec-cap">shadow popover · modal</span>
+          </div>
         </div>
       </section>
 
       <Divider weight="default" />
 
       <section class="flex flex-col gap-4">
-        <Eyebrow>05 — Page header</Eyebrow>
-        <Card elevation="flat" padding="md">
+        <span class="spec-name">PageHeader</span>
+        <p class="font-sans text-caption text-fg-secondary m-0">
+          Serif title, optional eyebrow, description, right-aligned actions slot.
+        </p>
+        <div class="bg-surface-2 border border-hairline-3 rounded-md p-7">
           <PageHeader
             eyebrow="Reviewing"
-            title="Pending review"
-            description="Proposals from paired MCP clients waiting on your review."
+            title="Pending writes"
+            description="Proposals from connected agents, awaiting your triage. Nothing enters the vault until you accept it."
             actions={
               <>
                 <Button variant="ghost" size="sm">
                   Filter
                 </Button>
-                <Button variant="primary" size="sm">
-                  Mark all read
+                <Button variant="secondary" size="sm">
+                  Accept all
                 </Button>
               </>
             }
           />
-        </Card>
-      </section>
-
-      <section class="flex flex-col gap-4">
-        <Eyebrow>06 — Buttons</Eyebrow>
-        <div class="flex gap-3 flex-wrap items-center">
-          <Button variant="primary">Primary</Button>
-          <Button variant="secondary">Secondary</Button>
-          <Button variant="ghost">Ghost</Button>
-          <Button variant="link">Link</Button>
-          <Button variant="danger">Danger</Button>
-          <Button disabled>Disabled</Button>
-        </div>
-        <div class="flex gap-3 flex-wrap items-center">
-          <Button size="sm">Small</Button>
-          <Button size="md">Medium</Button>
-          <Button size="lg">Large</Button>
-        </div>
-        <div class="flex gap-3 flex-wrap items-center">
-          <Button variant="primary" size="sm">
-            <span class="i-lucide-check icon-sm" aria-hidden="true" />
-            Accept
-          </Button>
-          <Button variant="secondary" size="sm">
-            <span class="i-lucide-pencil icon-sm" aria-hidden="true" />
-            Edit first
-          </Button>
-          <Button variant="ghost" size="sm">
-            <span class="i-lucide-trash-2 icon-sm" aria-hidden="true" />
-            Discard
-          </Button>
         </div>
       </section>
 
+      <section class="flex flex-col gap-5">
+        <span class="spec-name">Button</span>
+        <p class="font-sans text-caption text-fg-secondary m-0">
+          5 variants. Sizes sm/md/lg. Optional leading icon. Disabled state.
+        </p>
+        <div class="flex flex-col gap-1">
+          <div class="flex gap-3 flex-wrap items-center">
+            <Button variant="primary">Accept write</Button>
+            <Button variant="secondary">Edit first</Button>
+            <Button variant="ghost">Defer</Button>
+            <Button variant="link">Open in editor</Button>
+            <Button variant="danger">Discard</Button>
+          </div>
+          <span class="spec-cap mt-2">primary · secondary · ghost · link · danger</span>
+        </div>
+        <div class="flex flex-col gap-1">
+          <div class="flex gap-3 flex-wrap items-center">
+            <Button variant="primary" size="sm">
+              Accept
+            </Button>
+            <Button variant="primary" size="md">
+              Accept
+            </Button>
+            <Button variant="primary" size="lg">
+              Accept
+            </Button>
+            <Button variant="secondary">
+              <span class="i-lucide-plus icon-sm" aria-hidden="true" />
+              Add reference
+            </Button>
+            <Button disabled>Disabled</Button>
+          </div>
+          <span class="spec-cap mt-2">sm · md · lg · with icon · disabled</span>
+        </div>
+      </section>
+
       <section class="flex flex-col gap-4">
-        <Eyebrow>07 — Badges</Eyebrow>
+        <span class="spec-name">07 — Badge</span>
         <div class="flex gap-2 flex-wrap items-center">
           <Badge tone="default">default</Badge>
           <Badge tone="accent">new note</Badge>
@@ -290,7 +341,7 @@ function DesignPage() {
       </section>
 
       <section class="flex flex-col gap-4">
-        <Eyebrow>08 — Inputs</Eyebrow>
+        <span class="spec-name">08 — Inputs</span>
         <div class="flex flex-col gap-3 max-w-[480px]">
           <Input placeholder="Account number" />
           <Input placeholder="Invalid" invalid value="bad" />
@@ -300,7 +351,7 @@ function DesignPage() {
       </section>
 
       <section class="flex flex-col gap-4">
-        <Eyebrow>09 — Segmented control & toggle</Eyebrow>
+        <span class="spec-name">09 — Segmented control & toggle</span>
         <div class="flex gap-6 flex-wrap items-center">
           <SegmentedControl
             ariaLabel="Sort"
@@ -322,7 +373,7 @@ function DesignPage() {
       </section>
 
       <section class="flex flex-col gap-4">
-        <Eyebrow>10 — List rows</Eyebrow>
+        <span class="spec-name">10 — List rows</span>
         <Card elevation="flat" padding="none" class="bg-sidebar">
           <ul class="flex flex-col gap-0.5 list-none p-2 m-0">
             <li>
@@ -351,7 +402,7 @@ function DesignPage() {
       </section>
 
       <section class="flex flex-col gap-4">
-        <Eyebrow>11 — Cards</Eyebrow>
+        <span class="spec-name">11 — Cards</span>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Card elevation="flat" padding="md">
             <h3 class="font-serif text-h3 text-fg m-0">Flat card</h3>
@@ -400,7 +451,7 @@ function DesignPage() {
       </section>
 
       <section class="flex flex-col gap-4">
-        <Eyebrow>12 — Dividers</Eyebrow>
+        <span class="spec-name">12 — Dividers</span>
         <div class="flex flex-col">
           <p class="text-body text-fg-secondary m-0">whisper</p>
           <Divider />
@@ -408,9 +459,139 @@ function DesignPage() {
           <Divider weight="default" />
           <p class="text-body text-fg-secondary m-0">strong</p>
           <Divider weight="strong" />
+          <DividerLabelled label="OR" class="my-6" />
+        </div>
+      </section>
+
+      <section class="flex flex-col gap-4">
+        <span class="spec-name">13 — Passphrase & field hints</span>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-[640px]">
+          <label for="d-passphrase-hidden" class="flex flex-col gap-1.5">
+            <span class="eyebrow-label">Hidden</span>
+            <PassphraseInput
+              id="d-passphrase-hidden"
+              value={passphrase()}
+              onValue={setPassphrase}
+              autocomplete="off"
+            />
+          </label>
+          <label for="d-passphrase-revealed" class="flex flex-col gap-1.5">
+            <span class="eyebrow-label">Revealed</span>
+            <PassphraseInput
+              id="d-passphrase-revealed"
+              value={passphraseRevealed()}
+              onValue={setPassphraseRevealed}
+              initiallyVisible
+              autocomplete="off"
+            />
+          </label>
+          <label for="d-input-mono" class="flex flex-col gap-1.5">
+            <span class="eyebrow-label">Path</span>
+            <Input id="d-input-mono" mono value="notes/sample-ref.md" readOnly />
+            <FieldHint>Monospace variant — paths and refs.</FieldHint>
+          </label>
+          <label for="d-input-invalid" class="flex flex-col gap-1.5">
+            <span class="eyebrow-label">Invalid</span>
+            <Input id="d-input-invalid" invalid value="bad value" readOnly />
+            <FieldHint tone="err">Must be a valid path.</FieldHint>
+          </label>
+        </div>
+      </section>
+
+      <section class="flex flex-col gap-4">
+        <span class="spec-name">14 — Save status</span>
+        <div class="flex gap-6 flex-wrap items-center">
+          <SaveStatus state="saving" />
+          <SaveStatus state="saved" />
+          <SaveStatus state="dirty" />
+          <SaveStatus state="conflict" />
+          <SaveStatus state="error" />
+        </div>
+      </section>
+
+      <section class="flex flex-col gap-4">
+        <span class="spec-name">15 — Modal</span>
+        <div class="flex gap-3 items-center">
+          <Button variant="primary" size="sm" onClick={() => setModalOpen(true)}>
+            Open modal
+          </Button>
+          <span class="text-caption text-fg-tertiary">
+            Frosted overlay · centred raised card · close top-right
+          </span>
+        </div>
+        <Show when={modalOpen()}>
+          <Modal open={modalOpen()} onClose={() => setModalOpen(false)} labelledBy="d-modal-title">
+            <ModalHeader id="d-modal-title">Add MCP client</ModalHeader>
+            <ModalBody>
+              <p class="m-0 text-fg-secondary text-caption leading-relaxed">
+                Pairing gives this client read-and-propose access while active. Revoke any time.
+              </p>
+              <Input placeholder="e.g. Claude Code on laptop" />
+            </ModalBody>
+            <ModalFooter>
+              <Button variant="ghost" size="sm" onClick={() => setModalOpen(false)}>
+                Cancel
+              </Button>
+              <Button variant="primary" size="sm" onClick={() => setModalOpen(false)}>
+                Continue
+              </Button>
+            </ModalFooter>
+          </Modal>
+        </Show>
+      </section>
+
+      <section class="flex flex-col gap-4">
+        <span class="spec-name">16 — Toast</span>
+        <p class="text-caption text-fg-tertiary m-0">
+          Live stack (bottom-right). Static markup, both pinned for inspection.
+        </p>
+        <ToastStack toasts={showcaseToasts} onDismiss={() => {}} />
+      </section>
+
+      <section class="flex flex-col gap-4">
+        <span class="spec-name">17 — Context menu</span>
+        <p class="text-caption text-fg-tertiary m-0">
+          Keyboard-navigable, portalled. Optional icon per item; danger style for destructive.
+        </p>
+        <div class="relative h-[200px] bg-surface-2 rounded-md border border-hairline-3 overflow-hidden">
+          <StaticContextMenu items={menuItems} />
         </div>
       </section>
     </main>
+  );
+}
+
+/**
+ * The real `<ContextMenu>` portals to body and clamps to viewport coordinates,
+ * which is great in production but awkward inside an inline showcase frame.
+ * Render the same markup statically so it can sit alongside the other primitives.
+ */
+function StaticContextMenu(props: { items: ReadonlyArray<ContextMenuItem> }) {
+  return (
+    <div
+      role="menu"
+      aria-orientation="vertical"
+      class="absolute top-6 left-6 min-w-[200px] rounded-md border border-hairline-1 bg-surface-raised shadow-popover py-1"
+    >
+      <For each={props.items}>
+        {(item) => (
+          <div
+            role="menuitem"
+            tabIndex={-1}
+            class={`flex items-center gap-2 px-3 py-1.5 font-sans text-caption rounded-sm ${
+              item.danger ? "text-danger" : "text-fg"
+            }`}
+          >
+            {item.icon ? (
+              <span aria-hidden="true" class={`${item.icon} icon-sm`} />
+            ) : (
+              <span aria-hidden="true" class="icon-sm" />
+            )}
+            <span class="truncate">{item.label}</span>
+          </div>
+        )}
+      </For>
+    </div>
   );
 }
 
