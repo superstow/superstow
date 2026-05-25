@@ -20,6 +20,10 @@ apps/web/dist/
 *.swp
 *~
 
+# Agent instructions (contains personal identity config — kept local only)
+CLAUDE.md
+AGENTS.md
+
 # Local env / secrets
 .env
 .env.*
