@@ -19,7 +19,7 @@ commit-msg:
   commands:
     leak-guard:
       run: |
-        if grep -niE '(ADR-?[0-9]+|projects|specs|decisions|resources|obsidian|mondview-vault|/home/[a-zA-Z0-9_-]+/|@simplelogin\.com|dparksy)' {1}; then # leak-guard: allow
+        if grep -niE '(ADR-?[0-9]+|[0-9]{2}-[A-Z][a-zA-Z]+|obsidian|mondview-vault|/home/[a-zA-Z0-9_-]+/|@simplelogin\.com|dparksy)' {1}; then # leak-guard: allow
           echo "" >&2
           echo "ERROR: commit message contains a leak-signature pattern." >&2
           echo "Internal project artefacts and personal identifiers must not" >&2
@@ -46,7 +46,7 @@ pre-commit:
         HITS=$(git diff --cached --no-color -U0 --diff-filter=ACMR \
           | grep -E '^\+[^+]' \
           | grep -v 'leak-guard: allow' \
-          | grep -niE '(ADR-?[0-9]+|projects|specs|decisions|resources|obsidian|mondview-vault|/home/[a-zA-Z0-9_-]+/|@simplelogin\.com|dparksy)' || true) # leak-guard: allow
+          | grep -niE '(ADR-?[0-9]+|[0-9]{2}-[A-Z][a-zA-Z]+|obsidian|mondview-vault|/home/[a-zA-Z0-9_-]+/|@simplelogin\.com|dparksy)' || true) # leak-guard: allow
         if [ -n "$HITS" ]; then
           echo "" >&2
           echo "ERROR: staged files contain leak-signature patterns:" >&2
