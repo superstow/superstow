@@ -37,14 +37,17 @@ const rowClass = cva(
   // 2px transparent left-border that becomes accent for the active row.
   // Depth nudges padding-left via `--depth`: 12 + depth*16px (matches the
   // mockup's 12 → 28 → 44 stepping).
-  "flex items-center gap-[9px] w-full h-[34px] pr-3 bg-transparent border-l-2 border-l-transparent font-sans text-[0.8125rem] leading-none no-underline text-left cursor-pointer transition-colors duration-fast ease-mondview hover:bg-hairline-3 focus-ring pl-[calc(12px+var(--depth,0)*16px)]",
+  // border-left width+color set via inline style to avoid UnoCSS ordering issues
+  // (border-l-transparent was generated after border-l-accent in the stylesheet,
+  // causing transparent to always win regardless of which class was applied last).
+  "flex items-center gap-[9px] w-full h-[34px] pr-3 font-sans text-[0.8125rem] leading-none no-underline text-left cursor-pointer transition-colors duration-fast ease-mondview hover:bg-hairline-3 focus-ring pl-[calc(12px+var(--depth,0)*16px)]",
   {
     variants: {
       tone: {
         default: "text-fg",
         secondary: "text-fg-secondary",
         tertiary: "text-fg-tertiary",
-        accent: "bg-accent-soft-2 text-fg border-l-accent",
+        accent: "bg-accent-soft-2 text-fg",
         trashed: "text-fg-tertiary line-through",
       },
     },
@@ -70,8 +73,10 @@ export function ListRow(props: ListRowProps) {
   return (
     <Dynamic
       component={tag}
-      // `--depth` flows into the padding calc on the row's base class.
-      style={{ "--depth": String(local.depth ?? 0) }}
+      style={{
+        "--depth": String(local.depth ?? 0),
+        "border-left": `2px solid ${tone() === "accent" ? "var(--color-accent)" : "transparent"}`,
+      }}
       class={composed()}
       aria-current={local.active ? "page" : undefined}
       data-active={local.active ? "" : undefined}
