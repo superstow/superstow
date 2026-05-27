@@ -7,7 +7,7 @@ describe("Divider", () => {
     const { container } = render(() => <Divider />);
     const hr = container.querySelector("hr");
     expect(hr).toBeTruthy();
-    expect(hr).toHaveAttribute("data-weight", "whisper");
+    expect(hr).toHaveAttribute("data-weight", "default");
   });
 
   it("applies explicit weight", () => {
