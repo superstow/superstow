@@ -1,5 +1,5 @@
 import { HttpStatusCode } from "@solidjs/start";
-import { createSignal, For, onMount, Show } from "solid-js";
+import { createSignal, For, onMount, type ParentProps, Show } from "solid-js";
 import { Badge } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
@@ -41,6 +41,14 @@ const STATUS_TOKENS = [
   "--color-warning-soft",
 ] as const;
 
+const ALL_COLOR_TOKENS = [
+  ...SURFACE_TOKENS,
+  ...TEXT_TOKENS,
+  ...HAIRLINE_TOKENS,
+  ...ACCENT_TOKENS,
+  ...STATUS_TOKENS,
+] as const;
+
 const TYPE_SAMPLES: Array<{ token: string; sample: string; family: string }> = [
   { token: "--type-hero", sample: "mondview", family: "serif" },
   { token: "--type-display", sample: "A calm memory layer", family: "serif" },
@@ -57,6 +65,14 @@ const TYPE_SAMPLES: Array<{ token: string; sample: string; family: string }> = [
 
 const RADIUS_TOKENS = ["--radius-sm", "--radius-md", "--radius-lg"] as const;
 
+function colorKind(t: string): "surface" | "text" | "hairline" | "accent" | "status" {
+  if ((SURFACE_TOKENS as ReadonlyArray<string>).includes(t)) return "surface";
+  if ((TEXT_TOKENS as ReadonlyArray<string>).includes(t)) return "text";
+  if ((HAIRLINE_TOKENS as ReadonlyArray<string>).includes(t)) return "hairline";
+  if ((ACCENT_TOKENS as ReadonlyArray<string>).includes(t)) return "accent";
+  return "status";
+}
+
 function TokenSwatch(props: {
   token: string;
   kind: "surface" | "text" | "hairline" | "accent" | "status";
@@ -64,11 +80,11 @@ function TokenSwatch(props: {
   const chipClass = () =>
     props.kind === "hairline"
       ? "h-px w-full self-center border-0"
-      : "w-9 h-9 rounded-sm border border-hairline-2";
+      : "w-[34px] h-[34px] rounded-sm border border-hairline-2 shrink-0";
   return (
-    <div class="flex items-center gap-3">
+    <div class="flex items-center gap-3 border border-hairline-2 rounded-md p-3">
       <div class={chipClass()} style={{ background: `var(${props.token})` }} />
-      <code class="font-mono text-caption text-fg-secondary">{props.token}</code>
+      <code class="font-mono text-[12px] text-fg-secondary">{props.token}</code>
     </div>
   );
 }
@@ -100,6 +116,33 @@ function ThemeSwitcher() {
         </For>
       </select>
     </label>
+  );
+}
+
+function Spec(props: ParentProps<{ name: string; desc?: string }>) {
+  return (
+    <div class="pt-[26px] pb-[26px] border-t border-hairline-3">
+      <div class="mb-[18px]">
+        <span class="spec-name">{props.name}</span>
+        <Show when={props.desc}>
+          <p class="font-sans text-[13px] text-fg-secondary mt-1 max-w-[640px] leading-[1.5] m-0">
+            {props.desc}
+          </p>
+        </Show>
+      </div>
+      {props.children}
+    </div>
+  );
+}
+
+function GroupHeader(props: { title: string; note: string }) {
+  return (
+    <div class="pt-12 pb-2">
+      <h2 class="font-serif text-[1.5rem] font-normal tracking-[-0.01em] text-fg m-0 mb-1">
+        {props.title}
+      </h2>
+      <p class="font-sans text-[13px] text-fg-tertiary m-0">{props.note}</p>
+    </div>
   );
 }
 
@@ -144,73 +187,41 @@ function DesignPage() {
   ];
 
   return (
-    <main class="max-w-5xl mx-auto px-8 py-12 flex flex-col gap-10">
-      <header class="flex items-center justify-between pb-6 border-b border-hairline-3">
-        <Wordmark size="lg" />
+    <main class="max-w-[1080px] mx-auto px-6 pb-16">
+      <header class="pt-14 pb-8 border-b border-hairline-3 flex items-end justify-between gap-4">
+        <div>
+          <Wordmark size="lg" />
+          <p class="font-sans text-[14px] text-fg-secondary mt-[10px] m-0">
+            v4 foundation · primitives + tokens · visual target for{" "}
+            <code class="font-mono text-[12px]">/_design</code>
+          </p>
+        </div>
         <ThemeSwitcher />
       </header>
 
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">01 — Identity</span>
-        <div class="flex items-baseline gap-8 flex-wrap">
-          <Wordmark size="hero" />
-          <Wordmark size="lg" />
-          <Wordmark size="md" />
-          <Wordmark size="sm" />
-          <Wordmark size="xs" />
+      {/* ===== TOKENS ===== */}
+      <GroupHeader
+        title="Tokens"
+        note="The two-layer system resolves to these role tokens. Components reference roles only."
+      />
+
+      <Spec name="colour roles">
+        <div class="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-[10px]">
+          <For each={ALL_COLOR_TOKENS}>{(t) => <TokenSwatch token={t} kind={colorKind(t)} />}</For>
         </div>
-      </section>
+      </Spec>
 
-      <Divider weight="default" />
-
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">02 — Tokens · Surfaces</span>
-        <div class="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
-          <For each={SURFACE_TOKENS}>{(t) => <TokenSwatch token={t} kind="surface" />}</For>
-        </div>
-
-        <span class="spec-name">02 — Tokens · Text</span>
-        <div class="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
-          <For each={TEXT_TOKENS}>{(t) => <TokenSwatch token={t} kind="text" />}</For>
-        </div>
-
-        <span class="spec-name">02 — Tokens · Hairlines</span>
-        <div class="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
-          <For each={HAIRLINE_TOKENS}>{(t) => <TokenSwatch token={t} kind="hairline" />}</For>
-        </div>
-
-        <span class="spec-name">02 — Tokens · Accent</span>
-        <div class="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
-          <For each={ACCENT_TOKENS}>{(t) => <TokenSwatch token={t} kind="accent" />}</For>
-        </div>
-
-        <span class="spec-name">02 — Tokens · Status</span>
-        <div class="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
-          <For each={STATUS_TOKENS}>{(t) => <TokenSwatch token={t} kind="status" />}</For>
-        </div>
-
-        <span class="spec-name">02 — Tokens · Elevation</span>
-        <div class="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
-          <div class="flex items-center gap-3">
-            <div class="w-9 h-9 rounded-md bg-surface-raised border border-hairline-1 shadow-popover" />
-            <code class="font-mono text-caption text-fg-secondary">--shadow-popover</code>
-          </div>
-          <div class="flex items-center gap-3">
-            <div class="w-9 h-9 rounded-md bg-surface-raised border border-hairline-1 shadow-modal" />
-            <code class="font-mono text-caption text-fg-secondary">--shadow-modal</code>
-          </div>
-        </div>
-      </section>
-
-      <Divider weight="default" />
-
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">03 — Type scale</span>
-        <ul class="list-none p-0 m-0 flex flex-col gap-3">
+      <Spec
+        name="type scale"
+        desc="Serif (Newsreader) for display and sustained reading; sans for chrome; mono for code, refs, and labels."
+      >
+        <ul class="list-none p-0 m-0">
           <For each={TYPE_SAMPLES}>
             {(t) => (
-              <li class="grid grid-cols-[220px_1fr] items-baseline gap-4">
-                <code class="font-mono text-caption text-fg-tertiary">{t.token}</code>
+              <li class="flex items-baseline gap-[22px] py-[14px] border-b border-hairline-3 last:border-b-0">
+                <code class="font-mono text-[11px] text-fg-tertiary w-[150px] shrink-0">
+                  {t.token}
+                </code>
                 <span class={`font-${t.family}`} style={{ "font-size": `var(${t.token})` }}>
                   {t.sample}
                 </span>
@@ -218,13 +229,10 @@ function DesignPage() {
             )}
           </For>
         </ul>
-      </section>
+      </Spec>
 
-      <Divider weight="default" />
-
-      <section class="flex flex-col gap-5">
-        <span class="spec-name">spacing · radii · shadow</span>
-        <div class="flex flex-wrap items-start gap-12">
+      <Spec name="spacing · radii · shadow">
+        <div class="flex flex-wrap items-start gap-8">
           <div class="flex flex-col gap-2">
             <div class="flex items-end gap-1">
               <span
@@ -254,7 +262,7 @@ function DesignPage() {
             </div>
             <span class="spec-cap">space 1 · 2 · 3 · 4 · 6 · 8</span>
           </div>
-          <div class="flex flex-col gap-2">
+          <div class="flex flex-col gap-2 ml-8">
             <div class="flex items-end gap-3">
               <For each={RADIUS_TOKENS}>
                 {(t) => (
@@ -267,7 +275,7 @@ function DesignPage() {
             </div>
             <span class="spec-cap">radius sm · md · lg</span>
           </div>
-          <div class="flex flex-col gap-2">
+          <div class="flex flex-col gap-2 ml-8">
             <div class="flex items-end gap-3">
               <span class="w-14 h-10 bg-surface-raised rounded-md shadow-popover block" />
               <span class="w-14 h-10 bg-surface-raised rounded-md shadow-modal block" />
@@ -275,84 +283,59 @@ function DesignPage() {
             <span class="spec-cap">shadow popover · modal</span>
           </div>
         </div>
-      </section>
+      </Spec>
 
-      <Divider weight="default" />
+      {/* ===== PRIMITIVES ===== */}
+      <GroupHeader
+        title="Primitives"
+        note="components/primitives/ — every variant, state, and size."
+      />
 
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">PageHeader</span>
-        <p class="font-sans text-caption text-fg-secondary m-0">
-          Serif title, optional eyebrow, description, right-aligned actions slot.
-        </p>
-        <div class="bg-surface-2 border border-hairline-3 rounded-md p-7">
-          <PageHeader
-            eyebrow="Reviewing"
-            title="Pending writes"
-            description="Proposals from connected agents, awaiting your triage. Nothing enters the vault until you accept it."
-            actions={
-              <>
-                <Button variant="ghost" size="sm">
-                  Filter
-                </Button>
-                <Button variant="secondary" size="sm">
-                  Accept all
-                </Button>
-              </>
-            }
-          />
+      <Spec
+        name="Wordmark"
+        desc="Serif lowercase logotype. Strike over mond in the accent. Five sizes."
+      >
+        <div class="flex flex-wrap items-baseline gap-[28px]">
+          <Wordmark size="xs" />
+          <Wordmark size="sm" />
+          <Wordmark size="md" />
+          <Wordmark size="lg" />
         </div>
-      </section>
-
-      <section class="flex flex-col gap-5">
-        <span class="spec-name">Button</span>
-        <p class="font-sans text-caption text-fg-secondary m-0">
-          5 variants. Sizes sm/md/lg. Optional leading icon. Disabled state.
-        </p>
-        <div class="flex flex-col gap-1">
-          <div class="flex gap-3 flex-wrap items-center">
-            <Button variant="primary">Accept write</Button>
-            <Button variant="secondary">Edit first</Button>
-            <Button variant="ghost">Defer</Button>
-            <Button variant="link">Open in editor</Button>
-            <Button variant="danger">Discard</Button>
-          </div>
-          <span class="spec-cap mt-2">primary · secondary · ghost · link · danger</span>
+        <div class="flex mt-5">
+          <Wordmark size="hero" />
         </div>
-        <div class="flex flex-col gap-1">
-          <div class="flex gap-3 flex-wrap items-center">
-            <Button variant="primary" size="sm">
-              Accept
-            </Button>
-            <Button variant="primary" size="md">
-              Accept
-            </Button>
-            <Button variant="primary" size="lg">
-              Accept
-            </Button>
-            <Button variant="secondary">
-              <span class="i-lucide-plus icon-sm" aria-hidden="true" />
-              Add reference
-            </Button>
-            <Button disabled>Disabled</Button>
-          </div>
-          <span class="spec-cap mt-2">sm · md · lg · with icon · disabled</span>
-        </div>
-      </section>
+        <span class="spec-cap mt-2">xs · sm · md · lg · hero</span>
+      </Spec>
 
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">07 — Badge</span>
-        <div class="flex gap-2 flex-wrap items-center">
-          <Badge tone="default">default</Badge>
-          <Badge tone="accent">new note</Badge>
-          <Badge tone="success">active</Badge>
-          <Badge tone="danger">delete</Badge>
-          <Badge tone="warning">conflicted</Badge>
-          <Badge tone="optional">optional</Badge>
+      <Spec name="Button" desc="5 variants. Sizes sm/md/lg. Optional leading icon. Disabled state.">
+        <div class="flex flex-wrap items-center gap-3">
+          <Button variant="primary">Accept write</Button>
+          <Button variant="secondary">Edit first</Button>
+          <Button variant="ghost">Defer</Button>
+          <Button variant="link">Open in editor</Button>
+          <Button variant="danger">Discard</Button>
         </div>
-      </section>
+        <span class="spec-cap mt-2">primary · secondary · ghost · link · danger</span>
+        <div class="flex flex-wrap items-center gap-3 mt-4">
+          <Button variant="primary" size="sm">
+            Accept
+          </Button>
+          <Button variant="primary" size="md">
+            Accept
+          </Button>
+          <Button variant="primary" size="lg">
+            Accept
+          </Button>
+          <Button variant="secondary">
+            <span class="i-lucide-plus icon-sm" aria-hidden="true" />
+            Add reference
+          </Button>
+          <Button disabled>Disabled</Button>
+        </div>
+        <span class="spec-cap mt-2">sm · md · lg · with icon · disabled</span>
+      </Spec>
 
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">08 — Input</span>
+      <Spec name="Input" desc="Single-line field. Default, focused, invalid. Monospace optional.">
         <div class="flex flex-wrap items-start gap-3">
           <div class="flex flex-col gap-1.5 w-[280px]">
             <span class="eyebrow-label">Default</span>
@@ -372,112 +355,54 @@ function DesignPage() {
             <Input mono value="notes/sample-ref.md" readOnly />
           </div>
         </div>
-      </section>
+      </Spec>
 
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">SearchInput</span>
-        <SearchInput placeholder="Search notes…" class="max-w-[400px]" />
-      </section>
-
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">09 — Segmented control & toggle</span>
-        <div class="flex flex-wrap items-end gap-6">
-          <div class="flex flex-col gap-1.5 items-start">
-            <span class="eyebrow-label">md</span>
-            <SegmentedControl
-              ariaLabel="Sort md"
-              options={[
-                { value: "first", label: "Newest" },
-                { value: "second", label: "Oldest" },
-                { value: "third", label: "By source" },
-              ]}
-              value={segValue()}
-              onChange={setSegValue}
+      <Spec name="PassphraseInput" desc="Like Input, with a show/hide toggle.">
+        <div class="flex flex-wrap items-start gap-3">
+          <div class="flex flex-col gap-2 items-start">
+            <PassphraseInput
+              id="d-passphrase-hidden"
+              value={passphrase()}
+              onValue={setPassphrase}
+              autocomplete="off"
             />
+            <span class="spec-cap">hidden</span>
           </div>
-          <div class="flex flex-col gap-1.5 items-start">
-            <span class="eyebrow-label">sm</span>
-            <SegmentedControl
-              ariaLabel="Sort sm"
-              size="sm"
-              options={[
-                { value: "first", label: "Newest" },
-                { value: "second", label: "Oldest" },
-                { value: "third", label: "By source" },
-              ]}
-              value={segValue()}
-              onChange={setSegValue}
+          <div class="flex flex-col gap-2 items-start">
+            <PassphraseInput
+              id="d-passphrase-revealed"
+              value={passphraseRevealed()}
+              onValue={setPassphraseRevealed}
+              initiallyVisible
+              autocomplete="off"
             />
-          </div>
-          <div class="flex flex-col gap-1.5 items-start">
-            <span class="eyebrow-label">toggle</span>
-            <div class="flex items-center gap-3">
-              <Toggle ariaLabel="Toggle A" checked={toggleA()} onChange={setToggleA} />
-            </div>
+            <span class="spec-cap">revealed</span>
           </div>
         </div>
-      </section>
+      </Spec>
 
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">10 — List rows</span>
-        <Card elevation="flat" padding="none" class="bg-sidebar">
-          <ul class="flex flex-col gap-0.5 list-none p-2 m-0">
-            <li>
-              <ListRow depth={0} tone="secondary">
-                <span class="i-lucide-folder icon-sm" aria-hidden="true" />
-                <span class="flex-1 min-w-0 truncate">inbox</span>
-              </ListRow>
-            </li>
-            <li>
-              <ListRow depth={1} tone="secondary">
-                <span class="flex-1 min-w-0 truncate">first-note</span>
-              </ListRow>
-            </li>
-            <li>
-              <ListRow depth={1} active>
-                <span class="flex-1 min-w-0 truncate">second-note (active)</span>
-              </ListRow>
-            </li>
-            <li>
-              <ListRow depth={1} tone="trashed">
-                <span class="flex-1 min-w-0 truncate">trashed-note</span>
-              </ListRow>
-            </li>
-          </ul>
-        </Card>
-      </section>
-
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">11 — Cards</span>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Card elevation="flat" padding="md">
-            <h3 class="font-serif text-h3 text-fg m-0">Flat card</h3>
-            <p class="text-body text-fg-secondary m-0 mt-2">
-              Default surface, hairline-2 border, 24px padding.
+      <Spec
+        name="Card"
+        desc="Tones: default / warning / danger (top border). Elevations flat / raised. Header + footer hairlines. Padding sm/md/lg."
+      >
+        <div class="flex flex-wrap items-stretch gap-3">
+          <Card elevation="flat" padding="md" class="w-[220px]">
+            <h3 class="font-serif text-[1.0625rem] text-fg m-0 mb-1.5">Flat card</h3>
+            <p class="text-[13px] text-fg-secondary leading-[1.55] m-0">
+              Default surface for queue entries and panels.
             </p>
           </Card>
-          <Card elevation="raised" padding="md">
-            <h3 class="font-serif text-h3 text-fg m-0">Raised card</h3>
-            <p class="text-body text-fg-secondary m-0 mt-2">
-              Surface-raised, hairline-1 border. For modals and popovers.
-            </p>
-          </Card>
-          <Card elevation="flat" tone="danger" padding="md">
-            <h3 class="font-serif text-h3 text-fg m-0">Danger tone</h3>
-            <p class="text-body text-fg-secondary m-0 mt-2">
-              For destructive states and conflict warnings.
-            </p>
-          </Card>
-          <Card elevation="flat" tone="warning" padding="md">
-            <h3 class="font-serif text-h3 text-fg m-0">Warning tone</h3>
-            <p class="text-body text-fg-secondary m-0 mt-2">
-              For overlaps, stale reads, soft conflicts.
+          <Card elevation="raised" padding="md" class="w-[220px]">
+            <h3 class="font-serif text-[1.0625rem] text-fg m-0 mb-1.5">Raised card</h3>
+            <p class="text-[13px] text-fg-secondary leading-[1.55] m-0">
+              Modals and popovers; floats over content.
             </p>
           </Card>
           <Card
             elevation="flat"
             padding="md"
-            header={<span class="eyebrow-label">With header & footer</span>}
+            class="w-[220px]"
+            header={<span class="eyebrow-label">with header &amp; footer</span>}
             footer={
               <div class="flex justify-end gap-2">
                 <Button variant="ghost" size="sm">
@@ -489,81 +414,76 @@ function DesignPage() {
               </div>
             }
           >
-            <p class="text-body text-fg-secondary m-0">
-              Header and footer slots come from the same padding scale, with hairlines between.
+            <p class="text-[13px] text-fg-secondary leading-[1.55] m-0">
+              Header and footer slots with hairlines.
             </p>
           </Card>
         </div>
-      </section>
-
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">12 — Dividers</span>
-        <div class="flex flex-col">
-          <p class="text-body text-fg-secondary m-0">whisper</p>
-          <Divider />
-          <p class="text-body text-fg-secondary m-0">default</p>
-          <Divider weight="default" />
-          <p class="text-body text-fg-secondary m-0">strong</p>
-          <Divider weight="strong" />
-          <DividerLabelled label="OR" class="my-6" />
+        <div class="flex flex-wrap items-stretch gap-3 mt-[14px]">
+          <Card elevation="flat" tone="warning" padding="md" class="w-[220px]">
+            <p class="text-[13px] text-fg-secondary leading-[1.55] m-0">
+              Warning tone — stale, needs attention.
+            </p>
+          </Card>
+          <Card elevation="flat" tone="danger" padding="md" class="w-[220px]">
+            <p class="text-[13px] text-fg-secondary leading-[1.55] m-0">
+              Danger tone — destructive or failed.
+            </p>
+          </Card>
         </div>
-      </section>
+        <span class="spec-cap mt-2">flat · raised · with header/footer · warning · danger</span>
+      </Spec>
 
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">13 — Passphrase & field hints</span>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-[640px]">
-          <label for="d-passphrase-hidden" class="flex flex-col gap-1.5">
-            <span class="eyebrow-label">Hidden</span>
-            <PassphraseInput
-              id="d-passphrase-hidden"
-              value={passphrase()}
-              onValue={setPassphrase}
-              autocomplete="off"
-            />
-          </label>
-          <label for="d-passphrase-revealed" class="flex flex-col gap-1.5">
-            <span class="eyebrow-label">Revealed</span>
-            <PassphraseInput
-              id="d-passphrase-revealed"
-              value={passphraseRevealed()}
-              onValue={setPassphraseRevealed}
-              initiallyVisible
-              autocomplete="off"
-            />
-          </label>
-          <label for="d-input-mono" class="flex flex-col gap-1.5">
-            <span class="eyebrow-label">Path</span>
-            <Input id="d-input-mono" mono value="notes/sample-ref.md" readOnly />
-            <FieldHint>Monospace variant — paths and refs.</FieldHint>
-          </label>
-          <label for="d-input-invalid" class="flex flex-col gap-1.5">
-            <span class="eyebrow-label">Invalid</span>
-            <Input id="d-input-invalid" invalid value="bad value" readOnly />
-            <FieldHint tone="err">Must be a valid path.</FieldHint>
-          </label>
+      <Spec name="Badge" desc="Inline pill, mono eyebrow-scale text. Six tones.">
+        <div class="flex flex-wrap items-center gap-3">
+          <Badge tone="default">default</Badge>
+          <Badge tone="accent">new note</Badge>
+          <Badge tone="success">active</Badge>
+          <Badge tone="danger">delete</Badge>
+          <Badge tone="warning">conflicted</Badge>
+          <Badge tone="optional">optional</Badge>
         </div>
-      </section>
+      </Spec>
 
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">14 — Save status</span>
-        <div class="flex gap-6 flex-wrap items-center">
-          <SaveStatus state="saving" />
-          <SaveStatus state="saved" />
-          <SaveStatus state="dirty" />
-          <SaveStatus state="conflict" />
-          <SaveStatus state="error" />
+      <Spec
+        name="Modal"
+        desc="Frosted overlay, centred raised card, close top-right. shadow-modal."
+      >
+        <div class="relative h-[300px] rounded-md overflow-hidden border border-hairline-3">
+          <div class="absolute inset-0 bg-black/50 backdrop-blur-[3px] flex items-center justify-center p-5">
+            <div class="bg-surface-raised border border-hairline-1 rounded-lg shadow-modal w-full max-w-[380px] relative">
+              <button
+                type="button"
+                class="absolute top-3 right-3 text-fg-tertiary hover:text-fg p-1.5 rounded-sm"
+                aria-label="Close"
+              >
+                <span class="i-lucide-x block w-4 h-4" aria-hidden="true" />
+              </button>
+              <div class="px-7 pt-6 pb-7">
+                <h3 class="font-serif text-[1.25rem] text-fg m-0 mb-[10px]">Add MCP client</h3>
+                <p class="text-[13px] text-fg-secondary leading-[1.55] m-0 mb-[18px]">
+                  Pairing gives this client read-and-propose access while active. Revoke any time.
+                </p>
+                <div class="mb-[18px]">
+                  <Input placeholder="e.g. Claude Code on laptop" class="w-full" />
+                </div>
+                <div class="flex justify-end gap-2">
+                  <Button variant="ghost" size="sm">
+                    Cancel
+                  </Button>
+                  <Button variant="primary" size="sm">
+                    Continue
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
-      </section>
-
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">15 — Modal</span>
-        <div class="flex gap-3 items-center">
+        <div class="flex items-center gap-3 mt-4">
           <Button variant="primary" size="sm" onClick={() => setModalOpen(true)}>
             Open modal
           </Button>
-          <span class="text-caption text-fg-tertiary">
-            Frosted overlay · centred raised card · close top-right
-          </span>
+          <span class="font-sans text-[13px] text-fg-tertiary">interactive</span>
         </div>
         <Show when={modalOpen()}>
           <Modal open={modalOpen()} onClose={() => setModalOpen(false)} labelledBy="d-modal-title">
@@ -584,25 +504,153 @@ function DesignPage() {
             </ModalFooter>
           </Modal>
         </Show>
-      </section>
+      </Spec>
 
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">16 — Toast</span>
-        <p class="text-caption text-fg-tertiary m-0">
-          Live stack (bottom-right). Static markup, both pinned for inspection.
+      <Spec
+        name="Toast"
+        desc="Bottom-right notification, auto-dismiss. 4 variants. shadow-popover."
+      >
+        <p class="font-sans text-[13px] text-fg-tertiary m-0 mb-3">
+          Live stack renders bottom-right. Pinned below for inspection.
         </p>
         <ToastStack toasts={showcaseToasts} onDismiss={() => {}} />
-      </section>
+        <span class="spec-cap mt-2">info · success · warning · danger</span>
+      </Spec>
 
-      <section class="flex flex-col gap-4">
-        <span class="spec-name">17 — Context menu</span>
-        <p class="text-caption text-fg-tertiary m-0">
-          Keyboard-navigable, portalled. Optional icon per item; danger style for destructive.
-        </p>
-        <div class="relative h-[200px] bg-surface-2 rounded-md border border-hairline-3 overflow-hidden">
-          <StaticContextMenu items={menuItems} />
+      <Spec
+        name="ContextMenu"
+        desc="Keyboard-navigable, portalled. Optional icon per item; danger style for destructive."
+      >
+        <StaticContextMenu items={menuItems} />
+      </Spec>
+
+      <Spec name="SearchInput" desc="Search icon + input, label-wrapped. Sits on surface-2.">
+        <SearchInput placeholder="Search notes…" class="w-[280px]" />
+      </Spec>
+
+      <Spec
+        name="ListRow"
+        desc="Hover, focus ring, depth indent. Variants default / secondary / tertiary / accent (active) / trashed. Renders as button, a, or div."
+      >
+        <div class="w-[360px] border border-hairline-3 rounded-md overflow-hidden">
+          <ul class="flex flex-col list-none p-0 m-0">
+            <li>
+              <ListRow depth={0} tone="secondary">
+                <span class="i-lucide-chevron-right icon-sm" aria-hidden="true" />
+                <span class="flex-1 min-w-0 truncate">projects</span>
+              </ListRow>
+            </li>
+            <li>
+              <ListRow depth={1} tone="secondary">
+                <span class="flex-1 min-w-0 truncate">mondview</span>
+              </ListRow>
+            </li>
+            <li>
+              <ListRow depth={2} active>
+                <span class="flex-1 min-w-0 truncate">index</span>
+              </ListRow>
+            </li>
+            <li>
+              <ListRow depth={2} tone="secondary">
+                <span class="flex-1 min-w-0 truncate">build-plan</span>
+              </ListRow>
+            </li>
+            <li>
+              <ListRow depth={1} tone="tertiary">
+                <span class="flex-1 min-w-0 truncate">archived note</span>
+              </ListRow>
+            </li>
+            <li>
+              <ListRow depth={1} tone="trashed">
+                <span class="flex-1 min-w-0 truncate">deleted draft</span>
+              </ListRow>
+            </li>
+          </ul>
         </div>
-      </section>
+        <span class="spec-cap mt-2">
+          folder · nested · accent (active) · secondary · tertiary · trashed
+        </span>
+      </Spec>
+
+      <Spec
+        name="SegmentedControl · Toggle"
+        desc="Pill-tab group (sm/md). Switch 36×20, off = hairline, on = accent fill."
+      >
+        <div class="flex flex-wrap items-end gap-[28px]">
+          <div class="flex flex-col gap-2 items-start">
+            <SegmentedControl
+              ariaLabel="Sort md"
+              options={[
+                { value: "first", label: "Newest" },
+                { value: "second", label: "Oldest" },
+                { value: "third", label: "By source" },
+              ]}
+              value={segValue()}
+              onChange={setSegValue}
+            />
+            <span class="spec-cap">md</span>
+          </div>
+          <div class="flex flex-col gap-2 items-start">
+            <SegmentedControl
+              ariaLabel="Sort sm"
+              size="sm"
+              options={[
+                { value: "first", label: "Newest" },
+                { value: "second", label: "Oldest" },
+                { value: "third", label: "By source" },
+              ]}
+              value={segValue()}
+              onChange={setSegValue}
+            />
+            <span class="spec-cap">sm</span>
+          </div>
+          <div class="flex flex-col gap-2 items-start">
+            <Toggle ariaLabel="Toggle" checked={toggleA()} onChange={setToggleA} />
+            <span class="spec-cap">{toggleA() ? "on" : "off"}</span>
+          </div>
+        </div>
+      </Spec>
+
+      <Spec
+        name="PageHeader"
+        desc="Serif title, optional eyebrow, description, right-aligned actions slot."
+      >
+        <div class="bg-surface-2 border border-hairline-3 rounded-md p-7">
+          <PageHeader
+            eyebrow="Reviewing"
+            title="Pending writes"
+            description="Proposals from connected agents, awaiting your triage. Nothing enters the vault until you accept it."
+            actions={
+              <>
+                <Button variant="ghost" size="sm">
+                  Filter
+                </Button>
+                <Button variant="secondary" size="sm">
+                  Accept all
+                </Button>
+              </>
+            }
+          />
+        </div>
+      </Spec>
+
+      <Spec
+        name="Divider · Eyebrow · SaveStatus"
+        desc="Hairline rule (plain + labelled). Small-caps label. Inline save indicator."
+      >
+        <div class="bg-surface-2 border border-hairline-3 rounded-md p-7">
+          <Divider />
+          <DividerLabelled label="OR" class="my-[18px]" />
+          <div class="flex flex-wrap items-center gap-[28px]">
+            <span class="eyebrow-label">Composer defaults</span>
+            <SaveStatus state="saving" />
+            <SaveStatus state="saved" />
+            <SaveStatus state="dirty" />
+            <SaveStatus state="conflict" />
+            <SaveStatus state="error" />
+          </div>
+        </div>
+      </Spec>
     </main>
   );
 }
@@ -617,14 +665,14 @@ function StaticContextMenu(props: { items: ReadonlyArray<ContextMenuItem> }) {
     <div
       role="menu"
       aria-orientation="vertical"
-      class="absolute top-6 left-6 min-w-[200px] rounded-md border border-hairline-1 bg-surface-raised shadow-popover py-1"
+      class="inline-block min-w-[200px] rounded-md border border-hairline-1 bg-surface-raised shadow-popover py-1"
     >
       <For each={props.items}>
         {(item) => (
           <div
             role="menuitem"
             tabIndex={-1}
-            class={`flex items-center gap-2 px-3 py-1.5 font-sans text-caption rounded-sm ${
+            class={`flex items-center gap-2 px-3 py-1.5 font-sans text-[13px] rounded-sm ${
               item.danger ? "text-danger" : "text-fg"
             }`}
           >
