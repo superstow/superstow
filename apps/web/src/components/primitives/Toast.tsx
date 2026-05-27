@@ -20,18 +20,27 @@ export type ToastItem = {
   };
   /** Auto-dismiss timeout in ms. Default 5000. Use Infinity to pin. */
   readonly durationMs?: number;
-  /** Visual tone. Default "neutral". */
-  readonly tone?: "neutral" | "danger";
+  /** Visual tone. Default "info". Each tone selects an icon and accent colour. */
+  readonly tone?: "info" | "success" | "warning" | "danger";
+};
+
+const TONE_ICON: Record<NonNullable<ToastItem["tone"]>, string> = {
+  info: "i-lucide-info",
+  success: "i-lucide-check",
+  warning: "i-lucide-triangle-alert",
+  danger: "i-lucide-circle-x",
+};
+
+const TONE_ICON_COLOR: Record<NonNullable<ToastItem["tone"]>, string> = {
+  info: "text-accent",
+  success: "text-success",
+  warning: "text-warning",
+  danger: "text-danger",
 };
 
 type Props = {
   toasts: ReadonlyArray<ToastItem>;
   onDismiss: (id: string) => void;
-};
-
-const TONE_CLASS: Record<NonNullable<ToastItem["tone"]>, string> = {
-  neutral: "border-hairline-1 bg-surface-raised text-fg",
-  danger: "border-danger/60 bg-surface-raised text-fg",
 };
 
 /**
@@ -103,18 +112,22 @@ function ToastView(props: ViewProps) {
     props.onDismiss();
   }
 
-  const tone = () => props.toast.tone ?? "neutral";
+  const tone = () => props.toast.tone ?? "info";
   const countdownSec = () => Math.ceil(remaining() / 1000);
 
   return (
     <div
-      class={`border rounded-md px-4 py-3 shadow-popover flex items-center gap-4 font-sans text-body ${TONE_CLASS[tone()]}`}
+      class="w-[320px] flex items-start gap-[10px] bg-surface-raised border border-hairline-1 rounded-md shadow-popover px-[14px] py-3 font-sans"
       data-tone={tone()}
       data-testid="toast"
       role="status"
       aria-live="polite"
     >
-      <span class="flex-1">{props.toast.message}</span>
+      <span
+        aria-hidden="true"
+        class={`${TONE_ICON[tone()]} ${TONE_ICON_COLOR[tone()]} w-4 h-4 shrink-0 mt-px`}
+      />
+      <span class="flex-1 text-caption text-fg leading-snug">{props.toast.message}</span>
       <Show when={props.toast.action && durationMs() !== Infinity}>
         <span class="font-mono text-caption text-fg-tertiary tabular-nums">{countdownSec()}s</span>
       </Show>

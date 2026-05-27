@@ -209,7 +209,7 @@ export function ReviewingPanel(props: Props) {
       toasts.push({
         message: label,
         durationMs: UNDO_TIMEOUT_MS,
-        tone: "neutral",
+        tone: "info",
         action: { label: "Undo", onAct: () => void undoAction(proposalId) },
       });
     } catch (err) {
@@ -419,7 +419,7 @@ export function ReviewingPanel(props: Props) {
     if (succeeded.length > 0) {
       toasts.push({
         message: `Discarded ${succeeded.length}.`,
-        tone: "neutral",
+        tone: "info",
         durationMs: UNDO_TIMEOUT_MS,
         action: {
           label: "Undo",

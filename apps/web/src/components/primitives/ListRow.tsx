@@ -11,8 +11,6 @@ type CommonProps = {
   active?: boolean;
   /** Tree-indent depth. Drives `--depth` consumed by the row's padding. */
   depth?: number;
-  /** Wrap children with `truncate` so long names ellipsize. Default true. */
-  truncate?: boolean;
   class?: string;
   children?: JSX.Element;
 };
@@ -35,17 +33,18 @@ type DivRowProps = CommonProps &
 export type ListRowProps = ButtonRowProps | AnchorRowProps | DivRowProps;
 
 const rowClass = cva(
-  // Single source of truth for the row geometry. Padding-left composes the
-  // base 8px gutter with a per-depth step expressed via the CSS variable
-  // `--depth` so callers never compute pixel paddings inline.
-  "interactive-row w-full px-2 py-1 font-sans text-caption no-underline truncate text-left [padding-left:calc(0.5rem+var(--depth,0)*0.75rem)]",
+  // Mockup spec: 34px tall, 12px horizontal padding, 13px text, 9px icon gap,
+  // 2px transparent left-border that becomes accent for the active row.
+  // Depth nudges padding-left via `--depth`: 12 + depth*16px (matches the
+  // mockup's 12 → 28 → 44 stepping).
+  "flex items-center gap-[9px] w-full h-[34px] pr-3 bg-transparent border-l-2 border-l-transparent font-sans text-[0.8125rem] leading-none no-underline text-left cursor-pointer transition-colors duration-fast ease-mondview hover:bg-hairline-3 focus-ring pl-[calc(12px+var(--depth,0)*16px)]",
   {
     variants: {
       tone: {
         default: "text-fg",
         secondary: "text-fg-secondary",
         tertiary: "text-fg-tertiary",
-        accent: "text-accent",
+        accent: "bg-accent-soft-2 text-fg border-l-accent",
         trashed: "text-fg-tertiary line-through",
       },
     },
@@ -59,7 +58,6 @@ export function ListRow(props: ListRowProps) {
     "tone",
     "active",
     "depth",
-    "truncate",
     "class",
     "children",
   ]);

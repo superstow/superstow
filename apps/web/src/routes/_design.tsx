@@ -106,7 +106,6 @@ function ThemeSwitcher() {
 function DesignPage() {
   const [segValue, setSegValue] = createSignal<"first" | "second" | "third">("second");
   const [toggleA, setToggleA] = createSignal(true);
-  const [toggleB, setToggleB] = createSignal(false);
   const [passphrase, setPassphrase] = createSignal("correct-horse-battery");
   const [passphraseRevealed, setPassphraseRevealed] = createSignal("correct-horse-battery");
   const [modalOpen, setModalOpen] = createSignal(false);
@@ -115,7 +114,19 @@ function DesignPage() {
     {
       id: "info",
       message: "Copied to clipboard · ~4,218 tokens",
-      tone: "neutral",
+      tone: "info",
+      durationMs: Infinity,
+    },
+    {
+      id: "success",
+      message: "Proposal accepted · written to notes/r2-backup.md",
+      tone: "success",
+      durationMs: Infinity,
+    },
+    {
+      id: "warning",
+      message: "Working offline — edits queued, will sync on reconnect.",
+      tone: "warning",
       durationMs: Infinity,
     },
     {
@@ -341,33 +352,68 @@ function DesignPage() {
       </section>
 
       <section class="flex flex-col gap-4">
-        <span class="spec-name">08 — Inputs</span>
-        <div class="flex flex-col gap-3 max-w-[480px]">
-          <Input placeholder="Account number" />
-          <Input placeholder="Invalid" invalid value="bad" />
-          <Input placeholder="Disabled" disabled />
-          <SearchInput placeholder="Search notes…" />
+        <span class="spec-name">08 — Input</span>
+        <div class="flex flex-wrap items-start gap-3">
+          <div class="flex flex-col gap-1.5 w-[280px]">
+            <span class="eyebrow-label">Default</span>
+            <Input placeholder="Note title" />
+          </div>
+          <div class="flex flex-col gap-1.5 w-[280px]">
+            <span class="eyebrow-label">Focused</span>
+            <Input value="R2 backup decision" class="!border-accent" readOnly />
+          </div>
+          <div class="flex flex-col gap-1.5 w-[280px]">
+            <span class="eyebrow-label">Invalid</span>
+            <Input invalid value="bad value" readOnly />
+            <FieldHint tone="err">Must be a valid path.</FieldHint>
+          </div>
+          <div class="flex flex-col gap-1.5 w-[280px]">
+            <span class="eyebrow-label">Monospace</span>
+            <Input mono value="notes/sample-ref.md" readOnly />
+          </div>
         </div>
       </section>
 
       <section class="flex flex-col gap-4">
+        <span class="spec-name">SearchInput</span>
+        <SearchInput placeholder="Search notes…" class="max-w-[400px]" />
+      </section>
+
+      <section class="flex flex-col gap-4">
         <span class="spec-name">09 — Segmented control & toggle</span>
-        <div class="flex gap-6 flex-wrap items-center">
-          <SegmentedControl
-            ariaLabel="Sort"
-            options={[
-              { value: "first", label: "Newest" },
-              { value: "second", label: "Oldest" },
-              { value: "third", label: "By source" },
-            ]}
-            value={segValue()}
-            onChange={setSegValue}
-          />
-          <div class="flex items-center gap-3">
-            <Toggle ariaLabel="Toggle A" checked={toggleA()} onChange={setToggleA} />
-            <span class="font-sans text-caption text-fg-secondary">{toggleA() ? "on" : "off"}</span>
-            <Toggle ariaLabel="Toggle B" checked={toggleB()} onChange={setToggleB} />
-            <span class="font-sans text-caption text-fg-secondary">{toggleB() ? "on" : "off"}</span>
+        <div class="flex flex-wrap items-end gap-6">
+          <div class="flex flex-col gap-1.5 items-start">
+            <span class="eyebrow-label">md</span>
+            <SegmentedControl
+              ariaLabel="Sort md"
+              options={[
+                { value: "first", label: "Newest" },
+                { value: "second", label: "Oldest" },
+                { value: "third", label: "By source" },
+              ]}
+              value={segValue()}
+              onChange={setSegValue}
+            />
+          </div>
+          <div class="flex flex-col gap-1.5 items-start">
+            <span class="eyebrow-label">sm</span>
+            <SegmentedControl
+              ariaLabel="Sort sm"
+              size="sm"
+              options={[
+                { value: "first", label: "Newest" },
+                { value: "second", label: "Oldest" },
+                { value: "third", label: "By source" },
+              ]}
+              value={segValue()}
+              onChange={setSegValue}
+            />
+          </div>
+          <div class="flex flex-col gap-1.5 items-start">
+            <span class="eyebrow-label">toggle</span>
+            <div class="flex items-center gap-3">
+              <Toggle ariaLabel="Toggle A" checked={toggleA()} onChange={setToggleA} />
+            </div>
           </div>
         </div>
       </section>
@@ -379,22 +425,22 @@ function DesignPage() {
             <li>
               <ListRow depth={0} tone="secondary">
                 <span class="i-lucide-folder icon-sm" aria-hidden="true" />
-                <span class="truncate">inbox</span>
+                <span class="flex-1 min-w-0 truncate">inbox</span>
               </ListRow>
             </li>
             <li>
               <ListRow depth={1} tone="secondary">
-                <span class="truncate">first-note</span>
+                <span class="flex-1 min-w-0 truncate">first-note</span>
               </ListRow>
             </li>
             <li>
               <ListRow depth={1} active>
-                <span class="truncate">second-note (active)</span>
+                <span class="flex-1 min-w-0 truncate">second-note (active)</span>
               </ListRow>
             </li>
             <li>
               <ListRow depth={1} tone="trashed">
-                <span class="truncate">trashed-note</span>
+                <span class="flex-1 min-w-0 truncate">trashed-note</span>
               </ListRow>
             </li>
           </ul>
@@ -587,7 +633,7 @@ function StaticContextMenu(props: { items: ReadonlyArray<ContextMenuItem> }) {
             ) : (
               <span aria-hidden="true" class="icon-sm" />
             )}
-            <span class="truncate">{item.label}</span>
+            <span class="flex-1 min-w-0 truncate">{item.label}</span>
           </div>
         )}
       </For>

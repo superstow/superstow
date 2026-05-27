@@ -25,7 +25,9 @@ type Props<T extends string> = {
 export function SegmentedControl<T extends string>(props: Props<T>) {
   const groupName = createUniqueId();
   const size = () => props.size ?? "md";
-  const heightClass = () => (size() === "sm" ? "h-7 text-caption" : "h-8 text-ui");
+  // Mockup spec: md option = 5px 13px @ 0.8125rem; sm option = 4px 10px @ 0.75rem.
+  const optionClass = () =>
+    size() === "sm" ? "px-[10px] py-[4px] text-[0.75rem]" : "px-[13px] py-[5px] text-[0.8125rem]";
 
   return (
     <div
@@ -40,7 +42,7 @@ export function SegmentedControl<T extends string>(props: Props<T>) {
           return (
             <label
               data-selected={selected() ? "" : undefined}
-              class={`inline-flex items-center gap-1.5 px-3 ${heightClass()} font-sans rounded-sm cursor-pointer transition-colors duration-fast ease-mondview select-none focus-within:focus-ring ${
+              class={`inline-flex items-center gap-1.5 ${optionClass()} font-sans rounded-sm cursor-pointer transition-colors duration-fast ease-mondview select-none focus-within:focus-ring ${
                 selected()
                   ? "bg-surface-raised text-fg shadow-seg-on"
                   : "text-fg-secondary hover:text-fg"

@@ -7,9 +7,12 @@ type Props = {
 };
 
 /**
- * Binary on/off control. 36×20 switch styled with the accent token when on,
- * hairline when off. Implemented as a native button so it inherits the
- * shared `focus-ring` shortcut without bespoke focus styling.
+ * Binary on/off control. 36×20 track with a 16px thumb. Built as an
+ * inline-flex container so `items-center` handles vertical alignment —
+ * cheaper than absolute positioning + `top: 1px` and avoids the off-by-one
+ * issues that bite when box-sizing or button user-agent styles surprise us.
+ * The 1px left gutter (`ml-[1px]`) gives the off-state inset; `translate-x-4`
+ * slides the thumb 16px right for the on-state.
  */
 export function Toggle(props: Props) {
   return (
@@ -21,16 +24,14 @@ export function Toggle(props: Props) {
       disabled={props.disabled}
       onClick={() => props.onChange(!props.checked)}
       data-checked={props.checked ? "" : undefined}
-      class={`relative inline-flex items-center w-9 h-5 rounded-full border transition-colors duration-fast ease-mondview focus-ring disabled:opacity-40 disabled:cursor-not-allowed ${
-        props.checked
-          ? "bg-accent border-accent"
-          : "bg-transparent border-hairline-1 hover:border-fg-secondary"
+      class={`relative inline-flex items-center w-9 h-5 p-0 rounded-full border transition-colors duration-fast ease-mondview focus-ring cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+        props.checked ? "bg-accent border-accent" : "bg-hairline-2 border-hairline-2"
       } ${props.class ?? ""}`}
     >
       <span
         aria-hidden="true"
-        class={`block w-3.5 h-3.5 rounded-full transition-transform duration-fast ease-mondview ${
-          props.checked ? "translate-x-4 bg-page" : "translate-x-0.5 bg-fg-secondary"
+        class={`block w-4 h-4 ml-[1px] rounded-full transition-transform duration-fast ease-mondview ${
+          props.checked ? "translate-x-4 bg-white" : "translate-x-0 bg-fg-secondary"
         }`}
       />
     </button>

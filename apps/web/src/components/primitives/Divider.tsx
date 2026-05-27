@@ -15,13 +15,13 @@ const dividerClass = cva("border-0 h-px my-8 w-full", {
       strong: "bg-hairline-1",
     },
   },
-  defaults: { weight: "whisper" },
+  defaults: { weight: "default" },
 });
 
 export function Divider(props: DividerProps) {
   return (
     <hr
-      data-weight={props.weight ?? "whisper"}
+      data-weight={props.weight ?? "default"}
       class={`${dividerClass({ weight: props.weight })} ${props.class ?? ""}`}
     />
   );

@@ -4,7 +4,7 @@ const NAMED_SIZE_PX: Record<WordmarkSize, number> = {
   xs: 14,
   sm: 18,
   md: 24,
-  lg: 32,
+  lg: 36,
   hero: 56,
 };
 
