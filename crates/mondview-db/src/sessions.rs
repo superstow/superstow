@@ -53,7 +53,10 @@ pub async fn get_by_bearer(pool: &DbPool, bearer: &str) -> Result<Option<Session
 
 pub async fn list_for_account(pool: &DbPool, account_id: &str) -> Result<Vec<SessionRow>, DbError> {
     let rows = sqlx::query_as::<_, SessionRow>(
-        "SELECT * FROM sessions WHERE account_id = ? ORDER BY created_at DESC",
+        "SELECT * FROM sessions \
+         WHERE account_id = ? \
+           AND (expires_at IS NULL OR expires_at > datetime('now')) \
+         ORDER BY created_at DESC",
     )
     .bind(account_id)
     .fetch_all(pool)

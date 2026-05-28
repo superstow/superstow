@@ -76,7 +76,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/auth/signup", post(routes::auth::signup))
         .route("/api/v1/auth/login-params", get(routes::auth::login_params))
         .route("/api/v1/auth/login", post(routes::auth::login))
-        .route("/api/v1/site-config", get(routes::site_config::get));
+        .route("/api/v1/site-config", get(routes::site_config::get))
+        .route("/api/v1/health", get(routes::health::get));
 
     Router::new().merge(public).merge(authed).with_state(state)
 }

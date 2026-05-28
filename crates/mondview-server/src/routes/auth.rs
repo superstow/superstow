@@ -40,10 +40,16 @@ fn session_cookie(session_id: &str) -> String {
     format!("mondview_session={session_id}; HttpOnly; SameSite=Strict; Path=/; Secure")
 }
 
-fn now_iso() -> String {
-    OffsetDateTime::now_utc()
-        .format(&Rfc3339)
-        .expect("Rfc3339 formatting is infallible for OffsetDateTime")
+/// Default session lifetime. Overrideable via `SESSION_DURATION_DAYS` env var
+/// for self-hosters with stricter security policies.
+const SESSION_DURATION_DAYS_DEFAULT: i64 = 90;
+
+fn session_duration_days() -> i64 {
+    std::env::var("SESSION_DURATION_DAYS")
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(SESSION_DURATION_DAYS_DEFAULT)
 }
 
 fn user_agent(headers: &HeaderMap) -> Option<String> {
@@ -71,6 +77,7 @@ fn session_from_row(row: &SessionRow, is_current: bool) -> Session {
         last_seen_at: row.last_seen_at.clone(),
         user_agent: row.user_agent.clone(),
         is_current,
+        expires_at: row.expires_at.clone(),
     }
 }
 
@@ -149,7 +156,10 @@ pub async fn signup(
 
     let account_id = new_account_id();
     let session_id = new_session_id();
-    let now = now_iso();
+    let now_dt = time::OffsetDateTime::now_utc();
+    let now = now_dt
+        .format(&Rfc3339)
+        .expect("Rfc3339 formatting is infallible for OffsetDateTime");
 
     let kdf_json = serde_json::to_string(&req.kdf_params)?;
     let account_row = AccountRow {
@@ -164,13 +174,18 @@ pub async fn signup(
     };
     accounts::insert(&state.db, &account_row).await?;
 
+    let expires_at = Some(
+        (now_dt + time::Duration::days(session_duration_days()))
+            .format(&Rfc3339)
+            .expect("Rfc3339 formatting is infallible for OffsetDateTime"),
+    );
     let session_row = SessionRow {
         session_id: session_id.clone(),
         account_id: account_id.clone(),
         created_at: now.clone(),
         last_seen_at: now,
         user_agent: user_agent(&headers),
-        expires_at: None,
+        expires_at,
     };
     sessions::insert(&state.db, &session_row).await?;
 
@@ -279,13 +294,18 @@ pub async fn login(
     };
 
     let session_id = new_session_id();
+    let expires_at = Some(
+        (now_dt + time::Duration::days(session_duration_days()))
+            .format(&Rfc3339)
+            .expect("Rfc3339 formatting is infallible for OffsetDateTime"),
+    );
     let session_row = SessionRow {
         session_id: session_id.clone(),
         account_id: row.account_id.clone(),
         created_at: now_string.clone(),
         last_seen_at: now_string,
         user_agent: user_agent(&headers),
-        expires_at: None,
+        expires_at,
     };
     sessions::insert(&state.db, &session_row).await?;
 

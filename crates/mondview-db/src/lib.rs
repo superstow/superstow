@@ -47,5 +47,5 @@ pub mod snapshots;
 pub mod types;
 
 pub use error::DbError;
-pub use pool::{connect, run_migrations, DbPool};
+pub use pool::{connect, ping, run_migrations, DbPool};
 pub use types::{AccountStatus, NoteType, ProposalStatus};

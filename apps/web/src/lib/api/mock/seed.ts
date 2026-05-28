@@ -85,6 +85,7 @@ export async function seed(): Promise<void> {
     user_agent: "Mock dev session",
     is_current: true,
     bearer_token: SEED_BEARER_TOKEN,
+    expires_at: new Date(Date.now() + 90 * 86_400_000).toISOString(),
   });
   store.tokenIndex.set(SEED_BEARER_TOKEN, sessionId);
 
@@ -101,6 +102,7 @@ export async function seed(): Promise<void> {
     user_agent: "Firefox on Linux",
     is_current: false,
     bearer_token: "mock-other-session-token",
+    expires_at: new Date(Date.now() + 87 * 86_400_000).toISOString(),
   });
 
   const noteSpecs: ReadonlyArray<{

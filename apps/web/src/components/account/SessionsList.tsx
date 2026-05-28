@@ -5,7 +5,7 @@ import { Card } from "@/components/primitives/Card";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Session } from "@/lib/api/types";
-import { relativeTime } from "@/lib/format/datetime";
+import { relativeTime, shortDate } from "@/lib/format/datetime";
 
 const CONFIRM_TIMEOUT_MS = 5000;
 
@@ -70,6 +70,13 @@ export function SessionsList() {
                     </span>
                     <span class="font-sans text-caption text-fg-tertiary">
                       Active {relativeTime(session.last_seen_at)}
+                      <Show when={!session.is_current && session.expires_at}>
+                        {(expiresAt) => (
+                          <>
+                            {" · "}Expires {shortDate(expiresAt())}
+                          </>
+                        )}
+                      </Show>
                     </span>
                   </div>
                   <Show when={!session.is_current}>

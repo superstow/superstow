@@ -1,6 +1,7 @@
 pub mod account;
 pub mod auth;
 pub mod embeddings;
+pub mod health;
 pub mod mcp;
 pub mod notes;
 pub mod proposals;

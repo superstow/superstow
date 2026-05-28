@@ -28,6 +28,7 @@ export type Session = {
   readonly last_seen_at: string;
   readonly user_agent: string | null;
   readonly is_current: boolean;
+  readonly expires_at?: string | null;
 };
 
 /**

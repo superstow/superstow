@@ -1,4 +1,4 @@
-import { A } from "@solidjs/router";
+import { A, useLocation } from "@solidjs/router";
 import { type JSX, Show } from "solid-js";
 import { Topbar } from "@/components/chrome/Topbar";
 import { Button } from "@/components/primitives/Button";
@@ -38,6 +38,13 @@ export function AppShell(props: Props) {
   // components in different hydration contexts, diverging the key counters
   // between server and client and causing a hydration mismatch.
   const sidebar = props.sidebar;
+  const location = useLocation();
+  const topbarIconClass = (path: string) =>
+    `inline-flex items-center justify-center w-9 h-9 rounded-md focus-ring no-underline transition-colors ${
+      location.pathname.startsWith(path)
+        ? "text-fg bg-surface-2"
+        : "text-fg-secondary hover-surface hover:text-fg"
+    }`;
 
   return (
     <div class="min-h-screen flex flex-col bg-page">
@@ -49,11 +56,10 @@ export function AppShell(props: Props) {
         }
         trailing={
           <Show when={authed()}>
-            <A
-              href="/account"
-              aria-label="Account"
-              class="inline-flex items-center justify-center w-9 h-9 rounded-md text-fg-secondary hover-surface hover:text-fg focus-ring no-underline"
-            >
+            <A href="/settings" aria-label="Settings" class={topbarIconClass("/settings")}>
+              <span class="i-lucide-settings icon-lg" aria-hidden="true" />
+            </A>
+            <A href="/account" aria-label="Account" class={topbarIconClass("/account")}>
               <span class="i-lucide-circle-user icon-lg" aria-hidden="true" />
             </A>
             <Show when={props.onSignOut}>

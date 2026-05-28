@@ -68,7 +68,7 @@ export function resolveTheme(pref: ThemePreference): ThemeId {
 
 const STORAGE_KEY = "mv-ui";
 
-type UiPrefs = {
+export type UiPrefs = {
   theme?: ThemePreference;
   reduceMotion?: "system" | "always";
   density?: "cosy" | "compact";
@@ -106,6 +106,50 @@ export function applyTheme(pref: ThemePreference): ThemeId {
 /** Read the stored preference; defaults to `"system"`. */
 export function getThemePreference(): ThemePreference {
   return readPrefs().theme ?? "system";
+}
+
+/** Read all stored UI preferences. */
+export function getUiPrefs(): UiPrefs {
+  return readPrefs();
+}
+
+export function applyDensity(d: "cosy" | "compact"): void {
+  if (typeof document !== "undefined") {
+    if (d === "compact") {
+      document.documentElement.dataset.density = "compact";
+    } else {
+      delete document.documentElement.dataset.density;
+    }
+  }
+  const prefs = readPrefs();
+  prefs.density = d;
+  writePrefs(prefs);
+}
+
+export function applyReduceMotion(r: "system" | "always"): void {
+  if (typeof document !== "undefined") {
+    if (r === "always") {
+      document.documentElement.dataset.reduceMotion = "always";
+    } else {
+      delete document.documentElement.dataset.reduceMotion;
+    }
+  }
+  const prefs = readPrefs();
+  prefs.reduceMotion = r;
+  writePrefs(prefs);
+}
+
+export function applyFontScale(s: 90 | 100 | 110): void {
+  if (typeof document !== "undefined") {
+    if (s === 100) {
+      delete document.documentElement.dataset.fontScale;
+    } else {
+      document.documentElement.dataset.fontScale = String(s);
+    }
+  }
+  const prefs = readPrefs();
+  prefs.fontScale = s;
+  writePrefs(prefs);
 }
 
 /**

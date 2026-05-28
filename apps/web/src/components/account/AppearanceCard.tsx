@@ -1,0 +1,105 @@
+import { createSignal, type JSX, onMount } from "solid-js";
+import { Card } from "@/components/primitives/Card";
+import { SegmentedControl } from "@/components/primitives/SegmentedControl";
+import {
+  applyDensity,
+  applyFontScale,
+  applyReduceMotion,
+  applyTheme,
+  getUiPrefs,
+  type ThemePreference,
+  type UiPrefs,
+} from "@/lib/theme";
+
+export function AppearanceCard() {
+  const [prefs, setPrefs] = createSignal<UiPrefs>({});
+
+  onMount(() => {
+    setPrefs(getUiPrefs());
+  });
+
+  function setTheme(v: ThemePreference) {
+    applyTheme(v);
+    setPrefs((p) => ({ ...p, theme: v }));
+  }
+
+  function setDensity(v: "cosy" | "compact") {
+    applyDensity(v);
+    setPrefs((p) => ({ ...p, density: v }));
+  }
+
+  function setReduceMotion(v: "system" | "always") {
+    applyReduceMotion(v);
+    setPrefs((p) => ({ ...p, reduceMotion: v }));
+  }
+
+  function setFontScale(v: 90 | 100 | 110) {
+    applyFontScale(v);
+    setPrefs((p) => ({ ...p, fontScale: v }));
+  }
+
+  return (
+    <Card elevation="flat" header={<span class="eyebrow-label">Appearance</span>}>
+      <div class="flex flex-col gap-6">
+        <Row label="Theme">
+          <SegmentedControl
+            ariaLabel="Theme"
+            value={prefs().theme ?? "system"}
+            onChange={setTheme}
+            options={[
+              { value: "system", label: "System" },
+              { value: "mondview-light", label: "Light" },
+              { value: "mondview-dark", label: "Dark" },
+            ]}
+          />
+        </Row>
+
+        <Row label="Density">
+          <SegmentedControl
+            ariaLabel="Density"
+            value={prefs().density ?? "cosy"}
+            onChange={setDensity}
+            options={[
+              { value: "cosy", label: "Cosy" },
+              { value: "compact", label: "Compact" },
+            ]}
+          />
+        </Row>
+
+        <Row label="Motion">
+          <SegmentedControl
+            ariaLabel="Motion"
+            value={prefs().reduceMotion ?? "system"}
+            onChange={setReduceMotion}
+            options={[
+              { value: "system", label: "System" },
+              { value: "always", label: "Reduce" },
+            ]}
+          />
+        </Row>
+
+        <Row label="Font size">
+          <SegmentedControl
+            ariaLabel="Font size"
+            value={String(prefs().fontScale ?? 100)}
+            onChange={(v) => setFontScale(Number(v) as 90 | 100 | 110)}
+            options={[
+              { value: "90", label: "90%" },
+              { value: "100", label: "100%" },
+              { value: "110", label: "110%" },
+            ]}
+          />
+        </Row>
+      </div>
+    </Card>
+  );
+}
+
+function Row(props: { label: string; children: JSX.Element }) {
+  return (
+    <div class="flex items-center justify-between gap-4">
+      <span class="font-sans text-ui text-fg-secondary">{props.label}</span>
+      {props.children}
+    </div>
+  );
+}

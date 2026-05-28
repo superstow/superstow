@@ -31,6 +31,12 @@ pub async fn connect(database_url: &str) -> Result<DbPool, DbError> {
     Ok(pool)
 }
 
+/// Lightweight connectivity check. Returns `true` if the pool can serve
+/// a query, `false` on any error (pool exhausted, file missing, I/O error).
+pub async fn ping(pool: &DbPool) -> bool {
+    sqlx::query("SELECT 1").execute(pool).await.is_ok()
+}
+
 /// Run all pending migrations against `pool`. Idempotent.
 pub async fn run_migrations(pool: &DbPool) -> Result<(), DbError> {
     sqlx::migrate!("./migrations").run(pool).await?;

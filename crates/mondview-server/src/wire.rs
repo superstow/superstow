@@ -49,6 +49,8 @@ pub struct Session {
     pub last_seen_at: String,
     pub user_agent: Option<String>,
     pub is_current: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -328,4 +330,11 @@ pub struct SiteConfig {
     pub billing_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pricing: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HealthResponse {
+    pub status: &'static str,
+    pub version: &'static str,
+    pub db: &'static str,
 }
