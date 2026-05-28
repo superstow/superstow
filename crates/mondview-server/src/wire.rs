@@ -127,10 +127,12 @@ pub struct Op {
     pub created_at: String,
 }
 
-/// `Omit<NoteSnapshot, "snapshot_id" | "created_at" | "note_id">` —
-/// server generates snapshot_id and created_at on create.
+/// Client may supply `note_id` and `snapshot_id` so the AD envelope can be
+/// built before the request is sent (required for E2E-encrypted content).
+/// When absent the server mints both. `created_at` is always server-minted.
 #[derive(Debug, Clone, Deserialize)]
 pub struct InitialSnapshot {
+    pub snapshot_id: Option<String>,
     pub ciphertext: String,
     pub nonce: String,
     pub associated_data: String,
@@ -148,6 +150,9 @@ pub struct OpInput {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct NoteCreateRequest {
+    /// Client-supplied note_id. When present the server validates uniqueness
+    /// and format; when absent the server mints one via `new_note_id()`.
+    pub note_id: Option<String>,
     #[serde(rename = "type")]
     pub note_type: NoteType,
     pub initial_snapshot: InitialSnapshot,

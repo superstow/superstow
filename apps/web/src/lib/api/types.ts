@@ -146,8 +146,12 @@ export type Op = {
 };
 
 export type NoteCreateRequest = {
+  /** Client-supplied; server validates uniqueness and mints one when absent. */
+  readonly note_id?: string;
   readonly type: NoteType;
-  readonly initial_snapshot: Omit<NoteSnapshot, "snapshot_id" | "created_at" | "note_id">;
+  readonly initial_snapshot: Omit<NoteSnapshot, "snapshot_id" | "created_at" | "note_id"> & {
+    readonly snapshot_id?: string;
+  };
   readonly initial_ops: ReadonlyArray<Omit<Op, "op_id" | "created_at" | "note_id">>;
 };
 

@@ -248,6 +248,24 @@ pub async fn search(
     Ok(Json(metadata?))
 }
 
+/// Validate a client-supplied ID: alphanumeric plus `_` and `-`, 1–64 chars.
+fn validate_client_id(id: &str, field: &str) -> ApiResult<()> {
+    if id.is_empty() || id.len() > 64 {
+        return Err(ApiError::invalid_input(format!(
+            "{field} length out of range (1–64)"
+        )));
+    }
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(ApiError::invalid_input(format!(
+            "{field} contains invalid characters (alphanumeric, '_', '-' only)"
+        )));
+    }
+    Ok(())
+}
+
 pub async fn create(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
@@ -260,8 +278,28 @@ pub async fn create(
     }
 
     let now = now_iso();
-    let note_id = new_note_id();
-    let snapshot_id = new_snapshot_id();
+
+    let note_id = match &req.note_id {
+        Some(id) => {
+            validate_client_id(id, "note_id")?;
+            if notes::get_by_id(&state.db, id, &ctx.account_id)
+                .await?
+                .is_some()
+            {
+                return Err(ApiError::conflict("note_id already in use"));
+            }
+            id.clone()
+        }
+        None => new_note_id(),
+    };
+
+    let snapshot_id = match &req.initial_snapshot.snapshot_id {
+        Some(id) => {
+            validate_client_id(id, "snapshot_id")?;
+            id.clone()
+        }
+        None => new_snapshot_id(),
+    };
 
     let note_row = NoteRow {
         note_id: note_id.clone(),

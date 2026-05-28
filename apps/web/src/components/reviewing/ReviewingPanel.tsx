@@ -21,6 +21,7 @@ import type { ConflictDetails, Op, ProposalStatus } from "@/lib/api/types";
 import { adForOpUnderProposal, EnvelopeError, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { refetchNotes } from "@/lib/notes/store";
+import { materializeProposal } from "@/lib/proposals/materialize";
 import { BulkActionBar } from "./BulkActionBar";
 import { ConflictDialog } from "./ConflictDialog";
 import { EmptyQueue } from "./EmptyQueue";
@@ -253,10 +254,17 @@ export function ReviewingPanel(props: Props) {
   }
 
   function onAccept(proposalId: string) {
+    const item = resource()?.find((p) => p.proposal.proposal_id === proposalId);
+    const key = getContentKey();
     void runActionWithUndo(
       proposalId,
       "Accepted.",
-      () => api.proposals.accept(proposalId, {}),
+      async () => {
+        if (!item) throw new Error("Proposal not found — try refreshing.");
+        if (!key) throw new Error("Session expired — please sign in again.");
+        const acceptBody = await materializeProposal(item, key);
+        await api.proposals.accept(proposalId, acceptBody);
+      },
       refetchNotes,
     );
   }
