@@ -56,6 +56,10 @@
   /* ── Sidebar (note explorer) ───────────────────────────────── */
   --sidebar-width: 240px;
 
+  /* ── Workspace surface (paper sheet + info drawer) ─────────── */
+  --paper-width: 760px;
+  --info-width: 300px;
+
   /* ── Density (cosy default per appearance preference) ──────── */
   --space-row-y: 10px;
   --tree-row-h: 24px;

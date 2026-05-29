@@ -1,25 +1,16 @@
-import { useNavigate, useParams } from "@solidjs/router";
-import { AppShell } from "@/components/chrome/AppShell";
+import { useParams } from "@solidjs/router";
 import { Sidebar } from "@/components/chrome/Sidebar";
+import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { NoteReadView } from "@/components/notes/NoteReadView";
-import { endSession } from "@/lib/session";
+import { useSessionNav } from "@/lib/session-nav";
 
 export default function NoteRoute() {
   const params = useParams<{ id: string }>();
-  const navigate = useNavigate();
-
-  function signOut() {
-    endSession();
-    navigate("/", { replace: true });
-  }
-
-  function onUnauthorized() {
-    navigate("/signin", { replace: true });
-  }
+  const { signOut, onUnauthorized } = useSessionNav();
 
   return (
-    <AppShell onSignOut={signOut} sidebar={<Sidebar />}>
+    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar />} hasInfoDrawer>
       <NoteReadView noteId={params.id} onUnauthorized={onUnauthorized} />
-    </AppShell>
+    </WorkspaceShell>
   );
 }

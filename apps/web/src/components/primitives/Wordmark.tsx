@@ -14,6 +14,12 @@ type WordmarkProps = {
    * to a px value. Defaults to 24 (the topbar size).
    */
   size?: WordmarkSize | number;
+  /**
+   * `full` (default) renders the "mondview" wordmark. `monogram` renders a
+   * compact "m̶v" mark — the same accent-strike motif condensed for the icon
+   * rail, where the full wordmark won't fit.
+   */
+  variant?: "full" | "monogram";
   class?: string;
 };
 
@@ -24,20 +30,23 @@ function resolveSizePx(size: WordmarkSize | number | undefined): number {
 
 export function Wordmark(props: WordmarkProps) {
   const px = () => resolveSizePx(props.size);
+  const monogram = () => props.variant === "monogram";
   return (
     <span
       data-component="wordmark"
+      data-variant={props.variant ?? "full"}
       data-size={typeof props.size === "string" ? props.size : "custom"}
       class={`inline-block select-none font-serif font-normal text-fg leading-none tracking-[-0.012em] ${props.class ?? ""}`}
       style={{ "font-size": `${px()}px` }}
     >
       <span
         data-component="wordmark-strike"
-        class="line-through decoration-accent decoration-[0.025em]"
+        // Slightly thicker strike on the monogram so the accent reads at small sizes.
+        class={`line-through decoration-accent ${monogram() ? "decoration-[0.05em]" : "decoration-[0.025em]"}`}
       >
-        mond
+        {monogram() ? "m" : "mond"}
       </span>
-      view
+      {monogram() ? "v" : "view"}
     </span>
   );
 }

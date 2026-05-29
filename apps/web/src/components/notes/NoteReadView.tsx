@@ -3,17 +3,19 @@ import {
   createMemo,
   createResource,
   createSignal,
+  type JSX,
   Match,
   onMount,
   Show,
   Switch,
 } from "solid-js";
+import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
+import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { Eyebrow } from "@/components/primitives/Eyebrow";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { NoteSnapshot } from "@/lib/api/types";
+import type { Frontmatter, NoteSnapshot, NoteType } from "@/lib/api/types";
 import {
   adForSnapshot,
   decryptEnvelope,
@@ -21,7 +23,11 @@ import {
   type EnvelopeErrorCode,
   getContentKey,
 } from "@/lib/crypto";
+import { displayNameFromPath } from "@/lib/notes/display-name";
+import { sectionCount } from "@/lib/notes/sections";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
+import { validatePath } from "@/lib/notes/validate";
+import { InfoPanel } from "./InfoPanel";
 import { NoteEditor } from "./NoteEditor";
 import { UnreadableNote } from "./UnreadableNote";
 
@@ -86,7 +92,14 @@ async function fetchAndDecrypt(input: { noteId: string; key: Uint8Array }): Prom
   }
 }
 
+/** Centres loading/error content in the same column the paper occupies. */
+function PaperGutter(props: { children: JSX.Element }) {
+  return <div class="mx-auto w-full max-w-[var(--paper-width)] px-6 py-12">{props.children}</div>;
+}
+
 export function NoteReadView(props: Props) {
+  const ui = useWorkspaceUi();
+
   // Eager no-key check. createResource's fetcher only runs once a content
   // key exists (the source returns null otherwise); the no-key case is
   // handled here, before any fetch, by signalling the route to redirect.
@@ -94,7 +107,6 @@ export function NoteReadView(props: Props) {
     if (!getContentKey()) props.onUnauthorized?.();
   });
 
-  const [mode, setMode] = createSignal<"read" | "edit">("read");
   const [encryptError, setEncryptError] = createSignal<EnvelopeErrorCode | null>(null);
   const [liveSnapshot, setLiveSnapshot] = createSignal<NoteSnapshot | null>(null);
 
@@ -130,120 +142,147 @@ export function NoteReadView(props: Props) {
     if (readError()?.kind === "unauthorized") props.onUnauthorized?.();
   });
 
+  // Persist a frontmatter / type change from the info drawer. Mirrors the old
+  // inline handler that lived on NoteEditor before frontmatter moved out.
+  async function saveMetadata(next: { type: NoteType; frontmatter: Frontmatter }) {
+    try {
+      await api.notes.updateMetadata(props.noteId, {
+        type: next.type,
+        frontmatter: next.frontmatter,
+      });
+      await refetchNotes();
+    } catch {
+      // Surface via the next render's metadata() returning stale. The editor
+      // stays editable; the real backend will surface this.
+    }
+  }
+
+  // Rename from the in-paper title. The title edits the leaf name; reattach the
+  // current parent folder to form the full path so the note stays put (folder
+  // moves happen via the sidebar's full-path rename). Validate, then persist;
+  // the sidebar updates via the shared refetch.
+  async function renameLeaf(nextLeaf: string | null) {
+    // Clearing the title reverts (the field shows the current name again)
+    // rather than silently unfiling the note to the root. Moving/unfiling is
+    // an explicit sidebar action.
+    if (nextLeaf === null) return;
+    const current = metadata()?.path ?? null;
+    const slash = current ? current.lastIndexOf("/") : -1;
+    const parent = current && slash > 0 ? current.slice(0, slash) : "";
+    const nextPath = nextLeaf ? (parent ? `${parent}/${nextLeaf}` : nextLeaf) : null;
+    if (validatePath(nextPath).length > 0) return;
+    try {
+      await api.notes.updateMetadata(props.noteId, { path: nextPath });
+      await refetchNotes();
+    } catch {
+      // Best-effort; metadata() stays as-is and the field reverts on next render.
+    }
+  }
+
   return (
-    <div class="mx-auto w-full max-w-3xl px-8 py-12 flex flex-col gap-6">
-      <Switch>
-        <Match when={resource.loading}>
-          <p class="font-sans text-caption text-fg-tertiary">Loading…</p>
-        </Match>
+    <div class="flex h-full min-h-0">
+      <div class="flex-1 min-w-0 flex flex-col min-h-0">
+        <Switch>
+          <Match when={resource.loading}>
+            <PaperGutter>
+              <p class="font-sans text-caption text-fg-tertiary">Loading…</p>
+            </PaperGutter>
+          </Match>
 
-        <Match when={readError()?.kind === "not_found"}>
-          <Card elevation="flat" tone="warning" padding="md">
-            <h2 class="font-serif text-h3 text-fg">Note not found.</h2>
-            <p class="font-sans text-body text-fg-secondary mt-2">
-              No note with id <code class="font-mono">{props.noteId}</code> exists, or it's been
-              deleted.
-            </p>
-          </Card>
-        </Match>
+          <Match when={readError()?.kind === "not_found"}>
+            <PaperGutter>
+              <Card elevation="flat" tone="warning" padding="md">
+                <h2 class="font-serif text-h3 text-fg">Note not found.</h2>
+                <p class="font-sans text-body text-fg-secondary mt-2">
+                  No note with id <code class="font-mono">{props.noteId}</code> exists, or it's been
+                  deleted.
+                </p>
+              </Card>
+            </PaperGutter>
+          </Match>
 
-        <Match when={readError()?.kind === "decrypt_failed" || encryptError() !== null}>
-          <UnreadableNote
-            code={(encryptError() ?? readError()?.code) as EnvelopeErrorCode}
-            onRetry={() => {
-              setEncryptError(null);
-              setLiveSnapshot(null);
-              setMode("read");
-              refetch();
-            }}
-          />
-        </Match>
+          <Match when={readError()?.kind === "decrypt_failed" || encryptError() !== null}>
+            <PaperGutter>
+              <UnreadableNote
+                code={(encryptError() ?? readError()?.code) as EnvelopeErrorCode}
+                onRetry={() => {
+                  setEncryptError(null);
+                  setLiveSnapshot(null);
+                  refetch();
+                }}
+              />
+            </PaperGutter>
+          </Match>
 
-        <Match when={readError()?.kind === "network"}>
-          <Card elevation="flat" tone="danger" padding="md">
-            <h2 class="font-serif text-h3 text-fg">Couldn't load this note.</h2>
-            <p class="font-sans text-body text-fg-secondary mt-2 mb-4">
-              Check your connection and try again.
-            </p>
-            <Button variant="secondary" size="sm" onClick={() => refetch()}>
-              Try again
-            </Button>
-          </Card>
-        </Match>
+          <Match when={readError()?.kind === "network"}>
+            <PaperGutter>
+              <Card elevation="flat" tone="danger" padding="md">
+                <h2 class="font-serif text-h3 text-fg">Couldn't load this note.</h2>
+                <p class="font-sans text-body text-fg-secondary mt-2 mb-4">
+                  Check your connection and try again.
+                </p>
+                <Button variant="secondary" size="sm" onClick={() => refetch()}>
+                  Try again
+                </Button>
+              </Card>
+            </PaperGutter>
+          </Match>
 
-        <Match when={resource()}>
-          {(data) => (
-            <article class="flex flex-col gap-6">
-              <header class="flex items-center justify-between gap-2">
-                <Eyebrow>{(liveSnapshot() ?? data().snapshot).note_id}</Eyebrow>
-                <Show when={mode() === "read"}>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setMode("edit")}
-                    data-testid="edit-toggle"
-                  >
-                    <span class="i-lucide-pencil icon-sm" aria-hidden="true" />
-                    Edit
-                  </Button>
-                </Show>
-              </header>
-              <Show
-                when={mode() === "edit"}
-                fallback={
-                  <Card elevation="flat" padding="lg">
-                    <Show
-                      when={data().body.length > 0}
-                      fallback={<p class="italic text-fg-tertiary">(empty)</p>}
-                    >
-                      <pre class="font-mono text-body text-fg whitespace-pre-wrap break-words m-0">
-                        {data().body}
-                      </pre>
-                    </Show>
-                  </Card>
+          <Match when={resource()}>
+            {(data) => (
+              <NoteEditor
+                initialSnapshot={liveSnapshot() ?? data().snapshot}
+                initialBody={data().body}
+                contentKey={getContentKey()!}
+                structure={metadata()?.structure ?? null}
+                title={
+                  <NoteTitleField
+                    name={displayNameFromPath(metadata()?.path ?? null)}
+                    onCommit={(leaf) => void renameLeaf(leaf)}
+                  />
                 }
-              >
-                <NoteEditor
-                  initialSnapshot={liveSnapshot() ?? data().snapshot}
-                  initialBody={data().body}
-                  contentKey={getContentKey()!}
-                  noteType={metadata()?.type ?? "capture"}
-                  frontmatter={metadata()?.frontmatter ?? {}}
-                  structure={metadata()?.structure ?? null}
-                  onMetadataChange={async (next) => {
-                    try {
-                      await api.notes.updateMetadata(props.noteId, {
-                        type: next.type,
-                        frontmatter: next.frontmatter,
-                      });
-                      await refetchNotes();
-                    } catch {
-                      // Surface via the next render's metadata() returning stale —
-                      // the sidebar's mutation error has its own channel; the
-                      // editor stays editable. Real backend will surface this.
-                    }
-                  }}
-                  onStructureChange={async (next) => {
-                    try {
-                      await api.notes.updateMetadata(props.noteId, { structure: next });
-                      await refetchNotes();
-                    } catch {
-                      // Best-effort; structure recomputes on the next save.
-                    }
-                  }}
-                  onSaved={(s) => setLiveSnapshot(s)}
-                  onEncryptError={(code) => setEncryptError(code)}
-                  onConflictReload={() => {
-                    setLiveSnapshot(null);
-                    setMode("read");
-                    refetch();
-                  }}
-                />
-              </Show>
-            </article>
-          )}
-        </Match>
-      </Switch>
+                onStructureChange={async (next) => {
+                  try {
+                    await api.notes.updateMetadata(props.noteId, { structure: next });
+                    await refetchNotes();
+                  } catch {
+                    // Best-effort; structure recomputes on the next save.
+                  }
+                }}
+                onSaved={(s) => setLiveSnapshot(s)}
+                onEncryptError={(code) => setEncryptError(code)}
+                onConflictReload={() => {
+                  setLiveSnapshot(null);
+                  refetch();
+                }}
+              />
+            )}
+          </Match>
+        </Switch>
+      </div>
+
+      {/* Right details drawer — width-collapse animation mirrors the left
+          sidebar; toggled from the rail's info button and the drawer header. */}
+      <div
+        class="overflow-hidden shrink-0 transition-[width] duration-slow ease-mondview"
+        style={{ width: ui?.infoOpen() ? "var(--info-width)" : "0px" }}
+        // Collapsed = clipped to 0 width; `inert` keeps the frontmatter fields
+        // out of the tab order and a11y tree while hidden.
+        inert={ui?.infoOpen() ? undefined : true}
+      >
+        {/* `resource.state` is the non-throwing readiness check — reading
+            `resource()` here would re-throw the error on the error paths. */}
+        <Show when={resource.state === "ready"}>
+          <InfoPanel
+            noteId={props.noteId}
+            type={metadata()?.type ?? "capture"}
+            frontmatter={metadata()?.frontmatter ?? {}}
+            sectionCount={sectionCount(metadata()?.structure ?? null)}
+            onChange={(next) => void saveMetadata(next)}
+            onClose={() => ui?.setInfoOpen(false)}
+          />
+        </Show>
+      </div>
     </div>
   );
 }

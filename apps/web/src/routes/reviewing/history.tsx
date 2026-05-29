@@ -1,24 +1,14 @@
-import { useNavigate } from "@solidjs/router";
-import { AppShell } from "@/components/chrome/AppShell";
 import { Sidebar } from "@/components/chrome/Sidebar";
+import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
-import { endSession } from "@/lib/session";
+import { useSessionNav } from "@/lib/session-nav";
 
 export default function ReviewingHistoryRoute() {
-  const navigate = useNavigate();
-
-  function signOut() {
-    endSession();
-    navigate("/", { replace: true });
-  }
-
-  function onUnauthorized() {
-    navigate("/signin", { replace: true });
-  }
+  const { signOut, onUnauthorized } = useSessionNav();
 
   return (
-    <AppShell onSignOut={signOut} sidebar={<Sidebar />}>
+    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar />}>
       <ReviewingPanel view="history" onUnauthorized={onUnauthorized} />
-    </AppShell>
+    </WorkspaceShell>
   );
 }

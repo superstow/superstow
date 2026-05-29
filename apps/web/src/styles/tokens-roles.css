@@ -16,6 +16,8 @@
   --color-surface-2: initial;
   --color-surface-raised: initial;
   --color-sidebar-bg: initial;
+  /* The "paper" sheet the note body floats on, above the page canvas. */
+  --color-paper: initial;
 
   /* ── Text ──────────────────────────────────────────────────── */
   --color-text: initial;
@@ -43,6 +45,8 @@
   /* ── Elevation (shadows for floating surfaces) ─────────────── */
   --shadow-popover: initial;
   --shadow-modal: initial;
+  /* Soft float for the note "paper" sheet on the page canvas. */
+  --shadow-paper: initial;
 
   /* ── Layer stack (z-index) ─────────────────────────────────── */
   --z-topbar: 30;

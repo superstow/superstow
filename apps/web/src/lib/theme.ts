@@ -75,6 +75,10 @@ export type UiPrefs = {
   readingWidth?: number;
   sectionMarkers?: "on" | "off";
   fontScale?: 90 | 100 | 110;
+  /** Note-explorer sidebar collapsed in the workspace shell. */
+  sidebarCollapsed?: boolean;
+  /** Right-hand info drawer open in the workspace shell. */
+  infoPanelOpen?: boolean;
 };
 
 function readPrefs(): UiPrefs {
@@ -136,6 +140,32 @@ export function applyReduceMotion(r: "system" | "always"): void {
   }
   const prefs = readPrefs();
   prefs.reduceMotion = r;
+  writePrefs(prefs);
+}
+
+/**
+ * Persist the sidebar collapse state. Mirrors `applyDensity`: writes the pref
+ * and reflects it on `document.documentElement` so CSS could react if needed.
+ * The shell seeds its signal from `getUiPrefs()` in `onMount` (server renders
+ * expanded) to avoid a hydration flash.
+ */
+export function applySidebarCollapsed(collapsed: boolean): void {
+  if (typeof document !== "undefined") {
+    if (collapsed) {
+      document.documentElement.dataset.sidebar = "collapsed";
+    } else {
+      delete document.documentElement.dataset.sidebar;
+    }
+  }
+  const prefs = readPrefs();
+  prefs.sidebarCollapsed = collapsed;
+  writePrefs(prefs);
+}
+
+/** Persist the info-drawer open state. */
+export function applyInfoPanelOpen(open: boolean): void {
+  const prefs = readPrefs();
+  prefs.infoPanelOpen = open;
   writePrefs(prefs);
 }
 

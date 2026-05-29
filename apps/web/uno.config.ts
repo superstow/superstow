@@ -51,6 +51,7 @@ export default defineConfig({
       "surface-2": "var(--color-surface-2)",
       "surface-raised": "var(--color-surface-raised)",
       sidebar: "var(--color-sidebar-bg)",
+      paper: "var(--color-paper)",
       fg: "var(--color-text)",
       "fg-secondary": "var(--color-text-secondary)",
       "fg-tertiary": "var(--color-text-tertiary)",
@@ -78,6 +79,7 @@ export default defineConfig({
     boxShadow: {
       popover: "var(--shadow-popover)",
       modal: "var(--shadow-modal)",
+      paper: "var(--shadow-paper)",
     },
     borderRadius: {
       sm: "var(--radius-sm)",
@@ -133,6 +135,8 @@ export default defineConfig({
     /** Frosted, sticky top-of-page chrome. */
     "topbar-surface":
       "sticky top-0 z-topbar backdrop-blur-[var(--blur-topbar)] bg-page/92 border-b border-hairline-2",
+    /** 2px accent hairline pinned to the very top edge of the workspace shell. */
+    "accent-thread": "h-[2px] w-full bg-accent shrink-0",
     /**
      * Shared chrome for every Button variant: layout, font, transitions, focus ring,
      * disabled states. Used as a single scannable token to avoid template-literal

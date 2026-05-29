@@ -70,8 +70,6 @@ describe("NoteEditor", () => {
         initialSnapshot={makeSnapshot()}
         initialBody="Hello"
         contentKey={CONTENT_KEY}
-        noteType="capture"
-        frontmatter={{}}
         structure={null}
       />
     ));
@@ -102,8 +100,6 @@ describe("NoteEditor", () => {
         initialSnapshot={makeSnapshot()}
         initialBody="a"
         contentKey={CONTENT_KEY}
-        noteType="capture"
-        frontmatter={{}}
         structure={null}
       />
     ));
@@ -129,8 +125,6 @@ describe("NoteEditor", () => {
         initialSnapshot={makeSnapshot()}
         initialBody="Hello"
         contentKey={CONTENT_KEY}
-        noteType="capture"
-        frontmatter={{}}
         structure={null}
         onConflictReload={onConflictReload}
       />

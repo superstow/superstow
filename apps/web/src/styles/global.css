@@ -89,3 +89,90 @@ a:hover {
   text-decoration: underline wavy var(--color-danger);
   text-underline-offset: 3px;
 }
+
+/* ── Note editor content (ProseMirror) ───────────────────────────────────────
+ * The drafting surface renders the parsed Markdown doc as serif prose — the
+ * same rendering whether the surface is read-only or editable, so read and
+ * edit modes look identical. Font family + measure come from DocumentSurface
+ * (the wrapper); these rules style the block structure ProseMirror generates at
+ * runtime, which is why they live in CSS rather than as UnoCSS child utilities.
+ * Role tokens only — no hard-coded colour. */
+.mondview-editor .ProseMirror {
+  outline: none;
+}
+.mondview-editor .ProseMirror > :first-child {
+  margin-top: 0;
+}
+.mondview-editor .ProseMirror > :last-child {
+  margin-bottom: 0;
+}
+.mondview-editor .ProseMirror h1,
+.mondview-editor .ProseMirror h2,
+.mondview-editor .ProseMirror h3 {
+  font-family: var(--font-serif);
+  font-weight: 600;
+  line-height: 1.2;
+  margin: 1.4em 0 0.5em;
+}
+.mondview-editor .ProseMirror h1 {
+  font-size: var(--type-h1);
+  letter-spacing: -0.012em;
+}
+.mondview-editor .ProseMirror h2 {
+  font-size: var(--type-h2);
+  letter-spacing: -0.008em;
+}
+.mondview-editor .ProseMirror h3 {
+  font-size: var(--type-h3);
+}
+.mondview-editor .ProseMirror ul,
+.mondview-editor .ProseMirror ol {
+  margin: 0.75em 0;
+  padding-left: 1.5em;
+}
+.mondview-editor .ProseMirror ul {
+  list-style: disc;
+}
+.mondview-editor .ProseMirror ol {
+  list-style: decimal;
+}
+.mondview-editor .ProseMirror li {
+  margin: 0.25em 0;
+}
+.mondview-editor .ProseMirror li > p {
+  margin: 0;
+}
+.mondview-editor .ProseMirror blockquote {
+  margin: 1em 0;
+  padding-left: 1em;
+  border-left: 2px solid var(--color-accent-soft);
+  color: var(--color-text-secondary);
+  font-style: italic;
+}
+.mondview-editor .ProseMirror code {
+  font-family: var(--font-mono);
+  font-size: var(--type-code);
+  background: var(--color-surface-2);
+  padding: 0.1em 0.35em;
+  border-radius: var(--radius-sm);
+}
+.mondview-editor .ProseMirror pre {
+  font-family: var(--font-mono);
+  font-size: var(--type-code);
+  line-height: 1.5;
+  background: var(--color-surface-2);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  overflow-x: auto;
+  margin: 1em 0;
+}
+.mondview-editor .ProseMirror pre code {
+  background: none;
+  padding: 0;
+  border-radius: 0;
+}
+.mondview-editor .ProseMirror hr {
+  border: none;
+  border-top: 1px solid var(--hairline-2);
+  margin: 1.75em 0;
+}

@@ -1,22 +1,14 @@
 import { useNavigate, useParams } from "@solidjs/router";
-import { AppShell } from "@/components/chrome/AppShell";
 import { Sidebar } from "@/components/chrome/Sidebar";
+import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { ComposingPanel } from "@/components/composing/ComposingPanel";
 import { isNavigableNoteId } from "@/lib/notes/ref-target";
-import { endSession } from "@/lib/session";
+import { useSessionNav } from "@/lib/session-nav";
 
 export default function ComposingRoute() {
   const params = useParams<{ id: string }>();
   const navigate = useNavigate();
-
-  function signOut() {
-    endSession();
-    navigate("/", { replace: true });
-  }
-
-  function onUnauthorized() {
-    navigate("/signin", { replace: true });
-  }
+  const { signOut, onUnauthorized } = useSessionNav();
 
   function onRefClick(targetNoteId: string) {
     if (!isNavigableNoteId(targetNoteId)) return;
@@ -24,8 +16,8 @@ export default function ComposingRoute() {
   }
 
   return (
-    <AppShell onSignOut={signOut} sidebar={<Sidebar />}>
+    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar />}>
       <ComposingPanel noteId={params.id} onUnauthorized={onUnauthorized} onRefClick={onRefClick} />
-    </AppShell>
+    </WorkspaceShell>
   );
 }

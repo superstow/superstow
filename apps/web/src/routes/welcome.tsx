@@ -1,12 +1,11 @@
-import { useNavigate } from "@solidjs/router";
 import { For } from "solid-js";
-import { AppShell } from "@/components/chrome/AppShell";
 import { Sidebar } from "@/components/chrome/Sidebar";
+import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Divider } from "@/components/primitives/Divider";
 import { PageHeader } from "@/components/primitives/PageHeader";
-import { endSession } from "@/lib/session";
+import { useSessionNav } from "@/lib/session-nav";
 
 type SurfaceCard = {
   eyebrow: string;
@@ -33,15 +32,10 @@ const SURFACES: ReadonlyArray<SurfaceCard> = [
 ];
 
 export default function WelcomeRoute() {
-  const navigate = useNavigate();
-
-  function signOut() {
-    endSession();
-    navigate("/", { replace: true });
-  }
+  const { signOut } = useSessionNav();
 
   return (
-    <AppShell onSignOut={signOut} sidebar={<Sidebar />}>
+    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar />}>
       <div class="mx-auto w-full max-w-3xl flex flex-col gap-12 px-8 py-16">
         <PageHeader
           eyebrow="Welcome"
@@ -79,6 +73,6 @@ export default function WelcomeRoute() {
           </Button>
         </section>
       </div>
-    </AppShell>
+    </WorkspaceShell>
   );
 }

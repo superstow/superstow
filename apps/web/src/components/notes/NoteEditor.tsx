@@ -1,11 +1,11 @@
 import type { Node } from "prosemirror-model";
-import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, type JSX, on, onCleanup, onMount, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { Frontmatter, NoteSnapshot, NoteStructure, NoteType } from "@/lib/api/types";
+import type { NoteSnapshot, NoteStructure } from "@/lib/api/types";
 import {
   adForSnapshot,
   EnvelopeError,
@@ -13,9 +13,10 @@ import {
   encryptEnvelope,
 } from "@/lib/crypto";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
-import { createEditor, type EditorHandle } from "@/lib/editor/view";
-import { mergeStructure, sectionCount } from "@/lib/notes/sections";
-import { FrontmatterForm } from "./FrontmatterForm";
+import { createEditor, type EditorHandle, type EditorStateSnapshot } from "@/lib/editor/view";
+import { mergeStructure } from "@/lib/notes/sections";
+import { DocumentSurface } from "./DocumentSurface";
+import { EditorToolbar } from "./EditorToolbar";
 
 const SAVE_DEBOUNCE_MS = 1500;
 const textEncoder = new TextEncoder();
@@ -24,14 +25,10 @@ type Props = {
   initialSnapshot: NoteSnapshot;
   initialBody: string;
   contentKey: Uint8Array;
-  /** Note type from the metadata record. Drives the frontmatter form. */
-  noteType: NoteType;
-  /** Current structured frontmatter. */
-  frontmatter: Frontmatter;
   /** Previous structure to merge against — preserves ids across edits. */
   structure: NoteStructure | null;
-  /** Persist a frontmatter / type change. The caller refetches afterward. */
-  onMetadataChange?: (next: { type: NoteType; frontmatter: Frontmatter }) => Promise<void> | void;
+  /** The note title, rendered as the first line inside the paper. */
+  title?: JSX.Element;
   /** Persist a recomputed structure (after-save). The caller refetches afterward. */
   onStructureChange?: (next: NoteStructure) => Promise<void> | void;
   onSaved?: (snapshot: NoteSnapshot) => void;
@@ -40,14 +37,14 @@ type Props = {
 };
 
 /**
- * Editable surface for a single note. Owns the ProseMirror view,
- * the save state machine, and the encrypt → PATCH pipeline.
+ * The note paper. Owns the ProseMirror view, the save state machine, and the
+ * encrypt → PATCH pipeline. Always editable: the formatting
+ * toolbar is the top band, the title is the first line in the paper, and the
+ * save status floats over the canvas.
  *
  * Snapshot ID is minted client-side (`crypto.randomUUID()`) because the
- * envelope's AD binds note_id + snapshot_id and the client has to know
- * the id before encrypting. Slice E will replace this with a content-
- * addressed id derived from the op log; the mock conflict-checks via
- * `previous_snapshot_id` only, which works either way.
+ * envelope's AD binds note_id + snapshot_id and the client has to know the id
+ * before encrypting.
  */
 export function NoteEditor(props: Props) {
   let containerRef: HTMLDivElement | undefined;
@@ -58,6 +55,8 @@ export function NoteEditor(props: Props) {
   let currentSnapshotId = props.initialSnapshot.snapshot_id;
 
   const [state, setState] = createSignal<SaveState>("idle");
+  const [editorState, setEditorState] = createSignal<EditorStateSnapshot | null>(null);
+  const [handle, setHandle] = createSignal<EditorHandle | null>(null);
 
   function clearDebounce() {
     if (debounceTimer !== null) {
@@ -146,14 +145,41 @@ export function NoteEditor(props: Props) {
       initialDoc: markdownToDoc(props.initialBody),
       onChange: handleDocChange,
       onSaveShortcut: handleSaveShortcut,
+      onStateChange: setEditorState,
     });
+    setHandle(editor);
   });
 
   onCleanup(() => {
     unmounted = true;
     clearDebounce();
     editor?.destroy();
+    setHandle(null);
   });
+
+  // The editor is never remounted, so a reload (conflict reload / decrypt
+  // retry) must refresh the live doc here. Key on the snapshot id — a
+  // snapshot's identity — so even an identical-body reload still refreshes and
+  // re-syncs `currentSnapshotId` (otherwise the next save carries a stale
+  // `previous_snapshot_id` and re-conflicts). Our own saves also bump the id
+  // (onSaved → liveSnapshot), but `flushSave` already advanced
+  // `currentSnapshotId`, so that echo matches and we skip it — avoiding
+  // clobbering the live doc with the now-stale `initialBody`. `defer` skips the
+  // initial value (the editor is seeded from it in onMount).
+  createEffect(
+    on(
+      () => props.initialSnapshot.snapshot_id,
+      (snapshotId) => {
+        if (snapshotId === currentSnapshotId) return; // our own save echo
+        editor?.replaceDoc(markdownToDoc(props.initialBody));
+        currentSnapshotId = snapshotId;
+        pendingDoc = null;
+        clearDebounce();
+        if (state() === "conflict") setState("idle");
+      },
+      { defer: true },
+    ),
+  );
 
   // The "saved" state auto-fades to "idle" after a beat so the indicator
   // doesn't sit lit forever between edits.
@@ -166,52 +192,62 @@ export function NoteEditor(props: Props) {
   });
 
   return (
-    <div class="flex flex-col gap-4">
-      <Show when={state() === "conflict"}>
-        <Card elevation="flat" tone="danger" padding="sm">
-          <div class="flex items-start gap-3">
-            <span aria-hidden="true" class="i-lucide-triangle-alert icon-lg text-danger mt-0.5" />
-            <div class="flex flex-col gap-2 min-w-0">
-              <p class="font-sans text-body text-fg">
-                This note was changed elsewhere. Reload to see the latest version before editing
-                further.
-              </p>
-              <Button
-                variant="secondary"
-                size="sm"
-                class="self-start"
-                onClick={() => props.onConflictReload?.()}
-              >
-                Reload
-              </Button>
-            </div>
-          </div>
-        </Card>
-      </Show>
+    <div class="relative flex flex-col h-full min-h-0">
+      {/* ── Editing tools: bare icons centered above the paper, sitting
+          directly on the canvas — no bar, card, border, or shadow. ── */}
+      <div class="shrink-0 flex justify-center px-4 pt-4 pb-1">
+        <div class="flex items-center max-w-full overflow-x-auto">
+          <EditorToolbar state={editorState} commands={handle} />
+        </div>
+      </div>
 
-      <FrontmatterForm
-        type={props.noteType}
-        frontmatter={props.frontmatter}
-        onChange={(next) => {
-          void props.onMetadataChange?.(next);
-        }}
-      />
+      {/* ── Scroll region: the paper sheet (title + body) ── */}
+      <div class="flex-1 min-h-0 overflow-y-auto">
+        <article class="mx-auto w-full max-w-[var(--paper-width)] my-8 md:my-12 bg-paper text-fg rounded-lg shadow-paper px-8 sm:px-12 md:px-16 py-10 md:py-14">
+          <Show when={state() === "conflict"}>
+            <Card elevation="flat" tone="danger" padding="sm" class="mb-6">
+              <div class="flex items-start gap-3">
+                <span
+                  aria-hidden="true"
+                  class="i-lucide-triangle-alert icon-lg text-danger mt-0.5"
+                />
+                <div class="flex flex-col gap-2 min-w-0">
+                  <p class="font-sans text-body text-fg">
+                    This note was changed elsewhere. Reload to see the latest version before editing
+                    further.
+                  </p>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    class="self-start"
+                    onClick={() => props.onConflictReload?.()}
+                  >
+                    Reload
+                  </Button>
+                </div>
+              </div>
+            </Card>
+          </Show>
 
-      <Card elevation="flat" padding="md">
-        <Show when={sectionCount(props.structure) > 0}>
-          <span class="eyebrow-label block mb-3" data-testid="section-count">
-            § {sectionCount(props.structure)} sections
-          </span>
-        </Show>
-        <div
-          ref={containerRef}
-          class="mondview-editor font-mono text-body text-fg min-h-[16rem] outline-none focus:outline-none"
-          data-testid="note-editor-surface"
-        />
-      </Card>
+          <Show when={props.title}>
+            <div class="mb-4">{props.title}</div>
+          </Show>
 
-      <div class="flex items-center justify-end">
-        <SaveStatus state={state()} />
+          <DocumentSurface>
+            <div
+              ref={containerRef}
+              class="mondview-editor min-h-[16rem]"
+              data-testid="note-editor-surface"
+            />
+          </DocumentSurface>
+        </article>
+      </div>
+
+      {/* ── Floating save status — drifts in the canvas, never blocks ── */}
+      <div class="pointer-events-none absolute bottom-3 right-4 z-10">
+        <span class="inline-flex items-center rounded-full bg-page/80 backdrop-blur-[var(--blur-topbar)] px-2.5 py-1">
+          <SaveStatus state={state()} />
+        </span>
       </div>
     </div>
   );

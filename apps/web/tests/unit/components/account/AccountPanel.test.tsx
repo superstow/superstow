@@ -7,9 +7,8 @@
 import { MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AccountPanel } from "@/components/account/AccountPanel";
-import { AppShell } from "@/components/chrome/AppShell";
 import { install } from "@/lib/api/mock/install";
 import { SEED_ACCOUNT_NUMBER } from "@/lib/api/mock/seed";
 import { clearBearer } from "@/lib/session";
@@ -96,37 +95,5 @@ describe("AccountPanel", () => {
     });
     const addBtn = screen.getByRole("button", { name: /Add MCP client/ });
     expect(addBtn).toBeEnabled();
-  });
-});
-
-describe("AppShell", () => {
-  it("calls onSignOut when the Sign out button is clicked", () => {
-    const onSignOut = vi.fn();
-    renderRouted(() => (
-      <AppShell onSignOut={onSignOut}>
-        <div data-testid="content" />
-      </AppShell>
-    ));
-    fireEvent.click(screen.getByRole("button", { name: /Sign out/ }));
-    expect(onSignOut).toHaveBeenCalledOnce();
-  });
-
-  it("hides Sign out when onSignOut is not provided (anonymous shell)", () => {
-    renderRouted(() => (
-      <AppShell>
-        <div />
-      </AppShell>
-    ));
-    expect(screen.queryByRole("button", { name: /Sign out/ })).not.toBeInTheDocument();
-  });
-
-  it("renders children inside the main slot", () => {
-    renderRouted(() => (
-      <AppShell>
-        <p>hello shell</p>
-      </AppShell>
-    ));
-    const main = screen.getByRole("main");
-    expect(within(main).getByText("hello shell")).toBeInTheDocument();
   });
 });

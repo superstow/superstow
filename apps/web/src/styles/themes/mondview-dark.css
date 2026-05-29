@@ -18,6 +18,9 @@
   --color-surface-2: #1b1d20;
   --color-surface-raised: #26282a;
   --color-sidebar-bg: #151719;
+  /* Paper sheet — a raised charcoal one notch above the page canvas so the
+     note body still reads as a sheet floating above #181a1c in dark mode. */
+  --color-paper: #212325;
 
   /* Text */
   --color-text: #eaecee;
@@ -45,4 +48,6 @@
   /* Elevation — single-layer shadows tuned for dark surfaces. */
   --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.4);
   --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.55);
+  /* Paper float — deeper in dark mode so the sheet separates from the canvas. */
+  --shadow-paper: 0 1px 3px rgba(0, 0, 0, 0.5), 0 8px 24px rgba(0, 0, 0, 0.35);
 }

@@ -1,20 +1,14 @@
-import { useNavigate } from "@solidjs/router";
 import { SettingsPanel } from "@/components/account/SettingsPanel";
-import { AppShell } from "@/components/chrome/AppShell";
 import { Sidebar } from "@/components/chrome/Sidebar";
-import { endSession } from "@/lib/session";
+import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
+import { useSessionNav } from "@/lib/session-nav";
 
 export default function SettingsRoute() {
-  const navigate = useNavigate();
-
-  function signOut() {
-    endSession();
-    navigate("/", { replace: true });
-  }
+  const { signOut } = useSessionNav();
 
   return (
-    <AppShell onSignOut={signOut} sidebar={<Sidebar />}>
+    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar />}>
       <SettingsPanel />
-    </AppShell>
+    </WorkspaceShell>
   );
 }

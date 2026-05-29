@@ -1,20 +1,9 @@
-import { useNavigate } from "@solidjs/router";
-import { AccountPanel } from "@/components/account/AccountPanel";
-import { AppShell } from "@/components/chrome/AppShell";
-import { Sidebar } from "@/components/chrome/Sidebar";
-import { endSession } from "@/lib/session";
+import { Navigate } from "@solidjs/router";
 
+/**
+ * Account settings merged into the single Settings page. This route stays as a
+ * redirect so existing links/bookmarks to /account still land somewhere useful.
+ */
 export default function AccountRoute() {
-  const navigate = useNavigate();
-
-  function signOut() {
-    endSession();
-    navigate("/", { replace: true });
-  }
-
-  return (
-    <AppShell onSignOut={signOut} sidebar={<Sidebar />}>
-      <AccountPanel />
-    </AppShell>
-  );
+  return <Navigate href="/settings" />;
 }
