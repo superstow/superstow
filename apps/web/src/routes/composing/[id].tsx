@@ -16,7 +16,7 @@ export default function ComposingRoute() {
   }
 
   return (
-    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar />}>
+    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar onSignOut={signOut} />}>
       <ComposingPanel noteId={params.id} onUnauthorized={onUnauthorized} onRefClick={onRefClick} />
     </WorkspaceShell>
   );

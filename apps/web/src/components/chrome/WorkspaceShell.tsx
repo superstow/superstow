@@ -1,47 +1,59 @@
-import { createSignal, type JSX, onMount, Show } from "solid-js";
-import { IconRail } from "@/components/chrome/IconRail";
+import { children, createSignal, type JSX, onMount, Show } from "solid-js";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
 
 type Props = {
   /** Sign-out handler. The route owns the clear-bearer + navigate logic. */
   onSignOut?: () => void;
-  /** Whether this page has a right info drawer (note/composing). Drives the
-   *  rail's info toggle visibility. */
-  hasInfoDrawer?: boolean;
   /** Note-explorer slot. Kept mounted and clipped on collapse, never unmounted. */
   sidebar?: JSX.Element;
   children?: JSX.Element;
 };
 
 /**
+ * Collapsible left-rail wrapper. Instantiating the slot *here* — inside the
+ * provider, via `children()` (which resolves the slot exactly once) — is
+ * load-bearing: it ensures the passed-in `<Sidebar />` runs under the
+ * `WorkspaceUiProvider` owner so its `useWorkspaceUi()` resolves. Reading
+ * `props.sidebar` in the WorkspaceShell body instead would instantiate the
+ * sidebar before the provider exists and break the collapse control.
+ */
+function SidebarSlot(props: { collapsed: boolean; slot: JSX.Element }) {
+  const resolved = children(() => props.slot);
+  return (
+    <Show when={resolved()}>
+      <div
+        class="overflow-hidden shrink-0 transition-[width] duration-slow ease-mondview"
+        style={{ width: props.collapsed ? "0px" : "var(--sidebar-width)" }}
+        data-collapsed={props.collapsed ? "" : undefined}
+        inert={props.collapsed || undefined}
+      >
+        {resolved()}
+      </div>
+    </Show>
+  );
+}
+
+/**
  * The authed app shell — the chrome for every signed-in surface
- * (notes, composing, settings, welcome, reviewing). A 2px accent thread at the
- * very top edge, then a row of: the thin icon rail (logo + nav + settings +
- * sign-out), the collapsible note sidebar, and the content canvas. There is no
- * top bar — the only chrome at the top of a note is its editing toolbar, which
- * lives inside the editor.
+ * (notes, composing, settings, welcome, reviewing). A collapsible note
+ * sidebar on the left, and the content canvas. There is no top bar or
+ * icon rail — the sidebar's brand row owns collapse, and the page-level
+ * right pane (if any) lives inside the content component.
  *
- * The auth/landing pages (signin, signup, index) are full-page and use their
- * own layouts; they don't go through this shell.
+ * The auth/landing pages (signin, signup, index) are full-page and use
+ * their own layouts; they don't go through this shell.
  */
 export function WorkspaceShell(props: Props) {
-  // Capture the slot once. Reading `props.sidebar` twice (in the Show `when`
-  // and again in the body) would instantiate the component in two hydration
-  // contexts and diverge Solid's hydration key counters. Capturing into a
-  // const and reusing it is the fix.
-  const sidebar = props.sidebar;
-
   const [collapsed, setCollapsed] = createSignal(false);
-  const [infoOpen, setInfoOpen] = createSignal(false);
+  const [infoOpen, setInfoOpen] = createSignal(true);
 
-  // Server renders the defaults (expanded, drawer closed); apply the stored
-  // preference after mount so there's no hydration mismatch — same approach as
-  // Sidebar's `hydrated()` gate.
+  // Apply stored preferences after mount to avoid SSR hydration mismatch.
   onMount(() => {
     const prefs = getUiPrefs();
     if (prefs.sidebarCollapsed) setCollapsed(true);
-    if (prefs.infoPanelOpen) setInfoOpen(true);
+    // Only override the default-open state if the pref was explicitly saved.
+    if (prefs.infoPanelOpen === false) setInfoOpen(false);
   });
 
   const ui = {
@@ -67,28 +79,25 @@ export function WorkspaceShell(props: Props) {
 
   return (
     <WorkspaceUiProvider value={ui}>
-      <div class="h-screen overflow-hidden flex flex-col bg-page">
-        <div class="accent-thread" />
-        <div class="flex-1 flex min-h-0">
-          <IconRail onSignOut={props.onSignOut} hasInfoDrawer={props.hasInfoDrawer} />
-          <Show when={sidebar}>
-            <div
-              class="overflow-hidden shrink-0 transition-[width] duration-slow ease-mondview"
-              style={{ width: collapsed() ? "0px" : "var(--sidebar-width)" }}
-              data-collapsed={collapsed() ? "" : undefined}
-              // Collapsed = clipped to 0 width; `inert` keeps its controls out
-              // of the tab order and the a11y tree while hidden.
-              inert={collapsed() || undefined}
+      <div class="h-screen overflow-hidden flex bg-page">
+        <SidebarSlot collapsed={collapsed()} slot={props.sidebar} />
+        <main class="relative flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col">
+          {/* The sidebar's own collapse button is clipped away when collapsed,
+              so the only re-expand affordance lives here, floating over the
+              canvas at the top-left. */}
+          <Show when={collapsed()}>
+            <button
+              type="button"
+              onClick={ui.toggleSidebar}
+              aria-label="Show sidebar"
+              title="Show sidebar"
+              class="absolute top-3 left-3 z-[3] inline-flex p-[6px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
             >
-              {sidebar}
-            </div>
+              <span aria-hidden="true" class="i-lucide-panel-left icon-sm" />
+            </button>
           </Show>
-          {/* Single page-level scroller. The note view constrains itself to
-              h-full and scrolls internally (so this doesn't double-scroll);
-              the page-shaped surfaces (composing, settings, welcome, reviewing)
-              just grow and scroll here. */}
-          <main class="flex-1 min-h-0 overflow-y-auto">{props.children}</main>
-        </div>
+          {props.children}
+        </main>
       </div>
     </WorkspaceUiProvider>
   );

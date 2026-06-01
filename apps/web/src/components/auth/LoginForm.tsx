@@ -13,7 +13,7 @@ import {
   setContentKey,
 } from "@/lib/crypto";
 import { createLoginState } from "@/lib/login/state";
-import { setBearer } from "@/lib/session";
+import { setAccountId, setBearer } from "@/lib/session";
 
 type Props = {
   /** Called after a successful sign-in. The route owns navigation. */
@@ -88,6 +88,7 @@ export function LoginForm(props: Props) {
         passphrase_hash: hash,
       });
       setBearer(response.bearer_token);
+      setAccountId(accountId);
       setContentKey(contentKey);
       props.onSuccess();
     } catch (err) {

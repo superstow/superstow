@@ -9,7 +9,7 @@ export default function NoteRoute() {
   const { signOut, onUnauthorized } = useSessionNav();
 
   return (
-    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar />} hasInfoDrawer>
+    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar onSignOut={signOut} />}>
       <NoteReadView noteId={params.id} onUnauthorized={onUnauthorized} />
     </WorkspaceShell>
   );

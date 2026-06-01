@@ -1,65 +1,65 @@
-import { useLocation, useNavigate } from "@solidjs/router";
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  Match,
-  onCleanup,
-  onMount,
-  Show,
-  Switch,
-} from "solid-js";
-import { PendingProposalsRow } from "@/components/chrome/PendingProposalsRow";
+import { A, useLocation, useNavigate } from "@solidjs/router";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
-import { ListRow } from "@/components/primitives/ListRow";
+import { NoteRow } from "@/components/primitives/NoteRow";
+import { ReviewRow } from "@/components/primitives/ReviewRow";
 import { SearchInput } from "@/components/primitives/SearchInput";
+import { SidebarFooter } from "@/components/primitives/SidebarFooter";
+import { TypeGroup } from "@/components/primitives/TypeGroup";
+import { Wordmark } from "@/components/primitives/Wordmark";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { NoteMetadata } from "@/lib/api/types";
+import { subscribeToEvents } from "@/lib/api/realtime";
+import type { NoteMetadata, NoteType } from "@/lib/api/types";
+import { displayNameFromPath } from "@/lib/notes/display-name";
+import { NOTE_TYPES, SCHEMAS } from "@/lib/notes/schemas";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
-import { buildNoteTree, type TreeFolder, type TreeLeaf, type TreeNode } from "@/lib/notes/tree";
 import { validatePath } from "@/lib/notes/validate";
+import { getAccountSuffix } from "@/lib/session";
 
-const COMPOSERS_FOLDER_PATH = "__composers__"; // collapse-state key only; never sent to the API
-// Load-bearing contract with 6.B: an empty `ciphertext` + `op_count: 0`
-// on a composer snapshot is the wire signal "fresh composer, never
-// saved yet, do not attempt to decrypt; the first edit must PATCH a
-// real envelope (note_id is known by then, so AD binding works)."
-// 6.B's snapshot-decode path keys off this; don't change without
-// updating that side.
 const COMPOSER_PLACEHOLDER_CIPHERTEXT = "";
-
 const DELETE_CONFIRM_TIMEOUT_MS = 5000;
-const TRASH_FOLDER_PATH = "__trash__"; // collapse-state key only; never sent to the API
+
+/** Shift+F10 or the ContextMenu key opens a row's menu. */
+function isMenuKey(e: KeyboardEvent): boolean {
+  return e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
+}
+
+/** The four user-facing live-note groups, in sidebar order. The set of types
+ *  comes from `NOTE_TYPES` (single source) so adding a note type surfaces here
+ *  automatically; the heading is the schema label pluralised (all built-in
+ *  labels pluralise with a trailing "s"). */
+const LIVE_GROUPS: ReadonlyArray<{ type: Exclude<NoteType, "composer">; name: string }> =
+  NOTE_TYPES.map((t) => ({ type: t, name: `${SCHEMAS[t].label}s` }));
+
+type Props = {
+  /** Sign-out handler forwarded from the route. */
+  onSignOut?: () => void;
+};
 
 type MenuTarget =
   | { kind: "note"; noteId: string; currentPath: string | null; trashed: boolean }
-  | { kind: "folder"; folderPath: string };
+  | { kind: "composer"; noteId: string; currentPath: string | null };
 
-type OpenMenu = {
-  target: MenuTarget;
-  x: number;
-  y: number;
-};
+type OpenMenu = { target: MenuTarget; x: number; y: number };
 
 /**
- * Note-explorer sidebar with right-click context menus and a Trash
- * pseudo-folder. The notes resource is shared at module scope (see
- * `lib/notes/store`), so navigating between signed-in routes doesn't
- * re-fetch; mutations call `refetchNotes()` and every Sidebar
- * instance updates.
+ * Sidebar navigation — type-group based (Composers, Captures, Decisions,
+ * Projects, References). The "To review" ReviewRow sits pinned above the
+ * groups and shows the live pending-proposals count.
  */
-export function Sidebar() {
+export function Sidebar(props: Props) {
+  const ui = useWorkspaceUi();
   const store = createNotesStore();
-  const notes = store.resource;
-  const allNotes = store.allNotes;
   const liveNotes = store.liveNotes;
   const [hydrated, setHydrated] = createSignal(false);
+
   onMount(() => {
     setHydrated(true);
     enableNotesOnClient();
   });
+
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -68,16 +68,30 @@ export function Sidebar() {
     return m?.[1] ?? null;
   });
 
-  const tree = createMemo(() => buildNoteTree(allNotes()));
+  /* ─── Pending proposals (ReviewRow) ─── */
 
-  const trash = createMemo<ReadonlyArray<TreeLeaf>>(() => tree().trash);
-  const composers = createMemo<ReadonlyArray<TreeLeaf>>(() => tree().composers);
-  const liveTop = createMemo<ReadonlyArray<TreeNode>>(() => tree().live);
+  const [pendingCount, setPendingCount] = createSignal(0);
 
-  /** Folder collapse state, keyed by full path. Default expanded; Trash defaults collapsed. */
-  const [collapsed, setCollapsed] = createSignal<ReadonlySet<string>>(new Set([TRASH_FOLDER_PATH]));
+  async function fetchPending() {
+    try {
+      const list = await api.proposals.list("pending");
+      setPendingCount(list.length);
+    } catch {
+      // non-fatal; count stays at previous value
+    }
+  }
 
-  /* ─────────── Search ─────────── */
+  onMount(() => {
+    void fetchPending();
+    const unsub = subscribeToEvents((ev) => {
+      if (ev.type === "proposal.created" || ev.type === "proposal.resolved") {
+        void fetchPending();
+      }
+    });
+    onCleanup(unsub);
+  });
+
+  /* ─── Search ─── */
 
   const [searchQuery, setSearchQuery] = createSignal("");
   const [searchResults, setSearchResults] = createSignal<ReadonlyArray<NoteMetadata>>([]);
@@ -100,6 +114,41 @@ export function Sidebar() {
       setSearching(false);
     });
   });
+
+  /* ─── Type-group data ─── */
+
+  // Single pass over the live notes, bucketed by type. Avoids a separate
+  // O(n) filter per group; unknown/system types just get their own bucket.
+  const byType = createMemo(() => {
+    const groups: Record<string, NoteMetadata[]> = {};
+    for (const n of liveNotes()) {
+      let bucket = groups[n.type];
+      if (!bucket) {
+        bucket = [];
+        groups[n.type] = bucket;
+      }
+      bucket.push(n);
+    }
+    return groups;
+  });
+  const notesOf = (type: NoteType): ReadonlyArray<NoteMetadata> => byType()[type] ?? [];
+
+  /* ─── Group collapse state (keyed by note type) ─── */
+
+  const [collapsed, setCollapsed] = createSignal<ReadonlySet<NoteType>>(
+    new Set<NoteType>(["capture", "project", "reference"]),
+  );
+
+  function toggleGroup(type: NoteType) {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(type)) next.delete(type);
+      else next.add(type);
+      return next;
+    });
+  }
+
+  /* ─── Composer creation ─── */
 
   const [creatingComposer, setCreatingComposer] = createSignal(false);
 
@@ -127,14 +176,7 @@ export function Sidebar() {
     }
   }
 
-  function toggleFolder(path: string) {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
-  }
+  /* ─── Context menu ─── */
 
   const [menu, setMenu] = createSignal<OpenMenu | null>(null);
   const [editing, setEditing] = createSignal<MenuTarget | null>(null);
@@ -175,38 +217,21 @@ export function Sidebar() {
     setMenu(null);
   }
 
-  /* ─────────── Mutations ─────────── */
+  /* ─── Mutations ─── */
 
   async function commitRename(target: MenuTarget, raw: string) {
     const next = raw.trim();
     setEditing(null);
     setMutationError(null);
     try {
-      if (target.kind === "note") {
-        const path = next.length > 0 ? next : null;
-        if (path === target.currentPath) return;
-        const errors = validatePath(path);
-        if (errors.length > 0) {
-          setMutationError(errors[0]?.reason ?? null);
-          return;
-        }
-        await api.notes.updateMetadata(target.noteId, { path });
-      } else {
-        const oldPrefix = target.folderPath;
-        const newPrefix = next;
-        if (newPrefix === oldPrefix || newPrefix.length === 0) return;
-        const prefixErrors = validatePath(newPrefix);
-        if (prefixErrors.length > 0) {
-          setMutationError(prefixErrors[0]?.reason ?? null);
-          return;
-        }
-        const list = liveNotes();
-        const updates = list.filter((n) => isDescendant(n.path, oldPrefix));
-        for (const note of updates) {
-          const rewritten = rewritePathPrefix(note.path ?? oldPrefix, oldPrefix, newPrefix);
-          await api.notes.updateMetadata(note.note_id, { path: rewritten });
-        }
+      const path = next.length > 0 ? next : null;
+      if (path === target.currentPath) return;
+      const errors = validatePath(path);
+      if (errors.length > 0) {
+        setMutationError(errors[0]?.reason ?? null);
+        return;
       }
+      await api.notes.updateMetadata(target.noteId, { path });
       refetchNotes();
     } catch (err) {
       setMutationError(messageFor(err, "Rename failed."));
@@ -224,58 +249,7 @@ export function Sidebar() {
     }
   }
 
-  async function commitRestore(noteId: string) {
-    setMutationError(null);
-    try {
-      await api.notes.restore(noteId);
-      refetchNotes();
-    } catch (err) {
-      setMutationError(messageFor(err, "Restore failed."));
-    }
-  }
-
-  async function commitPurge(noteId: string) {
-    setArmedNoteId(null);
-    setMutationError(null);
-    try {
-      await api.notes.purge(noteId);
-      refetchNotes();
-    } catch (err) {
-      setMutationError(messageFor(err, "Delete forever failed."));
-    }
-  }
-
-  /* ─────────── Menu items ─────────── */
-
   function menuItemsFor(target: MenuTarget): ContextMenuItem[] {
-    if (target.kind === "folder") {
-      return [
-        {
-          label: "Rename folder",
-          icon: "i-lucide-pencil",
-          onSelect: () => setEditing(target),
-        },
-      ];
-    }
-    if (target.trashed) {
-      return [
-        {
-          label: "Restore",
-          icon: "i-lucide-rotate-ccw",
-          onSelect: () => void commitRestore(target.noteId),
-        },
-        {
-          label:
-            armedNoteId() === target.noteId ? "Click again to delete forever" : "Delete forever",
-          icon: "i-lucide-trash-2",
-          danger: true,
-          onSelect: () => {
-            if (armedNoteId() === target.noteId) void commitPurge(target.noteId);
-            else arm(target.noteId);
-          },
-        },
-      ];
-    }
     return [
       {
         label: "Rename",
@@ -296,116 +270,172 @@ export function Sidebar() {
 
   return (
     <aside
-      class="w-[--sidebar-width] shrink-0 border-r border-hairline-2 bg-sidebar flex flex-col"
+      class="w-[--sidebar-width] shrink-0 border-r border-hairline-2 bg-sidebar flex flex-col h-full"
       aria-label="Note explorer"
       data-testid="sidebar"
     >
-      <div class="px-4 py-3 border-b border-hairline-2">
-        <span class="eyebrow-label">Notes</span>
+      {/* ── Brand row ── */}
+      <div class="flex items-center justify-between px-4 pt-[14px] pb-2">
+        <A href="/" class="no-underline focus-ring rounded-sm" aria-label="mondview home">
+          <Wordmark size={18} />
+        </A>
+        <div class="flex gap-0.5">
+          <button
+            type="button"
+            class="inline-flex p-[5px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
+            title="New composer"
+            aria-label="New composer"
+            onClick={() => void createComposer()}
+          >
+            <span class="i-lucide-plus icon-sm" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="inline-flex p-[5px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
+            title="Collapse sidebar"
+            aria-label="Collapse sidebar"
+            onClick={() => ui?.toggleSidebar()}
+          >
+            <span class="i-lucide-panel-left-close icon-sm" aria-hidden="true" />
+          </button>
+        </div>
       </div>
-      <div class="px-3 py-2 border-b border-hairline-2">
+
+      {/* ── Search ── */}
+      <div class="px-3 pb-[10px]">
         <SearchInput
           placeholder="Search notes…"
           value={searchQuery()}
           onInput={(e) => setSearchQuery(e.currentTarget.value)}
           aria-label="Search notes"
+          style={{ height: "28px", "font-size": "12.5px" }}
         />
       </div>
-      <PendingProposalsRow />
-      <div class="flex-1 overflow-y-auto px-2 py-2">
-        <Show
-          when={hydrated()}
-          fallback={<p class="px-2 py-1 font-sans text-caption text-fg-tertiary">Loading…</p>}
-        >
+
+      {/* ── Scrollable nav ── */}
+      <div class="flex-1 overflow-y-auto py-1" aria-live="polite">
+        <Show when={hydrated()}>
           <Show
-            when={searchQuery().trim()}
+            when={!searchQuery().trim()}
             fallback={
-              <Switch>
-                <Match when={notes.loading && allNotes().length === 0}>
-                  <p class="px-2 py-1 font-sans text-caption text-fg-tertiary">Loading…</p>
-                </Match>
-                <Match when={notes.error && allNotes().length === 0}>
-                  <p class="px-2 py-1 font-sans text-caption text-danger">Failed to load notes.</p>
-                </Match>
-                <Match
-                  when={liveTop().length === 0 && composers().length === 0 && trash().length === 0}
-                >
-                  <p class="px-2 py-1 font-sans text-caption text-fg-tertiary italic">
-                    No notes yet.
-                  </p>
-                </Match>
-                <Match when={liveTop().length > 0 || composers().length > 0 || trash().length > 0}>
-                  <ul class="flex flex-col gap-0.5 list-none pl-0">
-                    <ComposersFolder
-                      items={composers()}
-                      collapsed={collapsed().has(COMPOSERS_FOLDER_PATH)}
-                      onToggle={() => toggleFolder(COMPOSERS_FOLDER_PATH)}
-                      onCreate={() => void createComposer()}
-                      creating={creatingComposer()}
-                      activeNoteId={activeNoteId()}
-                    />
-                    <For each={liveTop()}>
-                      {(node) => (
-                        <TreeRow
-                          node={node}
-                          depth={0}
-                          activeNoteId={activeNoteId()}
-                          collapsed={collapsed()}
-                          onToggleFolder={toggleFolder}
-                          editing={editing()}
-                          onCommitRename={commitRename}
-                          onCancelRename={() => setEditing(null)}
-                          onOpenMenu={openMenu}
-                          inTrash={false}
-                        />
-                      )}
-                    </For>
-                    <Show when={trash().length > 0}>
-                      <TrashFolder
-                        items={trash()}
-                        collapsed={collapsed().has(TRASH_FOLDER_PATH)}
-                        onToggle={() => toggleFolder(TRASH_FOLDER_PATH)}
-                        onOpenMenu={openMenu}
-                        activeNoteId={activeNoteId()}
-                      />
-                    </Show>
-                  </ul>
-                </Match>
-              </Switch>
+              /* Search results */
+              <div class="px-2 py-1">
+                <Show when={searching()}>
+                  <p class="font-sans text-caption text-fg-tertiary">Searching…</p>
+                </Show>
+                <Show when={!searching() && searchResults().length === 0}>
+                  <p class="font-sans text-caption text-fg-tertiary italic">No results.</p>
+                </Show>
+                <For each={searchResults()}>
+                  {(note) => (
+                    <NoteRow
+                      active={activeNoteId() === note.note_id}
+                      onClick={() =>
+                        navigate(
+                          note.type === "composer"
+                            ? `/composing/${note.note_id}`
+                            : `/notes/${note.note_id}`,
+                        )
+                      }
+                    >
+                      {displayNameFromPath(note.path) ?? note.note_id}
+                    </NoteRow>
+                  )}
+                </For>
+              </div>
             }
           >
-            {/* Search results */}
-            <Switch>
-              <Match when={searching()}>
-                <p class="px-2 py-1 font-sans text-caption text-fg-tertiary">Searching…</p>
-              </Match>
-              <Match when={!searching() && searchResults().length === 0}>
-                <p class="px-2 py-1 font-sans text-caption text-fg-tertiary italic">No results.</p>
-              </Match>
-              <Match when={searchResults().length > 0}>
-                <ul class="flex flex-col gap-0.5 list-none pl-0">
-                  <For each={searchResults()}>
+            {/* ── "To review" pinned row ── */}
+            <div class="mx-2 mb-[10px]" data-testid="pending-proposals-row">
+              <ReviewRow
+                count={pendingCount()}
+                active={location.pathname.startsWith("/reviewing")}
+                onClick={() => navigate("/reviewing")}
+              />
+            </div>
+
+            {/* ── Composers (special: own row type, route, empty state) ── */}
+            <TypeGroup
+              name="Composers"
+              count={notesOf("composer").length}
+              open={!collapsed().has("composer")}
+              onToggle={() => toggleGroup("composer")}
+              onAdd={() => void createComposer()}
+            >
+              <Show
+                when={notesOf("composer").length > 0}
+                fallback={
+                  <p class="px-[26px] py-1 font-sans text-caption text-fg-tertiary italic">
+                    No composers yet.
+                  </p>
+                }
+              >
+                <For each={notesOf("composer")}>
+                  {(note) => (
+                    <NoteRowItem
+                      note={note}
+                      href={`/composing/${note.note_id}`}
+                      active={activeNoteId() === note.note_id}
+                      editing={editing()?.kind === "composer" && editing()?.noteId === note.note_id}
+                      onCommitRename={(v) =>
+                        void commitRename(
+                          { kind: "composer", noteId: note.note_id, currentPath: note.path },
+                          v,
+                        )
+                      }
+                      onCancelRename={() => setEditing(null)}
+                      onOpenMenu={(e) =>
+                        openMenu(e, {
+                          kind: "composer",
+                          noteId: note.note_id,
+                          currentPath: note.path,
+                        })
+                      }
+                    />
+                  )}
+                </For>
+              </Show>
+            </TypeGroup>
+
+            {/* ── Live note-type groups ── */}
+            <For each={LIVE_GROUPS}>
+              {(group) => (
+                <TypeGroup
+                  name={group.name}
+                  count={notesOf(group.type).length}
+                  open={!collapsed().has(group.type)}
+                  onToggle={() => toggleGroup(group.type)}
+                >
+                  <For each={notesOf(group.type)}>
                     {(note) => (
-                      <li class="list-none">
-                        <ListRow
-                          as="a"
-                          href={`/notes/${note.note_id}`}
-                          active={activeNoteId() === note.note_id}
-                        >
-                          <span class="truncate">{note.path ?? note.note_id}</span>
-                        </ListRow>
-                      </li>
+                      <NoteListItem
+                        note={note}
+                        activeId={activeNoteId()}
+                        editing={editing()}
+                        onCommitRename={commitRename}
+                        onCancelRename={() => setEditing(null)}
+                        onOpenMenu={openMenu}
+                      />
                     )}
                   </For>
-                </ul>
-              </Match>
-            </Switch>
+                </TypeGroup>
+              )}
+            </For>
           </Show>
         </Show>
+
         <Show when={mutationError()}>
-          <p class="px-2 py-2 font-sans text-caption text-danger">{mutationError()}</p>
+          <p class="px-3 py-2 font-sans text-caption text-danger">{mutationError()}</p>
         </Show>
       </div>
+
+      {/* ── Footer ── */}
+      <SidebarFooter
+        accountSuffix={getAccountSuffix() || "…"}
+        onSettings={() => navigate("/settings")}
+        onSignOut={props.onSignOut}
+      />
+
       <Show when={menu()}>
         {(m) => (
           <ContextMenu x={m().x} y={m().y} items={menuItemsFor(m().target)} onClose={closeMenu} />
@@ -415,295 +445,103 @@ export function Sidebar() {
   );
 }
 
-/* ─────────────────────── Row components ─────────────────────── */
+/* ─── Composer note row (with rename + context menu) ─── */
 
-type RowProps = {
-  node: TreeNode;
-  depth: number;
-  activeNoteId: string | null;
-  collapsed: ReadonlySet<string>;
-  onToggleFolder: (path: string) => void;
-  editing: MenuTarget | null;
-  onCommitRename: (target: MenuTarget, raw: string) => void;
-  onCancelRename: () => void;
-  onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
-  inTrash: boolean;
-};
-
-/** Shift+F10 or the ContextMenu key opens the row's menu. */
-function isMenuShortcut(e: KeyboardEvent): boolean {
-  return e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
-}
-
-function TreeRow(props: RowProps) {
-  return (
-    <Switch>
-      <Match when={props.node.kind === "folder"}>
-        <FolderRow {...props} folder={props.node as TreeFolder} />
-      </Match>
-      <Match when={props.node.kind === "note"}>
-        <NoteRow
-          leaf={props.node as TreeLeaf}
-          depth={props.depth}
-          active={props.activeNoteId === (props.node as TreeLeaf).note_id}
-          editing={
-            props.editing?.kind === "note" &&
-            props.editing.noteId === (props.node as TreeLeaf).note_id
-          }
-          onCommitRename={props.onCommitRename}
-          onCancelRename={props.onCancelRename}
-          onOpenMenu={props.onOpenMenu}
-          inTrash={props.inTrash}
-        />
-      </Match>
-    </Switch>
-  );
-}
-
-function FolderRow(props: RowProps & { folder: TreeFolder }) {
-  const expanded = () => !props.collapsed.has(props.folder.path);
-  const isEditing = () =>
-    props.editing?.kind === "folder" && props.editing.folderPath === props.folder.path;
-
-  return (
-    <li class="list-none">
-      <Show
-        when={isEditing()}
-        fallback={
-          <ListRow
-            depth={props.depth}
-            onClick={() => props.onToggleFolder(props.folder.path)}
-            onContextMenu={(e) =>
-              props.onOpenMenu(e, { kind: "folder", folderPath: props.folder.path })
-            }
-            onKeyDown={(e) => {
-              if (isMenuShortcut(e)) {
-                props.onOpenMenu(e, { kind: "folder", folderPath: props.folder.path });
-              }
-            }}
-            aria-expanded={expanded()}
-            aria-haspopup="menu"
-          >
-            <span
-              aria-hidden="true"
-              class={`icon-sm ${expanded() ? "i-lucide-chevron-down" : "i-lucide-chevron-right"}`}
-            />
-            <span class="truncate">{props.folder.name}</span>
-          </ListRow>
-        }
-      >
-        <RenameInput
-          initial={props.folder.path}
-          onCommit={(v) =>
-            props.onCommitRename({ kind: "folder", folderPath: props.folder.path }, v)
-          }
-          onCancel={props.onCancelRename}
-          depth={props.depth}
-        />
-      </Show>
-      <Show when={expanded()}>
-        <ul class="flex flex-col gap-0.5 list-none pl-0">
-          <For each={props.folder.children}>
-            {(child) => <TreeRow {...props} node={child} depth={props.depth + 1} />}
-          </For>
-        </ul>
-      </Show>
-    </li>
-  );
-}
-
-type NoteRowProps = {
-  leaf: TreeLeaf;
-  depth: number;
+type NoteRowItemProps = {
+  note: NoteMetadata;
+  href: string;
   active: boolean;
   editing: boolean;
-  onCommitRename: (target: MenuTarget, raw: string) => void;
+  onCommitRename: (v: string) => void;
   onCancelRename: () => void;
-  onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
-  inTrash: boolean;
+  onOpenMenu: (e: MouseEvent | KeyboardEvent) => void;
 };
 
-function NoteRow(props: NoteRowProps) {
+function NoteRowItem(props: NoteRowItemProps) {
+  const navigate = useNavigate();
+  const label = () => displayNameFromPath(props.note.path) ?? props.note.note_id;
   return (
-    <li class="list-none">
-      <Show
-        when={props.editing}
-        fallback={
-          <ListRow
-            as="a"
-            // Notes nest one level deeper than their parent folder to give the
-            // tree its visual rhythm; the +1 lives here so callers stay simple.
-            depth={props.depth + 1}
-            href={`/notes/${props.leaf.note_id}`}
-            tone={props.inTrash ? "trashed" : "secondary"}
-            active={props.active}
-            onContextMenu={(e) =>
-              props.onOpenMenu(e, {
-                kind: "note",
-                noteId: props.leaf.note_id,
-                currentPath: props.leaf.path,
-                trashed: props.inTrash,
-              })
-            }
-            onKeyDown={(e) => {
-              if (isMenuShortcut(e)) {
-                props.onOpenMenu(e, {
-                  kind: "note",
-                  noteId: props.leaf.note_id,
-                  currentPath: props.leaf.path,
-                  trashed: props.inTrash,
-                });
-              }
-            }}
-            aria-haspopup="menu"
-          >
-            <span class="truncate">{props.leaf.name}</span>
-          </ListRow>
-        }
-      >
-        <RenameInput
-          initial={props.leaf.path ?? props.leaf.name}
-          onCommit={(v) =>
-            props.onCommitRename(
-              {
-                kind: "note",
-                noteId: props.leaf.note_id,
-                currentPath: props.leaf.path,
-                trashed: props.inTrash,
-              },
-              v,
-            )
-          }
-          onCancel={props.onCancelRename}
-          depth={props.depth + 1}
-        />
-      </Show>
-    </li>
-  );
-}
-
-function ComposersFolder(props: {
-  items: ReadonlyArray<TreeLeaf>;
-  collapsed: boolean;
-  onToggle: () => void;
-  onCreate: () => void;
-  creating: boolean;
-  activeNoteId: string | null;
-}) {
-  const expanded = () => !props.collapsed;
-  return (
-    <li class="mb-2 pb-2 border-b border-hairline-3 list-none" data-testid="composers-group">
-      <div class="flex items-center gap-1">
-        <ListRow
-          class="flex-1"
-          onClick={props.onToggle}
-          aria-expanded={expanded()}
-          data-testid="composers-folder"
+    <Show
+      when={props.editing}
+      fallback={
+        <NoteRow
+          active={props.active}
+          onClick={() => navigate(props.href)}
+          onContextMenu={props.onOpenMenu}
+          onKeyDown={(e: KeyboardEvent) => {
+            if (isMenuKey(e)) props.onOpenMenu(e);
+          }}
+          aria-haspopup="menu"
+          data-testid="composer-row"
         >
-          <span
-            aria-hidden="true"
-            class={`icon-sm ${expanded() ? "i-lucide-chevron-down" : "i-lucide-chevron-right"}`}
-          />
-          <span aria-hidden="true" class="i-lucide-square-pen icon-sm" />
-          <span class="truncate">Composers ({props.items.length})</span>
-        </ListRow>
-        <button
-          type="button"
-          onClick={props.onCreate}
-          disabled={props.creating}
-          aria-label="New composer"
-          class="flex items-center justify-center w-7 h-7 rounded-sm text-fg-tertiary hover:text-fg hover-surface focus-ring disabled:opacity-50"
-          data-testid="new-composer-button"
-        >
-          <span aria-hidden="true" class="i-lucide-plus icon-sm" />
-        </button>
-      </div>
-      <Show when={expanded()}>
-        <ul class="flex flex-col gap-0.5 list-none pl-0">
-          <Show
-            when={props.items.length > 0}
-            fallback={
-              <li class="px-2 py-1 pl-7 font-sans text-caption text-fg-tertiary italic list-none">
-                No composers yet.
-              </li>
-            }
-          >
-            <For each={props.items}>
-              {(leaf) => <ComposerRow leaf={leaf} active={props.activeNoteId === leaf.note_id} />}
-            </For>
-          </Show>
-        </ul>
-      </Show>
-    </li>
+          {label()}
+        </NoteRow>
+      }
+    >
+      <RenameInput
+        initial={props.note.path ?? label()}
+        onCommit={props.onCommitRename}
+        onCancel={props.onCancelRename}
+      />
+    </Show>
   );
 }
 
-function ComposerRow(props: { leaf: TreeLeaf; active: boolean }) {
-  return (
-    <li class="list-none">
-      <ListRow
-        as="a"
-        href={`/composing/${props.leaf.note_id}`}
-        depth={1}
-        active={props.active}
-        data-testid="composer-row"
-      >
-        <span class="truncate">{props.leaf.name}</span>
-      </ListRow>
-    </li>
-  );
-}
+/* ─── Generic note row (notes, captures, decisions, etc.) ─── */
 
-function TrashFolder(props: {
-  items: ReadonlyArray<TreeLeaf>;
-  collapsed: boolean;
-  onToggle: () => void;
+type NoteListItemProps = {
+  note: NoteMetadata;
+  activeId: string | null;
+  editing: MenuTarget | null;
+  onCommitRename: (target: MenuTarget, v: string) => void;
+  onCancelRename: () => void;
   onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
-  activeNoteId: string | null;
-}) {
-  const expanded = () => !props.collapsed;
+};
+
+function NoteListItem(props: NoteListItemProps) {
+  const navigate = useNavigate();
+  const label = () => displayNameFromPath(props.note.path) ?? props.note.note_id;
+  const target = (): MenuTarget => ({
+    kind: "note",
+    noteId: props.note.note_id,
+    currentPath: props.note.path,
+    trashed: false,
+  });
+  const isEditing = () =>
+    props.editing?.kind === "note" && props.editing.noteId === props.note.note_id;
+
   return (
-    <li class="mt-4 pt-2 border-t border-hairline-3 list-none">
-      <ListRow
-        tone="tertiary"
-        onClick={props.onToggle}
-        aria-expanded={expanded()}
-        data-testid="trash-folder"
-      >
-        <span
-          aria-hidden="true"
-          class={`icon-sm ${expanded() ? "i-lucide-chevron-down" : "i-lucide-chevron-right"}`}
-        />
-        <span aria-hidden="true" class="i-lucide-trash-2 icon-sm" />
-        <span class="truncate">Trash ({props.items.length})</span>
-      </ListRow>
-      <Show when={expanded()}>
-        <ul class="flex flex-col gap-0.5 list-none pl-0">
-          <For each={props.items}>
-            {(leaf) => (
-              <NoteRow
-                leaf={leaf}
-                depth={0}
-                active={props.activeNoteId === leaf.note_id}
-                editing={false}
-                onCommitRename={() => {}}
-                onCancelRename={() => {}}
-                onOpenMenu={props.onOpenMenu}
-                inTrash={true}
-              />
-            )}
-          </For>
-        </ul>
-      </Show>
-    </li>
+    <Show
+      when={isEditing()}
+      fallback={
+        <NoteRow
+          active={props.activeId === props.note.note_id}
+          onClick={() => navigate(`/notes/${props.note.note_id}`)}
+          onContextMenu={(e: MouseEvent) => props.onOpenMenu(e, target())}
+          onKeyDown={(e: KeyboardEvent) => {
+            if (isMenuKey(e)) props.onOpenMenu(e, target());
+          }}
+          aria-haspopup="menu"
+        >
+          {label()}
+        </NoteRow>
+      }
+    >
+      <RenameInput
+        initial={props.note.path ?? label()}
+        onCommit={(v) => props.onCommitRename(target(), v)}
+        onCancel={props.onCancelRename}
+      />
+    </Show>
   );
 }
+
+/* ─── Rename input ─── */
 
 function RenameInput(props: {
   initial: string;
   onCommit: (value: string) => void;
   onCancel: () => void;
-  depth: number;
 }) {
   let inputRef: HTMLInputElement | undefined;
   const [value, setValue] = createSignal(props.initial);
@@ -731,30 +569,14 @@ function RenameInput(props: {
       onInput={(e) => setValue(e.currentTarget.value)}
       onBlur={() => props.onCancel()}
       onKeyDown={onKeyDown}
-      // Mirror ListRow's padding-left calc so the rename input lines up with
-      // the row it replaced (otherwise the text jumps by 4–12px at edit time).
-      style={{
-        "--depth": String(props.depth),
-        "padding-left": "calc(0.5rem + var(--depth, 0) * 0.75rem)",
-      }}
-      class="w-full pr-2 py-1 font-sans text-caption bg-surface-2 border border-hairline-2 rounded-sm focus-ring outline-none"
+      class="w-full pl-[26px] pr-2 py-1 font-sans text-caption bg-surface-2 border border-hairline-2 rounded-sm focus-ring outline-none"
       aria-label="Rename"
       data-testid="rename-input"
     />
   );
 }
 
-/* ─────────────────────── Path helpers ─────────────────────── */
-
-function isDescendant(notePath: string | null, prefix: string): boolean {
-  if (!notePath) return false;
-  return notePath === prefix || notePath.startsWith(`${prefix}/`);
-}
-
-function rewritePathPrefix(notePath: string, oldPrefix: string, newPrefix: string): string {
-  if (notePath === oldPrefix) return newPrefix;
-  return `${newPrefix}${notePath.slice(oldPrefix.length)}`;
-}
+/* ─── Helpers ─── */
 
 function messageFor(err: unknown, fallback: string): string {
   if (err instanceof ApiErrorResponse) return err.message || fallback;

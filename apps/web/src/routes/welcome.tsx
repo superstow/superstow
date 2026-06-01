@@ -35,7 +35,7 @@ export default function WelcomeRoute() {
   const { signOut } = useSessionNav();
 
   return (
-    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar />}>
+    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar onSignOut={signOut} />}>
       <div class="mx-auto w-full max-w-3xl flex flex-col gap-12 px-8 py-16">
         <PageHeader
           eyebrow="Welcome"

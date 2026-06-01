@@ -1,4 +1,10 @@
-import { type JSX, Show, splitProps } from "solid-js";
+import { For, type JSX, Show, splitProps } from "solid-js";
+
+// Shared control chrome — transparent surface, hairline border, mono 12px,
+// 30px tall. Used by both FormSelect modes so the display twin and the
+// functional editor can't drift.
+const FORM_CONTROL_CLASS =
+  "w-full bg-transparent border border-hairline-2 rounded-sm text-fg font-mono text-[12px] px-[9px] h-[30px]";
 
 // ─── FormRow ──────────────────────────────────────────────────────────────────
 
@@ -33,20 +39,47 @@ export function FormRow(props: FormRowProps) {
 
 type FormSelectProps = {
   value: string;
+  /** When `options` + `onChange` are supplied the control is a functional
+   *  native `<select>`; otherwise it renders display-only (showcase use). */
+  options?: ReadonlyArray<string>;
+  onChange?: (value: string) => void;
   class?: string;
+  "data-testid"?: string;
 };
 
 export function FormSelect(props: FormSelectProps) {
   return (
-    <div
-      class={`w-full bg-transparent border border-hairline-2 rounded-sm text-fg font-mono text-[12px] px-[9px] h-[30px] flex items-center justify-between cursor-pointer ${props.class ?? ""}`}
+    <Show
+      when={props.options && props.onChange}
+      fallback={
+        <div
+          class={`${FORM_CONTROL_CLASS} flex items-center justify-between cursor-pointer ${props.class ?? ""}`}
+        >
+          <span>{props.value}</span>
+          <span
+            class="i-lucide-chevron-down w-[11px] h-[11px] text-fg-tertiary shrink-0"
+            aria-hidden="true"
+          />
+        </div>
+      }
     >
-      <span>{props.value}</span>
-      <span
-        class="i-lucide-chevron-down w-[11px] h-[11px] text-fg-tertiary shrink-0"
-        aria-hidden="true"
-      />
-    </div>
+      <div class="relative">
+        <select
+          value={props.value}
+          onChange={(e) => props.onChange?.(e.currentTarget.value)}
+          class={`${FORM_CONTROL_CLASS} appearance-none pr-7 cursor-pointer outline-none focus:border-accent transition-colors duration-fast ease-mondview ${props.class ?? ""}`}
+          data-testid={props["data-testid"]}
+        >
+          <For each={props.options}>
+            {(opt) => <option value={opt}>{opt === "" ? "—" : opt}</option>}
+          </For>
+        </select>
+        <span
+          class="i-lucide-chevron-down w-[11px] h-[11px] text-fg-tertiary shrink-0 absolute right-[9px] top-1/2 -translate-y-1/2 pointer-events-none"
+          aria-hidden="true"
+        />
+      </div>
+    </Show>
   );
 }
 

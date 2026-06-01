@@ -8,18 +8,20 @@ describe("frontmatter schemas", () => {
   });
 
   it("orphanKeys returns empty when every key is declared", () => {
-    const orphans = orphanKeys({ status: "accepted", decided_at: "2026-05-17" }, "decision");
+    const orphans = orphanKeys({ status: "accepted", date: "2026-05-17" }, "decision");
     expect(orphans).toEqual([]);
   });
 
   it("coerceFieldValue trims and returns null for empty non-tags input", () => {
-    const field = SCHEMAS.capture.fields.find((f) => f.key === "source")!;
+    const field = SCHEMAS.capture.fields.find((f) => f.key === "source");
+    if (!field) throw new Error("capture.source field missing from schema");
     expect(coerceFieldValue(field, "  browser  ")).toBe("browser");
     expect(coerceFieldValue(field, "")).toBeNull();
   });
 
   it("coerceFieldValue splits tag input on comma and drops empties", () => {
-    const field = SCHEMAS.decision.fields.find((f) => f.key === "deciders")!;
+    const field = SCHEMAS.decision.fields.find((f) => f.key === "tags");
+    if (!field) throw new Error("decision.tags field missing from schema");
     expect(coerceFieldValue(field, "alice, bob ,  ,carol")).toEqual(["alice", "bob", "carol"]);
     expect(coerceFieldValue(field, "")).toEqual([]);
   });

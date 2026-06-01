@@ -1,5 +1,6 @@
 import type { Node } from "prosemirror-model";
 import { createEffect, createSignal, type JSX, on, onCleanup, onMount, Show } from "solid-js";
+import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
@@ -27,8 +28,10 @@ type Props = {
   contentKey: Uint8Array;
   /** Previous structure to merge against — preserves ids across edits. */
   structure: NoteStructure | null;
-  /** The note title, rendered as the first line inside the paper. */
+  /** The note title, rendered as the first line of the document. */
   title?: JSX.Element;
+  /** Mono meta line under the title — e.g. `type · status · date`. */
+  meta?: JSX.Element;
   /** Persist a recomputed structure (after-save). The caller refetches afterward. */
   onStructureChange?: (next: NoteStructure) => Promise<void> | void;
   onSaved?: (snapshot: NoteSnapshot) => void;
@@ -47,6 +50,7 @@ type Props = {
  * before encrypting.
  */
 export function NoteEditor(props: Props) {
+  const ui = useWorkspaceUi();
   let containerRef: HTMLDivElement | undefined;
   let editor: EditorHandle | undefined;
   let pendingDoc: Node | null = null;
@@ -192,18 +196,32 @@ export function NoteEditor(props: Props) {
   });
 
   return (
-    <div class="relative flex flex-col h-full min-h-0">
-      {/* ── Editing tools: bare icons centered above the paper, sitting
-          directly on the canvas — no bar, card, border, or shadow. ── */}
-      <div class="shrink-0 flex justify-center px-4 pt-4 pb-1">
+    <div class="flex flex-col h-full min-h-0">
+      {/* ── Floating toolbar: sticky, no background/blur/border/shadow.
+          Formatting icons on the left, save status (and a show-details
+          affordance when the right pane is closed) on the right. ── */}
+      <div class="sticky top-0 z-[2] flex items-center gap-[3px] px-8 pt-4 pb-2 bg-transparent">
         <div class="flex items-center max-w-full overflow-x-auto">
           <EditorToolbar state={editorState} commands={handle} />
         </div>
+        <span class="flex-1" aria-hidden="true" />
+        <SaveStatus state={state()} />
+        <Show when={ui && !ui.infoOpen()}>
+          <button
+            type="button"
+            onClick={() => ui?.setInfoOpen(true)}
+            aria-label="Show details"
+            title="Show details"
+            class="inline-flex p-[6px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
+          >
+            <span aria-hidden="true" class="i-lucide-panel-right-open icon-sm" />
+          </button>
+        </Show>
       </div>
 
-      {/* ── Scroll region: the paper sheet (title + body) ── */}
+      {/* ── Scroll region: the document is the page — no paper card. ── */}
       <div class="flex-1 min-h-0 overflow-y-auto">
-        <article class="mx-auto w-full max-w-[var(--paper-width)] my-8 md:my-12 bg-paper text-fg rounded-lg shadow-paper px-8 sm:px-12 md:px-16 py-10 md:py-14">
+        <div class="mx-auto w-full max-w-[720px] px-8 pt-8 pb-24">
           <Show when={state() === "conflict"}>
             <Card elevation="flat" tone="danger" padding="sm" class="mb-6">
               <div class="flex items-start gap-3">
@@ -230,7 +248,13 @@ export function NoteEditor(props: Props) {
           </Show>
 
           <Show when={props.title}>
-            <div class="mb-4">{props.title}</div>
+            <div class="mb-2">{props.title}</div>
+          </Show>
+
+          <Show when={props.meta}>
+            <p class="font-mono text-[11px] text-fg-tertiary tracking-[0.02em] flex gap-[14px] mb-9">
+              {props.meta}
+            </p>
           </Show>
 
           <DocumentSurface>
@@ -240,14 +264,7 @@ export function NoteEditor(props: Props) {
               data-testid="note-editor-surface"
             />
           </DocumentSurface>
-        </article>
-      </div>
-
-      {/* ── Floating save status — drifts in the canvas, never blocks ── */}
-      <div class="pointer-events-none absolute bottom-3 right-4 z-10">
-        <span class="inline-flex items-center rounded-full bg-page/80 backdrop-blur-[var(--blur-topbar)] px-2.5 py-1">
-          <SaveStatus state={state()} />
-        </span>
+        </div>
       </div>
     </div>
   );

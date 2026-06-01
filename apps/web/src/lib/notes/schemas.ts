@@ -16,6 +16,8 @@ export type FrontmatterField = {
   readonly key: string;
   readonly label: string;
   readonly kind: FrontmatterFieldKind;
+  /** Required fields render above the optional-fields disclosure. */
+  readonly required?: boolean;
   /** Required for `enum` fields. The first value is the rendered default. */
   readonly options?: ReadonlyArray<string>;
   readonly placeholder?: string;
@@ -27,13 +29,18 @@ export type FrontmatterSchema = {
   readonly fields: ReadonlyArray<FrontmatterField>;
 };
 
+// Per-type frontmatter schemas. Required fields render above the
+// optional-fields disclosure in the right pane; the `type` discriminator is
+// rendered separately and isn't listed here. Labels are the lowercase mono
+// field names used in the frontmatter form.
 export const SCHEMAS: Readonly<Record<Exclude<NoteType, "composer">, FrontmatterSchema>> = {
   capture: {
     type: "capture",
     label: "Capture",
     fields: [
-      { key: "captured_at", label: "Captured at", kind: "date" },
-      { key: "source", label: "Source", kind: "text", placeholder: "browser, voice, …" },
+      { key: "date", label: "date", kind: "date", required: true },
+      { key: "tags", label: "tags", kind: "tags" },
+      { key: "source", label: "source", kind: "text", placeholder: "browser, voice, …" },
     ],
   },
   decision: {
@@ -42,12 +49,15 @@ export const SCHEMAS: Readonly<Record<Exclude<NoteType, "composer">, Frontmatter
     fields: [
       {
         key: "status",
-        label: "Status",
+        label: "status",
         kind: "enum",
-        options: ["proposed", "accepted", "rejected", "superseded"],
+        required: true,
+        options: ["proposed", "accepted", "superseded", "withdrawn"],
       },
-      { key: "decided_at", label: "Decided at", kind: "date" },
-      { key: "deciders", label: "Deciders", kind: "tags" },
+      { key: "date", label: "date", kind: "date", required: true },
+      { key: "supersedes", label: "supersedes", kind: "text", placeholder: "note name" },
+      { key: "project", label: "project", kind: "text" },
+      { key: "tags", label: "tags", kind: "tags" },
     ],
   },
   project: {
@@ -56,21 +66,22 @@ export const SCHEMAS: Readonly<Record<Exclude<NoteType, "composer">, Frontmatter
     fields: [
       {
         key: "status",
-        label: "Status",
+        label: "status",
         kind: "enum",
+        required: true,
         options: ["active", "paused", "done", "abandoned"],
       },
-      { key: "owner", label: "Owner", kind: "text" },
-      { key: "due", label: "Due", kind: "date" },
+      { key: "started", label: "started", kind: "date" },
+      { key: "ended", label: "ended", kind: "date" },
+      { key: "tags", label: "tags", kind: "tags" },
     ],
   },
   reference: {
     type: "reference",
     label: "Reference",
     fields: [
-      { key: "url", label: "URL", kind: "text", placeholder: "https://…" },
-      { key: "source", label: "Source", kind: "text" },
-      { key: "tags", label: "Tags", kind: "tags" },
+      { key: "tags", label: "tags", kind: "tags" },
+      { key: "source", label: "source", kind: "text", placeholder: "https://…" },
     ],
   },
 };

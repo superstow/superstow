@@ -7,7 +7,7 @@ export default function ReviewingRoute() {
   const { signOut, onUnauthorized } = useSessionNav();
 
   return (
-    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar />}>
+    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar onSignOut={signOut} />}>
       <ReviewingPanel onUnauthorized={onUnauthorized} />
     </WorkspaceShell>
   );

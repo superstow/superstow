@@ -7,7 +7,7 @@ export default function SettingsRoute() {
   const { signOut } = useSessionNav();
 
   return (
-    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar />}>
+    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar onSignOut={signOut} />}>
       <SettingsPanel />
     </WorkspaceShell>
   );

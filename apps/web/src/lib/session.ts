@@ -9,6 +9,7 @@
 import { clearContentKey } from "./crypto/content-key";
 
 let bearer: string | null = null;
+let accountId: string | null = null;
 
 export function setBearer(token: string): void {
   bearer = token;
@@ -22,6 +23,18 @@ export function clearBearer(): void {
   bearer = null;
 }
 
+/** Store the authenticated account identifier for the sidebar footer display. */
+export function setAccountId(id: string): void {
+  accountId = id;
+}
+
+/** Last 4 chars of the account ID, formatted as "…XXXX". Empty string when not set. */
+export function getAccountSuffix(): string {
+  if (!accountId) return "";
+  const stripped = accountId.replace(/-/g, "");
+  return `…${stripped.slice(-4)}`;
+}
+
 /**
  * Drop all session-scoped state. Used by sign-out and any other path
  * that returns the app to anonymous (e.g. session-revocation responses).
@@ -31,4 +44,5 @@ export function clearBearer(): void {
 export function endSession(): void {
   clearBearer();
   clearContentKey();
+  accountId = null;
 }

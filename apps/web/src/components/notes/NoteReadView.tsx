@@ -3,6 +3,7 @@ import {
   createMemo,
   createResource,
   createSignal,
+  For,
   type JSX,
   Match,
   onMount,
@@ -24,11 +25,10 @@ import {
   getContentKey,
 } from "@/lib/crypto";
 import { displayNameFromPath } from "@/lib/notes/display-name";
-import { sectionCount } from "@/lib/notes/sections";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { validatePath } from "@/lib/notes/validate";
-import { InfoPanel } from "./InfoPanel";
 import { NoteEditor } from "./NoteEditor";
+import { NoteRightPane } from "./NoteRightPane";
 import { UnreadableNote } from "./UnreadableNote";
 
 const textDecoder = new TextDecoder();
@@ -118,6 +118,18 @@ export function NoteReadView(props: Props) {
   const metadata = createMemo(
     () => notesStore.allNotes().find((n) => n.note_id === props.noteId) ?? null,
   );
+
+  // Mono meta line under the title: `type · status · date`. Only the parts
+  // that exist are shown; the separator dots sit between them.
+  const metaParts = createMemo<ReadonlyArray<string>>(() => {
+    const m = metadata();
+    if (!m) return [];
+    const fm = m.frontmatter;
+    const parts: string[] = [m.type];
+    if (typeof fm.status === "string" && fm.status) parts.push(fm.status);
+    if (typeof fm.date === "string" && fm.date) parts.push(fm.date);
+    return parts;
+  });
 
   // Source returns null when there's no key — createResource treats null
   // as "don't fetch", which is exactly what we want here.
@@ -230,32 +242,50 @@ export function NoteReadView(props: Props) {
 
           <Match when={resource()}>
             {(data) => (
-              <NoteEditor
-                initialSnapshot={liveSnapshot() ?? data().snapshot}
-                initialBody={data().body}
-                contentKey={getContentKey()!}
-                structure={metadata()?.structure ?? null}
-                title={
-                  <NoteTitleField
-                    name={displayNameFromPath(metadata()?.path ?? null)}
-                    onCommit={(leaf) => void renameLeaf(leaf)}
+              <Show when={getContentKey()}>
+                {(contentKey) => (
+                  <NoteEditor
+                    initialSnapshot={liveSnapshot() ?? data().snapshot}
+                    initialBody={data().body}
+                    contentKey={contentKey()}
+                    structure={metadata()?.structure ?? null}
+                    title={
+                      <NoteTitleField
+                        name={displayNameFromPath(metadata()?.path ?? null)}
+                        onCommit={(leaf) => void renameLeaf(leaf)}
+                      />
+                    }
+                    meta={
+                      <For each={metaParts()}>
+                        {(part, i) => (
+                          <>
+                            <Show when={i() > 0}>
+                              <span class="text-hairline-1" aria-hidden="true">
+                                ·
+                              </span>
+                            </Show>
+                            <span>{part}</span>
+                          </>
+                        )}
+                      </For>
+                    }
+                    onStructureChange={async (next) => {
+                      try {
+                        await api.notes.updateMetadata(props.noteId, { structure: next });
+                        await refetchNotes();
+                      } catch {
+                        // Best-effort; structure recomputes on the next save.
+                      }
+                    }}
+                    onSaved={(s) => setLiveSnapshot(s)}
+                    onEncryptError={(code) => setEncryptError(code)}
+                    onConflictReload={() => {
+                      setLiveSnapshot(null);
+                      refetch();
+                    }}
                   />
-                }
-                onStructureChange={async (next) => {
-                  try {
-                    await api.notes.updateMetadata(props.noteId, { structure: next });
-                    await refetchNotes();
-                  } catch {
-                    // Best-effort; structure recomputes on the next save.
-                  }
-                }}
-                onSaved={(s) => setLiveSnapshot(s)}
-                onEncryptError={(code) => setEncryptError(code)}
-                onConflictReload={() => {
-                  setLiveSnapshot(null);
-                  refetch();
-                }}
-              />
+                )}
+              </Show>
             )}
           </Match>
         </Switch>
@@ -273,11 +303,9 @@ export function NoteReadView(props: Props) {
         {/* `resource.state` is the non-throwing readiness check — reading
             `resource()` here would re-throw the error on the error paths. */}
         <Show when={resource.state === "ready"}>
-          <InfoPanel
-            noteId={props.noteId}
+          <NoteRightPane
             type={metadata()?.type ?? "capture"}
             frontmatter={metadata()?.frontmatter ?? {}}
-            sectionCount={sectionCount(metadata()?.structure ?? null)}
             onChange={(next) => void saveMetadata(next)}
             onClose={() => ui?.setInfoOpen(false)}
           />
