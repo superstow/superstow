@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { RefPicker } from "@/components/composing/RefPicker";
 import type { NoteMetadata } from "@/lib/api/types";
 
@@ -36,12 +36,12 @@ const NOTES: ReadonlyArray<NoteMetadata> = [
 ];
 
 describe("RefPicker", () => {
-  let onInsert: ReturnType<typeof vi.fn>;
-  let onClose: ReturnType<typeof vi.fn>;
+  let onInsert: Mock<(noteId: string, name: string, sectionId: string | null) => void>;
+  let onClose: Mock<() => void>;
 
   beforeEach(() => {
-    onInsert = vi.fn();
-    onClose = vi.fn();
+    onInsert = vi.fn<(noteId: string, name: string, sectionId: string | null) => void>();
+    onClose = vi.fn<() => void>();
   });
 
   afterEach(() => {

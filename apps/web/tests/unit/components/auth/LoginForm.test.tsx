@@ -4,19 +4,19 @@
  */
 
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { LoginForm } from "@/components/auth/LoginForm";
 import { install } from "@/lib/api/mock/install";
 import { SEED_ACCOUNT_NUMBER, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
 import { clearBearer, getBearer } from "@/lib/session";
 
 const originalFetch = globalThis.fetch;
-let onSuccess: ReturnType<typeof vi.fn>;
+let onSuccess: Mock<() => void>;
 
 beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
-  onSuccess = vi.fn();
+  onSuccess = vi.fn<() => void>();
   clearBearer();
   await install();
 });

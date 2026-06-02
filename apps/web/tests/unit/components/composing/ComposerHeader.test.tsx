@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { ComposerHeader } from "@/components/composing/ComposerHeader";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
@@ -23,11 +23,11 @@ function makeMeta(overrides: Partial<NoteMetadata> = {}): NoteMetadata {
 describe("ComposerHeader", () => {
   // biome-ignore lint/suspicious/noExplicitAny: vi spy generics
   let patchSpy: any;
-  let onMetadataChanged: ReturnType<typeof vi.fn>;
+  let onMetadataChanged: Mock<() => void>;
 
   beforeEach(() => {
     patchSpy = vi.spyOn(api.notes, "updateMetadata").mockResolvedValue(makeMeta());
-    onMetadataChanged = vi.fn();
+    onMetadataChanged = vi.fn<() => void>();
   });
 
   afterEach(() => {
