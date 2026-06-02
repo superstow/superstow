@@ -9,7 +9,7 @@ type RightPaneProps = {
 
 export function RightPane(props: RightPaneProps) {
   return (
-    <div class={`bg-sidebar flex flex-col ${props.class ?? ""}`}>
+    <div class={`bg-sidebar flex flex-col h-full ${props.class ?? ""}`}>
       <div class="flex items-center justify-between pt-[14px] px-4 pb-[10px]">
         <span class="eyebrow-label">{props.label}</span>
         <button
