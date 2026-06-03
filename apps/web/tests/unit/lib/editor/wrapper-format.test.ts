@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { composerSchema } from "@/lib/editor/composer-schema";
+import type { ComposerReference } from "@/lib/editor/composer-serialise";
 import {
   type AssembleOptions,
+  assembleComposer,
   assemblePrompt,
   DEFAULT_WRAPPER_FORMAT,
   type ResolvedRef,
@@ -267,5 +269,65 @@ describe("assemblePrompt — resolver safety", () => {
     });
     expect(called).toBe(false);
     expect(out).toBe("@stored");
+  });
+});
+
+describe("assembleComposer — instructions + managed references", () => {
+  const ref = (id: string, section: string | null, label: string): ComposerReference => ({
+    target_note_id: id,
+    section_id: section,
+    display_label: label,
+  });
+
+  it("returns the instructions assembly unchanged when there are no managed refs", () => {
+    const doc = paraDoc([[composerSchema.text("just instructions")]]);
+    const out = assembleComposer(doc, [], { wrapperFormat: "xml", resolveRef: () => null });
+    expect(out).toBe("just instructions");
+  });
+
+  it("appends each managed reference after the instructions, in order (xml)", () => {
+    const doc = paraDoc([[composerSchema.text("Do the thing.")]]);
+    const resolver = fixedResolver({
+      "note-a": { path: "projects/index", content: "alpha body" },
+      "note-b": { path: "specs/data", content: "beta body" },
+    });
+    const out = assembleComposer(doc, [ref("note-a", null, "a"), ref("note-b", null, "b")], {
+      wrapperFormat: "xml",
+      resolveRef: resolver,
+    });
+    const idxInstr = out.indexOf("Do the thing.");
+    const idxA = out.indexOf("alpha body");
+    const idxB = out.indexOf("beta body");
+    expect(idxInstr).toBeGreaterThanOrEqual(0);
+    expect(idxInstr).toBeLessThan(idxA);
+    expect(idxA).toBeLessThan(idxB);
+    expect(out).toContain('<reference path="projects/index">');
+  });
+
+  it("degrades an unresolved managed ref to a @name breadcrumb", () => {
+    const doc = paraDoc([[composerSchema.text("instr")]]);
+    const out = assembleComposer(doc, [ref("note-x", null, "missing-doc")], {
+      wrapperFormat: "xml",
+      resolveRef: () => null,
+    });
+    expect(out).toContain("@missing-doc");
+  });
+
+  it("collects instructions inline refs and managed refs into one json array (instructions first)", () => {
+    const doc = paraDoc([[composerSchema.text("see "), refNode("note-inline", null, "inline")]]);
+    const resolver = fixedResolver({
+      "note-inline": { path: "p/inline", content: "inline content" },
+      "note-managed": { path: "p/managed", content: "managed content" },
+    });
+    const out = assembleComposer(doc, [ref("note-managed", null, "managed")], {
+      wrapperFormat: "json",
+      resolveRef: resolver,
+    });
+    const parsed = JSON.parse(out) as {
+      prompt: string;
+      references: Array<{ path: string | null; content: string | null }>;
+    };
+    expect(parsed.references.map((r) => r.path)).toEqual(["p/inline", "p/managed"]);
+    expect(parsed.references[1]?.content).toBe("managed content");
   });
 });

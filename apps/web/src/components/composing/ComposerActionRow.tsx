@@ -1,4 +1,4 @@
-import { createSignal, onMount } from "solid-js";
+import { createSignal, onMount, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
@@ -17,6 +17,12 @@ type Props = {
   frontmatter: Frontmatter;
   /** Whether there's anything to copy/export (gates the buttons). */
   canCopy: boolean;
+  /**
+   * Hide the primary Copy button — the v6.1 composer surfaces the primary
+   * Copy in the toolbar (via the registered `copy` command), leaving this
+   * row for the secondary Preview / Copy-without-content / Export actions.
+   */
+  hidePrimaryCopy?: boolean;
   /** Test seam for the export timestamp + filename clock. */
   now?: () => Date;
   /** Exposes the copy/preview handlers so the editor keymap can fire them. */
@@ -108,16 +114,18 @@ export function ComposerActionRow(props: Props) {
         <span class="i-lucide-eye icon-sm" aria-hidden="true" />
         Preview
       </Button>
-      <Button
-        variant="primary"
-        size="sm"
-        disabled={!props.canCopy}
-        onClick={onCopy}
-        data-testid="composer-copy-button"
-      >
-        <span class="i-lucide-clipboard-copy icon-sm" aria-hidden="true" />
-        Copy
-      </Button>
+      <Show when={!props.hidePrimaryCopy}>
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={!props.canCopy}
+          onClick={onCopy}
+          data-testid="composer-copy-button"
+        >
+          <span class="i-lucide-clipboard-copy icon-sm" aria-hidden="true" />
+          Copy
+        </Button>
+      </Show>
       <Button
         variant="ghost"
         size="sm"

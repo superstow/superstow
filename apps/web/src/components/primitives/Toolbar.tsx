@@ -105,6 +105,8 @@ export function ToolbarSegOpt(props: ToolbarSegOptProps) {
   return (
     <button
       type="button"
+      aria-pressed={local.active}
+      data-active={local.active ? "" : undefined}
       class={[
         "bg-transparent border-none font-mono text-[10.5px] px-[9px] py-[3px] rounded-[3px] tracking-[0.04em] uppercase cursor-pointer transition-colors duration-[100ms] focus-ring",
         local.active ? "bg-accent-soft text-accent" : "text-fg-secondary hover:text-fg",

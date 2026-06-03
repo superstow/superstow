@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { docToPrompt, refBreadcrumb } from "@/lib/editor/composer-export";
+import {
+  docToComposerReferenceOnly,
+  docToPrompt,
+  refBreadcrumb,
+} from "@/lib/editor/composer-export";
 import { composerSchema } from "@/lib/editor/composer-schema";
+import type { ComposerReference } from "@/lib/editor/composer-serialise";
 import { emptyComposerDoc, jsonToDoc } from "@/lib/editor/composer-serialise";
 
 describe("refBreadcrumb", () => {
@@ -363,5 +368,34 @@ describe("docToPrompt", () => {
       ],
     ]);
     expect(docToPrompt(doc)).toBe("@Lone");
+  });
+});
+
+describe("docToComposerReferenceOnly", () => {
+  const ref = (id: string, section: string | null, label: string): ComposerReference => ({
+    target_note_id: id,
+    section_id: section,
+    display_label: label,
+  });
+
+  it("appends a breadcrumb per managed reference after the instructions", () => {
+    const instructions = paraDoc([[composerSchema.text("do the thing")]]);
+    const out = docToComposerReferenceOnly(instructions, [
+      ref("note-a", null, "alpha"),
+      ref("note-b", "intro", "beta"),
+    ]);
+    expect(out).toBe("do the thing\n\n@alpha\n\n@beta#intro");
+  });
+
+  it("emits only the breadcrumbs when instructions are empty", () => {
+    const out = docToComposerReferenceOnly(emptyComposerDoc(), [ref("note-a", null, "alpha")]);
+    expect(out).toBe("@alpha");
+  });
+
+  it("honours resolveName for managed-ref breadcrumbs", () => {
+    const out = docToComposerReferenceOnly(emptyComposerDoc(), [ref("note-a", null, "old")], {
+      resolveName: () => "new",
+    });
+    expect(out).toBe("@new");
   });
 });

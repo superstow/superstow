@@ -7,6 +7,7 @@ import {
   resolveRefName,
   trimTrailingEmpty,
 } from "./composer-export";
+import type { ComposerReference } from "./composer-serialise";
 
 /**
  * The four content-inlining wrapper formats. Each wraps every resolved
@@ -57,39 +58,107 @@ export type AssembleOptions = ExportOptions & {
  * unresolved, the `@name` breadcrumb).
  */
 export function assemblePrompt(doc: Node, opts: AssembleOptions): string {
-  if (opts.wrapperFormat === "json") return assembleJson(doc, opts);
+  if (opts.wrapperFormat === "json") {
+    const { prompt, references } = collectJson(doc, opts);
+    return JSON.stringify({ prompt, references }, null, 2);
+  }
   return trimTrailingEmpty(renderDocBlocks(doc, inlineRefRenderer(opts))).join("\n\n");
 }
 
-function inlineRefRenderer(opts: AssembleOptions): RefRenderer {
-  return (ref) => {
-    const name = resolveRefName(ref.targetId, ref.storedLabel, opts);
-    const breadcrumb = refBreadcrumb(name, ref.sectionId);
-    const resolved = safeResolveRef(opts, ref.targetId, ref.sectionId);
-    if (!resolved || resolved.content === null) return breadcrumb;
-    const label = resolved.path ?? name;
-    switch (opts.wrapperFormat) {
-      case "xml":
-        return xmlWrap(label, ref.sectionId, resolved.content);
-      case "markdown":
-        return markdownWrap(label, ref.sectionId, resolved.content);
-      case "plain":
-        return plainWrap(label, ref.sectionId, resolved.content);
-      default:
-        return breadcrumb;
+/**
+ * Assembles the full composer bundle: the instructions prose (with its
+ * inline refs wrapped) followed by each managed reference wrapped in the
+ * chosen format. Instructions come first ("prepended to the bundle").
+ * The editor-only `description` is never emitted.
+ *
+ * For json, the instructions' inline refs and the managed refs are
+ * collected into one `references` array (instructions first), with the
+ * instructions prose in `prompt`.
+ */
+export function assembleComposer(
+  instructions: Node,
+  references: ReadonlyArray<ComposerReference>,
+  opts: AssembleOptions,
+): string {
+  if (opts.wrapperFormat === "json") {
+    const collected = collectJson(instructions, opts);
+    for (const ref of references) {
+      const resolved = safeResolveRef(opts, ref.target_note_id, ref.section_id);
+      collected.references.push({
+        path: resolved?.path ?? null,
+        section_id: ref.section_id,
+        content: resolved?.content ?? null,
+      });
     }
-  };
+    return JSON.stringify({ prompt: collected.prompt, references: collected.references }, null, 2);
+  }
+  const head = trimTrailingEmpty(renderDocBlocks(instructions, inlineRefRenderer(opts))).join(
+    "\n\n",
+  );
+  const refBlocks = references.map((ref) =>
+    renderRefWrapped(opts, ref.target_note_id, ref.section_id, ref.display_label),
+  );
+  return [head, ...refBlocks].filter((s) => s.length > 0).join("\n\n");
 }
 
-function assembleJson(doc: Node, opts: AssembleOptions): string {
-  // JSON departs from inline substitution: the prose (with `@name`
-  // breadcrumbs) goes in `prompt`, and each ref's resolved content is
-  // collected into `references` in document order.
-  const references: Array<{
-    path: string | null;
-    section_id: string | null;
-    content: string | null;
-  }> = [];
+function inlineRefRenderer(opts: AssembleOptions): RefRenderer {
+  return (ref) => renderRefWrapped(opts, ref.targetId, ref.sectionId, ref.storedLabel);
+}
+
+/**
+ * Renders one ref to its wrapped resolved content, degrading to the
+ * `@name#section` breadcrumb when the content isn't resolved. Shared by
+ * the inline-ref path (instructions doc) and the managed-references list
+ * so the two can't drift. Not used for json (which collects rather than
+ * inlines — see `collectJson` / `assembleComposer`).
+ */
+function renderRefWrapped(
+  opts: AssembleOptions,
+  targetId: string,
+  sectionId: string | null,
+  storedLabel: string,
+): string {
+  const name = resolveRefName(targetId, storedLabel, opts);
+  const breadcrumb = refBreadcrumb(name, sectionId);
+  const resolved = safeResolveRef(opts, targetId, sectionId);
+  if (!resolved || resolved.content === null) return breadcrumb;
+  return wrapResolvedRef(opts.wrapperFormat, resolved.path ?? name, sectionId, resolved.content);
+}
+
+/**
+ * Wraps a single ref's resolved content in the given format. Exported so
+ * the inline and managed-list render paths share one wrapping
+ * implementation. `json` is collected elsewhere, so it falls through to
+ * the raw content here defensively.
+ */
+export function wrapResolvedRef(
+  format: WrapperFormat,
+  label: string,
+  sectionId: string | null,
+  content: string,
+): string {
+  switch (format) {
+    case "xml":
+      return xmlWrap(label, sectionId, content);
+    case "markdown":
+      return markdownWrap(label, sectionId, content);
+    case "plain":
+      return plainWrap(label, sectionId, content);
+    default:
+      return content;
+  }
+}
+
+type JsonRef = { path: string | null; section_id: string | null; content: string | null };
+
+/**
+ * Walks a doc for json assembly: the prose (with `@name` breadcrumbs)
+ * goes in `prompt`, and each inline ref's resolved content is collected
+ * into `references` in document order. Returns both so callers can append
+ * managed refs to the same array before stringifying.
+ */
+function collectJson(doc: Node, opts: AssembleOptions): { prompt: string; references: JsonRef[] } {
+  const references: JsonRef[] = [];
   const renderRef: RefRenderer = (ref) => {
     const name = resolveRefName(ref.targetId, ref.storedLabel, opts);
     const resolved = safeResolveRef(opts, ref.targetId, ref.sectionId);
@@ -101,7 +170,7 @@ function assembleJson(doc: Node, opts: AssembleOptions): string {
     return refBreadcrumb(name, ref.sectionId);
   };
   const prompt = trimTrailingEmpty(renderDocBlocks(doc, renderRef)).join("\n\n");
-  return JSON.stringify({ prompt, references }, null, 2);
+  return { prompt, references };
 }
 
 function safeResolveRef(

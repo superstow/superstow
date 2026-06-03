@@ -185,10 +185,13 @@ describe("composer schema", () => {
   });
 
   describe("schemaVersion envelope", () => {
-    it("docToJson wraps the doc in a versioned envelope", () => {
+    it("docToJson wraps the doc in the legacy v2 single-doc envelope", () => {
+      // docToJson is the deprecated single-doc serialiser (the v3 body
+      // serialiser is bodyToJson). It writes the v2 `{schemaVersion, doc}`
+      // shape that jsonToBody migrates into the instructions slot.
       const doc = emptyComposerDoc();
       const out = JSON.parse(docToJson(doc)) as { schemaVersion: number; doc: unknown };
-      expect(out.schemaVersion).toBe(COMPOSER_SCHEMA_VERSION);
+      expect(out.schemaVersion).toBe(2);
       expect(typeof out.doc).toBe("object");
     });
 

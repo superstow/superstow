@@ -1,8 +1,9 @@
 import { createMemo, createResource, createSignal, Match, onMount, Show, Switch } from "solid-js";
+import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
+import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Card } from "@/components/primitives/Card";
 import { readProfileDefaults } from "@/lib/account/composer-defaults";
 import { api } from "@/lib/api/client";
-import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Frontmatter, NoteMetadata, NoteSnapshot } from "@/lib/api/types";
 import {
   adForSnapshot,
@@ -11,13 +12,20 @@ import {
   type EnvelopeErrorCode,
   getContentKey,
 } from "@/lib/crypto";
-import { jsonToDoc } from "@/lib/editor/composer-serialise";
-import { readComposerSettings, withSettingPatched } from "@/lib/editor/composer-settings";
-import type { WrapperFormat } from "@/lib/editor/wrapper-format";
-import { composerDisplayName } from "@/lib/notes/display-name";
+import { jsonToBody } from "@/lib/editor/composer-serialise";
+import {
+  parseContextWindow,
+  parseTagInput,
+  parseWarnAt,
+  readComposerSettings,
+  withSettingPatched,
+} from "@/lib/editor/composer-settings";
+import { DEFAULT_WRAPPER_FORMAT, type WrapperFormat } from "@/lib/editor/wrapper-format";
+import { displayNameFromPath } from "@/lib/notes/display-name";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
-import { ComposerEditor } from "./ComposerEditor";
-import { ComposerHeader } from "./ComposerHeader";
+import { validatePath } from "@/lib/notes/validate";
+import { ComposerRightPane } from "./ComposerRightPane";
+import { ComposerSurface } from "./ComposerSurface";
 import { TrashedComposerCard } from "./TrashedComposerCard";
 
 type ErrorReason = "not_found" | "wrong_type" | "network";
@@ -46,11 +54,7 @@ async function fetchBody(input: { noteId: string; key: Uint8Array }): Promise<Bo
   let snapshot: NoteSnapshot;
   try {
     snapshot = await api.notes.get(input.noteId);
-  } catch (err) {
-    if (err instanceof ApiErrorResponse) {
-      // not_found / not_authenticated — surface as unreadable; the
-      // metadata view-state already owns the "not found" error path.
-    }
+  } catch {
     return { kind: "unreadable" };
   }
 
@@ -69,7 +73,7 @@ async function fetchBody(input: { noteId: string; key: Uint8Array }): Promise<Bo
 
   const json = new TextDecoder().decode(plain);
   try {
-    jsonToDoc(json); // validate schema shape — throws ComposerParseError on mismatch
+    jsonToBody(json); // validate shape — throws ComposerParseError on mismatch
   } catch {
     return { kind: "unreadable" };
   }
@@ -77,15 +81,19 @@ async function fetchBody(input: { noteId: string; key: Uint8Array }): Promise<Bo
   return { kind: "loaded", snapshot, body: json };
 }
 
+function readTargetModel(fm: Frontmatter): string {
+  const raw = fm.target_model;
+  return typeof raw === "string" ? raw : "";
+}
+
 /**
- * Composing surface. Reads note metadata from the shared store (same
- * SSR-safe gate as the sidebar), then fetches and decrypts the composer's
- * snapshot to seed the ProseMirror editor.
- *
- * Fresh composers (ciphertext === "") skip decryption entirely; the first
- * edit PATCHes a real encrypted envelope with proper AD binding.
+ * Composing surface. Reads note metadata from the shared store, fetches +
+ * decrypts the composer snapshot, and renders the v6.1 layout: the
+ * structured surface (toolbar + paper body) beside a collapsible
+ * Composer right pane — mirroring the note reader's shell.
  */
 export function ComposingPanel(props: Props) {
+  const ui = useWorkspaceUi();
   const store = createNotesStore();
 
   onMount(() => {
@@ -95,11 +103,6 @@ export function ComposingPanel(props: Props) {
 
   const view = createMemo<View>(() => {
     const res = store.resource;
-    // Look up the target first so a transient refetch error doesn't
-    // blank a note we already have metadata for — Solid resources keep
-    // their last successful value alongside .error.
-    // Order also matters within the meta branch: wrong-type takes
-    // precedence over trashed so a hard mis-route surfaces clearly.
     const meta = store.allNotes().find((n) => n.note_id === props.noteId);
     if (meta) {
       if (meta.type !== "composer") return { kind: "error", reason: "wrong_type" };
@@ -130,24 +133,11 @@ export function ComposingPanel(props: Props) {
     return v.kind === "trashed" ? v.meta : null;
   });
 
-  // Export needs the composer's display name (filename) + frontmatter
-  // (embedded YAML). Reactive so a rename/frontmatter edit flows into the
-  // next export.
-  const exportName = createMemo(() => {
-    const m = readyMeta();
-    return m ? composerDisplayName(m) : "composer";
-  });
-  const exportFrontmatter = createMemo<Frontmatter>(() => readyMeta()?.frontmatter ?? {});
-
-  // ⌘M bridge: the header (a sibling of the editor) registers its
-  // open-model-editor handler here; the editor's keymap reaches it through
-  // onFocusModel.
-  let focusModel: (() => void) | null = null;
-
-  // Fetch + decrypt the snapshot. Source is null when the metadata isn't
-  // ready or the content key is absent; createResource treats null as
-  // "don't fetch." The onMount redirect handles the no-key path.
   const [encryptError, setEncryptError] = createSignal<EnvelopeErrorCode | null>(null);
+  // The surface's own saves echo back here; passed as the live `initialSnapshot`
+  // so the next save carries a fresh `previous_snapshot_id` and `op_count`
+  // (mirrors NoteReadView). Reset to null on a conflict reload.
+  const [liveSnapshot, setLiveSnapshot] = createSignal<NoteSnapshot | null>(null);
 
   const [bodyResource, { refetch: refetchBody }] = createResource(() => {
     const v = view();
@@ -157,42 +147,84 @@ export function ComposingPanel(props: Props) {
     return { noteId: props.noteId, key };
   }, fetchBody);
 
-  // Account profile defaults, read once for this mount (localStorage
-  // isn't reactive; settings live on a separate route, so a change there
-  // is picked up on the next mount). Shared by the settings memo and the
-  // header prop so we don't read + parse storage twice per render.
   const profileDefaults = createMemo(() => readProfileDefaults());
 
-  // Effective per-composer settings (frontmatter over defaults). Reactive
-  // so the token counter re-bands and the wrapper select reflects changes
-  // after the header's settings form commits + the store refetches.
   const composerSettings = createMemo(() => {
-    const v = view();
-    // Override hierarchy: composer frontmatter → account profile defaults
-    // → hardcoded baseline (the fallback inside readProfileDefaults).
-    return v.kind === "ready" ? readComposerSettings(v.meta.frontmatter, profileDefaults()) : null;
+    const m = readyMeta();
+    return m ? readComposerSettings(m.frontmatter, profileDefaults()) : null;
   });
 
-  // Persist a wrapper-format change from the footer select into the
-  // composer's frontmatter, then refetch so the value survives reload.
-  // The editor keeps a local signal for instant UI; this is the durable
-  // write behind it.
-  async function persistWrapperFormat(format: WrapperFormat) {
-    const v = view();
-    if (v.kind !== "ready") return;
-    const nextFm = withSettingPatched(v.meta.frontmatter, "wrapper_format", format);
+  // Wrapper format: an optional in-session override layered over the
+  // frontmatter-derived value, so the toolbar and right pane stay in sync
+  // instantly while a persist + refetch round-trips.
+  const [wrapperOverride, setWrapperOverride] = createSignal<WrapperFormat | null>(null);
+  const wrapperFormat = createMemo<WrapperFormat>(
+    () => wrapperOverride() ?? composerSettings()?.wrapperFormat ?? DEFAULT_WRAPPER_FORMAT,
+  );
+
+  async function patchFrontmatter(nextFm: Frontmatter) {
+    const m = readyMeta();
+    if (!m) return;
     try {
-      await api.notes.updateMetadata(v.meta.note_id, { frontmatter: nextFm });
+      await api.notes.updateMetadata(m.note_id, { frontmatter: nextFm });
       refetchNotes();
     } catch {
-      // Non-fatal: the local signal already updated the UI; a failed
-      // persist just means the choice won't survive reload. The editor
-      // surfaces no error here — the format is still applied this session.
+      // Non-fatal: the durable write failed; the local UI already updated.
     }
   }
 
-  // Derived: the props to pass to ComposerEditor once the body is ready.
-  // Null while loading, while errored, or when no key is present.
+  function changeWrapperFormat(format: WrapperFormat) {
+    setWrapperOverride(format);
+    const m = readyMeta();
+    if (m) void patchFrontmatter(withSettingPatched(m.frontmatter, "wrapper_format", format));
+  }
+
+  function changeTargetModel(value: string) {
+    const m = readyMeta();
+    if (!m) return;
+    const trimmed = value.trim();
+    const { target_model: _drop, ...rest } = m.frontmatter;
+    void patchFrontmatter(trimmed.length > 0 ? { ...rest, target_model: trimmed } : rest);
+  }
+
+  function changeContextWindow(value: string) {
+    const m = readyMeta();
+    if (!m) return;
+    const parsed = parseContextWindow(Number(value.trim()));
+    void patchFrontmatter(withSettingPatched(m.frontmatter, "context_window", parsed));
+  }
+
+  function changeWarnAt(value: string) {
+    const m = readyMeta();
+    if (!m) return;
+    const parsed = parseWarnAt(Number(value.trim()));
+    void patchFrontmatter(withSettingPatched(m.frontmatter, "token_budget_warn_at", parsed));
+  }
+
+  function changeTags(value: string) {
+    const m = readyMeta();
+    if (!m) return;
+    void patchFrontmatter(withSettingPatched(m.frontmatter, "tags", parseTagInput(value)));
+  }
+
+  // Rename the composer via the in-paper title. Mirrors NoteReadView: edit
+  // the leaf name, reattach the parent folder, validate, then persist.
+  async function renameLeaf(nextLeaf: string | null) {
+    const m = readyMeta();
+    if (!m || nextLeaf === null) return;
+    const current = m.path ?? null;
+    const slash = current ? current.lastIndexOf("/") : -1;
+    const parent = current && slash > 0 ? current.slice(0, slash) : "";
+    const nextPath = nextLeaf ? (parent ? `${parent}/${nextLeaf}` : nextLeaf) : null;
+    if (validatePath(nextPath).length > 0) return;
+    try {
+      await api.notes.updateMetadata(m.note_id, { path: nextPath });
+      refetchNotes();
+    } catch {
+      // Best-effort; the field reverts on the next render.
+    }
+  }
+
   const editorInput = createMemo<EditorInput | null>(() => {
     const r = bodyResource();
     const key = getContentKey();
@@ -203,77 +235,114 @@ export function ComposingPanel(props: Props) {
   });
 
   return (
-    <div class="px-8 py-6" data-testid="composing-panel">
-      <Switch>
-        <Match when={view().kind === "loading"}>
-          <p class="font-sans text-caption text-fg-tertiary">Loading…</p>
-        </Match>
-        <Match when={errorReason() === "not_found"}>
-          <p class="font-sans text-caption text-fg-tertiary">Composer not found.</p>
-        </Match>
-        <Match when={errorReason() === "wrong_type"}>
-          <p class="font-sans text-caption text-fg-tertiary">
-            This note isn't a composer. Open it from the notes tree instead.
-          </p>
-        </Match>
-        <Match when={errorReason() === "network"}>
-          <p class="font-sans text-caption text-danger">Couldn't load this composer.</p>
-        </Match>
-        <Match when={trashedMeta()}>{(meta) => <TrashedComposerCard meta={meta()} />}</Match>
-        <Match when={view().kind === "ready"}>
-          <Show when={readyMeta()}>
+    <div class="flex h-full min-h-0" data-testid="composing-panel">
+      <div class="flex-1 min-w-0 flex flex-col min-h-0">
+        <Switch>
+          <Match when={view().kind === "loading"}>
+            <p class="font-sans text-caption text-fg-tertiary px-8 py-12">Loading…</p>
+          </Match>
+          <Match when={errorReason() === "not_found"}>
+            <p class="font-sans text-caption text-fg-tertiary px-8 py-12">Composer not found.</p>
+          </Match>
+          <Match when={errorReason() === "wrong_type"}>
+            <p class="font-sans text-caption text-fg-tertiary px-8 py-12">
+              This note isn't a composer. Open it from the notes tree instead.
+            </p>
+          </Match>
+          <Match when={errorReason() === "network"}>
+            <p class="font-sans text-caption text-danger px-8 py-12">
+              Couldn't load this composer.
+            </p>
+          </Match>
+          <Match when={trashedMeta()}>
             {(meta) => (
-              <ComposerHeader
-                meta={meta()}
-                defaults={profileDefaults()}
-                onMetadataChanged={refetchNotes}
-                registerFocusModel={(fn) => {
-                  focusModel = fn;
-                }}
-              />
+              <div class="px-8 py-12">
+                <TrashedComposerCard meta={meta()} />
+              </div>
             )}
-          </Show>
+          </Match>
+          <Match when={view().kind === "ready"}>
+            <Show when={bodyResource.loading}>
+              <p class="font-sans text-caption text-fg-tertiary px-8 py-12">Loading editor…</p>
+            </Show>
+            <Show when={bodyResource()?.kind === "unreadable"}>
+              <div class="px-8 py-12">
+                <Card elevation="flat" class="flex flex-col gap-3">
+                  <p class="font-sans text-body text-fg">
+                    Couldn't read this composer. The content may have been encrypted with a
+                    different key.
+                  </p>
+                </Card>
+              </div>
+            </Show>
+            <Show when={encryptError() !== null}>
+              <div class="px-8 pt-4">
+                <Card elevation="flat" class="flex flex-col gap-2">
+                  <p class="font-sans text-body text-danger" data-testid="composer-encrypt-error">
+                    Couldn't encrypt your edits. Try reloading the page.
+                  </p>
+                </Card>
+              </div>
+            </Show>
+            <Show when={editorInput()}>
+              {(input) => (
+                <ComposerSurface
+                  initialSnapshot={liveSnapshot() ?? input().snapshot}
+                  initialBody={input().body}
+                  contentKey={input().key}
+                  availableNotes={availableNotes()}
+                  composerName={displayNameFromPath(readyMeta()?.path ?? null) ?? "composer"}
+                  frontmatter={readyMeta()?.frontmatter ?? {}}
+                  title={
+                    <NoteTitleField
+                      name={displayNameFromPath(readyMeta()?.path ?? null)}
+                      onCommit={(leaf) => void renameLeaf(leaf)}
+                    />
+                  }
+                  wrapperFormat={wrapperFormat()}
+                  onWrapperFormatChange={changeWrapperFormat}
+                  contextWindow={composerSettings()?.contextWindow ?? 0}
+                  tokenBudgetWarnAt={composerSettings()?.tokenBudgetWarnAt ?? 80}
+                  infoOpen={ui?.infoOpen()}
+                  onShowDetails={() => ui?.setInfoOpen(true)}
+                  onSaved={setLiveSnapshot}
+                  onEncryptError={setEncryptError}
+                  onConflictReload={() => {
+                    setLiveSnapshot(null);
+                    void refetchBody();
+                  }}
+                  onRefClick={props.onRefClick}
+                />
+              )}
+            </Show>
+          </Match>
+        </Switch>
+      </div>
 
-          <Show when={bodyResource.loading}>
-            <p class="font-sans text-caption text-fg-tertiary">Loading editor…</p>
-          </Show>
-          <Show when={bodyResource()?.kind === "unreadable"}>
-            <Card elevation="flat" class="flex flex-col gap-3">
-              <p class="font-sans text-body text-fg">
-                Couldn't read this composer. The content may have been encrypted with a different
-                key.
-              </p>
-            </Card>
-          </Show>
-          <Show when={encryptError() !== null}>
-            <Card elevation="flat" class="flex flex-col gap-2">
-              <p class="font-sans text-body text-danger" data-testid="composer-encrypt-error">
-                Couldn't encrypt your edits. Try reloading the page.
-              </p>
-            </Card>
-          </Show>
-          <Show when={editorInput()}>
-            {(input) => (
-              <ComposerEditor
-                initialSnapshot={input().snapshot}
-                initialBody={input().body}
-                contentKey={input().key}
-                availableNotes={availableNotes()}
-                composerName={exportName()}
-                frontmatter={exportFrontmatter()}
-                onFocusModel={() => focusModel?.()}
-                initialWrapperFormat={composerSettings()?.wrapperFormat}
-                contextWindow={composerSettings()?.contextWindow}
-                tokenBudgetWarnAt={composerSettings()?.tokenBudgetWarnAt}
-                onWrapperFormatChange={persistWrapperFormat}
-                onEncryptError={setEncryptError}
-                onConflictReload={refetchBody}
-                onRefClick={props.onRefClick}
-              />
-            )}
-          </Show>
-        </Match>
-      </Switch>
+      {/* Right details pane — width-collapse mirrors the note reader. */}
+      <div
+        class="overflow-hidden shrink-0 transition-[width] duration-slow ease-mondview"
+        style={{ width: ui?.infoOpen() ? "var(--info-width)" : "0px" }}
+        inert={ui?.infoOpen() ? undefined : true}
+      >
+        <Show when={readyMeta()}>
+          {(meta) => (
+            <ComposerRightPane
+              targetModel={readTargetModel(meta().frontmatter)}
+              wrapperFormat={wrapperFormat()}
+              contextWindow={composerSettings()?.contextWindow ?? 0}
+              tokenBudgetWarnAt={composerSettings()?.tokenBudgetWarnAt ?? 80}
+              tags={composerSettings()?.tags ?? []}
+              onWrapperFormatChange={changeWrapperFormat}
+              onTargetModelChange={changeTargetModel}
+              onContextWindowChange={changeContextWindow}
+              onWarnAtChange={changeWarnAt}
+              onTagsChange={changeTags}
+              onClose={() => ui?.setInfoOpen(false)}
+            />
+          )}
+        </Show>
+      </div>
     </div>
   );
 }

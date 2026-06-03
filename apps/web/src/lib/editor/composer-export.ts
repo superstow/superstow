@@ -1,4 +1,5 @@
 import type { Mark, Node } from "prosemirror-model";
+import type { ComposerReference } from "./composer-serialise";
 
 export type ExportOptions = {
   /**
@@ -144,6 +145,25 @@ export function docToPrompt(doc: Node, opts: ExportOptions = {}): string {
     return refBreadcrumb(name, ref.sectionId);
   };
   return trimTrailingEmpty(renderDocBlocks(doc, renderRef)).join("\n\n");
+}
+
+/**
+ * The composer's reference-only (breadcrumb, no content) form: the
+ * instructions prose followed by a `@name#section` breadcrumb for each
+ * managed reference. The structured counterpart to `docToPrompt` — the
+ * basis for "copy without content". Description is editor-only and is
+ * never emitted.
+ */
+export function docToComposerReferenceOnly(
+  instructions: Node,
+  references: ReadonlyArray<ComposerReference>,
+  opts: ExportOptions = {},
+): string {
+  const head = docToPrompt(instructions, opts);
+  const refLines = references.map((r) =>
+    refBreadcrumb(resolveRefName(r.target_note_id, r.display_label, opts), r.section_id),
+  );
+  return [head, ...refLines].filter((s) => s.length > 0).join("\n\n");
 }
 
 /**

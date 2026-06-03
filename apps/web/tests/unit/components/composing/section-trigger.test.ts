@@ -1,7 +1,7 @@
 import type { Node } from "prosemirror-model";
 import { EditorState, TextSelection } from "prosemirror-state";
 import { describe, expect, it } from "vitest";
-import { findSectionTrigger } from "@/components/composing/ComposerEditor";
+import { findSectionTrigger } from "@/components/composing/InstructionsEditor";
 import { composerSchema } from "@/lib/editor/composer-schema";
 
 function refNode(): Node {

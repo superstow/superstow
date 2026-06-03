@@ -1,17 +1,53 @@
-import { Show } from "solid-js";
+import { type JSX, Show } from "solid-js";
 
 type RefRowProps = {
   path: string;
   section?: string;
+  /** Resolved token estimate for this ref's content. */
   tokens?: number;
+  /** Show a `…` placeholder while the content is still resolving. */
+  tokenPending?: boolean;
   onRemove?: () => void;
   class?: string;
+  // ── Native drag-and-drop reorder (managed list) ──
+  draggable?: boolean;
+  /** This row is the one being dragged (dimmed). */
+  dragging?: boolean;
+  /** A drop would land before this row (shows a top indicator). */
+  dropBefore?: boolean;
+  onDragStart?: (e: DragEvent) => void;
+  onDragEnd?: (e: DragEvent) => void;
+  onDragOver?: (e: DragEvent) => void;
+  onDragLeave?: (e: DragEvent) => void;
+  onDrop?: (e: DragEvent) => void;
 };
 
 export function RefRow(props: RefRowProps) {
+  const tokenText = (): JSX.Element | null => {
+    if (props.tokens !== undefined) return <>{props.tokens} tk</>;
+    if (props.tokenPending) return <>… tk</>;
+    return null;
+  };
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: native drag-and-drop reorder on the grip handle; reorder is pointer-only by design (not keyboard-interactive).
     <div
-      class={`flex items-center gap-[10px] py-[10px] px-3 border border-hairline-3 rounded-sm bg-surface-2 ${props.class ?? ""}`}
+      class={[
+        "relative flex items-center gap-[10px] py-[10px] px-3 border border-hairline-3 rounded-sm bg-surface-2 transition-opacity duration-fast ease-mondview",
+        props.dragging ? "opacity-40" : "",
+        props.dropBefore
+          ? "before:absolute before:-top-[3px] before:left-2 before:right-2 before:h-[2px] before:bg-accent before:rounded-full"
+          : "",
+        props.class ?? "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      draggable={props.draggable}
+      onDragStart={props.onDragStart}
+      onDragEnd={props.onDragEnd}
+      onDragOver={props.onDragOver}
+      onDragLeave={props.onDragLeave}
+      onDrop={props.onDrop}
+      data-testid="ref-row"
     >
       <span
         class="i-lucide-grip-vertical w-3 h-3 text-fg-tertiary shrink-0 cursor-grab"
@@ -28,8 +64,8 @@ export function RefRow(props: RefRowProps) {
           </span>
         </Show>
       </span>
-      <Show when={props.tokens !== undefined}>
-        <span class="font-mono text-[11px] text-fg-tertiary shrink-0">{props.tokens} tk</span>
+      <Show when={tokenText()}>
+        <span class="font-mono text-[11px] text-fg-tertiary shrink-0">{tokenText()}</span>
       </Show>
       <button
         type="button"
