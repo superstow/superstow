@@ -60,21 +60,8 @@
   --paper-width: 760px;
   --info-width: 300px;
 
-  /* ── Density (cosy default per appearance preference) ──────── */
-  --space-row-y: 10px;
-  --tree-row-h: 24px;
-  --queue-pad-y: 18px;
-  --modal-pad-y: 28px;
-
   /* ── Base font size (font-scale preference overrides) ──────── */
   font-size: 16px;
-}
-
-[data-density="compact"] {
-  --space-row-y: 6px;
-  --tree-row-h: 20px;
-  --queue-pad-y: 12px;
-  --modal-pad-y: 20px;
 }
 
 [data-font-scale="90"] {

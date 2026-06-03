@@ -71,7 +71,6 @@ const STORAGE_KEY = "mv-ui";
 export type UiPrefs = {
   theme?: ThemePreference;
   reduceMotion?: "system" | "always";
-  density?: "cosy" | "compact";
   readingWidth?: number;
   sectionMarkers?: "on" | "off";
   fontScale?: 90 | 100 | 110;
@@ -117,19 +116,6 @@ export function getUiPrefs(): UiPrefs {
   return readPrefs();
 }
 
-export function applyDensity(d: "cosy" | "compact"): void {
-  if (typeof document !== "undefined") {
-    if (d === "compact") {
-      document.documentElement.dataset.density = "compact";
-    } else {
-      delete document.documentElement.dataset.density;
-    }
-  }
-  const prefs = readPrefs();
-  prefs.density = d;
-  writePrefs(prefs);
-}
-
 export function applyReduceMotion(r: "system" | "always"): void {
   if (typeof document !== "undefined") {
     if (r === "always") {
@@ -144,8 +130,8 @@ export function applyReduceMotion(r: "system" | "always"): void {
 }
 
 /**
- * Persist the sidebar collapse state. Mirrors `applyDensity`: writes the pref
- * and reflects it on `document.documentElement` so CSS could react if needed.
+ * Persist the sidebar collapse state. Mirrors `applyReduceMotion`: writes the
+ * pref and reflects it on `document.documentElement` so CSS could react.
  * The shell seeds its signal from `getUiPrefs()` in `onMount` (server renders
  * expanded) to avoid a hydration flash.
  */

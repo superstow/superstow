@@ -2,7 +2,6 @@ import { createSignal, type JSX, onMount } from "solid-js";
 import { Card } from "@/components/primitives/Card";
 import { SegmentedControl } from "@/components/primitives/SegmentedControl";
 import {
-  applyDensity,
   applyFontScale,
   applyReduceMotion,
   applyTheme,
@@ -21,11 +20,6 @@ export function AppearanceCard() {
   function setTheme(v: ThemePreference) {
     applyTheme(v);
     setPrefs((p) => ({ ...p, theme: v }));
-  }
-
-  function setDensity(v: "cosy" | "compact") {
-    applyDensity(v);
-    setPrefs((p) => ({ ...p, density: v }));
   }
 
   function setReduceMotion(v: "system" | "always") {
@@ -50,18 +44,6 @@ export function AppearanceCard() {
               { value: "system", label: "System" },
               { value: "mondview-light", label: "Light" },
               { value: "mondview-dark", label: "Dark" },
-            ]}
-          />
-        </Row>
-
-        <Row label="Density">
-          <SegmentedControl
-            ariaLabel="Density"
-            value={prefs().density ?? "cosy"}
-            onChange={setDensity}
-            options={[
-              { value: "cosy", label: "Cosy" },
-              { value: "compact", label: "Compact" },
             ]}
           />
         </Row>
