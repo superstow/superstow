@@ -96,7 +96,13 @@ export function WorkspaceShell(props: Props) {
               <span aria-hidden="true" class="i-lucide-panel-left icon-sm" />
             </button>
           </Show>
-          {props.children}
+          {/* The page-content scroll region. Simple page surfaces (settings,
+              welcome, reviewing) scroll within it; the note/composer surfaces
+              are `h-full` and fill it exactly, owning their own inner scroll —
+              so this never scrolls for them. Keeping it here (rather than per
+              page) means every full-page surface scrolls correctly, and the
+              floating control above stays pinned outside the scroll. */}
+          <div class="flex-1 min-h-0 overflow-y-auto flex flex-col">{props.children}</div>
         </main>
       </div>
     </WorkspaceUiProvider>
