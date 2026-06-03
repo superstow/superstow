@@ -22,7 +22,12 @@ import {
 } from "@/lib/editor/composer-settings";
 import { DEFAULT_WRAPPER_FORMAT, type WrapperFormat } from "@/lib/editor/wrapper-format";
 import { displayNameFromPath } from "@/lib/notes/display-name";
-import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
+import {
+  applyNoteMetadata,
+  clearNoteOverlay,
+  createNotesStore,
+  enableNotesOnClient,
+} from "@/lib/notes/store";
 import { validatePath } from "@/lib/notes/validate";
 import { ComposerRightPane } from "./ComposerRightPane";
 import { ComposerSurface } from "./ComposerSurface";
@@ -139,12 +144,15 @@ export function ComposingPanel(props: Props) {
   // (mirrors NoteReadView). Reset to null on a conflict reload.
   const [liveSnapshot, setLiveSnapshot] = createSignal<NoteSnapshot | null>(null);
 
+  // Body fetch is gated on a STABLE ready boolean (not the `view()` object),
+  // so an optimistic metadata patch — which changes the notes list — never
+  // re-runs this source and never re-fetches/re-decrypts the body. The source
+  // re-evaluates only when readiness flips or the content key changes.
+  const isReady = createMemo(() => view().kind === "ready");
+
   const [bodyResource, { refetch: refetchBody }] = createResource(() => {
-    const v = view();
-    if (v.kind !== "ready") return null;
     const key = getContentKey();
-    if (!key) return null;
-    return { noteId: props.noteId, key };
+    return isReady() && key ? { noteId: props.noteId, key } : null;
   }, fetchBody);
 
   const profileDefaults = createMemo(() => readProfileDefaults());
@@ -154,29 +162,28 @@ export function ComposingPanel(props: Props) {
     return m ? readComposerSettings(m.frontmatter, profileDefaults()) : null;
   });
 
-  // Wrapper format: an optional in-session override layered over the
-  // frontmatter-derived value, so the toolbar and right pane stay in sync
-  // instantly while a persist + refetch round-trips.
-  const [wrapperOverride, setWrapperOverride] = createSignal<WrapperFormat | null>(null);
+  // Reads straight from the (optimistically-updated) frontmatter — the patch
+  // reflects instantly via the store overlay, so no separate override signal
+  // is needed to keep the toolbar and right pane in sync.
   const wrapperFormat = createMemo<WrapperFormat>(
-    () => wrapperOverride() ?? composerSettings()?.wrapperFormat ?? DEFAULT_WRAPPER_FORMAT,
+    () => composerSettings()?.wrapperFormat ?? DEFAULT_WRAPPER_FORMAT,
   );
 
-  async function patchFrontmatter(nextFm: Frontmatter) {
+  // Persist a frontmatter edit: update the store optimistically (instant, no
+  // refetch, no re-render of the tree or re-decrypt of the body), then write
+  // through in the background. Reconcile against the server only on failure.
+  function patchFrontmatter(nextFm: Frontmatter) {
     const m = readyMeta();
     if (!m) return;
-    try {
-      await api.notes.updateMetadata(m.note_id, { frontmatter: nextFm });
-      refetchNotes();
-    } catch {
-      // Non-fatal: the durable write failed; the local UI already updated.
-    }
+    applyNoteMetadata(m.note_id, { frontmatter: nextFm });
+    void api.notes
+      .updateMetadata(m.note_id, { frontmatter: nextFm })
+      .catch(() => clearNoteOverlay(m.note_id));
   }
 
   function changeWrapperFormat(format: WrapperFormat) {
-    setWrapperOverride(format);
     const m = readyMeta();
-    if (m) void patchFrontmatter(withSettingPatched(m.frontmatter, "wrapper_format", format));
+    if (m) patchFrontmatter(withSettingPatched(m.frontmatter, "wrapper_format", format));
   }
 
   function changeTargetModel(value: string) {
@@ -184,32 +191,33 @@ export function ComposingPanel(props: Props) {
     if (!m) return;
     const trimmed = value.trim();
     const { target_model: _drop, ...rest } = m.frontmatter;
-    void patchFrontmatter(trimmed.length > 0 ? { ...rest, target_model: trimmed } : rest);
+    patchFrontmatter(trimmed.length > 0 ? { ...rest, target_model: trimmed } : rest);
   }
 
   function changeContextWindow(value: string) {
     const m = readyMeta();
     if (!m) return;
     const parsed = parseContextWindow(Number(value.trim()));
-    void patchFrontmatter(withSettingPatched(m.frontmatter, "context_window", parsed));
+    patchFrontmatter(withSettingPatched(m.frontmatter, "context_window", parsed));
   }
 
   function changeWarnAt(value: string) {
     const m = readyMeta();
     if (!m) return;
     const parsed = parseWarnAt(Number(value.trim()));
-    void patchFrontmatter(withSettingPatched(m.frontmatter, "token_budget_warn_at", parsed));
+    patchFrontmatter(withSettingPatched(m.frontmatter, "token_budget_warn_at", parsed));
   }
 
   function changeTags(value: string) {
     const m = readyMeta();
     if (!m) return;
-    void patchFrontmatter(withSettingPatched(m.frontmatter, "tags", parseTagInput(value)));
+    patchFrontmatter(withSettingPatched(m.frontmatter, "tags", parseTagInput(value)));
   }
 
   // Rename the composer via the in-paper title. Mirrors NoteReadView: edit
-  // the leaf name, reattach the parent folder, validate, then persist.
-  async function renameLeaf(nextLeaf: string | null) {
+  // the leaf name, reattach the parent folder, validate, then persist
+  // optimistically (the path reflects in the sidebar without a list refetch).
+  function renameLeaf(nextLeaf: string | null) {
     const m = readyMeta();
     if (!m || nextLeaf === null) return;
     const current = m.path ?? null;
@@ -217,12 +225,10 @@ export function ComposingPanel(props: Props) {
     const parent = current && slash > 0 ? current.slice(0, slash) : "";
     const nextPath = nextLeaf ? (parent ? `${parent}/${nextLeaf}` : nextLeaf) : null;
     if (validatePath(nextPath).length > 0) return;
-    try {
-      await api.notes.updateMetadata(m.note_id, { path: nextPath });
-      refetchNotes();
-    } catch {
-      // Best-effort; the field reverts on the next render.
-    }
+    applyNoteMetadata(m.note_id, { path: nextPath });
+    void api.notes
+      .updateMetadata(m.note_id, { path: nextPath })
+      .catch(() => clearNoteOverlay(m.note_id));
   }
 
   const editorInput = createMemo<EditorInput | null>(() => {

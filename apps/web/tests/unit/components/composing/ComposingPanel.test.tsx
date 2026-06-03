@@ -98,6 +98,35 @@ describe("ComposingPanel", () => {
     );
   });
 
+  it("swapping wrapper format persists but never refetches the list or re-decrypts the body", async () => {
+    const id = await freshComposer();
+    renderAt(`/composing/${id}`, () => <ComposingPanel noteId={id} />);
+    await waitFor(
+      () => expect(screen.getByTestId("composer-instructions-surface")).toBeInTheDocument(),
+      { timeout: 3000 },
+    );
+
+    // Spy AFTER the initial load so we only capture post-swap traffic.
+    const listSpy = vi.spyOn(api.notes, "list");
+    const getSpy = vi.spyOn(api.notes, "get");
+    const patchSpy = vi.spyOn(api.notes, "updateMetadata");
+
+    fireEvent.click(screen.getByTestId("composer-format-json"));
+
+    // The format change persists in the background...
+    await waitFor(() =>
+      expect(patchSpy).toHaveBeenCalledWith(id, { frontmatter: { wrapper_format: "json" } }),
+    );
+    // ...and the toolbar reflects it immediately (optimistic).
+    await waitFor(() =>
+      expect(screen.getByTestId("composer-format-json").getAttribute("data-active")).toBe(""),
+    );
+    // Let any stray effects settle, then assert no list refetch / body reload.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(listSpy).not.toHaveBeenCalled();
+    expect(getSpy).not.toHaveBeenCalled();
+  });
+
   it("shows an empty target_model field when frontmatter has none", async () => {
     const id = await freshComposer();
     renderAt(`/composing/${id}`, () => <ComposingPanel noteId={id} />);

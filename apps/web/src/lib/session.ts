@@ -7,6 +7,7 @@
  */
 
 import { clearContentKey } from "./crypto/content-key";
+import { resetNotesStore } from "./notes/store";
 
 let bearer: string | null = null;
 let accountId: string | null = null;
@@ -45,4 +46,5 @@ export function endSession(): void {
   clearBearer();
   clearContentKey();
   accountId = null;
+  resetNotesStore();
 }

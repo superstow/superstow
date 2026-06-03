@@ -25,7 +25,12 @@ import {
   getContentKey,
 } from "@/lib/crypto";
 import { displayNameFromPath } from "@/lib/notes/display-name";
-import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
+import {
+  applyNoteMetadata,
+  clearNoteOverlay,
+  createNotesStore,
+  enableNotesOnClient,
+} from "@/lib/notes/store";
 import { validatePath } from "@/lib/notes/validate";
 import { NoteEditor } from "./NoteEditor";
 import { NoteRightPane } from "./NoteRightPane";
@@ -154,26 +159,21 @@ export function NoteReadView(props: Props) {
     if (readError()?.kind === "unauthorized") props.onUnauthorized?.();
   });
 
-  // Persist a frontmatter / type change from the info drawer. Mirrors the old
-  // inline handler that lived on NoteEditor before frontmatter moved out.
-  async function saveMetadata(next: { type: NoteType; frontmatter: Frontmatter }) {
-    try {
-      await api.notes.updateMetadata(props.noteId, {
-        type: next.type,
-        frontmatter: next.frontmatter,
-      });
-      await refetchNotes();
-    } catch {
-      // Surface via the next render's metadata() returning stale. The editor
-      // stays editable; the real backend will surface this.
-    }
+  // Persist a frontmatter / type change from the info drawer. Optimistic: the
+  // store overlay reflects it instantly (no list refetch, no tree re-render),
+  // the write-through runs in the background, and a failure reconciles.
+  function saveMetadata(next: { type: NoteType; frontmatter: Frontmatter }) {
+    applyNoteMetadata(props.noteId, { type: next.type, frontmatter: next.frontmatter });
+    void api.notes
+      .updateMetadata(props.noteId, { type: next.type, frontmatter: next.frontmatter })
+      .catch(() => clearNoteOverlay(props.noteId));
   }
 
   // Rename from the in-paper title. The title edits the leaf name; reattach the
   // current parent folder to form the full path so the note stays put (folder
-  // moves happen via the sidebar's full-path rename). Validate, then persist;
-  // the sidebar updates via the shared refetch.
-  async function renameLeaf(nextLeaf: string | null) {
+  // moves happen via the sidebar's full-path rename). Validate, then persist
+  // optimistically so the sidebar reflects the rename without a list refetch.
+  function renameLeaf(nextLeaf: string | null) {
     // Clearing the title reverts (the field shows the current name again)
     // rather than silently unfiling the note to the root. Moving/unfiling is
     // an explicit sidebar action.
@@ -183,12 +183,10 @@ export function NoteReadView(props: Props) {
     const parent = current && slash > 0 ? current.slice(0, slash) : "";
     const nextPath = nextLeaf ? (parent ? `${parent}/${nextLeaf}` : nextLeaf) : null;
     if (validatePath(nextPath).length > 0) return;
-    try {
-      await api.notes.updateMetadata(props.noteId, { path: nextPath });
-      await refetchNotes();
-    } catch {
-      // Best-effort; metadata() stays as-is and the field reverts on next render.
-    }
+    applyNoteMetadata(props.noteId, { path: nextPath });
+    void api.notes
+      .updateMetadata(props.noteId, { path: nextPath })
+      .catch(() => clearNoteOverlay(props.noteId));
   }
 
   return (
@@ -269,13 +267,14 @@ export function NoteReadView(props: Props) {
                         )}
                       </For>
                     }
-                    onStructureChange={async (next) => {
-                      try {
-                        await api.notes.updateMetadata(props.noteId, { structure: next });
-                        await refetchNotes();
-                      } catch {
-                        // Best-effort; structure recomputes on the next save.
-                      }
+                    onStructureChange={(next) => {
+                      // Optimistic + background: a body save recomputes the
+                      // section structure every time; persisting it must not
+                      // refetch the list or re-render the tree on each save.
+                      applyNoteMetadata(props.noteId, { structure: next });
+                      void api.notes
+                        .updateMetadata(props.noteId, { structure: next })
+                        .catch(() => clearNoteOverlay(props.noteId));
                     }}
                     onSaved={(s) => setLiveSnapshot(s)}
                     onEncryptError={(code) => setEncryptError(code)}
