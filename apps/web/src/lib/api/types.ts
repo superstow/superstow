@@ -326,4 +326,7 @@ export type CheckoutCreateResponse = {
 export type WsEvent =
   | { readonly type: "proposal.created"; readonly proposal: Proposal }
   | { readonly type: "proposal.resolved"; readonly proposal: Proposal }
-  | { readonly type: "note.updated"; readonly note_id: string; readonly snapshot_id: string };
+  // `snapshot_id` is present for body/snapshot writes; absent for
+  // metadata-only writes (frontmatter / structure / path / type), which now
+  // also emit `note.updated`. No consumer reads it.
+  | { readonly type: "note.updated"; readonly note_id: string; readonly snapshot_id?: string };

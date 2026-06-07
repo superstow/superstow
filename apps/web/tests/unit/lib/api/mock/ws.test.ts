@@ -70,3 +70,34 @@ describe("mock ws bus", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 });
+
+describe("mock ws bus — origin exclusion", () => {
+  const noteEvent: WsEvent = { type: "note.updated", note_id: "note-1" };
+
+  it("skips the handler that subscribed with the originating client id", () => {
+    const self = vi.fn();
+    const other = vi.fn();
+    subscribe(self, "client-A");
+    subscribe(other, "client-B");
+    publish(noteEvent, "client-A");
+    expect(self).not.toHaveBeenCalled();
+    expect(other).toHaveBeenCalledOnce();
+  });
+
+  it("delivers to everyone when no origin is given", () => {
+    const a = vi.fn();
+    const b = vi.fn();
+    subscribe(a, "client-A");
+    subscribe(b, "client-B");
+    publish(noteEvent);
+    expect(a).toHaveBeenCalledOnce();
+    expect(b).toHaveBeenCalledOnce();
+  });
+
+  it("delivers to a handler with no client id even when an origin is named", () => {
+    const anon = vi.fn();
+    subscribe(anon);
+    publish(noteEvent, "client-A");
+    expect(anon).toHaveBeenCalledOnce();
+  });
+});

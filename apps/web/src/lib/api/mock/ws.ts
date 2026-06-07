@@ -4,34 +4,36 @@
  * WebSocket; the public seam (`subscribeToEvents` in
  * `../realtime.ts`) hides this from callers.
  *
- * A plain `Set<WsEventHandler>` rather than `EventTarget` because the
- * latter loses generic typing across `addEventListener` and forces
- * callers to cast the incoming `Event`. Membership semantics are
- * identical for our usage (no event bubbling, no listener priority,
- * no capture phase).
+ * Each subscriber registers with its tab's client id; `publish` can name an
+ * originating client id and the bus then skips that origin's own handler —
+ * mirroring the server's WebSocket origin exclusion so a client never
+ * receives the echo of its own write.
  */
 
 import type { WsEvent } from "../types";
 
 export type WsEventHandler = (event: WsEvent) => void;
 
-const handlers = new Set<WsEventHandler>();
+// handler → the client id it subscribed with (undefined = receive everything).
+const handlers = new Map<WsEventHandler, string | undefined>();
 
 /** Subscribe a handler; returns the unsubscribe function. */
-export function subscribe(handler: WsEventHandler): () => void {
-  handlers.add(handler);
+export function subscribe(handler: WsEventHandler, clientId?: string): () => void {
+  handlers.set(handler, clientId);
   return () => {
     handlers.delete(handler);
   };
 }
 
 /**
- * Publish an event to every subscriber. Each handler is wrapped in
- * try/catch so a single bad listener can't break delivery to the
- * rest of the queue.
+ * Publish an event to every subscriber except the one whose client id
+ * matches `originClientId` (origin exclusion — the originator already
+ * applied the change optimistically). Each handler is wrapped in try/catch
+ * so a single bad listener can't break delivery to the rest.
  */
-export function publish(event: WsEvent): void {
-  for (const handler of handlers) {
+export function publish(event: WsEvent, originClientId?: string): void {
+  for (const [handler, clientId] of handlers) {
+    if (originClientId !== undefined && clientId === originClientId) continue;
     try {
       handler(event);
     } catch (err) {

@@ -6,6 +6,7 @@
  * mock layer and the eventual real-server swap behind a single boundary.
  */
 
+import { getClientId } from "@/lib/client-id";
 import { getBearer } from "@/lib/session";
 import { type ApiError, ApiErrorResponse } from "./errors";
 import type {
@@ -50,6 +51,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (body !== undefined) headers["content-type"] = "application/json";
   const bearer = getBearer();
   if (bearer) headers.authorization = `Bearer ${bearer}`;
+  // Stamps the originating tab so the server can skip echoing this client
+  // its own `note.updated` events (see lib/client-id.ts).
+  headers["x-client-id"] = getClientId();
 
   const res = await fetch(buildUrl(path), {
     method,

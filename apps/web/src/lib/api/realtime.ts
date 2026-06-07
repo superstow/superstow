@@ -7,6 +7,7 @@
  * transport; they get a `WsEvent` stream and an unsubscribe function.
  */
 
+import { getClientId } from "@/lib/client-id";
 import { subscribe as mockSubscribe } from "./mock/ws";
 import type { WsEvent } from "./types";
 
@@ -29,7 +30,7 @@ const KNOWN_TYPES = new Set<string>(["note.updated", "proposal.created", "propos
  * its surface.
  */
 export function subscribeToEvents(handler: WsEventHandler): () => void {
-  if (USE_MOCK_TRANSPORT) return mockSubscribe(handler);
+  if (USE_MOCK_TRANSPORT) return mockSubscribe(handler, getClientId());
   // Guard: `location` is unavailable in non-browser environments (Bun native test runner).
   if (typeof location === "undefined") return () => {};
 
@@ -49,6 +50,12 @@ export function subscribeToEvents(handler: WsEventHandler): () => void {
 
     ws.addEventListener("open", () => {
       retryCount = 0;
+      // The server's `recv_hello` requires this frame before it streams
+      // events. `client_id` lets the server skip echoing this tab its own
+      // writes. `since_event_id: 0` replays from the start on connect —
+      // the store's reconcile is debounced, and incremental replay (needs
+      // event_id in broadcasts) is a separate follow-up.
+      ws?.send(JSON.stringify({ type: "hello", since_event_id: 0, client_id: getClientId() }));
     });
 
     ws.addEventListener("error", () => {

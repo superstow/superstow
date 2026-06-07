@@ -6,6 +6,7 @@
  * a real "remember me" affordance, that lives in a separate decision.
  */
 
+import { resetClientId } from "./client-id";
 import { clearContentKey } from "./crypto/content-key";
 import { resetNotesStore } from "./notes/store";
 
@@ -47,4 +48,5 @@ export function endSession(): void {
   clearContentKey();
   accountId = null;
   resetNotesStore();
+  resetClientId();
 }

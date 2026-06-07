@@ -333,6 +333,69 @@ async fn patch_metadata_updates_path_and_frontmatter() {
 }
 
 #[tokio::test]
+async fn patch_metadata_emits_note_updated_event() {
+    let db = test_pool().await;
+    let state = AppState::for_tests(db);
+    let app = build_router(state.clone());
+
+    // Inline signup so we capture both the token and the account id (the event
+    // bus is keyed by account).
+    let signup_res = app
+        .clone()
+        .oneshot(req_json(
+            Method::POST,
+            "/api/v1/auth/signup",
+            json!({
+                "passphrase_hash": FAKE_HASH,
+                "kdf_params": {
+                    "algorithm": "argon2id",
+                    "v": 19, "t": 2, "m": 19456, "p": 1,
+                    "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
+                }
+            }),
+        ))
+        .await
+        .unwrap();
+    let signup = read_json(signup_res.into_body()).await;
+    let token = signup["bearer_token"].as_str().unwrap().to_string();
+    let account_id = signup["account"]["account_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let meta = create_note(&app, &token).await;
+    let note_id = meta["note_id"].as_str().unwrap().to_string();
+
+    // Subscribe before the write so we observe the broadcast.
+    let mut rx = state.event_bus.subscribe(&account_id);
+
+    let res = app
+        .clone()
+        .oneshot(authed(
+            req_json(
+                Method::PATCH,
+                &format!("/api/v1/notes/{note_id}/metadata"),
+                json!({ "frontmatter": { "status": "accepted" } }),
+            ),
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let payload = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+        .await
+        .expect("timed out waiting for note.updated")
+        .expect("event bus closed");
+    let v: Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(v["type"], json!("note.updated"));
+    assert_eq!(v["note_id"], json!(note_id));
+    // Metadata writes carry no snapshot_id; origin is null (no x-client-id sent).
+    assert!(v.get("snapshot_id").is_none());
+    assert!(v["origin"].is_null());
+}
+
+#[tokio::test]
 async fn patch_metadata_clears_path_with_null() {
     let app = build_app().await;
     let token = signup_and_token(&app).await;

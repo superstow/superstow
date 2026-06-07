@@ -382,6 +382,13 @@ const handleNotePatch = withAuth(async (_session, req, noteId: string) => {
   const meta = store.notes.get(noteId);
   if (meta) store.notes.set(noteId, { ...meta, updated_at: updatedAt });
 
+  // Broadcast to other clients on this account; the origin's own tab is
+  // excluded so its optimistic state isn't churned by its own echo.
+  publishWsEvent(
+    { type: "note.updated", note_id: noteId, snapshot_id: snapshotId },
+    req.headers.get("x-client-id") ?? undefined,
+  );
+
   return ok(snapshot);
 });
 
@@ -419,6 +426,14 @@ const handleNoteMetadataPatch = withAuth(async (_session, req, noteId: string) =
     updated_at: now(),
   };
   store.notes.set(noteId, updated);
+
+  // Metadata writes now emit `note.updated` too (origin-excluded), so other
+  // devices reconcile their optimistic overlay; the writer's own tab is skipped.
+  publishWsEvent(
+    { type: "note.updated", note_id: noteId },
+    req.headers.get("x-client-id") ?? undefined,
+  );
+
   return ok(updated);
 });
 

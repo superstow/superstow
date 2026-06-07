@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Extension, Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use mondview_core::{new_note_id, new_op_id, new_snapshot_id};
@@ -32,6 +32,23 @@ fn now_iso() -> String {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .expect("Rfc3339 formatting is infallible")
+}
+
+/// Number of most-recent events retained per account. The events table is a
+/// ring buffer for WS replay, not an audit log — pruned after every write so
+/// the high-frequency metadata-autosave path can't grow it without bound.
+const EVENT_RING_CAPACITY: i64 = 1000;
+
+/// The originating client id from the `x-client-id` request header, if any.
+/// Stamped onto `note.updated` events so the WebSocket layer can avoid
+/// echoing a client its own write (see `ws.rs`). Validated (1–64 chars,
+/// alphanumeric/`_`/`-`) so an oversized/garbage header can't bloat the
+/// persisted event payload or the broadcast; invalid -> treated as absent.
+fn client_origin(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("x-client-id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|id| validate_client_id(id, "x-client-id").is_ok())
 }
 
 fn note_metadata_from_row(row: &NoteRow) -> ApiResult<NoteMetadata> {
@@ -363,6 +380,7 @@ pub async fn patch(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(note_id): Path<String>,
+    headers: HeaderMap,
     Json(req): Json<NotePatchRequest>,
 ) -> ApiResult<Json<NoteSnapshot>> {
     if req.snapshot.snapshot_id.is_empty() {
@@ -428,7 +446,8 @@ pub async fn patch(
     let event_payload = serde_json::json!({
         "type": "note.updated",
         "note_id": &note_id,
-        "snapshot_id": &req.snapshot.snapshot_id
+        "snapshot_id": &req.snapshot.snapshot_id,
+        "origin": client_origin(&headers)
     });
     let payload_str = event_payload.to_string();
     events::insert(
@@ -442,6 +461,9 @@ pub async fn patch(
     state
         .event_bus
         .publish(&ctx.account_id, Arc::new(payload_str));
+    // Bound the per-account event ring buffer. Best-effort: a prune failure
+    // must not fail the user's write.
+    let _ = events::prune(&state.db, &ctx.account_id, EVENT_RING_CAPACITY).await;
 
     Ok(Json(snapshot_from_row(&snapshot_row)))
 }
@@ -450,6 +472,7 @@ pub async fn patch_metadata(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path(note_id): Path<String>,
+    headers: HeaderMap,
     Json(req): Json<NoteMetadataPatchRequest>,
 ) -> ApiResult<Json<NoteMetadata>> {
     // Validate inputs before touching the DB.
@@ -488,6 +511,29 @@ pub async fn patch_metadata(
     };
 
     force_update_metadata(&state.db, &note_id, &ctx.account_id, &now, &patch).await?;
+
+    // Notify other clients so they reconcile their optimistic metadata overlay.
+    // No `snapshot_id` (the body is unchanged). `origin` lets the WS layer skip
+    // echoing this write back to the tab that made it.
+    let event_payload = serde_json::json!({
+        "type": "note.updated",
+        "note_id": &note_id,
+        "origin": client_origin(&headers)
+    })
+    .to_string();
+    events::insert(
+        &state.db,
+        &ctx.account_id,
+        "note.updated",
+        &event_payload,
+        &now,
+    )
+    .await?;
+    state
+        .event_bus
+        .publish(&ctx.account_id, Arc::new(event_payload));
+    // Bound the per-account event ring buffer (best-effort — see `patch`).
+    let _ = events::prune(&state.db, &ctx.account_id, EVENT_RING_CAPACITY).await;
 
     let updated = notes::get_by_id(&state.db, &note_id, &ctx.account_id)
         .await?

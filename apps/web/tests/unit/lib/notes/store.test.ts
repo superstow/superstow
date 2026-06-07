@@ -2,6 +2,8 @@ import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api/client";
 import { install } from "@/lib/api/mock/install";
+import { _resetMockBusForTests, publish as publishWs } from "@/lib/api/mock/ws";
+import { getClientId } from "@/lib/client-id";
 import {
   _resetNotesStoreForTests,
   applyNoteMetadata,
@@ -19,9 +21,14 @@ beforeEach(async () => {
   clearBearer();
   await install();
   _resetNotesStoreForTests();
+  _resetMockBusForTests();
 });
 
-afterEach(() => clearBearer());
+afterEach(() => {
+  clearBearer();
+  _resetNotesStoreForTests();
+  vi.restoreAllMocks();
+});
 
 /** Resolve once the store's resource has notes. */
 async function loadedStore() {
@@ -105,6 +112,69 @@ describe("notes store — overlay lifecycle", () => {
     resetNotesStore();
 
     expect(store.allNotes().find((n) => n.note_id === "note-001")?.frontmatter.status).not.toBe(
+      "accepted",
+    );
+    dispose();
+  });
+});
+
+describe("notes store — realtime reconcile", () => {
+  it("a remote note.updated (other origin) clears the overlay and refetches", async () => {
+    const { store, dispose } = await loadedStore();
+    // Local optimistic edit that a concurrent remote change would otherwise mask.
+    applyNoteMetadata("note-001", { frontmatter: { status: "accepted" } });
+    expect(store.allNotes().find((n) => n.note_id === "note-001")?.frontmatter.status).toBe(
+      "accepted",
+    );
+
+    const listSpy = vi.spyOn(api.notes, "list");
+    // Another device's write — origin differs from this tab's client id.
+    publishWs({ type: "note.updated", note_id: "note-001" }, "some-other-client");
+
+    await vi.waitFor(() => expect(listSpy).toHaveBeenCalled(), { timeout: 2000 });
+    await vi.waitFor(() =>
+      expect(store.allNotes().find((n) => n.note_id === "note-001")?.frontmatter.status).not.toBe(
+        "accepted",
+      ),
+    );
+    dispose();
+  });
+
+  it("a remote change to one note preserves another note's pending overlay", async () => {
+    const { store, dispose } = await loadedStore();
+    applyNoteMetadata("note-001", { frontmatter: { status: "accepted" } });
+    applyNoteMetadata("note-002", { path: "decisions/renamed" });
+
+    const listSpy = vi.spyOn(api.notes, "list");
+    // Another device changed note-002 only.
+    publishWs({ type: "note.updated", note_id: "note-002" }, "some-other-client");
+
+    await vi.waitFor(() => expect(listSpy).toHaveBeenCalled(), { timeout: 2000 });
+    // note-002 reconciles to the server value; note-001's in-flight edit survives.
+    await vi.waitFor(() =>
+      expect(store.allNotes().find((n) => n.note_id === "note-002")?.path).not.toBe(
+        "decisions/renamed",
+      ),
+    );
+    expect(store.allNotes().find((n) => n.note_id === "note-001")?.frontmatter.status).toBe(
+      "accepted",
+    );
+    dispose();
+  });
+
+  it("an own note.updated (self origin) is excluded — no refetch, overlay survives", async () => {
+    const { store, dispose } = await loadedStore();
+    applyNoteMetadata("note-001", { frontmatter: { status: "accepted" } });
+
+    const listSpy = vi.spyOn(api.notes, "list");
+    // Echo of this tab's own write — origin matches getClientId(), so the mock
+    // bus excludes the store's subscriber (mirrors the server's exclusion).
+    publishWs({ type: "note.updated", note_id: "note-001" }, getClientId());
+
+    // Wait past the reconcile debounce (200ms) to be sure nothing fires.
+    await new Promise((r) => setTimeout(r, 350));
+    expect(listSpy).not.toHaveBeenCalled();
+    expect(store.allNotes().find((n) => n.note_id === "note-001")?.frontmatter.status).toBe(
       "accepted",
     );
     dispose();

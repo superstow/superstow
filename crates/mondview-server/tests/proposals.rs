@@ -954,6 +954,99 @@ async fn ws_authenticated_upgrades_and_receives_events() {
 }
 
 #[tokio::test]
+async fn ws_excludes_events_from_own_origin() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::{connect_async, tungstenite::Message as WsMsg};
+
+    let pool = test_pool().await;
+    let state = AppState::for_tests(pool.clone());
+    let router = build_router(state.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    // Sign up for a real bearer token + account id.
+    let http_router = build_router(AppState::for_tests(pool.clone()));
+    let signup_req = req_json(
+        Method::POST,
+        "/api/v1/auth/signup",
+        json!({
+            "passphrase_hash": FAKE_HASH,
+            "kdf_params": {
+                "algorithm": "argon2id",
+                "v": 19, "t": 2, "m": 19456, "p": 1,
+                "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
+            }
+        }),
+    );
+    let signup_res = http_router.oneshot(signup_req).await.unwrap();
+    let signup_body = read_json(signup_res.into_body()).await;
+    let token = signup_body["bearer_token"].as_str().unwrap().to_string();
+    let account_id = signup_body["account"]["account_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let url = format!("ws://{addr}/api/v1/ws"); // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
+    let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+        url.as_str(),
+    )
+    .unwrap();
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut ws, _) = connect_async(req).await.expect("WS connect failed");
+
+    // Hello with this connection's client id.
+    ws.send(WsMsg::Text(
+        r#"{"type":"hello","since_event_id":0,"client_id":"client-A"}"#.to_string(),
+    ))
+    .await
+    .unwrap();
+
+    let event_bus = state.event_bus.clone();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // This connection's own write — must be skipped (origin == client-A).
+    event_bus.publish(
+        &account_id,
+        std::sync::Arc::new(
+            r#"{"type":"note.updated","note_id":"own","origin":"client-A"}"#.to_string(),
+        ),
+    );
+    // Another client's write — must be delivered.
+    event_bus.publish(
+        &account_id,
+        std::sync::Arc::new(
+            r#"{"type":"note.updated","note_id":"remote","origin":"client-B"}"#.to_string(),
+        ),
+    );
+
+    // The own-origin event is filtered, so the first frame received is the remote one.
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(1), ws.next())
+        .await
+        .expect("timed out waiting for WS event")
+        .unwrap()
+        .unwrap();
+    if let WsMsg::Text(text) = msg {
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["note_id"], "remote");
+        // `origin` is a routing-only marker; it must be stripped before the
+        // event reaches a peer (so a tab can't harvest another tab's id).
+        assert!(v.get("origin").is_none(), "origin must be stripped: {v}");
+    } else {
+        panic!("expected text message, got {msg:?}");
+    }
+}
+
+#[tokio::test]
 async fn ws_event_replay_since_event_id() {
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::TcpListener;

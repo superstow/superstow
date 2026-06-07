@@ -1,6 +1,7 @@
 import { createMemo, createResource, createSignal, type Resource } from "solid-js";
 import { isServer } from "solid-js/web";
 import { api } from "@/lib/api/client";
+import { subscribeToEvents } from "@/lib/api/realtime";
 import type { NoteMetadata } from "@/lib/api/types";
 
 /**
@@ -31,6 +32,40 @@ const [refetchTrigger, setRefetchTrigger] = createSignal(0);
  * (the fresh server list is then authoritative).
  */
 const [overlay, setOverlay] = createSignal<ReadonlyMap<string, Partial<NoteMetadata>>>(new Map());
+
+// One realtime subscription for the whole app. When ANOTHER client (device,
+// tab, or MCP agent) changes a note, `note.updated` arrives and we reconcile
+// by refetching. The server excludes a client its OWN writes (origin
+// exclusion), so this never fires for the local optimistic edits the overlay
+// already reflects — no autosave churn. Debounced so a reconnect's replay
+// burst collapses into a single refetch.
+let realtimeUnsub: (() => void) | null = null;
+let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingReconcile = new Set<string>();
+
+function scheduleReconcile(noteId: string): void {
+  pendingReconcile.add(noteId);
+  if (reconcileTimer !== null) return;
+  reconcileTimer = setTimeout(() => {
+    reconcileTimer = null;
+    const ids = [...pendingReconcile];
+    pendingReconcile.clear();
+    // Drop ONLY the overlays for notes that changed remotely, then refetch.
+    // A blanket overlay clear would discard other notes' still-in-flight
+    // optimistic edits and briefly revert them to the pre-edit server value.
+    setOverlay((prev) => {
+      let next: Map<string, Partial<NoteMetadata>> | null = null;
+      for (const id of ids) {
+        if (prev.has(id)) {
+          next ??= new Map(prev);
+          next.delete(id);
+        }
+      }
+      return next ?? prev;
+    });
+    setRefetchTrigger((n) => n + 1);
+  }, 200);
+}
 
 export type NotesResource = Resource<ReadonlyArray<NoteMetadata>>;
 
@@ -78,6 +113,11 @@ export function createNotesStore(): NotesStore {
 export function enableNotesOnClient(): void {
   if (isServer) return;
   if (!enabled()) setEnabled(true);
+  if (!realtimeUnsub) {
+    realtimeUnsub = subscribeToEvents((event) => {
+      if (event.type === "note.updated") scheduleReconcile(event.note_id);
+    });
+  }
 }
 
 /**
@@ -135,6 +175,13 @@ export function resetNotesStore(): void {
   setEnabled(false);
   setRefetchTrigger(0);
   setOverlay(new Map());
+  if (reconcileTimer !== null) {
+    clearTimeout(reconcileTimer);
+    reconcileTimer = null;
+  }
+  pendingReconcile.clear();
+  realtimeUnsub?.();
+  realtimeUnsub = null;
 }
 
 /** Test-only alias: reset module state so each test starts cold. */
