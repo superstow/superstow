@@ -1,0 +1,16 @@
+# Keep the build context lean — everything here is regenerated inside the
+# image or is irrelevant to the build.
+.git
+target
+node_modules
+**/node_modules
+apps/web/.output
+apps/web/.vinxi
+apps/web/.nitro
+data
+*.db
+result
+.env
+.env.*
+.claude
+**/*.log
