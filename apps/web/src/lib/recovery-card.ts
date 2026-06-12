@@ -7,11 +7,26 @@
  * remove.
  */
 
+/**
+ * Account-number character set: **Crockford base32** — digits 0-9 and
+ * uppercase A-Z excluding I, L, O, U. This is the single source of truth for
+ * the alphabet; it MUST match the backend generator (mondview-core
+ * `crockford::ALPHABET`) and the mock generator. A mismatch silently rejects
+ * valid account numbers at signup-verify and login — which is exactly what
+ * happened when this was RFC 4648 (`[A-Z2-7]`) and dropped 0/1/8/9.
+ */
+export const ACCOUNT_NUMBER_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+const GROUP = `[${ACCOUNT_NUMBER_ALPHABET}]{4}`;
+
 /** Loose pattern — finds the number anywhere in a longer string (paste-extraction). */
-export const ACCOUNT_NUMBER_REGEX = /ACRN-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}/;
+export const ACCOUNT_NUMBER_REGEX = new RegExp(`ACRN-${GROUP}-${GROUP}-${GROUP}-${GROUP}`);
 
 /** Strict pattern — for validating that the entire input is an account number. */
-export const ACCOUNT_NUMBER_STRICT_REGEX = /^ACRN-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}$/;
+export const ACCOUNT_NUMBER_STRICT_REGEX = new RegExp(`^ACRN-${GROUP}-${GROUP}-${GROUP}-${GROUP}$`);
+
+/** Single account-number character (Crockford base32). */
+export const ACCOUNT_NUMBER_CHAR = new RegExp(`[${ACCOUNT_NUMBER_ALPHABET}]`);
 
 /**
  * Public origin of this instance. The recovery card embeds it so a

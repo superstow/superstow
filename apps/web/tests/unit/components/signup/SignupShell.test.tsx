@@ -11,6 +11,7 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { SignupShell } from "@/components/signup/SignupShell";
 import { install } from "@/lib/api/mock/install";
+import { ACCOUNT_NUMBER_STRICT_REGEX } from "@/lib/recovery-card";
 import { clearBearer, getBearer } from "@/lib/session";
 
 const originalFetch = globalThis.fetch;
@@ -59,9 +60,7 @@ describe("signup flow", () => {
     );
 
     expect(getBearer()).toBeTruthy(); // session bearer was set
-    const accountNumberEl = screen.getByText(
-      /^ACRN-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}$/,
-    );
+    const accountNumberEl = screen.getByText(ACCOUNT_NUMBER_STRICT_REGEX);
     const accountNumber = accountNumberEl.textContent ?? "";
 
     // Simulate "downloaded" since clipboard isn't great in jsdom

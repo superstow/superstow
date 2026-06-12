@@ -14,7 +14,7 @@
 export type AccountStatus = "active" | "lapsed" | "closed_pending" | "closed";
 
 export type Account = {
-  readonly account_id: string; // ACRN-XXXX-XXXX-XXXX-XXXX (base32 alphabet)
+  readonly account_id: string; // ACRN-XXXX-XXXX-XXXX-XXXX (Crockford base32)
   readonly status: AccountStatus;
   readonly paid_through_at: string | null; // ISO 8601
   readonly last_login_at: string | null;

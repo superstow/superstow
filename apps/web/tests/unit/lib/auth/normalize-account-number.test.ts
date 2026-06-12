@@ -42,9 +42,16 @@ describe("normalizeAccountNumber", () => {
     expect(normalizeAccountNumber("A3F27B7C4D6E2F2CEXTRA")).toBeNull();
   });
 
-  it("rejects inputs containing non-base32 characters when no canonical match is present", () => {
-    // 1, 8, 9 aren't in [A-Z2-7]; without enough valid chars left, reject.
-    expect(normalizeAccountNumber("1111-8888-9999-0000")).toBeNull();
+  it("normalizes a number containing 0/1/8/9 (Crockford digits)", () => {
+    // Regression: these digits aren't in RFC 4648 [A-Z2-7] but ARE in Crockford
+    // — the old alphabet rejected most real account numbers at login.
+    expect(normalizeAccountNumber("ACRN-0189-0189-0189-0189")).toBe("ACRN-0189-0189-0189-0189");
+    expect(normalizeAccountNumber("1111-8888-9999-0000")).toBe("ACRN-1111-8888-9999-0000");
+  });
+
+  it("rejects inputs whose only characters are excluded from Crockford (I/L/O/U)", () => {
+    // None of I, L, O, U are valid Crockford chars, so nothing is extracted.
+    expect(normalizeAccountNumber("ILOU-ILOU-ILOU-ILOU")).toBeNull();
   });
 
   it("rejects the empty string", () => {

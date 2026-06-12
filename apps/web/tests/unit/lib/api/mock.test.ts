@@ -10,6 +10,7 @@ import {
   defaultKdfParams,
   deriveContentKey,
 } from "@/lib/crypto";
+import { ACCOUNT_NUMBER_STRICT_REGEX } from "@/lib/recovery-card";
 import { clearBearer, setBearer } from "@/lib/session";
 
 const originalFetch = globalThis.fetch;
@@ -50,13 +51,13 @@ describe("mock API — auth", () => {
     });
   });
 
-  it("signup mints a new account with a base32 ACRN id", async () => {
+  it("signup mints a new account with a Crockford-base32 ACRN id", async () => {
     const params = defaultKdfParams();
     const hash = await computePassphraseHash("newpassphrase-strong", params);
     const res = await api.auth.signup({ passphrase_hash: hash, kdf_params: params });
-    expect(res.account.account_id).toMatch(
-      /^ACRN-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}$/,
-    );
+    // Use the shared validator so the mock generator and the validators can't
+    // drift to different alphabets (the RFC 4648 vs Crockford bug).
+    expect(res.account.account_id).toMatch(ACCOUNT_NUMBER_STRICT_REGEX);
     expect(res.bearer_token).toBeTruthy();
   });
 

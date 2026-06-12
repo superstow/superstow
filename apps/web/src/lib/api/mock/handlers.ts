@@ -23,6 +23,7 @@ import {
   validatePath,
   validateStructure,
 } from "@/lib/notes/validate";
+import { ACCOUNT_NUMBER_ALPHABET } from "@/lib/recovery-card";
 import type { ApiError, ApiErrorCode } from "../errors";
 import type {
   Account,
@@ -74,13 +75,15 @@ const noContent = (): Response => new Response(null, { status: 204 });
 
 const newId = (prefix: string): string => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 
-const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"; // 32 chars, RFC 4648
-
+// Generate account numbers in the SAME Crockford alphabet the real backend
+// uses (shared from recovery-card). If this drifts from the validators, the
+// mock silently produces numbers the validators accept but the real server
+// never emits (and vice-versa) — exactly the bug that hid behind RFC 4648.
 function randomBase32Segment(): string {
   const bytes = new Uint8Array(4);
   crypto.getRandomValues(bytes);
   let out = "";
-  for (const byte of bytes) out += BASE32_ALPHABET[byte & 0x1f];
+  for (const byte of bytes) out += ACCOUNT_NUMBER_ALPHABET[byte & 0x1f];
   return out;
 }
 
