@@ -60,7 +60,7 @@ fn note_metadata_from_row(row: &NoteRow) -> ApiResult<NoteMetadata> {
         .transpose()?;
     Ok(NoteMetadata {
         note_id: row.note_id.clone(),
-        note_type: row.note_type,
+        note_type: row.note_type.clone(),
         title_ciphertext: row.title_ciphertext.clone(),
         path: row.path.clone(),
         frontmatter,
@@ -100,7 +100,7 @@ fn op_from_row(row: &OpRow) -> Op {
 /// Invariants: ≤ 512 chars; no control chars U+0000–U+001F; no leading or
 /// trailing `/`; no empty segments; no `.` or `..` segments.
 /// `None` (unset path) is always valid.
-fn validate_path(path: Option<&str>) -> ApiResult<()> {
+pub(crate) fn validate_path(path: Option<&str>) -> ApiResult<()> {
     let p = match path {
         None => return Ok(()),
         Some(p) => p,
@@ -321,7 +321,7 @@ pub async fn create(
     let note_row = NoteRow {
         note_id: note_id.clone(),
         account_id: ctx.account_id.clone(),
-        note_type: req.note_type,
+        note_type: req.note_type.clone(),
         title_ciphertext: String::new(),
         path: None,
         frontmatter: "{}".to_string(),
@@ -504,7 +504,7 @@ pub async fn patch_metadata(
         .map(|opt| opt.as_ref().map(|v| v.to_string()));
 
     let patch = MetadataPatch {
-        note_type: req.note_type,
+        note_type: req.note_type.clone(),
         path: req.path.as_ref().map(|opt| opt.as_deref()),
         frontmatter: frontmatter_json.as_deref(),
         structure: structure_json.as_ref().map(|opt| opt.as_deref()),

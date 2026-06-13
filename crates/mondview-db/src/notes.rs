@@ -36,7 +36,7 @@ pub async fn insert(pool: &DbPool, row: &NoteRow) -> Result<(), DbError> {
     )
     .bind(&row.note_id)
     .bind(&row.account_id)
-    .bind(row.note_type)
+    .bind(row.note_type.as_str())
     .bind(&row.title_ciphertext)
     .bind(&row.path)
     .bind(&row.frontmatter)
@@ -178,8 +178,8 @@ pub async fn update_metadata(
     );
 
     let mut query = sqlx::query(&sql);
-    if let Some(t) = patch.note_type {
-        query = query.bind(t);
+    if let Some(t) = &patch.note_type {
+        query = query.bind(t.as_str());
     }
     if let Some(p) = patch.path {
         query = query.bind(p);
@@ -233,8 +233,8 @@ pub async fn force_update_metadata(
     );
 
     let mut query = sqlx::query(&sql);
-    if let Some(t) = patch.note_type {
-        query = query.bind(t);
+    if let Some(t) = &patch.note_type {
+        query = query.bind(t.as_str());
     }
     if let Some(p) = patch.path {
         query = query.bind(p);
@@ -350,7 +350,7 @@ pub(crate) mod tests {
         NoteRow {
             note_id: note_id.into(),
             account_id: account_id.into(),
-            note_type: NoteType::Capture,
+            note_type: NoteType::capture(),
             title_ciphertext: "encrypted_title".into(),
             path: Some("captures/2026-05-23".into()),
             frontmatter: r#"{"captured_at":"2026-05-23"}"#.into(),
@@ -390,7 +390,7 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(got.note_id, "note_aaa");
-        assert_eq!(got.note_type, NoteType::Capture);
+        assert_eq!(got.note_type, NoteType::capture());
     }
 
     #[tokio::test]
@@ -497,7 +497,7 @@ pub(crate) mod tests {
             "2026-05-23T00:00:00Z",
             "2026-05-23T05:00:00Z",
             &MetadataPatch {
-                note_type: Some(NoteType::Decision),
+                note_type: Some(NoteType::decision()),
                 path: Some(Some("decisions/foo")),
                 frontmatter: Some(r#"{"status":"accepted"}"#),
                 structure: None,
@@ -511,7 +511,7 @@ pub(crate) mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(got.note_type, NoteType::Decision);
+        assert_eq!(got.note_type, NoteType::decision());
         assert_eq!(got.path.as_deref(), Some("decisions/foo"));
         assert_eq!(got.frontmatter, r#"{"status":"accepted"}"#);
     }
@@ -530,7 +530,7 @@ pub(crate) mod tests {
             "2099-01-01T00:00:00Z", // wrong expected timestamp
             "2026-05-23T05:00:00Z",
             &MetadataPatch {
-                note_type: Some(NoteType::Project),
+                note_type: Some(NoteType::project()),
                 ..Default::default()
             },
         )
@@ -542,7 +542,7 @@ pub(crate) mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(got.note_type, NoteType::Capture);
+        assert_eq!(got.note_type, NoteType::capture());
     }
 
     #[tokio::test]

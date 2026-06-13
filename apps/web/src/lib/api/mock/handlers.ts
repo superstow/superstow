@@ -34,6 +34,8 @@ import type {
   AuthSignupResponse,
   CheckoutCreateRequest,
   CheckoutCreateResponse,
+  FolderSetting,
+  FolderSettingUpsertRequest,
   McpPairing,
   NoteCreateRequest,
   NoteMetadata,
@@ -49,7 +51,7 @@ import type {
   SiteConfig,
 } from "../types";
 import { SEED_BEARER_TOKEN } from "./seed";
-import { type MockProposal, type MockSession, store } from "./store";
+import { type MockFolderSetting, type MockProposal, type MockSession, store } from "./store";
 import { publish as publishWsEvent } from "./ws";
 
 /* ─────────────────────── Helpers ─────────────────────── */
@@ -671,6 +673,47 @@ const handleCheckoutCreate = withAuth(async (session, req) => {
   return ok(response);
 });
 
+/* ─────────────────────── Folder settings ─────────────────────── */
+
+const fsKey = (accountId: string, folderPath: string): string => `${accountId}/${folderPath}`;
+
+const handleFolderSettingsList = withAuth(async (session) => {
+  const out: FolderSetting[] = [];
+  for (const s of store.folderSettings.values()) {
+    if (s.account_id !== session.account_id) continue;
+    out.push({ folder_path: s.folder_path, auto_accept: s.auto_accept });
+  }
+  out.sort((a, b) => a.folder_path.localeCompare(b.folder_path));
+  return ok(out);
+});
+
+const handleFolderSettingsUpsert = withAuth(async (session, req) => {
+  const body = (await req.json()) as FolderSettingUpsertRequest;
+  if (!body.folder_path || body.folder_path.length === 0) {
+    return error(400, "invalid_input", "folder_path: must not be empty");
+  }
+  const errors = validatePath(body.folder_path);
+  if (errors.length > 0) {
+    return error(400, "invalid_input", errors[0]?.reason ?? "invalid folder_path", { errors });
+  }
+  const setting: MockFolderSetting = {
+    account_id: session.account_id,
+    folder_path: body.folder_path,
+    auto_accept: body.auto_accept,
+  };
+  store.folderSettings.set(fsKey(session.account_id, body.folder_path), setting);
+  return ok({ folder_path: setting.folder_path, auto_accept: setting.auto_accept });
+});
+
+const handleFolderSettingsDelete = withAuth(async (session, _req, folderPath: string) => {
+  const key = fsKey(session.account_id, folderPath);
+  if (!store.folderSettings.has(key)) {
+    return error(404, "not_found", "folder setting not found");
+  }
+  store.folderSettings.delete(key);
+  return noContent();
+});
+
 /* ─────────────────────── Router ─────────────────────── */
 
 type Route = {
@@ -785,6 +828,30 @@ const routes: Route[] = [
     method: "DELETE",
     pattern: /^\/api\/v1\/mcp\/pairings\/([^/]+)$/,
     handle: (req, m) => handlePairingRevoke(req, m[1] ?? ""),
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/folders\/settings$/,
+    handle: (req) => handleFolderSettingsList(req),
+  },
+  {
+    method: "PUT",
+    pattern: /^\/api\/v1\/folders\/settings$/,
+    handle: (req) => handleFolderSettingsUpsert(req),
+  },
+  {
+    // Wildcard tail: folder paths contain slashes, matching the server's
+    // `/folders/settings/*folder_path` route. Segments are percent-decoded.
+    method: "DELETE",
+    pattern: /^\/api\/v1\/folders\/settings\/(.+)$/,
+    handle: (req, m) =>
+      handleFolderSettingsDelete(
+        req,
+        (m[1] ?? "")
+          .split("/")
+          .map((s) => decodeURIComponent(s))
+          .join("/"),
+      ),
   },
   { method: "GET", pattern: /^\/api\/v1\/site-config$/, handle: () => handleSiteConfig() },
   {

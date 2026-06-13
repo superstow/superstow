@@ -133,6 +133,7 @@ impl TestApp {
                 created_at: "2026-05-23T00:00:00Z".to_string(),
                 resolved_at: resolved_at.map(String::from),
                 hints_json: None,
+                auto_accepted: false,
             },
         )
         .await
@@ -351,6 +352,7 @@ async fn accept_proposal_conflict_409() {
             created_at: "2020-01-01T00:00:00Z".to_string(),
             resolved_at: None,
             hints_json: None,
+            auto_accepted: false,
         },
     )
     .await
@@ -401,6 +403,7 @@ async fn accept_with_edited_ops_inserts_ops() {
             created_at: note_updated_at.clone(),
             resolved_at: None,
             hints_json: None,
+            auto_accepted: false,
         },
     )
     .await
@@ -809,6 +812,7 @@ async fn stale_read_hint_when_note_updated() {
             created_at: "2020-01-01T00:00:00Z".to_string(),
             resolved_at: None,
             hints_json: None,
+            auto_accepted: false,
         },
     )
     .await

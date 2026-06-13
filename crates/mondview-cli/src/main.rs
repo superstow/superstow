@@ -290,21 +290,21 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
         (
             "note-001",
             "First capture",
-            NoteType::Capture,
+            NoteType::capture(),
             "captures/2026-05-16",
             serde_json::json!({"captured_at": "2026-05-16", "source": "browser"}),
         ),
         (
             "note-002",
             "Mock-layer pattern",
-            NoteType::Decision,
+            NoteType::decision(),
             "decisions/mock-layer",
             serde_json::json!({"status": "accepted", "decided_at": "2026-05-16", "deciders": ["maintainer"]}),
         ),
         (
             "note-003",
             "Mondview MVP",
-            NoteType::Project,
+            NoteType::project(),
             "projects/mondview-mvp",
             serde_json::json!({"status": "active", "owner": "maintainer", "due": "2026-09-01"}),
         ),
@@ -325,7 +325,7 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
             &NoteRow {
                 note_id: note_id.to_string(),
                 account_id: account_id.to_string(),
-                note_type: *note_type,
+                note_type: note_type.clone(),
                 title_ciphertext: title_placeholder,
                 path: Some(path.to_string()),
                 frontmatter: frontmatter.to_string(),
@@ -406,6 +406,7 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
                 created_at: now.clone(),
                 resolved_at: None,
                 hints_json: None,
+                auto_accepted: false,
             },
         )
         .await?;

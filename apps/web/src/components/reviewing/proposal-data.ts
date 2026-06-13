@@ -17,7 +17,7 @@ import {
 
 const textDecoder = new TextDecoder();
 
-export type ProposalBadge = "new" | "edit" | "delete";
+export type ProposalBadge = "new" | "edit" | "delete" | "auto-accepted";
 
 export type DecryptedProposal = {
   readonly proposal: Proposal;
@@ -28,13 +28,16 @@ export type DecryptedProposal = {
 };
 
 /**
- * Infer the card badge from the proposal shape. New proposals have no
- * target (the agent is creating a note); edits target an existing note.
- * Delete proposals aren't expressible in the v1 mock shape — when they
- * land they'll get a dedicated marker on the wire and this can branch on
- * it. Until then, edits and deletes both fall into "edit".
+ * Infer the card badge from the proposal shape. Auto-accepted proposals
+ * (committed by a trusted-folder rule, surfaced only in History) get a
+ * distinct badge so the user can see which writes bypassed review. New
+ * proposals have no target (the agent is creating a note); edits target an
+ * existing note. Delete proposals aren't expressible in the v1 mock shape —
+ * when they land they'll get a dedicated marker on the wire and this can
+ * branch on it. Until then, edits and deletes both fall into "edit".
  */
 export function badgeFor(proposal: Proposal): ProposalBadge {
+  if (proposal.auto_accepted) return "auto-accepted";
   return proposal.target_note_id === null ? "new" : "edit";
 }
 

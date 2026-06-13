@@ -18,6 +18,7 @@ import type {
   AuthSignupResponse,
   CheckoutCreateRequest,
   CheckoutCreateResponse,
+  FolderSetting,
   McpPairing,
   NoteCreateRequest,
   NoteMetadata,
@@ -132,6 +133,29 @@ export const api = {
       request<Proposal>("POST", `/proposals/${proposalId}/reject`, body),
     dismiss: (proposalId: string) => request<void>("DELETE", `/proposals/${proposalId}`),
     undo: (proposalId: string) => request<Proposal>("POST", `/proposals/${proposalId}/undo`),
+  },
+
+  folders: {
+    settings: {
+      list: () => request<ReadonlyArray<FolderSetting>>("GET", "/folders/settings"),
+      // Upsert carries the folder_path in the body; the server keys on it.
+      upsert: (folderPath: string, autoAccept: boolean) =>
+        request<FolderSetting>("PUT", "/folders/settings", {
+          folder_path: folderPath,
+          auto_accept: autoAccept,
+        }),
+      // The path rides in the URL; encode each segment but keep the slashes so
+      // it matches the server's wildcard route (`/folders/settings/*path`).
+      delete: (folderPath: string) => {
+        if (folderPath.trim().length === 0) {
+          throw new Error("folder path is required to delete a folder setting");
+        }
+        return request<void>(
+          "DELETE",
+          `/folders/settings/${folderPath.split("/").map(encodeURIComponent).join("/")}`,
+        );
+      },
+    },
   },
 
   pairings: {

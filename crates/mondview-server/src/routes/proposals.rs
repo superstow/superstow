@@ -46,6 +46,7 @@ fn proposal_from_row(row: &ProposalRow) -> Proposal {
         resolved_at: row.resolved_at.clone(),
         resolution_reason_ciphertext: row.resolution_reason_ciphertext.clone(),
         hints: None,
+        auto_accepted: row.auto_accepted,
     }
 }
 
@@ -93,6 +94,7 @@ fn proposal_with_hints(row: &ProposalRow, notes: &HashMap<String, NoteRow>) -> P
         resolved_at: row.resolved_at.clone(),
         resolution_reason_ciphertext: row.resolution_reason_ciphertext.clone(),
         hints: Some(hints),
+        auto_accepted: row.auto_accepted,
     }
 }
 
@@ -339,19 +341,35 @@ pub async fn undo(
         return Ok(Json(proposal_from_row(&proposal)));
     }
 
+    // An auto-accepted *new* note is a normal note now; reversing it means
+    // deleting that note, not re-queuing the proposal (which would leave the
+    // note committed and could duplicate it on a re-accept). Direct the caller
+    // to the normal delete flow.
+    if proposal.auto_accepted && proposal.target_note_id.is_none() {
+        return Err(ApiError::invalid_input(
+            "this auto-accepted note is a normal note now — delete it from the vault to remove it",
+        ));
+    }
+
     let resolved_at = proposal
         .resolved_at
         .as_deref()
         .ok_or_else(|| ApiError::invalid_input("proposal has no resolved_at timestamp"))?;
 
-    // 10-second undo window.
-    let resolved = OffsetDateTime::parse(resolved_at, &Rfc3339)
-        .map_err(|_| ApiError::invalid_input("invalid resolved_at timestamp"))?;
-    let window = OffsetDateTime::now_utc() - resolved;
-    if window.whole_seconds() > 10 {
-        return Err(ApiError::invalid_input(
-            "undo window has expired (10 seconds)",
-        ));
+    // The ten-second undo window applies only to interactive accepts.
+    // Auto-accepted proposals were committed with no human present, so the
+    // wall-clock window had no meaning at accept time.
+    // They stay reversible from History; the op-log reversal below is the
+    // safety net.
+    if !proposal.auto_accepted {
+        let resolved = OffsetDateTime::parse(resolved_at, &Rfc3339)
+            .map_err(|_| ApiError::invalid_input("invalid resolved_at timestamp"))?;
+        let window = OffsetDateTime::now_utc() - resolved;
+        if window.whole_seconds() > 10 {
+            return Err(ApiError::invalid_input(
+                "undo window has expired (10 seconds)",
+            ));
+        }
     }
 
     let now = now_iso();

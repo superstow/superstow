@@ -2,6 +2,7 @@ import { PageHeader } from "@/components/primitives/PageHeader";
 import { AccountPanel } from "./AccountPanel";
 import { AppearanceCard } from "./AppearanceCard";
 import { NoteTypesCard } from "./NoteTypesCard";
+import { TrustedFoldersCard } from "./TrustedFoldersCard";
 
 /**
  * The single Settings surface — appearance/preferences and account on one
@@ -22,6 +23,7 @@ export function SettingsPanel() {
         <div class="flex flex-col gap-6">
           <AppearanceCard />
           <NoteTypesCard />
+          <TrustedFoldersCard />
         </div>
       </section>
 

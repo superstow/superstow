@@ -263,6 +263,24 @@ pub struct Proposal {
     /// (empty array means computed and nothing found).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hints: Option<Vec<ProposalHint>>,
+    /// `true` when committed by a trusted-folder rule rather than a user
+    /// accept. Drives the History "auto-accepted" badge. Defaults to `false`.
+    #[serde(default)]
+    pub auto_accepted: bool,
+}
+
+/* ─────────────────────── Folder settings ─────────────────────── */
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FolderSetting {
+    pub folder_path: String,
+    pub auto_accept: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FolderSettingUpsertRequest {
+    pub folder_path: String,
+    pub auto_accept: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

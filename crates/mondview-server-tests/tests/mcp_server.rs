@@ -72,6 +72,25 @@ impl TestCtx {
         (status, json)
     }
 
+    /// Drive an authed (session-bearer) HTTP endpoint.
+    async fn send_http(
+        &self,
+        method: Method,
+        uri: &str,
+        body: Value,
+        bearer: &str,
+    ) -> (StatusCode, Value) {
+        let req = Self::req_json(method, uri, body, Some(bearer));
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let json = if status == StatusCode::NO_CONTENT {
+            Value::Null
+        } else {
+            read_json(res.into_body()).await
+        };
+        (status, json)
+    }
+
     /// Sign up via HTTP and return account_id + session bearer token.
     async fn signup(&self) -> (String, String) {
         let req = Self::req_json(
@@ -148,7 +167,7 @@ impl TestCtx {
         let note = NoteRow {
             note_id: note_id.clone(),
             account_id: account_id.to_string(),
-            note_type: NoteType::Capture,
+            note_type: NoteType::capture(),
             title_ciphertext: "dGl0bGU=".to_string(),
             path: None,
             frontmatter: "{}".to_string(),
@@ -402,8 +421,6 @@ async fn propose_note_creates_row() {
         .create_pairing(&account_id, &session, &content_key)
         .await;
 
-    let body_ct = STANDARD.encode(b"encrypted proposal body");
-
     let (status, body) = ctx
         .send_mcp(
             jrpc(
@@ -412,9 +429,7 @@ async fn propose_note_creates_row() {
                 json!({
                     "name": "propose_note",
                     "arguments": {
-                        "body_ciphertext": body_ct,
-                        "nonce": "dGVzdA==",
-                        "associated_data": "YWQ="
+                        "body": "a proposed note body"
                     }
                 }),
             ),
@@ -428,13 +443,20 @@ async fn propose_note_creates_row() {
     let proposal_id = body["result"]["proposal_id"].as_str().unwrap();
     assert!(proposal_id.starts_with("prop_"));
 
-    // Verify the proposal exists in the DB.
+    // Verify the proposal exists, is pending (untrusted folder), and that the
+    // server sealed the PLAINTEXT we sent under the proposal AD — i.e. the
+    // stored body_ciphertext decrypts back to the original under the content
+    // key, which is what the review UI relies on.
     let row = mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, &account_id)
         .await
         .unwrap()
         .expect("proposal should exist");
     assert_eq!(row.status, ProposalStatus::Pending);
-    assert_eq!(row.body_ciphertext, body_ct);
+    assert!(!row.auto_accepted);
+    let ad = mondview_core::ad_for_proposal(proposal_id, &row.pairing_id);
+    let plaintext = mondview_core::decrypt_envelope(&row.body_ciphertext, &content_key, &ad)
+        .expect("stored proposal body should decrypt under the proposal AD");
+    assert_eq!(plaintext, b"a proposed note body");
 }
 
 #[tokio::test]
@@ -449,8 +471,6 @@ async fn propose_note_with_target_creates_linked_row() {
         .insert_encrypted_note(&account_id, &content_key, "target note")
         .await;
 
-    let body_ct = STANDARD.encode(b"proposal for target");
-
     let (_, body) = ctx
         .send_mcp(
             jrpc(
@@ -460,9 +480,7 @@ async fn propose_note_with_target_creates_linked_row() {
                     "name": "propose_note",
                     "arguments": {
                         "target_note_id": note_id,
-                        "body_ciphertext": body_ct,
-                        "nonce": "",
-                        "associated_data": ""
+                        "body": "an edit for the target"
                     }
                 }),
             ),
@@ -475,6 +493,7 @@ async fn propose_note_with_target_creates_linked_row() {
         .unwrap()
         .unwrap();
     assert_eq!(row.target_note_id.as_deref(), Some(note_id.as_str()));
+    assert_eq!(row.status, ProposalStatus::Pending);
 }
 
 #[tokio::test]
@@ -495,9 +514,7 @@ async fn propose_note_invalid_target_returns_error() {
                     "name": "propose_note",
                     "arguments": {
                         "target_note_id": "note_nonexistent",
-                        "body_ciphertext": STANDARD.encode(b"body"),
-                        "nonce": "",
-                        "associated_data": ""
+                        "body": "body"
                     }
                 }),
             ),
@@ -506,6 +523,345 @@ async fn propose_note_invalid_target_returns_error() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["error"]["code"], -32602);
+}
+
+// ─── trusted-folder auto-accept ────────────────────────────────────────────────
+
+/// Mark a folder trusted by inserting a folder_settings row directly (the
+/// HTTP route is covered separately); auto-accept is decided server-side in
+/// propose_note.
+async fn trust_folder(pool: &DbPool, account_id: &str, folder: &str) {
+    mondview_db::folder_settings::upsert(pool, account_id, folder, true, "2026-06-13T00:00:00Z")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn propose_new_note_in_trusted_folder_auto_accepts() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x21u8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+    trust_folder(&ctx.pool, &account_id, "captures").await;
+
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(
+                30,
+                "tools/call",
+                json!({
+                    "name": "propose_note",
+                    "arguments": {
+                        "body": "streamed capture body",
+                        "path": "captures/2026-06",
+                        "type": "capture"
+                    }
+                }),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["isError"], false);
+    assert_eq!(body["result"]["auto_accepted"], true);
+
+    // The proposal is recorded as accepted + auto_accepted (audit trail).
+    let proposal_id = body["result"]["proposal_id"].as_str().unwrap();
+    let row = mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, &account_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.status, ProposalStatus::Accepted);
+    assert!(row.auto_accepted);
+    assert!(row.resolved_at.is_some());
+
+    // A real note + snapshot was committed at the trusted path, and its body
+    // decrypts under the snapshot AD (proves the server re-sealed correctly).
+    let notes = mondview_db::notes::list_for_account(&ctx.pool, &account_id, false)
+        .await
+        .unwrap();
+    assert_eq!(notes.len(), 1);
+    let note = &notes[0];
+    assert_eq!(note.path.as_deref(), Some("captures/2026-06"));
+    let snap = mondview_db::snapshots::get_latest_for_note(&ctx.pool, &note.note_id, &account_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let ad = mondview_core::ad_for_snapshot(&note.note_id, &snap.snapshot_id);
+    let plaintext = mondview_core::decrypt_envelope(&snap.ciphertext, &content_key, &ad).unwrap();
+    assert_eq!(plaintext, b"streamed capture body");
+}
+
+#[tokio::test]
+async fn propose_edit_in_trusted_folder_auto_accepts() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x22u8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+
+    // Seed a note that lives in a trusted folder.
+    let (note_id, _) = ctx
+        .insert_encrypted_note(&account_id, &content_key, "original")
+        .await;
+    mondview_db::notes::force_update_metadata(
+        &ctx.pool,
+        &note_id,
+        &account_id,
+        "2026-01-02T00:00:00Z",
+        &mondview_db::notes::MetadataPatch {
+            path: Some(Some("work/notes")),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    trust_folder(&ctx.pool, &account_id, "work/notes").await;
+
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(
+                31,
+                "tools/call",
+                json!({
+                    "name": "propose_note",
+                    "arguments": {
+                        "target_note_id": note_id,
+                        "body": "revised body"
+                    }
+                }),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["auto_accepted"], true);
+
+    let proposal_id = body["result"]["proposal_id"].as_str().unwrap();
+    let row = mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, &account_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.status, ProposalStatus::Accepted);
+    assert!(row.auto_accepted);
+
+    // A replace_body op was appended whose payload decrypts under the
+    // op-under-proposal AD.
+    let ops = mondview_db::ops::list_since(&ctx.pool, &note_id, &account_id, "")
+        .await
+        .unwrap();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].kind, "replace_body");
+    let ad = mondview_core::ad_for_op_under_proposal(proposal_id);
+    let plaintext =
+        mondview_core::decrypt_envelope(&ops[0].payload_ciphertext, &content_key, &ad).unwrap();
+    assert_eq!(plaintext, b"revised body");
+}
+
+#[tokio::test]
+async fn propose_in_untrusted_folder_stays_pending() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x23u8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+    trust_folder(&ctx.pool, &account_id, "captures").await;
+
+    // Proposed into a DIFFERENT folder → not trusted → pending.
+    let (_, body) = ctx
+        .send_mcp(
+            jrpc(
+                32,
+                "tools/call",
+                json!({
+                    "name": "propose_note",
+                    "arguments": {
+                        "body": "body",
+                        "path": "archive/2026"
+                    }
+                }),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    assert!(body["result"]["auto_accepted"].is_null());
+    let proposal_id = body["result"]["proposal_id"].as_str().unwrap();
+    let row = mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, &account_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.status, ProposalStatus::Pending);
+    assert!(!row.auto_accepted);
+    // No note was committed.
+    assert!(
+        mondview_db::notes::list_for_account(&ctx.pool, &account_id, false)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn unfiled_new_note_is_never_auto_accepted() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x24u8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+    trust_folder(&ctx.pool, &account_id, "captures").await;
+
+    // No path supplied → unfiled → never trusted, even with a trusted folder.
+    let (_, body) = ctx
+        .send_mcp(
+            jrpc(
+                33,
+                "tools/call",
+                json!({
+                    "name": "propose_note",
+                    "arguments": { "body": "no path" }
+                }),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    let proposal_id = body["result"]["proposal_id"].as_str().unwrap();
+    let row = mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, &account_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.status, ProposalStatus::Pending);
+}
+
+#[tokio::test]
+async fn undo_auto_accepted_edit_reverses_op_without_window() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x25u8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+    let (note_id, _) = ctx
+        .insert_encrypted_note(&account_id, &content_key, "original")
+        .await;
+    mondview_db::notes::force_update_metadata(
+        &ctx.pool,
+        &note_id,
+        &account_id,
+        "2026-01-02T00:00:00Z",
+        &mondview_db::notes::MetadataPatch {
+            path: Some(Some("work")),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    trust_folder(&ctx.pool, &account_id, "work").await;
+
+    let (_, body) = ctx
+        .send_mcp(
+            jrpc(
+                34,
+                "tools/call",
+                json!({
+                    "name": "propose_note",
+                    "arguments": { "target_note_id": note_id, "body": "edited" }
+                }),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    let proposal_id = body["result"]["proposal_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        mondview_db::ops::list_since(&ctx.pool, &note_id, &account_id, "")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Undo via the HTTP endpoint succeeds despite no live undo window (the
+    // auto-accept had no human present, so the ten-second window is waived).
+    let (status, undone) = ctx
+        .send_http(
+            Method::POST,
+            &format!("/api/v1/proposals/{proposal_id}/undo"),
+            json!({}),
+            &session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(undone["status"], "pending");
+    // The replace_body op was reversed.
+    assert!(
+        mondview_db::ops::list_since(&ctx.pool, &note_id, &account_id, "")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+// ─── folder-settings HTTP route ────────────────────────────────────────────────
+
+#[tokio::test]
+async fn folder_settings_crud_roundtrip() {
+    let ctx = TestCtx::new().await;
+    let (_account_id, session) = ctx.signup().await;
+
+    // Empty initially.
+    let (status, list) = ctx
+        .send_http(Method::GET, "/api/v1/folders/settings", json!({}), &session)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 0);
+
+    // Upsert a trusted folder.
+    let (status, created) = ctx
+        .send_http(
+            Method::PUT,
+            "/api/v1/folders/settings",
+            json!({ "folder_path": "captures/inbox", "auto_accept": true }),
+            &session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["folder_path"], "captures/inbox");
+    assert_eq!(created["auto_accept"], true);
+
+    let (_, list) = ctx
+        .send_http(Method::GET, "/api/v1/folders/settings", json!({}), &session)
+        .await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    // Invalid path is rejected.
+    let (status, _) = ctx
+        .send_http(
+            Method::PUT,
+            "/api/v1/folders/settings",
+            json!({ "folder_path": "/leading-slash", "auto_accept": true }),
+            &session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Delete (the path contains a slash → exercises the wildcard route).
+    let (status, _) = ctx
+        .send_http(
+            Method::DELETE,
+            "/api/v1/folders/settings/captures/inbox",
+            json!({}),
+            &session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = ctx
+        .send_http(Method::GET, "/api/v1/folders/settings", json!({}), &session)
+        .await;
+    assert_eq!(list.as_array().unwrap().len(), 0);
 }
 
 // ─── auth failure paths ───────────────────────────────────────────────────────

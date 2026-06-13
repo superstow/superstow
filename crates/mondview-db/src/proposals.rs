@@ -19,6 +19,10 @@ pub struct ProposalRow {
     pub created_at: String,
     pub resolved_at: Option<String>,
     pub hints_json: Option<String>,
+    /// `true` when this proposal was auto-accepted by a trusted-folder rule
+    /// (committed server-side without review) rather than accepted by the
+    /// user. Drives the History badge and the per-pairing auto-accept budget.
+    pub auto_accepted: bool,
 }
 
 pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
@@ -26,8 +30,8 @@ pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
         "INSERT INTO proposals \
          (proposal_id, account_id, target_note_id, pairing_id, body_ciphertext, \
           nonce, associated_data, status, resolution_reason_ciphertext, \
-          created_at, resolved_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          created_at, resolved_at, auto_accepted) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.proposal_id)
     .bind(&row.account_id)
@@ -40,9 +44,30 @@ pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
     .bind(&row.resolution_reason_ciphertext)
     .bind(&row.created_at)
     .bind(&row.resolved_at)
+    .bind(row.auto_accepted)
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Count proposals auto-accepted for a pairing with `resolved_at >= since`.
+/// Feeds the per-pairing auto-accept rate budget: past the cap, further
+/// trusted-folder proposals fall back to the pending queue instead of being
+/// committed unreviewed, so an unbounded agent stream can't flood the vault.
+pub async fn count_auto_accepted_since(
+    pool: &DbPool,
+    pairing_id: &str,
+    since: &str,
+) -> Result<i64, DbError> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM proposals \
+         WHERE pairing_id = ? AND auto_accepted = 1 AND resolved_at >= ?",
+    )
+    .bind(pairing_id)
+    .bind(since)
+    .fetch_one(pool)
+    .await?;
+    Ok(count)
 }
 
 pub async fn get_by_id(
@@ -151,6 +176,7 @@ mod tests {
             created_at: "2026-05-23T00:00:00Z".into(),
             resolved_at: None,
             hints_json: None,
+            auto_accepted: false,
         }
     }
 

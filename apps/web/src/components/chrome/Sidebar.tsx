@@ -8,12 +8,16 @@ import { SearchInput } from "@/components/primitives/SearchInput";
 import { SidebarFooter } from "@/components/primitives/SidebarFooter";
 import { TypeGroup } from "@/components/primitives/TypeGroup";
 import { Wordmark } from "@/components/primitives/Wordmark";
+import { resolveDefaultType } from "@/lib/account/notes-defaults";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { subscribeToEvents } from "@/lib/api/realtime";
 import type { NoteMetadata, NoteType } from "@/lib/api/types";
+import { adForSnapshot, encryptEnvelope, getContentKey } from "@/lib/crypto";
+import { useShortcutScope } from "@/lib/keyboard/registry";
 import { displayNameFromPath } from "@/lib/notes/display-name";
-import { NOTE_TYPES, SCHEMAS } from "@/lib/notes/schemas";
+import { createTypeRegistry } from "@/lib/notes/registry";
+import { defaultsForNewType } from "@/lib/notes/schemas";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { validatePath } from "@/lib/notes/validate";
 import { getAccountSuffix } from "@/lib/session";
@@ -26,12 +30,12 @@ function isMenuKey(e: KeyboardEvent): boolean {
   return e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
 }
 
-/** The four user-facing live-note groups, in sidebar order. The set of types
- *  comes from `NOTE_TYPES` (single source) so adding a note type surfaces here
- *  automatically; the heading is the schema label pluralised (all built-in
- *  labels pluralise with a trailing "s"). */
-const LIVE_GROUPS: ReadonlyArray<{ type: Exclude<NoteType, "composer">; name: string }> =
-  NOTE_TYPES.map((t) => ({ type: t, name: `${SCHEMAS[t].label}s` }));
+/** Pluralise a type label for its sidebar group heading. The built-in labels
+ *  all pluralise with a trailing "s"; user-defined ids are lowercase tokens
+ *  that read fine the same way. */
+function pluralise(label: string): string {
+  return /s$/i.test(label) ? `${label}es` : `${label}s`;
+}
 
 type Props = {
   /** Sign-out handler forwarded from the route. */
@@ -53,7 +57,16 @@ export function Sidebar(props: Props) {
   const ui = useWorkspaceUi();
   const store = createNotesStore();
   const liveNotes = store.liveNotes;
+  const registry = createTypeRegistry();
   const [hydrated, setHydrated] = createSignal(false);
+
+  // Live-note groups, in sidebar order: the four built-ins first, then any
+  // user-defined types (alphabetical). Driven by the runtime registry so a
+  // newly-defined type surfaces here automatically. The heading is the type
+  // label pluralised.
+  const liveGroups = createMemo<ReadonlyArray<{ type: string; name: string }>>(() =>
+    registry.userFacingTypes().map((s) => ({ type: s.type, name: pluralise(s.label) })),
+  );
 
   onMount(() => {
     setHydrated(true);
@@ -176,6 +189,62 @@ export function Sidebar(props: Props) {
     }
   }
 
+  /* ─── New note (⌘N) ─── */
+
+  const [creatingNote, setCreatingNote] = createSignal(false);
+
+  // Creates a live note of the user's default type (the `notes.defaultType` preference,
+  // falling back to capture if unset/unknown), pre-filled with the type's
+  // default frontmatter, then navigates to it. The body starts empty.
+  async function createNote() {
+    if (creatingNote()) return;
+    const key = getContentKey();
+    if (!key) return;
+    setCreatingNote(true);
+    setMutationError(null);
+    try {
+      const typeId = resolveDefaultType(registry.registry().types);
+      const schema = registry.schemaFor(typeId);
+      const noteId = crypto.randomUUID();
+      const snapshotId = crypto.randomUUID();
+      const ad = adForSnapshot(noteId, snapshotId);
+      const ciphertext = encryptEnvelope(new TextEncoder().encode(""), key, ad);
+      const created = await api.notes.create({
+        note_id: noteId,
+        type: typeId,
+        initial_snapshot: {
+          snapshot_id: snapshotId,
+          ciphertext,
+          nonce: "",
+          associated_data: "",
+          op_count: 0,
+        },
+        initial_ops: [],
+      });
+      if (schema) {
+        await api.notes.updateMetadata(created.note_id, {
+          frontmatter: defaultsForNewType(schema),
+        });
+      }
+      refetchNotes();
+      navigate(`/notes/${created.note_id}`);
+    } catch (err) {
+      setMutationError(messageFor(err, "Couldn't create note."));
+    } finally {
+      setCreatingNote(false);
+    }
+  }
+
+  useShortcutScope([
+    {
+      keys: "Mod+n",
+      description: "New note",
+      group: "Notes",
+      preventDefault: true,
+      handler: () => void createNote(),
+    },
+  ]);
+
   /* ─── Context menu ─── */
 
   const [menu, setMenu] = createSignal<OpenMenu | null>(null);
@@ -280,6 +349,16 @@ export function Sidebar(props: Props) {
           <Wordmark size={18} />
         </A>
         <div class="flex gap-0.5">
+          <button
+            type="button"
+            class="inline-flex p-[5px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
+            title="New note"
+            aria-label="New note"
+            onClick={() => void createNote()}
+            data-testid="new-note-button"
+          >
+            <span class="i-lucide-file-plus icon-sm" aria-hidden="true" />
+          </button>
           <button
             type="button"
             class="inline-flex p-[5px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
@@ -398,7 +477,7 @@ export function Sidebar(props: Props) {
             </TypeGroup>
 
             {/* ── Live note-type groups ── */}
-            <For each={LIVE_GROUPS}>
+            <For each={liveGroups()}>
               {(group) => (
                 <TypeGroup
                   name={group.name}

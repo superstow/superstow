@@ -691,6 +691,7 @@ export function ReviewingPanel(props: Props) {
                         onEditFirst={isHistory() ? undefined : onToggleEditFirst}
                         onAcceptWithEdits={isHistory() ? undefined : onAcceptWithEdits}
                         onCancelEdit={isHistory() ? undefined : onCancelEdit}
+                        onUndo={isHistory() ? (id) => void undoAction(id) : undefined}
                         onShiftSelect={isHistory() ? undefined : toggleSelected}
                         selected={selected[item.proposal.proposal_id]}
                         editing={editing[item.proposal.proposal_id]}

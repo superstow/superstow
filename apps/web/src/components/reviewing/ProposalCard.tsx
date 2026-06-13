@@ -28,6 +28,11 @@ type Props = {
   onCancelEdit?: (id: string) => void;
   /** Fires on shift+click anywhere on the card body (not on inner buttons). */
   onShiftSelect?: (id: string) => void;
+  /**
+   * Reverse an auto-accepted proposal from the History view. When provided
+   * and the item was auto-accepted, a readonly card shows an Undo button.
+   */
+  onUndo?: (id: string) => void;
   /** When true, this card's action handlers are mid-flight. */
   busy?: boolean;
 };
@@ -36,12 +41,14 @@ const BADGE_LABEL: Record<DecryptedProposal["badge"], string> = {
   new: "new note",
   edit: "edit",
   delete: "delete",
+  "auto-accepted": "auto-accepted (trusted folder)",
 };
 
 const BADGE_TONE: Record<DecryptedProposal["badge"], BadgeTone> = {
   new: "accent",
   edit: "default",
   delete: "danger",
+  "auto-accepted": "success",
 };
 
 export function ProposalCard(props: Props) {
@@ -158,6 +165,27 @@ export function ProposalCard(props: Props) {
               );
             })()}
           </Show>
+        </div>
+      </Show>
+
+      {/* History affordance: an auto-accepted proposal bypassed review, so it
+          keeps an Undo here (the op-log reversal is the safety net). */}
+      <Show
+        when={
+          (props.mode ?? "actionable") === "readonly" &&
+          props.item.proposal.auto_accepted &&
+          props.onUndo
+        }
+      >
+        <div class="flex justify-end pt-2 border-t border-hairline-3">
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={props.busy}
+            onClick={() => props.onUndo?.(props.item.proposal.proposal_id)}
+          >
+            Undo
+          </Button>
         </div>
       </Show>
 

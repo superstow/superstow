@@ -11,6 +11,7 @@
 
 import type {
   Account,
+  FolderSetting,
   KdfParams,
   McpPairing,
   NoteMetadata,
@@ -44,6 +45,11 @@ export type MockProposal = Proposal & {
   force_conflict_on_accept?: boolean;
 };
 
+/** Folder settings, keyed in the store by `"{account_id}/{folder_path}"`. */
+export type MockFolderSetting = FolderSetting & {
+  account_id: string;
+};
+
 export type Store = {
   accounts: Map<string, MockAccount>;
   sessions: Map<string, MockSession>;
@@ -52,6 +58,7 @@ export type Store = {
   ops: Map<string, Op[]>;
   proposals: Map<string, MockProposal>;
   pairings: Map<string, MockPairing>;
+  folderSettings: Map<string, MockFolderSetting>;
   /** Set of active bearer tokens → session_id for fast lookup. */
   tokenIndex: Map<string, string>;
 };
@@ -65,6 +72,7 @@ function emptyStore(): Store {
     ops: new Map(),
     proposals: new Map(),
     pairings: new Map(),
+    folderSettings: new Map(),
     tokenIndex: new Map(),
   };
 }
@@ -79,5 +87,6 @@ export function reset(): void {
   store.ops.clear();
   store.proposals.clear();
   store.pairings.clear();
+  store.folderSettings.clear();
   store.tokenIndex.clear();
 }

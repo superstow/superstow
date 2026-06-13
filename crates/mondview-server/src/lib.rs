@@ -39,6 +39,14 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/sessions", get(routes::sessions::list))
         .route("/api/v1/sessions/:id", delete(routes::sessions::delete))
+        .route(
+            "/api/v1/folders/settings",
+            get(routes::folder_settings::list).put(routes::folder_settings::upsert),
+        )
+        .route(
+            "/api/v1/folders/settings/*folder_path",
+            delete(routes::folder_settings::delete),
+        )
         .route("/api/v1/notes", post(routes::notes::create))
         .route(
             "/api/v1/notes/:id",

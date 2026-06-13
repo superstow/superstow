@@ -319,22 +319,28 @@ fn tools_schema() -> Value {
         },
         {
             "name": "propose_note",
-            "description": "Submit an encrypted proposal for a note.",
+            "description": "Propose a note (new or an edit to an existing one). The body is plaintext; the server encrypts it. If the target folder is trusted, the proposal is auto-accepted; otherwise it lands in the review queue.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "body": {
+                        "type": "string",
+                        "description": "The note body as plaintext markdown. The server encrypts it under the account key."
+                    },
                     "target_note_id": {
                         "type": "string",
-                        "description": "Optional: the note this proposal targets."
+                        "description": "Optional: the note this proposal edits. Omit to propose a new note."
                     },
-                    "body_ciphertext": {
+                    "path": {
                         "type": "string",
-                        "description": "Base64-encoded encrypted proposal body."
+                        "description": "Optional (new notes only): the suggested destination folder/path, e.g. 'captures/2026-06'. Used to match trusted-folder auto-accept."
                     },
-                    "nonce": {"type": "string"},
-                    "associated_data": {"type": "string"}
+                    "type": {
+                        "type": "string",
+                        "description": "Optional (new notes only): the note type_id. Defaults to 'capture'."
+                    }
                 },
-                "required": ["body_ciphertext", "nonce", "associated_data"]
+                "required": ["body"]
             }
         }
     ])

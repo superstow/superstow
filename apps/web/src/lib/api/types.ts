@@ -80,7 +80,41 @@ export type AuthLoginResponse = {
 
 /* ─────────────────────── Notes & ops ─────────────────────── */
 
-export type NoteType = "capture" | "decision" | "project" | "reference" | "composer";
+/**
+ * A note's type is an OPEN string on the wire (the server stores it
+ * verbatim; user-defined types are registered at runtime).
+ * The built-in and system ids below are the fixed, known members; any
+ * other string is a user-defined type resolved through the runtime type
+ * registry (`@/lib/notes/registry`).
+ */
+export type NoteType = string;
+
+/**
+ * The four user-facing built-in types. These always win over a
+ * colliding user-defined `type_id` and always appear in user-facing
+ * pickers/panels.
+ */
+export const BUILTIN_NOTE_TYPES = ["capture", "decision", "project", "reference"] as const;
+export type BuiltinNoteType = (typeof BUILTIN_NOTE_TYPES)[number];
+
+/**
+ * System-only built-in types. They exist in the data model but never
+ * appear in user-facing type pickers or the Note types settings panel —
+ * the application creates and manages them.
+ */
+export const SYSTEM_NOTE_TYPES = ["composer", "note-type"] as const;
+export type SystemNoteType = (typeof SYSTEM_NOTE_TYPES)[number];
+
+const BUILTIN_NOTE_TYPE_SET: ReadonlySet<string> = new Set(BUILTIN_NOTE_TYPES);
+const SYSTEM_NOTE_TYPE_SET: ReadonlySet<string> = new Set(SYSTEM_NOTE_TYPES);
+
+export function isBuiltinNoteType(type: string): type is BuiltinNoteType {
+  return BUILTIN_NOTE_TYPE_SET.has(type);
+}
+
+export function isSystemNoteType(type: string): type is SystemNoteType {
+  return SYSTEM_NOTE_TYPE_SET.has(type);
+}
 
 /**
  * Per-type structured frontmatter. Plain JSON values only (string,
@@ -229,6 +263,12 @@ export type Proposal = {
    * checked, found nothing"; missing means "not yet computed."
    */
   readonly hints?: ReadonlyArray<ProposalHint>;
+  /**
+   * `true` when this proposal was auto-accepted by a trusted-folder rule
+   * (committed without review) rather than accepted by the user. Drives the
+   * History "auto-accepted" badge. Defaults to absent/false on older rows.
+   */
+  readonly auto_accepted?: boolean;
 };
 
 export type ProposalAcceptRequest = {
@@ -260,6 +300,24 @@ export type ConflictDetails = {
     readonly paragraph_id: string;
     readonly preview: string;
   }>;
+};
+
+/* ─────────────────────── Folder settings ─────────────────────── */
+
+/**
+ * Per-folder settings. `auto_accept` opts a folder into the trusted-folder
+ * review-queue bypass: an MCP proposal targeting it is committed without
+ * landing in the pending queue. Off by default; explicit per
+ * folder; folder paths are routing-visible, same posture as `path`.
+ */
+export type FolderSetting = {
+  readonly folder_path: string;
+  readonly auto_accept: boolean;
+};
+
+export type FolderSettingUpsertRequest = {
+  readonly folder_path: string;
+  readonly auto_accept: boolean;
 };
 
 /* ─────────────────────── MCP pairings ─────────────────────── */

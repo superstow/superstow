@@ -2,20 +2,16 @@
 
 use std::sync::Arc;
 
-use base64::{engine::general_purpose::STANDARD, Engine};
-use mondview_db::{events, notes, proposals::ProposalRow, snapshots, DbPool, ProposalStatus};
+use mondview_db::{
+    events, folder_settings, notes, notes::NoteRow, ops::OpRow, proposals, proposals::ProposalRow,
+    snapshots, snapshots::SnapshotRow, DbPool, NoteType, ProposalStatus,
+};
 use mondview_embeddings::EmbeddingWorker;
 use serde_json::{json, Value};
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 use zeroize::Zeroizing;
 
 use crate::{sections, EventPublisher};
-
-fn now_iso() -> String {
-    OffsetDateTime::now_utc()
-        .format(&Rfc3339)
-        .expect("Rfc3339 formatting is infallible")
-}
 
 /// MCP content block for a successful tool result.
 fn text_content(text: String) -> Value {
@@ -136,6 +132,15 @@ pub async fn read_note(
 
 // ── propose_note ─────────────────────────────────────────────────────────────
 
+/// Proposals auto-accepted per pairing per rolling hour. Auto-accept removes
+/// the human backpressure of the review queue, so this caps an unbounded or
+/// misbehaving agent stream. Past the cap, trusted-folder proposals fall back
+/// to the pending queue (never dropped) — the user just reviews the overflow.
+const AUTO_ACCEPT_HOURLY_CAP: i64 = 240;
+
+/// Max plaintext proposal body, mirroring the snapshot/op body posture.
+const MAX_PROPOSAL_BODY_BYTES: usize = 1_048_576; // 1 MiB
+
 pub async fn propose_note(
     db: &DbPool,
     account_id: &str,
@@ -145,41 +150,18 @@ pub async fn propose_note(
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
-    let body_ciphertext = args
-        .get("body_ciphertext")
+    // The MCP server is the crypto boundary: the agent holds no content key
+    // (it already receives plaintext from read_note), so the proposal body
+    // arrives as PLAINTEXT and is sealed here under the proposal AD. This also
+    // lets a trusted-folder auto-accept re-seal the same plaintext into the
+    // committed snapshot/op AD without the body ever resting as plaintext.
+    let body = args
+        .get("body")
         .and_then(|v| v.as_str())
-        .ok_or((
-            -32602i32,
-            "missing required argument: body_ciphertext".to_string(),
-        ))?;
+        .ok_or((-32602i32, "missing required argument: body".to_string()))?;
 
-    // Validate base64 encoding.
-    STANDARD
-        .decode(body_ciphertext)
-        .map_err(|_| (-32602, "body_ciphertext must be valid base64".to_string()))?;
-
-    if body_ciphertext.len() > 1_400_000 {
-        return Err((-32602, "body_ciphertext exceeds 1 MiB limit".to_string()));
-    }
-
-    let nonce = args
-        .get("nonce")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    if nonce.len() > 256 {
-        return Err((-32602, "nonce exceeds 256-byte limit".to_string()));
-    }
-
-    let associated_data = args
-        .get("associated_data")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    if associated_data.len() > 4096 {
-        return Err((-32602, "associated_data exceeds 4 KiB limit".to_string()));
+    if body.len() > MAX_PROPOSAL_BODY_BYTES {
+        return Err((-32602, "body exceeds 1 MiB limit".to_string()));
     }
 
     let target_note_id = args
@@ -187,33 +169,104 @@ pub async fn propose_note(
         .and_then(|v| v.as_str())
         .map(str::to_string);
 
-    // If a target_note_id is given, verify the note exists and belongs to this account.
+    // For a NEW note proposal, the agent may suggest a destination path (and a
+    // type). The path is what a trusted-folder check matches against; for an
+    // EDIT, the path comes from the target note, not the agent.
+    let proposed_path = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .filter(|p| !p.is_empty())
+        .map(str::to_string);
+    let new_note_type = args
+        .get("type")
+        .and_then(|v| v.as_str())
+        .filter(|t| !t.is_empty())
+        .map(NoteType::new)
+        .unwrap_or_else(NoteType::capture);
+
+    // If a target_note_id is given, verify the note exists and belongs to this
+    // account, and capture its (plaintext) path for the trust check.
+    let mut target_path: Option<String> = None;
     if let Some(ref nid) = target_note_id {
-        let exists = notes::get_by_id(db, nid, account_id)
+        let note = notes::get_by_id(db, nid, account_id)
             .await
             .map_err(|_| (-32000, "database error".to_string()))?
-            .is_some();
-        if !exists {
-            return Err((-32602, "target_note_id not found".to_string()));
-        }
+            .ok_or((-32602i32, "target_note_id not found".to_string()))?;
+        target_path = note.path;
     }
 
     let proposal_id = mondview_core::new_proposal_id();
-    let now = now_iso();
+    let now_dt = OffsetDateTime::now_utc();
+    let now = now_dt.format(&Rfc3339).unwrap_or_default();
 
+    // Seal the proposal body under the proposal AD for the review path.
+    let proposal_ad = mondview_core::ad_for_proposal(&proposal_id, pairing_id);
+    let body_ciphertext =
+        mondview_core::encrypt_envelope(body.as_bytes(), content_key, &proposal_ad)
+            .map_err(|_| (-32000, "encryption failed".to_string()))?;
+
+    // The path the trust decision is anchored to: the target note's path for an
+    // edit, the proposed destination for a new note. Unfiled (None) is never
+    // trusted.
+    let effective_path = if target_note_id.is_some() {
+        target_path.clone()
+    } else {
+        proposed_path.clone()
+    };
+
+    // Decide auto-accept: the folder is trusted AND the pairing is under its
+    // rolling-hour budget. Either failing falls the proposal back to the
+    // normal pending review queue.
+    let folder_trusted =
+        folder_settings::is_path_trusted(db, account_id, effective_path.as_deref())
+            .await
+            .map_err(|_| (-32000, "database error".to_string()))?;
+    let under_budget = if folder_trusted {
+        let since = (now_dt - Duration::hours(1))
+            .format(&Rfc3339)
+            .unwrap_or_default();
+        let used = proposals::count_auto_accepted_since(db, pairing_id, &since)
+            .await
+            .map_err(|_| (-32000, "database error".to_string()))?;
+        used < AUTO_ACCEPT_HOURLY_CAP
+    } else {
+        false
+    };
+    let auto_accept = folder_trusted && under_budget;
+
+    if auto_accept {
+        return auto_accept_proposal(
+            db,
+            account_id,
+            pairing_id,
+            content_key,
+            event_publisher,
+            &proposal_id,
+            target_note_id.as_deref(),
+            effective_path.as_deref(),
+            &new_note_type,
+            body,
+            &body_ciphertext,
+            &now,
+        )
+        .await;
+    }
+
+    // ── Pending path (untrusted folder, or budget exhausted) ─────────────────
     let row = ProposalRow {
         proposal_id: proposal_id.clone(),
         account_id: account_id.to_string(),
         target_note_id,
         pairing_id: pairing_id.to_string(),
-        body_ciphertext: body_ciphertext.to_string(),
-        nonce,
-        associated_data,
+        body_ciphertext: body_ciphertext.clone(),
+        nonce: String::new(),
+        associated_data: String::new(),
         status: ProposalStatus::Pending,
         resolution_reason_ciphertext: None,
         created_at: now.clone(),
         resolved_at: None,
         hints_json: None,
+        auto_accepted: false,
     };
 
     mondview_db::proposals::insert(db, &row)
@@ -309,5 +362,164 @@ pub async fn propose_note(
         }],
         "isError": false,
         "proposal_id": &proposal_id
+    }))
+}
+
+/// Commit a proposal that targets a trusted folder, server-side, without it
+/// ever entering the pending review queue. The SAME plaintext is re-sealed
+/// under the committed-note AD (snapshot for a new note, `replace_body` op for
+/// an edit) — byte-identical to what the browser's `materializeProposal`
+/// produces — so the server never persists plaintext and the committed
+/// ciphertext decrypts cleanly on the client. The proposal row is still written
+/// (status `accepted`, `auto_accepted = true`) for the History audit trail and
+/// the Undo affordance.
+#[allow(clippy::too_many_arguments)]
+async fn auto_accept_proposal(
+    db: &DbPool,
+    account_id: &str,
+    pairing_id: &str,
+    content_key: &[u8; 32],
+    event_publisher: &EventPublisher,
+    proposal_id: &str,
+    target_note_id: Option<&str>,
+    effective_path: Option<&str>,
+    new_note_type: &NoteType,
+    body: &str,
+    proposal_body_ciphertext: &str,
+    now: &str,
+) -> Result<Value, (i32, String)> {
+    let committed_note_id: String;
+    let committed_snapshot_id: Option<String>;
+
+    if let Some(note_id) = target_note_id {
+        // Edit: append a `replace_body` op sealed under the op-under-proposal
+        // AD — the exact shape the interactive accept path inserts.
+        let op_ad = mondview_core::ad_for_op_under_proposal(proposal_id);
+        let payload = mondview_core::encrypt_envelope(body.as_bytes(), content_key, &op_ad)
+            .map_err(|_| (-32000, "encryption failed".to_string()))?;
+        let op = OpRow {
+            op_id: mondview_core::new_op_id(),
+            note_id: note_id.to_string(),
+            account_id: account_id.to_string(),
+            kind: "replace_body".to_string(),
+            payload_ciphertext: payload,
+            nonce: String::new(),
+            associated_data: String::new(),
+            created_at: now.to_string(),
+        };
+        mondview_db::ops::insert_batch(db, &[op])
+            .await
+            .map_err(|_| (-32000, "database error".to_string()))?;
+        mondview_db::notes::touch_updated_at(db, note_id, account_id, now)
+            .await
+            .map_err(|_| (-32000, "database error".to_string()))?;
+        committed_note_id = note_id.to_string();
+        committed_snapshot_id = None;
+    } else {
+        // New note: mint ids, seal under the snapshot AD, write note + initial
+        // snapshot directly (mirrors notes::create), filed at the trusted path.
+        let note_id = mondview_core::new_note_id();
+        let snapshot_id = mondview_core::new_snapshot_id();
+        let snap_ad = mondview_core::ad_for_snapshot(&note_id, &snapshot_id);
+        let ciphertext = mondview_core::encrypt_envelope(body.as_bytes(), content_key, &snap_ad)
+            .map_err(|_| (-32000, "encryption failed".to_string()))?;
+        let note_row = NoteRow {
+            note_id: note_id.clone(),
+            account_id: account_id.to_string(),
+            note_type: new_note_type.clone(),
+            title_ciphertext: String::new(),
+            path: effective_path.map(str::to_string),
+            frontmatter: "{}".to_string(),
+            structure: None,
+            created_at: now.to_string(),
+            updated_at: now.to_string(),
+            deleted_at: None,
+        };
+        mondview_db::notes::insert(db, &note_row)
+            .await
+            .map_err(|_| (-32000, "database error".to_string()))?;
+        let snap = SnapshotRow {
+            snapshot_id: snapshot_id.clone(),
+            note_id: note_id.clone(),
+            ciphertext,
+            nonce: String::new(),
+            associated_data: String::new(),
+            op_count: 0,
+            created_at: now.to_string(),
+        };
+        mondview_db::snapshots::insert(db, &snap)
+            .await
+            .map_err(|_| (-32000, "database error".to_string()))?;
+        committed_note_id = note_id;
+        committed_snapshot_id = Some(snapshot_id);
+    }
+
+    // Record the proposal as already-accepted for the History audit trail.
+    let row = ProposalRow {
+        proposal_id: proposal_id.to_string(),
+        account_id: account_id.to_string(),
+        target_note_id: target_note_id.map(str::to_string),
+        pairing_id: pairing_id.to_string(),
+        body_ciphertext: proposal_body_ciphertext.to_string(),
+        nonce: String::new(),
+        associated_data: String::new(),
+        status: ProposalStatus::Accepted,
+        resolution_reason_ciphertext: None,
+        created_at: now.to_string(),
+        resolved_at: Some(now.to_string()),
+        hints_json: None,
+        auto_accepted: true,
+    };
+    mondview_db::proposals::insert(db, &row)
+        .await
+        .map_err(|_| (-32000, "database error".to_string()))?;
+
+    // proposal.resolved (already accepted) + a note event so every connected
+    // client reconciles. No origin → delivered to all of the user's clients.
+    let resolved_payload = serde_json::to_string(&json!({
+        "type": "proposal.resolved",
+        "proposal": {
+            "proposal_id": proposal_id,
+            "account_id": account_id,
+            "target_note_id": row.target_note_id,
+            "pairing_id": pairing_id,
+            "body_ciphertext": proposal_body_ciphertext,
+            "nonce": "",
+            "associated_data": "",
+            "status": "accepted",
+            "created_at": now,
+            "resolved_at": now,
+            "resolution_reason_ciphertext": null,
+            "auto_accepted": true
+        }
+    }))
+    .unwrap_or_default();
+    let _ = events::insert(db, account_id, "proposal.resolved", &resolved_payload, now).await;
+    event_publisher(account_id.to_string(), Arc::new(resolved_payload));
+
+    let note_event = serde_json::to_string(&json!({
+        "type": "note.updated",
+        "note_id": committed_note_id,
+        "snapshot_id": committed_snapshot_id,
+        "origin": null
+    }))
+    .unwrap_or_default();
+    let _ = events::insert(db, account_id, "note.updated", &note_event, now).await;
+    event_publisher(account_id.to_string(), Arc::new(note_event));
+
+    Ok(json!({
+        "content": [{
+            "type": "text",
+            "text": serde_json::to_string(&json!({
+                "proposal_id": proposal_id,
+                "status": "accepted",
+                "auto_accepted": true,
+                "note_id": committed_note_id,
+                "created_at": now
+            })).unwrap_or_default()
+        }],
+        "isError": false,
+        "proposal_id": proposal_id,
+        "auto_accepted": true
     }))
 }

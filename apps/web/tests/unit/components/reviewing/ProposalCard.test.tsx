@@ -62,4 +62,41 @@ describe("ProposalCard", () => {
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent(/ad_mismatch/);
   });
+
+  it("renders the auto-accepted badge for trusted-folder writes", () => {
+    const item = makeItem({
+      badge: "auto-accepted",
+      proposal: makeProposal({
+        target_note_id: "note-002",
+        status: "accepted",
+        auto_accepted: true,
+      }),
+    });
+    render(() => <ProposalCard item={item} mode="readonly" />);
+    expect(screen.getByText(/auto-accepted \(trusted folder\)/i)).toHaveAttribute(
+      "data-badge",
+      "auto-accepted",
+    );
+  });
+
+  it("offers Undo for an auto-accepted item in the read-only history view", () => {
+    const undone: string[] = [];
+    const item = makeItem({
+      badge: "auto-accepted",
+      proposal: makeProposal({ proposal_id: "prop-auto-9", auto_accepted: true }),
+    });
+    render(() => <ProposalCard item={item} mode="readonly" onUndo={(id) => undone.push(id)} />);
+    const undo = screen.getByRole("button", { name: /undo/i });
+    undo.click();
+    expect(undone).toEqual(["prop-auto-9"]);
+  });
+
+  it("does not offer Undo for a normally-resolved history item", () => {
+    const item = makeItem({
+      badge: "edit",
+      proposal: makeProposal({ status: "accepted", auto_accepted: false }),
+    });
+    render(() => <ProposalCard item={item} mode="readonly" onUndo={() => {}} />);
+    expect(screen.queryByRole("button", { name: /undo/i })).toBeNull();
+  });
 });

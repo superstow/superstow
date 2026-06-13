@@ -94,6 +94,24 @@ function byNameAlpha(a: TreeLeaf, b: TreeLeaf): number {
   return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
 }
 
+/**
+ * Every distinct folder path in the live tree, depth-first, parents before
+ * children (so `captures` precedes `captures/2026-06`). Used by the
+ * trusted-folders settings card to offer the user's real folders to opt in.
+ * The Unfiled bucket is excluded — it isn't a real path and can't be trusted.
+ */
+export function folderPaths(notes: ReadonlyArray<NoteMetadata>): ReadonlyArray<string> {
+  const { live } = buildNoteTree(notes);
+  const paths: string[] = [];
+  const walk = (node: TreeNode) => {
+    if (node.kind !== "folder") return;
+    if (node.path !== "" && node.name !== UNFILED) paths.push(node.path);
+    for (const child of node.children) walk(child);
+  };
+  for (const node of live) walk(node);
+  return paths;
+}
+
 /* ─────────────────────── Internals ─────────────────────── */
 
 type MutFolder = {
