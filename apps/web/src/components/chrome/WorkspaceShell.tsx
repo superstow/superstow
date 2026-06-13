@@ -1,5 +1,8 @@
+import { Navigate, useLocation } from "@solidjs/router";
 import { children, createSignal, type JSX, onMount, Show } from "solid-js";
+import { isServer } from "solid-js/web";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
+import { getContentKey } from "@/lib/crypto";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
 
 type Props = {
@@ -45,6 +48,21 @@ function SidebarSlot(props: { collapsed: boolean; slot: JSX.Element }) {
  * their own layouts; they don't go through this shell.
  */
 export function WorkspaceShell(props: Props) {
+  const location = useLocation();
+
+  // Lock guard. The content key is memory-only and wiped on page reload,
+  // while the session cookie survives — so an authed surface can be reached
+  // with a valid session but no key (the "locked" state). Rather than render
+  // a keyless workspace where reads can't decrypt and writes can't encrypt,
+  // route to the unlock surface, preserving where the user was headed. The
+  // unlock surface confirms the session and re-derives the key from the
+  // passphrase. Skipped on the server (no key ever exists there; SSR is off
+  // in production anyway). See the vault-unlock decision record.
+  if (!isServer && !getContentKey()) {
+    const ret = encodeURIComponent(`${location.pathname}${location.search}`);
+    return <Navigate href={`/unlock?return=${ret}`} />;
+  }
+
   const [collapsed, setCollapsed] = createSignal(false);
   const [infoOpen, setInfoOpen] = createSignal(true);
 
