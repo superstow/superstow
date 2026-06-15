@@ -92,7 +92,11 @@ pre-commit:
 
     semgrep:
       glob: "*.{rs,ts,tsx,js,jsx,py,go}"
-      run: semgrep --config auto --error --quiet {staged_files}
+      # Pinned registry packs (cached locally after first download) instead of
+      # `--config auto`, which hits the network on every run to pick rules and
+      # post metrics — flaky under this hook's parallel load. `--metrics=off`
+      # drops the telemetry call too. Deterministic + offline once cached.
+      run: semgrep --config p/secrets --config p/python --config p/javascript --config p/typescript --config p/rust --config p/golang --error --quiet --metrics=off {staged_files}
 
 pre-push:
   parallel: true
