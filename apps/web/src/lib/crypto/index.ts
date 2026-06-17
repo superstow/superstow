@@ -11,6 +11,7 @@ export {
   adForOpUnderProposal,
   adForProposal,
   adForSnapshot,
+  adForWorkingCopy,
   decryptEnvelope,
   EnvelopeError,
   type EnvelopeErrorCode,
@@ -21,6 +22,7 @@ export {
   TAG_MCP_WRAPPED,
   TAG_OP,
   TAG_PROPOSAL,
+  TAG_WORKING_COPY,
 } from "./envelope";
 export {
   base64ToBytes,

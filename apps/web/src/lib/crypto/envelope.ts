@@ -169,6 +169,7 @@ export const TAG_OP = 0x02;
 export const TAG_PROPOSAL = 0x04;
 export const TAG_MCP_WRAPPED = 0x05;
 // TAG_ACCOUNT       = 0x06;  wired when account-level secrets land
+export const TAG_WORKING_COPY = 0x07;
 
 /**
  * AD for a note snapshot. Binds the ciphertext to (note_id, head_op_id)
@@ -243,5 +244,24 @@ export function adForMcpWrappedKey(accountId: string): Uint8Array {
   const out = new Uint8Array(id.length + 1);
   out.set(id, 0);
   out[id.length] = TAG_MCP_WRAPPED;
+  return out;
+}
+
+/**
+ * AD for a review working copy persisted client-side (IndexedDB). Binds
+ * the encrypted draft to (proposal_id, type tag) so a record can't be
+ * read under a different proposal's slot and so a blob of another type
+ * can't be replayed into the working-copy store.
+ *
+ * Encoding: UTF-8(proposal_id) ‖ 0x07. This blob never reaches the
+ * server — it lives only in the browser's IndexedDB, encrypted under the
+ * content key the client already holds — so there is no Rust mirror to
+ * keep in sync.
+ */
+export function adForWorkingCopy(proposalId: string): Uint8Array {
+  const id = textEncoder.encode(proposalId);
+  const out = new Uint8Array(id.length + 1);
+  out.set(id, 0);
+  out[id.length] = TAG_WORKING_COPY;
   return out;
 }
