@@ -4,7 +4,7 @@ import { FormDisclosure } from "@/components/primitives/FormDisclosure";
 import { FormInput, FormRow, FormSelect } from "@/components/primitives/FormRow";
 import { RightPane } from "@/components/primitives/RightPane";
 import { type Frontmatter, type FrontmatterValue, isSystemNoteType } from "@/lib/api/types";
-import { type FieldWarning, validateFrontmatter } from "@/lib/notes/frontmatter-validate";
+import { type SchemaIssue, validateNote } from "@/lib/notes/frontmatter-validate";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import {
   applyTypeChange,
@@ -61,11 +61,18 @@ export function NoteRightPane(props: Props) {
     () => schema()?.fields.filter((f) => !f.required) ?? [],
   );
 
-  const warnings = createMemo<ReadonlyArray<FieldWarning>>(() => {
-    const s = schema();
-    return s ? validateFrontmatter(props.frontmatter, s) : [];
+  // Drafting warnings: the shared validator, scoped to declared-field issues
+  // (missing required / wrong type / out-of-enum). Unknown extra fields and
+  // empty optionals stay silent here (the former is surfaced by the legacy
+  // notice). This widens slightly over the old drafting check, which ignored
+  // malformed boolean/tags values — now flagged too. Always non-blocking.
+  const warnings = createMemo<ReadonlyArray<SchemaIssue>>(() => {
+    if (!schema()) return [];
+    return validateNote(props.type, props.frontmatter, types).issues.filter(
+      (i) => i.kind === "missing_required" || i.kind === "wrong_type" || i.kind === "out_of_enum",
+    );
   });
-  const warningFor = (key: string): FieldWarning | undefined =>
+  const warningFor = (key: string): SchemaIssue | undefined =>
     warnings().find((w) => w.key === key);
 
   const legacyKeys = createMemo<ReadonlyArray<string>>(() =>
@@ -184,7 +191,7 @@ export function NoteRightPane(props: Props) {
 function FieldRow(props: {
   field: FrontmatterField;
   value: FrontmatterValue | undefined;
-  warning: FieldWarning | undefined;
+  warning: SchemaIssue | undefined;
   required?: boolean;
   onChange: (v: FrontmatterValue) => void;
 }): JSX.Element {
