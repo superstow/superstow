@@ -342,3 +342,40 @@ describe("ReviewEditorPanel — resolve", () => {
     expect(await loadWorkingCopy("prop-001")).toBeNull();
   });
 });
+
+describe("ReviewEditorPanel — schema actions", () => {
+  it("Auto-normalise shelves a soft issue and clears the chip", async () => {
+    await setSeedKey();
+    // prop-002 is type reference; inject a draft with an unknown field (soft).
+    await saveWorkingCopy({
+      proposalId: "prop-002",
+      body: "draft body",
+      frontmatter: { foo: "bar" },
+      path: null,
+      updatedAt: 1,
+    });
+    renderAt("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    expect(screen.getByTestId("schema-issues")).toHaveTextContent("schema issues (1)");
+
+    fireEvent.click(screen.getByTestId("auto-normalise"));
+
+    // The unknown field is shelved under _legacy → schema is clean → chip gone.
+    await waitFor(() => expect(screen.queryByTestId("schema-issues")).not.toBeInTheDocument());
+    expect(screen.queryByTestId("auto-normalise")).not.toBeInTheDocument();
+  });
+
+  it("Edit opens the frontmatter rail with the schema fields", async () => {
+    await setSeedKey();
+    renderAt("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    // Clean reference proposal → no chip, but Edit is always available.
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    // reference declares a `source` field; the rail renders its control.
+    await waitFor(() => expect(screen.getByTestId("field-source")).toBeInTheDocument());
+  });
+});

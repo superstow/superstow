@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, type JSX, Show } from "solid-js";
+import { FieldControl } from "@/components/notes/frontmatter-fields";
 import { FormDisclosure } from "@/components/primitives/FormDisclosure";
 import { FormInput, FormRow, FormSelect } from "@/components/primitives/FormRow";
 import { RightPane } from "@/components/primitives/RightPane";
@@ -7,8 +8,6 @@ import { type FieldWarning, validateFrontmatter } from "@/lib/notes/frontmatter-
 import { createTypeRegistry } from "@/lib/notes/registry";
 import {
   applyTypeChange,
-  coerceFieldValue,
-  displayFieldValue,
   type FrontmatterField,
   type FrontmatterSchema,
   readLegacy,
@@ -206,54 +205,4 @@ function FieldRow(props: {
       </Show>
     </>
   );
-}
-
-/* ─── Field control: dispatches on the schema field's kind ─── */
-
-function FieldControl(props: {
-  field: FrontmatterField;
-  value: FrontmatterValue | undefined;
-  onChange: (v: FrontmatterValue) => void;
-}): JSX.Element {
-  const display = () => displayFieldValue(props.value);
-
-  return (
-    <Show
-      when={props.field.kind === "enum" || props.field.kind === "boolean"}
-      fallback={
-        <FormInput
-          type={inputTypeFor(props.field.kind)}
-          mono={props.field.kind === "date" || props.field.kind === "datetime"}
-          value={display()}
-          placeholder={props.field.kind === "tags" ? "comma, separated" : props.field.placeholder}
-          onInput={(e) => props.onChange(coerceFieldValue(props.field, e.currentTarget.value))}
-          data-testid={`field-${props.field.key}`}
-        />
-      }
-    >
-      <FormSelect
-        value={display()}
-        options={
-          props.field.kind === "boolean"
-            ? ["", "true", "false"]
-            : ["", ...(props.field.options ?? [])]
-        }
-        onChange={(v) => props.onChange(coerceFieldValue(props.field, v))}
-        data-testid={`field-${props.field.key}`}
-      />
-    </Show>
-  );
-}
-
-function inputTypeFor(kind: FrontmatterField["kind"]): string {
-  switch (kind) {
-    case "date":
-      return "date";
-    case "datetime":
-      return "datetime-local";
-    case "integer":
-      return "number";
-    default:
-      return "text";
-  }
 }

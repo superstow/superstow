@@ -17,6 +17,7 @@ import type { Frontmatter } from "@/lib/api/types";
 import { adForSnapshot, decryptEnvelope, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
+import { applyNormalise } from "@/lib/notes/frontmatter-normalise";
 import { validateNote } from "@/lib/notes/frontmatter-validate";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import { refetchNotes } from "@/lib/notes/store";
@@ -24,6 +25,7 @@ import { acceptProposal } from "@/lib/proposals/materialize";
 import { deleteWorkingCopy, loadWorkingCopy, saveWorkingCopy } from "@/lib/reviewing/working-copy";
 import { type DecryptedProposal, projectProposals } from "./proposal-data";
 import { ReviewEditor } from "./ReviewEditor";
+import { ReviewFrontmatterRail } from "./ReviewFrontmatterRail";
 import { SchemaIssuesChip } from "./SchemaIssuesChip";
 import { SuggestionView } from "./SuggestionView";
 
@@ -257,9 +259,11 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // diffs it against the target body, so it's a signal (reactive).
   const [body, setBody] = createSignal(props.loaded.initialBody);
   // Frontmatter under review — seeded from the working copy / proposal, persisted
-  // alongside the body, and materialised on accept. (Mutation via
-  // Auto-normalise/Edit lands in a later slice; read-only for now.)
-  const [frontmatter] = createSignal<Frontmatter>(props.loaded.initialFrontmatter);
+  // alongside the body, and materialised on accept. Mutated by Auto-normalise
+  // and the Edit rail; every change re-validates (the schema memo) and persists.
+  const [frontmatter, setFrontmatter] = createSignal<Frontmatter>(props.loaded.initialFrontmatter);
+  // Whether the frontmatter edit rail is open.
+  const [editing, setEditing] = createSignal(false);
 
   // Live schema status of the proposed type + (possibly edited) frontmatter.
   // New-note proposals only — an edit's type lives on the target note. Recomputes
@@ -327,6 +331,23 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
 
   function onBodyChange(markdown: string): void {
     setBody(markdown);
+    setError(null);
+    scheduleSave();
+  }
+
+  // Apply every unambiguous auto-fix the validator offers (clear out-of-enum /
+  // empty optionals, shelve unknown fields). The schema memo re-runs off the
+  // new frontmatter, so the chip + rail update immediately.
+  function onAutoNormalise(): void {
+    const current = schema();
+    if (!current) return;
+    setFrontmatter((f) => applyNormalise(f, current.issues));
+    setError(null);
+    scheduleSave();
+  }
+
+  function onFrontmatterChange(next: Frontmatter): void {
+    setFrontmatter(next);
     setError(null);
     scheduleSave();
   }
@@ -517,6 +538,33 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             </button>
           </div>
         </Show>
+        <Show when={schema()}>
+          {(s) => (
+            <>
+              <Show when={s().issues.some((i) => i.normalise)}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy()}
+                  onClick={onAutoNormalise}
+                  data-testid="auto-normalise"
+                >
+                  Auto-normalise
+                </Button>
+              </Show>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy()}
+                aria-pressed={editing()}
+                onClick={() => setEditing((e) => !e)}
+                data-testid="edit-frontmatter"
+              >
+                Edit
+              </Button>
+            </>
+          )}
+        </Show>
         <Button variant="ghost" size="sm" disabled={busy()} onClick={() => void onDiscard()}>
           Discard
         </Button>
@@ -533,6 +581,20 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
         >
           {error()}
         </p>
+      </Show>
+
+      <Show when={editing() && props.loaded.item.proposal.type}>
+        {(type) => (
+          <div class="border-b border-hairline-2 bg-surface-2">
+            <ReviewFrontmatterRail
+              type={type()}
+              frontmatter={frontmatter()}
+              issues={schema()?.issues ?? []}
+              onChange={onFrontmatterChange}
+              onClose={() => setEditing(false)}
+            />
+          </div>
+        )}
       </Show>
 
       {/* The editor stays mounted across the toggle (hidden, not unmounted) so

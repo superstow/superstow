@@ -194,6 +194,8 @@ export async function seed(): Promise<void> {
     proposal_id: string;
     target: string | null;
     body: string;
+    type?: "capture" | "decision" | "project" | "reference";
+    frontmatter?: Record<string, string | number | boolean | null | ReadonlyArray<string>>;
     hints?: ReadonlyArray<import("../types").ProposalHint>;
     force_conflict_on_accept?: boolean;
   }> = [
@@ -208,7 +210,16 @@ export async function seed(): Promise<void> {
         },
       ],
     },
-    { proposal_id: "prop-002", target: null, body: "Proposed new note: error handling spec" },
+    {
+      proposal_id: "prop-002",
+      target: null,
+      body: "Proposed new note: error handling spec",
+      // A new-note proposal carries its proposed type; reference has no required
+      // fields, so it validates clean by default (schema tests inject issues via
+      // a working copy). Edits (prop-001/003) leave type unset.
+      type: "reference",
+      frontmatter: {},
+    },
     {
       proposal_id: "prop-003",
       target: "note-001",
@@ -236,6 +247,8 @@ export async function seed(): Promise<void> {
       created_at: now,
       resolved_at: null,
       resolution_reason_ciphertext: null,
+      type: spec.type,
+      frontmatter: spec.frontmatter,
       hints: spec.hints,
       force_conflict_on_accept: spec.force_conflict_on_accept,
     });
