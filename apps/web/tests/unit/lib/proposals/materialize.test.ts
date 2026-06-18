@@ -1,0 +1,116 @@
+/**
+ * Unit test for acceptProposal: the edit path sends a single replace_body op;
+ * the new-note path creates then accepts, and rolls the created note back if
+ * the accept fails so a failed acceptance can't strand an orphan note.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
+import { api } from "@/lib/api/client";
+import { ApiErrorResponse } from "@/lib/api/errors";
+import { install } from "@/lib/api/mock/install";
+import { _resetMockBusForTests } from "@/lib/api/mock/ws";
+import { clearContentKey, setContentKey } from "@/lib/crypto";
+import { acceptProposal } from "@/lib/proposals/materialize";
+import { clearBearer } from "@/lib/session";
+
+const originalFetch = globalThis.fetch;
+
+function makeKey(): Uint8Array {
+  const k = new Uint8Array(32);
+  k.fill(5);
+  return k;
+}
+
+function newNoteItem(): DecryptedProposal {
+  return {
+    proposal: {
+      proposal_id: "prop-new",
+      target_note_id: null,
+      pairing_id: "pair-1",
+      body_ciphertext: "",
+      nonce: "",
+      associated_data: "",
+      status: "pending",
+      created_at: "2026-06-18T00:00:00Z",
+      resolved_at: null,
+      resolution_reason_ciphertext: null,
+    } as DecryptedProposal["proposal"],
+    badge: "new",
+    pairingLabel: "Claude Code",
+    body: "A brand new note body",
+  };
+}
+
+beforeEach(async () => {
+  (globalThis as { window?: object }).window ??= {};
+  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
+  clearBearer();
+  clearContentKey();
+  _resetMockBusForTests();
+  await install();
+  setContentKey(makeKey());
+});
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  clearBearer();
+  clearContentKey();
+  _resetMockBusForTests();
+  vi.restoreAllMocks();
+});
+
+describe("acceptProposal — new note", () => {
+  it("creates the note then accepts the proposal", async () => {
+    const createSpy = vi.spyOn(api.notes, "create");
+    // prop-new isn't in the mock seed; stub accept so this exercises the
+    // create-then-accept ordering rather than the mock's proposal lookup.
+    const acceptSpy = vi
+      .spyOn(api.proposals, "accept")
+      .mockResolvedValue(undefined as unknown as Awaited<ReturnType<typeof api.proposals.accept>>);
+    const purgeSpy = vi.spyOn(api.notes, "purge");
+
+    await acceptProposal(newNoteItem(), makeKey());
+
+    expect(createSpy).toHaveBeenCalledOnce();
+    expect(acceptSpy).toHaveBeenCalledWith("prop-new", {});
+    expect(purgeSpy).not.toHaveBeenCalled();
+  });
+
+  it("rolls back (purges) the created note if the accept fails", async () => {
+    const createSpy = vi.spyOn(api.notes, "create");
+    const purgeSpy = vi.spyOn(api.notes, "purge").mockResolvedValue(undefined);
+    vi.spyOn(api.proposals, "accept").mockRejectedValueOnce(
+      new ApiErrorResponse(500, { code: "server_error", message: "boom" }),
+    );
+
+    await expect(acceptProposal(newNoteItem(), makeKey())).rejects.toThrow();
+
+    // The note we created is the one we roll back.
+    const createdId = createSpy.mock.calls[0]?.[0].note_id;
+    expect(createdId).toMatch(/^note_/);
+    expect(purgeSpy).toHaveBeenCalledWith(createdId);
+  });
+});
+
+describe("acceptProposal — edit", () => {
+  it("accepts with a single replace_body op and never creates or purges", async () => {
+    const createSpy = vi.spyOn(api.notes, "create");
+    const purgeSpy = vi.spyOn(api.notes, "purge");
+    const acceptSpy = vi
+      .spyOn(api.proposals, "accept")
+      .mockResolvedValue(undefined as unknown as Awaited<ReturnType<typeof api.proposals.accept>>);
+
+    const item: DecryptedProposal = {
+      ...newNoteItem(),
+      proposal: { ...newNoteItem().proposal, proposal_id: "prop-edit", target_note_id: "note-1" },
+      badge: "edit",
+    };
+    await acceptProposal(item, makeKey());
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(purgeSpy).not.toHaveBeenCalled();
+    const body = acceptSpy.mock.calls[0]?.[1] as { edited_ops?: Array<{ kind: string }> };
+    expect(body.edited_ops?.[0]?.kind).toBe("replace_body");
+  });
+});

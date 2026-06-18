@@ -21,7 +21,7 @@ import type { ConflictDetails, Op, ProposalStatus } from "@/lib/api/types";
 import { adForOpUnderProposal, EnvelopeError, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { refetchNotes } from "@/lib/notes/store";
-import { materializeProposal } from "@/lib/proposals/materialize";
+import { acceptProposal } from "@/lib/proposals/materialize";
 import { BulkActionBar } from "./BulkActionBar";
 import { ConflictDialog } from "./ConflictDialog";
 import { EmptyQueue } from "./EmptyQueue";
@@ -62,6 +62,13 @@ function asConflictDetails(value: unknown): ConflictDetails | null {
 type Props = {
   view?: "pending" | "history";
   onUnauthorized?: () => void;
+  /**
+   * Open a proposal in the editor review-mode route. Supplied by the route
+   * (which owns navigation). When provided, "Edit first" navigates there; when
+   * omitted, it falls back to the inline edit panel. The inline path is
+   * retained until the queue refactor removes it.
+   */
+  onEditProposal?: (proposalId: string) => void;
 };
 
 type LoadError = "unauthorized" | "network";
@@ -264,8 +271,7 @@ export function ReviewingPanel(props: Props) {
       async () => {
         if (!item) throw new Error("Proposal not found — try refreshing.");
         if (!key) throw new Error("Session expired — please sign in again.");
-        const acceptBody = await materializeProposal(item, key);
-        await api.proposals.accept(proposalId, acceptBody);
+        await acceptProposal(item, key);
       },
       refetchNotes,
     );
@@ -275,7 +281,15 @@ export function ReviewingPanel(props: Props) {
     void runActionWithUndo(proposalId, "Discarded.", () => api.proposals.dismiss(proposalId));
   }
 
-  function onToggleEditFirst(proposalId: string) {
+  // Edit first opens the editor review-mode route when the route supplies a
+  // navigation handler — review happens in the real editor, where an encrypted
+  // working copy persists the edits. Falls back to the inline edit panel when
+  // no handler is provided (retained until the queue refactor removes it).
+  function onEditFirst(proposalId: string) {
+    if (props.onEditProposal) {
+      props.onEditProposal(proposalId);
+      return;
+    }
     setEditing(proposalId, (prev) => !prev);
   }
 
@@ -287,7 +301,7 @@ export function ReviewingPanel(props: Props) {
     const current = conflict();
     if (!current) return;
     setConflict(null);
-    setEditing(current.proposalId, true);
+    onEditFirst(current.proposalId);
   }
 
   function onConflictDiscard() {
@@ -527,7 +541,7 @@ export function ReviewingPanel(props: Props) {
       handler: () => {
         if (isHistory()) return;
         const item = focusedItem();
-        if (item) onToggleEditFirst(item.proposal.proposal_id);
+        if (item) onEditFirst(item.proposal.proposal_id);
       },
     },
     {
@@ -688,7 +702,7 @@ export function ReviewingPanel(props: Props) {
                         mode={isHistory() ? "readonly" : "actionable"}
                         onAccept={isHistory() ? undefined : onAccept}
                         onDiscard={isHistory() ? undefined : onDiscard}
-                        onEditFirst={isHistory() ? undefined : onToggleEditFirst}
+                        onEditFirst={isHistory() ? undefined : onEditFirst}
                         onAcceptWithEdits={isHistory() ? undefined : onAcceptWithEdits}
                         onCancelEdit={isHistory() ? undefined : onCancelEdit}
                         onUndo={isHistory() ? (id) => void undoAction(id) : undefined}

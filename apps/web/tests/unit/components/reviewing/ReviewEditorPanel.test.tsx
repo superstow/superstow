@@ -1,0 +1,180 @@
+/**
+ * Integration test: render ReviewEditorPanel (editor review mode) against
+ * the seeded mock inside a MemoryRouter. Covers load + ribbon, working-copy
+ * rehydration, and the accept / discard flows (which materialise or dismiss
+ * the proposal, clear the working copy, and return to the queue).
+ */
+
+import { createMemoryHistory, MemoryRouter, Route, useParams } from "@solidjs/router";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import type { JSX } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
+import { api } from "@/lib/api/client";
+import { install } from "@/lib/api/mock/install";
+import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
+import { _resetMockBusForTests } from "@/lib/api/mock/ws";
+import { clearContentKey, deriveContentKey, setContentKey } from "@/lib/crypto";
+import {
+  loadWorkingCopy,
+  saveWorkingCopy,
+  setWorkingCopyBackend,
+} from "@/lib/reviewing/working-copy";
+import { clearBearer } from "@/lib/session";
+
+const originalFetch = globalThis.fetch;
+
+function PanelAtParam(): JSX.Element {
+  const params = useParams<{ id: string }>();
+  return <ReviewEditorPanel proposalId={params.id} />;
+}
+
+function renderAt(proposalId: string) {
+  const history = createMemoryHistory();
+  history.set({ value: `/reviewing/edit/${proposalId}` });
+  return render(() => (
+    <MemoryRouter history={history}>
+      <Route
+        path="/reviewing"
+        component={(): JSX.Element => <div data-testid="queue-sentinel">QUEUE</div>}
+      />
+      <Route path="/reviewing/edit/:id" component={PanelAtParam} />
+    </MemoryRouter>
+  ));
+}
+
+async function setSeedKey() {
+  setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+}
+
+beforeEach(async () => {
+  (globalThis as { window?: object }).window ??= {};
+  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
+  clearBearer();
+  clearContentKey();
+  // Fresh in-memory working-copy backend per test (jsdom has no IndexedDB).
+  setWorkingCopyBackend(null);
+  _resetMockBusForTests();
+  await install();
+});
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  clearBearer();
+  clearContentKey();
+  setWorkingCopyBackend(null);
+  _resetMockBusForTests();
+});
+
+describe("ReviewEditorPanel — load + ribbon", () => {
+  it("loads the proposal into the editor with queue position and actions", async () => {
+    await setSeedKey();
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    expect(screen.getByText(/of 3/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Back to queue/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Accept$/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Discard$/ })).toBeInTheDocument();
+  });
+
+  it("rehydrates the editor from an existing working copy", async () => {
+    await setSeedKey();
+    await saveWorkingCopy({
+      proposalId: "prop-001",
+      body: "REHYDRATED DRAFT BODY",
+      frontmatter: {},
+      path: null,
+      updatedAt: 1,
+    });
+    renderAt("prop-001");
+    await waitFor(
+      () =>
+        expect(screen.getByTestId("review-editor-surface").textContent).toContain(
+          "REHYDRATED DRAFT BODY",
+        ),
+      { timeout: 5000 },
+    );
+  });
+
+  it("shows a not-found state for an unknown proposal", async () => {
+    await setSeedKey();
+    renderAt("prop-does-not-exist");
+    await waitFor(() => expect(screen.getByText(/no longer pending/)).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+  });
+});
+
+describe("ReviewEditorPanel — resolve", () => {
+  it("discard dismisses the proposal, clears the working copy, returns to queue", async () => {
+    await setSeedKey();
+    await saveWorkingCopy({
+      proposalId: "prop-001",
+      body: "draft to discard",
+      frontmatter: {},
+      path: null,
+      updatedAt: 1,
+    });
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Discard$/ }));
+
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+    const pending = await api.proposals.list("pending");
+    expect(pending.some((p) => p.proposal_id === "prop-001")).toBe(false);
+    expect(await loadWorkingCopy("prop-001")).toBeNull();
+  });
+
+  it("discarding right after an edit does not resurrect the draft (save/resolve race)", async () => {
+    await setSeedKey();
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    // Arm the debounced working-copy save without letting it fire, then discard
+    // inside the debounce window. The cleared timer + resolving guard must keep
+    // the draft deleted; the bug was onCleanup re-persisting after the delete.
+    const editable = screen
+      .getByTestId("review-editor-surface")
+      .querySelector<HTMLElement>("[contenteditable]");
+    if (!editable) throw new Error("editor contenteditable not found");
+    editable.focus();
+    editable.textContent = `${editable.textContent ?? ""} edited-in-race`;
+    fireEvent.input(editable, { bubbles: true });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Discard$/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+
+    // Wait past the 1s debounce to prove no queued/flushed save lands afterwards.
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(await loadWorkingCopy("prop-001")).toBeNull();
+  });
+
+  it("accept materialises the proposal, clears the working copy, returns to queue", async () => {
+    await setSeedKey();
+    await saveWorkingCopy({
+      proposalId: "prop-001",
+      body: "# Reviewed\n\nedited before accept",
+      frontmatter: {},
+      path: null,
+      updatedAt: 1,
+    });
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+    const pending = await api.proposals.list("pending");
+    expect(pending.some((p) => p.proposal_id === "prop-001")).toBe(false);
+    expect(await loadWorkingCopy("prop-001")).toBeNull();
+  });
+});

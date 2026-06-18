@@ -406,6 +406,25 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 });
 
+describe("ReviewingPanel — edit-first navigation", () => {
+  it("invokes onEditProposal (and skips the inline panel) when a handler is supplied", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    const onEditProposal = vi.fn();
+    render(() => <ReviewingPanel onEditProposal={onEditProposal} />);
+
+    const card = await waitFor(
+      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(card).getByRole("button", { name: /^Edit first$/ }));
+
+    expect(onEditProposal).toHaveBeenCalledOnce();
+    expect(onEditProposal.mock.calls[0]?.[0]).toMatch(/^prop-/);
+    // Navigation path is taken, so the inline panel must not mount.
+    expect(within(card).queryByTestId("edit-first-panel")).not.toBeInTheDocument();
+  });
+});
+
 describe("ReviewingPanel — edit-first", () => {
   it("clicking Edit first reveals the inline edit panel for that card", async () => {
     setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));

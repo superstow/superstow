@@ -1,24 +1,22 @@
 /**
- * Materialise an accepted proposal into the notes vault and return the
- * ProposalAcceptRequest body the caller should forward to the server.
+ * Accept a proposal: materialise its (possibly edited) body into the vault and
+ * mark the proposal accepted. Owns both the write and the accept so callers
+ * can't get the two halves out of step.
  *
- * Two cases:
+ * Edit (target_note_id set) — encrypt the body as a `replace_body` op carried
+ * inside the accept request. The server applies it atomically (conflict check,
+ * op insert, updated_at bump, proposal marked accepted), so there is no window
+ * where the note is updated but the proposal is still pending.
  *
- * Edit (target_note_id set) — encrypt the proposal body as a `replace_body`
- * op inside the accept request. The server atomically: checks for conflicts,
- * inserts the op, bumps updated_at, and marks the proposal accepted. No
- * separate note patch is needed, so there is no window where the note is
- * updated but the proposal is still pending.
- *
- * New note (target_note_id null) — client mints both note_id and snapshot_id
- * so the AD can be computed before the create call. The body is encrypted
- * with the correct AD in a single create call; a separate patch is not
- * needed. The caller then marks the proposal accepted.
+ * New note (target_note_id null) — the client mints note_id + snapshot_id so
+ * the AD can be formed before the create call, creates the note, then marks the
+ * proposal accepted. These are two calls; if the accept fails after the create,
+ * the freshly created note is rolled back (purged) rather than left orphaned in
+ * the vault next to a still-pending proposal.
  */
 
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import { api } from "@/lib/api/client";
-import type { ProposalAcceptRequest } from "@/lib/api/types";
 import { adForOpUnderProposal, adForSnapshot, encryptEnvelope } from "@/lib/crypto";
 
 const textEncoder = new TextEncoder();
@@ -28,10 +26,10 @@ function generateNoteId(): string {
   return `note_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
-export async function materializeProposal(
+export async function acceptProposal(
   item: DecryptedProposal,
   contentKey: Uint8Array,
-): Promise<ProposalAcceptRequest> {
+): Promise<void> {
   if (item.body === null) {
     throw new Error("Proposal body could not be decrypted — cannot accept.");
   }
@@ -41,14 +39,13 @@ export async function materializeProposal(
 
   if (proposal.target_note_id !== null) {
     // Edit proposal: encrypt body as an op carried inside the accept request.
-    // The server applies it atomically after the conflict check, so updated_at
-    // is only bumped once and the conflict check sees the pre-patch state.
+    // The server applies it atomically after the conflict check.
     const ciphertext = encryptEnvelope(
       textEncoder.encode(body),
       contentKey,
       adForOpUnderProposal(proposal.proposal_id),
     );
-    return {
+    await api.proposals.accept(proposal.proposal_id, {
       edited_ops: [
         {
           kind: "replace_body",
@@ -57,11 +54,12 @@ export async function materializeProposal(
           associated_data: "",
         },
       ],
-    };
+    });
+    return;
   }
 
-  // New note: mint IDs client-side so the AD can be formed before the
-  // create request is sent. Single create call, no placeholder needed.
+  // New note: mint IDs client-side so the AD can be formed before the create
+  // request, create the note, then accept.
   const noteId = generateNoteId();
   const snapshotId = crypto.randomUUID();
   const ciphertext = encryptEnvelope(
@@ -81,5 +79,18 @@ export async function materializeProposal(
     },
     initial_ops: [],
   });
-  return {};
+  try {
+    await api.proposals.accept(proposal.proposal_id, {});
+  } catch (err) {
+    // Acceptance failed after the note was created. Roll the note back so a
+    // failed accept doesn't strand an orphan note beside a still-pending
+    // proposal. Best-effort: if the purge itself fails, the accept error is
+    // still the one worth surfacing.
+    try {
+      await api.notes.purge(noteId);
+    } catch {
+      /* best-effort rollback */
+    }
+    throw err;
+  }
 }
