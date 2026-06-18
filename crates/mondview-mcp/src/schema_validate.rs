@@ -627,7 +627,14 @@ mod tests {
     /// Shared cross-runtime corpus (also run by the TS validator suite).
     #[derive(serde::Deserialize)]
     struct Corpus {
+        #[serde(default)]
+        types: Vec<CorpusType>,
         cases: Vec<Case>,
+    }
+    #[derive(serde::Deserialize)]
+    struct CorpusType {
+        type_id: String,
+        fields: Value,
     }
     #[derive(serde::Deserialize)]
     struct Case {
@@ -661,7 +668,14 @@ mod tests {
             "/../../fixtures/schema-validation-cases.json"
         ));
         let corpus: Corpus = serde_json::from_str(raw).expect("corpus parses");
-        let registry = builtin_registry();
+        // Built-ins plus the corpus's custom types, parsed via the real note-type
+        // parser — cross-pins parse_type_note + the field-kind arms with the TS twin.
+        let mut registry = builtin_registry();
+        for t in &corpus.types {
+            let fm = serde_json::json!({ "type_id": t.type_id, "fields": t.fields });
+            let (id, schema) = parse_type_note(&fm).expect("corpus type parses");
+            registry.insert(id, schema);
+        }
 
         for case in &corpus.cases {
             let result = validate_note(&case.note_type, &case.frontmatter, &registry);

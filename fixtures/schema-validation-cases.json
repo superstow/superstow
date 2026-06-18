@@ -1,5 +1,17 @@
 {
-  "_comment": "Shared schema-validation corpus. Both the TS validator (apps/web validateNote) and the Rust validator (mondview-mcp schema_validate) load this and must agree on schema_status + per-issue {key,kind,severity}. Cases use built-in note types only (capture/decision/project/reference) so they need no user-defined note-type notes. Add a case here first when changing classification.",
+  "_comment": "Shared schema-validation corpus. Both the TS validator (apps/web validateNote) and the Rust validator (mondview-mcp schema_validate) load this and must agree on schema_status + per-issue {key,kind,severity,normalise}. The `types` array defines custom note-type schemas (wire `fields` shape) that BOTH runtimes parse via their note-type parser (TS buildRegistry/parseField, Rust parse_type_note/parse_field) before validating the cases — so the parsers AND the integer/boolean/datetime/tags check arms (which no built-in exercises) are cross-pinned, not just the built-ins. Add a case (and any needed type) here first when changing classification.",
+  "types": [
+    {
+      "type_id": "event",
+      "fields": [
+        { "name": "when", "type": "datetime", "required": true },
+        { "name": "count", "type": "integer" },
+        { "name": "allday", "type": "boolean" },
+        { "name": "labels", "type": "list[string]" },
+        { "name": "phase", "type": "enum", "values": ["plan", "run", "done"] }
+      ]
+    }
+  ],
   "cases": [
     {
       "name": "clean capture",
@@ -92,6 +104,54 @@
             "normalise": { "action": "clear", "key": "source" }
           }
         ]
+      }
+    },
+    {
+      "name": "custom type — clean across all field kinds",
+      "type": "event",
+      "frontmatter": {
+        "when": "2026-01-01T10:00:00Z",
+        "count": 3,
+        "allday": true,
+        "labels": ["a", "b"],
+        "phase": "run"
+      },
+      "expect": { "schema_status": "clean", "issues": [] }
+    },
+    {
+      "name": "custom type — wrong datetime (required)",
+      "type": "event",
+      "frontmatter": { "when": "nope" },
+      "expect": {
+        "schema_status": "hard",
+        "issues": [{ "key": "when", "kind": "wrong_type", "severity": "hard" }]
+      }
+    },
+    {
+      "name": "custom type — wrong integer",
+      "type": "event",
+      "frontmatter": { "when": "2026-01-01T10:00", "count": "lots" },
+      "expect": {
+        "schema_status": "hard",
+        "issues": [{ "key": "count", "kind": "wrong_type", "severity": "hard" }]
+      }
+    },
+    {
+      "name": "custom type — wrong boolean",
+      "type": "event",
+      "frontmatter": { "when": "2026-01-01T10:00", "allday": "maybe" },
+      "expect": {
+        "schema_status": "hard",
+        "issues": [{ "key": "allday", "kind": "wrong_type", "severity": "hard" }]
+      }
+    },
+    {
+      "name": "custom type — wrong tags (not a list)",
+      "type": "event",
+      "frontmatter": { "when": "2026-01-01T10:00", "labels": "notalist" },
+      "expect": {
+        "schema_status": "hard",
+        "issues": [{ "key": "labels", "kind": "wrong_type", "severity": "hard" }]
       }
     }
   ]

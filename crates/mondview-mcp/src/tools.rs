@@ -764,6 +764,71 @@ mod propose_tests {
             .unwrap();
         assert_eq!(res["auto_accepted"], json!(true));
         assert_eq!(response_text(&res)["status"], "accepted");
+
+        // Deferral guard: auto-accept commits the body but does NOT yet
+        // materialise the proposed frontmatter onto the note (writes `{}`)...
+        let text = response_text(&res);
+        let note_id = text["note_id"].as_str().unwrap();
+        let note = mondview_db::notes::get_by_id(&db, note_id, "ACRN-T")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(note.frontmatter, "{}");
+        // ...while the proposal row retains it for a later materialisation pass.
+        let pid = res["proposal_id"].as_str().unwrap();
+        let row = mondview_db::proposals::get_by_id(&db, pid, "ACRN-T")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(row.frontmatter_json.unwrap().contains("date"));
+    }
+
+    #[tokio::test]
+    async fn validates_against_a_user_defined_type() {
+        let (db, key, publisher) = harness().await;
+        // Seed a custom "event" type whose `when` (datetime) is required.
+        mondview_db::notes::insert(
+            &db,
+            &mondview_db::notes::NoteRow {
+                note_id: "nt-event".into(),
+                account_id: "ACRN-T".into(),
+                note_type: NoteType::new("note-type"),
+                title_ciphertext: String::new(),
+                path: None,
+                frontmatter: json!({
+                    "type_id": "event",
+                    "fields": [{ "name": "when", "type": "datetime", "required": true }]
+                })
+                .to_string(),
+                structure: None,
+                created_at: "2026-01-01T00:00:00Z".into(),
+                updated_at: "2026-01-01T00:00:00Z".into(),
+                deleted_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Missing the required `when` → hard (proves the custom schema is enforced).
+        let bad = json!({ "type": "event", "body": "b", "frontmatter": {} });
+        let res = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &bad)
+            .await
+            .unwrap();
+        let parsed = response_text(&res);
+        assert_eq!(parsed["schema_status"], "hard");
+        assert!(parsed["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["key"] == "when" && i["kind"] == "missing_required"));
+
+        // A conformant event is clean — proves the type loaded (not unknown_type).
+        let good =
+            json!({ "type": "event", "body": "b", "frontmatter": { "when": "2026-01-01T10:00" } });
+        let res2 = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &good)
+            .await
+            .unwrap();
+        assert_eq!(response_text(&res2)["schema_status"], "clean");
     }
 
     #[tokio::test]

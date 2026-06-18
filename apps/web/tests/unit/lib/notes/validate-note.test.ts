@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import type { NoteMetadata } from "@/lib/api/types";
 import {
   type SchemaIssue,
   type SchemaResolver,
@@ -8,10 +9,10 @@ import {
 } from "@/lib/notes/frontmatter-validate";
 import { buildRegistry } from "@/lib/notes/registry";
 
-// Built-ins only (no user-defined note-type notes), matching the corpus scope.
-const registry = buildRegistry([]);
-const resolver: SchemaResolver = { schemaFor: (t) => registry.types.get(t) ?? null };
-
+type CorpusType = {
+  type_id: string;
+  fields: ReadonlyArray<Record<string, unknown>>;
+};
 type CorpusIssue = {
   key: string;
   kind: string;
@@ -26,9 +27,26 @@ type CorpusCase = {
 };
 
 // Shared with the Rust validator (vitest cwd is apps/web → ../../fixtures).
-const corpus: { cases: CorpusCase[] } = JSON.parse(
+const corpus: { types?: CorpusType[]; cases: CorpusCase[] } = JSON.parse(
   readFileSync(resolve(process.cwd(), "../../fixtures/schema-validation-cases.json"), "utf8"),
 );
+
+// Build the registry the same way the app does — feed the corpus's custom type
+// definitions through the real note-type parser (buildRegistry → parseTypeNote).
+// This cross-pins the TS parser + field-kind arms against the Rust twin.
+const typeNotes: NoteMetadata[] = (corpus.types ?? []).map((t, i) => ({
+  note_id: `note-type-${i}`,
+  type: "note-type",
+  title_ciphertext: "",
+  path: null,
+  frontmatter: { type: "note-type", type_id: t.type_id, fields: JSON.stringify(t.fields) },
+  structure: null,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+  deleted_at: null,
+}));
+const registry = buildRegistry(typeNotes);
+const resolver: SchemaResolver = { schemaFor: (t) => registry.types.get(t) ?? null };
 
 /**
  * Compare issues as an order-independent set of {key,kind,severity,normalise} —
