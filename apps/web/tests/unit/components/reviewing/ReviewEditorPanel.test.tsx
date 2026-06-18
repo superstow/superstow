@@ -107,6 +107,62 @@ describe("ReviewEditorPanel — load + ribbon", () => {
   });
 });
 
+describe("ReviewEditorPanel — suggestion marks", () => {
+  it("an edit proposal defaults to Changes with suggestion marks and toggles to Result", async () => {
+    await setSeedKey();
+    // prop-001 is an edit targeting note-002 (decryptable under the seed key).
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("suggestion-view")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    expect(screen.getByRole("button", { name: /^Changes$/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Result$/ })).toBeInTheDocument();
+    // The proposed body differs from the target, so at least one mark renders.
+    expect(screen.getByTestId("suggestion-view").querySelector("[data-diff]")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Result$/ }));
+    expect(screen.queryByTestId("suggestion-view")).not.toBeInTheDocument();
+    expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument();
+  });
+
+  it("reflects an edit made in Result when flipping back to Changes", async () => {
+    await setSeedKey();
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("suggestion-view")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    // Edit in Result, then return to Changes and confirm the new text is marked.
+    fireEvent.click(screen.getByRole("button", { name: /^Result$/ }));
+    const editable = screen
+      .getByTestId("review-editor-surface")
+      .querySelector<HTMLElement>("[contenteditable]");
+    if (!editable) throw new Error("editor contenteditable not found");
+    editable.focus();
+    editable.textContent = `${editable.textContent ?? ""} freshly-typed-token`;
+    fireEvent.input(editable, { bubbles: true });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Changes$/ }));
+    await waitFor(() =>
+      expect(screen.getByTestId("suggestion-view").textContent).toContain("freshly-typed-token"),
+    );
+    // The typed text shows as an addition mark (one of possibly several).
+    const added = [
+      ...screen.getByTestId("suggestion-view").querySelectorAll('[data-diff="added"]'),
+    ];
+    expect(added.some((el) => el.textContent?.includes("freshly-typed-token"))).toBe(true);
+  });
+
+  it("a new-note proposal has no Changes/Result toggle", async () => {
+    await setSeedKey();
+    renderAt("prop-002"); // new note (target null)
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    expect(screen.queryByRole("button", { name: /^Changes$/ })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("suggestion-view")).not.toBeInTheDocument();
+  });
+});
+
 describe("ReviewEditorPanel — resolve", () => {
   it("discard dismisses the proposal, clears the working copy, returns to queue", async () => {
     await setSeedKey();
@@ -136,6 +192,9 @@ describe("ReviewEditorPanel — resolve", () => {
     await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
       timeout: 5000,
     });
+    // prop-001 defaults to the Changes view (read-only); switch to Result so the
+    // editor is the live surface before typing.
+    fireEvent.click(screen.getByRole("button", { name: /^Result$/ }));
 
     // Arm the debounced working-copy save without letting it fire, then discard
     // inside the debounce window. The cleared timer + resolving guard must keep

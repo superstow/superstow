@@ -1,17 +1,29 @@
 import { useNavigate } from "@solidjs/router";
-import { createResource, createSignal, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import {
+  createMemo,
+  createResource,
+  createSignal,
+  Match,
+  onCleanup,
+  onMount,
+  Show,
+  Switch,
+} from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import { getContentKey } from "@/lib/crypto";
+import { adForSnapshot, decryptEnvelope, getContentKey } from "@/lib/crypto";
+import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
 import { acceptProposal } from "@/lib/proposals/materialize";
 import { deleteWorkingCopy, loadWorkingCopy, saveWorkingCopy } from "@/lib/reviewing/working-copy";
 import { type DecryptedProposal, projectProposals } from "./proposal-data";
 import { ReviewEditor } from "./ReviewEditor";
+import { SuggestionView } from "./SuggestionView";
 
 const SAVE_DEBOUNCE_MS = 1000;
+const textDecoder = new TextDecoder();
 const QUEUE_PATH = "/reviewing";
 const editPath = (id: string) => `/reviewing/edit/${id}`;
 
@@ -24,6 +36,10 @@ type Loaded = {
   readonly kind: "ok";
   readonly item: DecryptedProposal;
   readonly initialBody: string;
+  /** The target note's current body, for the suggestion-mark diff. Null for
+   *  new-note proposals and when the target can't be loaded/decrypted (the
+   *  editor still works; the diff is just unavailable). */
+  readonly targetBody: string | null;
   readonly index: number; // 0-based position in the pending queue
   readonly total: number;
   readonly prevId: string | null;
@@ -63,11 +79,35 @@ async function loadForReview(proposalId: string): Promise<LoadState> {
     kind: "ok",
     item,
     initialBody: wc?.body ?? item.body,
+    targetBody: await loadTargetBody(item.proposal.target_note_id, key),
     index,
     total: items.length,
     prevId: items[index - 1]?.proposal.proposal_id ?? null,
     nextId: items[index + 1]?.proposal.proposal_id ?? null,
   };
+}
+
+/**
+ * Decrypt the current body of an edit proposal's target note, to diff the
+ * proposal against. Returns null for new-note proposals or when the target
+ * can't be loaded/decrypted — the editor degrades to no suggestion marks
+ * rather than failing the whole surface.
+ */
+async function loadTargetBody(
+  targetNoteId: string | null,
+  key: Uint8Array,
+): Promise<string | null> {
+  if (targetNoteId === null) return null;
+  try {
+    const snapshot = await api.notes.get(targetNoteId);
+    // Guard against a server returning a different note under the requested id;
+    // the AD below would otherwise verify against the server-supplied note_id.
+    if (snapshot.note_id !== targetNoteId) return null;
+    const ad = adForSnapshot(snapshot.note_id, snapshot.snapshot_id);
+    return textDecoder.decode(decryptEnvelope(snapshot.ciphertext, key, ad));
+  } catch {
+    return null;
+  }
 }
 
 export function ReviewEditorPanel(props: Props) {
@@ -143,8 +183,23 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   const [error, setError] = createSignal<string | null>(null);
 
   // Latest edited markdown — seeded from the working copy / proposal body and
-  // updated on every editor change. Accept materialises this.
-  let currentBody = props.loaded.initialBody;
+  // updated on every editor change. Accept materialises this; the Changes view
+  // diffs it against the target body, so it's a signal (reactive).
+  const [body, setBody] = createSignal(props.loaded.initialBody);
+
+  // Suggestion-mark diff is only available for edit proposals (a new note has
+  // nothing to diff against). Changes view is the default for edits so the user
+  // sees what the proposal changes first; new notes open straight in the editor.
+  const canDiff = props.loaded.targetBody !== null;
+  const [view, setView] = createSignal<"changes" | "result">(canDiff ? "changes" : "result");
+  // Only diff while the Changes view is actually showing. The memo depends on
+  // body() (every keystroke); gating on view() keeps typing in Result free and
+  // recomputes the moment the user flips to Changes (with the latest body).
+  const segments = createMemo(() =>
+    view() === "changes" && props.loaded.targetBody !== null
+      ? diffInline(props.loaded.targetBody, body())
+      : [],
+  );
 
   // Debounced, serialised persistence to the working-copy store. Per the
   // store's contract each write awaits the previous one so an older debounce
@@ -180,7 +235,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   }
 
   function onBodyChange(markdown: string): void {
-    currentBody = markdown;
+    setBody(markdown);
     setError(null);
     scheduleSave(markdown);
   }
@@ -193,7 +248,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       clearTimeout(saveTimer);
       saveTimer = null;
     }
-    if (dirty && !resolving) persist(currentBody);
+    if (dirty && !resolving) persist(body());
   });
 
   /**
@@ -231,7 +286,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       return;
     }
     void resolveWith(async () => {
-      await acceptProposal({ ...props.loaded.item, body: currentBody }, key);
+      await acceptProposal({ ...props.loaded.item, body: body() }, key);
     }).catch((err) => {
       setError(
         err instanceof ApiErrorResponse && err.code === "conflict"
@@ -295,6 +350,26 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           </span>
         </span>
         <span class="flex-1" />
+        <Show when={canDiff}>
+          <div class="inline-flex border border-hairline-2 rounded-md p-0.5">
+            <button
+              type="button"
+              aria-pressed={view() === "changes"}
+              onClick={() => setView("changes")}
+              class="font-sans text-[12px] px-2.5 py-1 rounded-sm border-none cursor-pointer bg-transparent text-fg-secondary aria-pressed:bg-accent-soft aria-pressed:text-accent-text"
+            >
+              Changes
+            </button>
+            <button
+              type="button"
+              aria-pressed={view() === "result"}
+              onClick={() => setView("result")}
+              class="font-sans text-[12px] px-2.5 py-1 rounded-sm border-none cursor-pointer bg-transparent text-fg-secondary aria-pressed:bg-accent-soft aria-pressed:text-accent-text"
+            >
+              Result
+            </button>
+          </div>
+        </Show>
         <Button variant="ghost" size="sm" disabled={busy()} onClick={() => void onDiscard()}>
           Discard
         </Button>
@@ -313,12 +388,20 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
         </p>
       </Show>
 
-      <div class="flex-1 min-h-0">
-        <ReviewEditor
-          initialBody={props.loaded.initialBody}
-          onChange={onBodyChange}
-          meta={meta()}
-        />
+      {/* The editor stays mounted across the toggle (hidden, not unmounted) so
+          switching to Changes and back never loses in-progress edits or editor
+          state. The Changes view is a read-only render derived from `body()`. */}
+      <div class="flex-1 min-h-0 relative">
+        <div class="h-full" classList={{ hidden: view() === "changes" }}>
+          <ReviewEditor
+            initialBody={props.loaded.initialBody}
+            onChange={onBodyChange}
+            meta={meta()}
+          />
+        </div>
+        <Show when={view() === "changes"}>
+          <SuggestionView segments={segments()} meta={meta()} />
+        </Show>
       </div>
     </div>
   );
