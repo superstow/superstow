@@ -1,5 +1,5 @@
-import { createEffect, createMemo, createSignal, For, type JSX, Show } from "solid-js";
-import { FieldControl } from "@/components/notes/frontmatter-fields";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { type FieldRowIssue, SchemaFieldRow } from "@/components/notes/frontmatter-fields";
 import { FormDisclosure } from "@/components/primitives/FormDisclosure";
 import { FormInput, FormRow, FormSelect } from "@/components/primitives/FormRow";
 import { RightPane } from "@/components/primitives/RightPane";
@@ -74,6 +74,11 @@ export function NoteRightPane(props: Props) {
   });
   const warningFor = (key: string): SchemaIssue | undefined =>
     warnings().find((w) => w.key === key);
+  // Drafting issues are advisory → always amber, never severity-coloured.
+  const draftingIssue = (key: string): FieldRowIssue | undefined => {
+    const w = warningFor(key);
+    return w ? { message: w.message, tone: "warning", testId: `field-warning-${key}` } : undefined;
+  };
 
   const legacyKeys = createMemo<ReadonlyArray<string>>(() =>
     Object.keys(readLegacy(props.frontmatter)),
@@ -131,10 +136,10 @@ export function NoteRightPane(props: Props) {
       {/* ── required fields ── */}
       <For each={requiredFields()}>
         {(field) => (
-          <FieldRow
+          <SchemaFieldRow
             field={field}
             value={props.frontmatter[field.key]}
-            warning={warningFor(field.key)}
+            issue={draftingIssue(field.key)}
             required
             onChange={(v) => setField(field.key, v)}
           />
@@ -150,10 +155,10 @@ export function NoteRightPane(props: Props) {
         >
           <For each={optionalFields()}>
             {(field) => (
-              <FieldRow
+              <SchemaFieldRow
                 field={field}
                 value={props.frontmatter[field.key]}
-                warning={warningFor(field.key)}
+                issue={draftingIssue(field.key)}
                 onChange={(v) => setField(field.key, v)}
               />
             )}
@@ -183,33 +188,5 @@ export function NoteRightPane(props: Props) {
         </p>
       </Show>
     </RightPane>
-  );
-}
-
-/* ─── A labelled field row with an inline warning ─── */
-
-function FieldRow(props: {
-  field: FrontmatterField;
-  value: FrontmatterValue | undefined;
-  warning: SchemaIssue | undefined;
-  required?: boolean;
-  onChange: (v: FrontmatterValue) => void;
-}): JSX.Element {
-  return (
-    <>
-      <FormRow label={props.field.label} required={props.required}>
-        <FieldControl field={props.field} value={props.value} onChange={props.onChange} />
-      </FormRow>
-      <Show when={props.warning}>
-        {(w) => (
-          <p
-            class="px-3 pb-1 -mt-1 font-sans text-caption text-warning"
-            data-testid={`field-warning-${props.field.key}`}
-          >
-            {w().message}
-          </p>
-        )}
-      </Show>
-    </>
   );
 }

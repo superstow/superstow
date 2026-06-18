@@ -1,7 +1,50 @@
 import { type JSX, Show } from "solid-js";
-import { FormInput, FormSelect } from "@/components/primitives/FormRow";
+import { FormInput, FormRow, FormSelect } from "@/components/primitives/FormRow";
 import type { FrontmatterValue } from "@/lib/api/types";
 import { coerceFieldValue, displayFieldValue, type FrontmatterField } from "@/lib/notes/schemas";
+
+/** Inline issue/warning to render under a field row. The caller decides tone
+ *  and testid so drafting (advisory amber) and review (severity-coloured) can
+ *  share the row without coupling their presentation. */
+export type FieldRowIssue = {
+  readonly message: string;
+  readonly tone: "danger" | "warning";
+  readonly testId: string;
+};
+
+/**
+ * A labelled schema field (label + control) with an optional inline issue
+ * beneath it. Shared by the drafting right-pane and the review frontmatter rail.
+ */
+export function SchemaFieldRow(props: {
+  field: FrontmatterField;
+  value: FrontmatterValue | undefined;
+  required?: boolean;
+  onChange: (v: FrontmatterValue) => void;
+  issue?: FieldRowIssue;
+}): JSX.Element {
+  return (
+    <>
+      <FormRow label={props.field.label} required={props.required}>
+        <FieldControl field={props.field} value={props.value} onChange={props.onChange} />
+      </FormRow>
+      <Show when={props.issue}>
+        {(iss) => (
+          <p
+            class="px-3 pb-1 -mt-1 font-sans text-caption"
+            classList={{
+              "text-danger": iss().tone === "danger",
+              "text-warning": iss().tone === "warning",
+            }}
+            data-testid={iss().testId}
+          >
+            {iss().message}
+          </p>
+        )}
+      </Show>
+    </>
+  );
+}
 
 /**
  * Schema-field input control, dispatching on the field's kind. Shared by the

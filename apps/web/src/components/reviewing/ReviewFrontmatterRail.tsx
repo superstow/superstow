@@ -1,5 +1,5 @@
-import { createMemo, For, Show } from "solid-js";
-import { FieldControl } from "@/components/notes/frontmatter-fields";
+import { createMemo, For } from "solid-js";
+import { type FieldRowIssue, SchemaFieldRow } from "@/components/notes/frontmatter-fields";
 import { FormInput, FormRow } from "@/components/primitives/FormRow";
 import { RightPane } from "@/components/primitives/RightPane";
 import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
@@ -25,10 +25,19 @@ export function ReviewFrontmatterRail(props: {
   const fields = createMemo<ReadonlyArray<FrontmatterField>>(
     () => types.schemaFor(props.type)?.fields ?? [],
   );
-  const issueFor = (key: string): SchemaIssue | undefined =>
-    props.issues.find((i) => i.key === key);
   const setField = (key: string, value: FrontmatterValue) =>
     props.onChange({ ...props.frontmatter, [key]: value });
+  // Review issues are severity-coloured (hard blocks accept).
+  const railIssue = (key: string): FieldRowIssue | undefined => {
+    const iss = props.issues.find((i) => i.key === key);
+    return iss
+      ? {
+          message: iss.message,
+          tone: iss.severity === "hard" ? "danger" : "warning",
+          testId: `review-field-issue-${key}`,
+        }
+      : undefined;
+  };
 
   return (
     <RightPane label="Frontmatter" onCollapse={props.onClose}>
@@ -37,29 +46,13 @@ export function ReviewFrontmatterRail(props: {
       </FormRow>
       <For each={fields()}>
         {(field) => (
-          <>
-            <FormRow label={field.label} required={field.required}>
-              <FieldControl
-                field={field}
-                value={props.frontmatter[field.key]}
-                onChange={(v) => setField(field.key, v)}
-              />
-            </FormRow>
-            <Show when={issueFor(field.key)}>
-              {(iss) => (
-                <p
-                  class="px-3 pb-1 -mt-1 font-sans text-caption"
-                  classList={{
-                    "text-danger": iss().severity === "hard",
-                    "text-warning": iss().severity === "soft",
-                  }}
-                  data-testid={`review-field-issue-${field.key}`}
-                >
-                  {iss().message}
-                </p>
-              )}
-            </Show>
-          </>
+          <SchemaFieldRow
+            field={field}
+            value={props.frontmatter[field.key]}
+            required={field.required}
+            issue={railIssue(field.key)}
+            onChange={(v) => setField(field.key, v)}
+          />
         )}
       </For>
     </RightPane>

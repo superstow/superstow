@@ -23,7 +23,7 @@ import { createTypeRegistry } from "@/lib/notes/registry";
 import { refetchNotes } from "@/lib/notes/store";
 import { acceptProposal } from "@/lib/proposals/materialize";
 import { deleteWorkingCopy, loadWorkingCopy, saveWorkingCopy } from "@/lib/reviewing/working-copy";
-import { type DecryptedProposal, projectProposals } from "./proposal-data";
+import { type DecryptedProposal, projectProposals, schemaForProposal } from "./proposal-data";
 import { ReviewEditor } from "./ReviewEditor";
 import { ReviewFrontmatterRail } from "./ReviewFrontmatterRail";
 import { SchemaIssuesChip } from "./SchemaIssuesChip";
@@ -284,13 +284,14 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   const registry = createTypeRegistry();
   const schema = createMemo(() => {
     const proposal = props.loaded.item.proposal;
-    // Until the reviewer edits the frontmatter, trust the server's verdict.
-    if (!frontmatterEdited() && proposal.schema_status) {
-      return { schema_status: proposal.schema_status, issues: proposal.issues ?? [] };
-    }
-    return proposal.type
-      ? validateNote(proposal.type, frontmatter(), { schemaFor: registry.schemaFor })
-      : undefined;
+    const resolver = { schemaFor: registry.schemaFor };
+    // Once edited, recompute client-side over the live frontmatter; until then
+    // defer to schemaForProposal (prefers the validated server verdict).
+    return frontmatterEdited()
+      ? proposal.type
+        ? validateNote(proposal.type, frontmatter(), resolver)
+        : undefined
+      : schemaForProposal(proposal, resolver);
   });
 
   // Suggestion-mark diff is only available for edit proposals (a new note has

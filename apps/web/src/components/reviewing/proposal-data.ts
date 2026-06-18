@@ -16,9 +16,16 @@ import {
 } from "@/lib/crypto";
 import {
   type SchemaResolver,
+  type SchemaStatus,
   type SchemaValidation,
   validateNote,
 } from "@/lib/notes/frontmatter-validate";
+
+/** Runtime guard: the wire `schema_status` is a free string, so don't trust it
+ *  blindly (a corrupt/out-of-band value must not pass as a valid verdict). */
+function isSchemaStatus(s: unknown): s is SchemaStatus {
+  return s === "clean" || s === "soft" || s === "hard";
+}
 
 const textDecoder = new TextDecoder();
 
@@ -75,9 +82,9 @@ export function schemaForProposal(
   proposal: Proposal,
   resolver: SchemaResolver,
 ): SchemaValidation | undefined {
-  // Prefer the authoritative server verdict when present; fall back to a
-  // client-side recompute (older rows, or the mock without a server validator).
-  if (proposal.schema_status) {
+  // Prefer the authoritative server verdict when it's a valid status; fall back
+  // to a client recompute (older rows, the mock, or a corrupt wire value).
+  if (isSchemaStatus(proposal.schema_status)) {
     return { schema_status: proposal.schema_status, issues: proposal.issues ?? [] };
   }
   return proposal.type
