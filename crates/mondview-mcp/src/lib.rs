@@ -289,13 +289,21 @@ fn tools_schema() -> Value {
     json!([
         {
             "name": "list_notes",
-            "description": "List all notes for the authenticated account.",
+            "description": "List notes for the authenticated account, optionally filtered by project or path prefix.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "include_deleted": {
                         "type": "boolean",
                         "description": "Include soft-deleted notes. Defaults to false."
+                    },
+                    "project": {
+                        "type": "string",
+                        "description": "Only notes whose project is this project note's id."
+                    },
+                    "path_prefix": {
+                        "type": "string",
+                        "description": "Only notes at this path or under it (prefix/...)."
                     }
                 }
             }

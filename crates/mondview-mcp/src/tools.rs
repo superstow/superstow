@@ -41,7 +41,18 @@ pub async fn list_notes(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let rows = notes::list_for_account(db, account_id, include_deleted)
+    // Optional server-side filters over routing-visible columns (no decryption):
+    // `project` matches frontmatter.project exactly; `path_prefix` scopes by folder.
+    let project = args
+        .get("project")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let path_prefix = args
+        .get("path_prefix")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+
+    let rows = notes::list_filtered(db, account_id, include_deleted, project, path_prefix)
         .await
         .map_err(|_| (-32000i32, "database error".to_string()))?;
 
@@ -831,6 +842,49 @@ mod propose_tests {
             .await
             .unwrap();
         assert_eq!(response_text(&res2)["schema_status"], "clean");
+    }
+
+    #[tokio::test]
+    async fn list_notes_filters_by_project_and_path() {
+        let (db, _key, _publisher) = harness().await;
+        let mk = |id: &str, path: &str, project: &str| mondview_db::notes::NoteRow {
+            note_id: id.into(),
+            account_id: "ACRN-T".into(),
+            note_type: NoteType::new("capture"),
+            title_ciphertext: String::new(),
+            path: Some(path.into()),
+            frontmatter: json!({ "project": project }).to_string(),
+            structure: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            deleted_at: None,
+        };
+        mondview_db::notes::insert(&db, &mk("n-a", "projects/alpha/x", "proj-1"))
+            .await
+            .unwrap();
+        mondview_db::notes::insert(&db, &mk("n-b", "inbox/y", "proj-2"))
+            .await
+            .unwrap();
+
+        let ids = |res: &Value| -> Vec<String> {
+            let text = res["content"][0]["text"].as_str().unwrap();
+            let arr: Value = serde_json::from_str(text).unwrap();
+            arr.as_array()
+                .unwrap()
+                .iter()
+                .map(|n| n["note_id"].as_str().unwrap().to_string())
+                .collect()
+        };
+
+        let by_project = list_notes(&db, "ACRN-T", &json!({ "project": "proj-1" }))
+            .await
+            .unwrap();
+        assert_eq!(ids(&by_project), vec!["n-a"]);
+
+        let by_path = list_notes(&db, "ACRN-T", &json!({ "path_prefix": "inbox" }))
+            .await
+            .unwrap();
+        assert_eq!(ids(&by_path), vec!["n-b"]);
     }
 
     #[tokio::test]

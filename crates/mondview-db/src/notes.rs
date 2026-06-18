@@ -81,6 +81,49 @@ pub async fn list_for_account(
     Ok(rows)
 }
 
+/// List notes for an account, optionally filtered by `project` (an exact match
+/// on the routing-visible `frontmatter.project` value) and/or `path_prefix` (the
+/// note's path equals the prefix or sits under it as `prefix/...`). Both filters
+/// run server-side on plaintext columns — no decryption. Always account-scoped.
+pub async fn list_filtered(
+    pool: &DbPool,
+    account_id: &str,
+    include_deleted: bool,
+    project: Option<&str>,
+    path_prefix: Option<&str>,
+) -> Result<Vec<NoteRow>, DbError> {
+    let mut sql = String::from("SELECT * FROM notes WHERE account_id = ?");
+    if !include_deleted {
+        sql.push_str(" AND deleted_at IS NULL");
+    }
+    if project.is_some() {
+        // Guard json_extract with json_valid so one malformed-frontmatter row
+        // can't error the whole read query (defensive — writes enforce valid JSON).
+        sql.push_str(
+            " AND iif(json_valid(frontmatter), json_extract(frontmatter, '$.project'), NULL) = ?",
+        );
+    }
+    // Boundary-aware prefix via substr (not LIKE — paths may contain `_`/`%`,
+    // which LIKE would treat as wildcards).
+    if path_prefix.is_some() {
+        sql.push_str(" AND (path = ? OR substr(path, 1, length(?) + 1) = ? || '/')");
+    }
+    sql.push_str(" ORDER BY updated_at DESC");
+
+    let mut q = sqlx::query_as::<_, NoteRow>(&sql).bind(account_id);
+    if let Some(p) = project {
+        q = q.bind(p.to_string());
+    }
+    if let Some(prefix) = path_prefix {
+        q = q
+            .bind(prefix.to_string())
+            .bind(prefix.to_string())
+            .bind(prefix.to_string());
+    }
+    let rows = q.fetch_all(pool).await?;
+    Ok(rows)
+}
+
 /// Soft-delete a note belonging to `account_id`. Bumps `updated_at` so
 /// clients doing incremental "what changed since T" sync see the
 /// tombstone. Returns `true` if a matching row was modified.
@@ -378,6 +421,65 @@ pub(crate) mod tests {
             .await
             .unwrap();
         pool
+    }
+
+    #[tokio::test]
+    async fn list_filtered_by_project_and_path() {
+        let pool = pool_with_account("ACRN-FILT").await;
+        let mk = |id: &str, path: &str, project: &str| {
+            let mut n = note_sample(id, "ACRN-FILT");
+            n.path = Some(path.into());
+            n.frontmatter = format!(r#"{{"project":"{project}"}}"#);
+            n
+        };
+        insert(&pool, &mk("n1", "projects/alpha/a", "proj-1"))
+            .await
+            .unwrap();
+        insert(&pool, &mk("n2", "projects/alpha/b", "proj-2"))
+            .await
+            .unwrap();
+        insert(&pool, &mk("n3", "projects/beta/c", "proj-1"))
+            .await
+            .unwrap();
+        insert(&pool, &mk("n5", "projects/alphabet/d", "proj-9"))
+            .await
+            .unwrap();
+
+        let ids = |rows: &[NoteRow]| {
+            let mut v: Vec<String> = rows.iter().map(|r| r.note_id.clone()).collect();
+            v.sort();
+            v
+        };
+
+        // By project.
+        let by_proj = list_filtered(&pool, "ACRN-FILT", false, Some("proj-1"), None)
+            .await
+            .unwrap();
+        assert_eq!(ids(&by_proj), vec!["n1", "n3"]);
+
+        // By path prefix — boundary-aware: "projects/alpha" excludes "projects/alphabet".
+        let by_path = list_filtered(&pool, "ACRN-FILT", false, None, Some("projects/alpha"))
+            .await
+            .unwrap();
+        assert_eq!(ids(&by_path), vec!["n1", "n2"]);
+
+        // Combined: proj-1 under projects/alpha → only n1.
+        let both = list_filtered(
+            &pool,
+            "ACRN-FILT",
+            false,
+            Some("proj-1"),
+            Some("projects/alpha"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(&both), vec!["n1"]);
+
+        // No filters → all four.
+        let all = list_filtered(&pool, "ACRN-FILT", false, None, None)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 4);
     }
 
     #[tokio::test]
