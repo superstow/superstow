@@ -264,6 +264,9 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   const [frontmatter, setFrontmatter] = createSignal<Frontmatter>(props.loaded.initialFrontmatter);
   // Whether the frontmatter edit rail is open.
   const [editing, setEditing] = createSignal(false);
+  // Set once the user has acknowledged unresolved hard schema issues, so a
+  // second Accept click goes through. Reset whenever the frontmatter changes.
+  const [confirmHard, setConfirmHard] = createSignal(false);
 
   // Live schema status of the proposed type + (possibly edited) frontmatter.
   // New-note proposals only — an edit's type lives on the target note. Recomputes
@@ -342,12 +345,14 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     const current = schema();
     if (!current) return;
     setFrontmatter((f) => applyNormalise(f, current.issues));
+    setConfirmHard(false);
     setError(null);
     scheduleSave();
   }
 
   function onFrontmatterChange(next: Frontmatter): void {
     setFrontmatter(next);
+    setConfirmHard(false);
     setError(null);
     scheduleSave();
   }
@@ -397,6 +402,16 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     const key = getContentKey();
     if (!key) {
       props.onUnauthorized?.();
+      return;
+    }
+    // Soft-block: an unresolved HARD schema issue takes one extra confirm. Soft
+    // issues never block. Fixing the frontmatter (edit / auto-normalise) resets
+    // the acknowledgement. Validates the live working-copy state, not the wire.
+    if (schema()?.schema_status === "hard" && !confirmHard()) {
+      setConfirmHard(true);
+      setError(
+        "This note has unresolved schema issues. Fix them above, or click Accept again to accept as-is.",
+      );
       return;
     }
     const m = merge();
@@ -570,7 +585,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
         </Button>
         <Button variant="primary" size="sm" disabled={busy()} onClick={() => void onAccept()}>
           <span aria-hidden="true" class="i-lucide-check icon-sm mr-1.5" />
-          Accept
+          {confirmHard() ? "Accept anyway" : "Accept"}
         </Button>
       </div>
 

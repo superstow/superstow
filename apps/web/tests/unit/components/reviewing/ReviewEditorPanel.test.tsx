@@ -378,4 +378,75 @@ describe("ReviewEditorPanel — schema actions", () => {
     // reference declares a `source` field; the rail renders its control.
     await waitFor(() => expect(screen.getByTestId("field-source")).toBeInTheDocument());
   });
+
+  it("soft-blocks accept on an unresolved hard issue until a second confirm", async () => {
+    await setSeedKey();
+    // tags must be a list → a string value is a wrong_type HARD issue.
+    await saveWorkingCopy({
+      proposalId: "prop-002",
+      body: "draft body",
+      frontmatter: { tags: "notalist" },
+      path: null,
+      updatedAt: 1,
+    });
+    renderAt("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    // First Accept: blocked. No navigation; the button re-labels to confirm.
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/unresolved schema issues/i);
+    expect(screen.queryByTestId("queue-sentinel")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Accept anyway/ })).toBeInTheDocument();
+
+    // Second Accept: goes through.
+    fireEvent.click(screen.getByRole("button", { name: /Accept anyway/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+  });
+
+  it("re-arms the block when frontmatter changes after a confirm", async () => {
+    await setSeedKey();
+    await saveWorkingCopy({
+      proposalId: "prop-002",
+      body: "draft body",
+      frontmatter: { tags: "notalist" }, // wrong_type hard
+      path: null,
+      updatedAt: 1,
+    });
+    renderAt("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    // Acknowledge once → button becomes "Accept anyway".
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    expect(screen.getByRole("button", { name: /Accept anyway/ })).toBeInTheDocument();
+
+    // Edit a frontmatter field (tags still wrong) → the ack is reset.
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    const source = await screen.findByTestId("field-source");
+    fireEvent.input(source, { target: { value: "https://x.test" } });
+    // The button reverts to "Accept", and clicking it blocks again (still hard).
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    expect(screen.queryByTestId("queue-sentinel")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Accept anyway/ })).toBeInTheDocument();
+  });
+
+  it("does not block accept on soft-only issues", async () => {
+    await setSeedKey();
+    await saveWorkingCopy({
+      proposalId: "prop-002",
+      body: "draft body",
+      frontmatter: { foo: "bar" }, // unknown field → soft
+      path: null,
+      updatedAt: 1,
+    });
+    renderAt("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Accept/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+  });
 });
