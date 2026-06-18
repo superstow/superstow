@@ -9,10 +9,11 @@
  * where the note is updated but the proposal is still pending.
  *
  * New note (target_note_id null) — the client mints note_id + snapshot_id so
- * the AD can be formed before the create call, creates the note, then marks the
- * proposal accepted. These are two calls; if the accept fails after the create,
- * the freshly created note is rolled back (purged) rather than left orphaned in
- * the vault next to a still-pending proposal.
+ * the AD can be formed before the create call, creates the note with the
+ * proposed `type`, sets the proposed frontmatter (if any), then marks the
+ * proposal accepted. If any step after the create fails, the freshly created
+ * note is rolled back (purged) rather than left orphaned in the vault next to a
+ * still-pending proposal.
  */
 
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
@@ -71,9 +72,11 @@ export async function acceptProposal(
     contentKey,
     adForSnapshot(noteId, snapshotId),
   );
+  // Honour the agent's proposed type (the triage gate validated it); fall back
+  // to capture when none was proposed.
   await api.notes.create({
     note_id: noteId,
-    type: "capture",
+    type: proposal.type ?? "capture",
     initial_snapshot: {
       snapshot_id: snapshotId,
       ciphertext,
@@ -83,12 +86,16 @@ export async function acceptProposal(
     },
     initial_ops: [],
   });
+  // From here the note exists; set frontmatter then accept, rolling the note
+  // back on any failure so a half-applied accept can't strand it.
   try {
+    const fm = proposal.frontmatter;
+    if (fm && Object.keys(fm).length > 0) {
+      await api.notes.updateMetadata(noteId, { frontmatter: fm });
+    }
     await api.proposals.accept(proposal.proposal_id, {});
   } catch (err) {
-    // Acceptance failed after the note was created. Roll the note back so a
-    // failed accept doesn't strand an orphan note beside a still-pending
-    // proposal. Best-effort: if the purge itself fails, the accept error is
+    // Best-effort rollback: if the purge itself fails, the original error is
     // still the one worth surfacing.
     try {
       await api.notes.purge(noteId);
