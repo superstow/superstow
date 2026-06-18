@@ -556,7 +556,11 @@ async fn propose_new_note_in_trusted_folder_auto_accepts() {
                     "arguments": {
                         "body": "streamed capture body",
                         "path": "captures/2026-06",
-                        "type": "capture"
+                        "type": "capture",
+                        // capture requires `date`; a schema-clean proposal is a
+                        // prerequisite for auto-accept (a hard issue falls back
+                        // to pending — see the schema-validation gate).
+                        "frontmatter": { "date": "2026-06-16" }
                     }
                 }),
             ),
