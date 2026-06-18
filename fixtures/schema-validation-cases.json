@@ -1,0 +1,98 @@
+{
+  "_comment": "Shared schema-validation corpus. Both the TS validator (apps/web validateNote) and the Rust validator (mondview-mcp schema_validate) load this and must agree on schema_status + per-issue {key,kind,severity}. Cases use built-in note types only (capture/decision/project/reference) so they need no user-defined note-type notes. Add a case here first when changing classification.",
+  "cases": [
+    {
+      "name": "clean capture",
+      "type": "capture",
+      "frontmatter": { "date": "2026-01-01" },
+      "expect": { "schema_status": "clean", "issues": [] }
+    },
+    {
+      "name": "clean decision",
+      "type": "decision",
+      "frontmatter": { "status": "accepted", "date": "2026-01-01" },
+      "expect": { "schema_status": "clean", "issues": [] }
+    },
+    {
+      "name": "absent optional fields are clean (not empty_optional)",
+      "type": "capture",
+      "frontmatter": { "date": "2026-01-01", "tags": ["a"] },
+      "expect": { "schema_status": "clean", "issues": [] }
+    },
+    {
+      "name": "missing required field",
+      "type": "decision",
+      "frontmatter": { "date": "2026-01-01" },
+      "expect": {
+        "schema_status": "hard",
+        "issues": [{ "key": "status", "kind": "missing_required", "severity": "hard" }]
+      }
+    },
+    {
+      "name": "out of enum",
+      "type": "decision",
+      "frontmatter": { "status": "maybe", "date": "2026-01-01" },
+      "expect": {
+        "schema_status": "hard",
+        "issues": [
+          {
+            "key": "status",
+            "kind": "out_of_enum",
+            "severity": "hard",
+            "normalise": { "action": "clear", "key": "status" }
+          }
+        ]
+      }
+    },
+    {
+      "name": "wrong type for date",
+      "type": "decision",
+      "frontmatter": { "status": "accepted", "date": "not-a-date" },
+      "expect": {
+        "schema_status": "hard",
+        "issues": [{ "key": "date", "kind": "wrong_type", "severity": "hard" }]
+      }
+    },
+    {
+      "name": "unknown note type",
+      "type": "frobnicate",
+      "frontmatter": {},
+      "expect": {
+        "schema_status": "hard",
+        "issues": [{ "key": "type", "kind": "unknown_type", "severity": "hard" }]
+      }
+    },
+    {
+      "name": "unknown extra field",
+      "type": "capture",
+      "frontmatter": { "date": "2026-01-01", "foo": "bar" },
+      "expect": {
+        "schema_status": "soft",
+        "issues": [
+          {
+            "key": "foo",
+            "kind": "unknown_field",
+            "severity": "soft",
+            "normalise": { "action": "shelve_legacy", "key": "foo" }
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty optional field",
+      "type": "capture",
+      "frontmatter": { "date": "2026-01-01", "source": "" },
+      "expect": {
+        "schema_status": "soft",
+        "issues": [
+          {
+            "key": "source",
+            "kind": "empty_optional",
+            "severity": "soft",
+            "normalise": { "action": "clear", "key": "source" }
+          }
+        ]
+      }
+    }
+  ]
+}
