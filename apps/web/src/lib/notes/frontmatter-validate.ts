@@ -25,6 +25,7 @@ export type SchemaIssueKind =
   | "missing_required" // a required field has no value
   | "wrong_type" // a value doesn't match its field kind
   | "out_of_enum" // an enum value isn't in the allowed set
+  | "unknown_ref" // a ref value isn't an existing note of the target type
   | "unknown_field" // a frontmatter key the type's schema doesn't declare
   | "empty_optional" // an optional field is present but empty
   | "parse_error"; // frontmatter isn't a well-formed object (server/JSON path)
@@ -53,8 +54,13 @@ export type SchemaValidation = {
   readonly issues: ReadonlyArray<SchemaIssue>;
 };
 
-/** Minimal registry view the validator needs — resolve a type id to its schema. */
-export type SchemaResolver = { schemaFor: (type: string) => FrontmatterSchema | null };
+/** Minimal registry view the validator needs — resolve a type id to its schema,
+ *  and (for `ref` fields) the set of existing note ids of a target type. When
+ *  `refTargets` is absent, ref fields are shape-checked only (no instance check). */
+export type SchemaResolver = {
+  schemaFor: (type: string) => FrontmatterSchema | null;
+  refTargets?: (refType: string) => ReadonlySet<string>;
+};
 
 /** Type/enum check for a non-empty value. Returns the issue parts, or null. */
 function checkFieldType(
@@ -152,6 +158,17 @@ export function validateNote(
         message: t.message,
         ...(t.normalise ? { normalise: t.normalise } : {}),
       });
+    } else if (field.kind === "ref" && field.refType && registry.refTargets) {
+      // Instance check: the value must be an existing note of the target type.
+      if (!registry.refTargets(field.refType).has(String(value))) {
+        issues.push({
+          key: field.key,
+          kind: "unknown_ref",
+          severity: "hard",
+          message: `${field.label} must reference an existing ${field.refType}`,
+          normalise: { action: "clear", key: field.key },
+        });
+      }
     }
   }
 

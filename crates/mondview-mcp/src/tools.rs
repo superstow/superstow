@@ -216,6 +216,7 @@ pub async fn propose_note(
     // on the row and returned to the agent for self-correction.
     let validation = if target_note_id.is_none() {
         let registry = crate::schema_validate::load_registry(db, account_id).await;
+        let ref_targets = crate::schema_validate::load_ref_targets(db, account_id).await;
         let fm_value: Value = frontmatter_json
             .as_deref()
             .and_then(|s| serde_json::from_str(s).ok())
@@ -224,6 +225,7 @@ pub async fn propose_note(
             &new_note_type.0,
             &fm_value,
             &registry,
+            &ref_targets,
         ))
     } else {
         None
@@ -829,6 +831,57 @@ mod propose_tests {
             .await
             .unwrap();
         assert_eq!(response_text(&res2)["schema_status"], "clean");
+    }
+
+    #[tokio::test]
+    async fn validates_a_project_ref_against_existing_projects() {
+        let (db, key, publisher) = harness().await;
+        // Seed a real project note to reference.
+        mondview_db::notes::insert(
+            &db,
+            &mondview_db::notes::NoteRow {
+                note_id: "proj-real".into(),
+                account_id: "ACRN-T".into(),
+                note_type: NoteType::new("project"),
+                title_ciphertext: String::new(),
+                path: Some("projects/real".into()),
+                frontmatter: "{}".into(),
+                structure: None,
+                created_at: "2026-01-01T00:00:00Z".into(),
+                updated_at: "2026-01-01T00:00:00Z".into(),
+                deleted_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        // A decision referencing the real project → clean.
+        let good = json!({
+            "type": "decision",
+            "body": "b",
+            "frontmatter": { "status": "accepted", "date": "2026-01-01", "project": "proj-real" }
+        });
+        let r1 = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &good)
+            .await
+            .unwrap();
+        assert_eq!(response_text(&r1)["schema_status"], "clean");
+
+        // Referencing a non-existent project → hard unknown_ref.
+        let bad = json!({
+            "type": "decision",
+            "body": "b",
+            "frontmatter": { "status": "accepted", "date": "2026-01-01", "project": "ghost" }
+        });
+        let r2 = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &bad)
+            .await
+            .unwrap();
+        let parsed = response_text(&r2);
+        assert_eq!(parsed["schema_status"], "hard");
+        assert!(parsed["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["key"] == "project" && i["kind"] == "unknown_ref"));
     }
 
     #[tokio::test]

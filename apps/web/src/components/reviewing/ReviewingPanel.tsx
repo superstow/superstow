@@ -441,7 +441,10 @@ export function ReviewingPanel(props: Props) {
   // unknown-type false positive on user-defined types.
   const registry = createTypeRegistry();
   const visibleItems = createMemo(() => {
-    const items = attachSchema(resource() ?? [], { schemaFor: registry.schemaFor });
+    const items = attachSchema(resource() ?? [], {
+      schemaFor: registry.schemaFor,
+      refTargets: registry.refTargets,
+    });
     const unhidden = items.filter((item) => !hidden[item.proposal.proposal_id]);
     return applyFilters(unhidden, filter());
   });

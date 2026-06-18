@@ -8,7 +8,7 @@
 //! (fixtures/schema-validation-cases.json), exercised by both test suites. Any
 //! classification change must be made in the corpus first and pass both.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mondview_db::DbPool;
 use serde::Serialize;
@@ -27,6 +27,8 @@ pub enum FieldKind {
     Datetime,
     Enum,
     Tags,
+    /// A reference to a note of a constrained type (its value is a note id).
+    Ref,
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +39,8 @@ pub struct Field {
     pub required: bool,
     /// Allowed values for `Enum` fields; empty otherwise.
     pub options: Vec<String>,
+    /// The target note type for a `Ref` field (e.g. "project"); None otherwise.
+    pub ref_type: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +77,7 @@ pub enum IssueKind {
     MissingRequired,
     WrongType,
     OutOfEnum,
+    UnknownRef,
     UnknownField,
     EmptyOptional,
     ParseError,
@@ -279,12 +284,21 @@ fn check_field_type(field: &Field, v: &Value) -> Option<(IssueKind, String, Opti
                 ))
             }
         }
-        FieldKind::Text => None,
+        // Text has no structural constraint; Ref is instance-checked in
+        // validate_note (it needs the ref-targets set), not here.
+        FieldKind::Text | FieldKind::Ref => None,
     }
 }
 
-/// Validate a note's `type` + frontmatter against the registry. Pure.
-pub fn validate_note(note_type: &str, frontmatter: &Value, registry: &Registry) -> Validation {
+/// Validate a note's `type` + frontmatter against the registry, plus the set of
+/// valid ref targets per type (`refType -> note ids`) for `Ref` field instance
+/// checks. Pure.
+pub fn validate_note(
+    note_type: &str,
+    frontmatter: &Value,
+    registry: &Registry,
+    ref_targets: &HashMap<String, HashSet<String>>,
+) -> Validation {
     let Some(schema) = registry.get(note_type) else {
         return Validation {
             schema_status: SchemaStatus::Hard,
@@ -356,6 +370,27 @@ pub fn validate_note(note_type: &str, frontmatter: &Value, registry: &Registry) 
                         message,
                         normalise,
                     });
+                } else if field.kind == FieldKind::Ref {
+                    // Instance check: the value must be an existing note of the type.
+                    if let Some(ref_type) = &field.ref_type {
+                        let known = ref_targets
+                            .get(ref_type)
+                            .is_some_and(|ids| ids.contains(&value_to_string(v)));
+                        if !known {
+                            issues.push(Issue {
+                                key: field.key.clone(),
+                                kind: IssueKind::UnknownRef,
+                                severity: Severity::Hard,
+                                message: format!(
+                                    "{} must reference an existing {ref_type}",
+                                    field.label
+                                ),
+                                normalise: Some(Normalise::Clear {
+                                    key: field.key.clone(),
+                                }),
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -399,6 +434,19 @@ fn field(key: &str, kind: FieldKind, required: bool, options: &[&str]) -> Field 
         kind,
         required,
         options: options.iter().map(|s| s.to_string()).collect(),
+        ref_type: None,
+    }
+}
+
+/// A `Ref` field pointing at notes of `ref_type` (optional).
+fn ref_field(key: &str, ref_type: &str) -> Field {
+    Field {
+        key: key.to_string(),
+        label: key.to_string(),
+        kind: FieldKind::Ref,
+        required: false,
+        options: Vec::new(),
+        ref_type: Some(ref_type.to_string()),
     }
 }
 
@@ -412,6 +460,7 @@ pub fn builtin_registry() -> Registry {
         Schema {
             fields: vec![
                 field("date", Date, true, &[]),
+                ref_field("project", "project"),
                 field("tags", Tags, false, &[]),
                 field("source", Text, false, &[]),
             ],
@@ -429,7 +478,7 @@ pub fn builtin_registry() -> Registry {
                 ),
                 field("date", Date, true, &[]),
                 field("supersedes", Text, false, &[]),
-                field("project", Text, false, &[]),
+                ref_field("project", "project"),
                 field("tags", Tags, false, &[]),
             ],
         },
@@ -446,6 +495,7 @@ pub fn builtin_registry() -> Registry {
                 ),
                 field("started", Date, false, &[]),
                 field("ended", Date, false, &[]),
+                ref_field("parent", "project"),
                 field("tags", Tags, false, &[]),
             ],
         },
@@ -454,6 +504,7 @@ pub fn builtin_registry() -> Registry {
         "reference".to_string(),
         Schema {
             fields: vec![
+                ref_field("project", "project"),
                 field("tags", Tags, false, &[]),
                 field("source", Text, false, &[]),
             ],
@@ -538,6 +589,7 @@ fn parse_field(raw: &Value) -> Option<Field> {
             kind: FieldKind::Tags,
             required,
             options: Vec::new(),
+            ref_type: None,
         });
     }
 
@@ -558,6 +610,7 @@ fn parse_field(raw: &Value) -> Option<Field> {
         kind,
         required,
         options,
+        ref_type: None,
     })
 }
 
@@ -620,6 +673,22 @@ pub async fn load_registry(db: &DbPool, account_id: &str) -> Registry {
     registry
 }
 
+/// Valid ref targets for an account: `note type -> set of live note ids`. A
+/// `Ref` field's value must be a member of the set for its target type. Empty
+/// (no instance constraint) on a DB error.
+pub async fn load_ref_targets(db: &DbPool, account_id: &str) -> HashMap<String, HashSet<String>> {
+    let mut map: HashMap<String, HashSet<String>> = HashMap::new();
+    let Ok(notes) = mondview_db::notes::list_for_account(db, account_id, false).await else {
+        return map;
+    };
+    for note in &notes {
+        map.entry(note.note_type.0.clone())
+            .or_default()
+            .insert(note.note_id.clone());
+    }
+    map
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -629,6 +698,8 @@ mod tests {
     struct Corpus {
         #[serde(default)]
         types: Vec<CorpusType>,
+        #[serde(default)]
+        ref_targets: HashMap<String, Vec<String>>,
         cases: Vec<Case>,
     }
     #[derive(serde::Deserialize)]
@@ -676,9 +747,14 @@ mod tests {
             let (id, schema) = parse_type_note(&fm).expect("corpus type parses");
             registry.insert(id, schema);
         }
+        let ref_targets: HashMap<String, HashSet<String>> = corpus
+            .ref_targets
+            .iter()
+            .map(|(t, ids)| (t.clone(), ids.iter().cloned().collect()))
+            .collect();
 
         for case in &corpus.cases {
-            let result = validate_note(&case.note_type, &case.frontmatter, &registry);
+            let result = validate_note(&case.note_type, &case.frontmatter, &registry, &ref_targets);
 
             // Status parity.
             let status = serde_json::to_value(result.schema_status).unwrap();
@@ -748,6 +824,7 @@ mod tests {
             "meeting",
             &serde_json::json!({ "date": "2026-01-01", "status": "maybe" }),
             &reg,
+            &HashMap::new(),
         );
         assert_eq!(v.schema_status, SchemaStatus::Hard); // missing attendees + bad status
     }
@@ -799,6 +876,7 @@ mod tests {
                     kind: FieldKind::Datetime,
                     required: false,
                     options: vec![],
+                    ref_type: None,
                 }],
             },
         );
@@ -806,6 +884,7 @@ mod tests {
             "evt",
             &serde_json::json!({ "at": "123456789é0123456" }),
             &reg,
+            &HashMap::new(),
         );
         assert_eq!(v.schema_status, SchemaStatus::Hard); // wrong_type, not a crash
     }

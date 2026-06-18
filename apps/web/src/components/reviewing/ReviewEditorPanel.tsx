@@ -284,7 +284,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   const registry = createTypeRegistry();
   const schema = createMemo(() => {
     const proposal = props.loaded.item.proposal;
-    const resolver = { schemaFor: registry.schemaFor };
+    const resolver = { schemaFor: registry.schemaFor, refTargets: registry.refTargets };
     // Once edited, recompute client-side over the live frontmatter; until then
     // defer to schemaForProposal (prefers the validated server verdict).
     return frontmatterEdited()

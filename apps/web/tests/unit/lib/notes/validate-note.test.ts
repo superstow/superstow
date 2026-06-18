@@ -27,8 +27,17 @@ type CorpusCase = {
 };
 
 // Shared with the Rust validator (vitest cwd is apps/web → ../../fixtures).
-const corpus: { types?: CorpusType[]; cases: CorpusCase[] } = JSON.parse(
+const corpus: {
+  types?: CorpusType[];
+  ref_targets?: Record<string, string[]>;
+  cases: CorpusCase[];
+} = JSON.parse(
   readFileSync(resolve(process.cwd(), "../../fixtures/schema-validation-cases.json"), "utf8"),
+);
+
+// Valid ref targets per type, from the corpus (powers unknown_ref).
+const refTargetsByType = new Map<string, ReadonlySet<string>>(
+  Object.entries(corpus.ref_targets ?? {}).map(([t, ids]) => [t, new Set(ids)]),
 );
 
 // Build the registry the same way the app does — feed the corpus's custom type
@@ -46,7 +55,10 @@ const typeNotes: NoteMetadata[] = (corpus.types ?? []).map((t, i) => ({
   deleted_at: null,
 }));
 const registry = buildRegistry(typeNotes);
-const resolver: SchemaResolver = { schemaFor: (t) => registry.types.get(t) ?? null };
+const resolver: SchemaResolver = {
+  schemaFor: (t) => registry.types.get(t) ?? null,
+  refTargets: (rt) => refTargetsByType.get(rt) ?? new Set(),
+};
 
 /**
  * Compare issues as an order-independent set of {key,kind,severity,normalise} —

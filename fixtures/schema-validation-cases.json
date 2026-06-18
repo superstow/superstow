@@ -1,5 +1,6 @@
 {
   "_comment": "Shared schema-validation corpus. Both the TS validator (apps/web validateNote) and the Rust validator (mondview-mcp schema_validate) load this and must agree on schema_status + per-issue {key,kind,severity,normalise}. The `types` array defines custom note-type schemas (wire `fields` shape) that BOTH runtimes parse via their note-type parser (TS buildRegistry/parseField, Rust parse_type_note/parse_field) before validating the cases — so the parsers AND the integer/boolean/datetime/tags check arms (which no built-in exercises) are cross-pinned, not just the built-ins. Add a case (and any needed type) here first when changing classification.",
+  "ref_targets": { "project": ["proj-1", "proj-2"] },
   "types": [
     {
       "type_id": "event",
@@ -152,6 +153,44 @@
       "expect": {
         "schema_status": "hard",
         "issues": [{ "key": "labels", "kind": "wrong_type", "severity": "hard" }]
+      }
+    },
+    {
+      "name": "ref to an existing project is clean",
+      "type": "decision",
+      "frontmatter": { "status": "accepted", "date": "2026-01-01", "project": "proj-1" },
+      "expect": { "schema_status": "clean", "issues": [] }
+    },
+    {
+      "name": "ref to an unknown project is hard",
+      "type": "decision",
+      "frontmatter": { "status": "accepted", "date": "2026-01-01", "project": "ghost" },
+      "expect": {
+        "schema_status": "hard",
+        "issues": [
+          {
+            "key": "project",
+            "kind": "unknown_ref",
+            "severity": "hard",
+            "normalise": { "action": "clear", "key": "project" }
+          }
+        ]
+      }
+    },
+    {
+      "name": "an empty ref is empty_optional, not unknown_ref",
+      "type": "decision",
+      "frontmatter": { "status": "accepted", "date": "2026-01-01", "project": "" },
+      "expect": {
+        "schema_status": "soft",
+        "issues": [
+          {
+            "key": "project",
+            "kind": "empty_optional",
+            "severity": "soft",
+            "normalise": { "action": "clear", "key": "project" }
+          }
+        ]
       }
     }
   ]

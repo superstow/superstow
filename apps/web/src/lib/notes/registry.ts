@@ -391,6 +391,9 @@ export type TypeRegistryAccessor = {
   readonly notes: () => ReadonlyArray<NoteMetadata>;
   /** `type_id → note_id` for the backing `note-type` notes (most-recent wins). */
   readonly noteIdForType: (typeId: string) => string | null;
+  /** The set of live note ids of a given type — the valid targets for a `ref`
+   *  field of that type (powers `unknown_ref` validation). */
+  readonly refTargets: (refType: string) => ReadonlySet<string>;
 };
 
 /**
@@ -440,11 +443,28 @@ export function createTypeRegistry(): TypeRegistryAccessor {
     return flat;
   });
 
+  // type → set of live note ids, the valid targets for a ref of that type.
+  const refTargetsByType = createMemo<ReadonlyMap<string, ReadonlySet<string>>>(() => {
+    const map = new Map<string, Set<string>>();
+    for (const note of store.liveNotes()) {
+      let set = map.get(note.type);
+      if (!set) {
+        set = new Set();
+        map.set(note.type, set);
+      }
+      set.add(note.note_id);
+    }
+    return map;
+  });
+
   return {
     registry,
     schemaFor,
     userFacingTypes: () => userFacingTypes(),
     notes: () => store.liveNotes(),
     noteIdForType: (typeId: string) => typeNoteIds().get(typeId) ?? null,
+    refTargets: (refType: string) => refTargetsByType().get(refType) ?? EMPTY_REF_SET,
   };
 }
+
+const EMPTY_REF_SET: ReadonlySet<string> = new Set();
