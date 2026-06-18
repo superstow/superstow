@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod schema_validate;
 pub mod sections;
 pub mod tools;
 
