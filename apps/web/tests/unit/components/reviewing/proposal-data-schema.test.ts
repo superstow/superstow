@@ -47,6 +47,21 @@ describe("schemaForProposal", () => {
     );
     expect(s?.schema_status).toBe("clean");
   });
+
+  it("prefers the server verdict over a client recompute when present", () => {
+    // The frontmatter looks clean, but the server said hard — trust the server.
+    const s = schemaForProposal(
+      prop({
+        type: "capture",
+        frontmatter: { date: "2026-01-01" },
+        schema_status: "hard",
+        issues: [{ key: "date", kind: "wrong_type", severity: "hard", message: "x" }],
+      }),
+      resolver,
+    );
+    expect(s?.schema_status).toBe("hard");
+    expect(s?.issues).toHaveLength(1);
+  });
 });
 
 describe("projectProposals schema attachment", () => {

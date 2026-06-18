@@ -9,6 +9,11 @@
  * internal TS-only types. JSON keys match the field names exactly.
  */
 
+// Type-only (erased at runtime, so the validator→types cycle is harmless):
+// reuse the validator's issue/status types as the single source of truth for
+// the schema fields the server now sends on a proposal.
+import type { SchemaIssue, SchemaStatus } from "@/lib/notes/frontmatter-validate";
+
 /* ─────────────────────── Account & session ─────────────────────── */
 
 export type AccountStatus = "active" | "lapsed" | "closed_pending" | "closed";
@@ -276,6 +281,13 @@ export type Proposal = {
   readonly type?: string;
   /** The agent's proposed frontmatter. Absent when none was supplied. */
   readonly frontmatter?: Frontmatter;
+  /**
+   * Server-computed schema verdict (new-note proposals). The review surface
+   * prefers this over its client-side recompute. Absent when not validated.
+   */
+  readonly schema_status?: SchemaStatus;
+  /** The schema issues behind `schema_status`. Absent when not validated. */
+  readonly issues?: ReadonlyArray<SchemaIssue>;
 };
 
 export type ProposalAcceptRequest = {

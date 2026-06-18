@@ -270,8 +270,13 @@ pub async fn propose_note(
     };
 
     // Decide auto-accept: the folder is trusted AND the pairing is under its
-    // rolling-hour budget. Either failing falls the proposal back to the
-    // normal pending review queue.
+    // rolling-hour budget AND the proposal has no hard schema issue. Any failing
+    // falls the proposal back to the normal pending review queue — a hard
+    // new-note violation is never committed unreviewed (the user resolves it in
+    // triage). Edits aren't schema-validated here, so they're unaffected.
+    let has_hard_issue = validation
+        .as_ref()
+        .is_some_and(|v| v.schema_status == crate::schema_validate::SchemaStatus::Hard);
     let folder_trusted =
         folder_settings::is_path_trusted(db, account_id, effective_path.as_deref())
             .await
@@ -287,7 +292,7 @@ pub async fn propose_note(
     } else {
         false
     };
-    let auto_accept = folder_trusted && under_budget;
+    let auto_accept = folder_trusted && under_budget && !has_hard_issue;
 
     if auto_accept {
         return auto_accept_proposal(
@@ -700,6 +705,65 @@ mod propose_tests {
             .await
             .unwrap();
         assert_eq!(response_text(&res)["schema_status"], "clean");
+    }
+
+    #[tokio::test]
+    async fn hard_invalid_into_trusted_folder_falls_back_to_pending() {
+        let (db, key, publisher) = harness().await;
+        mondview_db::folder_settings::upsert(
+            &db,
+            "ACRN-T",
+            "captures",
+            true,
+            "2026-01-01T00:00:00Z",
+        )
+        .await
+        .unwrap();
+        // A decision missing its required `status` is hard → must not auto-accept.
+        let args = json!({
+            "type": "decision",
+            "path": "captures/x.md",
+            "body": "b",
+            "frontmatter": { "date": "2026-01-01" }
+        });
+        let res = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &args)
+            .await
+            .unwrap();
+
+        assert_eq!(response_text(&res)["status"], "pending");
+        assert!(res.get("auto_accepted").and_then(Value::as_bool) != Some(true));
+        let pid = res["proposal_id"].as_str().unwrap();
+        let row = mondview_db::proposals::get_by_id(&db, pid, "ACRN-T")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.status, mondview_db::ProposalStatus::Pending);
+        assert!(!row.auto_accepted);
+    }
+
+    #[tokio::test]
+    async fn clean_into_trusted_folder_auto_accepts() {
+        let (db, key, publisher) = harness().await;
+        mondview_db::folder_settings::upsert(
+            &db,
+            "ACRN-T",
+            "captures",
+            true,
+            "2026-01-01T00:00:00Z",
+        )
+        .await
+        .unwrap();
+        let args = json!({
+            "type": "capture",
+            "path": "captures/x.md",
+            "body": "b",
+            "frontmatter": { "date": "2026-01-01" }
+        });
+        let res = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &args)
+            .await
+            .unwrap();
+        assert_eq!(res["auto_accepted"], json!(true));
+        assert_eq!(response_text(&res)["status"], "accepted");
     }
 
     #[tokio::test]

@@ -59,6 +59,10 @@ type Loaded = {
   /** Seed frontmatter: the working copy's if a draft exists, else the
    *  proposal's proposed frontmatter, else empty. */
   readonly initialFrontmatter: Frontmatter;
+  /** True when a durable draft seeded the frontmatter — its values may differ
+   *  from the proposal's, so the schema is recomputed client-side, not trusted
+   *  from the (stale) server verdict. */
+  readonly draftLoaded: boolean;
   /** The body the suggestion-mark diff is computed against. For an edit this is
    *  the target note's current body; for a merge it's the existing note's body
    *  (so the folded-in proposal shows as additions). Null = no diff available. */
@@ -108,6 +112,7 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
   const wcKey = mergeInto !== undefined ? `${proposalId}::merge:${mergeInto}` : proposalId;
   const wc = await loadWorkingCopy(wcKey);
   const initialFrontmatter = (wc?.frontmatter ?? item.proposal.frontmatter ?? {}) as Frontmatter;
+  const draftLoaded = wc !== null;
   const position = {
     index,
     total: items.length,
@@ -125,6 +130,7 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
       // Fold the proposal in after the existing body; the user edits from there.
       initialBody: wc?.body ?? `${base.body}\n\n${item.body}`,
       initialFrontmatter,
+      draftLoaded,
       targetBody: base.body,
       merge: {
         targetNoteId: mergeInto,
@@ -141,6 +147,7 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
     wcKey,
     initialBody: wc?.body ?? item.body,
     initialFrontmatter,
+    draftLoaded,
     targetBody: await loadSnapshot(item.proposal.target_note_id, key).then((s) => s?.body ?? null),
     ...position,
   };
@@ -264,6 +271,9 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   const [frontmatter, setFrontmatter] = createSignal<Frontmatter>(props.loaded.initialFrontmatter);
   // Whether the frontmatter edit rail is open.
   const [editing, setEditing] = createSignal(false);
+  // True once the reviewer has changed the frontmatter, after which the schema
+  // is recomputed client-side; before that the authoritative wire verdict shows.
+  const [frontmatterEdited, setFrontmatterEdited] = createSignal(props.loaded.draftLoaded);
   // Set once the user has acknowledged unresolved hard schema issues, so a
   // second Accept click goes through. Reset whenever the frontmatter changes.
   const [confirmHard, setConfirmHard] = createSignal(false);
@@ -273,8 +283,14 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // as the frontmatter signal changes (Auto-normalise/Edit) and as the registry loads.
   const registry = createTypeRegistry();
   const schema = createMemo(() => {
-    const type = props.loaded.item.proposal.type;
-    return type ? validateNote(type, frontmatter(), { schemaFor: registry.schemaFor }) : undefined;
+    const proposal = props.loaded.item.proposal;
+    // Until the reviewer edits the frontmatter, trust the server's verdict.
+    if (!frontmatterEdited() && proposal.schema_status) {
+      return { schema_status: proposal.schema_status, issues: proposal.issues ?? [] };
+    }
+    return proposal.type
+      ? validateNote(proposal.type, frontmatter(), { schemaFor: registry.schemaFor })
+      : undefined;
   });
 
   // Suggestion-mark diff is only available for edit proposals (a new note has
@@ -345,6 +361,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     const current = schema();
     if (!current) return;
     setFrontmatter((f) => applyNormalise(f, current.issues));
+    setFrontmatterEdited(true);
     setConfirmHard(false);
     setError(null);
     scheduleSave();
@@ -352,6 +369,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
 
   function onFrontmatterChange(next: Frontmatter): void {
     setFrontmatter(next);
+    setFrontmatterEdited(true);
     setConfirmHard(false);
     setError(null);
     scheduleSave();
@@ -406,7 +424,8 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     }
     // Soft-block: an unresolved HARD schema issue takes one extra confirm. Soft
     // issues never block. Fixing the frontmatter (edit / auto-normalise) resets
-    // the acknowledgement. Validates the live working-copy state, not the wire.
+    // the acknowledgement. Uses the same schema() the surface shows — the server
+    // verdict until edited, the live client recompute afterwards.
     if (schema()?.schema_status === "hard" && !confirmHard()) {
       setConfirmHard(true);
       setError(

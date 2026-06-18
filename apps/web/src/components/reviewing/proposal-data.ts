@@ -75,6 +75,11 @@ export function schemaForProposal(
   proposal: Proposal,
   resolver: SchemaResolver,
 ): SchemaValidation | undefined {
+  // Prefer the authoritative server verdict when present; fall back to a
+  // client-side recompute (older rows, or the mock without a server validator).
+  if (proposal.schema_status) {
+    return { schema_status: proposal.schema_status, issues: proposal.issues ?? [] };
+  }
   return proposal.type
     ? validateNote(proposal.type, proposal.frontmatter ?? {}, resolver)
     : undefined;
