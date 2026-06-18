@@ -26,10 +26,14 @@ function generateNoteId(): string {
   return `note_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
+/**
+ * Returns the affected note id — the target for edits, or the freshly minted
+ * id for new notes — so callers (e.g. the supersede flow) can act on it.
+ */
 export async function acceptProposal(
   item: DecryptedProposal,
   contentKey: Uint8Array,
-): Promise<void> {
+): Promise<string> {
   if (item.body === null) {
     throw new Error("Proposal body could not be decrypted — cannot accept.");
   }
@@ -55,7 +59,7 @@ export async function acceptProposal(
         },
       ],
     });
-    return;
+    return proposal.target_note_id;
   }
 
   // New note: mint IDs client-side so the AD can be formed before the create
@@ -93,4 +97,5 @@ export async function acceptProposal(
     }
     throw err;
   }
+  return noteId;
 }

@@ -4,7 +4,7 @@ import { DocumentSurface } from "@/components/notes/DocumentSurface";
 import { Badge, type BadgeTone } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
-import { ProposalHint } from "./ProposalHint";
+import { ProposalHint, type SimilarNote } from "./ProposalHint";
 import type { DecryptedProposal } from "./proposal-data";
 
 const BADGE_LABEL: Record<DecryptedProposal["badge"], string> = {
@@ -44,6 +44,8 @@ type Props = {
   onDiscard: () => void;
   /** Edit first — present only for editable proposals (decryptable, non-delete). */
   onEditFirst?: () => void;
+  /** Open the side-by-side overlap resolution for a similar note. */
+  onOpenSideBySide?: (similar: SimilarNote) => void;
 };
 
 /**
@@ -192,7 +194,9 @@ export function QuickView(props: Props) {
 
             <Show when={(props.item.proposal.hints?.length ?? 0) > 0}>
               <div class="flex flex-col gap-1.5 mt-4" data-testid="quick-view-hints">
-                <For each={props.item.proposal.hints}>{(hint) => <ProposalHint hint={hint} />}</For>
+                <For each={props.item.proposal.hints}>
+                  {(hint) => <ProposalHint hint={hint} onOpenSideBySide={props.onOpenSideBySide} />}
+                </For>
               </div>
             </Show>
           </div>

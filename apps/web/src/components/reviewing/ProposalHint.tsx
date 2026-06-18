@@ -1,8 +1,13 @@
 import { createSignal, For, Show } from "solid-js";
 import type { ProposalHint as Hint } from "@/lib/api/types";
 
+export type SimilarNote = { note_id: string; path: string; similarity: number };
+
 type Props = {
   hint: Hint;
+  /** When provided, overlap hints expose an "Open side by side" affordance per
+   *  similar note. */
+  onOpenSideBySide?: (similar: SimilarNote) => void;
 };
 
 const KIND_LABEL: Record<Hint["kind"], string> = {
@@ -48,17 +53,17 @@ export function ProposalHint(props: Props) {
 
       <Show when={expanded()}>
         <div class="font-sans text-caption text-fg-secondary pt-1 flex flex-col gap-1">
-          {renderDetail(props.hint)}
+          {renderDetail(props.hint, props.onOpenSideBySide)}
         </div>
       </Show>
     </div>
   );
 }
 
-function renderDetail(hint: Hint) {
+function renderDetail(hint: Hint, onOpenSideBySide?: (similar: SimilarNote) => void) {
   switch (hint.kind) {
     case "overlap":
-      return <OverlapDetail hint={hint} />;
+      return <OverlapDetail hint={hint} onOpenSideBySide={onOpenSideBySide} />;
     case "stale_read":
       return <StaleReadDetail hint={hint} />;
     case "refs_deleted":
@@ -66,14 +71,28 @@ function renderDetail(hint: Hint) {
   }
 }
 
-function OverlapDetail(props: { hint: Extract<Hint, { kind: "overlap" }> }) {
+function OverlapDetail(props: {
+  hint: Extract<Hint, { kind: "overlap" }>;
+  onOpenSideBySide?: (similar: SimilarNote) => void;
+}) {
   return (
     <ul class="flex flex-col gap-1 list-none pl-0">
       <For each={props.hint.similar_notes}>
         {(note) => (
           <li class="flex items-center justify-between gap-2 font-mono">
             <span class="text-fg-secondary truncate">{note.path}</span>
-            <span class="text-fg-tertiary">{Math.round(note.similarity * 100)}%</span>
+            <span class="flex items-center gap-2">
+              <span class="text-fg-tertiary">{Math.round(note.similarity * 100)}%</span>
+              <Show when={props.onOpenSideBySide}>
+                <button
+                  type="button"
+                  class="font-sans text-accent-text hover:underline cursor-pointer bg-transparent border-none p-0 focus-ring rounded-sm"
+                  onClick={() => props.onOpenSideBySide?.(note)}
+                >
+                  Open side by side
+                </button>
+              </Show>
+            </span>
           </li>
         )}
       </For>

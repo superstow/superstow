@@ -27,9 +27,11 @@ import { ConflictDialog } from "./ConflictDialog";
 import { EmptyQueue } from "./EmptyQueue";
 import { DEFAULT_FILTER_STATE, FilterBar, type FilterState } from "./FilterBar";
 import { ProposalCard } from "./ProposalCard";
+import type { SimilarNote } from "./ProposalHint";
 import { applyFilters, projectProposals } from "./proposal-data";
 import { QuickView } from "./QuickView";
 import { ShortcutsPanel } from "./ShortcutsPanel";
+import { SideBySide } from "./SideBySide";
 
 /**
  * Shape check for a proposal id arriving over the realtime transport.
@@ -130,6 +132,11 @@ export function ReviewingPanel(props: Props) {
   const [focusedIndex, setFocusedIndex] = createSignal(0);
   // The proposal currently open in the read-only quick-view peek (null = none).
   const [peekingId, setPeekingId] = createSignal<string | null>(null);
+  // The (proposal, similar-note) pair open in the side-by-side overlap view.
+  const [sideBySide, setSideBySide] = createSignal<{
+    proposalId: string;
+    similar: SimilarNote;
+  } | null>(null);
   // Single-active conflict dialog. v1 funnels conflicts one-at-a-time
   // through this dialog; bulk-conflict surfaces are out of scope.
   const [conflict, setConflict] = createSignal<{
@@ -307,6 +314,99 @@ export function ReviewingPanel(props: Props) {
     onEditFirst(proposalId);
   }
 
+  // Side-by-side overlap resolution. Opening it also closes the peek if one was
+  // the entry point.
+  function onOpenSideBySide(proposalId: string, similar: SimilarNote) {
+    setPeekingId(null);
+    setSideBySide({ proposalId, similar });
+  }
+  function onSbsKeepBoth(proposalId: string) {
+    setSideBySide(null);
+    onAccept(proposalId); // accept as-is, a parallel note
+  }
+  function onSbsDiscard(proposalId: string) {
+    setSideBySide(null);
+    onDiscard(proposalId);
+  }
+
+  /**
+   * Supersede: accept the new note, set its `supersedes` to the existing note,
+   * and mark the existing note superseded. Multiple writes that the undo toast
+   * can't cleanly reverse, so this runs without undo (the op-log/History is the
+   * audit trail).
+   *
+   * Two-phase so partial failure is honest: phase 1 is the accept (which rolls
+   * its own note back on failure — restore the card). Once accepted, phase 2's
+   * metadata writes must NOT restore the card (the proposal is gone server-side)
+   * — we reconcile via refetch and tell the user the supersede didn't finish.
+   * `updateMetadata` replaces frontmatter wholesale, so both writes read the
+   * current frontmatter (one `list()`) and merge.
+   */
+  async function onSbsSupersede(proposalId: string, existingId: string) {
+    const item = visibleItems().find((p) => p.proposal.proposal_id === proposalId);
+    const key = getContentKey();
+    setSideBySide(null);
+    if (!item || !key) {
+      toasts.push({
+        message: "Couldn't supersede — try again.",
+        tone: "danger",
+        durationMs: 4_000,
+      });
+      return;
+    }
+    setBusy(proposalId, true);
+    setHidden(proposalId, true);
+
+    // Phase 1: accept the new note. acceptProposal purges its own note on
+    // failure, so restoring the card here is safe.
+    let newId: string;
+    try {
+      newId = await acceptProposal(item, key);
+    } catch (err) {
+      setHidden(proposalId, false);
+      setBusy(proposalId, false);
+      const msg = err instanceof ApiErrorResponse ? err.message : "Couldn't accept the proposal.";
+      toasts.push({ message: msg, tone: "danger", durationMs: 4_000 });
+      return;
+    }
+
+    // Phase 2: link the supersede. The proposal is accepted; never restore the
+    // card from here — let the refetch reconcile.
+    try {
+      const all = await api.notes.list();
+      const newNote = all.find((n) => n.note_id === newId);
+      const existing = all.find((n) => n.note_id === existingId);
+      await api.notes.updateMetadata(newId, {
+        frontmatter: { ...(newNote?.frontmatter ?? {}), supersedes: existingId },
+      });
+      if (existing) {
+        await api.notes.updateMetadata(existingId, {
+          frontmatter: { ...existing.frontmatter, status: "superseded" },
+        });
+        toasts.push({
+          message: "Accepted, superseding the existing note.",
+          tone: "info",
+          durationMs: 4_000,
+        });
+      } else {
+        toasts.push({
+          message: "Accepted. The existing note wasn't found to mark superseded.",
+          tone: "info",
+          durationMs: 5_000,
+        });
+      }
+    } catch {
+      toasts.push({
+        message: "Accepted, but couldn't finish superseding the existing note.",
+        tone: "danger",
+        durationMs: 5_000,
+      });
+    } finally {
+      refetchNotes();
+      setBusy(proposalId, false);
+    }
+  }
+
   function onConflictEditFirst() {
     const current = conflict();
     if (!current) return;
@@ -349,6 +449,16 @@ export function ReviewingPanel(props: Props) {
       prevId: items[index - 1]?.proposal.proposal_id ?? null,
       nextId: items[index + 1]?.proposal.proposal_id ?? null,
     };
+  });
+
+  // The side-by-side target resolved against the live queue (null once the
+  // proposal leaves, unmounting the overlay).
+  const sbs = createMemo(() => {
+    const open = sideBySide();
+    if (open === null) return null;
+    const item = visibleItems().find((p) => p.proposal.proposal_id === open.proposalId);
+    if (!item) return null;
+    return { item, similar: open.similar };
   });
 
   // Sources for the filter bar: dedupe by pairing_id across the
@@ -690,6 +800,7 @@ export function ReviewingPanel(props: Props) {
                         onDiscard={isHistory() ? undefined : onDiscard}
                         onView={isHistory() ? undefined : onView}
                         onEditFirst={isHistory() ? undefined : onEditFirst}
+                        onOpenSideBySide={isHistory() ? undefined : onOpenSideBySide}
                         onUndo={isHistory() ? (id) => void undoAction(id) : undefined}
                         onShiftSelect={isHistory() ? undefined : toggleSelected}
                         selected={selected[item.proposal.proposal_id]}
@@ -732,6 +843,27 @@ export function ReviewingPanel(props: Props) {
               peek.item.body !== null && peek.item.badge !== "delete"
                 ? () => onPeekEditFirst(peek.item.proposal.proposal_id)
                 : undefined
+            }
+            onOpenSideBySide={(similar) =>
+              onOpenSideBySide(peek.item.proposal.proposal_id, similar)
+            }
+          />
+        )}
+      </Show>
+
+      <Show when={sbs()} keyed>
+        {(view) => (
+          <SideBySide
+            item={view.item}
+            existingNoteId={view.similar.note_id}
+            existingPath={view.similar.path}
+            similarity={view.similar.similarity}
+            busy={busy[view.item.proposal.proposal_id]}
+            onClose={() => setSideBySide(null)}
+            onDiscard={() => onSbsDiscard(view.item.proposal.proposal_id)}
+            onKeepBoth={() => onSbsKeepBoth(view.item.proposal.proposal_id)}
+            onSupersede={() =>
+              void onSbsSupersede(view.item.proposal.proposal_id, view.similar.note_id)
             }
           />
         )}

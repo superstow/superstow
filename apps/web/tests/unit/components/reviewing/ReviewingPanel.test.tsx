@@ -7,6 +7,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
+import { ApiErrorResponse } from "@/lib/api/errors";
 import { install } from "@/lib/api/mock/install";
 import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
 import { _resetMockBusForTests, publish } from "@/lib/api/mock/ws";
@@ -484,6 +485,80 @@ describe("ReviewingPanel — quick view", () => {
 
     await waitFor(() => expect(screen.queryByTestId("quick-view-body")).not.toBeInTheDocument());
     expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded.");
+  });
+});
+
+describe("ReviewingPanel — side by side", () => {
+  async function openSideBySide() {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    // prop-001 carries an overlap hint pointing at note-003 (decryptable).
+    const card = await waitFor(
+      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(card).getByRole("button", { name: /Overlaps existing notes/ }));
+    fireEvent.click(within(card).getByRole("button", { name: /Open side by side/ }));
+    return screen.findByRole("dialog");
+  }
+
+  it("opens the comparison with both the proposed and existing bodies", async () => {
+    const dialog = await openSideBySide();
+    expect(within(dialog).getByTestId("side-by-side-proposed")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(within(dialog).getByTestId("side-by-side-existing")).toBeInTheDocument(),
+    );
+    expect(within(dialog).getByText(/% similar/)).toBeInTheDocument();
+  });
+
+  it("Keep both accepts the proposal as-is and closes", async () => {
+    const dialog = await openSideBySide();
+    // Keep both is the default resolution.
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(await screen.findByTestId("toast")).toHaveTextContent("Accepted.");
+  });
+
+  it("Supersede accepts, sets supersedes on the new note, and marks the old superseded", async () => {
+    const { api } = await import("@/lib/api/client");
+    const updateSpy = vi.spyOn(api.notes, "updateMetadata");
+    const dialog = await openSideBySide();
+    fireEvent.click(within(dialog).getByRole("button", { name: /Supersede the existing note/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Accept$/ }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(2));
+    // First write: the new note records what it supersedes.
+    expect(updateSpy.mock.calls[0]?.[1]).toMatchObject({ frontmatter: { supersedes: "note-003" } });
+    // Second write: the existing note is marked superseded.
+    expect(updateSpy.mock.calls[1]?.[0]).toBe("note-003");
+    expect(updateSpy.mock.calls[1]?.[1]).toMatchObject({ frontmatter: { status: "superseded" } });
+    expect(await screen.findByTestId("toast")).toHaveTextContent(/superseding/i);
+  });
+
+  it("Merge is hidden (deferred) while no merge handler is wired", async () => {
+    const dialog = await openSideBySide();
+    expect(within(dialog).getByRole("button", { name: /Keep both/ })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /Merge into it/ })).not.toBeInTheDocument();
+  });
+
+  it("Supersede that fails after accept reports it honestly and leaves the card resolved", async () => {
+    const { api } = await import("@/lib/api/client");
+    // Accept succeeds; the follow-up metadata write fails.
+    vi.spyOn(api.notes, "updateMetadata").mockRejectedValue(
+      new ApiErrorResponse(500, { code: "server_error", message: "boom" }),
+    );
+    const dialog = await openSideBySide();
+    fireEvent.click(within(dialog).getByRole("button", { name: /Supersede the existing note/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Accept$/ }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    // Honest toast: the proposal was accepted even though superseding didn't finish.
+    expect(await screen.findByTestId("toast")).toHaveTextContent(/couldn't finish superseding/i);
+    // The proposal is gone (accepted) — not wrongly restored to the queue.
+    await waitFor(() =>
+      expect(screen.queryByText(/Proposed addition: latency simulator/)).not.toBeInTheDocument(),
+    );
   });
 });
 

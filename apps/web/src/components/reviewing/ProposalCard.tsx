@@ -3,7 +3,7 @@ import { Badge, type BadgeTone } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
-import { ProposalHint } from "./ProposalHint";
+import { ProposalHint, type SimilarNote } from "./ProposalHint";
 import type { DecryptedProposal } from "./proposal-data";
 
 type Props = {
@@ -21,6 +21,8 @@ type Props = {
   onView?: (id: string) => void;
   /** Open this proposal in the editor review-mode route. */
   onEditFirst?: (id: string) => void;
+  /** Open the side-by-side overlap resolution for a similar note. */
+  onOpenSideBySide?: (id: string, similar: SimilarNote) => void;
   /** Fires on shift+click anywhere on the card body (not on inner buttons). */
   onShiftSelect?: (id: string) => void;
   /**
@@ -108,7 +110,19 @@ export function ProposalCard(props: Props) {
 
       <Show when={(props.item.proposal.hints?.length ?? 0) > 0}>
         <div class="flex flex-col gap-1.5" data-testid="proposal-hints">
-          <For each={props.item.proposal.hints}>{(hint) => <ProposalHint hint={hint} />}</For>
+          <For each={props.item.proposal.hints}>
+            {(hint) => (
+              <ProposalHint
+                hint={hint}
+                onOpenSideBySide={
+                  props.onOpenSideBySide
+                    ? (similar) =>
+                        props.onOpenSideBySide?.(props.item.proposal.proposal_id, similar)
+                    : undefined
+                }
+              />
+            )}
+          </For>
         </div>
       </Show>
 
