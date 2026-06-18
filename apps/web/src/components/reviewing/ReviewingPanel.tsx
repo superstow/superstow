@@ -17,8 +17,8 @@ import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { subscribeToEvents } from "@/lib/api/realtime";
-import type { ConflictDetails, Op, ProposalStatus } from "@/lib/api/types";
-import { adForOpUnderProposal, EnvelopeError, encryptEnvelope, getContentKey } from "@/lib/crypto";
+import type { ConflictDetails, ProposalStatus } from "@/lib/api/types";
+import { getContentKey } from "@/lib/crypto";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { refetchNotes } from "@/lib/notes/store";
 import { acceptProposal } from "@/lib/proposals/materialize";
@@ -116,15 +116,13 @@ export function ReviewingPanel(props: Props) {
     return { status: isHistory() ? "resolved" : "pending", key } as const;
   }, loadProposals);
 
-  // Per-proposal optimistic + busy + editing flags. `createStore` gives
-  // O(1) fine-grained reactivity — toggling one id doesn't invalidate
-  // other cards' reads. `hidden` covers both optimistically-hidden cards
-  // (action in flight or pending toast auto-dismiss) and undo-restored
-  // ones once the refetch lands. `editing` is the per-proposal expanded
-  // state for the edit-first panel.
+  // Per-proposal optimistic + busy flags. `createStore` gives O(1)
+  // fine-grained reactivity — toggling one id doesn't invalidate other cards'
+  // reads. `hidden` covers both optimistically-hidden cards (action in flight
+  // or pending toast auto-dismiss) and undo-restored ones once the refetch
+  // lands.
   const [hidden, setHidden] = createStore<Record<string, boolean>>({});
   const [busy, setBusy] = createStore<Record<string, boolean>>({});
-  const [editing, setEditing] = createStore<Record<string, boolean>>({});
   const [selected, setSelected] = createStore<Record<string, boolean>>({});
   const [filter, setFilter] = createSignal<FilterState>(DEFAULT_FILTER_STATE);
   const [filterBarOpen, setFilterBarOpen] = createSignal(false);
@@ -284,20 +282,11 @@ export function ReviewingPanel(props: Props) {
     void runActionWithUndo(proposalId, "Discarded.", () => api.proposals.dismiss(proposalId));
   }
 
-  // Edit first opens the editor review-mode route when the route supplies a
-  // navigation handler — review happens in the real editor, where an encrypted
-  // working copy persists the edits. Falls back to the inline edit panel when
-  // no handler is provided (retained until the queue refactor removes it).
+  // Edit first opens the proposal in the editor review-mode route, where an
+  // encrypted working copy persists the edits. The route owns navigation and
+  // supplies the handler.
   function onEditFirst(proposalId: string) {
-    if (props.onEditProposal) {
-      props.onEditProposal(proposalId);
-      return;
-    }
-    setEditing(proposalId, (prev) => !prev);
-  }
-
-  function onCancelEdit(proposalId: string) {
-    setEditing(proposalId, false);
+    props.onEditProposal?.(proposalId);
   }
 
   // Quick view: a read-only peek over the queue. Accept/discard/edit from the
@@ -334,60 +323,6 @@ export function ReviewingPanel(props: Props) {
 
   function onConflictCancel() {
     setConflict(null);
-  }
-
-  /**
-   * Accept-with-edits flow.
-   *
-   * Builds a single client-encrypted op carrying the user's edited
-   * body, AD-bound to `(proposal_id, TAG_OP)`. Locks the on-wire
-   * shape so the backend pass can land op-application without
-   * touching the request envelope.
-   *
-   * FIXME(backend-pass): the `kind: "replace_body"` op kind is
-   * provisional. The real backend must accept it (or rename to match
-   * the spec's eventual op-taxonomy) and apply the ciphertext payload
-   * to either (a) materialise a brand-new note for new-note proposals
-   * — including honouring the optional path override — or (b) replace
-   * the target note's body for edit proposals. Until then the mock
-   * stores the op opaquely and acceptance status is the only visible
-   * change.
-   */
-  function onAcceptWithEdits(proposalId: string, edited: { body: string; path: string | null }) {
-    setEditing(proposalId, false);
-    const key = getContentKey();
-    if (!key) {
-      toasts.push({
-        message: "Sign in again to apply edits.",
-        tone: "danger",
-        durationMs: 4_000,
-      });
-      return;
-    }
-    let payloadCiphertext: string;
-    try {
-      const ad = adForOpUnderProposal(proposalId);
-      payloadCiphertext = encryptEnvelope(edited.body, key, ad);
-    } catch (err) {
-      const msg =
-        err instanceof EnvelopeError
-          ? `Couldn't encrypt the edit (${err.code}).`
-          : "Couldn't encrypt the edit.";
-      toasts.push({ message: msg, tone: "danger", durationMs: 4_000 });
-      return;
-    }
-    const editedOp: Omit<Op, "op_id" | "created_at" | "note_id"> = {
-      kind: "replace_body",
-      payload_ciphertext: payloadCiphertext,
-      // `nonce` and `associated_data` on the wire type are vestigial —
-      // both live inside the envelope itself. Same vestigial-field
-      // story as the snapshot path.
-      nonce: "",
-      associated_data: "",
-    };
-    void runActionWithUndo(proposalId, "Accepted with edits.", () =>
-      api.proposals.accept(proposalId, { edited_ops: [editedOp] }),
-    );
   }
 
   const visibleItems = createMemo(() => {
@@ -755,12 +690,9 @@ export function ReviewingPanel(props: Props) {
                         onDiscard={isHistory() ? undefined : onDiscard}
                         onView={isHistory() ? undefined : onView}
                         onEditFirst={isHistory() ? undefined : onEditFirst}
-                        onAcceptWithEdits={isHistory() ? undefined : onAcceptWithEdits}
-                        onCancelEdit={isHistory() ? undefined : onCancelEdit}
                         onUndo={isHistory() ? (id) => void undoAction(id) : undefined}
                         onShiftSelect={isHistory() ? undefined : toggleSelected}
                         selected={selected[item.proposal.proposal_id]}
-                        editing={editing[item.proposal.proposal_id]}
                         busy={busy[item.proposal.proposal_id]}
                       />
                     </li>

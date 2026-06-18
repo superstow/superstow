@@ -4,12 +4,12 @@
  * The reviewing spec wants a track-changes / suggesting-mode representation
  * (additions accent-underlined, deletions struck through) rather than a
  * `+`/`-` line diff, which reads like a code review. This computes an
- * intra-text diff over word/whitespace/punctuation tokens via the same
- * longest-common-subsequence shape as `lcs.ts` (line diff), then coalesces
- * runs of the same kind into segments a renderer can wrap directly.
+ * intra-text diff over word/whitespace/punctuation tokens via a
+ * longest-common-subsequence DP, then coalesces runs of the same kind into
+ * segments a renderer can wrap directly.
  *
  * O(n·m) over token counts — fine for note-sized prose; swap for Myers if
- * real-world bodies outgrow it (same note as lcs.ts).
+ * real-world bodies outgrow it.
  */
 
 export type InlineSegment = {
@@ -71,8 +71,8 @@ export function diffInline(before: string, after: string): ReadonlyArray<InlineS
       i--;
       j--;
     } else if (dp[i - 1]![j]! > dp[i]![j - 1]!) {
-      // Strictly-greater tie-break (matching lcs.ts) so a replacement renders
-      // as "removed then added" once the reverse walk is reconstructed forward.
+      // Strictly-greater tie-break so a replacement renders as "removed then
+      // added" once the reverse walk is reconstructed forward.
       rev.push("removed");
       tokens.push(a[i - 1]!);
       i--;
@@ -93,9 +93,8 @@ export function diffInline(before: string, after: string): ReadonlyArray<InlineS
     j--;
   }
 
-  // Walk the reverse-order arrays backward — this backward iteration IS the
-  // reversal (lcs.ts uses an explicit ops.reverse() instead) — coalescing
-  // adjacent same-kind runs into single segments.
+  // Walk the reverse-order arrays backward (this backward iteration is the
+  // reversal), coalescing adjacent same-kind runs into single segments.
   const segments: InlineSegment[] = [];
   for (let k = rev.length - 1; k >= 0; k--) {
     const kind = rev[k]!;

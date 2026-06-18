@@ -385,25 +385,10 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     expect(focusedCount).toBe(1);
   });
 
-  it("shortcuts are inert while focus is in an input", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
-    render(() => <ReviewingPanel />);
-    await waitFor(
-      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
-      { timeout: 5000 },
-    );
-    // Open edit-first to mount an input, focus it, dispatch `a` from it.
-    const card = screen
-      .getByText(/Proposed new note: error handling spec/)
-      .closest("li") as HTMLElement;
-    fireEvent.click(within(card).getByRole("button", { name: /^Edit first$/ }));
-    const input = within(card).getByTestId("edit-first-path") as HTMLInputElement;
-    input.focus();
-    input.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
-    // No accept happened — the panel is still up + the proposal is still in the queue.
-    expect(screen.getByText(/Proposed new note: error handling spec/)).toBeInTheDocument();
-    expect(within(card).getByTestId("edit-first-panel")).toBeInTheDocument();
-  });
+  // Note: "shortcuts are inert while focus is in an input" is covered at the
+  // registry level (tests/unit/lib/keyboard/registry.test.tsx). The former
+  // integration test here relied on the inline edit-first panel's text input,
+  // which was removed when Edit first moved to the editor route.
 });
 
 describe("ReviewingPanel — edit-first navigation", () => {
@@ -502,82 +487,7 @@ describe("ReviewingPanel — quick view", () => {
   });
 });
 
-describe("ReviewingPanel — edit-first", () => {
-  it("clicking Edit first reveals the inline edit panel for that card", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
-    render(() => <ReviewingPanel />);
-
-    const card = await waitFor(
-      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
-      { timeout: 5000 },
-    );
-    const editBtn = within(card).getByRole("button", { name: /^Edit first$/ });
-    fireEvent.click(editBtn);
-    expect(within(card).getByTestId("edit-first-panel")).toBeInTheDocument();
-    expect(editBtn).toHaveAttribute("aria-expanded", "true");
-    // Toggle off — label is unchanged, aria-expanded carries the state.
-    fireEvent.click(editBtn);
-    expect(within(card).queryByTestId("edit-first-panel")).not.toBeInTheDocument();
-    expect(editBtn).toHaveAttribute("aria-expanded", "false");
-  });
-
-  it("accept-with-edits hides the card and shows the Accepted with edits toast", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
-    render(() => <ReviewingPanel />);
-
-    const card = await waitFor(
-      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
-      { timeout: 5000 },
-    );
-    fireEvent.click(within(card).getByRole("button", { name: /^Edit first$/ }));
-    await waitFor(() => expect(within(card).getByTestId("edit-first-panel")).toBeInTheDocument());
-    fireEvent.click(within(card).getByRole("button", { name: /Accept with my edits/ }));
-
-    await waitFor(() =>
-      expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument(),
-    );
-    expect(await screen.findByTestId("toast")).toHaveTextContent("Accepted with edits.");
-  });
-
-  it("accept-with-edits sends a single client-encrypted op in the request body", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
-
-    // Capture the body of the accept call.
-    const captured: Record<string, unknown>[] = [];
-    const installedFetch = globalThis.fetch;
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.endsWith("/api/v1/proposals/prop-002/accept") && init?.method === "POST") {
-        captured.push(JSON.parse(init.body as string));
-      }
-      return installedFetch(input, init);
-    });
-
-    render(() => <ReviewingPanel />);
-    const card = await waitFor(
-      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
-      { timeout: 5000 },
-    );
-    fireEvent.click(within(card).getByRole("button", { name: /^Edit first$/ }));
-    await waitFor(() => expect(within(card).getByTestId("edit-first-panel")).toBeInTheDocument());
-
-    // Edit the body so we can verify our edits made it through.
-    const body = within(card).getByTestId("edit-first-body") as HTMLTextAreaElement;
-    fireEvent.input(body, { target: { value: "My edited content goes here" } });
-    fireEvent.click(within(card).getByRole("button", { name: /Accept with my edits/ }));
-
-    await waitFor(() => expect(captured.length).toBe(1), { timeout: 5000 });
-    const payload = captured[0] as {
-      edited_ops?: Array<{ kind: string; payload_ciphertext: string }>;
-    };
-    expect(payload.edited_ops).toBeDefined();
-    expect(payload.edited_ops?.length).toBe(1);
-    expect(payload.edited_ops?.[0]?.kind).toBe("replace_body");
-    // Real ciphertext, not empty placeholder — locks the contract shape
-    // so the backend pass can land op-application without a wire change.
-    expect(payload.edited_ops?.[0]?.payload_ciphertext.length ?? 0).toBeGreaterThan(20);
-  });
-
+describe("ReviewingPanel — conflict dialog", () => {
   it("accepting a conflict-flagged proposal opens the ConflictDialog with the changed paragraphs", async () => {
     setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
@@ -604,9 +514,10 @@ describe("ReviewingPanel — edit-first", () => {
     expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
   });
 
-  it("ConflictDialog → Edit first closes the dialog and expands the card's edit panel", async () => {
+  it("ConflictDialog → Edit first closes the dialog and opens the editor route", async () => {
     setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
-    render(() => <ReviewingPanel />);
+    const onEditProposal = vi.fn();
+    render(() => <ReviewingPanel onEditProposal={onEditProposal} />);
 
     const conflictCard = await waitFor(
       () =>
@@ -621,13 +532,8 @@ describe("ReviewingPanel — edit-first", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: /^Edit first$/ }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    // Re-query the card — Solid's For may have replaced inner content.
-    const refreshedCard = screen
-      .getByText(/Proposed paragraph rewrite \(will conflict on accept\)/)
-      .closest("li") as HTMLElement;
-    await waitFor(() =>
-      expect(within(refreshedCard).getByTestId("edit-first-panel")).toBeInTheDocument(),
-    );
+    expect(onEditProposal).toHaveBeenCalledOnce();
+    expect(onEditProposal.mock.calls[0]?.[0]).toMatch(/^prop-/);
   });
 
   it("ConflictDialog → Cancel leaves the card pending in the queue without acting", async () => {
@@ -647,12 +553,11 @@ describe("ReviewingPanel — edit-first", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: /^Cancel$/ }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    // Card is still in the queue, no toast surfaced, no edit-first panel.
+    // Card is still in the queue, no toast surfaced.
     expect(
       screen.getByText(/Proposed paragraph rewrite \(will conflict on accept\)/),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("edit-first-panel")).not.toBeInTheDocument();
   });
 
   it("ConflictDialog → Discard hides the card and shows the Discarded toast", async () => {
@@ -683,23 +588,6 @@ describe("ReviewingPanel — edit-first", () => {
       ).not.toBeInTheDocument(),
     );
     expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded.");
-  });
-
-  it("Cancel inside edit-first collapses the panel without acting", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
-    render(() => <ReviewingPanel />);
-
-    const card = await waitFor(
-      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
-      { timeout: 5000 },
-    );
-    fireEvent.click(within(card).getByRole("button", { name: /^Edit first$/ }));
-    await waitFor(() => expect(within(card).getByTestId("edit-first-panel")).toBeInTheDocument());
-
-    fireEvent.click(within(card).getByRole("button", { name: /^Cancel$/ }));
-    expect(within(card).queryByTestId("edit-first-panel")).not.toBeInTheDocument();
-    expect(screen.getByText(/Proposed new note: error handling spec/)).toBeInTheDocument();
-    expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
   });
 });
 

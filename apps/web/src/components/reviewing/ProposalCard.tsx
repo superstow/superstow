@@ -3,7 +3,6 @@ import { Badge, type BadgeTone } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
-import { EditFirstPanel } from "./EditFirstPanel";
 import { ProposalHint } from "./ProposalHint";
 import type { DecryptedProposal } from "./proposal-data";
 
@@ -14,20 +13,14 @@ type Props = {
    * Discard); "readonly" suppresses the row entirely (history view).
    */
   mode?: "actionable" | "readonly";
-  /** When true the inline edit-first panel is expanded below the action row. */
-  editing?: boolean;
   /** True when this card is part of the bulk-select. */
   selected?: boolean;
   onAccept?: (id: string) => void;
   onDiscard?: (id: string) => void;
   /** Open the read-only quick-view peek for this proposal. */
   onView?: (id: string) => void;
-  /** Toggle the edit-first inline panel for this proposal. */
+  /** Open this proposal in the editor review-mode route. */
   onEditFirst?: (id: string) => void;
-  /** Confirmation from the edit-first panel. */
-  onAcceptWithEdits?: (id: string, edited: { body: string; path: string | null }) => void;
-  /** Cancel button in edit-first collapses without acting. */
-  onCancelEdit?: (id: string) => void;
   /** Fires on shift+click anywhere on the card body (not on inner buttons). */
   onShiftSelect?: (id: string) => void;
   /**
@@ -58,9 +51,8 @@ export function ProposalCard(props: Props) {
     if (!event.shiftKey) return;
     if (!props.onShiftSelect) return;
     // Don't toggle selection when the click landed on an interactive
-    // element inside the card — Accept / Edit first / Discard already
-    // own their own clicks, and the textarea/checkbox inside
-    // EditFirstPanel must not flip selection on shift.
+    // element inside the card — Accept / View / Edit first / Discard
+    // already own their own clicks.
     const target = event.target;
     if (target instanceof HTMLElement && target.closest("button, input, textarea, a")) {
       return;
@@ -151,7 +143,6 @@ export function ProposalCard(props: Props) {
               size="sm"
               disabled={props.busy || props.item.body === null}
               onClick={() => props.onEditFirst?.(props.item.proposal.proposal_id)}
-              aria-expanded={props.editing ? "true" : "false"}
             >
               Edit first
             </Button>
@@ -199,18 +190,6 @@ export function ProposalCard(props: Props) {
             Undo
           </Button>
         </div>
-      </Show>
-
-      <Show when={props.editing && props.item.body !== null}>
-        <EditFirstPanel
-          proposal={props.item.proposal}
-          proposedBody={props.item.body ?? ""}
-          busy={props.busy}
-          onAcceptWithEdits={(edited) =>
-            props.onAcceptWithEdits?.(props.item.proposal.proposal_id, edited)
-          }
-          onCancel={() => props.onCancelEdit?.(props.item.proposal.proposal_id)}
-        />
       </Show>
     </Card>
   );
