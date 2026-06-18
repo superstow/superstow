@@ -2,6 +2,7 @@ import { PageHeader } from "@/components/primitives/PageHeader";
 import { AccountPanel } from "./AccountPanel";
 import { AppearanceCard } from "./AppearanceCard";
 import { NoteTypesCard } from "./NoteTypesCard";
+import { ProjectMigrationCard } from "./ProjectMigrationCard";
 import { TrustedFoldersCard } from "./TrustedFoldersCard";
 
 /**
@@ -24,6 +25,7 @@ export function SettingsPanel() {
           <AppearanceCard />
           <NoteTypesCard />
           <TrustedFoldersCard />
+          <ProjectMigrationCard />
         </div>
       </section>
 
