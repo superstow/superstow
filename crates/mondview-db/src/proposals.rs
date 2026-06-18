@@ -23,6 +23,12 @@ pub struct ProposalRow {
     /// (committed server-side without review) rather than accepted by the
     /// user. Drives the History badge and the per-pairing auto-accept budget.
     pub auto_accepted: bool,
+    /// The agent's intended note type, for new-note proposals (an edit's type
+    /// comes from its target note). `None` = not supplied / edit. Plaintext.
+    pub note_type: Option<String>,
+    /// The agent's proposed frontmatter as a JSON object string. `None` = none
+    /// supplied. Plaintext (routing-visible, same posture as notes.frontmatter).
+    pub frontmatter_json: Option<String>,
 }
 
 pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
@@ -30,8 +36,8 @@ pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
         "INSERT INTO proposals \
          (proposal_id, account_id, target_note_id, pairing_id, body_ciphertext, \
           nonce, associated_data, status, resolution_reason_ciphertext, \
-          created_at, resolved_at, auto_accepted) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          created_at, resolved_at, auto_accepted, note_type, frontmatter_json) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.proposal_id)
     .bind(&row.account_id)
@@ -45,6 +51,8 @@ pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
     .bind(&row.created_at)
     .bind(&row.resolved_at)
     .bind(row.auto_accepted)
+    .bind(&row.note_type)
+    .bind(&row.frontmatter_json)
     .execute(pool)
     .await?;
     Ok(())
@@ -177,6 +185,8 @@ mod tests {
             resolved_at: None,
             hints_json: None,
             auto_accepted: false,
+            note_type: None,
+            frontmatter_json: None,
         }
     }
 
@@ -202,6 +212,24 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(got.status, ProposalStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn round_trips_note_type_and_frontmatter() {
+        let pool = setup_with_pairing().await;
+        let mut row = proposal_sample("prop_fm", "ACRN-PROP", "pair_p", ProposalStatus::Pending);
+        row.note_type = Some("decision".into());
+        row.frontmatter_json = Some(r#"{"status":"proposed"}"#.into());
+        insert(&pool, &row).await.unwrap();
+        let got = get_by_id(&pool, "prop_fm", "ACRN-PROP")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.note_type.as_deref(), Some("decision"));
+        assert_eq!(
+            got.frontmatter_json.as_deref(),
+            Some(r#"{"status":"proposed"}"#)
+        );
     }
 
     #[tokio::test]

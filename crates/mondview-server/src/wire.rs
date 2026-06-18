@@ -267,6 +267,13 @@ pub struct Proposal {
     /// accept. Drives the History "auto-accepted" badge. Defaults to `false`.
     #[serde(default)]
     pub auto_accepted: bool,
+    /// The agent's proposed note type (new-note proposals). Serialised as
+    /// `type`. Drives the schema validator and accept materialisation.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub note_type: Option<String>,
+    /// The agent's proposed frontmatter (a JSON object). `None` = none supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frontmatter: Option<serde_json::Value>,
 }
 
 /* ─────────────────────── Folder settings ─────────────────────── */

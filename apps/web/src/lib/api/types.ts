@@ -269,6 +269,13 @@ export type Proposal = {
    * History "auto-accepted" badge. Defaults to absent/false on older rows.
    */
   readonly auto_accepted?: boolean;
+  /**
+   * The agent's proposed note type (new-note proposals; an edit's type comes
+   * from its target). Absent on older rows. Drives schema validation + accept.
+   */
+  readonly type?: string;
+  /** The agent's proposed frontmatter. Absent when none was supplied. */
+  readonly frontmatter?: Frontmatter;
 };
 
 export type ProposalAcceptRequest = {

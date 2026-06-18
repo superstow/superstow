@@ -141,6 +141,10 @@ const AUTO_ACCEPT_HOURLY_CAP: i64 = 240;
 /// Max plaintext proposal body, mirroring the snapshot/op body posture.
 const MAX_PROPOSAL_BODY_BYTES: usize = 1_048_576; // 1 MiB
 
+/// Max serialised proposed frontmatter — a generous ceiling for note metadata,
+/// guarding the plaintext proposal row against an oversized blob.
+const MAX_FRONTMATTER_BYTES: usize = 16_384; // 16 KiB
+
 pub async fn propose_note(
     db: &DbPool,
     account_id: &str,
@@ -183,6 +187,29 @@ pub async fn propose_note(
         .filter(|t| !t.is_empty())
         .map(NoteType::new)
         .unwrap_or_else(NoteType::capture);
+
+    // The agent's proposed frontmatter, stored plaintext so the triage gate can
+    // validate it and accept can materialise it. Must be a JSON object (the
+    // wire/FE contract is a map) and bounded — reject a non-object or oversized
+    // blob rather than store something the FE will mistype or that bloats the row.
+    let frontmatter_json = match args.get("frontmatter") {
+        None => None,
+        Some(v) if v.is_null() => None,
+        Some(v) if v.is_object() => {
+            let s = v.to_string();
+            if s.len() > MAX_FRONTMATTER_BYTES {
+                return Err((-32602, "frontmatter exceeds size limit".to_string()));
+            }
+            Some(s)
+        }
+        Some(_) => return Err((-32602, "frontmatter must be a JSON object".to_string())),
+    };
+    // Type is meaningful for a new note; an edit's type comes from its target.
+    let proposed_note_type = if target_note_id.is_none() {
+        Some(new_note_type.0.clone())
+    } else {
+        None
+    };
 
     // If a target_note_id is given, verify the note exists and belongs to this
     // account, and capture its (plaintext) path for the trust check.
@@ -245,6 +272,7 @@ pub async fn propose_note(
             target_note_id.as_deref(),
             effective_path.as_deref(),
             &new_note_type,
+            frontmatter_json.as_deref(),
             body,
             &body_ciphertext,
             &now,
@@ -267,6 +295,8 @@ pub async fn propose_note(
         resolved_at: None,
         hints_json: None,
         auto_accepted: false,
+        note_type: proposed_note_type,
+        frontmatter_json,
     };
 
     mondview_db::proposals::insert(db, &row)
@@ -384,6 +414,7 @@ async fn auto_accept_proposal(
     target_note_id: Option<&str>,
     effective_path: Option<&str>,
     new_note_type: &NoteType,
+    frontmatter_json: Option<&str>,
     body: &str,
     proposal_body_ciphertext: &str,
     now: &str,
@@ -429,6 +460,10 @@ async fn auto_accept_proposal(
             note_type: new_note_type.clone(),
             title_ciphertext: String::new(),
             path: effective_path.map(str::to_string),
+            // Deferred: auto-accept does not yet materialise the proposed
+            // frontmatter onto the note (that lands with the schema-validation
+            // pass); the proposal row retains it. Don't wire frontmatter_json in
+            // here without the validator.
             frontmatter: "{}".to_string(),
             structure: None,
             created_at: now.to_string(),
@@ -469,6 +504,12 @@ async fn auto_accept_proposal(
         resolved_at: Some(now.to_string()),
         hints_json: None,
         auto_accepted: true,
+        note_type: if target_note_id.is_none() {
+            Some(new_note_type.0.clone())
+        } else {
+            None
+        },
+        frontmatter_json: frontmatter_json.map(str::to_string),
     };
     mondview_db::proposals::insert(db, &row)
         .await

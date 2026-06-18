@@ -134,6 +134,8 @@ impl TestApp {
                 resolved_at: resolved_at.map(String::from),
                 hints_json: None,
                 auto_accepted: false,
+                note_type: None,
+                frontmatter_json: None,
             },
         )
         .await
@@ -353,6 +355,8 @@ async fn accept_proposal_conflict_409() {
             resolved_at: None,
             hints_json: None,
             auto_accepted: false,
+            note_type: None,
+            frontmatter_json: None,
         },
     )
     .await
@@ -404,6 +408,8 @@ async fn accept_with_edited_ops_inserts_ops() {
             resolved_at: None,
             hints_json: None,
             auto_accepted: false,
+            note_type: None,
+            frontmatter_json: None,
         },
     )
     .await
@@ -813,6 +819,8 @@ async fn stale_read_hint_when_note_updated() {
             resolved_at: None,
             hints_json: None,
             auto_accepted: false,
+            note_type: None,
+            frontmatter_json: None,
         },
     )
     .await
