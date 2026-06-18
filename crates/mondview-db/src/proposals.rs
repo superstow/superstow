@@ -29,6 +29,12 @@ pub struct ProposalRow {
     /// The agent's proposed frontmatter as a JSON object string. `None` = none
     /// supplied. Plaintext (routing-visible, same posture as notes.frontmatter).
     pub frontmatter_json: Option<String>,
+    /// Server-computed schema verdict: `clean` | `soft` | `hard`. `None` when
+    /// the proposal wasn't validated (e.g. an edit, whose type is the target's).
+    pub schema_status: Option<String>,
+    /// JSON-encoded list of schema issues that produced `schema_status`. `None`
+    /// when not validated.
+    pub issues_json: Option<String>,
 }
 
 pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
@@ -36,8 +42,9 @@ pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
         "INSERT INTO proposals \
          (proposal_id, account_id, target_note_id, pairing_id, body_ciphertext, \
           nonce, associated_data, status, resolution_reason_ciphertext, \
-          created_at, resolved_at, auto_accepted, note_type, frontmatter_json) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          created_at, resolved_at, auto_accepted, note_type, frontmatter_json, \
+          schema_status, issues_json) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.proposal_id)
     .bind(&row.account_id)
@@ -53,6 +60,8 @@ pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
     .bind(row.auto_accepted)
     .bind(&row.note_type)
     .bind(&row.frontmatter_json)
+    .bind(&row.schema_status)
+    .bind(&row.issues_json)
     .execute(pool)
     .await?;
     Ok(())
@@ -187,6 +196,8 @@ mod tests {
             auto_accepted: false,
             note_type: None,
             frontmatter_json: None,
+            schema_status: None,
+            issues_json: None,
         }
     }
 
@@ -220,6 +231,8 @@ mod tests {
         let mut row = proposal_sample("prop_fm", "ACRN-PROP", "pair_p", ProposalStatus::Pending);
         row.note_type = Some("decision".into());
         row.frontmatter_json = Some(r#"{"status":"proposed"}"#.into());
+        row.schema_status = Some("hard".into());
+        row.issues_json = Some(r#"[{"key":"date","kind":"missing_required"}]"#.into());
         insert(&pool, &row).await.unwrap();
         let got = get_by_id(&pool, "prop_fm", "ACRN-PROP")
             .await
@@ -229,6 +242,11 @@ mod tests {
         assert_eq!(
             got.frontmatter_json.as_deref(),
             Some(r#"{"status":"proposed"}"#)
+        );
+        assert_eq!(got.schema_status.as_deref(), Some("hard"));
+        assert_eq!(
+            got.issues_json.as_deref(),
+            Some(r#"[{"key":"date","kind":"missing_required"}]"#)
         );
     }
 

@@ -211,6 +211,34 @@ pub async fn propose_note(
         None
     };
 
+    // Server-side schema validation of the proposed type + frontmatter (new-note
+    // proposals only — an edit's type lives on the target). Authoritative: stored
+    // on the row and returned to the agent for self-correction.
+    let validation = if target_note_id.is_none() {
+        let registry = crate::schema_validate::load_registry(db, account_id).await;
+        let fm_value: Value = frontmatter_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_else(|| json!({}));
+        Some(crate::schema_validate::validate_note(
+            &new_note_type.0,
+            &fm_value,
+            &registry,
+        ))
+    } else {
+        None
+    };
+    let schema_status = validation
+        .as_ref()
+        .map(|v| v.schema_status.as_str().to_string());
+    let issues_json = validation
+        .as_ref()
+        .and_then(|v| serde_json::to_string(&v.issues).ok());
+    let issues_value = validation
+        .as_ref()
+        .and_then(|v| serde_json::to_value(&v.issues).ok())
+        .unwrap_or(Value::Null);
+
     // If a target_note_id is given, verify the note exists and belongs to this
     // account, and capture its (plaintext) path for the trust check.
     let mut target_path: Option<String> = None;
@@ -273,6 +301,8 @@ pub async fn propose_note(
             effective_path.as_deref(),
             &new_note_type,
             frontmatter_json.as_deref(),
+            schema_status.as_deref(),
+            issues_json.as_deref(),
             body,
             &body_ciphertext,
             &now,
@@ -297,6 +327,8 @@ pub async fn propose_note(
         auto_accepted: false,
         note_type: proposed_note_type,
         frontmatter_json,
+        schema_status: schema_status.clone(),
+        issues_json: issues_json.clone(),
     };
 
     mondview_db::proposals::insert(db, &row)
@@ -373,7 +405,9 @@ pub async fn propose_note(
             "status": "pending",
             "created_at": &now,
             "resolved_at": null,
-            "resolution_reason_ciphertext": null
+            "resolution_reason_ciphertext": null,
+            "schema_status": schema_status,
+            "issues": issues_value
         }
     }))
     .unwrap_or_default();
@@ -387,7 +421,10 @@ pub async fn propose_note(
             "text": serde_json::to_string(&json!({
                 "proposal_id": &proposal_id,
                 "status": "pending",
-                "created_at": now
+                "created_at": now,
+                // Returned so the agent can self-correct a flagged proposal.
+                "schema_status": schema_status,
+                "issues": issues_value
             })).unwrap_or_default()
         }],
         "isError": false,
@@ -415,6 +452,8 @@ async fn auto_accept_proposal(
     effective_path: Option<&str>,
     new_note_type: &NoteType,
     frontmatter_json: Option<&str>,
+    schema_status: Option<&str>,
+    issues_json: Option<&str>,
     body: &str,
     proposal_body_ciphertext: &str,
     now: &str,
@@ -510,6 +549,8 @@ async fn auto_accept_proposal(
             None
         },
         frontmatter_json: frontmatter_json.map(str::to_string),
+        schema_status: schema_status.map(str::to_string),
+        issues_json: issues_json.map(str::to_string),
     };
     mondview_db::proposals::insert(db, &row)
         .await
@@ -563,4 +604,131 @@ async fn auto_accept_proposal(
         "proposal_id": proposal_id,
         "auto_accepted": true
     }))
+}
+
+#[cfg(test)]
+mod propose_tests {
+    use super::*;
+    use mondview_db::{accounts::AccountRow, pairings::PairingRow, AccountStatus};
+    use serde_json::json;
+
+    /// In-memory pool with one account + pairing, a throwaway content key, and a
+    /// no-op event publisher — the minimum propose_note needs.
+    async fn harness() -> (DbPool, [u8; 32], EventPublisher) {
+        let db = mondview_db::pool::test_pool().await;
+        mondview_db::accounts::insert(
+            &db,
+            &AccountRow {
+                account_id: "ACRN-T".into(),
+                passphrase_hash: "h".into(),
+                kdf_params: "{}".into(),
+                status: AccountStatus::Active,
+                paid_through_at: None,
+                last_login_at: None,
+                polar_customer_id: None,
+                created_at: "2026-01-01T00:00:00Z".into(),
+            },
+        )
+        .await
+        .unwrap();
+        mondview_db::pairings::insert(
+            &db,
+            &PairingRow {
+                pairing_id: "pair-t".into(),
+                account_id: "ACRN-T".into(),
+                label: "Test".into(),
+                wrapped_content_key: Some("w".into()),
+                pairing_key: Some("k".into()),
+                bearer_token_hash: Some("b".into()),
+                created_at: "2026-01-01T00:00:00Z".into(),
+                last_used_at: None,
+                revoked_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        let publisher: EventPublisher = Arc::new(|_, _| {});
+        (db, [7u8; 32], publisher)
+    }
+
+    fn response_text(res: &Value) -> Value {
+        let text = res["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[tokio::test]
+    async fn returns_and_stores_schema_status_for_a_flagged_proposal() {
+        let (db, key, publisher) = harness().await;
+        // A new decision note missing its required `status` → hard.
+        let args = json!({
+            "type": "decision",
+            "body": "the body",
+            "frontmatter": { "date": "2026-01-01" }
+        });
+        let res = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &args)
+            .await
+            .unwrap();
+
+        // Returned to the agent for self-correction.
+        let parsed = response_text(&res);
+        assert_eq!(parsed["schema_status"], "hard");
+        assert!(parsed["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["key"] == "status" && i["kind"] == "missing_required"));
+
+        // Persisted on the row.
+        let pid = res["proposal_id"].as_str().unwrap();
+        let row = mondview_db::proposals::get_by_id(&db, pid, "ACRN-T")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.schema_status.as_deref(), Some("hard"));
+        assert!(row.issues_json.unwrap().contains("missing_required"));
+    }
+
+    #[tokio::test]
+    async fn clean_proposal_has_clean_status() {
+        let (db, key, publisher) = harness().await;
+        let args = json!({
+            "type": "capture",
+            "body": "b",
+            "frontmatter": { "date": "2026-01-01" }
+        });
+        let res = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &args)
+            .await
+            .unwrap();
+        assert_eq!(response_text(&res)["schema_status"], "clean");
+    }
+
+    #[tokio::test]
+    async fn edit_proposal_is_not_schema_validated() {
+        let (db, key, publisher) = harness().await;
+        // Seed a target note to edit.
+        let note_id = "note-edit";
+        mondview_db::notes::insert(
+            &db,
+            &mondview_db::notes::NoteRow {
+                note_id: note_id.into(),
+                account_id: "ACRN-T".into(),
+                note_type: NoteType::new("capture"),
+                title_ciphertext: String::new(),
+                path: None,
+                frontmatter: "{}".into(),
+                structure: None,
+                created_at: "2026-01-01T00:00:00Z".into(),
+                updated_at: "2026-01-01T00:00:00Z".into(),
+                deleted_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        let args = json!({ "target_note_id": note_id, "body": "edited" });
+        let res = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &args)
+            .await
+            .unwrap();
+        // No type proposed for an edit → no server verdict.
+        assert!(response_text(&res)["schema_status"].is_null());
+    }
 }

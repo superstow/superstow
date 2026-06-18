@@ -274,6 +274,14 @@ pub struct Proposal {
     /// The agent's proposed frontmatter (a JSON object). `None` = none supplied.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frontmatter: Option<serde_json::Value>,
+    /// Server-computed schema verdict (`clean`/`soft`/`hard`); `None` if the
+    /// proposal wasn't validated. The review surface prefers this (authoritative)
+    /// over its client-side recompute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema_status: Option<String>,
+    /// The schema issues behind `schema_status` (array); `None` if not validated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issues: Option<serde_json::Value>,
 }
 
 /* ─────────────────────── Folder settings ─────────────────────── */

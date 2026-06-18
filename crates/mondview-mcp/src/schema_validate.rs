@@ -55,6 +55,17 @@ pub enum SchemaStatus {
     Hard,
 }
 
+impl SchemaStatus {
+    /// Wire string form, matching the serde representation and the DB column.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SchemaStatus::Clean => "clean",
+            SchemaStatus::Soft => "soft",
+            SchemaStatus::Hard => "hard",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IssueKind {

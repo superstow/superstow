@@ -21,3 +21,7 @@ mondview-db = { version = "0.0.0", path = "../mondview-db" }
 mondview-embeddings = { version = "0.0.0", path = "../mondview-embeddings" }
 tracing = "0.1"
 zeroize = "1"
+
+[dev-dependencies]
+# Re-declared with test-support so propose_note tests can use pool::test_pool().
+mondview-db = { version = "0.0.0", path = "../mondview-db", features = ["test-support"] }

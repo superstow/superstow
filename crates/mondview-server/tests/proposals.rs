@@ -136,6 +136,8 @@ impl TestApp {
                 auto_accepted: false,
                 note_type: None,
                 frontmatter_json: None,
+                schema_status: None,
+                issues_json: None,
             },
         )
         .await
@@ -357,6 +359,8 @@ async fn accept_proposal_conflict_409() {
             auto_accepted: false,
             note_type: None,
             frontmatter_json: None,
+            schema_status: None,
+            issues_json: None,
         },
     )
     .await
@@ -410,6 +414,8 @@ async fn accept_with_edited_ops_inserts_ops() {
             auto_accepted: false,
             note_type: None,
             frontmatter_json: None,
+            schema_status: None,
+            issues_json: None,
         },
     )
     .await
@@ -821,6 +827,8 @@ async fn stale_read_hint_when_note_updated() {
             auto_accepted: false,
             note_type: None,
             frontmatter_json: None,
+            schema_status: None,
+            issues_json: None,
         },
     )
     .await
