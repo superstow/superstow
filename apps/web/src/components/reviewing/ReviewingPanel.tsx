@@ -72,6 +72,12 @@ type Props = {
    * retained until the queue refactor removes it.
    */
   onEditProposal?: (proposalId: string) => void;
+  /**
+   * Open the editor in merge mode: fold the proposal into an existing note.
+   * Supplied by the route (owns navigation). When omitted, the side-by-side
+   * "Merge into it" option is hidden.
+   */
+  onMergeProposal?: (proposalId: string, existingNoteId: string) => void;
 };
 
 type LoadError = "unauthorized" | "network";
@@ -327,6 +333,10 @@ export function ReviewingPanel(props: Props) {
   function onSbsDiscard(proposalId: string) {
     setSideBySide(null);
     onDiscard(proposalId);
+  }
+  function onSbsMerge(proposalId: string, existingId: string) {
+    setSideBySide(null);
+    props.onMergeProposal?.(proposalId, existingId);
   }
 
   /**
@@ -864,6 +874,11 @@ export function ReviewingPanel(props: Props) {
             onKeepBoth={() => onSbsKeepBoth(view.item.proposal.proposal_id)}
             onSupersede={() =>
               void onSbsSupersede(view.item.proposal.proposal_id, view.similar.note_id)
+            }
+            onMerge={
+              props.onMergeProposal
+                ? () => onSbsMerge(view.item.proposal.proposal_id, view.similar.note_id)
+                : undefined
             }
           />
         )}
