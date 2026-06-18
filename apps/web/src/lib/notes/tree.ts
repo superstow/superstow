@@ -112,7 +112,105 @@ export function folderPaths(notes: ReadonlyArray<NoteMetadata>): ReadonlyArray<s
   return paths;
 }
 
+/** Bucket name for notes with no (or an unknown) project. */
+export const UNASSIGNED = "Unassigned";
+
+/**
+ * Build a project-grouped tree: one folder per `type: project` note (nesting a
+ * project under its `parent` project), with member notes (those whose
+ * `frontmatter.project` points at it) as leaves, plus the project note itself
+ * so it stays openable. Notes with no/unknown project land in "Unassigned".
+ * Composer + trash are split out exactly as `buildNoteTree` does. Pure.
+ */
+export function buildProjectTree(notes: ReadonlyArray<NoteMetadata>): BuildNoteTreeResult {
+  const trashLeaves: TreeLeaf[] = [];
+  const composerLeaves: TreeLeaf[] = [];
+  const projectNotes = new Map<string, NoteMetadata>();
+  const membersByProject = new Map<string, TreeLeaf[]>();
+  const unassigned: TreeLeaf[] = [];
+  const nonProject: NoteMetadata[] = [];
+
+  for (const note of notes) {
+    if (note.deleted_at !== null) {
+      trashLeaves.push(makeLeaf(note));
+    } else if (note.type === "composer") {
+      composerLeaves.push(makeLeaf(note));
+    } else if (note.type === "project") {
+      projectNotes.set(note.note_id, note);
+    } else {
+      nonProject.push(note);
+    }
+  }
+
+  for (const note of nonProject) {
+    const pid = typeof note.frontmatter.project === "string" ? note.frontmatter.project : "";
+    if (pid && projectNotes.has(pid)) {
+      pushInto(membersByProject, pid, makeLeaf(note));
+    } else {
+      unassigned.push(makeLeaf(note));
+    }
+  }
+
+  // parent → child project ids (a valid parent is a known, non-self project).
+  const hasValidParent = (p: NoteMetadata): boolean => {
+    const par = p.frontmatter.parent;
+    return typeof par === "string" && par !== p.note_id && projectNotes.has(par);
+  };
+  const childrenByParent = new Map<string, string[]>();
+  for (const p of projectNotes.values()) {
+    if (hasValidParent(p)) pushInto(childrenByParent, p.frontmatter.parent as string, p.note_id);
+  }
+
+  const placed = new Set<string>();
+  const folderFor = (p: NoteMetadata): TreeFolder => {
+    placed.add(p.note_id);
+    const children: TreeNode[] = [];
+    for (const childId of childrenByParent.get(p.note_id) ?? []) {
+      if (placed.has(childId)) continue; // cycle guard
+      const sub = projectNotes.get(childId);
+      if (sub) children.push(folderFor(sub));
+    }
+    children.push(makeLeaf(p)); // the project note itself, openable
+    for (const leaf of membersByProject.get(p.note_id) ?? []) children.push(leaf);
+    return {
+      kind: "folder",
+      name: noteDisplayName(p),
+      path: `project:${p.note_id}`,
+      children: sortNodes(children),
+    };
+  };
+
+  const top: TreeNode[] = [];
+  for (const p of projectNotes.values()) {
+    if (!hasValidParent(p) && !placed.has(p.note_id)) top.push(folderFor(p));
+  }
+  // Leftover projects (only reachable inside a parent cycle) render at the top.
+  for (const p of projectNotes.values()) {
+    if (!placed.has(p.note_id)) top.push(folderFor(p));
+  }
+  if (unassigned.length > 0) {
+    top.push({
+      kind: "folder",
+      name: UNASSIGNED,
+      path: UNASSIGNED,
+      children: sortNodes(unassigned),
+    });
+  }
+
+  return {
+    live: sortNodes(top),
+    composers: [...composerLeaves].sort(byNameAlpha),
+    trash: [...trashLeaves].sort(byNameAlpha),
+  };
+}
+
 /* ─────────────────────── Internals ─────────────────────── */
+
+function pushInto<T>(map: Map<string, T[]>, key: string, value: T): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
 
 type MutFolder = {
   name: string;

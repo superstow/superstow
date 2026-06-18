@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { NoteMetadata } from "@/lib/api/types";
-import { buildNoteTree, type TreeFolder, type TreeNode, UNFILED } from "@/lib/notes/tree";
+import {
+  buildNoteTree,
+  buildProjectTree,
+  type TreeFolder,
+  type TreeNode,
+  UNASSIGNED,
+  UNFILED,
+} from "@/lib/notes/tree";
 
 function asFolder(node: TreeNode | undefined): TreeFolder {
   if (!node || node.kind !== "folder") throw new Error("expected folder node");
@@ -89,5 +96,57 @@ describe("buildNoteTree", () => {
     expect(b.name).toBe("b");
     const c = asFolder(b.children[0]);
     expect(c.children[0]!.kind).toBe("note");
+  });
+});
+
+describe("buildProjectTree", () => {
+  it("groups members under projects, nests sub-projects, and buckets unassigned", () => {
+    const { live } = buildProjectTree([
+      note({ note_id: "p1", type: "project", path: "projects/alpha" }),
+      note({
+        note_id: "p2",
+        type: "project",
+        path: "projects/beta",
+        frontmatter: { parent: "p1" },
+      }),
+      note({ note_id: "n1", type: "decision", frontmatter: { project: "p1" } }),
+      note({ note_id: "n2", type: "capture", frontmatter: { project: "ghost" } }), // dangling
+      note({ note_id: "n3", type: "capture" }), // no project
+    ]);
+
+    // Top level: the Alpha project + Unassigned.
+    const alpha = asFolder(live.find((n) => n.kind === "folder" && n.name === "alpha"));
+    expect(alpha.path).toBe("project:p1");
+    // Alpha contains: the Beta sub-project folder, its own leaf, and member n1.
+    const beta = asFolder(alpha.children.find((c) => c.kind === "folder"));
+    expect(beta.name).toBe("beta");
+    const alphaNoteIds = alpha.children
+      .filter((c): c is Extract<TreeNode, { kind: "note" }> => c.kind === "note")
+      .map((c) => c.note_id);
+    expect(alphaNoteIds).toContain("p1"); // the project note itself
+    expect(alphaNoteIds).toContain("n1"); // its member
+
+    const unassigned = asFolder(live.find((n) => n.kind === "folder" && n.name === UNASSIGNED));
+    const unassignedIds = unassigned.children.map((c) => (c.kind === "note" ? c.note_id : ""));
+    expect(unassignedIds).toEqual(expect.arrayContaining(["n2", "n3"]));
+    // Beta is nested under Alpha, not a second top-level folder.
+    expect(live.some((n) => n.kind === "folder" && n.name === "beta")).toBe(false);
+  });
+
+  it("does not infinite-loop on a parent cycle (renders each project once)", () => {
+    const { live } = buildProjectTree([
+      note({ note_id: "a", type: "project", path: "a", frontmatter: { parent: "b" } }),
+      note({ note_id: "b", type: "project", path: "b", frontmatter: { parent: "a" } }),
+    ]);
+    // Both projects render exactly once across the whole tree.
+    const ids = new Set<string>();
+    const walk = (n: TreeNode) => {
+      if (n.kind === "folder") {
+        if (n.path.startsWith("project:")) ids.add(n.path);
+        n.children.forEach(walk);
+      }
+    };
+    live.forEach(walk);
+    expect(ids).toEqual(new Set(["project:a", "project:b"]));
   });
 });

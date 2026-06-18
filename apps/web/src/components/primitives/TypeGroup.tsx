@@ -33,14 +33,16 @@ export function TypeGroup(props: TypeGroupProps) {
           </span>
           <span class="font-mono text-[10.5px] text-fg-tertiary">{props.count}</span>
         </button>
-        <button
-          type="button"
-          class="opacity-0 group-hover:opacity-100 inline-flex p-[3px] mr-2 rounded-[3px] border-none bg-transparent text-fg-tertiary transition-opacity duration-[120ms] cursor-pointer hover:text-fg hover:bg-[rgba(234,236,238,0.05)] focus-ring"
-          aria-label={`New ${props.name}`}
-          onClick={props.onAdd}
-        >
-          <span class="i-lucide-plus w-3 h-3" aria-hidden="true" />
-        </button>
+        <Show when={props.onAdd}>
+          <button
+            type="button"
+            class="opacity-0 group-hover:opacity-100 inline-flex p-[3px] mr-2 rounded-[3px] border-none bg-transparent text-fg-tertiary transition-opacity duration-[120ms] cursor-pointer hover:text-fg hover:bg-[rgba(234,236,238,0.05)] focus-ring"
+            aria-label={`New ${props.name}`}
+            onClick={props.onAdd}
+          >
+            <span class="i-lucide-plus w-3 h-3" aria-hidden="true" />
+          </button>
+        </Show>
       </div>
       <Show when={props.open}>{props.children}</Show>
     </div>

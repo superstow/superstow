@@ -19,6 +19,7 @@ import { displayNameFromPath } from "@/lib/notes/display-name";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import { defaultsForNewType } from "@/lib/notes/schemas";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
+import { buildProjectTree, type TreeFolder, type TreeNode } from "@/lib/notes/tree";
 import { validatePath } from "@/lib/notes/validate";
 import { getAccountSuffix } from "@/lib/session";
 
@@ -157,6 +158,22 @@ export function Sidebar(props: Props) {
       const next = new Set(prev);
       if (next.has(type)) next.delete(type);
       else next.add(type);
+      return next;
+    });
+  }
+
+  /* ─── Explorer pivot: group live notes by type (default) or by project ─── */
+
+  const [pivot, setPivot] = createSignal<"type" | "project">("type");
+  const projectTree = createMemo(() => buildProjectTree(liveNotes()));
+  const notesById = createMemo(() => new Map(liveNotes().map((n) => [n.note_id, n])));
+  // Collapse state for the project pivot, keyed by folder path (e.g. project:<id>).
+  const [collapsedFolders, setCollapsedFolders] = createSignal<ReadonlySet<string>>(new Set());
+  function toggleFolder(path: string) {
+    setCollapsedFolders((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
       return next;
     });
   }
@@ -476,30 +493,59 @@ export function Sidebar(props: Props) {
               </Show>
             </TypeGroup>
 
-            {/* ── Live note-type groups ── */}
-            <For each={liveGroups()}>
-              {(group) => (
-                <TypeGroup
-                  name={group.name}
-                  count={notesOf(group.type).length}
-                  open={!collapsed().has(group.type)}
-                  onToggle={() => toggleGroup(group.type)}
-                >
-                  <For each={notesOf(group.type)}>
-                    {(note) => (
-                      <NoteListItem
-                        note={note}
-                        activeId={activeNoteId()}
-                        editing={editing()}
-                        onCommitRename={commitRename}
-                        onCancelRename={() => setEditing(null)}
-                        onOpenMenu={openMenu}
-                      />
-                    )}
-                  </For>
-                </TypeGroup>
-              )}
-            </For>
+            {/* ── Live notes: grouped by type or by project ── */}
+            <div class="flex gap-1 px-3 pb-1" role="tablist" aria-label="Group notes by">
+              <PivotTab label="Type" active={pivot() === "type"} onClick={() => setPivot("type")} />
+              <PivotTab
+                label="Project"
+                active={pivot() === "project"}
+                onClick={() => setPivot("project")}
+              />
+            </div>
+            <Show
+              when={pivot() === "project"}
+              fallback={
+                <For each={liveGroups()}>
+                  {(group) => (
+                    <TypeGroup
+                      name={group.name}
+                      count={notesOf(group.type).length}
+                      open={!collapsed().has(group.type)}
+                      onToggle={() => toggleGroup(group.type)}
+                    >
+                      <For each={notesOf(group.type)}>
+                        {(note) => (
+                          <NoteListItem
+                            note={note}
+                            activeId={activeNoteId()}
+                            editing={editing()}
+                            onCommitRename={commitRename}
+                            onCancelRename={() => setEditing(null)}
+                            onOpenMenu={openMenu}
+                          />
+                        )}
+                      </For>
+                    </TypeGroup>
+                  )}
+                </For>
+              }
+            >
+              <For each={projectTree().live}>
+                {(node) => (
+                  <ProjectTreeNode
+                    node={node}
+                    notesById={notesById()}
+                    collapsed={collapsedFolders()}
+                    onToggleFolder={toggleFolder}
+                    activeId={activeNoteId()}
+                    editing={editing()}
+                    onCommitRename={commitRename}
+                    onCancelRename={() => setEditing(null)}
+                    onOpenMenu={openMenu}
+                  />
+                )}
+              </For>
+            </Show>
           </Show>
         </Show>
 
@@ -562,6 +608,73 @@ function NoteRowItem(props: NoteRowItemProps) {
         onCommit={props.onCommitRename}
         onCancel={props.onCancelRename}
       />
+    </Show>
+  );
+}
+
+/* ─── Pivot tab (Type | Project) ─── */
+
+function PivotTab(props: { label: string; active: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={props.active}
+      onClick={props.onClick}
+      class="font-sans text-caption px-2 py-0.5 rounded-sm border-none cursor-pointer bg-transparent text-fg-tertiary aria-selected:bg-accent-soft aria-selected:text-accent-text"
+    >
+      {props.label}
+    </button>
+  );
+}
+
+/* ─── Project-pivot tree node (folder → TypeGroup, leaf → NoteListItem) ─── */
+
+type ProjectTreeNodeProps = {
+  node: TreeNode;
+  notesById: ReadonlyMap<string, NoteMetadata>;
+  collapsed: ReadonlySet<string>;
+  onToggleFolder: (path: string) => void;
+  activeId: string | null;
+  editing: MenuTarget | null;
+  onCommitRename: (target: MenuTarget, v: string) => void;
+  onCancelRename: () => void;
+  onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
+};
+
+function ProjectTreeNode(props: ProjectTreeNodeProps) {
+  const folder = (): TreeFolder | null => (props.node.kind === "folder" ? props.node : null);
+  // Resolve a leaf to its full note reactively (notesById tracks liveNotes).
+  const leafNote = (): NoteMetadata | null =>
+    props.node.kind === "note" ? (props.notesById.get(props.node.note_id) ?? null) : null;
+  return (
+    <Show
+      when={folder()}
+      fallback={
+        <Show when={leafNote()}>
+          {(n) => (
+            <NoteListItem
+              note={n()}
+              activeId={props.activeId}
+              editing={props.editing}
+              onCommitRename={props.onCommitRename}
+              onCancelRename={props.onCancelRename}
+              onOpenMenu={props.onOpenMenu}
+            />
+          )}
+        </Show>
+      }
+    >
+      {(f) => (
+        <TypeGroup
+          name={f().name}
+          count={f().children.filter((c) => c.kind === "note").length}
+          open={!props.collapsed.has(f().path)}
+          onToggle={() => props.onToggleFolder(f().path)}
+        >
+          <For each={f().children}>{(child) => <ProjectTreeNode {...props} node={child} />}</For>
+        </TypeGroup>
+      )}
     </Show>
   );
 }
