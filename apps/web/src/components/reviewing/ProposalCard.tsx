@@ -20,6 +20,8 @@ type Props = {
   selected?: boolean;
   onAccept?: (id: string) => void;
   onDiscard?: (id: string) => void;
+  /** Open the read-only quick-view peek for this proposal. */
+  onView?: (id: string) => void;
   /** Toggle the edit-first inline panel for this proposal. */
   onEditFirst?: (id: string) => void;
   /** Confirmation from the edit-first panel. */
@@ -131,6 +133,16 @@ export function ProposalCard(props: Props) {
               onClick={() => props.onDiscard?.(props.item.proposal.proposal_id)}
             >
               Discard
+            </Button>
+          </Show>
+          <Show when={props.onView}>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={props.busy}
+              onClick={() => props.onView?.(props.item.proposal.proposal_id)}
+            >
+              View
             </Button>
           </Show>
           <Show when={props.onEditFirst}>

@@ -425,6 +425,83 @@ describe("ReviewingPanel — edit-first navigation", () => {
   });
 });
 
+describe("ReviewingPanel — quick view", () => {
+  it("View opens the read-only peek; Back to queue closes it", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    const card = await waitFor(
+      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(card).getByRole("button", { name: /^View$/ }));
+
+    expect(await screen.findByTestId("quick-view-body")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Back to queue/ }));
+    await waitFor(() => expect(screen.queryByTestId("quick-view-body")).not.toBeInTheDocument());
+  });
+
+  it("Accept from the peek closes it and shows the Accepted toast", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    const card = await waitFor(
+      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(card).getByRole("button", { name: /^View$/ }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Accept$/ }));
+
+    await waitFor(() => expect(screen.queryByTestId("quick-view-body")).not.toBeInTheDocument());
+    expect(await screen.findByTestId("toast")).toHaveTextContent("Accepted.");
+  });
+
+  it("Escape closes the peek", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    const card = await waitFor(
+      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(card).getByRole("button", { name: /^View$/ }));
+    expect(await screen.findByTestId("quick-view-body")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("quick-view-body")).not.toBeInTheDocument());
+  });
+
+  it("prev/next walks the queue from within the peek", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    const card = await waitFor(
+      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(card).getByRole("button", { name: /^View$/ }));
+    const dialog = await screen.findByRole("dialog");
+    // First proposal: Previous disabled, Next enabled. (Position text is split
+    // across nodes, so assert on textContent.)
+    expect(within(dialog).getByRole("button", { name: /Previous proposal/ })).toBeDisabled();
+    expect(dialog.textContent).toContain("1 of 3");
+    fireEvent.click(within(dialog).getByRole("button", { name: /Next proposal/ }));
+    // Next remounts the peek (keyed) onto the neighbour — re-query and confirm.
+    await waitFor(() => expect(screen.getByRole("dialog").textContent).toContain("2 of 3"));
+  });
+
+  it("Discard from the peek closes it and shows the Discarded toast", async () => {
+    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    render(() => <ReviewingPanel />);
+    const card = await waitFor(
+      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(card).getByRole("button", { name: /^View$/ }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Discard$/ }));
+
+    await waitFor(() => expect(screen.queryByTestId("quick-view-body")).not.toBeInTheDocument());
+    expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded.");
+  });
+});
+
 describe("ReviewingPanel — edit-first", () => {
   it("clicking Edit first reveals the inline edit panel for that card", async () => {
     setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
