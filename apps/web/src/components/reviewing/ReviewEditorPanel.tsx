@@ -13,6 +13,7 @@ import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
+import type { Frontmatter } from "@/lib/api/types";
 import { adForSnapshot, decryptEnvelope, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
@@ -50,6 +51,9 @@ type Loaded = {
    *  a merge draft for the same proposal can't collide. */
   readonly wcKey: string;
   readonly initialBody: string;
+  /** Seed frontmatter: the working copy's if a draft exists, else the
+   *  proposal's proposed frontmatter, else empty. */
+  readonly initialFrontmatter: Frontmatter;
   /** The body the suggestion-mark diff is computed against. For an edit this is
    *  the target note's current body; for a merge it's the existing note's body
    *  (so the folded-in proposal shows as additions). Null = no diff available. */
@@ -98,6 +102,7 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
   // overwrite) the merge, or vice versa.
   const wcKey = mergeInto !== undefined ? `${proposalId}::merge:${mergeInto}` : proposalId;
   const wc = await loadWorkingCopy(wcKey);
+  const initialFrontmatter = (wc?.frontmatter ?? item.proposal.frontmatter ?? {}) as Frontmatter;
   const position = {
     index,
     total: items.length,
@@ -114,6 +119,7 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
       wcKey,
       // Fold the proposal in after the existing body; the user edits from there.
       initialBody: wc?.body ?? `${base.body}\n\n${item.body}`,
+      initialFrontmatter,
       targetBody: base.body,
       merge: {
         targetNoteId: mergeInto,
@@ -129,6 +135,7 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
     item,
     wcKey,
     initialBody: wc?.body ?? item.body,
+    initialFrontmatter,
     targetBody: await loadSnapshot(item.proposal.target_note_id, key).then((s) => s?.body ?? null),
     ...position,
   };
@@ -246,6 +253,10 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // updated on every editor change. Accept materialises this; the Changes view
   // diffs it against the target body, so it's a signal (reactive).
   const [body, setBody] = createSignal(props.loaded.initialBody);
+  // Frontmatter under review — seeded from the working copy / proposal, persisted
+  // alongside the body, and materialised on accept. (Mutation via
+  // Auto-normalise/Edit lands in a later slice; read-only for now.)
+  const [frontmatter] = createSignal<Frontmatter>(props.loaded.initialFrontmatter);
 
   // Suggestion-mark diff is only available for edit proposals (a new note has
   // nothing to diff against). Changes view is the default for edits so the user
@@ -273,14 +284,16 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // land after deleteWorkingCopy and resurrect a resolved draft.
   let resolving = false;
 
-  function persist(body: string): void {
+  // Persist reads the live body + frontmatter signals so any edit path (body
+  // typing, Auto-normalise, frontmatter edits) shares one debounced writer.
+  function persist(): void {
     if (resolving) return;
     saveChain = saveChain
       .then(() =>
         saveWorkingCopy({
           proposalId: wcKey,
-          body,
-          frontmatter: {},
+          body: body(),
+          frontmatter: frontmatter(),
           path: null,
           updatedAt: Date.now(),
         }),
@@ -290,20 +303,20 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       });
   }
 
-  function scheduleSave(body: string): void {
+  function scheduleSave(): void {
     dirty = true;
     if (saveTimer !== null) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       saveTimer = null;
       dirty = false;
-      persist(body);
+      persist();
     }, SAVE_DEBOUNCE_MS);
   }
 
   function onBodyChange(markdown: string): void {
     setBody(markdown);
     setError(null);
-    scheduleSave(markdown);
+    scheduleSave();
   }
 
   onCleanup(() => {
@@ -314,7 +327,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       clearTimeout(saveTimer);
       saveTimer = null;
     }
-    if (dirty && !resolving) persist(body());
+    if (dirty && !resolving) persist();
   });
 
   /**
@@ -385,7 +398,16 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           refetchNotes();
         }
       : async () => {
-          await acceptProposal({ ...props.loaded.item, body: body() }, key);
+          // Materialise the edited body + frontmatter (new-note accept uses the
+          // proposal's type/frontmatter; the working copy may have normalised them).
+          await acceptProposal(
+            {
+              ...props.loaded.item,
+              body: body(),
+              proposal: { ...props.loaded.item.proposal, frontmatter: frontmatter() },
+            },
+            key,
+          );
         };
     void resolveWith(action).catch((err) => {
       const conflictMsg = merge()

@@ -313,7 +313,9 @@ const handleNoteGet = withAuth(async (_session, _req, noteId: string) => {
 
 const handleNoteCreate = withAuth(async (_session, req) => {
   const body = (await req.json()) as NoteCreateRequest;
-  const noteId = newId("note");
+  // Honour a client-supplied note_id (the real server does; the new-note accept
+  // flow mints the id client-side so its AD can be formed before create), else mint.
+  const noteId = body.note_id ?? newId("note");
   const createdAt = now();
   const snapshotId = newId("snap");
 

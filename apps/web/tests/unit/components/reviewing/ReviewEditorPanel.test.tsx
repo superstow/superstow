@@ -126,6 +126,29 @@ describe("ReviewEditorPanel — load + ribbon", () => {
       timeout: 5000,
     });
   });
+
+  it("rehydrates working-copy frontmatter and materialises it on accept", async () => {
+    await setSeedKey();
+    // prop-002 is a new-note proposal; seed a draft carrying frontmatter.
+    await saveWorkingCopy({
+      proposalId: "prop-002",
+      body: "draft body",
+      frontmatter: { source: "https://example.test" },
+      path: null,
+      updatedAt: 1,
+    });
+    const updateSpy = vi.spyOn(api.notes, "updateMetadata");
+    renderAt("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+    // The new note got the working copy's frontmatter (not {}).
+    expect(updateSpy.mock.calls[0]?.[1]).toMatchObject({
+      frontmatter: { source: "https://example.test" },
+    });
+  });
 });
 
 describe("ReviewEditorPanel — suggestion marks", () => {
