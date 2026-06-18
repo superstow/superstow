@@ -15,7 +15,8 @@ import type { BuiltinNoteType, Frontmatter, FrontmatterValue } from "@/lib/api/t
  * vocabulary; the note-type field-type vocabulary (`string`, `integer`,
  * `boolean`, `date`, `datetime`, `list[T]`, `enum`, `link`) maps onto it
  * in the registry. `text` covers string/integer/link single-line inputs,
- * `tags` covers `list[T]`, and `date`/`datetime`/`boolean`/`enum` map 1:1.
+ * `tags` covers `list[T]`, `date`/`datetime`/`boolean`/`enum` map 1:1, and
+ * `ref` is a picker over notes of a constrained type (its value is a note id).
  */
 export type FrontmatterFieldKind =
   | "text"
@@ -24,7 +25,8 @@ export type FrontmatterFieldKind =
   | "date"
   | "datetime"
   | "enum"
-  | "tags";
+  | "tags"
+  | "ref";
 
 export type FrontmatterField = {
   readonly key: string;
@@ -34,6 +36,9 @@ export type FrontmatterField = {
   readonly required?: boolean;
   /** Required for `enum` fields. The first value is the rendered default. */
   readonly options?: ReadonlyArray<string>;
+  /** The target note type for a `ref` field (e.g. "project"); its value is a
+   *  note id of that type, or empty for unfiled. */
+  readonly refType?: string;
   readonly placeholder?: string;
   /**
    * Pre-fill for new notes. The literal `today` resolves to the current
@@ -72,6 +77,7 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
     description: "Fast inbox notes — a thought, a link, a quote, a fragment.",
     fields: [
       { key: "date", label: "date", kind: "date", required: true },
+      { key: "project", label: "project", kind: "ref", refType: "project" },
       { key: "tags", label: "tags", kind: "tags" },
       { key: "source", label: "source", kind: "text", placeholder: "browser, voice, …" },
     ],
@@ -91,7 +97,7 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
       },
       { key: "date", label: "date", kind: "date", required: true },
       { key: "supersedes", label: "supersedes", kind: "text", placeholder: "note name" },
-      { key: "project", label: "project", kind: "text" },
+      { key: "project", label: "project", kind: "ref", refType: "project" },
       { key: "tags", label: "tags", kind: "tags" },
     ],
   },
@@ -110,6 +116,8 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
       },
       { key: "started", label: "started", kind: "date" },
       { key: "ended", label: "ended", kind: "date" },
+      // A project may nest under a parent project (shallow hierarchy).
+      { key: "parent", label: "parent", kind: "ref", refType: "project" },
       { key: "tags", label: "tags", kind: "tags" },
     ],
   },
@@ -119,6 +127,7 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
     builtin: true,
     description: "Stable knowledge that doesn't have a status.",
     fields: [
+      { key: "project", label: "project", kind: "ref", refType: "project" },
       { key: "tags", label: "tags", kind: "tags" },
       { key: "source", label: "source", kind: "text", placeholder: "https://…" },
     ],

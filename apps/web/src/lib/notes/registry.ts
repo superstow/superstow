@@ -321,6 +321,9 @@ const KIND_TO_TYPE: Readonly<Record<FrontmatterFieldKind, string>> = {
   datetime: "datetime",
   enum: "enum",
   tags: "list[string]",
+  // `ref` serialises as `link`; the built-in project/parent refs are defined in
+  // SCHEMAS (not round-tripped here). User-defined link fields still parse to text.
+  ref: "link",
 };
 
 type WireField = {

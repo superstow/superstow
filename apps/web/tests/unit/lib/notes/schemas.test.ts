@@ -56,21 +56,28 @@ describe("frontmatter schemas", () => {
 
 describe("applyTypeChange (_legacy preservation)", () => {
   it("retains orphaned fields under _legacy instead of dropping them", () => {
-    // decision → reference: status/date/supersedes/project aren't in reference.
+    // decision → reference: status/date/supersedes aren't in reference (project
+    // and tags are shared fields, so they survive).
     const before = {
       type: "decision",
       status: "accepted",
       date: "2026-05-17",
-      project: "mondview",
+      supersedes: "old-note",
+      project: "proj-1",
       tags: ["a"],
     };
     const result = applyTypeChange(before, SCHEMAS.reference);
-    // tags survives (reference has it); the rest move to _legacy.
+    // tags + project survive (reference has them); the rest move to _legacy.
     expect(result.frontmatter.tags).toEqual(["a"]);
+    expect(result.frontmatter.project).toBe("proj-1");
     expect(result.frontmatter.status).toBeUndefined();
-    expect(result.retained).toEqual(expect.arrayContaining(["status", "date", "project"]));
+    expect(result.retained).toEqual(expect.arrayContaining(["status", "date", "supersedes"]));
     const legacy = readLegacy(result.frontmatter);
-    expect(legacy).toMatchObject({ status: "accepted", date: "2026-05-17", project: "mondview" });
+    expect(legacy).toMatchObject({
+      status: "accepted",
+      date: "2026-05-17",
+      supersedes: "old-note",
+    });
   });
 
   it("is a no-op (no _legacy key) when every field is declared by the new schema", () => {

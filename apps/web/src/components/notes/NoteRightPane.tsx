@@ -1,5 +1,9 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { type FieldRowIssue, SchemaFieldRow } from "@/components/notes/frontmatter-fields";
+import {
+  buildRefOptions,
+  type FieldRowIssue,
+  SchemaFieldRow,
+} from "@/components/notes/frontmatter-fields";
 import { FormDisclosure } from "@/components/primitives/FormDisclosure";
 import { FormInput, FormRow, FormSelect } from "@/components/primitives/FormRow";
 import { RightPane } from "@/components/primitives/RightPane";
@@ -74,6 +78,8 @@ export function NoteRightPane(props: Props) {
   });
   const warningFor = (key: string): SchemaIssue | undefined =>
     warnings().find((w) => w.key === key);
+  // Ref pickers (e.g. project) resolve over the live notes list.
+  const refOptions = createMemo(() => buildRefOptions(types.notes()));
   // Drafting issues are advisory → always amber, never severity-coloured.
   const draftingIssue = (key: string): FieldRowIssue | undefined => {
     const w = warningFor(key);
@@ -140,6 +146,7 @@ export function NoteRightPane(props: Props) {
             field={field}
             value={props.frontmatter[field.key]}
             issue={draftingIssue(field.key)}
+            refOptions={refOptions()}
             required
             onChange={(v) => setField(field.key, v)}
           />

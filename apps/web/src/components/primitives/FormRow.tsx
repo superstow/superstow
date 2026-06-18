@@ -37,15 +37,27 @@ export function FormRow(props: FormRowProps) {
 
 // ─── FormSelect ───────────────────────────────────────────────────────────────
 
+/** An option is either a bare string (value == label) or a {value,label} pair
+ *  (e.g. a ref picker storing an id but showing a name). */
+export type FormSelectOption = string | { readonly value: string; readonly label: string };
+
 type FormSelectProps = {
   value: string;
   /** When `options` + `onChange` are supplied the control is a functional
    *  native `<select>`; otherwise it renders display-only (showcase use). */
-  options?: ReadonlyArray<string>;
+  options?: ReadonlyArray<FormSelectOption>;
   onChange?: (value: string) => void;
   class?: string;
   "data-testid"?: string;
 };
+
+function optionValue(opt: FormSelectOption): string {
+  return typeof opt === "string" ? opt : opt.value;
+}
+function optionLabel(opt: FormSelectOption): string {
+  const label = typeof opt === "string" ? opt : opt.label;
+  return label === "" ? "—" : label;
+}
 
 export function FormSelect(props: FormSelectProps) {
   return (
@@ -71,7 +83,7 @@ export function FormSelect(props: FormSelectProps) {
           data-testid={props["data-testid"]}
         >
           <For each={props.options}>
-            {(opt) => <option value={opt}>{opt === "" ? "—" : opt}</option>}
+            {(opt) => <option value={optionValue(opt)}>{optionLabel(opt)}</option>}
           </For>
         </select>
         <span

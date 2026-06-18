@@ -1,5 +1,9 @@
 import { createMemo, For } from "solid-js";
-import { type FieldRowIssue, SchemaFieldRow } from "@/components/notes/frontmatter-fields";
+import {
+  buildRefOptions,
+  type FieldRowIssue,
+  SchemaFieldRow,
+} from "@/components/notes/frontmatter-fields";
 import { FormInput, FormRow } from "@/components/primitives/FormRow";
 import { RightPane } from "@/components/primitives/RightPane";
 import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
@@ -27,6 +31,7 @@ export function ReviewFrontmatterRail(props: {
   );
   const setField = (key: string, value: FrontmatterValue) =>
     props.onChange({ ...props.frontmatter, [key]: value });
+  const refOptions = createMemo(() => buildRefOptions(types.notes()));
   // Review issues are severity-coloured (hard blocks accept).
   const railIssue = (key: string): FieldRowIssue | undefined => {
     const iss = props.issues.find((i) => i.key === key);
@@ -51,6 +56,7 @@ export function ReviewFrontmatterRail(props: {
             value={props.frontmatter[field.key]}
             required={field.required}
             issue={railIssue(field.key)}
+            refOptions={refOptions()}
             onChange={(v) => setField(field.key, v)}
           />
         )}
