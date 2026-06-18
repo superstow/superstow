@@ -14,6 +14,11 @@ import {
   EnvelopeError,
   type EnvelopeErrorCode,
 } from "@/lib/crypto";
+import {
+  type SchemaResolver,
+  type SchemaValidation,
+  validateNote,
+} from "@/lib/notes/frontmatter-validate";
 
 const textDecoder = new TextDecoder();
 
@@ -25,6 +30,12 @@ export type DecryptedProposal = {
   readonly pairingLabel: string;
   readonly body: string | null;
   readonly decryptError?: EnvelopeErrorCode;
+  /**
+   * Client-computed schema validation of the proposed `type` + frontmatter.
+   * Present only for new-note proposals (an edit's type lives on the target
+   * note) when a resolver was supplied. Drives the "schema issues (N)" marker.
+   */
+  readonly schema?: SchemaValidation;
 };
 
 /**
@@ -55,10 +66,25 @@ export function decryptProposalBody(
   }
 }
 
+/**
+ * Validate a proposal's proposed metadata. Only new-note proposals carry a
+ * `type` (an edit derives its type from the target note), so edits return
+ * undefined. Pure — safe to call from a reactive memo as the registry loads.
+ */
+export function schemaForProposal(
+  proposal: Proposal,
+  resolver: SchemaResolver,
+): SchemaValidation | undefined {
+  return proposal.type
+    ? validateNote(proposal.type, proposal.frontmatter ?? {}, resolver)
+    : undefined;
+}
+
 export function projectProposals(
   proposals: ReadonlyArray<Proposal>,
   pairings: ReadonlyArray<McpPairing>,
   contentKey: Uint8Array,
+  resolver?: SchemaResolver,
 ): ReadonlyArray<DecryptedProposal> {
   const labels = new Map(pairings.map((p) => [p.pairing_id, p.label]));
   return proposals.map((proposal) => {
@@ -69,8 +95,17 @@ export function projectProposals(
       pairingLabel: labels.get(proposal.pairing_id) ?? "Unknown client",
       body: "body" in decrypted ? decrypted.body : null,
       decryptError: "decryptError" in decrypted ? decrypted.decryptError : undefined,
+      schema: resolver ? schemaForProposal(proposal, resolver) : undefined,
     };
   });
+}
+
+/** Attach (or refresh) client-computed schema on already-projected items. */
+export function attachSchema(
+  items: ReadonlyArray<DecryptedProposal>,
+  resolver: SchemaResolver,
+): ReadonlyArray<DecryptedProposal> {
+  return items.map((item) => ({ ...item, schema: schemaForProposal(item.proposal, resolver) }));
 }
 
 /**

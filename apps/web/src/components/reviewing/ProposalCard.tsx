@@ -5,6 +5,7 @@ import { Card } from "@/components/primitives/Card";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
 import { ProposalHint, type SimilarNote } from "./ProposalHint";
 import type { DecryptedProposal } from "./proposal-data";
+import { SchemaIssuesChip } from "./SchemaIssuesChip";
 
 type Props = {
   item: DecryptedProposal;
@@ -106,6 +107,7 @@ export function ProposalCard(props: Props) {
           <span>target</span>
           <span class="text-fg-secondary truncate">{props.item.proposal.target_note_id}</span>
         </Show>
+        <SchemaIssuesChip schema={props.item.schema} />
       </div>
 
       <Show when={(props.item.proposal.hints?.length ?? 0) > 0}>

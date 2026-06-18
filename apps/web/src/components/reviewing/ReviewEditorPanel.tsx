@@ -17,11 +17,14 @@ import type { Frontmatter } from "@/lib/api/types";
 import { adForSnapshot, decryptEnvelope, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
+import { validateNote } from "@/lib/notes/frontmatter-validate";
+import { createTypeRegistry } from "@/lib/notes/registry";
 import { refetchNotes } from "@/lib/notes/store";
 import { acceptProposal } from "@/lib/proposals/materialize";
 import { deleteWorkingCopy, loadWorkingCopy, saveWorkingCopy } from "@/lib/reviewing/working-copy";
 import { type DecryptedProposal, projectProposals } from "./proposal-data";
 import { ReviewEditor } from "./ReviewEditor";
+import { SchemaIssuesChip } from "./SchemaIssuesChip";
 import { SuggestionView } from "./SuggestionView";
 
 const SAVE_DEBOUNCE_MS = 1000;
@@ -258,6 +261,15 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // Auto-normalise/Edit lands in a later slice; read-only for now.)
   const [frontmatter] = createSignal<Frontmatter>(props.loaded.initialFrontmatter);
 
+  // Live schema status of the proposed type + (possibly edited) frontmatter.
+  // New-note proposals only — an edit's type lives on the target note. Recomputes
+  // as the frontmatter signal changes (Auto-normalise/Edit) and as the registry loads.
+  const registry = createTypeRegistry();
+  const schema = createMemo(() => {
+    const type = props.loaded.item.proposal.type;
+    return type ? validateNote(type, frontmatter(), { schemaFor: registry.schemaFor }) : undefined;
+  });
+
   // Suggestion-mark diff is only available for edit proposals (a new note has
   // nothing to diff against). Changes view is the default for edits so the user
   // sees what the proposal changes first; new notes open straight in the editor.
@@ -483,6 +495,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             </span>
           </span>
         </Show>
+        <SchemaIssuesChip schema={schema()} />
         <span class="flex-1" />
         <Show when={canDiff}>
           <div class="inline-flex border border-hairline-2 rounded-md p-0.5">
