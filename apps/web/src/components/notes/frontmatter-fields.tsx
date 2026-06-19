@@ -1,13 +1,18 @@
-import { type JSX, Show } from "solid-js";
+import { createMemo, For, type JSX, Show } from "solid-js";
 import {
   FormInput,
   FormRow,
   FormSelect,
   type FormSelectOption,
 } from "@/components/primitives/FormRow";
-import type { FrontmatterValue, NoteMetadata } from "@/lib/api/types";
+import { type FrontmatterValue, isSystemNoteType, type NoteMetadata } from "@/lib/api/types";
 import { noteDisplayName } from "@/lib/notes/display-name";
-import { coerceFieldValue, displayFieldValue, type FrontmatterField } from "@/lib/notes/schemas";
+import {
+  ANY_REF,
+  coerceFieldValue,
+  displayFieldValue,
+  type FrontmatterField,
+} from "@/lib/notes/schemas";
 
 /** Resolve the selectable options for a `ref` field's target type (e.g. the
  *  list of project notes as {value: note_id, label: name}). */
@@ -16,11 +21,16 @@ export type RefOptionsResolver = (
 ) => ReadonlyArray<{ value: string; label: string }>;
 
 /** Build a ref-options resolver over a notes list: for a target type, the live
- *  (non-deleted) notes of that type as {value: note_id, label: display name}. */
+ *  (non-deleted) notes of that type as {value: note_id, label: display name}.
+ *  `ANY_REF` resolves to every content note (system types excluded). */
 export function buildRefOptions(notes: ReadonlyArray<NoteMetadata>): RefOptionsResolver {
   return (refType) =>
     notes
-      .filter((n) => n.type === refType && n.deleted_at === null)
+      .filter(
+        (n) =>
+          n.deleted_at === null &&
+          (refType === ANY_REF ? !isSystemNoteType(n.type) : n.type === refType),
+      )
       .map((n) => ({ value: n.note_id, label: noteDisplayName(n) }));
 }
 
@@ -86,6 +96,9 @@ export function FieldControl(props: {
   refOptions?: RefOptionsResolver;
 }): JSX.Element {
   const display = () => displayFieldValue(props.value);
+  // A multi-ref (e.g. `related`) renders a chip multi-select rather than the
+  // single-value select/input dispatch.
+  const isMultiRef = () => props.field.kind === "ref" && props.field.multi === true;
   const isSelect = () =>
     props.field.kind === "enum" || props.field.kind === "boolean" || props.field.kind === "ref";
 
@@ -110,26 +123,99 @@ export function FieldControl(props: {
   };
 
   return (
-    <Show
-      when={isSelect()}
-      fallback={
-        <FormInput
-          type={inputTypeFor(props.field.kind)}
-          mono={props.field.kind === "date" || props.field.kind === "datetime"}
+    <Show when={!isMultiRef()} fallback={<MultiRefControl {...props} />}>
+      <Show
+        when={isSelect()}
+        fallback={
+          <FormInput
+            type={inputTypeFor(props.field.kind)}
+            mono={props.field.kind === "date" || props.field.kind === "datetime"}
+            value={display()}
+            placeholder={props.field.kind === "tags" ? "comma, separated" : props.field.placeholder}
+            onInput={(e) => props.onChange(coerceFieldValue(props.field, e.currentTarget.value))}
+            data-testid={`field-${props.field.key}`}
+          />
+        }
+      >
+        <FormSelect
           value={display()}
-          placeholder={props.field.kind === "tags" ? "comma, separated" : props.field.placeholder}
-          onInput={(e) => props.onChange(coerceFieldValue(props.field, e.currentTarget.value))}
+          options={selectOptions()}
+          onChange={(v) => props.onChange(coerceFieldValue(props.field, v))}
           data-testid={`field-${props.field.key}`}
         />
-      }
-    >
-      <FormSelect
-        value={display()}
-        options={selectOptions()}
-        onChange={(v) => props.onChange(coerceFieldValue(props.field, v))}
-        data-testid={`field-${props.field.key}`}
-      />
+      </Show>
     </Show>
+  );
+}
+
+/**
+ * Multi-ref control: a chip list of selected note ids plus an "add" select over
+ * the unselected targets. The value is a string array of note ids. Foreign ids
+ * (target deleted, or not yet loaded) render as "(unavailable)" chips rather
+ * than being silently dropped, mirroring the single-ref foreign-option guard.
+ */
+function MultiRefControl(props: {
+  field: FrontmatterField;
+  value: FrontmatterValue | undefined;
+  onChange: (v: FrontmatterValue) => void;
+  refOptions?: RefOptionsResolver;
+}): JSX.Element {
+  const selected = (): ReadonlyArray<string> =>
+    Array.isArray(props.value) ? props.value.map(String) : [];
+
+  const options = createMemo<ReadonlyArray<{ value: string; label: string }>>(() =>
+    props.field.refType && props.refOptions ? props.refOptions(props.field.refType) : [],
+  );
+  // id → label map for O(1) chip resolution (the ANY_REF target is the full
+  // note list, so the per-chip linear scans would otherwise be O(chips×notes)).
+  const labels = createMemo(() => new Map(options().map((o) => [o.value, o.label])));
+
+  const labelFor = (id: string): string => labels().get(id) ?? id;
+  const isKnown = (id: string): boolean => labels().has(id);
+
+  const addOptions = (): ReadonlyArray<FormSelectOption> => {
+    const chosen = new Set(selected());
+    return [{ value: "", label: "+ add…" }, ...options().filter((o) => !chosen.has(o.value))];
+  };
+
+  const add = (id: string) => {
+    if (id === "" || selected().includes(id)) return;
+    props.onChange([...selected(), id]);
+  };
+  const remove = (id: string) => {
+    props.onChange(selected().filter((v) => v !== id));
+  };
+
+  return (
+    <div class="flex flex-col gap-[6px]" data-testid={`field-${props.field.key}`}>
+      <Show when={selected().length > 0}>
+        <div class="flex flex-wrap gap-1">
+          <For each={selected()}>
+            {(id) => (
+              <span
+                class="inline-flex items-center gap-[5px] py-[2px] pl-[7px] pr-[4px] rounded-[3px] bg-surface border border-hairline-2 font-mono text-[11px]"
+                classList={{ "text-fg-secondary": isKnown(id), "text-warning": !isKnown(id) }}
+                data-testid={`field-${props.field.key}-chip`}
+              >
+                {isKnown(id) ? labelFor(id) : `${id} (unavailable)`}
+                <button
+                  type="button"
+                  class="i-lucide-x w-[11px] h-[11px] text-fg-tertiary cursor-pointer hover:text-fg focus-ring"
+                  aria-label={`Remove ${labelFor(id)}`}
+                  onClick={() => remove(id)}
+                />
+              </span>
+            )}
+          </For>
+        </div>
+      </Show>
+      <FormSelect
+        value=""
+        options={addOptions()}
+        onChange={add}
+        data-testid={`field-${props.field.key}-add`}
+      />
+    </div>
   );
 }
 

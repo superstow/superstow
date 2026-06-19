@@ -7,6 +7,7 @@ import {
   type NoteMetadata,
 } from "@/lib/api/types";
 import {
+  ANY_REF,
   type FrontmatterField,
   type FrontmatterFieldKind,
   type FrontmatterSchema,
@@ -457,13 +458,26 @@ export function createTypeRegistry(): TypeRegistryAccessor {
     return map;
   });
 
+  // The union of all live *content* note ids — the valid targets for an
+  // `ANY_REF` ("any note") ref such as `related`. System notes (composer,
+  // note-type definitions) are excluded so validation matches the picker
+  // (buildRefOptions), which never offers them.
+  const allNoteIds = createMemo<ReadonlySet<string>>(() => {
+    const set = new Set<string>();
+    for (const note of store.liveNotes()) {
+      if (!isSystemNoteType(note.type)) set.add(note.note_id);
+    }
+    return set;
+  });
+
   return {
     registry,
     schemaFor,
     userFacingTypes: () => userFacingTypes(),
     notes: () => store.liveNotes(),
     noteIdForType: (typeId: string) => typeNoteIds().get(typeId) ?? null,
-    refTargets: (refType: string) => refTargetsByType().get(refType) ?? EMPTY_REF_SET,
+    refTargets: (refType: string) =>
+      refType === ANY_REF ? allNoteIds() : (refTargetsByType().get(refType) ?? EMPTY_REF_SET),
   };
 }
 

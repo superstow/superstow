@@ -39,9 +39,16 @@ pub struct Field {
     pub required: bool,
     /// Allowed values for `Enum` fields; empty otherwise.
     pub options: Vec<String>,
-    /// The target note type for a `Ref` field (e.g. "project"); None otherwise.
+    /// The target note type for a `Ref` field (e.g. "project", or "*" for any
+    /// note); None otherwise.
     pub ref_type: Option<String>,
+    /// A `Ref` field whose value is a *list* of note ids (e.g. `related`).
+    pub multi: bool,
 }
+
+/// The `ref_type` sentinel for a ref targeting any note. Mirrors `ANY_REF` in
+/// schemas.ts.
+const ANY_REF: &str = "*";
 
 #[derive(Debug, Clone)]
 pub struct Schema {
@@ -371,24 +378,49 @@ pub fn validate_note(
                         normalise,
                     });
                 } else if field.kind == FieldKind::Ref {
-                    // Instance check: the value must be an existing note of the type.
+                    // Instance check: each ref value must be an existing note of
+                    // the target type. A `multi` ref holds a list of ids.
                     if let Some(ref_type) = &field.ref_type {
-                        let known = ref_targets
-                            .get(ref_type)
-                            .is_some_and(|ids| ids.contains(&value_to_string(v)));
-                        if !known {
-                            issues.push(Issue {
+                        let targets = ref_targets.get(ref_type);
+                        let target_label = if ref_type == ANY_REF {
+                            "note"
+                        } else {
+                            ref_type
+                        };
+                        let is_known = |id: &str| targets.is_some_and(|ids| ids.contains(id));
+                        let unknown_ref = || Issue {
+                            key: field.key.clone(),
+                            kind: IssueKind::UnknownRef,
+                            severity: Severity::Hard,
+                            message: format!(
+                                "{} must reference an existing {target_label}",
+                                field.label
+                            ),
+                            normalise: Some(Normalise::Clear {
                                 key: field.key.clone(),
-                                kind: IssueKind::UnknownRef,
-                                severity: Severity::Hard,
-                                message: format!(
-                                    "{} must reference an existing {ref_type}",
-                                    field.label
-                                ),
-                                normalise: Some(Normalise::Clear {
+                            }),
+                        };
+                        if field.multi {
+                            match v.as_array() {
+                                None => issues.push(Issue {
                                     key: field.key.clone(),
+                                    kind: IssueKind::WrongType,
+                                    severity: Severity::Hard,
+                                    message: format!("{} must be a list", field.label),
+                                    normalise: None,
                                 }),
-                            });
+                                Some(members) => {
+                                    let has_unknown = members.iter().any(|m| {
+                                        let s = value_to_string(m);
+                                        !s.is_empty() && !is_known(&s)
+                                    });
+                                    if has_unknown {
+                                        issues.push(unknown_ref());
+                                    }
+                                }
+                            }
+                        } else if !is_known(&value_to_string(v)) {
+                            issues.push(unknown_ref());
                         }
                     }
                 }
@@ -435,10 +467,11 @@ fn field(key: &str, kind: FieldKind, required: bool, options: &[&str]) -> Field 
         required,
         options: options.iter().map(|s| s.to_string()).collect(),
         ref_type: None,
+        multi: false,
     }
 }
 
-/// A `Ref` field pointing at notes of `ref_type` (optional).
+/// A single-value `Ref` field pointing at notes of `ref_type`.
 fn ref_field(key: &str, ref_type: &str) -> Field {
     Field {
         key: key.to_string(),
@@ -447,6 +480,20 @@ fn ref_field(key: &str, ref_type: &str) -> Field {
         required: false,
         options: Vec::new(),
         ref_type: Some(ref_type.to_string()),
+        multi: false,
+    }
+}
+
+/// A multi-value `Ref` field holding a list of note ids of `ref_type`.
+fn multi_ref_field(key: &str, ref_type: &str) -> Field {
+    Field {
+        key: key.to_string(),
+        label: key.to_string(),
+        kind: FieldKind::Ref,
+        required: false,
+        options: Vec::new(),
+        ref_type: Some(ref_type.to_string()),
+        multi: true,
     }
 }
 
@@ -461,6 +508,7 @@ pub fn builtin_registry() -> Registry {
             fields: vec![
                 field("date", Date, true, &[]),
                 ref_field("project", "project"),
+                multi_ref_field("related", ANY_REF),
                 field("tags", Tags, false, &[]),
                 field("source", Text, false, &[]),
             ],
@@ -477,8 +525,9 @@ pub fn builtin_registry() -> Registry {
                     &["proposed", "accepted", "superseded", "withdrawn"],
                 ),
                 field("date", Date, true, &[]),
-                field("supersedes", Text, false, &[]),
+                ref_field("supersedes", "decision"),
                 ref_field("project", "project"),
+                multi_ref_field("related", ANY_REF),
                 field("tags", Tags, false, &[]),
             ],
         },
@@ -496,6 +545,7 @@ pub fn builtin_registry() -> Registry {
                 field("started", Date, false, &[]),
                 field("ended", Date, false, &[]),
                 ref_field("parent", "project"),
+                multi_ref_field("related", ANY_REF),
                 field("tags", Tags, false, &[]),
             ],
         },
@@ -505,6 +555,7 @@ pub fn builtin_registry() -> Registry {
         Schema {
             fields: vec![
                 ref_field("project", "project"),
+                multi_ref_field("related", ANY_REF),
                 field("tags", Tags, false, &[]),
                 field("source", Text, false, &[]),
             ],
@@ -590,6 +641,7 @@ fn parse_field(raw: &Value) -> Option<Field> {
             required,
             options: Vec::new(),
             ref_type: None,
+            multi: false,
         });
     }
 
@@ -611,6 +663,7 @@ fn parse_field(raw: &Value) -> Option<Field> {
         required,
         options,
         ref_type: None,
+        multi: false,
     })
 }
 
@@ -673,9 +726,17 @@ pub async fn load_registry(db: &DbPool, account_id: &str) -> Registry {
     registry
 }
 
-/// Valid ref targets for an account: `note type -> set of live note ids`. A
-/// `Ref` field's value must be a member of the set for its target type. Empty
-/// (no instance constraint) on a DB error.
+/// True for the system note types that are never valid `ANY_REF` targets
+/// (matching `isSystemNoteType` / the picker's exclusion in buildRefOptions).
+fn is_system_type(id: &str) -> bool {
+    matches!(id, "composer" | "note-type")
+}
+
+/// Valid ref targets for an account: `note type -> set of live note ids`, plus
+/// an `ANY_REF` ("*") entry holding the union of all content note ids (system
+/// notes excluded) for `related`-style any-note refs. A `Ref` field's value must
+/// be a member of the set for its target type. Empty (no instance constraint) on
+/// a DB error.
 pub async fn load_ref_targets(db: &DbPool, account_id: &str) -> HashMap<String, HashSet<String>> {
     let mut map: HashMap<String, HashSet<String>> = HashMap::new();
     let Ok(notes) = mondview_db::notes::list_for_account(db, account_id, false).await else {
@@ -685,6 +746,11 @@ pub async fn load_ref_targets(db: &DbPool, account_id: &str) -> HashMap<String, 
         map.entry(note.note_type.0.clone())
             .or_default()
             .insert(note.note_id.clone());
+        if !is_system_type(&note.note_type.0) {
+            map.entry(ANY_REF.to_string())
+                .or_default()
+                .insert(note.note_id.clone());
+        }
     }
     map
 }
@@ -877,6 +943,7 @@ mod tests {
                     required: false,
                     options: vec![],
                     ref_type: None,
+                    multi: false,
                 }],
             },
         );

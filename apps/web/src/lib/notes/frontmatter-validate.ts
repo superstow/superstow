@@ -1,5 +1,10 @@
 import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
-import { type FrontmatterField, type FrontmatterSchema, orphanKeys } from "@/lib/notes/schemas";
+import {
+  ANY_REF,
+  type FrontmatterField,
+  type FrontmatterSchema,
+  orphanKeys,
+} from "@/lib/notes/schemas";
 
 function isEmpty(v: FrontmatterValue | undefined): boolean {
   if (v === null || v === undefined) return true;
@@ -159,15 +164,31 @@ export function validateNote(
         ...(t.normalise ? { normalise: t.normalise } : {}),
       });
     } else if (field.kind === "ref" && field.refType && registry.refTargets) {
-      // Instance check: the value must be an existing note of the target type.
-      if (!registry.refTargets(field.refType).has(String(value))) {
-        issues.push({
-          key: field.key,
-          kind: "unknown_ref",
-          severity: "hard",
-          message: `${field.label} must reference an existing ${field.refType}`,
-          normalise: { action: "clear", key: field.key },
-        });
+      // Instance check: each ref value must be an existing note of the target
+      // type. A `multi` ref holds a list of ids; a single ref one id. ANY_REF
+      // targets any note, so its message reads "an existing note".
+      const targets = registry.refTargets(field.refType);
+      const targetLabel = field.refType === ANY_REF ? "note" : field.refType;
+      const unknownRef = (): SchemaIssue => ({
+        key: field.key,
+        kind: "unknown_ref",
+        severity: "hard",
+        message: `${field.label} must reference an existing ${targetLabel}`,
+        normalise: { action: "clear", key: field.key },
+      });
+      if (field.multi) {
+        if (!Array.isArray(value)) {
+          issues.push({
+            key: field.key,
+            kind: "wrong_type",
+            severity: "hard",
+            message: `${field.label} must be a list`,
+          });
+        } else if (value.some((m) => String(m).length > 0 && !targets.has(String(m)))) {
+          issues.push(unknownRef());
+        }
+      } else if (!targets.has(String(value))) {
+        issues.push(unknownRef());
       }
     }
   }

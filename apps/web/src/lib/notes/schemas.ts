@@ -28,6 +28,13 @@ export type FrontmatterFieldKind =
   | "tags"
   | "ref";
 
+/**
+ * The `refType` sentinel for a `ref` field that targets *any* note (not a
+ * single constrained type) — used by `related`. Resolves against the union of
+ * all live note ids; the picker lists every content note.
+ */
+export const ANY_REF = "*";
+
 export type FrontmatterField = {
   readonly key: string;
   readonly label: string;
@@ -36,9 +43,12 @@ export type FrontmatterField = {
   readonly required?: boolean;
   /** Required for `enum` fields. The first value is the rendered default. */
   readonly options?: ReadonlyArray<string>;
-  /** The target note type for a `ref` field (e.g. "project"); its value is a
-   *  note id of that type, or empty for unfiled. */
+  /** The target note type for a `ref` field (e.g. "project", or `ANY_REF` for
+   *  any note); its value is a note id of that type, or empty for unfiled. */
   readonly refType?: string;
+  /** A `ref` field that holds a *list* of note ids (e.g. `related`). The value
+   *  is a string array; the picker is a multi-select. */
+  readonly multi?: boolean;
   readonly placeholder?: string;
   /**
    * Pre-fill for new notes. The literal `today` resolves to the current
@@ -78,6 +88,7 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
     fields: [
       { key: "date", label: "date", kind: "date", required: true },
       { key: "project", label: "project", kind: "ref", refType: "project" },
+      { key: "related", label: "related", kind: "ref", refType: ANY_REF, multi: true },
       { key: "tags", label: "tags", kind: "tags" },
       { key: "source", label: "source", kind: "text", placeholder: "browser, voice, …" },
     ],
@@ -96,8 +107,9 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
         options: ["proposed", "accepted", "superseded", "withdrawn"],
       },
       { key: "date", label: "date", kind: "date", required: true },
-      { key: "supersedes", label: "supersedes", kind: "text", placeholder: "note name" },
+      { key: "supersedes", label: "supersedes", kind: "ref", refType: "decision" },
       { key: "project", label: "project", kind: "ref", refType: "project" },
+      { key: "related", label: "related", kind: "ref", refType: ANY_REF, multi: true },
       { key: "tags", label: "tags", kind: "tags" },
     ],
   },
@@ -118,6 +130,7 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
       { key: "ended", label: "ended", kind: "date" },
       // A project may nest under a parent project (shallow hierarchy).
       { key: "parent", label: "parent", kind: "ref", refType: "project" },
+      { key: "related", label: "related", kind: "ref", refType: ANY_REF, multi: true },
       { key: "tags", label: "tags", kind: "tags" },
     ],
   },
@@ -128,6 +141,7 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
     description: "Stable knowledge that doesn't have a status.",
     fields: [
       { key: "project", label: "project", kind: "ref", refType: "project" },
+      { key: "related", label: "related", kind: "ref", refType: ANY_REF, multi: true },
       { key: "tags", label: "tags", kind: "tags" },
       { key: "source", label: "source", kind: "text", placeholder: "https://…" },
     ],
