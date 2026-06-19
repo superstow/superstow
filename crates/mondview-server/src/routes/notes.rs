@@ -174,30 +174,47 @@ fn validate_frontmatter_value(val: &Value) -> ApiResult<()> {
     Ok(())
 }
 
+/// A frontmatter key must be 1-64 chars, start with an ASCII letter or `_`
+/// (the latter for the reserved `_legacy` carry-over), and otherwise contain
+/// only letters, digits, `_`, `-`, or spaces. Hyphens and spaces are permitted
+/// so notes imported from other markdown tools keep their property names
+/// (e.g. `created-at`, `cover image`) verbatim rather than being rejected; the
+/// rule stays strict enough to keep keys routing-safe and free of control
+/// characters. Leading/trailing spaces are not allowed.
+fn validate_frontmatter_key(key: &str) -> ApiResult<()> {
+    if key.is_empty() || key.len() > 64 {
+        return Err(ApiError::invalid_input(
+            "frontmatter: key length must be 1-64 chars",
+        ));
+    }
+    if key.starts_with(' ') || key.ends_with(' ') {
+        return Err(ApiError::invalid_input(
+            "frontmatter: key may not start or end with a space",
+        ));
+    }
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => {
+            return Err(ApiError::invalid_input(
+                "frontmatter: key must start with an ASCII letter or underscore",
+            ))
+        }
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ' ') {
+        return Err(ApiError::invalid_input(
+            "frontmatter: key may only contain letters, digits, underscores, hyphens, and spaces",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_frontmatter(fm: &Value) -> ApiResult<()> {
     let obj = fm
         .as_object()
         .ok_or_else(|| ApiError::invalid_input("frontmatter must be a JSON object"))?;
     for (key, val) in obj {
-        if key.len() > 64 {
-            return Err(ApiError::invalid_input(
-                "frontmatter: key too long (max 64 chars)",
-            ));
-        }
-        let mut chars = key.chars();
-        match chars.next() {
-            Some(c) if c.is_ascii_alphabetic() => {}
-            _ => {
-                return Err(ApiError::invalid_input(
-                    "frontmatter: key must start with an ASCII letter",
-                ))
-            }
-        }
-        if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(ApiError::invalid_input(
-                "frontmatter: key may only contain letters, digits, and underscores",
-            ));
-        }
+        validate_frontmatter_key(key)?;
         validate_frontmatter_value(val)?;
     }
     Ok(())
@@ -591,5 +608,58 @@ pub async fn purge(
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found("note not found"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frontmatter_key_accepts_modeled_and_imported_keys() {
+        for key in [
+            "project",
+            "related",
+            "date",
+            "_legacy",
+            "created-at",
+            "cover image",
+            "tag_1",
+        ] {
+            assert!(
+                validate_frontmatter_key(key).is_ok(),
+                "should accept {key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn frontmatter_key_rejects_unsafe_keys() {
+        for key in [
+            "",
+            " leading",
+            "trailing ",
+            "1starts-with-digit",
+            "-starts-with-hyphen",
+            "has.dot",
+            "has/slash",
+            "emoji🙂",
+            &"x".repeat(65),
+        ] {
+            assert!(
+                validate_frontmatter_key(key).is_err(),
+                "should reject {key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_frontmatter_accepts_hyphenated_keys_with_values() {
+        let fm = serde_json::json!({
+            "created-at": "2026-06-19",
+            "cssclasses": ["wide", "two-col"],
+            "_legacy": "{\"old\":\"x\"}"
+        });
+        assert!(validate_frontmatter(&fm).is_ok());
     }
 }
