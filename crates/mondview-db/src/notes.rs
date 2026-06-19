@@ -81,16 +81,25 @@ pub async fn list_for_account(
     Ok(rows)
 }
 
+/// The built-in single-valued ref fields (frontmatter keys whose value is a note
+/// id). Mirrors the `ref` fields in schemas.ts / schema_validate.rs that aren't
+/// list-valued. `related` is handled separately (it is a list). Custom user types
+/// can't yet declare a ref, so this fixed set is exhaustive.
+const SCALAR_REF_KEYS: [&str; 3] = ["project", "parent", "supersedes"];
+
 /// List notes for an account, optionally filtered by `project` (an exact match
-/// on the routing-visible `frontmatter.project` value) and/or `path_prefix` (the
-/// note's path equals the prefix or sits under it as `prefix/...`). Both filters
-/// run server-side on plaintext columns — no decryption. Always account-scoped.
+/// on the routing-visible `frontmatter.project` value), `path_prefix` (the note's
+/// path equals the prefix or sits under it as `prefix/...`), and/or `referenced_by`
+/// (notes whose ref fields point at the given note id — the reverse lookup behind
+/// the "Referenced by" surface). All filters run server-side on plaintext columns
+/// — no decryption. Always account-scoped.
 pub async fn list_filtered(
     pool: &DbPool,
     account_id: &str,
     include_deleted: bool,
     project: Option<&str>,
     path_prefix: Option<&str>,
+    referenced_by: Option<&str>,
 ) -> Result<Vec<NoteRow>, DbError> {
     let mut sql = String::from("SELECT * FROM notes WHERE account_id = ?");
     if !include_deleted {
@@ -108,6 +117,21 @@ pub async fn list_filtered(
     if path_prefix.is_some() {
         sql.push_str(" AND (path = ? OR substr(path, 1, length(?) + 1) = ? || '/')");
     }
+    if referenced_by.is_some() {
+        // Match a note if any scalar ref field equals the target id, or the target
+        // is a member of the `related` list. json_valid guards json_each against a
+        // malformed row; json_each over an absent/scalar path yields no/one rows
+        // without error.
+        let scalar = SCALAR_REF_KEYS
+            .iter()
+            .map(|k| format!("json_extract(frontmatter, '$.{k}') = ?"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        sql.push_str(&format!(
+            " AND json_valid(frontmatter) AND ({scalar} \
+             OR EXISTS (SELECT 1 FROM json_each(frontmatter, '$.related') WHERE value = ?))"
+        ));
+    }
     sql.push_str(" ORDER BY updated_at DESC");
 
     let mut q = sqlx::query_as::<_, NoteRow>(&sql).bind(account_id);
@@ -119,6 +143,13 @@ pub async fn list_filtered(
             .bind(prefix.to_string())
             .bind(prefix.to_string())
             .bind(prefix.to_string());
+    }
+    if let Some(target) = referenced_by {
+        // One bind per scalar ref key, plus one for the `related` list membership.
+        for _ in 0..SCALAR_REF_KEYS.len() {
+            q = q.bind(target.to_string());
+        }
+        q = q.bind(target.to_string());
     }
     let rows = q.fetch_all(pool).await?;
     Ok(rows)
@@ -452,15 +483,22 @@ pub(crate) mod tests {
         };
 
         // By project.
-        let by_proj = list_filtered(&pool, "ACRN-FILT", false, Some("proj-1"), None)
+        let by_proj = list_filtered(&pool, "ACRN-FILT", false, Some("proj-1"), None, None)
             .await
             .unwrap();
         assert_eq!(ids(&by_proj), vec!["n1", "n3"]);
 
         // By path prefix — boundary-aware: "projects/alpha" excludes "projects/alphabet".
-        let by_path = list_filtered(&pool, "ACRN-FILT", false, None, Some("projects/alpha"))
-            .await
-            .unwrap();
+        let by_path = list_filtered(
+            &pool,
+            "ACRN-FILT",
+            false,
+            None,
+            Some("projects/alpha"),
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(ids(&by_path), vec!["n1", "n2"]);
 
         // Combined: proj-1 under projects/alpha → only n1.
@@ -470,13 +508,14 @@ pub(crate) mod tests {
             false,
             Some("proj-1"),
             Some("projects/alpha"),
+            None,
         )
         .await
         .unwrap();
         assert_eq!(ids(&both), vec!["n1"]);
 
         // No filters → all four.
-        let all = list_filtered(&pool, "ACRN-FILT", false, None, None)
+        let all = list_filtered(&pool, "ACRN-FILT", false, None, None, None)
             .await
             .unwrap();
         assert_eq!(all.len(), 4);

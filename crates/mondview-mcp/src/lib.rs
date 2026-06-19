@@ -289,7 +289,7 @@ fn tools_schema() -> Value {
     json!([
         {
             "name": "list_notes",
-            "description": "List notes for the authenticated account, optionally filtered by project or path prefix.",
+            "description": "List notes for the authenticated account, optionally filtered by project, path prefix, or which note they reference.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -304,6 +304,10 @@ fn tools_schema() -> Value {
                     "path_prefix": {
                         "type": "string",
                         "description": "Only notes at this path or under it (prefix/...)."
+                    },
+                    "referenced_by": {
+                        "type": "string",
+                        "description": "Only notes whose ref fields (project, parent, supersedes, or related) point at this note id."
                     }
                 }
             }

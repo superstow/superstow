@@ -42,7 +42,8 @@ pub async fn list_notes(
         .unwrap_or(false);
 
     // Optional server-side filters over routing-visible columns (no decryption):
-    // `project` matches frontmatter.project exactly; `path_prefix` scopes by folder.
+    // `project` matches frontmatter.project exactly; `path_prefix` scopes by folder;
+    // `referenced_by` is the reverse lookup (notes whose refs point at a note id).
     let project = args
         .get("project")
         .and_then(|v| v.as_str())
@@ -51,10 +52,21 @@ pub async fn list_notes(
         .get("path_prefix")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty());
+    let referenced_by = args
+        .get("referenced_by")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
 
-    let rows = notes::list_filtered(db, account_id, include_deleted, project, path_prefix)
-        .await
-        .map_err(|_| (-32000i32, "database error".to_string()))?;
+    let rows = notes::list_filtered(
+        db,
+        account_id,
+        include_deleted,
+        project,
+        path_prefix,
+        referenced_by,
+    )
+    .await
+    .map_err(|_| (-32000i32, "database error".to_string()))?;
 
     let text =
         serde_json::to_string(&rows).map_err(|_| (-32000, "serialization error".to_string()))?;
@@ -885,6 +897,54 @@ mod propose_tests {
             .await
             .unwrap();
         assert_eq!(ids(&by_path), vec!["n-b"]);
+    }
+
+    #[tokio::test]
+    async fn list_notes_reverse_lookup_by_referenced_by() {
+        let (db, _key, _publisher) = harness().await;
+        let mk = |id: &str, fm: Value| mondview_db::notes::NoteRow {
+            note_id: id.into(),
+            account_id: "ACRN-T".into(),
+            note_type: NoteType::new("capture"),
+            title_ciphertext: String::new(),
+            path: Some(id.into()),
+            frontmatter: fm.to_string(),
+            structure: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            deleted_at: None,
+        };
+        // The target, plus notes referencing it via project (scalar), related
+        // (list member), and one that doesn't reference it at all.
+        mondview_db::notes::insert(&db, &mk("proj-1", json!({ "type": "project" })))
+            .await
+            .unwrap();
+        mondview_db::notes::insert(&db, &mk("via-project", json!({ "project": "proj-1" })))
+            .await
+            .unwrap();
+        mondview_db::notes::insert(
+            &db,
+            &mk("via-related", json!({ "related": ["x", "proj-1"] })),
+        )
+        .await
+        .unwrap();
+        mondview_db::notes::insert(&db, &mk("unrelated", json!({ "project": "proj-2" })))
+            .await
+            .unwrap();
+
+        let res = list_notes(&db, "ACRN-T", &json!({ "referenced_by": "proj-1" }))
+            .await
+            .unwrap();
+        let text = res["content"][0]["text"].as_str().unwrap();
+        let arr: Value = serde_json::from_str(text).unwrap();
+        let mut ids: Vec<String> = arr
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["note_id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        assert_eq!(ids, vec!["via-project", "via-related"]);
     }
 
     #[tokio::test]
