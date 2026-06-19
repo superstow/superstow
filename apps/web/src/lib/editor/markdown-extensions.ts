@@ -52,9 +52,30 @@ interface Ruler {
 interface Ruler2 {
   after(afterName: string, ruleName: string, fn: PostRule): void;
 }
+/** A markdown-it block/inline token (the shape the core rule + getAttrs touch). */
+interface MdToken {
+  type: string;
+  content: string;
+  hidden: boolean;
+  markup: string;
+  children: MdToken[] | null;
+  attrSet(name: string, value: string): void;
+  attrGet(name: string): string | null;
+}
+interface CoreState {
+  tokens: MdToken[];
+}
+type CoreRule = (state: CoreState) => void;
+interface CoreRuler {
+  after(afterName: string, ruleName: string, fn: CoreRule): void;
+}
 interface MarkdownItLike {
   inline: { ruler: Ruler; ruler2: Ruler2 };
+  core: { ruler: CoreRuler };
 }
+
+/** GFM task-list marker at the start of a list item's text. */
+const TASK_MARKER = /^\[([ xX])\]\s+/;
 
 /**
  * A `~~`/`==`-style paired-delimiter inline rule, byte-for-byte the shape of
@@ -172,14 +193,64 @@ if (!md.__mvExtended) {
   md.inline.ruler.after("strikethrough", "highlight", highlight.tokenize);
   md.inline.ruler2.after("strikethrough", "highlight", highlight.postProcess);
 
+  // Task lists: after inline parsing, detect a `[ ]`/`[x]` at the start of a
+  // list item, record it on the list_item_open token, and strip the marker text.
+  md.core.ruler.after("inline", "mv_task_lists", (state) => {
+    const tokens = state.tokens;
+    for (let i = 2; i < tokens.length; i++) {
+      const inline = tokens[i];
+      const itemOpen = tokens[i - 2];
+      if (
+        !inline ||
+        inline.type !== "inline" ||
+        tokens[i - 1]?.type !== "paragraph_open" ||
+        itemOpen?.type !== "list_item_open"
+      ) {
+        continue;
+      }
+      const m = TASK_MARKER.exec(inline.content);
+      if (!m) continue;
+      itemOpen.attrSet("data-checked", m[1] === " " ? "false" : "true");
+      inline.content = inline.content.slice(m[0].length);
+      const first = inline.children?.[0];
+      if (first && first.type === "text") first.content = first.content.replace(TASK_MARKER, "");
+    }
+  });
+
   md.__mvExtended = true;
 }
 
-/** Parser token map: the default plus our two marks (keyed by markdown-it tag). */
+/** markdown-it's own tight-list test (not exported); needed for list getAttrs. */
+function listIsTight(tokens: MdToken[], i: number): boolean {
+  while (++i < tokens.length) {
+    if (tokens[i]?.type !== "list_item_open") return tokens[i]?.hidden ?? false;
+  }
+  return false;
+}
+
+function parseChecked(raw: string | null): boolean | null {
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  return null;
+}
+
+/** Parser token map: the default plus our two marks, the task-item `checked`
+ *  attr, and the preserved bullet marker. */
 export const markdownTokens: { [token: string]: ParseSpec } = {
   ...defaultMarkdownParser.tokens,
   s: { mark: "strikethrough" },
   mark: { mark: "highlight" },
+  list_item: {
+    block: "list_item",
+    getAttrs: (tok) => ({ checked: parseChecked((tok as MdToken).attrGet("data-checked")) }),
+  },
+  bullet_list: {
+    block: "bullet_list",
+    getAttrs: (tok, tokens, i) => ({
+      tight: listIsTight(tokens as unknown as MdToken[], i),
+      bullet: (tok as MdToken).markup || null,
+    }),
+  },
 };
 
 // Note: literal `~~`/`==` in body text serialise unescaped and re-parse as marks
@@ -187,9 +258,20 @@ export const markdownTokens: { [token: string]: ParseSpec } = {
 // `==x==` are emphasis, not literal text, so we follow that interpretation rather
 // than escaping (which would diverge from how portable markdown editors render the
 // same file).
-/** Serializer: the default node/mark handlers plus our two marks. */
-export const markdownSerializer = new MarkdownSerializer(defaultMarkdownSerializer.nodes, {
-  ...defaultMarkdownSerializer.marks,
-  strikethrough: { open: "~~", close: "~~", mixable: true, expelEnclosingWhitespace: true },
-  highlight: { open: "==", close: "==", mixable: true, expelEnclosingWhitespace: true },
-});
+/** Serializer: default node handlers, with list_item prefixing the task-list
+ *  checkbox when present; default marks plus our two. */
+export const markdownSerializer = new MarkdownSerializer(
+  {
+    ...defaultMarkdownSerializer.nodes,
+    list_item(state, node) {
+      const checked = node.attrs.checked as boolean | null;
+      if (checked !== null) state.write(checked ? "[x] " : "[ ] ");
+      state.renderContent(node);
+    },
+  },
+  {
+    ...defaultMarkdownSerializer.marks,
+    strikethrough: { open: "~~", close: "~~", mixable: true, expelEnclosingWhitespace: true },
+    highlight: { open: "==", close: "==", mixable: true, expelEnclosingWhitespace: true },
+  },
+);

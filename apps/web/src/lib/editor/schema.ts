@@ -1,5 +1,5 @@
 import { schema as baseSchema } from "prosemirror-markdown";
-import { type MarkSpec, Schema } from "prosemirror-model";
+import { type MarkSpec, type NodeSpec, Schema } from "prosemirror-model";
 import { safeUrl } from "./safe-url";
 
 /**
@@ -33,6 +33,44 @@ const highlight: MarkSpec = {
   },
 };
 
+// ── List nodes: preserve the bullet marker, and model task-list checkboxes ──
+const baseNodes = baseSchema.spec.nodes;
+const bulletListSpec = baseNodes.get("bullet_list") as NodeSpec;
+const listItemSpec = baseNodes.get("list_item") as NodeSpec;
+
+const nodes = baseNodes
+  // Track the original bullet marker (-, *, +) so export matches the source
+  // ("formats must match"), instead of normalising every bullet to `*`.
+  .update("bullet_list", {
+    ...bulletListSpec,
+    attrs: { ...(bulletListSpec.attrs ?? {}), bullet: { default: null } },
+  })
+  // A `checked` attr (null = ordinary item; true/false = GFM task item). Task
+  // items render a non-editable checkbox before their content; the toggle is a
+  // view plugin. Round-trips as `[ ] `/`[x] ` via the serializer.
+  .update("list_item", {
+    ...listItemSpec,
+    attrs: { checked: { default: null } },
+    toDOM(node) {
+      if (node.attrs.checked === null) return ["li", 0];
+      return [
+        "li",
+        { class: "mv-task", "data-checked": node.attrs.checked ? "true" : "false" },
+        ["span", { class: "mv-task-box", contenteditable: "false" }],
+        ["div", { class: "mv-task-body" }, 0],
+      ];
+    },
+    parseDOM: [
+      {
+        tag: "li[data-checked]",
+        getAttrs: (dom) => ({
+          checked: (dom as HTMLElement).getAttribute("data-checked") === "true",
+        }),
+      },
+      { tag: "li" },
+    ],
+  });
+
 // The base schema's generic params, widened with the two new mark names so
 // `schema.marks.strikethrough` stays well-typed under noUncheckedIndexedAccess
 // while `schema.marks.strong` etc. keep working.
@@ -40,7 +78,7 @@ type BaseNodeName = typeof baseSchema extends Schema<infer N, string> ? N : neve
 type BaseMarkName = typeof baseSchema extends Schema<string, infer M> ? M : never;
 
 export const schema = new Schema({
-  nodes: baseSchema.spec.nodes,
+  nodes,
   marks: baseMarks
     .update("link", {
       ...baseMarks.get("link"),

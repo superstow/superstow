@@ -142,6 +142,54 @@ a:hover {
 .mondview-editor .ProseMirror li > p {
   margin: 0;
 }
+/* Task-list items (GFM checkboxes). The box is contenteditable=false; a view
+ * plugin toggles the `checked` attr on click. */
+.mondview-editor .ProseMirror li.mv-task {
+  list-style: none;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5em;
+  margin-left: -1.25em;
+}
+.mondview-editor .ProseMirror li.mv-task .mv-task-box {
+  flex: none;
+  width: 0.95em;
+  height: 0.95em;
+  border: 1.5px solid var(--hairline-1);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  position: relative;
+  top: 0.1em;
+}
+.mondview-editor .ProseMirror li.mv-task[data-checked="true"] .mv-task-box {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+}
+.mondview-editor .ProseMirror li.mv-task[data-checked="true"] .mv-task-box::after {
+  content: "";
+  position: absolute;
+  left: 0.3em;
+  top: 0.08em;
+  width: 0.2em;
+  height: 0.45em;
+  border: solid var(--color-bg);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.mondview-editor .ProseMirror li.mv-task[data-checked="true"] .mv-task-body {
+  color: var(--color-text-secondary);
+  text-decoration: line-through;
+}
+.mondview-editor .ProseMirror li.mv-task .mv-task-body {
+  min-width: 0;
+}
+/* Highlight mark — a soft tint rather than the browser-default yellow. */
+.mondview-editor .ProseMirror mark {
+  background: var(--color-accent-soft);
+  color: inherit;
+  border-radius: var(--radius-sm);
+  padding: 0 0.15em;
+}
 .mondview-editor .ProseMirror blockquote {
   margin: 1em 0;
   padding-left: 1em;

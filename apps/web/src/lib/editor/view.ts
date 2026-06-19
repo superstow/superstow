@@ -11,10 +11,26 @@ import {
 import { keymap } from "prosemirror-keymap";
 import type { MarkType, Node, NodeType } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
-import { EditorState, type Transaction } from "prosemirror-state";
+import { EditorState, Plugin, type Transaction } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { safeUrl } from "./safe-url";
 import { schema } from "./schema";
+
+/**
+ * Toggle a task-list checkbox when its box is clicked. The checkbox span is
+ * contenteditable=false, so the click lands on the list_item node; we flip the
+ * `checked` attr and swallow the event (preventing a caret placement).
+ */
+const taskToggle = new Plugin({
+  props: {
+    handleClickOn(view, _pos, node, nodePos, event) {
+      if (node.type !== schema.nodes.list_item || node.attrs.checked === null) return false;
+      if (!(event.target as HTMLElement).closest(".mv-task-box")) return false;
+      view.dispatch(view.state.tr.setNodeAttribute(nodePos, "checked", !node.attrs.checked));
+      return true;
+    },
+  },
+});
 
 /** A toggleable inline mark the toolbar exposes. Maps 1:1 to a schema mark. */
 export type MarkName = "strong" | "em" | "code" | "link";
@@ -171,6 +187,7 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
       keymap({ "Mod-z": undo, "Mod-y": redo, "Mod-Shift-z": redo }),
       saveKey,
       editKeymap,
+      taskToggle,
       keymap(baseKeymap),
     ],
   });

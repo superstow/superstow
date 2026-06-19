@@ -60,4 +60,19 @@ describe("editor serialise — markdown round-trip", () => {
     const md = "~~one~~ and ==two==";
     expect(docToMarkdown(markdownToDoc(md))).toBe(md);
   });
+
+  it("models task-list items and preserves the bullet marker", () => {
+    const md = "- [ ] todo\n- [x] done";
+    const doc = markdownToDoc(md);
+    const items = doc.firstChild; // bullet_list
+    expect(items?.child(0).attrs.checked).toBe(false);
+    expect(items?.child(1).attrs.checked).toBe(true);
+    expect(docToMarkdown(doc)).toBe(md);
+  });
+
+  it("keeps a non-task bullet item as a plain item (checked = null)", () => {
+    const doc = markdownToDoc("- plain");
+    expect(doc.firstChild?.child(0).attrs.checked).toBe(null);
+    expect(docToMarkdown(doc)).toBe("- plain");
+  });
 });
