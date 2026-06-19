@@ -1,3 +1,4 @@
+import { useNavigate } from "@solidjs/router";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
   buildRefOptions,
@@ -8,6 +9,8 @@ import { FormDisclosure } from "@/components/primitives/FormDisclosure";
 import { FormInput, FormRow, FormSelect } from "@/components/primitives/FormRow";
 import { RightPane } from "@/components/primitives/RightPane";
 import { type Frontmatter, type FrontmatterValue, isSystemNoteType } from "@/lib/api/types";
+import { groupBackrefs, referencedBy } from "@/lib/notes/backrefs";
+import { noteDisplayName } from "@/lib/notes/display-name";
 import { type SchemaIssue, validateNote } from "@/lib/notes/frontmatter-validate";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import {
@@ -20,6 +23,8 @@ import {
 type Props = {
   type: string;
   frontmatter: Frontmatter;
+  /** The current note's id, for the reverse-lookup ("Referenced by") panel. */
+  noteId?: string;
   /** Persist a field edit or a type switch. */
   onChange: (next: { type: string; frontmatter: Frontmatter }) => void;
   /** Collapse the pane (the toolbar's show-details button reopens it). */
@@ -88,6 +93,13 @@ export function NoteRightPane(props: Props) {
 
   const legacyKeys = createMemo<ReadonlyArray<string>>(() =>
     Object.keys(readLegacy(props.frontmatter)),
+  );
+
+  // Reverse lookup: notes whose refs point at this one, grouped by field. Pure
+  // over the live notes list (plaintext frontmatter the client already holds).
+  const navigate = useNavigate();
+  const backrefGroups = createMemo(() =>
+    props.noteId ? groupBackrefs(referencedBy(props.noteId, types.notes(), types.schemaFor)) : [],
   );
 
   const optionalHasValue = createMemo(() =>
@@ -166,6 +178,7 @@ export function NoteRightPane(props: Props) {
                 field={field}
                 value={props.frontmatter[field.key]}
                 issue={draftingIssue(field.key)}
+                refOptions={refOptions()}
                 onChange={(v) => setField(field.key, v)}
               />
             )}
@@ -193,6 +206,34 @@ export function NoteRightPane(props: Props) {
         >
           {warnings().length} {warnings().length === 1 ? "warning" : "warnings"}
         </p>
+      </Show>
+
+      {/* ── referenced by (reverse lookup) ── */}
+      <Show when={backrefGroups().length > 0}>
+        <section class="pt-3 mt-1 border-t border-hairline-3" data-testid="referenced-by">
+          <p class="px-3 font-mono text-[10.5px] text-fg-tertiary tracking-[0.04em] mb-1.5">
+            referenced by
+          </p>
+          <For each={backrefGroups()}>
+            {(group) => (
+              <div class="mb-1.5">
+                <p class="px-3 font-mono text-[10px] text-fg-tertiary/80">{group.field.label}</p>
+                <For each={group.notes}>
+                  {(note) => (
+                    <button
+                      type="button"
+                      class="w-full text-left px-3 py-[5px] font-sans text-[12.5px] text-fg-secondary cursor-pointer bg-transparent transition-colors duration-fast ease-mondview hover:text-fg hover:bg-surface focus-ring"
+                      onClick={() => navigate(`/notes/${note.note_id}`)}
+                      data-testid="referenced-by-row"
+                    >
+                      {noteDisplayName(note)}
+                    </button>
+                  )}
+                </For>
+              </div>
+            )}
+          </For>
+        </section>
       </Show>
     </RightPane>
   );

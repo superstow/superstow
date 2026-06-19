@@ -4,7 +4,9 @@
  * its custom fields as readily as the built-ins.
  */
 
+import { MemoryRouter, Route } from "@solidjs/router";
 import { render, screen, waitFor } from "@solidjs/testing-library";
+import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NoteRightPane } from "@/components/notes/NoteRightPane";
 import { api } from "@/lib/api/client";
@@ -12,6 +14,16 @@ import { install } from "@/lib/api/mock/install";
 import { serializeTypeDefinition } from "@/lib/notes/registry";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { clearBearer } from "@/lib/session";
+
+// NoteRightPane uses useNavigate (the "Referenced by" rows), so renders need a
+// Router context.
+function renderPane(component: () => JSX.Element) {
+  return render(() => (
+    <MemoryRouter>
+      <Route path="*" component={component} />
+    </MemoryRouter>
+  ));
+}
 
 const originalFetch = globalThis.fetch;
 
@@ -52,7 +64,7 @@ async function seedMeetingType() {
 describe("NoteRightPane (user-defined types)", () => {
   it("renders a user-defined type's fields from the registry", async () => {
     await seedMeetingType();
-    render(() => (
+    renderPane(() => (
       <NoteRightPane
         type="meeting"
         frontmatter={{ type: "meeting", date: "2026-06-13" }}
@@ -73,7 +85,7 @@ describe("NoteRightPane (user-defined types)", () => {
 
   it("flags a missing required field as a non-blocking warning", async () => {
     await seedMeetingType();
-    render(() => (
+    renderPane(() => (
       <NoteRightPane
         type="meeting"
         // attendees is required but absent → one warning.
@@ -90,7 +102,7 @@ describe("NoteRightPane (user-defined types)", () => {
 
   it("surfaces _legacy fields from a previous type", async () => {
     await seedMeetingType();
-    render(() => (
+    renderPane(() => (
       <NoteRightPane
         type="meeting"
         frontmatter={{ type: "meeting", _legacy: JSON.stringify({ status: "accepted" }) }}
@@ -103,5 +115,70 @@ describe("NoteRightPane (user-defined types)", () => {
       { timeout: 3000 },
     );
     expect(screen.getByTestId("frontmatter-legacy-warning").textContent).toContain("status");
+  });
+});
+
+/** Create a project note plus a capture that refs it; return the project id. */
+async function seedProjectWithReferrer(): Promise<string> {
+  const project = await api.notes.create({
+    type: "project",
+    initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+    initial_ops: [],
+  });
+  await api.notes.updateMetadata(project.note_id, {
+    type: "project",
+    path: "Apollo",
+    frontmatter: { type: "project", status: "active" },
+  });
+  const cap = await api.notes.create({
+    type: "capture",
+    initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+    initial_ops: [],
+  });
+  await api.notes.updateMetadata(cap.note_id, {
+    type: "capture",
+    path: "A thought",
+    frontmatter: { type: "capture", date: "2026-06-13", project: project.note_id },
+  });
+  enableNotesOnClient();
+  refetchNotes();
+  return project.note_id;
+}
+
+describe("NoteRightPane (referenced by)", () => {
+  it("lists notes whose refs point at this note, and hides the panel otherwise", async () => {
+    const projectId = await seedProjectWithReferrer();
+    renderPane(() => (
+      <NoteRightPane
+        type="project"
+        noteId={projectId}
+        frontmatter={{ type: "project", status: "active" }}
+        onChange={() => {}}
+        onClose={() => {}}
+      />
+    ));
+    await waitFor(() => expect(screen.getByTestId("referenced-by")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    const rows = screen.getAllByTestId("referenced-by-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("A thought");
+  });
+
+  it("omits the panel when no note refs this one", async () => {
+    await seedProjectWithReferrer();
+    renderPane(() => (
+      <NoteRightPane
+        type="capture"
+        noteId="note-with-no-inbound-refs"
+        frontmatter={{ type: "capture", date: "2026-06-13" }}
+        onChange={() => {}}
+        onClose={() => {}}
+      />
+    ));
+    await waitFor(() => expect(screen.getByTestId("field-date")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    expect(screen.queryByTestId("referenced-by")).not.toBeInTheDocument();
   });
 });
