@@ -1,0 +1,195 @@
+import {
+  defaultMarkdownParser,
+  defaultMarkdownSerializer,
+  MarkdownSerializer,
+  type ParseSpec,
+} from "prosemirror-markdown";
+
+/**
+ * Markdown round-trip extensions for the notes editor. Project decision: rather
+ * than add a markdown-parsing dependency, we extend prosemirror-markdown's
+ * existing markdown-it instance in place. CommonMark drops `~~strike~~` and has
+ * no `==highlight==`, so we register both as delimiter rules that mirror
+ * markdown-it 14.x's own strikethrough implementation, plus the matching parser
+ * token map and serializer marks. This keeps GFM-style inline emphasis (used by many markdown editors) from
+ * being flattened on save (import -> edit -> export must survive).
+ */
+
+// markdown-it internals aren't typed by prosemirror-markdown's export. These
+// minimal shapes cover only what the delimiter rules touch.
+interface InlineToken {
+  content: string;
+  type: string;
+  tag: string;
+  nesting: number;
+  markup: string;
+}
+interface Delimiter {
+  marker: number;
+  length: number;
+  token: number;
+  end: number;
+  open: boolean;
+  close: boolean;
+}
+interface InlineState {
+  pos: number;
+  src: string;
+  tokens: InlineToken[];
+  tokens_meta: Array<{ delimiters?: Delimiter[] } | null>;
+  delimiters: Delimiter[];
+  push(type: string, tag: string, nesting: number): InlineToken;
+  scanDelims(
+    start: number,
+    canSplitWord: boolean,
+  ): { length: number; can_open: boolean; can_close: boolean };
+}
+type InlineRule = (state: InlineState, silent: boolean) => boolean;
+type PostRule = (state: InlineState) => void;
+interface Ruler {
+  after(afterName: string, ruleName: string, fn: InlineRule): void;
+}
+interface Ruler2 {
+  after(afterName: string, ruleName: string, fn: PostRule): void;
+}
+interface MarkdownItLike {
+  inline: { ruler: Ruler; ruler2: Ruler2 };
+}
+
+/**
+ * A `~~`/`==`-style paired-delimiter inline rule, byte-for-byte the shape of
+ * markdown-it's strikethrough rule (it splits the run into text tokens, lets
+ * markdown-it's balance_pairs match them, then rewrites the matched pair into
+ * `<tag>_open`/`<tag>_close`). `tag` is the markdown-it token tag (also the
+ * parser token-map key); `markup` is the literal delimiter.
+ */
+function makeDelimiterRule(
+  marker: number,
+  tag: string,
+  markup: string,
+): { tokenize: InlineRule; postProcess: PostRule } {
+  const ch = String.fromCharCode(marker);
+  const openType = `${tag}_open`;
+  const closeType = `${tag}_close`;
+
+  const tokenize: InlineRule = (state, silent) => {
+    const start = state.pos;
+    if (silent) return false;
+    if (state.src.charCodeAt(start) !== marker) return false;
+
+    const scanned = state.scanDelims(state.pos, true);
+    let len = scanned.length;
+    if (len < 2) return false;
+
+    let token: InlineToken;
+    if (len % 2) {
+      token = state.push("text", "", 0);
+      token.content = ch;
+      len--;
+    }
+    for (let i = 0; i < len; i += 2) {
+      token = state.push("text", "", 0);
+      token.content = ch + ch;
+      state.delimiters.push({
+        marker,
+        length: 0, // disable the emphasis-only "rule of 3" length checks
+        token: state.tokens.length - 1,
+        end: -1,
+        open: scanned.can_open,
+        close: scanned.can_close,
+      });
+    }
+    state.pos += scanned.length;
+    return true;
+  };
+
+  const processDelimiters = (state: InlineState, delimiters: Delimiter[]) => {
+    const loneMarkers: number[] = [];
+    for (let i = 0; i < delimiters.length; i++) {
+      const startDelim = delimiters[i];
+      if (!startDelim || startDelim.marker !== marker || startDelim.end === -1) continue;
+      const endDelim = delimiters[startDelim.end];
+      if (!endDelim) continue;
+
+      const open = state.tokens[startDelim.token];
+      if (open) {
+        open.type = openType;
+        open.tag = tag;
+        open.nesting = 1;
+        open.markup = markup;
+        open.content = "";
+      }
+      const close = state.tokens[endDelim.token];
+      if (close) {
+        close.type = closeType;
+        close.tag = tag;
+        close.nesting = -1;
+        close.markup = markup;
+        close.content = "";
+      }
+      const before = state.tokens[endDelim.token - 1];
+      if (before && before.type === "text" && before.content === ch) {
+        loneMarkers.push(endDelim.token - 1);
+      }
+    }
+    // An odd-length run leaves a lone marker; move it past the close tags.
+    while (loneMarkers.length) {
+      const i = loneMarkers.pop() as number;
+      let j = i + 1;
+      while (j < state.tokens.length && state.tokens[j]?.type === closeType) j++;
+      j--;
+      if (i !== j) {
+        const t = state.tokens[j] as InlineToken;
+        state.tokens[j] = state.tokens[i] as InlineToken;
+        state.tokens[i] = t;
+      }
+    }
+  };
+
+  const postProcess: PostRule = (state) => {
+    processDelimiters(state, state.delimiters);
+    for (const meta of state.tokens_meta) {
+      if (meta?.delimiters) processDelimiters(state, meta.delimiters);
+    }
+  };
+
+  return { tokenize, postProcess };
+}
+
+// Extend the shared markdown-it instance once, at module load. A sentinel guards
+// against double-registration (markdown-it's ruler throws on a duplicate name),
+// which would otherwise bite on HMR / test module re-import.
+const md = defaultMarkdownParser.tokenizer as unknown as MarkdownItLike & {
+  __mvExtended?: boolean;
+};
+
+if (!md.__mvExtended) {
+  const strike = makeDelimiterRule(0x7e /* ~ */, "s", "~~");
+  md.inline.ruler.after("emphasis", "strikethrough", strike.tokenize);
+  md.inline.ruler2.after("emphasis", "strikethrough", strike.postProcess);
+
+  const highlight = makeDelimiterRule(0x3d /* = */, "mark", "==");
+  md.inline.ruler.after("strikethrough", "highlight", highlight.tokenize);
+  md.inline.ruler2.after("strikethrough", "highlight", highlight.postProcess);
+
+  md.__mvExtended = true;
+}
+
+/** Parser token map: the default plus our two marks (keyed by markdown-it tag). */
+export const markdownTokens: { [token: string]: ParseSpec } = {
+  ...defaultMarkdownParser.tokens,
+  s: { mark: "strikethrough" },
+  mark: { mark: "highlight" },
+};
+
+// Note: literal `~~`/`==` in body text serialise unescaped and re-parse as marks
+// on the next round-trip. This is intentional — in GFM-style markdown `~~x~~` and
+// `==x==` are emphasis, not literal text, so we follow that interpretation rather
+// than escaping (which would diverge from how portable markdown editors render the
+// same file).
+/** Serializer: the default node/mark handlers plus our two marks. */
+export const markdownSerializer = new MarkdownSerializer(defaultMarkdownSerializer.nodes, {
+  ...defaultMarkdownSerializer.marks,
+  strikethrough: { open: "~~", close: "~~", mixable: true, expelEnclosingWhitespace: true },
+  highlight: { open: "==", close: "==", mixable: true, expelEnclosingWhitespace: true },
+});
