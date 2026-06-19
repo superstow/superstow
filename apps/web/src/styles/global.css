@@ -219,6 +219,63 @@ a:hover {
   font-size: var(--type-code);
   color: var(--color-text-secondary);
 }
+/* Callout blocks. A thin left border + low-alpha tint in the type colour; the
+ * body stays in the document font so a callout reads as prose, not loud chrome.
+ * Type maps to a semantic group; an unknown type falls back to neutral. */
+.mondview-editor .ProseMirror .mv-callout {
+  margin: 1em 0;
+  padding: 11px 14px;
+  border-radius: var(--radius-md);
+  border-left: 2px solid var(--hairline-1);
+  background: var(--color-surface-2);
+}
+.mondview-editor .ProseMirror .mv-callout__h {
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  margin-bottom: 5px;
+  color: var(--color-text-secondary);
+}
+.mondview-editor .ProseMirror .mv-callout[data-fold="+"] .mv-callout__h::after,
+.mondview-editor .ProseMirror .mv-callout[data-fold="-"] .mv-callout__h::after {
+  content: "›";
+  margin-left: 6px;
+  color: var(--color-text-tertiary);
+}
+.mondview-editor .ProseMirror .mv-callout__b > :first-child {
+  margin-top: 0;
+}
+.mondview-editor .ProseMirror .mv-callout__b > :last-child {
+  margin-bottom: 0;
+}
+.mondview-editor .ProseMirror .mv-callout--note {
+  border-left-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+.mondview-editor .ProseMirror .mv-callout--note .mv-callout__h {
+  color: var(--color-accent);
+}
+.mondview-editor .ProseMirror .mv-callout--success {
+  border-left-color: var(--color-success);
+  background: var(--color-success-soft);
+}
+.mondview-editor .ProseMirror .mv-callout--success .mv-callout__h {
+  color: var(--color-success);
+}
+.mondview-editor .ProseMirror .mv-callout--warning {
+  border-left-color: var(--color-warning);
+  background: var(--color-warning-soft);
+}
+.mondview-editor .ProseMirror .mv-callout--warning .mv-callout__h {
+  color: var(--color-warning);
+}
+.mondview-editor .ProseMirror .mv-callout--danger {
+  border-left-color: var(--color-danger);
+  background: var(--color-danger-soft);
+}
+.mondview-editor .ProseMirror .mv-callout--danger .mv-callout__h {
+  color: var(--color-danger);
+}
 .mondview-editor .ProseMirror blockquote {
   margin: 1em 0;
   padding-left: 1em;

@@ -1,5 +1,6 @@
 import { schema as baseSchema } from "prosemirror-markdown";
 import { type MarkSpec, type NodeSpec, Schema } from "prosemirror-model";
+import { calloutGroup, calloutTitle } from "./callout-types";
 import { safeUrl } from "./safe-url";
 
 /**
@@ -175,6 +176,44 @@ const nodes = baseNodes
         getAttrs: (dom) => ({ inner: (dom as HTMLElement).getAttribute("data-inner") ?? "" }),
       },
     ],
+  })
+  // Callout blocks (`> [!type]<fold> <title>`). A container holding ordinary
+  // markdown body content; `kind`, `fold` (null | "+" | "-") and `title` (null =
+  // default to the capitalised type) round-trip exactly. The header is rendered,
+  // non-editable chrome; type maps to a semantic colour group (neutral fallback).
+  .addToEnd("callout", {
+    group: "block",
+    content: "block*",
+    defining: true,
+    attrs: { kind: { default: "note" }, fold: { default: null }, title: { default: null } },
+    toDOM(node) {
+      const kind = node.attrs.kind as string;
+      const title = (node.attrs.title as string | null) ?? calloutTitle(kind);
+      return [
+        "div",
+        {
+          class: `mv-callout mv-callout--${calloutGroup(kind)}`,
+          "data-kind": kind,
+          "data-fold": (node.attrs.fold as string | null) ?? "",
+        },
+        ["div", { class: "mv-callout__h", contenteditable: "false" }, title],
+        ["div", { class: "mv-callout__b" }, 0],
+      ];
+    },
+    parseDOM: [
+      {
+        tag: "div.mv-callout",
+        getAttrs: (dom) => {
+          const el = dom as HTMLElement;
+          const fold = el.getAttribute("data-fold");
+          return {
+            kind: el.getAttribute("data-kind") ?? "note",
+            fold: fold === "+" || fold === "-" ? fold : null,
+            title: el.querySelector(".mv-callout__h")?.textContent || null,
+          };
+        },
+      },
+    ],
   });
 
 // The base schema's generic params, widened with the two new mark names so
@@ -209,6 +248,7 @@ export const schema = new Schema({
   | "footnote_ref"
   | "footnote_def"
   | "wikilink"
-  | "embed",
+  | "embed"
+  | "callout",
   BaseMarkName | "strikethrough" | "highlight"
 >;

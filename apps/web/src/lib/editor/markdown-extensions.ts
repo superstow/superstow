@@ -56,6 +56,7 @@ interface Ruler2 {
 /** A markdown-it block/inline token (the shape the core rule + getAttrs touch). */
 interface MdToken {
   type: string;
+  tag: string;
   content: string;
   hidden: boolean;
   markup: string;
@@ -430,6 +431,70 @@ if (!md.__mvExtended) {
   };
   md.inline.ruler.before("image", "mv_wikilink", wikiLink);
 
+  // Callouts: a `> [!type]<fold> <title>` blockquote becomes a callout. After
+  // inline parsing, rewrite matching blockquote_open/close tokens (a stack tracks
+  // nesting), recording type/fold/title and dropping the marker line. The body
+  // stays ordinary markdown. Unknown types still match (rendered neutral).
+  md.core.ruler.after("inline", "mv_callouts", (state) => {
+    const tokens = state.tokens;
+    const out: MdToken[] = [];
+    const isCallout: boolean[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (!tok) continue;
+      if (tok.type === "blockquote_open") {
+        const pOpen = tokens[i + 1];
+        const inl = tokens[i + 2];
+        const pClose = tokens[i + 3];
+        const firstLine = inl?.content.split("\n", 1)[0] ?? "";
+        const m =
+          pOpen?.type === "paragraph_open" &&
+          inl?.type === "inline" &&
+          pClose?.type === "paragraph_close"
+            ? /^\[!([A-Za-z][\w-]*)\]([+-]?)[ \t]*(.*)$/.exec(firstLine)
+            : null;
+        if (m && inl && pOpen && pClose) {
+          tok.type = "callout_open";
+          tok.tag = "div";
+          tok.attrSet("data-type", (m[1] ?? "").toLowerCase());
+          tok.attrSet("data-fold", m[2] ?? "");
+          tok.attrSet("data-title", m[3] ?? "");
+          out.push(tok);
+          isCallout.push(true);
+          const nl = inl.content.indexOf("\n");
+          if (nl === -1) {
+            i += 3; // marker-only paragraph: drop it
+          } else {
+            // body shares the marker's paragraph: strip the marker line
+            inl.content = inl.content.slice(nl + 1);
+            if (inl.children) {
+              const sb = inl.children.findIndex(
+                (c) => c.type === "softbreak" || c.type === "hardbreak",
+              );
+              if (sb >= 0) inl.children = inl.children.slice(sb + 1);
+            }
+            out.push(pOpen, inl, pClose);
+            i += 3;
+          }
+          continue;
+        }
+        isCallout.push(false);
+        out.push(tok);
+        continue;
+      }
+      if (tok.type === "blockquote_close") {
+        if (isCallout.pop()) {
+          tok.type = "callout_close";
+          tok.tag = "div";
+        }
+        out.push(tok);
+        continue;
+      }
+      out.push(tok);
+    }
+    state.tokens = out;
+  });
+
   md.__mvExtended = true;
 }
 
@@ -473,6 +538,19 @@ export const markdownTokens: { [token: string]: ParseSpec } = {
   },
   wikilink: { node: "wikilink", getAttrs: (tok) => ({ inner: (tok as MdToken).content }) },
   embed: { node: "embed", getAttrs: (tok) => ({ inner: (tok as MdToken).content }) },
+  callout: {
+    block: "callout",
+    getAttrs: (tok) => {
+      const t = tok as MdToken;
+      const fold = t.attrGet("data-fold");
+      const title = t.attrGet("data-title");
+      return {
+        kind: t.attrGet("data-type") || "note",
+        fold: fold === "+" || fold === "-" ? fold : null,
+        title: title && title.length > 0 ? title : null,
+      };
+    },
+  },
   list_item: {
     block: "list_item",
     getAttrs: (tok) => ({ checked: parseChecked((tok as MdToken).attrGet("data-checked")) }),
@@ -523,6 +601,17 @@ export const markdownSerializer = new MarkdownSerializer(
     },
     embed(state, node) {
       state.write(`![[${node.attrs.inner}]]`);
+    },
+    callout(state, node) {
+      const fold = (node.attrs.fold as string | null) ?? "";
+      const title = node.attrs.title ? ` ${node.attrs.title}` : "";
+      state.wrapBlock("> ", null, node, () => {
+        state.write(`[!${node.attrs.kind}]${fold}${title}`);
+        if (node.childCount > 0) {
+          state.ensureNewLine();
+          state.renderContent(node);
+        }
+      });
     },
   },
   {

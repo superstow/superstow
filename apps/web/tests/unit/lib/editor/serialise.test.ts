@@ -150,4 +150,44 @@ describe("editor serialise — markdown round-trip", () => {
     expect(docToMarkdown(markdownToDoc("Visible %%hidden%% text"))).toBe("Visible %%hidden%% text");
     expect(docToMarkdown(markdownToDoc("A #tag inline"))).toBe("A #tag inline");
   });
+
+  it("models a callout with a body and round-trips type + title + body", () => {
+    const md = "> [!note] Note\n> The body line.";
+    const doc = markdownToDoc(md);
+    const callout = doc.firstChild;
+    expect(callout?.type.name).toBe("callout");
+    expect(callout?.attrs.kind).toBe("note");
+    expect(callout?.attrs.title).toBe("Note");
+    expect(docToMarkdown(doc)).toBe(md);
+  });
+
+  it("round-trips fold markers and custom titles", () => {
+    const open = "> [!info]+ A custom title\n> Body.";
+    expect(docToMarkdown(markdownToDoc(open))).toBe(open);
+    const collapsed = "> [!warning]- Collapsed by default";
+    const doc = markdownToDoc(collapsed);
+    expect(doc.firstChild?.attrs.fold).toBe("-");
+    expect(doc.firstChild?.attrs.title).toBe("Collapsed by default");
+    expect(docToMarkdown(doc)).toBe(collapsed);
+  });
+
+  it("renders an unknown callout type under the neutral group, not broken", () => {
+    const md = "> [!whatever] Custom";
+    const doc = markdownToDoc(md);
+    expect(doc.firstChild?.type.name).toBe("callout");
+    expect(doc.firstChild?.attrs.kind).toBe("whatever");
+    expect(docToMarkdown(doc)).toBe(md);
+  });
+
+  it("leaves an ordinary blockquote as a blockquote", () => {
+    const md = "> Just a quote.";
+    const doc = markdownToDoc(md);
+    expect(doc.firstChild?.type.name).toBe("blockquote");
+    expect(docToMarkdown(doc)).toBe(md);
+  });
+
+  it("round-trips a callout holding a list", () => {
+    const md = "> [!tip] Tip\n> - one\n> - two";
+    expect(docToMarkdown(markdownToDoc(md))).toBe(md);
+  });
 });
