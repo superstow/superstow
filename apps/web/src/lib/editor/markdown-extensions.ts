@@ -69,10 +69,38 @@ type CoreRule = (state: CoreState) => void;
 interface CoreRuler {
   after(afterName: string, ruleName: string, fn: CoreRule): void;
 }
+interface BlockToken {
+  content: string;
+  markup: string;
+  block: boolean;
+  map: [number, number] | null;
+}
+interface BlockState {
+  src: string;
+  bMarks: number[];
+  eMarks: number[];
+  tShift: number[];
+  line: number;
+  push(type: string, tag: string, nesting: number): BlockToken;
+  getLines(begin: number, end: number, indent: number, keepLastLF: boolean): string;
+}
+type BlockRule = (
+  state: BlockState,
+  startLine: number,
+  endLine: number,
+  silent: boolean,
+) => boolean;
+interface BlockRuler {
+  after(afterName: string, ruleName: string, fn: BlockRule, options?: { alt: string[] }): void;
+}
 interface MarkdownItLike {
   inline: { ruler: Ruler; ruler2: Ruler2 };
   core: { ruler: CoreRuler };
+  block: { ruler: BlockRuler };
 }
+
+const DOLLAR = 0x24;
+const BACKSLASH = 0x5c;
 
 /** GFM task-list marker at the start of a list item's text. */
 const TASK_MARKER = /^\[([ xX])\]\s+/;
@@ -217,6 +245,89 @@ if (!md.__mvExtended) {
     }
   });
 
+  // Inline math `$…$` — an atom so the TeX is never markdown-parsed. Requires a
+  // non-space just inside each `$` and ignores `$$` (that's display math).
+  const mathInline: InlineRule = (state, silent) => {
+    const src = state.src;
+    const pos = state.pos;
+    if (src.charCodeAt(pos) !== DOLLAR || src.charCodeAt(pos + 1) === DOLLAR) return false;
+    const start = pos + 1;
+    const open = src.charCodeAt(start);
+    if (Number.isNaN(open) || open === 0x20 || open === 0x0a) return false;
+    let end = -1;
+    for (let i = start; i < src.length; i++) {
+      const c = src.charCodeAt(i);
+      if (c === BACKSLASH) {
+        i++;
+        continue;
+      }
+      if (c === DOLLAR) {
+        end = i;
+        break;
+      }
+    }
+    if (end === -1 || src.charCodeAt(end - 1) === 0x20) return false;
+    const content = src.slice(start, end);
+    if (content.length === 0) return false;
+    if (!silent) {
+      const token = state.push("math_inline", "math", 0);
+      token.content = content;
+      token.markup = "$";
+    }
+    state.pos = end + 1;
+    return true;
+  };
+  md.inline.ruler.after("escape", "math_inline", mathInline);
+
+  // Display math `$$ … $$` — a block atom. Handles both a single line
+  // (`$$ x $$`) and a fenced block whose closing line is exactly `$$`.
+  const mathBlock: BlockRule = (state, startLine, endLine, silent) => {
+    const bm = state.bMarks[startLine];
+    const ts = state.tShift[startLine];
+    const lineMax = state.eMarks[startLine];
+    if (bm === undefined || ts === undefined || lineMax === undefined) return false;
+    const begin = bm + ts;
+    if (begin + 2 > lineMax) return false;
+    if (state.src.slice(begin, begin + 2) !== "$$") return false;
+    if (silent) return true;
+
+    const firstAfter = state.src.slice(begin + 2, lineMax).trim();
+    let content: string;
+    let nextLine: number;
+    if (firstAfter.length >= 2 && firstAfter.endsWith("$$")) {
+      content = firstAfter.slice(0, -2).trim();
+      nextLine = startLine + 1;
+    } else {
+      let line = startLine;
+      let found = false;
+      while (line < endLine - 1) {
+        line++;
+        const lb = state.bMarks[line];
+        const lt = state.tShift[line];
+        const e = state.eMarks[line];
+        if (lb !== undefined && lt !== undefined && e !== undefined) {
+          if (state.src.slice(lb + lt, e).trim() === "$$") {
+            found = true;
+            break;
+          }
+        }
+      }
+      if (!found) return false;
+      content = state.getLines(startLine + 1, line, 0, false).replace(/\n$/, "");
+      nextLine = line + 1;
+    }
+    state.line = nextLine;
+    const token = state.push("math_block", "math", 0);
+    token.block = true;
+    token.content = content;
+    token.markup = "$$";
+    token.map = [startLine, nextLine];
+    return true;
+  };
+  md.block.ruler.after("fence", "math_block", mathBlock, {
+    alt: ["paragraph", "blockquote", "list"],
+  });
+
   md.__mvExtended = true;
 }
 
@@ -240,6 +351,8 @@ export const markdownTokens: { [token: string]: ParseSpec } = {
   ...defaultMarkdownParser.tokens,
   s: { mark: "strikethrough" },
   mark: { mark: "highlight" },
+  math_inline: { node: "math_inline", getAttrs: (tok) => ({ tex: (tok as MdToken).content }) },
+  math_block: { node: "math_block", getAttrs: (tok) => ({ tex: (tok as MdToken).content }) },
   list_item: {
     block: "list_item",
     getAttrs: (tok) => ({ checked: parseChecked((tok as MdToken).attrGet("data-checked")) }),
@@ -267,6 +380,16 @@ export const markdownSerializer = new MarkdownSerializer(
       const checked = node.attrs.checked as boolean | null;
       if (checked !== null) state.write(checked ? "[x] " : "[ ] ");
       state.renderContent(node);
+    },
+    math_inline(state, node) {
+      state.write(`$${node.attrs.tex}$`);
+    },
+    math_block(state, node) {
+      state.write("$$\n");
+      state.text(node.attrs.tex as string, false);
+      state.ensureNewLine();
+      state.write("$$");
+      state.closeBlock(node);
     },
   },
   {

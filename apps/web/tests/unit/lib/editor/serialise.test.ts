@@ -75,4 +75,32 @@ describe("editor serialise — markdown round-trip", () => {
     expect(doc.firstChild?.child(0).attrs.checked).toBe(null);
     expect(docToMarkdown(doc)).toBe("- plain");
   });
+
+  it("models inline math as an atom and round-trips it verbatim", () => {
+    const doc = markdownToDoc("Euler $e^{i\\pi}+1=0$ holds");
+    const mathNode = doc.firstChild?.child(1);
+    expect(mathNode?.type.name).toBe("math_inline");
+    expect(mathNode?.attrs.tex).toBe("e^{i\\pi}+1=0");
+    expect(docToMarkdown(doc)).toBe("Euler $e^{i\\pi}+1=0$ holds");
+  });
+
+  it("does not treat a lone $ or a price as math", () => {
+    expect(docToMarkdown(markdownToDoc("It cost $5 and $10 total"))).toBe(
+      "It cost $5 and $10 total",
+    );
+  });
+
+  it("models display math as a block and round-trips it", () => {
+    const md = "$$\nx = y + z\n$$";
+    const doc = markdownToDoc(md);
+    expect(doc.firstChild?.type.name).toBe("math_block");
+    expect(doc.firstChild?.attrs.tex).toBe("x = y + z");
+    expect(docToMarkdown(doc)).toBe(md);
+  });
+
+  it("round-trips single-line display math", () => {
+    const doc = markdownToDoc("$$ a^2 + b^2 $$");
+    expect(doc.firstChild?.type.name).toBe("math_block");
+    expect(docToMarkdown(doc)).toBe("$$\na^2 + b^2\n$$");
+  });
 });

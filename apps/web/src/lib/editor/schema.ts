@@ -69,6 +69,46 @@ const nodes = baseNodes
       },
       { tag: "li" },
     ],
+  })
+  // Math (`$inline$`, `$$block$$`). Atom nodes holding raw TeX in a `tex` attr,
+  // so the formula is never markdown-parsed and survives round-trip verbatim.
+  // Rendering is minimal/raw (the literal `$…$`); styling refines it later.
+  .addToEnd("math_inline", {
+    group: "inline",
+    inline: true,
+    atom: true,
+    attrs: { tex: { default: "" } },
+    toDOM(node) {
+      return [
+        "span",
+        { class: "mv-math-inline", "data-tex": node.attrs.tex },
+        `$${node.attrs.tex}$`,
+      ];
+    },
+    parseDOM: [
+      {
+        tag: "span.mv-math-inline",
+        getAttrs: (dom) => ({ tex: (dom as HTMLElement).getAttribute("data-tex") ?? "" }),
+      },
+    ],
+  })
+  .addToEnd("math_block", {
+    group: "block",
+    atom: true,
+    attrs: { tex: { default: "" } },
+    toDOM(node) {
+      return [
+        "div",
+        { class: "mv-math-block", "data-tex": node.attrs.tex },
+        `$$\n${node.attrs.tex}\n$$`,
+      ];
+    },
+    parseDOM: [
+      {
+        tag: "div.mv-math-block",
+        getAttrs: (dom) => ({ tex: (dom as HTMLElement).getAttribute("data-tex") ?? "" }),
+      },
+    ],
   });
 
 // The base schema's generic params, widened with the two new mark names so
@@ -96,4 +136,7 @@ export const schema = new Schema({
     })
     .addToEnd("strikethrough", strikethrough)
     .addToEnd("highlight", highlight),
-}) as unknown as Schema<BaseNodeName, BaseMarkName | "strikethrough" | "highlight">;
+}) as unknown as Schema<
+  BaseNodeName | "math_inline" | "math_block",
+  BaseMarkName | "strikethrough" | "highlight"
+>;
