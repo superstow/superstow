@@ -1,6 +1,7 @@
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { AccountPanel } from "./AccountPanel";
 import { AppearanceCard } from "./AppearanceCard";
+import { ExportCard } from "./ExportCard";
 import { NoteTypesCard } from "./NoteTypesCard";
 import { ProjectMigrationCard } from "./ProjectMigrationCard";
 import { TrustedFoldersCard } from "./TrustedFoldersCard";
@@ -26,6 +27,13 @@ export function SettingsPanel() {
           <NoteTypesCard />
           <TrustedFoldersCard />
           <ProjectMigrationCard />
+        </div>
+      </section>
+
+      <section class="flex flex-col gap-4">
+        <span class="eyebrow-label">Your notes</span>
+        <div class="flex flex-col gap-6">
+          <ExportCard />
         </div>
       </section>
 
