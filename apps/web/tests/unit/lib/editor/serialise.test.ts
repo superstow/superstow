@@ -131,4 +131,23 @@ describe("editor serialise — markdown round-trip", () => {
     const md = "Text.[^1]\n\n[^1]: The footnote.";
     expect(docToMarkdown(markdownToDoc(md))).toBe(md);
   });
+
+  it("models a wikilink as an inline atom and round-trips it (incl. alias)", () => {
+    const doc = markdownToDoc("See [[Another Note|that note]] here.");
+    const link = doc.firstChild?.child(1);
+    expect(link?.type.name).toBe("wikilink");
+    expect(link?.attrs.inner).toBe("Another Note|that note");
+    expect(docToMarkdown(doc)).toBe("See [[Another Note|that note]] here.");
+  });
+
+  it("models an embed as an inline atom and round-trips it", () => {
+    const doc = markdownToDoc("![[image.png]]");
+    expect(doc.firstChild?.child(0).type.name).toBe("embed");
+    expect(docToMarkdown(doc)).toBe("![[image.png]]");
+  });
+
+  it("passes comments and inline tags through unchanged", () => {
+    expect(docToMarkdown(markdownToDoc("Visible %%hidden%% text"))).toBe("Visible %%hidden%% text");
+    expect(docToMarkdown(markdownToDoc("A #tag inline"))).toBe("A #tag inline");
+  });
 });

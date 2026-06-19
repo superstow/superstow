@@ -391,6 +391,45 @@ if (!md.__mvExtended) {
   };
   md.block.ruler.before("reference", "footnote_def", footnoteDef, { alt: ["paragraph"] });
 
+  // Wikilinks `[[…]]` and embeds `![[…]]` — inert inline atoms. Registered before
+  // `image`/`link` so `[[` and `![[` win over `[`/`![` syntax. The raw inner text
+  // (incl. any `|alias`) is stored and re-emitted verbatim.
+  const wikiLink: InlineRule = (state, silent) => {
+    const src = state.src;
+    const pos = state.pos;
+    let inner = pos;
+    let embed = false;
+    if (
+      src.charCodeAt(pos) === 0x21 /* ! */ &&
+      src.charCodeAt(pos + 1) === 0x5b &&
+      src.charCodeAt(pos + 2) === 0x5b
+    ) {
+      embed = true;
+      inner = pos + 1;
+    } else if (!(src.charCodeAt(pos) === 0x5b && src.charCodeAt(pos + 1) === 0x5b)) {
+      return false;
+    }
+    const contentStart = inner + 2;
+    let end = -1;
+    for (let i = contentStart; i < src.length - 1; i++) {
+      const c = src.charCodeAt(i);
+      if (c === 0x0a) return false; // a wikilink doesn't span lines
+      if (c === 0x5d && src.charCodeAt(i + 1) === 0x5d) {
+        end = i;
+        break;
+      }
+    }
+    if (end === -1 || end === contentStart) return false;
+    if (!silent) {
+      const token = state.push(embed ? "embed" : "wikilink", "", 0);
+      token.content = src.slice(contentStart, end);
+      token.markup = embed ? "![[]]" : "[[]]";
+    }
+    state.pos = end + 2;
+    return true;
+  };
+  md.inline.ruler.before("image", "mv_wikilink", wikiLink);
+
   md.__mvExtended = true;
 }
 
@@ -432,6 +471,8 @@ export const markdownTokens: { [token: string]: ParseSpec } = {
     node: "footnote_def",
     getAttrs: (tok) => parseFootnoteDef((tok as MdToken).content),
   },
+  wikilink: { node: "wikilink", getAttrs: (tok) => ({ inner: (tok as MdToken).content }) },
+  embed: { node: "embed", getAttrs: (tok) => ({ inner: (tok as MdToken).content }) },
   list_item: {
     block: "list_item",
     getAttrs: (tok) => ({ checked: parseChecked((tok as MdToken).attrGet("data-checked")) }),
@@ -476,6 +517,12 @@ export const markdownSerializer = new MarkdownSerializer(
     footnote_def(state, node) {
       state.text(node.attrs.raw as string, false);
       state.closeBlock(node);
+    },
+    wikilink(state, node) {
+      state.write(`[[${node.attrs.inner}]]`);
+    },
+    embed(state, node) {
+      state.write(`![[${node.attrs.inner}]]`);
     },
   },
   {

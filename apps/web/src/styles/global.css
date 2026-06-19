@@ -208,6 +208,17 @@ a:hover {
   border-radius: var(--radius-md);
   margin: 1em 0;
 }
+/* Wikilinks render link-like; embeds stay raw (not resolved/previewed). */
+.mondview-editor .ProseMirror .mv-wikilink {
+  color: var(--color-accent);
+  border-bottom: 1px solid var(--color-accent-soft);
+  cursor: default;
+}
+.mondview-editor .ProseMirror .mv-embed {
+  font-family: var(--font-mono);
+  font-size: var(--type-code);
+  color: var(--color-text-secondary);
+}
 .mondview-editor .ProseMirror blockquote {
   margin: 1em 0;
   padding-left: 1em;

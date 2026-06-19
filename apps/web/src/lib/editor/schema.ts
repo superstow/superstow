@@ -3,12 +3,15 @@ import { type MarkSpec, type NodeSpec, Schema } from "prosemirror-model";
 import { safeUrl } from "./safe-url";
 
 /**
- * prosemirror-markdown's default schema, with two changes: the `link` mark
- * sanitizes its href when rendered to the DOM (so untrusted markdown can't
- * materialise a `javascript:`/`data:` URL into a live `<a>`), and two extra
- * marks — `strikethrough` (`~~`) and `highlight` (`==`) — model the GFM-style
- * syntax CommonMark drops, so it survives the import -> edit -> export round-trip.
- * The markdown parser/serializer for these is wired in markdown-extensions.ts.
+ * prosemirror-markdown's default schema, extended so the GFM/portable-markdown
+ * syntax CommonMark drops survives the import -> edit -> export round-trip:
+ *  - the `link` mark sanitizes its href (no `javascript:`/`data:` URLs);
+ *  - marks `strikethrough` (`~~`) and `highlight` (`==`);
+ *  - list_item task checkboxes + a preserved bullet marker;
+ *  - math (`$…$`, `$$…$$`), footnotes (`[^id]` + definitions), and wikilink/
+ *    embed (`[[…]]`, `![[…]]`) atoms.
+ * The markdown parser/serializer wiring for all of these lives in
+ * markdown-extensions.ts.
  */
 const baseMarks = baseSchema.spec.marks;
 
@@ -132,6 +135,46 @@ const nodes = baseNodes
       return ["div", { class: "mv-footnote-def", "data-id": node.attrs.id }, node.attrs.raw];
     },
     parseDOM: [{ tag: "div.mv-footnote-def" }],
+  })
+  // Wikilinks `[[target|alias]]` and embeds `![[target]]` (Class B passthrough).
+  // Inert inline atoms holding the raw inner text, serialised back byte-identical
+  // — deliberately NOT a clickable note-link/graph (that is a parked decision).
+  // The display shows the alias (after `|`) when present, else the target.
+  .addToEnd("wikilink", {
+    group: "inline",
+    inline: true,
+    atom: true,
+    attrs: { inner: { default: "" } },
+    toDOM(node) {
+      const inner = node.attrs.inner as string;
+      const label = inner.includes("|") ? inner.slice(inner.indexOf("|") + 1) : inner;
+      return ["span", { class: "mv-wikilink", "data-inner": inner }, label];
+    },
+    parseDOM: [
+      {
+        tag: "span.mv-wikilink",
+        getAttrs: (dom) => ({ inner: (dom as HTMLElement).getAttribute("data-inner") ?? "" }),
+      },
+    ],
+  })
+  .addToEnd("embed", {
+    group: "inline",
+    inline: true,
+    atom: true,
+    attrs: { inner: { default: "" } },
+    toDOM(node) {
+      return [
+        "span",
+        { class: "mv-embed", "data-inner": node.attrs.inner },
+        `![[${node.attrs.inner}]]`,
+      ];
+    },
+    parseDOM: [
+      {
+        tag: "span.mv-embed",
+        getAttrs: (dom) => ({ inner: (dom as HTMLElement).getAttribute("data-inner") ?? "" }),
+      },
+    ],
   });
 
 // The base schema's generic params, widened with the two new mark names so
@@ -160,6 +203,12 @@ export const schema = new Schema({
     .addToEnd("strikethrough", strikethrough)
     .addToEnd("highlight", highlight),
 }) as unknown as Schema<
-  BaseNodeName | "math_inline" | "math_block" | "footnote_ref" | "footnote_def",
+  | BaseNodeName
+  | "math_inline"
+  | "math_block"
+  | "footnote_ref"
+  | "footnote_def"
+  | "wikilink"
+  | "embed",
   BaseMarkName | "strikethrough" | "highlight"
 >;
