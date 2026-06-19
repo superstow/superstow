@@ -109,6 +109,29 @@ const nodes = baseNodes
         getAttrs: (dom) => ({ tex: (dom as HTMLElement).getAttribute("data-tex") ?? "" }),
       },
     ],
+  })
+  // Footnotes. A `[^id]` reference is an inline atom; a `[^id]: …` definition is
+  // a block atom storing the raw markdown verbatim (multi-line continuation
+  // included), so the definition round-trips losslessly even though it isn't
+  // richly editable here (fidelity over polish).
+  .addToEnd("footnote_ref", {
+    group: "inline",
+    inline: true,
+    atom: true,
+    attrs: { id: { default: "" } },
+    toDOM(node) {
+      return ["sup", { class: "mv-footnote-ref" }, `[^${node.attrs.id}]`];
+    },
+    parseDOM: [{ tag: "sup.mv-footnote-ref" }],
+  })
+  .addToEnd("footnote_def", {
+    group: "block",
+    atom: true,
+    attrs: { id: { default: "" }, raw: { default: "" } },
+    toDOM(node) {
+      return ["div", { class: "mv-footnote-def", "data-id": node.attrs.id }, node.attrs.raw];
+    },
+    parseDOM: [{ tag: "div.mv-footnote-def" }],
   });
 
 // The base schema's generic params, widened with the two new mark names so
@@ -137,6 +160,6 @@ export const schema = new Schema({
     .addToEnd("strikethrough", strikethrough)
     .addToEnd("highlight", highlight),
 }) as unknown as Schema<
-  BaseNodeName | "math_inline" | "math_block",
+  BaseNodeName | "math_inline" | "math_block" | "footnote_ref" | "footnote_def",
   BaseMarkName | "strikethrough" | "highlight"
 >;

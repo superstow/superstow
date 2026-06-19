@@ -190,6 +190,24 @@ a:hover {
   border-radius: var(--radius-sm);
   padding: 0 0.15em;
 }
+/* Math and footnotes render as raw markup (minimal, not typeset). */
+.mondview-editor .ProseMirror .mv-math-inline,
+.mondview-editor .ProseMirror .mv-footnote-ref {
+  font-family: var(--font-mono);
+  font-size: var(--type-code);
+  color: var(--color-text-secondary);
+}
+.mondview-editor .ProseMirror .mv-math-block,
+.mondview-editor .ProseMirror .mv-footnote-def {
+  font-family: var(--font-mono);
+  font-size: var(--type-code);
+  white-space: pre-wrap;
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  margin: 1em 0;
+}
 .mondview-editor .ProseMirror blockquote {
   margin: 1em 0;
   padding-left: 1em;

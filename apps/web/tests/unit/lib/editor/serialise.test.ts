@@ -103,4 +103,32 @@ describe("editor serialise — markdown round-trip", () => {
     expect(doc.firstChild?.type.name).toBe("math_block");
     expect(docToMarkdown(doc)).toBe("$$\na^2 + b^2\n$$");
   });
+
+  it("models a footnote reference as an inline atom", () => {
+    const doc = markdownToDoc("A claim.[^src] continues");
+    const ref = doc.firstChild?.child(1);
+    expect(ref?.type.name).toBe("footnote_ref");
+    expect(ref?.attrs.id).toBe("src");
+    expect(docToMarkdown(doc)).toBe("A claim.[^src] continues");
+  });
+
+  it("round-trips a single-line footnote definition", () => {
+    const md = "[^src]: The cited source.";
+    const doc = markdownToDoc(md);
+    expect(doc.firstChild?.type.name).toBe("footnote_def");
+    expect(doc.firstChild?.attrs.id).toBe("src");
+    expect(docToMarkdown(doc)).toBe(md);
+  });
+
+  it("round-trips a multi-line (indented) footnote definition verbatim", () => {
+    const md = "[^n]: First line.\n    Continuation line.";
+    const doc = markdownToDoc(md);
+    expect(doc.firstChild?.type.name).toBe("footnote_def");
+    expect(docToMarkdown(doc)).toBe(md);
+  });
+
+  it("round-trips a reference and its definition together", () => {
+    const md = "Text.[^1]\n\n[^1]: The footnote.";
+    expect(docToMarkdown(markdownToDoc(md))).toBe(md);
+  });
 });

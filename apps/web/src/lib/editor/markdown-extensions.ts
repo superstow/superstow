@@ -48,6 +48,7 @@ type InlineRule = (state: InlineState, silent: boolean) => boolean;
 type PostRule = (state: InlineState) => void;
 interface Ruler {
   after(afterName: string, ruleName: string, fn: InlineRule): void;
+  before(beforeName: string, ruleName: string, fn: InlineRule): void;
 }
 interface Ruler2 {
   after(afterName: string, ruleName: string, fn: PostRule): void;
@@ -92,6 +93,7 @@ type BlockRule = (
 ) => boolean;
 interface BlockRuler {
   after(afterName: string, ruleName: string, fn: BlockRule, options?: { alt: string[] }): void;
+  before(beforeName: string, ruleName: string, fn: BlockRule, options?: { alt: string[] }): void;
 }
 interface MarkdownItLike {
   inline: { ruler: Ruler; ruler2: Ruler2 };
@@ -328,7 +330,79 @@ if (!md.__mvExtended) {
     alt: ["paragraph", "blockquote", "list"],
   });
 
+  // Footnote reference `[^label]` — inline atom. Registered before `link` so it
+  // wins over `[` link parsing. Labels carry no spaces/newlines.
+  const footnoteRef: InlineRule = (state, silent) => {
+    const src = state.src;
+    const pos = state.pos;
+    if (src.charCodeAt(pos) !== 0x5b /* [ */ || src.charCodeAt(pos + 1) !== 0x5e /* ^ */) {
+      return false;
+    }
+    let end = -1;
+    for (let i = pos + 2; i < src.length; i++) {
+      const c = src.charCodeAt(i);
+      if (c === 0x5d /* ] */) {
+        end = i;
+        break;
+      }
+      if (c === 0x0a || c === 0x20 || c === 0x5b) return false;
+    }
+    if (end === -1 || end === pos + 2) return false;
+    if (!silent) {
+      const token = state.push("footnote_ref", "footnote", 0);
+      token.content = src.slice(pos + 2, end);
+      token.markup = "[^]";
+    }
+    state.pos = end + 1;
+    return true;
+  };
+  md.inline.ruler.before("link", "footnote_ref", footnoteRef);
+
+  // Footnote definition `[^label]: …` — a block atom storing the raw markdown
+  // (the marker line plus contiguous indented continuation lines) verbatim, so
+  // it round-trips losslessly. Stops at the first blank or unindented line.
+  const footnoteDef: BlockRule = (state, startLine, endLine, silent) => {
+    const bm = state.bMarks[startLine];
+    const ts = state.tShift[startLine];
+    const em = state.eMarks[startLine];
+    if (bm === undefined || ts === undefined || em === undefined) return false;
+    if (!/^\[\^[^\]\s]+\]:/.test(state.src.slice(bm + ts, em))) return false;
+    if (silent) return true;
+
+    let line = startLine + 1;
+    while (line < endLine) {
+      const lbm = state.bMarks[line];
+      const lts = state.tShift[line];
+      const lem = state.eMarks[line];
+      if (lbm === undefined || lts === undefined || lem === undefined) break;
+      if (lbm + lts >= lem) break; // blank line ends the definition
+      if (lts === 0) break; // unindented line ends the definition
+      line++;
+    }
+    const raw = state.getLines(startLine, line, 0, false).replace(/\n+$/, "");
+    const id = /^\[\^([^\]\s]+)\]:/.exec(raw)?.[1] ?? "";
+    state.line = line;
+    const token = state.push("footnote_def", "footnote", 0);
+    token.block = true;
+    token.content = JSON.stringify({ id, raw });
+    token.markup = "[^]:";
+    token.map = [startLine, line];
+    return true;
+  };
+  md.block.ruler.before("reference", "footnote_def", footnoteDef, { alt: ["paragraph"] });
+
   md.__mvExtended = true;
+}
+
+/** Parse the JSON payload a footnote_def token carries; tolerant of corruption. */
+function parseFootnoteDef(raw: string): { id: string; raw: string } {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.id === "string" && typeof parsed.raw === "string") return parsed;
+  } catch {
+    // fall through
+  }
+  return { id: "", raw: "" };
 }
 
 /** markdown-it's own tight-list test (not exported); needed for list getAttrs. */
@@ -353,6 +427,11 @@ export const markdownTokens: { [token: string]: ParseSpec } = {
   mark: { mark: "highlight" },
   math_inline: { node: "math_inline", getAttrs: (tok) => ({ tex: (tok as MdToken).content }) },
   math_block: { node: "math_block", getAttrs: (tok) => ({ tex: (tok as MdToken).content }) },
+  footnote_ref: { node: "footnote_ref", getAttrs: (tok) => ({ id: (tok as MdToken).content }) },
+  footnote_def: {
+    node: "footnote_def",
+    getAttrs: (tok) => parseFootnoteDef((tok as MdToken).content),
+  },
   list_item: {
     block: "list_item",
     getAttrs: (tok) => ({ checked: parseChecked((tok as MdToken).attrGet("data-checked")) }),
@@ -389,6 +468,13 @@ export const markdownSerializer = new MarkdownSerializer(
       state.text(node.attrs.tex as string, false);
       state.ensureNewLine();
       state.write("$$");
+      state.closeBlock(node);
+    },
+    footnote_ref(state, node) {
+      state.write(`[^${node.attrs.id}]`);
+    },
+    footnote_def(state, node) {
+      state.text(node.attrs.raw as string, false);
       state.closeBlock(node);
     },
   },
