@@ -57,6 +57,9 @@ fn proposal_from_row(row: &ProposalRow) -> Proposal {
             .issues_json
             .as_deref()
             .and_then(|s| serde_json::from_str(s).ok()),
+        model: row.model.clone(),
+        prompt_hint: row.prompt_hint.clone(),
+        summary: row.summary.clone(),
     }
 }
 
@@ -115,6 +118,9 @@ fn proposal_with_hints(row: &ProposalRow, notes: &HashMap<String, NoteRow>) -> P
             .issues_json
             .as_deref()
             .and_then(|s| serde_json::from_str(s).ok()),
+        model: row.model.clone(),
+        prompt_hint: row.prompt_hint.clone(),
+        summary: row.summary.clone(),
     }
 }
 

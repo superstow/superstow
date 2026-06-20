@@ -411,6 +411,9 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
                 frontmatter_json: None,
                 schema_status: None,
                 issues_json: None,
+                model: None,
+                prompt_hint: None,
+                summary: None,
             },
         )
         .await?;

@@ -21,6 +21,33 @@ fn db_err<E>(_: E) -> (i32, String) {
     (-32000, "database error".to_string())
 }
 
+/// Optional agent provenance carried by every propose-* tool: the model, a
+/// one-line `prompt_hint`, and a short `summary` for the queue card. All
+/// plaintext, bounded, and surfaced in History (not vault content).
+#[derive(Default)]
+struct Provenance {
+    model: Option<String>,
+    prompt_hint: Option<String>,
+    summary: Option<String>,
+}
+
+impl Provenance {
+    fn from_args(args: &Value) -> Self {
+        let p = args.get("provenance");
+        let bounded = |v: Option<&Value>, max: usize| {
+            v.and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(max).collect::<String>())
+        };
+        Provenance {
+            model: bounded(p.and_then(|p| p.get("model")), 120),
+            prompt_hint: bounded(p.and_then(|p| p.get("prompt_hint")), 200),
+            summary: bounded(args.get("summary"), 120),
+        }
+    }
+}
+
 /// MCP content block for a successful tool result.
 fn text_content(text: String) -> Value {
     json!({
@@ -568,6 +595,11 @@ pub async fn propose_note(
         }
         Some(_) => return Err((-32602, "frontmatter must be a JSON object".to_string())),
     };
+
+    // Agent provenance: optional model + one-line prompt_hint + a short summary
+    // for the queue card. Plaintext metadata; bounded; surfaced in History.
+    let prov = Provenance::from_args(args);
+
     // Type is meaningful for a new note; an edit's type comes from its target.
     let proposed_note_type = if target_note_id.is_none() {
         Some(new_note_type.0.clone())
@@ -674,6 +706,7 @@ pub async fn propose_note(
             frontmatter_json.as_deref(),
             schema_status.as_deref(),
             issues_json.as_deref(),
+            &prov,
             body,
             &body_ciphertext,
             &now,
@@ -700,6 +733,9 @@ pub async fn propose_note(
         frontmatter_json,
         schema_status: schema_status.clone(),
         issues_json: issues_json.clone(),
+        model: prov.model.clone(),
+        prompt_hint: prov.prompt_hint.clone(),
+        summary: prov.summary.clone(),
     };
 
     mondview_db::proposals::insert(db, &row)
@@ -825,6 +861,7 @@ async fn auto_accept_proposal(
     frontmatter_json: Option<&str>,
     schema_status: Option<&str>,
     issues_json: Option<&str>,
+    prov: &Provenance,
     body: &str,
     proposal_body_ciphertext: &str,
     now: &str,
@@ -944,6 +981,9 @@ async fn auto_accept_proposal(
         frontmatter_json: frontmatter_json.map(str::to_string),
         schema_status: schema_status.map(str::to_string),
         issues_json: issues_json.map(str::to_string),
+        model: prov.model.clone(),
+        prompt_hint: prov.prompt_hint.clone(),
+        summary: prov.summary.clone(),
     };
     mondview_db::proposals::insert(db, &row)
         .await

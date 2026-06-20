@@ -35,6 +35,12 @@ pub struct ProposalRow {
     /// JSON-encoded list of schema issues that produced `schema_status`. `None`
     /// when not validated.
     pub issues_json: Option<String>,
+    /// Agent provenance (plaintext, optional): the model that produced the
+    /// proposal, a one-line `prompt_hint` of why, and a short human `summary`
+    /// for the queue card. Surfaced in History; not vault content.
+    pub model: Option<String>,
+    pub prompt_hint: Option<String>,
+    pub summary: Option<String>,
 }
 
 pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
@@ -43,8 +49,8 @@ pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
          (proposal_id, account_id, target_note_id, pairing_id, body_ciphertext, \
           nonce, associated_data, status, resolution_reason_ciphertext, \
           created_at, resolved_at, auto_accepted, note_type, frontmatter_json, \
-          schema_status, issues_json) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          schema_status, issues_json, model, prompt_hint, summary) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.proposal_id)
     .bind(&row.account_id)
@@ -62,6 +68,9 @@ pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
     .bind(&row.frontmatter_json)
     .bind(&row.schema_status)
     .bind(&row.issues_json)
+    .bind(&row.model)
+    .bind(&row.prompt_hint)
+    .bind(&row.summary)
     .execute(pool)
     .await?;
     Ok(())
@@ -198,6 +207,9 @@ mod tests {
             frontmatter_json: None,
             schema_status: None,
             issues_json: None,
+            model: None,
+            prompt_hint: None,
+            summary: None,
         }
     }
 

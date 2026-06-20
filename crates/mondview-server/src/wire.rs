@@ -282,6 +282,14 @@ pub struct Proposal {
     /// The schema issues behind `schema_status` (array); `None` if not validated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issues: Option<serde_json::Value>,
+    /// Agent provenance (optional): the model that produced it, a one-line hint
+    /// of why, and a short queue-card summary. Surfaced in History.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_hint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 /* ─────────────────────── Folder settings ─────────────────────── */

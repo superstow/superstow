@@ -102,6 +102,14 @@ export function ProposalCard(props: Props) {
         <span class="i-lucide-arrow-up-right icon-xs" aria-hidden="true" />
         <span>from</span>
         <span class="text-fg-secondary">{props.item.pairingLabel}</span>
+        <Show when={props.item.proposal.model}>
+          {(m) => (
+            <>
+              <span aria-hidden="true">·</span>
+              <span class="text-fg-secondary">{m()}</span>
+            </>
+          )}
+        </Show>
         <Show when={props.item.proposal.target_note_id}>
           <span aria-hidden="true">·</span>
           <span>target</span>
@@ -109,6 +117,17 @@ export function ProposalCard(props: Props) {
         </Show>
         <SchemaIssuesChip schema={props.item.schema} />
       </div>
+
+      <Show when={props.item.proposal.summary || props.item.proposal.prompt_hint}>
+        <div class="flex flex-col gap-0.5">
+          <Show when={props.item.proposal.summary}>
+            {(s) => <p class="font-sans text-caption text-fg-secondary">{s()}</p>}
+          </Show>
+          <Show when={props.item.proposal.prompt_hint}>
+            {(h) => <p class="font-sans text-caption text-fg-tertiary italic">{h()}</p>}
+          </Show>
+        </div>
+      </Show>
 
       <Show when={(props.item.proposal.hints?.length ?? 0) > 0}>
         <div class="flex flex-col gap-1.5" data-testid="proposal-hints">

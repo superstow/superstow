@@ -288,6 +288,13 @@ export type Proposal = {
   readonly schema_status?: SchemaStatus;
   /** The schema issues behind `schema_status`. Absent when not validated. */
   readonly issues?: ReadonlyArray<SchemaIssue>;
+  /**
+   * Agent provenance (optional): the model that produced the proposal, a
+   * one-line hint of why, and a short queue-card summary. Surfaced in History.
+   */
+  readonly model?: string;
+  readonly prompt_hint?: string;
+  readonly summary?: string;
 };
 
 export type ProposalAcceptRequest = {

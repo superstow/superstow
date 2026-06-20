@@ -726,6 +726,43 @@ async fn propose_note_creates_row() {
 }
 
 #[tokio::test]
+async fn propose_note_stores_provenance() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x0Cu8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(
+                12,
+                "tools/call",
+                json!({
+                    "name": "propose_note",
+                    "arguments": {
+                        "body": "x",
+                        "summary": "add a capture",
+                        "provenance": {"model": "claude-opus-4-8", "prompt_hint": "user asked to log it"}
+                    }
+                }),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let proposal_id = body["result"]["proposal_id"].as_str().unwrap();
+    let row = mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, &account_id)
+        .await
+        .unwrap()
+        .expect("proposal should exist");
+    assert_eq!(row.model.as_deref(), Some("claude-opus-4-8"));
+    assert_eq!(row.prompt_hint.as_deref(), Some("user asked to log it"));
+    assert_eq!(row.summary.as_deref(), Some("add a capture"));
+}
+
+#[tokio::test]
 async fn propose_note_with_target_creates_linked_row() {
     let ctx = TestCtx::new().await;
     let (account_id, session) = ctx.signup().await;
