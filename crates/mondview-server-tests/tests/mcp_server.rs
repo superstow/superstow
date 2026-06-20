@@ -197,6 +197,33 @@ impl TestCtx {
 
         (note_id, snapshot_id)
     }
+
+    /// Insert a note by its routing-visible metadata only (no snapshot). The
+    /// search/backlinks/related read tools work off these plaintext columns, so
+    /// this is enough to exercise them. Returns the minted note id.
+    async fn insert_meta_note(
+        &self,
+        account_id: &str,
+        note_type: &str,
+        path: Option<&str>,
+        frontmatter: &str,
+    ) -> String {
+        let note_id = mondview_core::new_note_id();
+        let note = NoteRow {
+            note_id: note_id.clone(),
+            account_id: account_id.to_string(),
+            note_type: NoteType(note_type.to_string()),
+            title_ciphertext: "dGl0bGU=".to_string(),
+            path: path.map(str::to_string),
+            frontmatter: frontmatter.to_string(),
+            structure: None,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            deleted_at: None,
+        };
+        mondview_db::notes::insert(&self.pool, &note).await.unwrap();
+        note_id
+    }
 }
 
 fn jrpc(id: u64, method: &str, params: Value) -> Value {
@@ -327,6 +354,136 @@ async fn vault_get_types_lists_the_builtins() {
     let decision = types.iter().find(|t| t["type_id"] == "decision").unwrap();
     assert_eq!(decision["is_builtin"], true);
     assert!(!decision["fields"].as_array().unwrap().is_empty());
+}
+
+/// Call a tool with arguments and return its raw result block ({content, isError}).
+async fn call_tool(
+    ctx: &TestCtx,
+    bearer: &str,
+    tool: &str,
+    args: serde_json::Value,
+) -> serde_json::Value {
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(8, "tools/call", json!({"name": tool, "arguments": args})),
+            Some(bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{tool} should return 200");
+    body["result"].clone()
+}
+
+/// Parse a successful tool result's JSON content payload.
+fn tool_json(result: &serde_json::Value) -> serde_json::Value {
+    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn vault_search_finds_by_path_and_errors_on_empty() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x21u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    ctx.insert_meta_note(&account_id, "capture", Some("specs/auth-design"), "{}")
+        .await;
+
+    let out = tool_json(&call_tool(&ctx, &bearer, "vault_search", json!({"query": "auth"})).await);
+    assert_eq!(out["total_matched"], 1);
+    assert_eq!(out["search_mode_used"], "literal");
+    assert_eq!(out["results"][0]["title"], "auth-design");
+
+    // Empty query is a clean tool-level error, not a crash.
+    let err = call_tool(&ctx, &bearer, "vault_search", json!({"query": "  "})).await;
+    assert_eq!(err["isError"], true);
+    assert_eq!(err["content"][0]["text"], "search_query_empty");
+}
+
+#[tokio::test]
+async fn note_backlinks_finds_referencing_notes() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x22u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let project = ctx
+        .insert_meta_note(&account_id, "project", Some("work/work"), "{}")
+        .await;
+    let member = ctx
+        .insert_meta_note(
+            &account_id,
+            "capture",
+            Some("work/a"),
+            &format!(r#"{{"project":"{project}"}}"#),
+        )
+        .await;
+
+    let out =
+        tool_json(&call_tool(&ctx, &bearer, "note_backlinks", json!({"note_id": project})).await);
+    let ids: Vec<&str> = out["backlinks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["note_id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&member.as_str()));
+}
+
+#[tokio::test]
+async fn note_related_includes_links_and_backlinks() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x23u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    // b exists first so target can link out to it; a links in to target.
+    let b = ctx
+        .insert_meta_note(&account_id, "reference", Some("r/b"), "{}")
+        .await;
+    let target = ctx
+        .insert_meta_note(
+            &account_id,
+            "reference",
+            Some("r/target"),
+            &format!(r#"{{"related":["{b}"]}}"#),
+        )
+        .await;
+    let a = ctx
+        .insert_meta_note(
+            &account_id,
+            "capture",
+            Some("r/a"),
+            &format!(r#"{{"related":["{target}"]}}"#),
+        )
+        .await;
+
+    let out =
+        tool_json(&call_tool(&ctx, &bearer, "note_related", json!({"note_id": target})).await);
+    let related = out["related"].as_array().unwrap();
+    let has = |id: &str, rel: &str| {
+        related
+            .iter()
+            .any(|r| r["note_id"] == id && r["relation"] == rel)
+    };
+    assert!(has(&b, "links"), "target should link out to b");
+    assert!(has(&a, "backlinks"), "a should be a backlink of target");
+}
+
+#[tokio::test]
+async fn note_backlinks_requires_note_id() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x24u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(
+                9,
+                "tools/call",
+                json!({"name": "note_backlinks", "arguments": {}}),
+            ),
+            Some(&bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["error"]["code"], -32602);
 }
 
 // ─── tools/call → list_notes ─────────────────────────────────────────────────

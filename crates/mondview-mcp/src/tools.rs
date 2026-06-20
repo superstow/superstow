@@ -1,5 +1,6 @@
 //! MCP tool implementations. Core loop: list_notes, read_note, propose_note.
-//! Read catalogue: account_status, vault_info, vault_get_types.
+//! Read catalogue: account_status, vault_info, vault_get_types, vault_search,
+//! note_backlinks, note_related.
 
 use std::sync::Arc;
 
@@ -200,6 +201,175 @@ fn field_kind_str(f: &schema_validate::Field) -> &'static str {
             }
         }
     }
+}
+
+// ── vault_search ──────────────────────────────────────────────────────────────
+
+/// A note's display title from its (plaintext) path — the last segment, or the
+/// id when unfiled. The real title is encrypted; the path is routing-visible, so
+/// this is the same fallback the explorer uses, with no decryption.
+fn title_of(row: &NoteRow) -> String {
+    match &row.path {
+        Some(p) if !p.is_empty() => p.rsplit('/').next().unwrap_or(p).to_string(),
+        _ => row.note_id.clone(),
+    }
+}
+
+/// A lightweight note descriptor for the relation/search read tools.
+fn note_brief(row: &NoteRow) -> Value {
+    json!({ "note_id": row.note_id, "title": title_of(row), "type": row.note_type.0 })
+}
+
+/// Literal search over routing-visible text (path, headings, frontmatter) via
+/// FTS5. Bodies are encrypted, so this is metadata search, not full-text — and
+/// semantic/hybrid modes aren't wired yet, so the mode used is always `literal`
+/// (agents branch on `search_mode_used`). An optional `type` post-filters.
+pub async fn vault_search(
+    db: &DbPool,
+    account_id: &str,
+    args: &Value,
+) -> Result<Value, (i32, String)> {
+    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+    if query.trim().is_empty() {
+        return Ok(error_content("search_query_empty"));
+    }
+    if query.len() > 500 {
+        return Ok(error_content("search_query_too_long"));
+    }
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(10)
+        .clamp(1, 50);
+    let type_filter = args
+        .get("type")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+
+    let mut rows = notes::search(db, account_id, query, limit)
+        .await
+        .map_err(db_err)?;
+    if let Some(t) = type_filter {
+        rows.retain(|r| r.note_type.0 == t);
+    }
+    let results: Vec<Value> = rows.iter().map(note_brief).collect();
+    Ok(text_content(
+        json!({
+            "results": results,
+            "total_matched": results.len(),
+            "search_mode_used": "literal",
+        })
+        .to_string(),
+    ))
+}
+
+// ── note_backlinks ──────────────────────────────────────────────────────────
+
+/// Notes that reference the target via a frontmatter ref (project, parent,
+/// supersedes, or related) — the Stage-4 reverse lookup over plaintext refs.
+pub async fn note_backlinks(
+    db: &DbPool,
+    account_id: &str,
+    args: &Value,
+) -> Result<Value, (i32, String)> {
+    let note_id = args
+        .get("note_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or((-32602i32, "missing required argument: note_id".to_string()))?;
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(20)
+        .clamp(1, 100);
+
+    let mut rows = notes::list_filtered(db, account_id, false, None, None, Some(note_id))
+        .await
+        .map_err(db_err)?;
+    rows.truncate(limit as usize);
+    let backlinks: Vec<Value> = rows.iter().map(note_brief).collect();
+    Ok(text_content(json!({ "backlinks": backlinks }).to_string()))
+}
+
+// ── note_related ────────────────────────────────────────────────────────────
+
+/// The frontmatter ref keys that point at another note. Mirrors the reverse
+/// lookup's `SCALAR_REF_KEYS` plus the `related` list.
+const OUTBOUND_REF_KEYS: [&str; 3] = ["project", "parent", "supersedes"];
+
+/// Notes related to the target by frontmatter refs: `links` (the target's own
+/// outbound refs) and `backlinks` (notes pointing at it). `relation_types`
+/// narrows which to include (default both). No body-derived graph and — for now
+/// — no `similar` (semantic) edges, per the plaintext-refs relationship model.
+pub async fn note_related(
+    db: &DbPool,
+    account_id: &str,
+    args: &Value,
+) -> Result<Value, (i32, String)> {
+    let note_id = args
+        .get("note_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or((-32602i32, "missing required argument: note_id".to_string()))?;
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(10)
+        .clamp(1, 30);
+    let want = |kind: &str| -> bool {
+        match args.get("relation_types").and_then(|v| v.as_array()) {
+            Some(arr) => arr.iter().any(|v| v.as_str() == Some(kind)),
+            None => true, // default: all
+        }
+    };
+
+    let mut related: Vec<Value> = Vec::new();
+
+    // links: resolve the target note's own outbound refs to notes.
+    if want("links") {
+        let self_rows = notes::get_by_ids_for_account(db, &[note_id], account_id)
+            .await
+            .map_err(db_err)?;
+        if let Some(row) = self_rows.first() {
+            if let Ok(fm) = serde_json::from_str::<Value>(&row.frontmatter) {
+                let mut ids: Vec<String> = Vec::new();
+                for key in OUTBOUND_REF_KEYS {
+                    if let Some(id) = fm.get(key).and_then(|v| v.as_str()) {
+                        ids.push(id.to_string());
+                    }
+                }
+                if let Some(arr) = fm.get("related").and_then(|v| v.as_array()) {
+                    ids.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_string)));
+                }
+                let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+                if !refs.is_empty() {
+                    let targets = notes::get_by_ids_for_account(db, &refs, account_id)
+                        .await
+                        .map_err(db_err)?;
+                    for t in &targets {
+                        let mut b = note_brief(t);
+                        b["relation"] = json!("links");
+                        related.push(b);
+                    }
+                }
+            }
+        }
+    }
+
+    // backlinks: notes whose refs point at the target.
+    if want("backlinks") {
+        let rows = notes::list_filtered(db, account_id, false, None, None, Some(note_id))
+            .await
+            .map_err(db_err)?;
+        for r in &rows {
+            let mut b = note_brief(r);
+            b["relation"] = json!("backlinks");
+            related.push(b);
+        }
+    }
+
+    related.truncate(limit as usize);
+    Ok(text_content(json!({ "related": related }).to_string()))
 }
 
 // ── read_note ────────────────────────────────────────────────────────────────

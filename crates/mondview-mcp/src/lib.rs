@@ -252,6 +252,9 @@ async fn dispatch(
                 "account_status" => tools::account_status(&state.db, &auth.account_id).await,
                 "vault_info" => tools::vault_info(&state.db, &auth.account_id).await,
                 "vault_get_types" => tools::vault_get_types(&state.db, &auth.account_id).await,
+                "vault_search" => tools::vault_search(&state.db, &auth.account_id, &args).await,
+                "note_backlinks" => tools::note_backlinks(&state.db, &auth.account_id, &args).await,
+                "note_related" => tools::note_related(&state.db, &auth.account_id, &args).await,
                 "read_note" => {
                     tools::read_note(
                         &state.db,
@@ -347,6 +350,48 @@ fn tools_schema() -> Value {
             "name": "vault_get_types",
             "description": "List the available note types (built-in and user-defined) and each type's frontmatter fields, so you know what shape a typed note expects before proposing one.",
             "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "vault_search",
+            "description": "Literal search over routing-visible text (note paths, headings, frontmatter) via the full-text index. Bodies are encrypted, so this is metadata search, not full-text.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "The search string."},
+                    "limit": {"type": "integer", "description": "Max results (default 10, max 50)."},
+                    "type": {"type": "string", "description": "Optional: only this note type."}
+                },
+                "required": ["query"]
+            }
+        },
+        {
+            "name": "note_backlinks",
+            "description": "Notes that reference the given note via a frontmatter ref (project, parent, supersedes, or related).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "note_id": {"type": "string", "description": "The note being referenced."},
+                    "limit": {"type": "integer", "description": "Max results (default 20, max 100)."}
+                },
+                "required": ["note_id"]
+            }
+        },
+        {
+            "name": "note_related",
+            "description": "Notes related to the given note by frontmatter refs: 'links' (its own outbound refs) and 'backlinks' (notes pointing at it). Use relation_types to narrow.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "note_id": {"type": "string", "description": "The note to relate from."},
+                    "limit": {"type": "integer", "description": "Max results (default 10, max 30)."},
+                    "relation_types": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["links", "backlinks"]},
+                        "description": "Which relations to include. Defaults to all."
+                    }
+                },
+                "required": ["note_id"]
+            }
         },
         {
             "name": "propose_note",
