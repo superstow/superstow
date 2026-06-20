@@ -25,7 +25,7 @@ import { subscribeToEvents } from "@/lib/api/realtime";
 import type { NoteMetadata, NoteType } from "@/lib/api/types";
 import { adForSnapshot, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { useShortcutScope } from "@/lib/keyboard/registry";
-import { displayNameFromPath } from "@/lib/notes/display-name";
+import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import { defaultsForNewType } from "@/lib/notes/schemas";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
@@ -33,11 +33,15 @@ import {
   boundProjectIds,
   buildNoteTree,
   buildProjectTree,
+  findReferrers,
+  foldersBoundTo,
   type TreeFolder,
+  type TreeLeaf,
   type TreeNode,
 } from "@/lib/notes/tree";
 import { validatePath } from "@/lib/notes/validate";
 import { getAccountSuffix } from "@/lib/session";
+import { DeleteNoteDialog } from "./DeleteNoteDialog";
 
 const COMPOSER_PLACEHOLDER_CIPHERTEXT = "";
 const DELETE_CONFIRM_TIMEOUT_MS = 5000;
@@ -282,6 +286,14 @@ export function Sidebar(props: Props) {
   const [menu, setMenu] = createSignal<OpenMenu | null>(null);
   const [editing, setEditing] = createSignal<MenuTarget | null>(null);
   const [armedNoteId, setArmedNoteId] = createSignal<string | null>(null);
+  // A delete that would leave danglers opens this prompt instead of the
+  // two-click arm, listing what it affects so the user resolves deliberately.
+  const [deletePrompt, setDeletePrompt] = createSignal<{
+    noteId: string;
+    noteName: string;
+    referrers: ReadonlyArray<TreeLeaf>;
+    boundFolders: ReadonlyArray<string>;
+  } | null>(null);
   const [mutationError, setMutationError] = createSignal<string | null>(null);
   let armTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -362,8 +374,25 @@ export function Sidebar(props: Props) {
         icon: "i-lucide-trash-2",
         danger: true,
         onSelect: () => {
-          if (armedNoteId() === target.noteId) void commitDelete(target.noteId);
-          else arm(target.noteId);
+          // If the note has inbound refs or is a folder's promoted project,
+          // surface those danglers in a confirm prompt; otherwise the fast
+          // two-click arm applies.
+          const referrers = findReferrers(target.noteId, liveNotes());
+          const boundFolders = foldersBoundTo(target.noteId, bindings());
+          if (referrers.length > 0 || boundFolders.length > 0) {
+            const note = notesById().get(target.noteId);
+            setDeletePrompt({
+              noteId: target.noteId,
+              noteName: note ? noteDisplayName(note) : "this note",
+              referrers,
+              boundFolders,
+            });
+            closeMenu();
+          } else if (armedNoteId() === target.noteId) {
+            void commitDelete(target.noteId);
+          } else {
+            arm(target.noteId);
+          }
         },
       },
     ];
@@ -600,6 +629,23 @@ export function Sidebar(props: Props) {
       <Show when={menu()}>
         {(m) => (
           <ContextMenu x={m().x} y={m().y} items={menuItemsFor(m().target)} onClose={closeMenu} />
+        )}
+      </Show>
+
+      <Show when={deletePrompt()}>
+        {(p) => (
+          <DeleteNoteDialog
+            open
+            noteName={p().noteName}
+            referrers={p().referrers}
+            boundFolders={p().boundFolders}
+            onCancel={() => setDeletePrompt(null)}
+            onConfirm={() => {
+              const id = p().noteId;
+              setDeletePrompt(null);
+              void commitDelete(id);
+            }}
+          />
         )}
       </Show>
     </aside>

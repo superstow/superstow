@@ -270,6 +270,50 @@ export function boundProjectIds(bindings: ReadonlyArray<FolderProject>): Readonl
   return new Set(bindings.map((b) => b.project_note_id));
 }
 
+/**
+ * Frontmatter ref fields that point at another note by id. Mirrors the server's
+ * scalar backlink keys; `related` is the one multi-value ref.
+ */
+const SCALAR_REF_KEYS = ["project", "parent", "supersedes"] as const;
+
+/**
+ * Live notes whose frontmatter refs point at `noteId` — the inbound-link set a
+ * delete would leave dangling. Refs are by `note_id`, so they are unaffected by
+ * a path rename (link integrity holds across rename by construction); this set
+ * matters only on delete. Excludes the target itself and soft-deleted notes.
+ */
+export function findReferrers(
+  noteId: string,
+  notes: ReadonlyArray<NoteMetadata>,
+): ReadonlyArray<TreeLeaf> {
+  const out: TreeLeaf[] = [];
+  for (const note of notes) {
+    if (note.note_id === noteId || note.deleted_at !== null) continue;
+    const fm = note.frontmatter;
+    const scalarHit = SCALAR_REF_KEYS.some((k) => fm[k] === noteId);
+    const related = fm.related;
+    const relatedHit = Array.isArray(related) && related.includes(noteId);
+    if (scalarHit || relatedHit) out.push(makeLeaf(note));
+  }
+  return out.sort(byNameAlpha);
+}
+
+/**
+ * Folder paths whose project binding points at `noteId` — the folders this note
+ * is the promoted project for. Deleting the note leaves those folders resolving
+ * to Unassigned (the resolver tolerates the dangling binding), so the user is
+ * warned first.
+ */
+export function foldersBoundTo(
+  noteId: string,
+  bindings: ReadonlyArray<FolderProject>,
+): ReadonlyArray<string> {
+  return bindings
+    .filter((b) => b.project_note_id === noteId)
+    .map((b) => b.folder_path)
+    .sort();
+}
+
 /* ─────────────────────── Internals ─────────────────────── */
 
 function pushInto<T>(map: Map<string, T[]>, key: string, value: T): void {

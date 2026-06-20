@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { NoteMetadata } from "@/lib/api/types";
+import type { FolderProject, NoteMetadata } from "@/lib/api/types";
 import {
   boundProjectIds,
   buildNoteTree,
   buildProjectTree,
+  findReferrers,
+  foldersBoundTo,
   type TreeFolder,
   type TreeNode,
   UNASSIGNED,
@@ -220,5 +222,61 @@ describe("buildNoteTree exclusion", () => {
       .map((n) => (n.kind === "note" ? n.note_id : ""));
     expect(topLevelLeafIds).not.toContain("p-team");
     expect(live.some((n) => n.kind === "folder" && n.name === "team")).toBe(true);
+  });
+});
+
+function binding(folder_path: string, project_note_id: string): FolderProject {
+  return { folder_path, project_note_id };
+}
+
+describe("findReferrers", () => {
+  it("finds notes whose scalar and list refs point at the target", () => {
+    const notes = [
+      note({ note_id: "target" }),
+      note({ note_id: "by-project", frontmatter: { project: "target" } }),
+      note({ note_id: "by-parent", frontmatter: { parent: "target" } }),
+      note({ note_id: "by-supersedes", frontmatter: { supersedes: "target" } }),
+      note({ note_id: "by-related", frontmatter: { related: ["other", "target"] } }),
+      note({ note_id: "unrelated", frontmatter: { project: "someone-else" } }),
+    ];
+    const ids = findReferrers("target", notes)
+      .map((r) => r.note_id)
+      .sort();
+    expect(ids).toEqual(["by-parent", "by-project", "by-related", "by-supersedes"]);
+  });
+
+  it("excludes the target itself and soft-deleted referrers", () => {
+    const notes = [
+      note({ note_id: "target", frontmatter: { related: ["target"] } }), // self-ref ignored
+      note({
+        note_id: "dead",
+        frontmatter: { project: "target" },
+        deleted_at: "2026-05-18T00:00:00Z",
+      }),
+      note({ note_id: "live", frontmatter: { project: "target" } }),
+    ];
+    expect(findReferrers("target", notes).map((r) => r.note_id)).toEqual(["live"]);
+  });
+
+  it("is unaffected by a path rename of the referring note (refs are by id)", () => {
+    const before = [
+      note({ note_id: "t" }),
+      note({ note_id: "r", path: "old", frontmatter: { project: "t" } }),
+    ];
+    const after = [
+      note({ note_id: "t" }),
+      note({ note_id: "r", path: "new/place", frontmatter: { project: "t" } }),
+    ];
+    expect(findReferrers("t", before).map((r) => r.note_id)).toEqual(["r"]);
+    expect(findReferrers("t", after).map((r) => r.note_id)).toEqual(["r"]);
+  });
+});
+
+describe("foldersBoundTo", () => {
+  it("returns the folder paths a note is the promoted project for, sorted", () => {
+    const bindings = [binding("work/beta", "p"), binding("research", "p"), binding("ops", "other")];
+    expect(foldersBoundTo("p", bindings)).toEqual(["research", "work/beta"]);
+    expect(foldersBoundTo("other", bindings)).toEqual(["ops"]);
+    expect(foldersBoundTo("none", bindings)).toEqual([]);
   });
 });
