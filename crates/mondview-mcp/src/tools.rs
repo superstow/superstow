@@ -514,12 +514,42 @@ pub async fn read_note(
         });
     }
 
+    // The head marker the agent should echo back on an edit for conflict
+    // detection: the latest op id, else the head snapshot id (a note with no ops).
+    let head_op_id = mondview_db::ops::list_since(db, note_id, account_id, "")
+        .await
+        .map_err(db_err)?
+        .last()
+        .map(|o| o.op_id.clone())
+        .unwrap_or_else(|| snapshot.snapshot_id.clone());
+
     Ok(json!({
         "content": [{"type": "text", "text": content}],
         "isError": false,
         "note_id": note_id,
-        "snapshot_id": snapshot.snapshot_id
+        "snapshot_id": snapshot.snapshot_id,
+        "head_op_id": head_op_id
     }))
+}
+
+/// The note's current head marker (latest op id, else head snapshot id, else
+/// `None` if the note has no state). Mirrors `read_note`'s `head_op_id`, so an
+/// agent's `head_op_id` from a prior read can be compared at propose time.
+async fn current_head(
+    db: &DbPool,
+    note_id: &str,
+    account_id: &str,
+) -> Result<Option<String>, (i32, String)> {
+    let ops = mondview_db::ops::list_since(db, note_id, account_id, "")
+        .await
+        .map_err(db_err)?;
+    if let Some(op) = ops.last() {
+        return Ok(Some(op.op_id.clone()));
+    }
+    let snap = snapshots::get_latest_for_note(db, note_id, account_id)
+        .await
+        .map_err(db_err)?;
+    Ok(snap.map(|s| s.snapshot_id))
 }
 
 // ── propose_note ─────────────────────────────────────────────────────────────
@@ -890,10 +920,26 @@ pub async fn propose_note_edit(
         .filter(|s| !s.is_empty())
         .ok_or((-32602i32, "missing required argument: note_id".to_string()))?
         .to_string();
+
+    // Conflict detection: if the agent echoes a head_op_id and the note's head
+    // has since moved, refuse — the agent must re-read and re-propose. Absent =>
+    // skip the check (the proposal is created and the user resolves any race).
+    if let Some(expected) = args.get("head_op_id").and_then(|v| v.as_str()) {
+        let head = current_head(db, &note_id, account_id).await?;
+        if head.as_deref() != Some(expected) {
+            return Ok(error_content_named(
+                "head_op_mismatch",
+                "the note changed since you read it; re-read and re-propose",
+                head.map(|h| json!({ "current_head_op_id": h })),
+            ));
+        }
+    }
+
     let mut a = args.clone();
     if let Some(o) = a.as_object_mut() {
         o.insert("target_note_id".into(), json!(note_id));
         o.remove("note_id");
+        o.remove("head_op_id");
         o.remove("type");
         o.remove("frontmatter");
         o.remove("path");

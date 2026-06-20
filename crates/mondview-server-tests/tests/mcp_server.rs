@@ -850,6 +850,50 @@ async fn propose_note_append_concatenates_onto_the_body() {
 }
 
 #[tokio::test]
+async fn propose_note_edit_detects_head_op_mismatch() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x34u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let (note_id, _) = ctx.insert_encrypted_note(&account_id, &key, "v1").await;
+
+    // read_note advertises a head_op_id the agent should echo back.
+    let read = call_tool(&ctx, &bearer, "read_note", json!({"note_id": note_id})).await;
+    let head = read["head_op_id"].as_str().unwrap().to_string();
+    assert!(!head.is_empty());
+
+    // A matching head_op_id proposes cleanly.
+    let ok = call_tool(
+        &ctx,
+        &bearer,
+        "propose_note_edit",
+        json!({"note_id": note_id, "body": "v2", "head_op_id": head}),
+    )
+    .await;
+    assert!(ok["proposal_id"].is_string());
+
+    // A stale head_op_id is refused with head_op_mismatch, and no proposal is made.
+    let before = mondview_db::proposals::list_for_account(&ctx.pool, &account_id, None)
+        .await
+        .unwrap()
+        .len();
+    let mismatch = call_tool(
+        &ctx,
+        &bearer,
+        "propose_note_edit",
+        json!({"note_id": note_id, "body": "v3", "head_op_id": "stale-op-id"}),
+    )
+    .await;
+    assert_eq!(mismatch["isError"], true);
+    assert_eq!(tool_json(&mismatch)["error_code"], "head_op_mismatch");
+    let after = mondview_db::proposals::list_for_account(&ctx.pool, &account_id, None)
+        .await
+        .unwrap()
+        .len();
+    assert_eq!(before, after, "a mismatch must not create a proposal");
+}
+
+#[tokio::test]
 async fn propose_note_with_target_creates_linked_row() {
     let ctx = TestCtx::new().await;
     let (account_id, session) = ctx.signup().await;
