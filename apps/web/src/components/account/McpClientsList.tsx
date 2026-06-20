@@ -139,6 +139,13 @@ export function McpClientsList(props: Props) {
   );
 }
 
+/** Bounds mirror the server's validation (single source for the inputs + guard). */
+const PER_MIN = { min: 1, max: 600 } as const;
+const HOURLY = { min: 0, max: 2000 } as const;
+
+const inRange = (n: number, b: { min: number; max: number }) =>
+  Number.isFinite(n) && n >= b.min && n <= b.max;
+
 /** Per-pairing rate limits: a compact summary that expands to two bounded inputs. */
 function PairingLimits(props: { pairing: McpPairing; onSaved: () => void }) {
   const [editing, setEditing] = createSignal(false);
@@ -147,7 +154,11 @@ function PairingLimits(props: { pairing: McpPairing; onSaved: () => void }) {
   const [saving, setSaving] = createSignal(false);
   const [err, setErr] = createSignal<string | null>(null);
 
+  // An empty field yields NaN; gate Save (and the request) on both being in range.
+  const valid = () => inRange(perMin(), PER_MIN) && inRange(hourly(), HOURLY);
+
   async function save() {
+    if (!valid()) return;
     setSaving(true);
     setErr(null);
     try {
@@ -183,8 +194,8 @@ function PairingLimits(props: { pairing: McpPairing; onSaved: () => void }) {
           req/min
           <input
             type="number"
-            min="1"
-            max="600"
+            min={PER_MIN.min}
+            max={PER_MIN.max}
             value={perMin()}
             onInput={(e) => setPerMin(Number(e.currentTarget.value))}
             class="w-16 px-1 py-0.5 rounded-sm border border-hairline-2 bg-transparent text-fg focus-ring outline-none"
@@ -194,14 +205,19 @@ function PairingLimits(props: { pairing: McpPairing; onSaved: () => void }) {
           auto-accept/hr
           <input
             type="number"
-            min="0"
-            max="2000"
+            min={HOURLY.min}
+            max={HOURLY.max}
             value={hourly()}
             onInput={(e) => setHourly(Number(e.currentTarget.value))}
             class="w-16 px-1 py-0.5 rounded-sm border border-hairline-2 bg-transparent text-fg focus-ring outline-none"
           />
         </label>
-        <Button variant="secondary" size="sm" disabled={saving()} onClick={() => void save()}>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={saving() || !valid()}
+          onClick={() => void save()}
+        >
           {saving() ? "Saving…" : "Save"}
         </Button>
         <Button variant="ghost" size="sm" onClick={() => setEditing(false)}>

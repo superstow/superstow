@@ -68,7 +68,7 @@ export function DeleteNoteDialog(props: Props) {
           Cancel
         </Button>
         <Button variant="danger" size="sm" disabled={props.busy} onClick={props.onConfirm}>
-          Delete anyway
+          Move to Trash
         </Button>
       </ModalFooter>
     </Modal>

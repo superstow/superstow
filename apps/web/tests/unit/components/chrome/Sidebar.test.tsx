@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { api } from "@/lib/api/client";
 import { install } from "@/lib/api/mock/install";
+import { store } from "@/lib/api/mock/store";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { clearBearer } from "@/lib/session";
 
@@ -180,6 +181,30 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
     fireEvent.click(screen.getByRole("menuitem", { name: /Click again to delete/i }));
 
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull(), { timeout: 3000 });
+  });
+
+  it("surfaces danglers in a dialog when deleting a referenced note", async () => {
+    // Make note-001 reference note-002, so deleting note-002 would dangle it.
+    const ref = store.notes.get("note-001");
+    if (ref) {
+      store.notes.set("note-001", {
+        ...ref,
+        frontmatter: { ...ref.frontmatter, supersedes: "note-002" },
+      });
+    }
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete$/i }));
+
+    // The confirm dialog appears (not the silent two-click arm), naming the dangler.
+    await waitFor(() => expect(screen.getByText(/references this note/i)).toBeInTheDocument());
+
+    // Confirming moves the note to Trash.
+    fireEvent.click(screen.getByRole("button", { name: /Move to Trash/i }));
     await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull(), { timeout: 3000 });
   });
 
