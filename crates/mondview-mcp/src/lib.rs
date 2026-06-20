@@ -277,6 +277,42 @@ async fn dispatch(
                     )
                     .await
                 }
+                "propose_note_create" => {
+                    tools::propose_note_create(
+                        &state.db,
+                        &auth.account_id,
+                        &auth.pairing_id,
+                        &auth.content_key,
+                        &state.event_publisher,
+                        &state.embedding_worker,
+                        &args,
+                    )
+                    .await
+                }
+                "propose_note_edit" => {
+                    tools::propose_note_edit(
+                        &state.db,
+                        &auth.account_id,
+                        &auth.pairing_id,
+                        &auth.content_key,
+                        &state.event_publisher,
+                        &state.embedding_worker,
+                        &args,
+                    )
+                    .await
+                }
+                "propose_note_append" => {
+                    tools::propose_note_append(
+                        &state.db,
+                        &auth.account_id,
+                        &auth.pairing_id,
+                        &auth.content_key,
+                        &state.event_publisher,
+                        &state.embedding_worker,
+                        &args,
+                    )
+                    .await
+                }
                 _ => Err((-32601i32, format!("unknown tool: {name}"))),
             };
 
@@ -431,6 +467,64 @@ fn tools_schema() -> Value {
                 },
                 "required": ["body"]
             }
+        },
+        {
+            "name": "propose_note_create",
+            "description": "Propose a new note. Body is plaintext markdown (the server encrypts it). Optionally carries type, frontmatter, a destination path (for trusted-folder auto-accept), a summary, and provenance.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "body": {"type": "string", "description": "Plaintext markdown body."},
+                    "type": {"type": "string", "description": "The note type_id. Defaults to 'capture'."},
+                    "frontmatter": {"type": "object", "description": "Proposed frontmatter, validated against the type."},
+                    "path": {"type": "string", "description": "Suggested destination folder/path, e.g. 'captures/2026-06'."},
+                    "summary": {"type": "string", "description": "Short (<=120 char) one-line summary for the queue card."},
+                    "provenance": provenance_schema()
+                },
+                "required": ["body"]
+            }
+        },
+        {
+            "name": "propose_note_edit",
+            "description": "Propose a whole-body edit to an existing note. The body replaces the note's content; type/frontmatter come from the target. Supply head_op_id (from read_note) for conflict detection.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "note_id": {"type": "string", "description": "The note to edit."},
+                    "body": {"type": "string", "description": "The full new body as plaintext markdown."},
+                    "head_op_id": {"type": "string", "description": "Optional: the head op id you saw when reading the note. If it no longer matches, the proposal is refused with head_op_mismatch."},
+                    "summary": {"type": "string", "description": "Short (<=120 char) summary for the queue card."},
+                    "provenance": provenance_schema()
+                },
+                "required": ["note_id", "body"]
+            }
+        },
+        {
+            "name": "propose_note_append",
+            "description": "Propose appending content to a note (the common 'add to the end' pattern). Appends to a named section if section_heading is given (creating it at the end if missing), else to the end of the note.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "note_id": {"type": "string", "description": "The note to append to."},
+                    "content": {"type": "string", "description": "Markdown content to append (may be multiple paragraphs)."},
+                    "section_heading": {"type": "string", "description": "Optional: append under this section, creating it at the end if absent."},
+                    "summary": {"type": "string", "description": "Short summary for the queue card (auto-omitted if absent)."},
+                    "provenance": provenance_schema()
+                },
+                "required": ["note_id", "content"]
+            }
         }
     ])
+}
+
+/// Shared inputSchema for the `provenance` field on every propose-* tool.
+fn provenance_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Optional agent provenance.",
+        "properties": {
+            "model": {"type": "string", "description": "The model that produced this, e.g. 'claude-opus-4-8'."},
+            "prompt_hint": {"type": "string", "description": "One-line (<=200 char) hint of why."}
+        }
+    })
 }

@@ -1,6 +1,7 @@
 //! MCP tool implementations. Core loop: list_notes, read_note, propose_note.
 //! Read catalogue: account_status, vault_info, vault_get_types, vault_search,
-//! note_backlinks, note_related.
+//! note_backlinks, note_related. Write split: propose_note_create / _edit /
+//! _append (thin wrappers over propose_note).
 
 use std::sync::Arc;
 
@@ -839,6 +840,192 @@ pub async fn propose_note(
     }))
 }
 
+// ── propose_note_create / _edit / _append (the explicit write split) ──────────
+//
+// All three normalise their args into the shared `propose_note` shape and
+// delegate — so validation, trusted-folder auto-accept, provenance, and the
+// Wave-2 snapshot materialisation are inherited, not duplicated.
+
+/// Propose a NEW note. Ignores any `target_note_id`; carries type/frontmatter/
+/// body/path/summary/provenance straight through.
+pub async fn propose_note_create(
+    db: &DbPool,
+    account_id: &str,
+    pairing_id: &str,
+    content_key: &[u8; 32],
+    event_publisher: &EventPublisher,
+    embedding_worker: &Option<Arc<EmbeddingWorker>>,
+    args: &Value,
+) -> Result<Value, (i32, String)> {
+    let mut a = args.clone();
+    if let Some(o) = a.as_object_mut() {
+        o.remove("target_note_id");
+    }
+    propose_note(
+        db,
+        account_id,
+        pairing_id,
+        content_key,
+        event_publisher,
+        embedding_worker,
+        &a,
+    )
+    .await
+}
+
+/// Propose an EDIT (whole-body) to an existing note. `note_id` becomes the
+/// target; an edit's type/frontmatter/path come from the target, not the agent.
+pub async fn propose_note_edit(
+    db: &DbPool,
+    account_id: &str,
+    pairing_id: &str,
+    content_key: &[u8; 32],
+    event_publisher: &EventPublisher,
+    embedding_worker: &Option<Arc<EmbeddingWorker>>,
+    args: &Value,
+) -> Result<Value, (i32, String)> {
+    let note_id = args
+        .get("note_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or((-32602i32, "missing required argument: note_id".to_string()))?
+        .to_string();
+    let mut a = args.clone();
+    if let Some(o) = a.as_object_mut() {
+        o.insert("target_note_id".into(), json!(note_id));
+        o.remove("note_id");
+        o.remove("type");
+        o.remove("frontmatter");
+        o.remove("path");
+    }
+    propose_note(
+        db,
+        account_id,
+        pairing_id,
+        content_key,
+        event_publisher,
+        embedding_worker,
+        &a,
+    )
+    .await
+}
+
+/// Propose appending `content` to a note — the common "add to the end" pattern.
+/// Reads the current body (the MCP layer holds the content key), produces the
+/// appended whole body, and routes it through the edit path.
+pub async fn propose_note_append(
+    db: &DbPool,
+    account_id: &str,
+    pairing_id: &str,
+    content_key: &[u8; 32],
+    event_publisher: &EventPublisher,
+    embedding_worker: &Option<Arc<EmbeddingWorker>>,
+    args: &Value,
+) -> Result<Value, (i32, String)> {
+    let note_id = args
+        .get("note_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or((-32602i32, "missing required argument: note_id".to_string()))?;
+    let content = args
+        .get("content")
+        .and_then(|v| v.as_str())
+        .ok_or((-32602i32, "missing required argument: content".to_string()))?;
+    let section_heading = args
+        .get("section_heading")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+
+    let Some(note) = notes::get_by_id(db, note_id, account_id)
+        .await
+        .map_err(db_err)?
+    else {
+        return Ok(error_content_named("note_not_found", "no such note", None));
+    };
+    if note.deleted_at.is_some() {
+        return Ok(error_content_named(
+            "note_deleted",
+            "note has been deleted",
+            None,
+        ));
+    }
+    let snapshot = snapshots::get_latest_for_note(db, note_id, account_id)
+        .await
+        .map_err(db_err)?
+        .ok_or((-32000, "note snapshot not found".to_string()))?;
+    let ad = mondview_core::ad_for_snapshot(note_id, &snapshot.snapshot_id);
+    let plaintext = mondview_core::decrypt_envelope(&snapshot.ciphertext, content_key, &ad)
+        .map_err(|_| (-32000, "could not decrypt note".to_string()))?;
+    let body =
+        String::from_utf8(plaintext).map_err(|_| (-32000, "note is not utf-8".to_string()))?;
+    let new_body = append_to_body(&body, section_heading, content);
+
+    let mut a = json!({ "target_note_id": note_id, "body": new_body });
+    if let Some(s) = args.get("summary") {
+        a["summary"] = s.clone();
+    }
+    if let Some(p) = args.get("provenance") {
+        a["provenance"] = p.clone();
+    }
+    propose_note(
+        db,
+        account_id,
+        pairing_id,
+        content_key,
+        event_publisher,
+        embedding_worker,
+        &a,
+    )
+    .await
+}
+
+/// Append `content` to a markdown body. With no `section_heading`, it goes at
+/// the end. With one, it's appended to the end of the section with exactly that
+/// heading (before the next heading), or a new `## heading` section is created
+/// at the end if none matches.
+fn append_to_body(body: &str, section_heading: Option<&str>, content: &str) -> String {
+    let trimmed = body.trim_end();
+    let Some(heading) = section_heading else {
+        return if trimmed.is_empty() {
+            content.to_string()
+        } else {
+            format!("{trimmed}\n\n{content}")
+        };
+    };
+    let lines: Vec<&str> = body.lines().collect();
+    let heading_idx = lines
+        .iter()
+        .position(|l| l.starts_with('#') && l.trim_start_matches('#').trim() == heading);
+    match heading_idx {
+        Some(i) => {
+            // End of that section = the next heading line, or end of body.
+            let next = lines[i + 1..]
+                .iter()
+                .position(|l| l.starts_with('#'))
+                .map(|p| i + 1 + p)
+                .unwrap_or(lines.len());
+            let mut out: Vec<String> = lines[..next].iter().map(|s| (*s).to_string()).collect();
+            while out.last().is_some_and(|l| l.trim().is_empty()) {
+                out.pop();
+            }
+            out.push(String::new());
+            out.push(content.to_string());
+            if next < lines.len() {
+                out.push(String::new());
+                out.extend(lines[next..].iter().map(|s| (*s).to_string()));
+            }
+            out.join("\n")
+        }
+        None => {
+            if trimmed.is_empty() {
+                format!("## {heading}\n\n{content}")
+            } else {
+                format!("{trimmed}\n\n## {heading}\n\n{content}")
+            }
+        }
+    }
+}
+
 /// Commit a proposal that targets a trusted folder, server-side, without it
 /// ever entering the pending review queue. The SAME plaintext is re-sealed
 /// under the committed-note AD (snapshot for a new note, `replace_body` op for
@@ -1037,6 +1224,34 @@ async fn auto_accept_proposal(
         "proposal_id": proposal_id,
         "auto_accepted": true
     }))
+}
+
+#[cfg(test)]
+mod append_tests {
+    use super::append_to_body;
+
+    #[test]
+    fn appends_at_the_end_with_no_heading() {
+        assert_eq!(append_to_body("a\n\nb", None, "c"), "a\n\nb\n\nc");
+        assert_eq!(append_to_body("", None, "c"), "c");
+    }
+
+    #[test]
+    fn creates_a_new_section_when_heading_is_absent() {
+        assert_eq!(
+            append_to_body("intro", Some("Log"), "entry"),
+            "intro\n\n## Log\n\nentry"
+        );
+    }
+
+    #[test]
+    fn appends_into_an_existing_section_before_the_next_heading() {
+        let body = "## Log\n\nfirst\n\n## Notes\n\nx";
+        let out = append_to_body(body, Some("Log"), "second");
+        // The new line lands at the end of the Log section, before ## Notes.
+        assert!(out.contains("first\n\nsecond"));
+        assert!(out.find("second").unwrap() < out.find("## Notes").unwrap());
+    }
 }
 
 #[cfg(test)]

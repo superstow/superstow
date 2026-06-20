@@ -296,6 +296,10 @@ async fn tools_list_advertises_the_catalogue() {
     assert!(names.contains(&"account_status"));
     assert!(names.contains(&"vault_info"));
     assert!(names.contains(&"vault_get_types"));
+    // The explicit write split.
+    assert!(names.contains(&"propose_note_create"));
+    assert!(names.contains(&"propose_note_edit"));
+    assert!(names.contains(&"propose_note_append"));
 }
 
 /// Call a no-argument read tool and return its parsed JSON content payload.
@@ -760,6 +764,89 @@ async fn propose_note_stores_provenance() {
     assert_eq!(row.model.as_deref(), Some("claude-opus-4-8"));
     assert_eq!(row.prompt_hint.as_deref(), Some("user asked to log it"));
     assert_eq!(row.summary.as_deref(), Some("add a capture"));
+}
+
+#[tokio::test]
+async fn propose_note_create_makes_a_new_note_proposal() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x31u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let out = call_tool(
+        &ctx,
+        &bearer,
+        "propose_note_create",
+        json!({"body": "new note", "type": "capture"}),
+    )
+    .await;
+    let proposal_id = out["proposal_id"].as_str().unwrap();
+    let row = mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, &account_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.target_note_id, None); // a create has no target
+    assert_eq!(row.note_type.as_deref(), Some("capture"));
+}
+
+#[tokio::test]
+async fn propose_note_edit_targets_the_note() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x32u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let (note_id, _) = ctx.insert_encrypted_note(&account_id, &key, "old").await;
+
+    let out = call_tool(
+        &ctx,
+        &bearer,
+        "propose_note_edit",
+        json!({"note_id": note_id, "body": "new body"}),
+    )
+    .await;
+    let proposal_id = out["proposal_id"].as_str().unwrap();
+    let row = mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, &account_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.target_note_id.as_deref(), Some(note_id.as_str()));
+}
+
+#[tokio::test]
+async fn propose_note_append_concatenates_onto_the_body() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x33u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let (note_id, _) = ctx
+        .insert_encrypted_note(&account_id, &key, "first line")
+        .await;
+    // Put it in a trusted folder so the append auto-accepts and we can read it back.
+    mondview_db::notes::force_update_metadata(
+        &ctx.pool,
+        &note_id,
+        &account_id,
+        "2026-01-02T00:00:00Z",
+        &mondview_db::notes::MetadataPatch {
+            path: Some(Some("work/notes")),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    trust_folder(&ctx.pool, &account_id, "work/notes").await;
+
+    let out = call_tool(
+        &ctx,
+        &bearer,
+        "propose_note_append",
+        json!({"note_id": note_id, "content": "second line"}),
+    )
+    .await;
+    assert_eq!(out["auto_accepted"], true);
+
+    // Read it back: the body is the original plus the appended content.
+    let read = call_tool(&ctx, &bearer, "read_note", json!({"note_id": note_id})).await;
+    assert_eq!(read["content"][0]["text"], "first line\n\nsecond line");
 }
 
 #[tokio::test]
