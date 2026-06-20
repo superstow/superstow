@@ -223,6 +223,25 @@ pub async fn accept(
                 notes::touch_updated_at(&state.db, note_id, &ctx.account_id, &now).await?;
             }
         }
+        // Materialise the edit into a fresh head snapshot so reads reflect it.
+        // Same timestamp as the op, so undo (which deletes both by timestamp)
+        // reverts them together. The client sealed it under the snapshot AD.
+        if let Some(snap) = &req.materialized_snapshot {
+            snapshots::insert(
+                &state.db,
+                &mondview_db::snapshots::SnapshotRow {
+                    snapshot_id: snap.snapshot_id.clone(),
+                    note_id: note_id.to_string(),
+                    ciphertext: snap.ciphertext.clone(),
+                    nonce: String::new(),
+                    associated_data: String::new(),
+                    op_count: 0,
+                    created_at: now.clone(),
+                },
+            )
+            .await?;
+            notes::touch_updated_at(&state.db, note_id, &ctx.account_id, &now).await?;
+        }
     } else if req.edited_ops.as_ref().is_some_and(|v| !v.is_empty()) {
         return Err(ApiError::invalid_input(
             "edited_ops requires a target_note_id; new-note acceptance is not yet supported",
@@ -398,6 +417,9 @@ pub async fn undo(
     if proposal.status == ProposalStatus::Accepted {
         if let Some(note_id) = &proposal.target_note_id {
             ops::delete_for_note_at(&state.db, note_id, resolved_at).await?;
+            // Remove the snapshot the accept materialised (same timestamp), so the
+            // prior snapshot becomes the head again and reads revert with the op.
+            snapshots::delete_for_note_at(&state.db, note_id, resolved_at).await?;
 
             // Restore updated_at to the latest remaining op or snapshot timestamp.
             let remaining = ops::list_since(&state.db, note_id, &ctx.account_id, "").await?;

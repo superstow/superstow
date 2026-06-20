@@ -829,11 +829,33 @@ async fn auto_accept_proposal(
         mondview_db::ops::insert_batch(db, &[op])
             .await
             .map_err(|_| (-32000, "database error".to_string()))?;
+        // ...AND materialise a fresh snapshot so reads reflect the accepted edit
+        // (read_note and NoteReadView both decrypt the latest snapshot). The
+        // server holds the content key via the pairing, so it can seal the body
+        // under the snapshot AD directly. Same `now` as the op so undo, which
+        // deletes both by timestamp, reverts them together.
+        let snapshot_id = mondview_core::new_snapshot_id();
+        let snap_ad = mondview_core::ad_for_snapshot(note_id, &snapshot_id);
+        let snap_ciphertext =
+            mondview_core::encrypt_envelope(body.as_bytes(), content_key, &snap_ad)
+                .map_err(|_| (-32000, "encryption failed".to_string()))?;
+        let snap = SnapshotRow {
+            snapshot_id: snapshot_id.clone(),
+            note_id: note_id.to_string(),
+            ciphertext: snap_ciphertext,
+            nonce: String::new(),
+            associated_data: String::new(),
+            op_count: 0,
+            created_at: now.to_string(),
+        };
+        mondview_db::snapshots::insert(db, &snap)
+            .await
+            .map_err(|_| (-32000, "database error".to_string()))?;
         mondview_db::notes::touch_updated_at(db, note_id, account_id, now)
             .await
             .map_err(|_| (-32000, "database error".to_string()))?;
         committed_note_id = note_id.to_string();
-        committed_snapshot_id = None;
+        committed_snapshot_id = Some(snapshot_id);
     } else {
         // New note: mint ids, seal under the snapshot AD, write note + initial
         // snapshot directly (mirrors notes::create), filed at the trusted path.

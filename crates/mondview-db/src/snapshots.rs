@@ -65,6 +65,18 @@ pub async fn get_latest_for_note(
     Ok(row)
 }
 
+/// Delete snapshots for a note created at exactly `at`. Used by proposal-undo to
+/// remove the snapshot an accept materialised (mirrors `ops::delete_for_note_at`),
+/// so undo restores the prior snapshot as the head. Returns rows affected.
+pub async fn delete_for_note_at(pool: &DbPool, note_id: &str, at: &str) -> Result<u64, DbError> {
+    let result = sqlx::query("DELETE FROM snapshots WHERE note_id = ? AND created_at = ?")
+        .bind(note_id)
+        .bind(at)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

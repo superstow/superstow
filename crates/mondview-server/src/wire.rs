@@ -321,6 +321,17 @@ pub struct ProposalListQuery {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProposalAcceptRequest {
     pub edited_ops: Option<Vec<OpInput>>,
+    /// The accepted edit's body re-sealed under the snapshot AD, so the note's
+    /// head snapshot reflects the edit (reads decrypt the latest snapshot). The
+    /// client mints this because the server can't re-key the op ciphertext under
+    /// E2EE. Omitted for new-note accepts (they already create a snapshot).
+    pub materialized_snapshot: Option<SnapshotInput>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SnapshotInput {
+    pub snapshot_id: String,
+    pub ciphertext: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

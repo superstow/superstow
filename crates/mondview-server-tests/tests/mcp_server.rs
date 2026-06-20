@@ -928,14 +928,9 @@ async fn propose_edit_in_trusted_folder_auto_accepts() {
 }
 
 /// Regression: an auto-accepted edit must be visible on the next read. The
-/// accept appends a `replace_body` op AND must materialise a fresh snapshot, so
+/// accept appends a `replace_body` op AND materialises a fresh snapshot, so
 /// read_note (which decrypts the latest snapshot) returns the new body — not
 /// the stale pre-edit one.
-///
-/// Ignored until the Wave 2 op-materialisation fix lands — it currently FAILS,
-/// proving the gap: accepting an edit writes only an op, never a snapshot, so
-/// reads return the stale body. Un-ignore when accept materialises a snapshot.
-#[ignore = "Wave 2: accept must materialise a snapshot before this passes"]
 #[tokio::test]
 async fn auto_accepted_edit_is_visible_on_read() {
     let ctx = TestCtx::new().await;
@@ -1135,6 +1130,20 @@ async fn undo_auto_accepted_edit_reverses_op_without_window() {
             .unwrap()
             .is_empty()
     );
+    // ...and the materialised snapshot was removed too, so a read reverts to the
+    // pre-edit body (not the now-undone "edited").
+    let (status, read) = ctx
+        .send_mcp(
+            jrpc(
+                35,
+                "tools/call",
+                json!({"name": "read_note", "arguments": {"note_id": note_id}}),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(read["result"]["content"][0]["text"], "original");
 }
 
 // ─── folder-settings HTTP route ────────────────────────────────────────────────

@@ -299,6 +299,16 @@ export type ProposalAcceptRequest = {
    * initial_ops`.
    */
   readonly edited_ops?: ReadonlyArray<Omit<Op, "op_id" | "created_at" | "note_id">>;
+  /**
+   * The accepted edit's body re-sealed under the snapshot AD, so the note's head
+   * snapshot reflects the edit (reads decrypt the latest snapshot). The client
+   * mints this because the server can't re-key the op ciphertext under E2EE.
+   * Omitted for new-note accepts (those create their own snapshot).
+   */
+  readonly materialized_snapshot?: {
+    readonly snapshot_id: string;
+    readonly ciphertext: string;
+  };
 };
 
 export type ProposalRejectRequest = {

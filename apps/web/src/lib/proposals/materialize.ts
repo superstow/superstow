@@ -43,22 +43,32 @@ export async function acceptProposal(
   const body = item.body;
 
   if (proposal.target_note_id !== null) {
-    // Edit proposal: encrypt body as an op carried inside the accept request.
-    // The server applies it atomically after the conflict check.
-    const ciphertext = encryptEnvelope(
+    // Edit proposal: carry both (a) a replace_body op for the audit/undo/sync
+    // log, sealed under the op AD, and (b) a materialised head snapshot of the
+    // new body sealed under the snapshot AD — so the next read (which decrypts
+    // the latest snapshot) reflects the accepted edit. The server can't re-key
+    // the op ciphertext under E2EE, so the client seals both.
+    const opCiphertext = encryptEnvelope(
       textEncoder.encode(body),
       contentKey,
       adForOpUnderProposal(proposal.proposal_id),
+    );
+    const snapshotId = crypto.randomUUID();
+    const snapCiphertext = encryptEnvelope(
+      textEncoder.encode(body),
+      contentKey,
+      adForSnapshot(proposal.target_note_id, snapshotId),
     );
     await api.proposals.accept(proposal.proposal_id, {
       edited_ops: [
         {
           kind: "replace_body",
-          payload_ciphertext: ciphertext,
+          payload_ciphertext: opCiphertext,
           nonce: "",
           associated_data: "",
         },
       ],
+      materialized_snapshot: { snapshot_id: snapshotId, ciphertext: snapCiphertext },
     });
     return proposal.target_note_id;
   }
