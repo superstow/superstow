@@ -109,6 +109,83 @@ fn jrpc_err(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
+/// The `initialize` result, shared by the HTTP and stdio transports.
+fn initialize_result() -> Value {
+    json!({
+        "protocolVersion": "2025-11-25",
+        "capabilities": {"tools": {}},
+        "serverInfo": {
+            "name": "mondview-mcp",
+            "version": env!("CARGO_PKG_VERSION")
+        }
+    })
+}
+
+/// Run the MCP server over **stdio** — one JSON-RPC message per line on stdin,
+/// one response per line on stdout — for a local MCP client launched as a
+/// subprocess. Authenticates ONCE from `MONDVIEW_MCP_TOKEN` (a pairing bearer),
+/// then reuses the exact same `dispatch` + tool catalogue as the HTTP transport.
+pub async fn run_stdio(state: McpState) -> std::io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let token = std::env::var("MONDVIEW_MCP_TOKEN").unwrap_or_default();
+    let mut headers = HeaderMap::new();
+    if let Ok(v) = format!("Bearer {token}").parse() {
+        headers.insert(header::AUTHORIZATION, v);
+    }
+    // Authenticate once; the result (Ok or the error code/msg) applies to every
+    // auth-gated request for the life of the process.
+    let auth = authenticate(&state.db, &headers).await;
+
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut stdout = tokio::io::stdout();
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(body) = serde_json::from_str::<Value>(&line) else {
+            continue; // ignore malformed lines (no id to answer to)
+        };
+        let response = respond(&state, &auth, &body).await;
+        let mut out = serde_json::to_string(&response).unwrap_or_default();
+        out.push('\n');
+        stdout.write_all(out.as_bytes()).await?;
+        stdout.flush().await?;
+    }
+    Ok(())
+}
+
+/// Route one JSON-RPC request for the stdio transport against a pre-computed
+/// auth result (stdio authenticates once at startup). `initialize`/`ping` need
+/// no auth; the tool methods reuse the shared `dispatch`.
+async fn respond(
+    state: &McpState,
+    auth: &Result<AuthContext, (i32, &'static str)>,
+    body: &Value,
+) -> Value {
+    let id = body.get("id").cloned().unwrap_or(Value::Null);
+    let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
+    let params = body.get("params").cloned().unwrap_or_else(|| json!({}));
+    match method {
+        "initialize" => jrpc_ok(&id, initialize_result()),
+        "ping" => jrpc_ok(&id, json!({})),
+        "tools/list" | "tools/call" => match auth {
+            Err((code, msg)) => jrpc_err(&id, *code, msg),
+            Ok(a) => {
+                if !state
+                    .rate_limiter
+                    .check_and_record(&a.pairing_id, a.rate_limit_per_minute)
+                {
+                    jrpc_err(&id, -32002, "rate limit exceeded")
+                } else {
+                    dispatch(state, a, method, &params, &id).await
+                }
+            }
+        },
+        _ => jrpc_err(&id, -32601, "method not found"),
+    }
+}
+
 // ── authentication ────────────────────────────────────────────────────────────
 
 struct AuthContext {
@@ -215,17 +292,7 @@ async fn mcp_handler(
     let params = body.get("params").cloned().unwrap_or(json!({}));
 
     let response = match method {
-        "initialize" => jrpc_ok(
-            &id,
-            json!({
-                "protocolVersion": "2025-11-25",
-                "capabilities": {"tools": {}},
-                "serverInfo": {
-                    "name": "mondview-mcp",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            }),
-        ),
+        "initialize" => jrpc_ok(&id, initialize_result()),
         "ping" => jrpc_ok(&id, json!({})),
         // Auth-gated methods: check method is known before hitting the DB for auth.
         "tools/list" | "tools/call" => match authenticate(&state.db, &headers).await {
@@ -540,4 +607,40 @@ fn provenance_schema() -> Value {
             "prompt_hint": {"type": "string", "description": "One-line (<=200 char) hint of why."}
         }
     })
+}
+
+#[cfg(test)]
+mod stdio_tests {
+    use super::*;
+
+    async fn test_state() -> McpState {
+        let db = mondview_db::pool::test_pool().await;
+        McpState::new(db, Arc::new(|_, _| {}), None)
+    }
+
+    #[tokio::test]
+    async fn initialize_and_ping_need_no_auth() {
+        let state = test_state().await;
+        let unauth: Result<AuthContext, (i32, &'static str)> = Err((-32001, "unauthenticated"));
+        let init = respond(&state, &unauth, &json!({"id": 1, "method": "initialize"})).await;
+        assert_eq!(init["result"]["serverInfo"]["name"], "mondview-mcp");
+        let ping = respond(&state, &unauth, &json!({"id": 2, "method": "ping"})).await;
+        assert_eq!(ping["result"], json!({}));
+    }
+
+    #[tokio::test]
+    async fn tool_methods_require_auth_over_stdio() {
+        let state = test_state().await;
+        let unauth: Result<AuthContext, (i32, &'static str)> = Err((-32001, "unauthenticated"));
+        let r = respond(&state, &unauth, &json!({"id": 3, "method": "tools/list"})).await;
+        assert_eq!(r["error"]["code"], -32001);
+    }
+
+    #[tokio::test]
+    async fn unknown_method_is_method_not_found() {
+        let state = test_state().await;
+        let unauth: Result<AuthContext, (i32, &'static str)> = Err((-32001, "x"));
+        let r = respond(&state, &unauth, &json!({"id": 4, "method": "frobnicate"})).await;
+        assert_eq!(r["error"]["code"], -32601);
+    }
 }

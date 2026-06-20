@@ -46,6 +46,11 @@ enum Command {
         )]
         dev: bool,
     },
+    /// Serve the MCP tools over stdio for a local client launched as a
+    /// subprocess. Authenticates via the MONDVIEW_MCP_TOKEN env var (a pairing
+    /// bearer). Reads one JSON-RPC message per line on stdin, writes one per
+    /// line on stdout.
+    McpStdio,
     /// Print embedding-queue statistics (Phase 7 placeholder).
     QueueStats,
     /// Print embedding model status (Phase 7 placeholder).
@@ -64,6 +69,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match cli.command {
         Command::Serve { model_path } => cmd_serve(&database_url, model_path).await?,
+        Command::McpStdio => cmd_mcp_stdio(&database_url).await?,
         Command::Migrate { check } => cmd_migrate(&database_url, check).await?,
         Command::Seed { dev: _ } => cmd_seed(&database_url).await?,
         Command::QueueStats => {
@@ -124,6 +130,19 @@ async fn cmd_serve(
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await?;
+    Ok(())
+}
+
+// ── mcp-stdio ───────────────────────────────────────────────────────────────────
+
+async fn cmd_mcp_stdio(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let db = mondview_db::connect(database_url).await?;
+    mondview_db::run_migrations(&db).await?;
+    // No HTTP event bus or embedding worker in stdio mode: events have nowhere to
+    // go (no WS clients) and embeddings are computed by the running server.
+    let publisher: mondview_mcp::EventPublisher = Arc::new(|_, _| {});
+    let mcp_state = mondview_mcp::McpState::new(db, publisher, None);
+    mondview_mcp::run_stdio(mcp_state).await?;
     Ok(())
 }
 
