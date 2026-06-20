@@ -29,10 +29,18 @@ fn text_content(text: String) -> Value {
     })
 }
 
-/// MCP content block for a tool error (isError=true keeps JSON-RPC result, not error).
-fn error_content(msg: &str) -> Value {
+/// A tool-level error carrying a stable, agent-branchable `error_code` (the named
+/// codes in the tool spec, e.g. `head_op_mismatch`, `note_not_found`) plus a human
+/// message and optional structured `details`. MCP-idiomatic: it rides in an
+/// `isError` content block as JSON, so an agent parses `error_code` and reacts,
+/// while protocol-level failures (auth, invalid params) stay JSON-RPC errors.
+fn error_content_named(code: &str, message: &str, details: Option<Value>) -> Value {
+    let mut payload = json!({ "error_code": code, "message": message });
+    if let Some(d) = details {
+        payload["details"] = d;
+    }
     json!({
-        "content": [{"type": "text", "text": msg}],
+        "content": [{"type": "text", "text": payload.to_string()}],
         "isError": true
     })
 }
@@ -238,10 +246,18 @@ pub async fn vault_search(
 ) -> Result<Value, (i32, String)> {
     let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
     if query.trim().is_empty() {
-        return Ok(error_content("search_query_empty"));
+        return Ok(error_content_named(
+            "search_query_empty",
+            "query must not be empty",
+            None,
+        ));
     }
     if query.len() > 500 {
-        return Ok(error_content("search_query_too_long"));
+        return Ok(error_content_named(
+            "search_query_too_long",
+            "query exceeds 500 characters",
+            None,
+        ));
     }
     let limit = args
         .get("limit")
@@ -409,13 +425,19 @@ pub async fn read_note(
 
     let section_id = args.get("section_id").and_then(|v| v.as_str());
 
-    let note = notes::get_by_id(db, note_id, account_id)
+    let Some(note) = notes::get_by_id(db, note_id, account_id)
         .await
         .map_err(|_| (-32000, "database error".to_string()))?
-        .ok_or_else(|| (-32000, "note not found".to_string()))?;
+    else {
+        return Ok(error_content_named("note_not_found", "no such note", None));
+    };
 
     if note.deleted_at.is_some() {
-        return Ok(error_content("note has been deleted"));
+        return Ok(error_content_named(
+            "note_deleted",
+            "note has been deleted",
+            None,
+        ));
     }
 
     let snapshot = snapshots::get_latest_for_note(db, note_id, account_id)

@@ -392,10 +392,10 @@ async fn vault_search_finds_by_path_and_errors_on_empty() {
     assert_eq!(out["search_mode_used"], "literal");
     assert_eq!(out["results"][0]["title"], "auth-design");
 
-    // Empty query is a clean tool-level error, not a crash.
+    // Empty query is a clean, named tool-level error (not a crash, not a protocol error).
     let err = call_tool(&ctx, &bearer, "vault_search", json!({"query": "  "})).await;
     assert_eq!(err["isError"], true);
-    assert_eq!(err["content"][0]["text"], "search_query_empty");
+    assert_eq!(tool_json(&err)["error_code"], "search_query_empty");
 }
 
 #[tokio::test]
@@ -668,8 +668,12 @@ async fn read_note_wrong_account_returns_not_found_error() {
             Some(&bearer_b),
         )
         .await;
-    // Ownership check returns a JSON-RPC -32000 error (note not found for account B).
-    assert_eq!(body["error"]["code"], -32000);
+    // Ownership check: the note resolves to "not found" for account B, surfaced as
+    // a named tool error (isError content), not a leak that it exists elsewhere.
+    assert_eq!(body["result"]["isError"], true);
+    let payload: serde_json::Value =
+        serde_json::from_str(body["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["error_code"], "note_not_found");
 }
 
 // ─── tools/call → propose_note ───────────────────────────────────────────────
