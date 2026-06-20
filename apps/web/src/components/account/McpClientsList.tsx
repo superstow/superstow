@@ -100,6 +100,7 @@ export function McpClientsList(props: Props) {
                             Last used {relativeTime(pairing.last_used_at as string)}
                           </Show>
                         </span>
+                        <PairingLimits pairing={pairing} onSaved={() => void refetch()} />
                       </div>
                       <Button
                         variant={armedId() === pairing.pairing_id ? "danger" : "secondary"}
@@ -135,5 +136,83 @@ export function McpClientsList(props: Props) {
         onCreated={() => void refetch()}
       />
     </>
+  );
+}
+
+/** Per-pairing rate limits: a compact summary that expands to two bounded inputs. */
+function PairingLimits(props: { pairing: McpPairing; onSaved: () => void }) {
+  const [editing, setEditing] = createSignal(false);
+  const [perMin, setPerMin] = createSignal(props.pairing.rate_limit_per_minute);
+  const [hourly, setHourly] = createSignal(props.pairing.auto_accept_hourly_cap);
+  const [saving, setSaving] = createSignal(false);
+  const [err, setErr] = createSignal<string | null>(null);
+
+  async function save() {
+    setSaving(true);
+    setErr(null);
+    try {
+      await api.pairings.setLimits(props.pairing.pairing_id, {
+        rate_limit_per_minute: perMin(),
+        auto_accept_hourly_cap: hourly(),
+      });
+      setEditing(false);
+      props.onSaved();
+    } catch (e) {
+      setErr(e instanceof ApiErrorResponse ? e.message : "Couldn't update limits.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Show
+      when={editing()}
+      fallback={
+        <button
+          type="button"
+          class="font-sans text-caption text-fg-tertiary text-left bg-transparent border-none cursor-pointer p-0 hover:text-fg-secondary focus-ring rounded-sm w-fit"
+          onClick={() => setEditing(true)}
+        >
+          {props.pairing.rate_limit_per_minute}/min · {props.pairing.auto_accept_hourly_cap}/hr
+          auto-accept · <span class="text-accent-text">edit limits</span>
+        </button>
+      }
+    >
+      <div class="flex items-center gap-2 flex-wrap font-sans text-caption text-fg-secondary">
+        <label class="flex items-center gap-1">
+          req/min
+          <input
+            type="number"
+            min="1"
+            max="600"
+            value={perMin()}
+            onInput={(e) => setPerMin(Number(e.currentTarget.value))}
+            class="w-16 px-1 py-0.5 rounded-sm border border-hairline-2 bg-transparent text-fg focus-ring outline-none"
+          />
+        </label>
+        <label class="flex items-center gap-1">
+          auto-accept/hr
+          <input
+            type="number"
+            min="0"
+            max="2000"
+            value={hourly()}
+            onInput={(e) => setHourly(Number(e.currentTarget.value))}
+            class="w-16 px-1 py-0.5 rounded-sm border border-hairline-2 bg-transparent text-fg focus-ring outline-none"
+          />
+        </label>
+        <Button variant="secondary" size="sm" disabled={saving()} onClick={() => void save()}>
+          {saving() ? "Saving…" : "Save"}
+        </Button>
+        <Button variant="ghost" size="sm" onClick={() => setEditing(false)}>
+          Cancel
+        </Button>
+        <Show when={err()}>
+          <span class="text-danger" role="alert">
+            {err()}
+          </span>
+        </Show>
+      </div>
+    </Show>
   );
 }

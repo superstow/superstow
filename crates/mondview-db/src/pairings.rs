@@ -18,6 +18,32 @@ pub struct PairingRow {
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
+    /// Per-pairing rate limits (tunable in Settings). `None` reads back as the
+    /// DB default (60/min, 240/hr); the limiter/budget apply that fallback.
+    pub rate_limit_per_minute: Option<i64>,
+    pub auto_accept_hourly_cap: Option<i64>,
+}
+
+/// Update a pairing's rate limits. Account-scoped; returns `true` if a row
+/// changed. Callers bound the values before calling.
+pub async fn update_limits(
+    pool: &DbPool,
+    pairing_id: &str,
+    account_id: &str,
+    rate_limit_per_minute: i64,
+    auto_accept_hourly_cap: i64,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE mcp_pairings SET rate_limit_per_minute = ?, auto_accept_hourly_cap = ? \
+         WHERE pairing_id = ? AND account_id = ? AND revoked_at IS NULL",
+    )
+    .bind(rate_limit_per_minute)
+    .bind(auto_accept_hourly_cap)
+    .bind(pairing_id)
+    .bind(account_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
 }
 
 pub async fn insert(pool: &DbPool, row: &PairingRow) -> Result<(), DbError> {
@@ -135,6 +161,8 @@ pub(crate) mod tests {
             created_at: "2026-05-23T00:00:00Z".into(),
             last_used_at: None,
             revoked_at: None,
+            rate_limit_per_minute: None,
+            auto_accept_hourly_cap: None,
         }
     }
 

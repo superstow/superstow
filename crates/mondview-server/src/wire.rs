@@ -372,6 +372,15 @@ pub struct McpPairing {
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
+    /// Per-pairing rate limits, resolved (NULL → defaults) for display + editing.
+    pub rate_limit_per_minute: i64,
+    pub auto_accept_hourly_cap: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PairingLimitsRequest {
+    pub rate_limit_per_minute: i64,
+    pub auto_accept_hourly_cap: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]

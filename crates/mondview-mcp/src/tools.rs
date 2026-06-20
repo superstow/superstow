@@ -717,7 +717,16 @@ pub async fn propose_note(
         let used = proposals::count_auto_accepted_since(db, pairing_id, &since)
             .await
             .map_err(|_| (-32000, "database error".to_string()))?;
-        used < AUTO_ACCEPT_HOURLY_CAP
+        // The hourly cap is per-pairing (tunable in Settings); fall back to the
+        // default when unset/NULL.
+        let cap = mondview_db::pairings::get_by_id_no_account_check(db, pairing_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|p| p.auto_accept_hourly_cap)
+            .filter(|n| *n >= 0)
+            .unwrap_or(AUTO_ACCEPT_HOURLY_CAP);
+        used < cap
     } else {
         false
     };
@@ -1337,6 +1346,8 @@ mod propose_tests {
                 created_at: "2026-01-01T00:00:00Z".into(),
                 last_used_at: None,
                 revoked_at: None,
+                rate_limit_per_minute: None,
+                auto_accept_hourly_cap: None,
             },
         )
         .await

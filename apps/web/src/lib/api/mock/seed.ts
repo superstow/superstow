@@ -185,6 +185,8 @@ export async function seed(): Promise<void> {
     created_at: now,
     last_used_at: now,
     revoked_at: null,
+    rate_limit_per_minute: 60,
+    auto_accept_hourly_cap: 240,
     bearer_token: "mock-mcp-token-dev",
     wrapped_content_key: placeholderCiphertext("wrapped-key"),
     pairing_key: placeholderCiphertext("pairing-key"),

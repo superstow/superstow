@@ -45,15 +45,15 @@ impl McpRateLimiter {
         }
     }
 
-    /// Returns `true` if the request is allowed (sliding 60-req / 60-sec window).
-    fn check_and_record(&self, pairing_id: &str) -> bool {
-        const LIMIT: usize = 60;
+    /// Returns `true` if the request is allowed under the pairing's per-minute
+    /// `limit` (sliding window of 60 seconds).
+    fn check_and_record(&self, pairing_id: &str, limit: usize) -> bool {
         const WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
         let now = Instant::now();
         let mut entry = self.windows.entry(pairing_id.to_string()).or_default();
         entry.retain(|&t| now.duration_since(t) < WINDOW);
-        if entry.len() >= LIMIT {
+        if entry.len() >= limit {
             return false;
         }
         entry.push(now);
@@ -115,6 +115,8 @@ struct AuthContext {
     account_id: String,
     pairing_id: String,
     content_key: [u8; 32],
+    /// Per-pairing request ceiling (requests/minute); falls back to the default.
+    rate_limit_per_minute: usize,
 }
 
 async fn authenticate(
@@ -190,8 +192,16 @@ async fn authenticate(
         account_id: row.account_id,
         pairing_id: pairing_id.to_string(),
         content_key,
+        rate_limit_per_minute: row
+            .rate_limit_per_minute
+            .filter(|n| *n > 0)
+            .map(|n| n as usize)
+            .unwrap_or(DEFAULT_RATE_LIMIT_PER_MINUTE),
     })
 }
+
+/// Fallback when a pairing has no explicit limit (older rows / NULL).
+const DEFAULT_RATE_LIMIT_PER_MINUTE: usize = 60;
 
 // ── handler ───────────────────────────────────────────────────────────────────
 
@@ -221,7 +231,10 @@ async fn mcp_handler(
         "tools/list" | "tools/call" => match authenticate(&state.db, &headers).await {
             Err((code, msg)) => jrpc_err(&id, code, msg),
             Ok(auth) => {
-                if !state.rate_limiter.check_and_record(&auth.pairing_id) {
+                if !state
+                    .rate_limiter
+                    .check_and_record(&auth.pairing_id, auth.rate_limit_per_minute)
+                {
                     jrpc_err(&id, -32002, "rate limit exceeded")
                 } else {
                     dispatch(&state, &auth, method, &params, &id).await

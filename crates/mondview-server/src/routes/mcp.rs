@@ -27,7 +27,43 @@ fn pairing_from_row(row: &PairingRow) -> McpPairing {
         created_at: row.created_at.clone(),
         last_used_at: row.last_used_at.clone(),
         revoked_at: row.revoked_at.clone(),
+        rate_limit_per_minute: row.rate_limit_per_minute.unwrap_or(60),
+        auto_accept_hourly_cap: row.auto_accept_hourly_cap.unwrap_or(240),
     }
+}
+
+/// PATCH a pairing's rate limits (Settings → MCP Clients). Bounded.
+pub async fn update_limits(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(pairing_id): Path<String>,
+    Json(req): Json<crate::wire::PairingLimitsRequest>,
+) -> ApiResult<Json<McpPairing>> {
+    if !(1..=600).contains(&req.rate_limit_per_minute) {
+        return Err(ApiError::invalid_input(
+            "rate_limit_per_minute must be 1–600",
+        ));
+    }
+    if !(0..=2000).contains(&req.auto_accept_hourly_cap) {
+        return Err(ApiError::invalid_input(
+            "auto_accept_hourly_cap must be 0–2000",
+        ));
+    }
+    let updated = pairings::update_limits(
+        &state.db,
+        &pairing_id,
+        &ctx.account_id,
+        req.rate_limit_per_minute,
+        req.auto_accept_hourly_cap,
+    )
+    .await?;
+    if !updated {
+        return Err(ApiError::not_found("pairing not found"));
+    }
+    let row = pairings::get_by_id(&state.db, &pairing_id, &ctx.account_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("pairing not found"))?;
+    Ok(Json(pairing_from_row(&row)))
 }
 
 pub async fn create(
@@ -61,6 +97,8 @@ pub async fn create(
             created_at: now,
             last_used_at: None,
             revoked_at: None,
+            rate_limit_per_minute: None,
+            auto_accept_hourly_cap: None,
         },
     )
     .await?;

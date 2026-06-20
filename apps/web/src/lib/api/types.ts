@@ -381,6 +381,14 @@ export type McpPairing = {
   readonly created_at: string;
   readonly last_used_at: string | null;
   readonly revoked_at: string | null;
+  /** Per-pairing rate limits, resolved to their effective values. */
+  readonly rate_limit_per_minute: number;
+  readonly auto_accept_hourly_cap: number;
+};
+
+export type PairingLimitsRequest = {
+  readonly rate_limit_per_minute: number;
+  readonly auto_accept_hourly_cap: number;
 };
 
 export type PairingCreateRequest = {

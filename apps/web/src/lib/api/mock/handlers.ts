@@ -633,6 +633,8 @@ const handlePairingCreate = withAuth(async (_session, req) => {
     created_at: createdAt,
     last_used_at: null,
     revoked_at: null,
+    rate_limit_per_minute: 60,
+    auto_accept_hourly_cap: 240,
     bearer_token: token,
     wrapped_content_key: body.wrapped_content_key,
     pairing_key: body.pairing_key,
@@ -655,6 +657,29 @@ const handlePairingRevoke = withAuth(async (_session, _req, pairingId: string) =
     pairing_key: "",
   });
   return noContent();
+});
+
+const handlePairingSetLimits = withAuth(async (_session, req, pairingId: string) => {
+  const pairing = store.pairings.get(pairingId);
+  if (!pairing || pairing.revoked_at) return error(404, "not_found", "pairing not found");
+  const body = (await req.json()) as {
+    rate_limit_per_minute: number;
+    auto_accept_hourly_cap: number;
+  };
+  if (body.rate_limit_per_minute < 1 || body.rate_limit_per_minute > 600) {
+    return error(400, "invalid_input", "rate_limit_per_minute must be 1–600");
+  }
+  if (body.auto_accept_hourly_cap < 0 || body.auto_accept_hourly_cap > 2000) {
+    return error(400, "invalid_input", "auto_accept_hourly_cap must be 0–2000");
+  }
+  const updated = {
+    ...pairing,
+    rate_limit_per_minute: body.rate_limit_per_minute,
+    auto_accept_hourly_cap: body.auto_accept_hourly_cap,
+  };
+  store.pairings.set(pairingId, updated);
+  const { bearer_token: _t, wrapped_content_key: _w, pairing_key: _p, ...out } = updated;
+  return ok(out);
 });
 
 /* ─────────────────────── Billing & site config ─────────────────────── */
@@ -885,6 +910,11 @@ const routes: Route[] = [
     method: "DELETE",
     pattern: /^\/api\/v1\/mcp\/pairings\/([^/]+)$/,
     handle: (req, m) => handlePairingRevoke(req, m[1] ?? ""),
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/api\/v1\/mcp\/pairings\/([^/]+)$/,
+    handle: (req, m) => handlePairingSetLimits(req, m[1] ?? ""),
   },
   {
     method: "GET",

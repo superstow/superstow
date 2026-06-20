@@ -366,6 +366,8 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
             created_at: now.clone(),
             last_used_at: Some(now.clone()),
             revoked_at: None,
+            rate_limit_per_minute: None,
+            auto_accept_hourly_cap: None,
         },
     )
     .await?;

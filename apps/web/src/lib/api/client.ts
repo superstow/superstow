@@ -29,6 +29,7 @@ import type {
   Op,
   PairingCreateRequest,
   PairingCreateResponse,
+  PairingLimitsRequest,
   Proposal,
   ProposalAcceptRequest,
   ProposalRejectRequest,
@@ -184,6 +185,8 @@ export const api = {
     create: (body: PairingCreateRequest) =>
       request<PairingCreateResponse>("POST", "/mcp/pairings", body),
     revoke: (pairingId: string) => request<void>("DELETE", `/mcp/pairings/${pairingId}`),
+    setLimits: (pairingId: string, body: PairingLimitsRequest) =>
+      request<McpPairing>("PATCH", `/mcp/pairings/${pairingId}`, body),
   },
 
   billing: {

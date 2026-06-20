@@ -894,6 +894,63 @@ async fn propose_note_edit_detects_head_op_mismatch() {
 }
 
 #[tokio::test]
+async fn pairing_rate_limit_is_configurable_and_enforced() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x35u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    // The bearer is `<pairing_id>.<secret>`; the id is the part before the dot.
+    let pairing_id = bearer.split('.').next().unwrap();
+
+    // Tighten the per-minute ceiling to 2 via the PATCH route (session-authed).
+    let (status, updated) = ctx
+        .send_http(
+            Method::PATCH,
+            &format!("/api/v1/mcp/pairings/{pairing_id}"),
+            json!({"rate_limit_per_minute": 2, "auto_accept_hourly_cap": 5}),
+            &session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["rate_limit_per_minute"], 2);
+
+    // Two tool calls pass; the third trips the limit (JSON-RPC -32002).
+    for _ in 0..2 {
+        let out = call_simple_tool(&ctx, &bearer, "account_status").await;
+        assert_eq!(out["status"], "active");
+    }
+    let (_, body) = ctx
+        .send_mcp(
+            jrpc(
+                99,
+                "tools/call",
+                json!({"name": "account_status", "arguments": {}}),
+            ),
+            Some(&bearer),
+        )
+        .await;
+    assert_eq!(body["error"]["code"], -32002);
+}
+
+#[tokio::test]
+async fn pairing_rate_limit_rejects_out_of_bounds() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x36u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let pairing_id = bearer.split('.').next().unwrap();
+    let (status, _) = ctx
+        .send_http(
+            Method::PATCH,
+            &format!("/api/v1/mcp/pairings/{pairing_id}"),
+            json!({"rate_limit_per_minute": 9999, "auto_accept_hourly_cap": 5}),
+            &session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn propose_note_with_target_creates_linked_row() {
     let ctx = TestCtx::new().await;
     let (account_id, session) = ctx.signup().await;

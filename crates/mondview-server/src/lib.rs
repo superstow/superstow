@@ -81,7 +81,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/proposals/:id/undo", post(routes::proposals::undo))
         .route("/api/v1/mcp/pairings", post(routes::mcp::create))
         .route("/api/v1/mcp/pairings", get(routes::mcp::list))
-        .route("/api/v1/mcp/pairings/:id", delete(routes::mcp::revoke))
+        .route(
+            "/api/v1/mcp/pairings/:id",
+            delete(routes::mcp::revoke).patch(routes::mcp::update_limits),
+        )
         .route("/api/v1/ws", get(ws::handler))
         .route_layer(axum_middleware::from_fn_with_state(
             state.clone(),
