@@ -981,6 +981,25 @@ async fn propose_rejects_an_oversized_body() {
 }
 
 #[tokio::test]
+async fn append_rejects_oversized_content_before_decrypt() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x3au8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let (note_id, _) = ctx.insert_encrypted_note(&account_id, &key, "seed").await;
+    let big = "a".repeat(1_048_577); // 1 MiB + 1
+    let out = call_tool(
+        &ctx,
+        &bearer,
+        "propose_note_append",
+        json!({"note_id": note_id, "content": big}),
+    )
+    .await;
+    assert_eq!(out["isError"], true);
+    assert_eq!(tool_json(&out)["error_code"], "body_too_large");
+}
+
+#[tokio::test]
 async fn list_notes_orders_and_limits() {
     let ctx = TestCtx::new().await;
     let (account_id, session) = ctx.signup().await;

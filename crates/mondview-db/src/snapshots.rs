@@ -56,7 +56,7 @@ pub async fn get_latest_for_note(
          FROM snapshots s \
          JOIN notes n ON s.note_id = n.note_id \
          WHERE s.note_id = ? AND n.account_id = ? \
-         ORDER BY s.created_at DESC LIMIT 1",
+         ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1",
     )
     .bind(note_id)
     .bind(account_id)
@@ -67,13 +67,24 @@ pub async fn get_latest_for_note(
 
 /// Delete snapshots for a note created at exactly `at`. Used by proposal-undo to
 /// remove the snapshot an accept materialised (mirrors `ops::delete_for_note_at`),
-/// so undo restores the prior snapshot as the head. Returns rows affected.
-pub async fn delete_for_note_at(pool: &DbPool, note_id: &str, at: &str) -> Result<u64, DbError> {
-    let result = sqlx::query("DELETE FROM snapshots WHERE note_id = ? AND created_at = ?")
-        .bind(note_id)
-        .bind(at)
-        .execute(pool)
-        .await?;
+/// so undo restores the prior snapshot as the head. Account-scoped (defence in
+/// depth: the note already belongs to the caller via the proposal). Returns rows
+/// affected.
+pub async fn delete_for_note_at(
+    pool: &DbPool,
+    note_id: &str,
+    account_id: &str,
+    at: &str,
+) -> Result<u64, DbError> {
+    let result = sqlx::query(
+        "DELETE FROM snapshots WHERE note_id = ? AND created_at = ? \
+         AND note_id IN (SELECT note_id FROM notes WHERE account_id = ?)",
+    )
+    .bind(note_id)
+    .bind(at)
+    .bind(account_id)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected())
 }
 

@@ -172,11 +172,12 @@ pub async fn vault_info(db: &DbPool, account_id: &str) -> Result<Value, (i32, St
         .map_err(db_err)?
         .len();
     // Embedding freshness: jobs still queued => catching up; none indexed and
-    // none queued => the feature isn't producing vectors for this account.
-    let indexed = embeddings::count(db, account_id).await.unwrap_or(0);
+    // none queued => the feature isn't producing vectors for this account. A DB
+    // error propagates (not swallowed to a false "unavailable").
+    let indexed = embeddings::count(db, account_id).await.map_err(db_err)?;
     let queued = embedding_jobs::count_pending(db, account_id)
         .await
-        .unwrap_or(0);
+        .map_err(db_err)?;
     let embedding_status = if queued > 0 {
         "catching_up"
     } else if indexed > 0 {
@@ -286,7 +287,7 @@ pub async fn vault_search(
             None,
         ));
     }
-    if query.len() > 500 {
+    if query.chars().count() > 500 {
         return Ok(error_content_named(
             "search_query_too_long",
             "query exceeds 500 characters",
@@ -340,17 +341,17 @@ pub async fn note_backlinks(
         .unwrap_or(20)
         .clamp(1, 100);
 
-    let mut rows = notes::list_filtered(
+    let rows = notes::list_filtered(
         db,
         account_id,
         &NoteFilter {
             referenced_by: Some(note_id),
+            limit: Some(limit),
             ..Default::default()
         },
     )
     .await
     .map_err(db_err)?;
-    rows.truncate(limit as usize);
     let backlinks: Vec<Value> = rows.iter().map(note_brief).collect();
     Ok(text_content(json!({ "backlinks": backlinks }).to_string()))
 }
@@ -420,13 +421,15 @@ pub async fn note_related(
         }
     }
 
-    // backlinks: notes whose refs point at the target.
+    // backlinks: notes whose refs point at the target. Bounded in SQL so a
+    // heavily-referenced note doesn't load its full backlink set just to truncate.
     if want("backlinks") {
         let rows = notes::list_filtered(
             db,
             account_id,
             &NoteFilter {
                 referenced_by: Some(note_id),
+                limit: Some(limit),
                 ..Default::default()
             },
         )
@@ -1010,6 +1013,15 @@ pub async fn propose_note_append(
         .get("content")
         .and_then(|v| v.as_str())
         .ok_or((-32602i32, "missing required argument: content".to_string()))?;
+    // Bound `content` up front: the appended body is capped inside propose_note,
+    // but reject an oversized append before doing the snapshot decrypt + concat.
+    if content.len() > MAX_PROPOSAL_BODY_BYTES {
+        return Ok(error_content_named(
+            "body_too_large",
+            "content exceeds the 1 MiB limit",
+            Some(json!({ "limit_bytes": MAX_PROPOSAL_BODY_BYTES })),
+        ));
+    }
     let section_heading = args
         .get("section_heading")
         .and_then(|v| v.as_str())

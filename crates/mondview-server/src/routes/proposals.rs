@@ -27,6 +27,12 @@ use crate::wire::{
     ProposalListQuery, ProposalRejectRequest,
 };
 
+/// Ceiling for a materialised snapshot's ciphertext. A legitimate value is the
+/// base64 of a 1 MiB plaintext body plus envelope overhead (~1.33 MiB); 1.5 MiB
+/// gives headroom while sitting below axum's 2 MiB request-body limit, so this is
+/// a tighter, semantic bound (clean 400 + reason) rather than a raw 413.
+const MAX_SNAPSHOT_CIPHERTEXT_BYTES: usize = 1536 * 1024;
+
 fn now_iso() -> String {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
@@ -233,6 +239,19 @@ pub async fn accept(
         // Same timestamp as the op, so undo (which deletes both by timestamp)
         // reverts them together. The client sealed it under the snapshot AD.
         if let Some(snap) = &req.materialized_snapshot {
+            // Validate the client-minted snapshot before it becomes the head:
+            // a present-but-empty id, or a ciphertext past the ceiling (base64 of
+            // a 1 MiB body + envelope), is rejected rather than stored unbounded.
+            if snap.snapshot_id.trim().is_empty() || snap.snapshot_id.len() > 128 {
+                return Err(ApiError::invalid_input(
+                    "materialized_snapshot.snapshot_id is missing or malformed",
+                ));
+            }
+            if snap.ciphertext.len() > MAX_SNAPSHOT_CIPHERTEXT_BYTES {
+                return Err(ApiError::invalid_input(
+                    "materialized_snapshot.ciphertext exceeds the size limit",
+                ));
+            }
             snapshots::insert(
                 &state.db,
                 &mondview_db::snapshots::SnapshotRow {
@@ -422,10 +441,10 @@ pub async fn undo(
     // If this was an accepted proposal with a target note, reverse the inserted ops.
     if proposal.status == ProposalStatus::Accepted {
         if let Some(note_id) = &proposal.target_note_id {
-            ops::delete_for_note_at(&state.db, note_id, resolved_at).await?;
+            ops::delete_for_note_at(&state.db, note_id, &ctx.account_id, resolved_at).await?;
             // Remove the snapshot the accept materialised (same timestamp), so the
             // prior snapshot becomes the head again and reads revert with the op.
-            snapshots::delete_for_note_at(&state.db, note_id, resolved_at).await?;
+            snapshots::delete_for_note_at(&state.db, note_id, &ctx.account_id, resolved_at).await?;
 
             // Restore updated_at to the latest remaining op or snapshot timestamp.
             let remaining = ops::list_since(&state.db, note_id, &ctx.account_id, "").await?;

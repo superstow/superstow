@@ -470,6 +470,70 @@ async fn accept_with_edited_ops_inserts_ops() {
 }
 
 #[tokio::test]
+async fn accept_rejects_oversized_materialized_snapshot() {
+    let app = TestApp::new().await;
+    let (account_id, token) = app.signup().await;
+    let note = app.create_note(&token).await;
+    let note_id = note["note_id"].as_str().unwrap();
+    app.insert_pairing("pair_big", &account_id).await;
+    let note_updated_at = note["updated_at"].as_str().unwrap().to_string();
+    proposals::insert(
+        &app.pool,
+        &ProposalRow {
+            proposal_id: "prop_big".to_string(),
+            account_id: account_id.clone(),
+            target_note_id: Some(note_id.to_string()),
+            pairing_id: "pair_big".to_string(),
+            body_ciphertext: "body".to_string(),
+            nonce: String::new(),
+            associated_data: "ad".to_string(),
+            status: ProposalStatus::Pending,
+            resolution_reason_ciphertext: None,
+            created_at: note_updated_at,
+            resolved_at: None,
+            hints_json: None,
+            auto_accepted: false,
+            note_type: None,
+            frontmatter_json: None,
+            schema_status: None,
+            issues_json: None,
+            model: None,
+            prompt_hint: None,
+            summary: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    // A materialised snapshot whose ciphertext exceeds the ceiling is refused
+    // before it can be stored as the head. Sized above the 1.5 MiB ceiling but
+    // below axum's 2 MiB request-body limit, so the handler check is what fires.
+    let huge = "a".repeat(1_600_000);
+    let res = app
+        .router
+        .clone()
+        .oneshot(authed(
+            req_json(
+                Method::POST,
+                "/api/v1/proposals/prop_big/accept",
+                json!({
+                    "edited_ops": [{
+                        "kind": "paragraph.replace",
+                        "payload_ciphertext": "cGF5bG9hZA==",
+                        "nonce": "",
+                        "associated_data": ""
+                    }],
+                    "materialized_snapshot": { "snapshot_id": "snap_big", "ciphertext": huge }
+                }),
+            ),
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn reject_proposal() {
     let app = TestApp::new().await;
     let (account_id, token) = app.signup().await;

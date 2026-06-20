@@ -34,6 +34,11 @@ pub type EventPublisher = Arc<dyn Fn(String, Arc<String>) + Send + Sync>;
 
 // ── rate limiter ─────────────────────────────────────────────────────────────
 
+/// In-memory sliding-window limiter. Entries are created only after successful
+/// auth, so keys are bounded by the number of real, account-owned pairings ever
+/// seen this process — not attacker-seedable. The per-key `Vec` is pruned to the
+/// window on each request; idle keys persist until restart (a bounded leak we
+/// accept rather than run a sweep for a handful of pairings).
 struct McpRateLimiter {
     windows: DashMap<String, Vec<Instant>>,
 }
