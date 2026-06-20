@@ -249,6 +249,9 @@ async fn dispatch(
 
             let result = match name {
                 "list_notes" => tools::list_notes(&state.db, &auth.account_id, &args).await,
+                "account_status" => tools::account_status(&state.db, &auth.account_id).await,
+                "vault_info" => tools::vault_info(&state.db, &auth.account_id).await,
+                "vault_get_types" => tools::vault_get_types(&state.db, &auth.account_id).await,
                 "read_note" => {
                     tools::read_note(
                         &state.db,
@@ -329,6 +332,21 @@ fn tools_schema() -> Value {
                 },
                 "required": ["note_id"]
             }
+        },
+        {
+            "name": "account_status",
+            "description": "The account's state (active or lapsed), whether reads and proposals will succeed, and the paid-through date. Call on connect to degrade gracefully.",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "vault_info",
+            "description": "Basic vault statistics: total notes, pending proposals, last-modified time, embedding status, and when the vault was created.",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "vault_get_types",
+            "description": "List the available note types (built-in and user-defined) and each type's frontmatter fields, so you know what shape a typed note expects before proposing one.",
+            "inputSchema": {"type": "object", "properties": {}}
         },
         {
             "name": "propose_note",

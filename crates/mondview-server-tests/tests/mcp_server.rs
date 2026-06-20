@@ -247,7 +247,7 @@ async fn tools_list_requires_auth() {
 }
 
 #[tokio::test]
-async fn tools_list_returns_three_tools() {
+async fn tools_list_advertises_the_catalogue() {
     let ctx = TestCtx::new().await;
     let (account_id, session) = ctx.signup().await;
     let content_key = [0x42u8; 32];
@@ -260,11 +260,73 @@ async fn tools_list_returns_three_tools() {
         .await;
     assert_eq!(status, StatusCode::OK);
     let tools = body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 3);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    // The original core loop.
     assert!(names.contains(&"list_notes"));
     assert!(names.contains(&"read_note"));
     assert!(names.contains(&"propose_note"));
+    // Read tools added in the catalogue build-out.
+    assert!(names.contains(&"account_status"));
+    assert!(names.contains(&"vault_info"));
+    assert!(names.contains(&"vault_get_types"));
+}
+
+/// Call a no-argument read tool and return its parsed JSON content payload.
+async fn call_simple_tool(ctx: &TestCtx, bearer: &str, tool: &str) -> serde_json::Value {
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(7, "tools/call", json!({"name": tool, "arguments": {}})),
+            Some(bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{tool} should return 200");
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    serde_json::from_str(text).unwrap()
+}
+
+#[tokio::test]
+async fn account_status_reports_active_and_can_propose() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x11u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let out = call_simple_tool(&ctx, &bearer, "account_status").await;
+    assert_eq!(out["status"], "active");
+    assert_eq!(out["can_read"], true);
+    assert_eq!(out["can_propose"], true);
+}
+
+#[tokio::test]
+async fn vault_info_reports_zero_for_a_fresh_account() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x12u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let out = call_simple_tool(&ctx, &bearer, "vault_info").await;
+    assert_eq!(out["total_notes"], 0);
+    assert_eq!(out["total_proposals_pending"], 0);
+    assert!(out["vault_created_at"].is_string());
+}
+
+#[tokio::test]
+async fn vault_get_types_lists_the_builtins() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x13u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let out = call_simple_tool(&ctx, &bearer, "vault_get_types").await;
+    let types = out["types"].as_array().unwrap();
+    let ids: Vec<&str> = types
+        .iter()
+        .map(|t| t["type_id"].as_str().unwrap())
+        .collect();
+    for builtin in ["capture", "decision", "project", "reference"] {
+        assert!(ids.contains(&builtin), "missing builtin {builtin}");
+    }
+    // Built-ins are flagged, and each carries its field shape.
+    let decision = types.iter().find(|t| t["type_id"] == "decision").unwrap();
+    assert_eq!(decision["is_builtin"], true);
+    assert!(!decision["fields"].as_array().unwrap().is_empty());
 }
 
 // ─── tools/call → list_notes ─────────────────────────────────────────────────

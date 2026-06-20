@@ -1,17 +1,24 @@
-//! MCP tool implementations: list_notes, read_note, propose_note.
+//! MCP tool implementations. Core loop: list_notes, read_note, propose_note.
+//! Read catalogue: account_status, vault_info, vault_get_types.
 
 use std::sync::Arc;
 
 use mondview_db::{
-    events, folder_settings, notes, notes::NoteRow, ops::OpRow, proposals, proposals::ProposalRow,
-    snapshots, snapshots::SnapshotRow, DbPool, NoteType, ProposalStatus,
+    accounts, embedding_jobs, embeddings, events, folder_settings, notes, notes::NoteRow,
+    ops::OpRow, proposals, proposals::ProposalRow, snapshots, snapshots::SnapshotRow,
+    AccountStatus, DbPool, NoteType, ProposalStatus,
 };
 use mondview_embeddings::EmbeddingWorker;
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 use zeroize::Zeroizing;
 
-use crate::{sections, EventPublisher};
+use crate::{schema_validate, sections, EventPublisher};
+
+/// Map a DB error to the generic MCP server-error tuple.
+fn db_err<E>(_: E) -> (i32, String) {
+    (-32000, "database error".to_string())
+}
 
 /// MCP content block for a successful tool result.
 fn text_content(text: String) -> Value {
@@ -72,6 +79,127 @@ pub async fn list_notes(
         serde_json::to_string(&rows).map_err(|_| (-32000, "serialization error".to_string()))?;
 
     Ok(text_content(text))
+}
+
+// ── account_status ────────────────────────────────────────────────────────────
+
+/// The account's state, so an agent can tell whether writes will succeed before
+/// trying. A `closed` account never reaches here (auth fails); the rest map to
+/// `active` (can propose) or `lapsed` (read-only).
+pub async fn account_status(db: &DbPool, account_id: &str) -> Result<Value, (i32, String)> {
+    let acct = accounts::get_by_id(db, account_id)
+        .await
+        .map_err(db_err)?
+        .ok_or((-32000, "account not found".to_string()))?;
+    let active = acct.status == AccountStatus::Active;
+    let status = if active { "active" } else { "lapsed" };
+    Ok(text_content(
+        json!({
+            "status": status,
+            "can_read": true,
+            "can_propose": active,
+            "paid_through_at": acct.paid_through_at,
+        })
+        .to_string(),
+    ))
+}
+
+// ── vault_info ────────────────────────────────────────────────────────────────
+
+/// Basic vault statistics so an agent can adapt (e.g. not propose 100 notes into
+/// a 3-note vault). All routing-visible; no decryption.
+pub async fn vault_info(db: &DbPool, account_id: &str) -> Result<Value, (i32, String)> {
+    let acct = accounts::get_by_id(db, account_id)
+        .await
+        .map_err(db_err)?
+        .ok_or((-32000, "account not found".to_string()))?;
+    let live = notes::list_for_account(db, account_id, false)
+        .await
+        .map_err(db_err)?;
+    let last_modified = live.iter().map(|n| n.updated_at.clone()).max();
+    let pending = proposals::list_for_account(db, account_id, Some(ProposalStatus::Pending))
+        .await
+        .map_err(db_err)?
+        .len();
+    // Embedding freshness: jobs still queued => catching up; none indexed and
+    // none queued => the feature isn't producing vectors for this account.
+    let indexed = embeddings::count(db, account_id).await.unwrap_or(0);
+    let queued = embedding_jobs::count_pending(db, account_id)
+        .await
+        .unwrap_or(0);
+    let embedding_status = if queued > 0 {
+        "catching_up"
+    } else if indexed > 0 {
+        "current"
+    } else {
+        "unavailable"
+    };
+    Ok(text_content(
+        json!({
+            "total_notes": live.len(),
+            "total_proposals_pending": pending,
+            "last_modified_at": last_modified,
+            "embedding_status": embedding_status,
+            "vault_created_at": acct.created_at,
+        })
+        .to_string(),
+    ))
+}
+
+// ── vault_get_types ───────────────────────────────────────────────────────────
+
+/// The note-type catalogue (built-ins + the account's custom `note-type` notes)
+/// with each type's frontmatter field shape, so an agent can see what to fill in
+/// before proposing a typed note.
+pub async fn vault_get_types(db: &DbPool, account_id: &str) -> Result<Value, (i32, String)> {
+    let registry = schema_validate::load_registry(db, account_id).await;
+    let builtin = schema_validate::builtin_registry();
+    let mut types: Vec<Value> = registry
+        .iter()
+        .map(|(type_id, schema)| {
+            let fields: Vec<Value> = schema
+                .fields
+                .iter()
+                .map(|f| {
+                    json!({
+                        "name": f.key,
+                        "type": field_kind_str(f),
+                        "required": f.required,
+                        "values": f.options,
+                    })
+                })
+                .collect();
+            json!({
+                "type_id": type_id,
+                "fields": fields,
+                "is_builtin": builtin.contains_key(type_id),
+            })
+        })
+        .collect();
+    // Stable order: a HashMap iterates arbitrarily; sort by type_id.
+    types.sort_by(|a, b| a["type_id"].as_str().cmp(&b["type_id"].as_str()));
+    Ok(text_content(json!({ "types": types }).to_string()))
+}
+
+/// Spec-facing string for a field kind (matches the type enum in the tool spec).
+fn field_kind_str(f: &schema_validate::Field) -> &'static str {
+    use schema_validate::FieldKind;
+    match f.kind {
+        FieldKind::Text => "string",
+        FieldKind::Integer => "integer",
+        FieldKind::Boolean => "boolean",
+        FieldKind::Date => "date",
+        FieldKind::Datetime => "datetime",
+        FieldKind::Enum => "enum",
+        FieldKind::Tags => "list[string]",
+        FieldKind::Ref => {
+            if f.multi {
+                "list[link]"
+            } else {
+                "link"
+            }
+        }
+    }
 }
 
 // ── read_note ────────────────────────────────────────────────────────────────
