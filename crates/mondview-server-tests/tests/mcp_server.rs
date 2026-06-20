@@ -927,6 +927,72 @@ async fn propose_edit_in_trusted_folder_auto_accepts() {
     assert_eq!(plaintext, b"revised body");
 }
 
+/// Regression: an auto-accepted edit must be visible on the next read. The
+/// accept appends a `replace_body` op AND must materialise a fresh snapshot, so
+/// read_note (which decrypts the latest snapshot) returns the new body — not
+/// the stale pre-edit one.
+///
+/// Ignored until the Wave 2 op-materialisation fix lands — it currently FAILS,
+/// proving the gap: accepting an edit writes only an op, never a snapshot, so
+/// reads return the stale body. Un-ignore when accept materialises a snapshot.
+#[ignore = "Wave 2: accept must materialise a snapshot before this passes"]
+#[tokio::test]
+async fn auto_accepted_edit_is_visible_on_read() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x2au8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+
+    let (note_id, _) = ctx
+        .insert_encrypted_note(&account_id, &content_key, "original")
+        .await;
+    mondview_db::notes::force_update_metadata(
+        &ctx.pool,
+        &note_id,
+        &account_id,
+        "2026-01-02T00:00:00Z",
+        &mondview_db::notes::MetadataPatch {
+            path: Some(Some("work/notes")),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    trust_folder(&ctx.pool, &account_id, "work/notes").await;
+
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(
+                40,
+                "tools/call",
+                json!({
+                    "name": "propose_note",
+                    "arguments": {"target_note_id": note_id, "body": "revised body"}
+                }),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["auto_accepted"], true);
+
+    // Read it back: the agent must see its own accepted edit.
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(
+                41,
+                "tools/call",
+                json!({"name": "read_note", "arguments": {"note_id": note_id}}),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["content"][0]["text"], "revised body");
+}
+
 #[tokio::test]
 async fn propose_in_untrusted_folder_stays_pending() {
     let ctx = TestCtx::new().await;
