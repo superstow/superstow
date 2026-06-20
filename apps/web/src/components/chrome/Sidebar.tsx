@@ -1,5 +1,15 @@
 import { A, useLocation, useNavigate } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createResource,
+  createSignal,
+  For,
+  type JSX,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { NoteRow } from "@/components/primitives/NoteRow";
@@ -19,7 +29,13 @@ import { displayNameFromPath } from "@/lib/notes/display-name";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import { defaultsForNewType } from "@/lib/notes/schemas";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
-import { buildProjectTree, type TreeFolder, type TreeNode } from "@/lib/notes/tree";
+import {
+  boundProjectIds,
+  buildNoteTree,
+  buildProjectTree,
+  type TreeFolder,
+  type TreeNode,
+} from "@/lib/notes/tree";
 import { validatePath } from "@/lib/notes/validate";
 import { getAccountSuffix } from "@/lib/session";
 
@@ -29,13 +45,6 @@ const DELETE_CONFIRM_TIMEOUT_MS = 5000;
 /** Shift+F10 or the ContextMenu key opens a row's menu. */
 function isMenuKey(e: KeyboardEvent): boolean {
   return e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
-}
-
-/** Pluralise a type label for its sidebar group heading. The built-in labels
- *  all pluralise with a trailing "s"; user-defined ids are lowercase tokens
- *  that read fine the same way. */
-function pluralise(label: string): string {
-  return /s$/i.test(label) ? `${label}es` : `${label}s`;
 }
 
 type Props = {
@@ -50,9 +59,10 @@ type MenuTarget =
 type OpenMenu = { target: MenuTarget; x: number; y: number };
 
 /**
- * Sidebar navigation — type-group based (Composers, Captures, Decisions,
- * Projects, References). The "To review" ReviewRow sits pinned above the
- * groups and shows the live pending-proposals count.
+ * Sidebar navigation — folders-first. Live notes render as their real folder
+ * tree (the default pivot) or grouped by project, with an optional type
+ * filter narrowing leaves in place. Composers keep their own pinned section,
+ * and the "To review" ReviewRow sits above with the live pending count.
  */
 export function Sidebar(props: Props) {
   const ui = useWorkspaceUi();
@@ -60,14 +70,6 @@ export function Sidebar(props: Props) {
   const liveNotes = store.liveNotes;
   const registry = createTypeRegistry();
   const [hydrated, setHydrated] = createSignal(false);
-
-  // Live-note groups, in sidebar order: the four built-ins first, then any
-  // user-defined types (alphabetical). Driven by the runtime registry so a
-  // newly-defined type surfaces here automatically. The heading is the type
-  // label pluralised.
-  const liveGroups = createMemo<ReadonlyArray<{ type: string; name: string }>>(() =>
-    registry.userFacingTypes().map((s) => ({ type: s.type, name: pluralise(s.label) })),
-  );
 
   onMount(() => {
     setHydrated(true);
@@ -129,7 +131,7 @@ export function Sidebar(props: Props) {
     });
   });
 
-  /* ─── Type-group data ─── */
+  /* ─── Type buckets (drives the pinned Composers section) ─── */
 
   // Single pass over the live notes, bucketed by type. Avoids a separate
   // O(n) filter per group; unknown/system types just get their own bucket.
@@ -147,11 +149,9 @@ export function Sidebar(props: Props) {
   });
   const notesOf = (type: NoteType): ReadonlyArray<NoteMetadata> => byType()[type] ?? [];
 
-  /* ─── Group collapse state (keyed by note type) ─── */
+  /* ─── Group collapse state (keyed by note type; Composers section) ─── */
 
-  const [collapsed, setCollapsed] = createSignal<ReadonlySet<NoteType>>(
-    new Set<NoteType>(["capture", "project", "reference"]),
-  );
+  const [collapsed, setCollapsed] = createSignal<ReadonlySet<NoteType>>(new Set<NoteType>());
 
   function toggleGroup(type: NoteType) {
     setCollapsed((prev) => {
@@ -162,10 +162,25 @@ export function Sidebar(props: Props) {
     });
   }
 
-  /* ─── Explorer pivot: group live notes by type (default) or by project ─── */
+  /* ─── Explorer pivot: real folder tree (default) or grouped by project ─── */
 
-  const [pivot, setPivot] = createSignal<"type" | "project">("type");
-  const projectTree = createMemo(() => buildProjectTree(liveNotes()));
+  const [pivot, setPivot] = createSignal<"folders" | "project">("folders");
+  // Optional type facet, applied to the live notes before either tree is built
+  // so empty folders fall away naturally. `null` means "all types".
+  const [typeFilter, setTypeFilter] = createSignal<NoteType | null>(null);
+  const filteredNotes = createMemo(() => {
+    const tf = typeFilter();
+    const notes = liveNotes();
+    return tf === null ? notes : notes.filter((n) => n.type === tf);
+  });
+  // Folder→project bindings drive the Project pivot and let the Folders pivot
+  // drop each folder's bound project note (it's represented by the folder).
+  const [bindings] = createResource(() => api.folders.projects.list(), { initialValue: [] });
+  const excludedProjectIds = createMemo(() => boundProjectIds(bindings()));
+  const folderTree = createMemo(() => buildNoteTree(filteredNotes(), excludedProjectIds()));
+  const projectTree = createMemo(() => buildProjectTree(filteredNotes(), bindings()));
+  // Resolve leaves against the full live set; filtered leaves are always a
+  // subset of it, so this is a safe superset for lookup.
   const notesById = createMemo(() => new Map(liveNotes().map((n) => [n.note_id, n])));
   // Collapse state for the project pivot, keyed by folder path (e.g. project:<id>).
   const [collapsedFolders, setCollapsedFolders] = createSignal<ReadonlySet<string>>(new Set());
@@ -354,6 +369,43 @@ export function Sidebar(props: Props) {
     ];
   }
 
+  // Both pivots render the same generic tree node; only the node list differs.
+  const renderTree = (nodes: ReadonlyArray<TreeNode>) => (
+    <For each={nodes}>
+      {(node) => (
+        <ProjectTreeNode
+          node={node}
+          notesById={notesById()}
+          collapsed={collapsedFolders()}
+          onToggleFolder={toggleFolder}
+          activeId={activeNoteId()}
+          editing={editing()}
+          onCommitRename={commitRename}
+          onCancelRename={() => setEditing(null)}
+          onOpenMenu={openMenu}
+        />
+      )}
+    </For>
+  );
+
+  // A pivot's tree, or an empty state. The empty copy is facet-aware: an active
+  // type filter that matches nothing reads differently from a genuinely empty
+  // pivot (the `emptyHint` differs per pivot).
+  const renderPivot = (nodes: ReadonlyArray<TreeNode>, emptyHint: JSX.Element) => (
+    <Show
+      when={nodes.length > 0}
+      fallback={
+        <p class="px-3 py-2 font-sans text-caption text-fg-tertiary italic">
+          <Show when={typeFilter()} fallback={emptyHint}>
+            No notes of that type.
+          </Show>
+        </p>
+      }
+    >
+      {renderTree(nodes)}
+    </Show>
+  );
+
   return (
     <aside
       class="w-[--sidebar-width] shrink-0 border-r border-hairline-2 bg-sidebar flex flex-col h-full"
@@ -493,58 +545,42 @@ export function Sidebar(props: Props) {
               </Show>
             </TypeGroup>
 
-            {/* ── Live notes: grouped by type or by project ── */}
-            <div class="flex gap-1 px-3 pb-1" role="tablist" aria-label="Group notes by">
-              <PivotTab label="Type" active={pivot() === "type"} onClick={() => setPivot("type")} />
-              <PivotTab
-                label="Project"
-                active={pivot() === "project"}
-                onClick={() => setPivot("project")}
-              />
+            {/* ── Live notes: real folder tree (default) or grouped by project ── */}
+            <div class="flex items-center gap-1 px-3 pb-1">
+              <div class="flex gap-1" role="tablist" aria-label="Group notes by">
+                <PivotTab
+                  label="Folders"
+                  active={pivot() === "folders"}
+                  onClick={() => setPivot("folders")}
+                />
+                <PivotTab
+                  label="Project"
+                  active={pivot() === "project"}
+                  onClick={() => setPivot("project")}
+                />
+              </div>
+              <div class="ml-auto">
+                <TypeFilter
+                  types={registry.userFacingTypes()}
+                  value={typeFilter()}
+                  onChange={setTypeFilter}
+                />
+              </div>
             </div>
             <Show
               when={pivot() === "project"}
-              fallback={
-                <For each={liveGroups()}>
-                  {(group) => (
-                    <TypeGroup
-                      name={group.name}
-                      count={notesOf(group.type).length}
-                      open={!collapsed().has(group.type)}
-                      onToggle={() => toggleGroup(group.type)}
-                    >
-                      <For each={notesOf(group.type)}>
-                        {(note) => (
-                          <NoteListItem
-                            note={note}
-                            activeId={activeNoteId()}
-                            editing={editing()}
-                            onCommitRename={commitRename}
-                            onCancelRename={() => setEditing(null)}
-                            onOpenMenu={openMenu}
-                          />
-                        )}
-                      </For>
-                    </TypeGroup>
-                  )}
-                </For>
-              }
+              fallback={renderPivot(
+                folderTree().live,
+                <>
+                  No folders yet. Give a note a path like{" "}
+                  <span class="font-mono">captures/inbox</span> to file it into a folder.
+                </>,
+              )}
             >
-              <For each={projectTree().live}>
-                {(node) => (
-                  <ProjectTreeNode
-                    node={node}
-                    notesById={notesById()}
-                    collapsed={collapsedFolders()}
-                    onToggleFolder={toggleFolder}
-                    activeId={activeNoteId()}
-                    editing={editing()}
-                    onCommitRename={commitRename}
-                    onCancelRename={() => setEditing(null)}
-                    onOpenMenu={openMenu}
-                  />
-                )}
-              </For>
+              {renderPivot(
+                projectTree().live,
+                <>No projects yet. Promote a folder to a project in Settings.</>,
+              )}
             </Show>
           </Show>
         </Show>
@@ -612,7 +648,7 @@ function NoteRowItem(props: NoteRowItemProps) {
   );
 }
 
-/* ─── Pivot tab (Type | Project) ─── */
+/* ─── Pivot tab (Folders | Project) ─── */
 
 function PivotTab(props: { label: string; active: boolean; onClick: () => void }) {
   return (
@@ -628,7 +664,40 @@ function PivotTab(props: { label: string; active: boolean; onClick: () => void }
   );
 }
 
-/* ─── Project-pivot tree node (folder → TypeGroup, leaf → NoteListItem) ─── */
+/* ─── Project status badge (active | paused | done | abandoned) ─── */
+
+function StatusBadge(props: { status: string }) {
+  return (
+    <span class="font-mono text-[9px] uppercase tracking-[0.06em] px-1 py-px rounded-sm bg-surface-2 text-fg-tertiary shrink-0">
+      {props.status}
+    </span>
+  );
+}
+
+/* ─── Type facet: narrows the active tree's leaves to one note type ─── */
+
+function TypeFilter(props: {
+  types: ReadonlyArray<{ type: string; label: string }>;
+  value: NoteType | null;
+  onChange: (value: NoteType | null) => void;
+}) {
+  return (
+    <select
+      aria-label="Filter by type"
+      value={props.value ?? ""}
+      onChange={(e) => {
+        const v = e.currentTarget.value;
+        props.onChange(v === "" ? null : (v as NoteType));
+      }}
+      class="font-sans text-caption px-1 py-0.5 rounded-sm border border-hairline-2 bg-transparent text-fg-tertiary cursor-pointer focus-ring outline-none"
+    >
+      <option value="">All types</option>
+      <For each={props.types}>{(t) => <option value={t.type}>{t.label}</option>}</For>
+    </select>
+  );
+}
+
+/* ─── Tree node, shared by both pivots (folder → TypeGroup, leaf → NoteListItem) ─── */
 
 type ProjectTreeNodeProps = {
   node: TreeNode;
@@ -665,16 +734,28 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
         </Show>
       }
     >
-      {(f) => (
-        <TypeGroup
-          name={f().name}
-          count={f().children.filter((c) => c.kind === "note").length}
-          open={!props.collapsed.has(f().path)}
-          onToggle={() => props.onToggleFolder(f().path)}
-        >
-          <For each={f().children}>{(child) => <ProjectTreeNode {...props} node={child} />}</For>
-        </TypeGroup>
-      )}
+      {(f) => {
+        // A project folder's path is `project:<id>`; surface that project's
+        // lifecycle status as a badge. Real folders (Folders pivot) have no
+        // such prefix, so they get no badge.
+        const status = (): string | null => {
+          if (!f().path.startsWith("project:")) return null;
+          const note = props.notesById.get(f().path.slice("project:".length));
+          const s = note?.frontmatter.status;
+          return typeof s === "string" && s.length > 0 ? s : null;
+        };
+        return (
+          <TypeGroup
+            name={f().name}
+            count={f().children.filter((c) => c.kind === "note").length}
+            accessory={<Show when={status()}>{(s) => <StatusBadge status={s()} />}</Show>}
+            open={!props.collapsed.has(f().path)}
+            onToggle={() => props.onToggleFolder(f().path)}
+          >
+            <For each={f().children}>{(child) => <ProjectTreeNode {...props} node={child} />}</For>
+          </TypeGroup>
+        );
+      }}
     </Show>
   );
 }

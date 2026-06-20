@@ -6,6 +6,8 @@ type TypeGroupProps = {
   open?: boolean;
   onToggle?: () => void;
   onAdd?: () => void;
+  /** Small element shown after the name (e.g. a project status badge). */
+  accessory?: JSX.Element;
   children?: JSX.Element;
   class?: string;
 };
@@ -28,9 +30,11 @@ export function TypeGroup(props: TypeGroupProps) {
               .join(" ")}
             aria-hidden="true"
           />
-          <span class="flex-1 font-mono text-[10.5px] text-fg-tertiary tracking-[0.08em] uppercase">
+          <span class="font-mono text-[10.5px] text-fg-tertiary tracking-[0.08em] uppercase">
             {props.name}
           </span>
+          <Show when={props.accessory}>{props.accessory}</Show>
+          <span class="flex-1" />
           <span class="font-mono text-[10.5px] text-fg-tertiary">{props.count}</span>
         </button>
         <Show when={props.onAdd}>

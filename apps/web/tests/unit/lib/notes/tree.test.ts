@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { NoteMetadata } from "@/lib/api/types";
 import {
+  boundProjectIds,
   buildNoteTree,
   buildProjectTree,
   type TreeFolder,
@@ -43,7 +44,7 @@ describe("buildNoteTree", () => {
 
     const captures = asFolder(live[0]);
     expect(captures.children).toHaveLength(1);
-    expect(captures.children[0]!.kind).toBe("note");
+    expect(captures.children[0]?.kind).toBe("note");
   });
 
   it("collects path-less notes into an Unfiled bucket at the end", () => {
@@ -70,11 +71,11 @@ describe("buildNoteTree", () => {
     ]);
     const captures = asFolder(live[0]);
     expect(captures.children).toHaveLength(1);
-    const leaf = captures.children[0]!;
-    if (leaf.kind !== "note") throw new Error("expected note");
+    const leaf = captures.children[0];
+    if (!leaf || leaf.kind !== "note") throw new Error("expected note");
     expect(leaf.note_id).toBe("alive");
     expect(trash).toHaveLength(1);
-    expect(trash[0]!.note_id).toBe("dead");
+    expect(trash[0]?.note_id).toBe("dead");
   });
 
   it("sorts folders alphabetically (case-insensitive) within each level", () => {
@@ -95,7 +96,7 @@ describe("buildNoteTree", () => {
     const b = asFolder(a.children[0]);
     expect(b.name).toBe("b");
     const c = asFolder(b.children[0]);
-    expect(c.children[0]!.kind).toBe("note");
+    expect(c.children[0]?.kind).toBe("note");
   });
 });
 
@@ -148,5 +149,76 @@ describe("buildProjectTree", () => {
     };
     live.forEach(walk);
     expect(ids).toEqual(new Set(["project:a", "project:b"]));
+  });
+
+  it("groups members by folder→project binding (longest-prefix)", () => {
+    const { live } = buildProjectTree(
+      [
+        note({ note_id: "p-team", type: "project", path: "team" }),
+        note({ note_id: "p-beta", type: "project", path: "team/beta" }),
+        note({ note_id: "n1", type: "capture", path: "team/specs/x" }),
+        note({ note_id: "n2", type: "capture", path: "team/beta/y" }),
+        note({ note_id: "n3", type: "capture", path: "other/z" }), // no binding
+      ],
+      [
+        { folder_path: "team", project_note_id: "p-team" },
+        { folder_path: "team/beta", project_note_id: "p-beta" },
+      ],
+    );
+
+    const team = asFolder(live.find((n) => n.kind === "folder" && n.path === "project:p-team"));
+    const teamIds = team.children.filter((c) => c.kind === "note").map((c) => c.note_id);
+    expect(teamIds).toContain("n1"); // team/specs/x → team
+    expect(teamIds).not.toContain("n2"); // team/beta/y → the deeper binding
+
+    const beta = asFolder(live.find((n) => n.kind === "folder" && n.path === "project:p-beta"));
+    const betaIds = beta.children.filter((c) => c.kind === "note").map((c) => c.note_id);
+    expect(betaIds).toContain("n2");
+
+    const unassigned = asFolder(live.find((n) => n.kind === "folder" && n.name === UNASSIGNED));
+    expect(unassigned.children.map((c) => (c.kind === "note" ? c.note_id : ""))).toContain("n3");
+  });
+
+  it("lets an explicit frontmatter.project override the folder binding", () => {
+    const { live } = buildProjectTree(
+      [
+        note({ note_id: "p-team", type: "project", path: "team" }),
+        note({ note_id: "p-work", type: "project", path: "work" }),
+        // Lives under team/ but is explicitly about the work project.
+        note({
+          note_id: "n1",
+          type: "capture",
+          path: "team/x",
+          frontmatter: { project: "p-work" },
+        }),
+      ],
+      [{ folder_path: "team", project_note_id: "p-team" }],
+    );
+    const work = asFolder(live.find((n) => n.kind === "folder" && n.path === "project:p-work"));
+    expect(work.children.filter((c) => c.kind === "note").map((c) => c.note_id)).toContain("n1");
+    const team = asFolder(live.find((n) => n.kind === "folder" && n.path === "project:p-team"));
+    expect(team.children.filter((c) => c.kind === "note").map((c) => c.note_id)).not.toContain(
+      "n1",
+    );
+  });
+});
+
+describe("buildNoteTree exclusion", () => {
+  it("omits a folder's bound project note from the folder tree", () => {
+    const bindings = [{ folder_path: "team", project_note_id: "p-team" }];
+    const { live } = buildNoteTree(
+      [
+        note({ note_id: "p-team", type: "project", path: "team" }), // the project note
+        note({ note_id: "n1", type: "capture", path: "team/a" }),
+      ],
+      boundProjectIds(bindings),
+    );
+    // The folder `team` exists for its member, but the project note "team" is
+    // not a stray top-level leaf beside it.
+    const topLevelLeafIds = live
+      .filter((n) => n.kind === "note")
+      .map((n) => (n.kind === "note" ? n.note_id : ""));
+    expect(topLevelLeafIds).not.toContain("p-team");
+    expect(live.some((n) => n.kind === "folder" && n.name === "team")).toBe(true);
   });
 });

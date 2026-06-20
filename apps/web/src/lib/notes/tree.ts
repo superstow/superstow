@@ -1,4 +1,4 @@
-import type { NoteMetadata } from "@/lib/api/types";
+import type { FolderProject, NoteMetadata } from "@/lib/api/types";
 import { noteDisplayName } from "@/lib/notes/display-name";
 
 /**
@@ -53,7 +53,15 @@ export type BuildNoteTreeResult = {
  * (`deleted_at !== null`) are pulled out of the main tree into a
  * separate Trash bucket — the sidebar renders that as a pseudo-folder.
  */
-export function buildNoteTree(notes: ReadonlyArray<NoteMetadata>): BuildNoteTreeResult {
+export function buildNoteTree(
+  notes: ReadonlyArray<NoteMetadata>,
+  /**
+   * Note ids to omit from the folder tree. Used to drop a folder's bound
+   * project note — the folder already represents the project, so the project
+   * note shouldn't also appear as a stray leaf beside it.
+   */
+  excludeNoteIds?: ReadonlySet<string>,
+): BuildNoteTreeResult {
   const root = newFolderShell("", "");
   const unfiled = newFolderShell(UNFILED, UNFILED);
   const trashLeaves: TreeLeaf[] = [];
@@ -64,6 +72,7 @@ export function buildNoteTree(notes: ReadonlyArray<NoteMetadata>): BuildNoteTree
       trashLeaves.push(makeLeaf(note));
       continue;
     }
+    if (excludeNoteIds?.has(note.note_id)) continue;
     if (note.type === "composer") {
       composerLeaves.push(makeLeaf(note));
       continue;
@@ -74,8 +83,9 @@ export function buildNoteTree(notes: ReadonlyArray<NoteMetadata>): BuildNoteTree
       continue;
     }
     let cursor = root;
-    for (let i = 0; i < segments.length - 1; i++) {
-      cursor = ensureFolder(cursor, segments[i]!);
+    // All segments but the last are folders; the last names the leaf.
+    for (const segment of segments.slice(0, -1)) {
+      cursor = ensureFolder(cursor, segment);
     }
     addLeaf(cursor, note);
   }
@@ -117,12 +127,19 @@ export const UNASSIGNED = "Unassigned";
 
 /**
  * Build a project-grouped tree: one folder per `type: project` note (nesting a
- * project under its `parent` project), with member notes (those whose
- * `frontmatter.project` points at it) as leaves, plus the project note itself
- * so it stays openable. Notes with no/unknown project land in "Unassigned".
- * Composer + trash are split out exactly as `buildNoteTree` does. Pure.
+ * project under its `parent` project), with member notes as leaves, plus the
+ * project note itself so it stays openable. Notes with no project land in
+ * "Unassigned". Composer + trash are split out exactly as `buildNoteTree` does.
+ *
+ * A note's project is resolved by {@link effectiveProjectId}: an explicit
+ * `frontmatter.project` wins; otherwise the longest-prefix folder→project
+ * `bindings` apply ("top folder is the project by default"); otherwise none.
+ * Pure.
  */
-export function buildProjectTree(notes: ReadonlyArray<NoteMetadata>): BuildNoteTreeResult {
+export function buildProjectTree(
+  notes: ReadonlyArray<NoteMetadata>,
+  bindings: ReadonlyArray<FolderProject> = [],
+): BuildNoteTreeResult {
   const trashLeaves: TreeLeaf[] = [];
   const composerLeaves: TreeLeaf[] = [];
   const projectNotes = new Map<string, NoteMetadata>();
@@ -143,8 +160,8 @@ export function buildProjectTree(notes: ReadonlyArray<NoteMetadata>): BuildNoteT
   }
 
   for (const note of nonProject) {
-    const pid = typeof note.frontmatter.project === "string" ? note.frontmatter.project : "";
-    if (pid && projectNotes.has(pid)) {
+    const pid = effectiveProjectId(note, projectNotes, bindings);
+    if (pid) {
       pushInto(membersByProject, pid, makeLeaf(note));
     } else {
       unassigned.push(makeLeaf(note));
@@ -202,6 +219,55 @@ export function buildProjectTree(notes: ReadonlyArray<NoteMetadata>): BuildNoteT
     composers: [...composerLeaves].sort(byNameAlpha),
     trash: [...trashLeaves].sort(byNameAlpha),
   };
+}
+
+/**
+ * The project a note belongs to: an explicit, valid `frontmatter.project` wins;
+ * otherwise the longest-prefix folder→project binding applies; otherwise null.
+ * A resolved id must point at a known `type: project` note (a dangling ref or a
+ * binding to a since-deleted project resolves to null → Unassigned).
+ */
+export function effectiveProjectId(
+  note: NoteMetadata,
+  projectNotes: ReadonlyMap<string, NoteMetadata>,
+  bindings: ReadonlyArray<FolderProject>,
+): string | null {
+  const explicit = typeof note.frontmatter.project === "string" ? note.frontmatter.project : "";
+  if (explicit && projectNotes.has(explicit)) return explicit;
+  const bound = longestPrefixBinding(note.path, bindings);
+  if (bound && projectNotes.has(bound)) return bound;
+  return null;
+}
+
+/**
+ * The project id bound to the longest folder prefix of `path`, or null. A
+ * binding folder `f` covers `path` when `path === f` or `path` starts with `f`
+ * followed by a `/` (so `team` covers `team/x` but not `teamwork/x`); among
+ * matches the deepest folder wins (`team/beta` over `team`). Mirrors the
+ * server-side resolver.
+ */
+export function longestPrefixBinding(
+  path: string | null,
+  bindings: ReadonlyArray<FolderProject>,
+): string | null {
+  if (!path) return null;
+  let best: FolderProject | null = null;
+  for (const binding of bindings) {
+    const f = binding.folder_path;
+    const matches = path === f || (path.startsWith(f) && path[f.length] === "/");
+    if (!matches) continue;
+    if (best === null || f.length > best.folder_path.length) best = binding;
+  }
+  return best ? best.project_note_id : null;
+}
+
+/**
+ * The set of note ids that are a folder's bound project — to exclude from the
+ * folder tree (the folder represents the project, so the project note
+ * shouldn't also appear as a stray leaf beside it).
+ */
+export function boundProjectIds(bindings: ReadonlyArray<FolderProject>): ReadonlySet<string> {
+  return new Set(bindings.map((b) => b.project_note_id));
 }
 
 /* ─────────────────────── Internals ─────────────────────── */

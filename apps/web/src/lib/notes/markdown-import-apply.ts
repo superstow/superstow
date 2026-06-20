@@ -22,8 +22,19 @@ export type ImportApplyDeps = {
   ) => Promise<void>;
   /** Mint a note id (injected for deterministic tests). */
   readonly mintNoteId: () => string;
+  /**
+   * Bind a folder to a project note (folderPath -> project note id). Providing
+   * this opts the import into auto-promotion: each top-level folder becomes a
+   * project. Omit it (e.g. a pure round-trip) to import notes only.
+   */
+  readonly createBinding?: (folderPath: string, projectNoteId: string) => Promise<void>;
   /** sourcePath -> existing note id, from a prior export manifest. */
   readonly manifest?: ReadonlyMap<string, string>;
+  /**
+   * Folder paths already bound to a project (from a prior import). Auto-promote
+   * leaves these alone so a re-import doesn't mint duplicate projects.
+   */
+  readonly existingProjectFolders?: ReadonlySet<string>;
 };
 
 export type ImportResult = {
@@ -31,8 +42,24 @@ export type ImportResult = {
   readonly skipped: number;
   readonly failed: number;
   readonly refsResolved: number;
+  /** Top-level folders promoted to projects this run. */
+  readonly projectsCreated: number;
   readonly failures: ReadonlyArray<{ path: string; message: string }>;
 };
+
+/**
+ * Unique top-level folder segments across the plan's note paths. A path with no
+ * slash is a root file (e.g. `AGENTS`), not a folder, so it's excluded — only
+ * real folders become projects.
+ */
+function topLevelFolders(plan: ImportPlan): string[] {
+  const set = new Set<string>();
+  for (const note of plan.notes) {
+    const slash = note.path.indexOf("/");
+    if (slash > 0) set.add(note.path.slice(0, slash));
+  }
+  return [...set].sort();
+}
 
 /** Resolve a planned note's pending refs to id values against the name map. */
 function resolveRefs(
@@ -96,7 +123,38 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     }
   }
 
-  return { created, skipped, failed, refsResolved, failures };
+  // Phase 3 (best-effort, opt-in): promote each top-level folder to a project —
+  // a `type: project` note plus a folder→project binding. Membership stays
+  // derived from the binding (longest-prefix); we never write `project` into
+  // each imported note. Idempotent: a folder already bound is left untouched.
+  // Skipped entirely when no `createBinding` is provided (e.g. a round-trip).
+  let projectsCreated = 0;
+  const createBinding = deps.createBinding;
+  if (createBinding) {
+    for (const folder of topLevelFolders(plan)) {
+      if (deps.existingProjectFolders?.has(folder)) continue;
+      const projectId = deps.mintNoteId();
+      // No rollback: if createBinding fails after the note is created, an empty
+      // project note is left behind (counted as a failure). It's harmless — the
+      // user's next manual promote of the folder binds to a fresh project — and
+      // bounded by the distinct top-level folder count, so no runaway.
+      try {
+        await deps.createNote({ noteId: projectId, type: "project", body: "" });
+        await deps.updateMetadata(projectId, {
+          path: folder,
+          type: "project",
+          frontmatter: { type: "project", status: "active" },
+        });
+        await createBinding(folder, projectId);
+        projectsCreated++;
+      } catch (err) {
+        failed++;
+        failures.push({ path: folder, message: errorMessage(err) });
+      }
+    }
+  }
+
+  return { created, skipped, failed, refsResolved, projectsCreated, failures };
 }
 
 function errorMessage(err: unknown): string {

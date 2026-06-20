@@ -1,8 +1,9 @@
 /**
- * Integration test for the type-grouped note-explorer sidebar (v6.1).
+ * Integration test for the folders-first note-explorer sidebar.
  * Renders against the seeded mock account and verifies the "To review"
- * row, type-group rendering, navigation, active-row highlighting, and the
- * composer create/rename/delete flows.
+ * row, the default folder tree, folder collapse, the type facet, the
+ * Project pivot, navigation, active-row highlighting, and the composer
+ * create/rename/delete flows.
  */
 
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
@@ -47,15 +48,19 @@ function rowButton(label: string): HTMLButtonElement {
 }
 
 describe("Sidebar", () => {
-  it("renders the five type groups with their counts", async () => {
+  it("defaults to the Folders pivot and renders the real folder tree", async () => {
     renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("Decisions")).toBeInTheDocument(), {
+    // Top-level folders derived from the seed note paths.
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
       timeout: 3000,
     });
+    expect(screen.getByText("captures")).toBeInTheDocument();
+    expect(screen.getByText("projects")).toBeInTheDocument();
+    // Folders are expanded by default → leaves are visible without a click.
+    expect(screen.getByText("mock-layer")).toBeInTheDocument();
+    expect(screen.getByText("2026-05-16")).toBeInTheDocument();
+    // Composers keeps its own pinned section.
     expect(screen.getByText("Composers")).toBeInTheDocument();
-    expect(screen.getByText("Captures")).toBeInTheDocument();
-    expect(screen.getByText("Projects")).toBeInTheDocument();
-    expect(screen.getByText("References")).toBeInTheDocument();
   });
 
   it("renders the To review row with the pending count", async () => {
@@ -65,16 +70,70 @@ describe("Sidebar", () => {
     });
   });
 
-  it("shows decision notes (group open by default) and expands captures on click", async () => {
+  it("collapses a folder on click, hiding its notes, then re-expands", async () => {
     renderAt("/welcome", () => <Sidebar />);
-    // Decisions is open by default → mock-layer visible.
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
       timeout: 3000,
     });
-    // Captures is collapsed by default → expand it to reveal the capture.
-    expect(screen.queryByText("2026-05-16")).toBeNull();
-    fireEvent.click(screen.getByText("Captures"));
-    await waitFor(() => expect(screen.getByText("2026-05-16")).toBeInTheDocument());
+    // Collapse the decisions folder → its leaf disappears.
+    fireEvent.click(screen.getByText("decisions"));
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull());
+    // Re-expand → it returns.
+    fireEvent.click(screen.getByText("decisions"));
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+  });
+
+  it("narrows the tree to one note type via the type facet", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("2026-05-16")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    // Filter to decisions only → the capture and its folder fall away.
+    fireEvent.change(screen.getByLabelText("Filter by type"), {
+      target: { value: "decision" },
+    });
+    await waitFor(() => expect(screen.queryByText("2026-05-16")).toBeNull());
+    expect(screen.queryByText("captures")).toBeNull();
+    expect(screen.getByText("mock-layer")).toBeInTheDocument();
+  });
+
+  it("switches to the Project pivot and groups unassigned notes", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Project" }));
+    // Notes without a project ref collect under the Unassigned bucket.
+    await waitFor(() => expect(screen.getByText("Unassigned")).toBeInTheDocument());
+  });
+
+  it("groups notes under a bound project and shows its status badge", async () => {
+    // Promote the captures folder to the seeded project note (Mondview MVP).
+    await api.folders.projects.upsert("captures", "note-003");
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Project" }));
+    // The project folder is named from the project note's path (it appears both
+    // as the folder header and as its own openable leaf); its member capture
+    // now lands under it, and its lifecycle status shows as a badge.
+    await waitFor(() => expect(screen.getAllByText("mondview-mvp").length).toBeGreaterThan(0));
+    expect(screen.getByText("active")).toBeInTheDocument();
+    expect(screen.getByText("2026-05-16")).toBeInTheDocument();
+  });
+
+  it("shows an empty state in the Project pivot when a type filter matches nothing", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Project" }));
+    // The seed has no reference notes → the project tree is empty under the filter.
+    fireEvent.change(screen.getByLabelText("Filter by type"), {
+      target: { value: "reference" },
+    });
+    await waitFor(() => expect(screen.getByText("No notes of that type.")).toBeInTheDocument());
   });
 
   it("navigates to /notes/[id] when a note row is clicked", async () => {
