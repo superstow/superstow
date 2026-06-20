@@ -930,6 +930,9 @@ async fn pairing_rate_limit_is_configurable_and_enforced() {
         )
         .await;
     assert_eq!(body["error"]["code"], -32002);
+    // The error carries a structured retry hint so the agent can back off.
+    assert_eq!(body["error"]["data"]["scope"], "minute");
+    assert_eq!(body["error"]["data"]["retry_after_seconds"], 60);
 }
 
 #[tokio::test]
@@ -948,6 +951,78 @@ async fn pairing_rate_limit_rejects_out_of_bounds() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn propose_refuses_on_a_lapsed_account() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x37u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    mondview_db::accounts::set_status(&ctx.pool, &account_id, mondview_db::AccountStatus::Lapsed)
+        .await
+        .unwrap();
+
+    let out = call_tool(&ctx, &bearer, "propose_note", json!({"body": "x"})).await;
+    assert_eq!(out["isError"], true);
+    assert_eq!(tool_json(&out)["error_code"], "account_lapsed");
+}
+
+#[tokio::test]
+async fn propose_rejects_an_oversized_body() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x38u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let big = "a".repeat(1_048_577); // 1 MiB + 1
+    let out = call_tool(&ctx, &bearer, "propose_note", json!({"body": big})).await;
+    assert_eq!(out["isError"], true);
+    assert_eq!(tool_json(&out)["error_code"], "body_too_large");
+}
+
+#[tokio::test]
+async fn list_notes_orders_and_limits() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x39u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    // Three notes with distinct updated_at so ordering is deterministic.
+    for (i, ts) in [
+        ("a", "2026-01-01T00:00:00Z"),
+        ("b", "2026-02-01T00:00:00Z"),
+        ("c", "2026-03-01T00:00:00Z"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let note = NoteRow {
+            note_id: format!("n-{i}"),
+            account_id: account_id.clone(),
+            note_type: NoteType::capture(),
+            title_ciphertext: "x".into(),
+            path: Some(ts.0.to_string()),
+            frontmatter: "{}".into(),
+            structure: None,
+            created_at: ts.1.to_string(),
+            updated_at: ts.1.to_string(),
+            deleted_at: None,
+        };
+        mondview_db::notes::insert(&ctx.pool, &note).await.unwrap();
+    }
+
+    // updated_at asc, limit 2 → the two oldest, oldest first.
+    let out = call_tool(
+        &ctx,
+        &bearer,
+        "list_notes",
+        json!({"order_by": "updated_at", "order_direction": "asc", "limit": 2}),
+    )
+    .await;
+    let rows: Vec<Value> =
+        serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["note_id"], "n-0");
+    assert_eq!(rows[1]["note_id"], "n-1");
 }
 
 #[tokio::test]

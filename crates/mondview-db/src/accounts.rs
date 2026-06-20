@@ -80,6 +80,21 @@ pub async fn touch_last_login(pool: &DbPool, account_id: &str, when: &str) -> Re
     Ok(())
 }
 
+/// Set an account's lifecycle status (active/lapsed/closed). Used by billing
+/// reconciliation; also lets tests exercise the lapsed-account paths.
+pub async fn set_status(
+    pool: &DbPool,
+    account_id: &str,
+    status: crate::types::AccountStatus,
+) -> Result<(), DbError> {
+    sqlx::query("UPDATE accounts SET status = ? WHERE account_id = ?")
+        .bind(status)
+        .bind(account_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

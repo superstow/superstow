@@ -107,6 +107,13 @@ pub struct NoteFilter<'a> {
     /// Reverse lookup: notes whose ref fields point at this note id (the
     /// "Referenced by" surface).
     pub referenced_by: Option<&'a str>,
+    /// Sort column: `updated_at` (default) or `created_at`. Anything else falls
+    /// back to `updated_at` — `title` is encrypted, so it isn't server-sortable.
+    pub order_by: Option<&'a str>,
+    /// `asc` or `desc` (default `desc`).
+    pub order_direction: Option<&'a str>,
+    /// Cap on rows returned (omit for all).
+    pub limit: Option<i64>,
 }
 
 /// List notes for an account under a composed [`NoteFilter`]. All filters are
@@ -164,7 +171,20 @@ pub async fn list_filtered(
              OR EXISTS (SELECT 1 FROM json_each(frontmatter, '$.related') WHERE value = ?))"
         ));
     }
-    sql.push_str(" ORDER BY updated_at DESC");
+    // Sort column + direction are whitelisted to fixed literals (never user
+    // text), so they're safe to format into the SQL; `limit` is bound.
+    let col = match f.order_by {
+        Some("created_at") => "created_at",
+        _ => "updated_at",
+    };
+    let dir = match f.order_direction {
+        Some("asc") | Some("ASC") => "ASC",
+        _ => "DESC",
+    };
+    sql.push_str(&format!(" ORDER BY {col} {dir}"));
+    if f.limit.is_some_and(|n| n > 0) {
+        sql.push_str(" LIMIT ?");
+    }
 
     // Binds must follow clause order exactly.
     let mut q = sqlx::query_as::<_, NoteRow>(&sql).bind(account_id);
@@ -192,6 +212,9 @@ pub async fn list_filtered(
             q = q.bind(target.to_string());
         }
         q = q.bind(target.to_string());
+    }
+    if let Some(n) = f.limit.filter(|n| *n > 0) {
+        q = q.bind(n);
     }
     let rows = q.fetch_all(pool).await?;
     Ok(rows)

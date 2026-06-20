@@ -109,6 +109,27 @@ fn jrpc_err(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
+/// The window the per-minute limiter enforces, also reported to the agent.
+const RATE_LIMIT_WINDOW_SECONDS: i64 = 60;
+
+/// Rate-limit JSON-RPC error with structured `data` (scope + retry hint) so an
+/// agent can back off intelligently. The HTTP transport also sets `Retry-After`.
+fn jrpc_rate_limited(id: &Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": -32002,
+            "message": "rate limit exceeded",
+            "data": {
+                "error": "rate_limit_exceeded",
+                "scope": "minute",
+                "retry_after_seconds": RATE_LIMIT_WINDOW_SECONDS
+            }
+        }
+    })
+}
+
 /// The `initialize` result, shared by the HTTP and stdio transports.
 fn initialize_result() -> Value {
     json!({
@@ -176,7 +197,7 @@ async fn respond(
                     .rate_limiter
                     .check_and_record(&a.pairing_id, a.rate_limit_per_minute)
                 {
-                    jrpc_err(&id, -32002, "rate limit exceeded")
+                    jrpc_rate_limited(&id)
                 } else {
                     dispatch(state, a, method, &params, &id).await
                 }
@@ -302,7 +323,7 @@ async fn mcp_handler(
                     .rate_limiter
                     .check_and_record(&auth.pairing_id, auth.rate_limit_per_minute)
                 {
-                    jrpc_err(&id, -32002, "rate limit exceeded")
+                    jrpc_rate_limited(&id)
                 } else {
                     dispatch(&state, &auth, method, &params, &id).await
                 }
@@ -311,7 +332,20 @@ async fn mcp_handler(
         _ => jrpc_err(&id, -32601, "method not found"),
     };
 
-    (StatusCode::OK, Json(response))
+    // A rate-limited response carries Retry-After so a well-behaved client backs
+    // off; everything else is a plain 200 with the JSON-RPC body.
+    let mut out = HeaderMap::new();
+    if response
+        .get("error")
+        .and_then(|e| e.get("code"))
+        .and_then(Value::as_i64)
+        == Some(-32002)
+    {
+        if let Ok(v) = RATE_LIMIT_WINDOW_SECONDS.to_string().parse() {
+            out.insert(header::RETRY_AFTER, v);
+        }
+    }
+    (StatusCode::OK, out, Json(response))
 }
 
 async fn dispatch(
@@ -443,6 +477,18 @@ fn tools_schema() -> Value {
                     "referenced_by": {
                         "type": "string",
                         "description": "Only notes whose ref fields (project, parent, supersedes, or related) point at this note id."
+                    },
+                    "order_by": {
+                        "type": "string",
+                        "description": "Sort column: 'updated_at' (default) or 'created_at'. (Titles are encrypted, so not server-sortable.)"
+                    },
+                    "order_direction": {
+                        "type": "string",
+                        "description": "'desc' (default) or 'asc'."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Max notes to return."
                     }
                 }
             }

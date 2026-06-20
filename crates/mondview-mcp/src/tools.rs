@@ -114,6 +114,12 @@ pub async fn list_notes(
             status: str_arg("status"),
             tags: &tags,
             referenced_by: str_arg("referenced_by"),
+            order_by: str_arg("order_by"),
+            order_direction: str_arg("order_direction"),
+            limit: args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .filter(|n| *n > 0),
         },
     )
     .await
@@ -581,13 +587,31 @@ pub async fn propose_note(
     // arrives as PLAINTEXT and is sealed here under the proposal AD. This also
     // lets a trusted-folder auto-accept re-seal the same plaintext into the
     // committed snapshot/op AD without the body ever resting as plaintext.
+    // Propose-* refuse on a non-active (lapsed) account — writes won't succeed,
+    // so fail fast with a named error instead of queuing an unservable proposal.
+    let acct = accounts::get_by_id(db, account_id)
+        .await
+        .map_err(db_err)?
+        .ok_or((-32000, "account not found".to_string()))?;
+    if acct.status != AccountStatus::Active {
+        return Ok(error_content_named(
+            "account_lapsed",
+            "account is not active; proposals are read-only until it is renewed",
+            None,
+        ));
+    }
+
     let body = args
         .get("body")
         .and_then(|v| v.as_str())
         .ok_or((-32602i32, "missing required argument: body".to_string()))?;
 
     if body.len() > MAX_PROPOSAL_BODY_BYTES {
-        return Err((-32602, "body exceeds 1 MiB limit".to_string()));
+        return Ok(error_content_named(
+            "body_too_large",
+            "body exceeds the 1 MiB limit",
+            Some(json!({ "limit_bytes": MAX_PROPOSAL_BODY_BYTES })),
+        ));
     }
 
     let target_note_id = args
