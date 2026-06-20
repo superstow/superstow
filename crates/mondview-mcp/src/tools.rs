@@ -5,9 +5,9 @@
 use std::sync::Arc;
 
 use mondview_db::{
-    accounts, embedding_jobs, embeddings, events, folder_settings, notes, notes::NoteRow,
-    ops::OpRow, proposals, proposals::ProposalRow, snapshots, snapshots::SnapshotRow,
-    AccountStatus, DbPool, NoteType, ProposalStatus,
+    accounts, embedding_jobs, embeddings, events, folder_settings, notes, notes::NoteFilter,
+    notes::NoteRow, ops::OpRow, proposals, proposals::ProposalRow, snapshots,
+    snapshots::SnapshotRow, AccountStatus, DbPool, NoteType, ProposalStatus,
 };
 use mondview_embeddings::EmbeddingWorker;
 use serde_json::{json, Value};
@@ -44,37 +44,44 @@ pub async fn list_notes(
     account_id: &str,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
+    // Composed server-side filters over routing-visible columns (no decryption),
+    // all AND-ed: `type`, `project` (frontmatter.project), `path_prefix` (folder),
+    // `status` (frontmatter.status), `tags` (any-of), and `referenced_by` (the
+    // reverse lookup). This is the saved-views agent-filter parity.
     let include_deleted = args
         .get("include_deleted")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-
-    // Optional server-side filters over routing-visible columns (no decryption):
-    // `project` matches frontmatter.project exactly; `path_prefix` scopes by folder;
-    // `referenced_by` is the reverse lookup (notes whose refs point at a note id).
-    let project = args
-        .get("project")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty());
-    let path_prefix = args
-        .get("path_prefix")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty());
-    let referenced_by = args
-        .get("referenced_by")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty());
+    let str_arg = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+    };
+    let tags: Vec<String> = args
+        .get("tags")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
 
     let rows = notes::list_filtered(
         db,
         account_id,
-        include_deleted,
-        project,
-        path_prefix,
-        referenced_by,
+        &NoteFilter {
+            include_deleted,
+            note_type: str_arg("type"),
+            project: str_arg("project"),
+            path_prefix: str_arg("path_prefix"),
+            status: str_arg("status"),
+            tags: &tags,
+            referenced_by: str_arg("referenced_by"),
+        },
     )
     .await
-    .map_err(|_| (-32000i32, "database error".to_string()))?;
+    .map_err(db_err)?;
 
     let text =
         serde_json::to_string(&rows).map_err(|_| (-32000, "serialization error".to_string()))?;
@@ -283,9 +290,16 @@ pub async fn note_backlinks(
         .unwrap_or(20)
         .clamp(1, 100);
 
-    let mut rows = notes::list_filtered(db, account_id, false, None, None, Some(note_id))
-        .await
-        .map_err(db_err)?;
+    let mut rows = notes::list_filtered(
+        db,
+        account_id,
+        &NoteFilter {
+            referenced_by: Some(note_id),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(db_err)?;
     rows.truncate(limit as usize);
     let backlinks: Vec<Value> = rows.iter().map(note_brief).collect();
     Ok(text_content(json!({ "backlinks": backlinks }).to_string()))
@@ -358,9 +372,16 @@ pub async fn note_related(
 
     // backlinks: notes whose refs point at the target.
     if want("backlinks") {
-        let rows = notes::list_filtered(db, account_id, false, None, None, Some(note_id))
-            .await
-            .map_err(db_err)?;
+        let rows = notes::list_filtered(
+            db,
+            account_id,
+            &NoteFilter {
+                referenced_by: Some(note_id),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(db_err)?;
         for r in &rows {
             let mut b = note_brief(r);
             b["relation"] = json!("backlinks");

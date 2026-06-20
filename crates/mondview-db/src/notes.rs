@@ -87,25 +87,44 @@ pub async fn list_for_account(
 /// can't yet declare a ref, so this fixed set is exhaustive.
 const SCALAR_REF_KEYS: [&str; 3] = ["project", "parent", "supersedes"];
 
-/// List notes for an account, optionally filtered by `project` (an exact match
-/// on the routing-visible `frontmatter.project` value), `path_prefix` (the note's
-/// path equals the prefix or sits under it as `prefix/...`), and/or `referenced_by`
-/// (notes whose ref fields point at the given note id — the reverse lookup behind
-/// the "Referenced by" surface). All filters run server-side on plaintext columns
-/// — no decryption. Always account-scoped.
+/// Composed, AND-ed filters for [`list_filtered`]. Every field defaults to "no
+/// constraint"; all of them run server-side on plaintext routing-visible columns
+/// (no decryption). Construct via `NoteFilter { project: Some(..), ..Default::default() }`.
+#[derive(Debug, Default, Clone)]
+pub struct NoteFilter<'a> {
+    /// Include soft-deleted notes (default false).
+    pub include_deleted: bool,
+    /// Exact match on the `type` column.
+    pub note_type: Option<&'a str>,
+    /// Exact match on the routing-visible `frontmatter.project` value.
+    pub project: Option<&'a str>,
+    /// Note path equals the prefix or sits under it as `prefix/...`.
+    pub path_prefix: Option<&'a str>,
+    /// Exact match on `frontmatter.status`.
+    pub status: Option<&'a str>,
+    /// Notes carrying ANY of these tags in `frontmatter.tags`.
+    pub tags: &'a [String],
+    /// Reverse lookup: notes whose ref fields point at this note id (the
+    /// "Referenced by" surface).
+    pub referenced_by: Option<&'a str>,
+}
+
+/// List notes for an account under a composed [`NoteFilter`]. All filters are
+/// AND-ed, run server-side on plaintext columns (no decryption), and are always
+/// account-scoped.
 pub async fn list_filtered(
     pool: &DbPool,
     account_id: &str,
-    include_deleted: bool,
-    project: Option<&str>,
-    path_prefix: Option<&str>,
-    referenced_by: Option<&str>,
+    f: &NoteFilter<'_>,
 ) -> Result<Vec<NoteRow>, DbError> {
     let mut sql = String::from("SELECT * FROM notes WHERE account_id = ?");
-    if !include_deleted {
+    if !f.include_deleted {
         sql.push_str(" AND deleted_at IS NULL");
     }
-    if project.is_some() {
+    if f.note_type.is_some() {
+        sql.push_str(" AND type = ?");
+    }
+    if f.project.is_some() {
         // Guard json_extract with json_valid so one malformed-frontmatter row
         // can't error the whole read query (defensive — writes enforce valid JSON).
         sql.push_str(
@@ -114,10 +133,23 @@ pub async fn list_filtered(
     }
     // Boundary-aware prefix via substr (not LIKE — paths may contain `_`/`%`,
     // which LIKE would treat as wildcards).
-    if path_prefix.is_some() {
+    if f.path_prefix.is_some() {
         sql.push_str(" AND (path = ? OR substr(path, 1, length(?) + 1) = ? || '/')");
     }
-    if referenced_by.is_some() {
+    if f.status.is_some() {
+        sql.push_str(
+            " AND iif(json_valid(frontmatter), json_extract(frontmatter, '$.status'), NULL) = ?",
+        );
+    }
+    if !f.tags.is_empty() {
+        // ANY-of: a note matches if its tags list intersects the requested set.
+        let placeholders = vec!["?"; f.tags.len()].join(", ");
+        sql.push_str(&format!(
+            " AND json_valid(frontmatter) AND EXISTS \
+             (SELECT 1 FROM json_each(frontmatter, '$.tags') WHERE value IN ({placeholders}))"
+        ));
+    }
+    if f.referenced_by.is_some() {
         // Match a note if any scalar ref field equals the target id, or the target
         // is a member of the `related` list. json_valid guards json_each against a
         // malformed row; json_each over an absent/scalar path yields no/one rows
@@ -134,17 +166,27 @@ pub async fn list_filtered(
     }
     sql.push_str(" ORDER BY updated_at DESC");
 
+    // Binds must follow clause order exactly.
     let mut q = sqlx::query_as::<_, NoteRow>(&sql).bind(account_id);
-    if let Some(p) = project {
+    if let Some(t) = f.note_type {
+        q = q.bind(t.to_string());
+    }
+    if let Some(p) = f.project {
         q = q.bind(p.to_string());
     }
-    if let Some(prefix) = path_prefix {
+    if let Some(prefix) = f.path_prefix {
         q = q
             .bind(prefix.to_string())
             .bind(prefix.to_string())
             .bind(prefix.to_string());
     }
-    if let Some(target) = referenced_by {
+    if let Some(s) = f.status {
+        q = q.bind(s.to_string());
+    }
+    for tag in f.tags {
+        q = q.bind(tag.to_string());
+    }
+    if let Some(target) = f.referenced_by {
         // One bind per scalar ref key, plus one for the `related` list membership.
         for _ in 0..SCALAR_REF_KEYS.len() {
             q = q.bind(target.to_string());
@@ -483,19 +525,26 @@ pub(crate) mod tests {
         };
 
         // By project.
-        let by_proj = list_filtered(&pool, "ACRN-FILT", false, Some("proj-1"), None, None)
-            .await
-            .unwrap();
+        let by_proj = list_filtered(
+            &pool,
+            "ACRN-FILT",
+            &NoteFilter {
+                project: Some("proj-1"),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(ids(&by_proj), vec!["n1", "n3"]);
 
         // By path prefix — boundary-aware: "projects/alpha" excludes "projects/alphabet".
         let by_path = list_filtered(
             &pool,
             "ACRN-FILT",
-            false,
-            None,
-            Some("projects/alpha"),
-            None,
+            &NoteFilter {
+                path_prefix: Some("projects/alpha"),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
@@ -505,20 +554,113 @@ pub(crate) mod tests {
         let both = list_filtered(
             &pool,
             "ACRN-FILT",
-            false,
-            Some("proj-1"),
-            Some("projects/alpha"),
-            None,
+            &NoteFilter {
+                project: Some("proj-1"),
+                path_prefix: Some("projects/alpha"),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
         assert_eq!(ids(&both), vec!["n1"]);
 
         // No filters → all four.
-        let all = list_filtered(&pool, "ACRN-FILT", false, None, None, None)
+        let all = list_filtered(&pool, "ACRN-FILT", &NoteFilter::default())
             .await
             .unwrap();
         assert_eq!(all.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn list_filtered_by_type_status_and_tags() {
+        let pool = pool_with_account("ACRN-CMP").await;
+        let mk = |id: &str, ty: &str, fm: &str| {
+            let mut n = note_sample(id, "ACRN-CMP");
+            n.note_type = crate::types::NoteType(ty.into());
+            n.frontmatter = fm.to_string();
+            n
+        };
+        insert(
+            &pool,
+            &mk(
+                "d1",
+                "decision",
+                r#"{"status":"accepted","tags":["mcp","api"]}"#,
+            ),
+        )
+        .await
+        .unwrap();
+        insert(
+            &pool,
+            &mk("d2", "decision", r#"{"status":"proposed","tags":["mcp"]}"#),
+        )
+        .await
+        .unwrap();
+        insert(&pool, &mk("c1", "capture", r#"{"tags":["api"]}"#))
+            .await
+            .unwrap();
+
+        let ids = |rows: &[NoteRow]| {
+            let mut v: Vec<String> = rows.iter().map(|r| r.note_id.clone()).collect();
+            v.sort();
+            v
+        };
+
+        // By type.
+        let decisions = list_filtered(
+            &pool,
+            "ACRN-CMP",
+            &NoteFilter {
+                note_type: Some("decision"),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(&decisions), vec!["d1", "d2"]);
+
+        // By status.
+        let accepted = list_filtered(
+            &pool,
+            "ACRN-CMP",
+            &NoteFilter {
+                status: Some("accepted"),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(&accepted), vec!["d1"]);
+
+        // By tag (ANY-of): "api" matches d1 + c1.
+        let api_tag = vec!["api".to_string()];
+        let tagged = list_filtered(
+            &pool,
+            "ACRN-CMP",
+            &NoteFilter {
+                tags: &api_tag,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(&tagged), vec!["c1", "d1"]);
+
+        // Composed: decision AND accepted AND tagged mcp → only d1.
+        let mcp_tag = vec!["mcp".to_string()];
+        let composed = list_filtered(
+            &pool,
+            "ACRN-CMP",
+            &NoteFilter {
+                note_type: Some("decision"),
+                status: Some("accepted"),
+                tags: &mcp_tag,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(&composed), vec!["d1"]);
     }
 
     #[tokio::test]

@@ -486,6 +486,49 @@ async fn note_backlinks_requires_note_id() {
     assert_eq!(body["error"]["code"], -32602);
 }
 
+#[tokio::test]
+async fn list_notes_composed_filter_narrows_by_type_status_tags() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x25u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let d1 = ctx
+        .insert_meta_note(
+            &account_id,
+            "decision",
+            Some("d/1"),
+            r#"{"status":"accepted","tags":["mcp"]}"#,
+        )
+        .await;
+    ctx.insert_meta_note(
+        &account_id,
+        "decision",
+        Some("d/2"),
+        r#"{"status":"proposed"}"#,
+    )
+    .await;
+    ctx.insert_meta_note(&account_id, "capture", Some("c/1"), r#"{"tags":["mcp"]}"#)
+        .await;
+
+    // type AND status → only the accepted decision.
+    let narrow = tool_json(
+        &call_tool(
+            &ctx,
+            &bearer,
+            "list_notes",
+            json!({"type": "decision", "status": "accepted"}),
+        )
+        .await,
+    );
+    let narrow = narrow.as_array().unwrap();
+    assert_eq!(narrow.len(), 1);
+    assert_eq!(narrow[0]["note_id"], d1);
+
+    // tag any-of → the decision and the capture both carry "mcp".
+    let tagged = tool_json(&call_tool(&ctx, &bearer, "list_notes", json!({"tags": ["mcp"]})).await);
+    assert_eq!(tagged.as_array().unwrap().len(), 2);
+}
+
 // ─── tools/call → list_notes ─────────────────────────────────────────────────
 
 #[tokio::test]

@@ -295,13 +295,17 @@ fn tools_schema() -> Value {
     json!([
         {
             "name": "list_notes",
-            "description": "List notes for the authenticated account, optionally filtered by project, path prefix, or which note they reference.",
+            "description": "List notes for the authenticated account under composed (AND-ed) filters: type, project, path prefix, status, tags, and/or which note they reference.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "include_deleted": {
                         "type": "boolean",
                         "description": "Include soft-deleted notes. Defaults to false."
+                    },
+                    "type": {
+                        "type": "string",
+                        "description": "Only notes of this type (e.g. 'decision')."
                     },
                     "project": {
                         "type": "string",
@@ -310,6 +314,15 @@ fn tools_schema() -> Value {
                     "path_prefix": {
                         "type": "string",
                         "description": "Only notes at this path or under it (prefix/...)."
+                    },
+                    "status": {
+                        "type": "string",
+                        "description": "Only notes whose frontmatter status equals this (e.g. 'accepted')."
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Only notes carrying any of these tags."
                     },
                     "referenced_by": {
                         "type": "string",
