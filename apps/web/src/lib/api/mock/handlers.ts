@@ -34,6 +34,8 @@ import type {
   AuthSignupResponse,
   CheckoutCreateRequest,
   CheckoutCreateResponse,
+  FolderProject,
+  FolderProjectUpsertRequest,
   FolderSetting,
   FolderSettingUpsertRequest,
   McpPairing,
@@ -51,7 +53,13 @@ import type {
   SiteConfig,
 } from "../types";
 import { SEED_BEARER_TOKEN } from "./seed";
-import { type MockFolderSetting, type MockProposal, type MockSession, store } from "./store";
+import {
+  type MockFolderProject,
+  type MockFolderSetting,
+  type MockProposal,
+  type MockSession,
+  store,
+} from "./store";
 import { publish as publishWsEvent } from "./ws";
 
 /* ─────────────────────── Helpers ─────────────────────── */
@@ -716,6 +724,53 @@ const handleFolderSettingsDelete = withAuth(async (session, _req, folderPath: st
   return noContent();
 });
 
+/* ─────────────────────── Folder projects ─────────────────────── */
+
+const handleFolderProjectsList = withAuth(async (session) => {
+  const out: FolderProject[] = [];
+  for (const b of store.folderProjects.values()) {
+    if (b.account_id !== session.account_id) continue;
+    out.push({ folder_path: b.folder_path, project_note_id: b.project_note_id });
+  }
+  out.sort((a, b) => a.folder_path.localeCompare(b.folder_path));
+  return ok(out);
+});
+
+const handleFolderProjectsUpsert = withAuth(async (session, req) => {
+  const body = (await req.json()) as FolderProjectUpsertRequest;
+  if (!body.folder_path || body.folder_path.length === 0) {
+    return error(400, "invalid_input", "folder_path: must not be empty");
+  }
+  const errors = validatePath(body.folder_path);
+  if (errors.length > 0) {
+    return error(400, "invalid_input", errors[0]?.reason ?? "invalid folder_path", { errors });
+  }
+  // The target must be an existing, live project note.
+  const note = store.notes.get(body.project_note_id);
+  if (!note || note.deleted_at !== null) {
+    return error(400, "invalid_input", "project_note_id: note not found");
+  }
+  if (note.type !== "project") {
+    return error(400, "invalid_input", "project_note_id: note is not a project");
+  }
+  const binding: MockFolderProject = {
+    account_id: session.account_id,
+    folder_path: body.folder_path,
+    project_note_id: body.project_note_id,
+  };
+  store.folderProjects.set(fsKey(session.account_id, body.folder_path), binding);
+  return ok({ folder_path: binding.folder_path, project_note_id: binding.project_note_id });
+});
+
+const handleFolderProjectsDelete = withAuth(async (session, _req, folderPath: string) => {
+  const key = fsKey(session.account_id, folderPath);
+  if (!store.folderProjects.has(key)) {
+    return error(404, "not_found", "folder project binding not found");
+  }
+  store.folderProjects.delete(key);
+  return noContent();
+});
+
 /* ─────────────────────── Router ─────────────────────── */
 
 type Route = {
@@ -848,6 +903,29 @@ const routes: Route[] = [
     pattern: /^\/api\/v1\/folders\/settings\/(.+)$/,
     handle: (req, m) =>
       handleFolderSettingsDelete(
+        req,
+        (m[1] ?? "")
+          .split("/")
+          .map((s) => decodeURIComponent(s))
+          .join("/"),
+      ),
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/folders\/projects$/,
+    handle: (req) => handleFolderProjectsList(req),
+  },
+  {
+    method: "PUT",
+    pattern: /^\/api\/v1\/folders\/projects$/,
+    handle: (req) => handleFolderProjectsUpsert(req),
+  },
+  {
+    // Wildcard tail mirrors the server's `/folders/projects/*folder_path`.
+    method: "DELETE",
+    pattern: /^\/api\/v1\/folders\/projects\/(.+)$/,
+    handle: (req, m) =>
+      handleFolderProjectsDelete(
         req,
         (m[1] ?? "")
           .split("/")

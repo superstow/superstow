@@ -18,6 +18,7 @@ import type {
   AuthSignupResponse,
   CheckoutCreateRequest,
   CheckoutCreateResponse,
+  FolderProject,
   FolderSetting,
   McpPairing,
   NoteCreateRequest,
@@ -153,6 +154,26 @@ export const api = {
         return request<void>(
           "DELETE",
           `/folders/settings/${folderPath.split("/").map(encodeURIComponent).join("/")}`,
+        );
+      },
+    },
+    projects: {
+      list: () => request<ReadonlyArray<FolderProject>>("GET", "/folders/projects"),
+      // Upsert carries the folder_path in the body; the server keys on it.
+      upsert: (folderPath: string, projectNoteId: string) =>
+        request<FolderProject>("PUT", "/folders/projects", {
+          folder_path: folderPath,
+          project_note_id: projectNoteId,
+        }),
+      // The path rides in the URL; encode each segment but keep the slashes so
+      // it matches the server's wildcard route (`/folders/projects/*path`).
+      delete: (folderPath: string) => {
+        if (folderPath.trim().length === 0) {
+          throw new Error("folder path is required to delete a folder project binding");
+        }
+        return request<void>(
+          "DELETE",
+          `/folders/projects/${folderPath.split("/").map(encodeURIComponent).join("/")}`,
         );
       },
     },

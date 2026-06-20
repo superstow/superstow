@@ -339,6 +339,23 @@ export type FolderSettingUpsertRequest = {
   readonly auto_accept: boolean;
 };
 
+/**
+ * A folder-to-project binding: the folder is promoted to the `type: project`
+ * note `project_note_id`. Notes under the folder belong to the project by
+ * default (resolved longest-prefix); membership is never written into a note's
+ * frontmatter. Folder paths and note ids are routing-visible, same posture as
+ * `path`.
+ */
+export type FolderProject = {
+  readonly folder_path: string;
+  readonly project_note_id: string;
+};
+
+export type FolderProjectUpsertRequest = {
+  readonly folder_path: string;
+  readonly project_note_id: string;
+};
+
 /* ─────────────────────── MCP pairings ─────────────────────── */
 
 export type McpPairing = {

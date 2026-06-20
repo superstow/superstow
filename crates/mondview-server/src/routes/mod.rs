@@ -1,6 +1,7 @@
 pub mod account;
 pub mod auth;
 pub mod embeddings;
+pub mod folder_projects;
 pub mod folder_settings;
 pub mod health;
 pub mod mcp;
