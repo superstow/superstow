@@ -237,7 +237,7 @@ function DesignPage() {
 
       <Spec
         name="type scale"
-        desc="Serif (Newsreader) for display and sustained reading; sans for chrome; mono for code, refs, and labels."
+        desc="IBM Plex superfamily: Serif for the reading body (flips to Sans per preference); Mono for identity, labels, and structure; Sans for chrome."
       >
         <ul class="list-none p-0 m-0">
           <For each={TYPE_SAMPLES}>

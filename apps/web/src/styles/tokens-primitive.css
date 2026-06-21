@@ -33,9 +33,13 @@
   --radius-lg: 0;
 
   /* ── Font families ─────────────────────────────────────────── */
-  --font-serif: "Newsreader", "Iowan Old Style", Palatino, Georgia, serif;
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto", system-ui, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  --font-serif: "IBM Plex Serif", Georgia, "Iowan Old Style", serif;
+  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+
+  /* The document reading body. Default serif; flips to sans via the
+     body_typeface appearance preference. Only the reading column reads this. */
+  --body-font: var(--font-serif);
 
   /* ── Type scale ────────────────────────────────────────────── */
   --type-hero: clamp(2.5rem, 5vw, 3.5rem);
@@ -45,9 +49,9 @@
   --type-h3: 1.125rem;
   --type-prose: 1rem;
   --type-body: 1rem;
-  --type-ui: 0.875rem;
+  --type-ui: 0.8125rem;
   --type-caption: 0.8125rem;
-  --type-eyebrow: 0.75rem;
+  --type-eyebrow: 0.625rem;
   --type-code: 0.875rem;
 
   /* ── Icon sizes ────────────────────────────────────────────── */
@@ -76,6 +80,12 @@
 
 [data-font-scale="110"] {
   font-size: 17.6px;
+}
+
+/* Reading typeface (toggled via Appearance preference). Default is serif
+   (attribute absent); sans flips only the document reading body. */
+[data-body-typeface="sans"] {
+  --body-font: var(--font-sans);
 }
 
 /* Section markers visibility (toggled via Appearance preference). */

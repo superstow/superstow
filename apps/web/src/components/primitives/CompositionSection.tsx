@@ -11,7 +11,7 @@ export function CompositionSection(props: CompositionSectionProps) {
     <div
       class={`flex items-baseline justify-between pb-2 border-b border-hairline-3 ${props.class ?? ""}`}
     >
-      <h2 class="font-serif text-[1.125rem] font-normal tracking-[-0.004em] m-0 text-fg">
+      <h2 class="font-sans text-[1.125rem] font-medium tracking-[-0.004em] m-0 text-fg">
         {props.title}
       </h2>
       <Show when={props.hint}>

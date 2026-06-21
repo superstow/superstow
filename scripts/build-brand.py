@@ -4,13 +4,13 @@
 # dependencies = ["fonttools>=4.55"]
 # ///
 """
-Generate brand assets from a single source: brand/source/Newsreader.ttf.
+Generate brand assets from a single source: brand/source/IBMPlexMono-Medium.ttf.
 
 Outputs (under brand/):
-  wordmark-dark.svg      lowercase 'mondview' in Newsreader, ink-blue strike on
-                         'mond', text-as-paths, on cool-charcoal canvas
-  wordmark-light.svg     same, deep-ink-blue strike, on cool off-white canvas
-  favicon.svg            'mv' monogram on dark surface, accent strike on 'm'
+  wordmark-dark.svg      lowercase 'mondview' in IBM Plex Mono, achromatic strike
+                         on 'mond', text-as-paths, on near-black canvas
+  wordmark-light.svg     same, achromatic strike, on off-white canvas
+  favicon.svg            'mv' monogram on raised surface, achromatic strike on 'm'
   favicon-16.png         16x16 raster
   favicon-32.png         32x32 raster
   apple-touch-icon.png   180x180 raster
@@ -37,20 +37,22 @@ from fontTools.ttLib import TTFont  # type: ignore[import-not-found]
 # CSS files at apps/web/src/styles/themes/. Kept inline so this script is one
 # source of truth for the rendered asset palette (raster outputs can't read
 # CSS custom properties at build time).
-ACCENT_DARK = "#7a92c4"   # ink blue — strike on dark canvas
-ACCENT_LIGHT = "#3a5694"  # deep ink blue — strike on light canvas
-TEXT_DARK = "#eaecee"     # cool near-white text on dark
-TEXT_LIGHT = "#1a1d24"    # deep cool ink text on light
-SURFACE_DARK = "#1f2123"  # brand surface — favicon canvas
-BG_DARK = "#181a1c"       # cool-charcoal near-black page
-BG_LIGHT = "#f6f7fa"      # cool off-white page
+# Achromatic monochrome-instrument palette (mirrors the redesign tokens in
+# apps/web/src/styles/themes/). The strike is a neutral rule, never a tint.
+ACCENT_DARK = "#8a8a8e"   # achromatic strike on dark canvas (~40% white, opaque)
+ACCENT_LIGHT = "#76767a"  # achromatic strike on light canvas
+TEXT_DARK = "#f4f4f5"     # --t1, near-white text on dark
+TEXT_LIGHT = "#18181b"    # near-black text on light
+SURFACE_DARK = "#1c1c1f"  # --raised, favicon canvas
+BG_DARK = "#0b0b0c"       # --base, near-black page
+BG_LIGHT = "#f7f7f8"      # off-white page
 
-# Wordmark typographic settings (matches the brand/design-system spec).
-LETTER_SPACING_EM = -0.012
-STRIKE_THICKNESS_EM = 0.025  # floors to 1px below ~40px font-size
+# Wordmark typographic settings (matches the redesign typography spec).
+LETTER_SPACING_EM = -0.01
+STRIKE_THICKNESS_EM = 0.045  # the one earned mark — a hairline rule over 'mond'/'m'
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-FONT_PATH = REPO_ROOT / "brand" / "source" / "Newsreader.ttf"
+FONT_PATH = REPO_ROOT / "brand" / "source" / "IBMPlexMono-Medium.ttf"
 OUT_DIR = REPO_ROOT / "brand"
 
 
@@ -83,7 +85,7 @@ class GlyphRun:
 def layout(font: TTFont, text: str) -> GlyphRun:
     """Lay out `text` with simple advance-width spacing plus letter-spacing tracking.
 
-    Skips OpenType kerning — for `mondview` and `mv` in Newsreader the difference
+    Skips OpenType kerning — for `mondview` and `mv` in IBM Plex Mono the difference
     is negligible at brand sizes, and the spec's tracking is already a deliberate
     -0.012em pull. Glyph paths are emitted in a flipped-Y space (SVG y is down,
     font y is up), so we build them with a 'matrix(1 0 0 -1 ...)' wrapper later.
@@ -237,7 +239,7 @@ def favicon_svg(
             "</svg>\n"
         )
 
-    radius = 16  # rounded canvas corners — friendlier on macOS/iOS launchers
+    radius = 0  # sharp canvas — square corners per the monochrome-instrument identity
     bg_rect = (
         f'<rect width="{canvas}" height="{canvas}" rx="{radius}" ry="{radius}" '
         f'fill="{canvas_fill}"/>'

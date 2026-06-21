@@ -142,7 +142,7 @@ export function ModalHeader(props: ModalHeaderProps) {
   return (
     <h2
       id={local.id ?? fallbackId}
-      class={`font-serif text-[1.25rem] text-fg m-0 ${local.class ?? ""}`}
+      class={`font-sans font-medium text-[1.25rem] text-fg m-0 ${local.class ?? ""}`}
       {...rest}
     >
       {local.children}

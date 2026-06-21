@@ -23,8 +23,8 @@ export function PageHeader(props: Props) {
   const Tag = (): "h1" | "h2" => props.as ?? "h1";
   const titleClass = () =>
     Tag() === "h2"
-      ? "font-serif font-normal text-h2 text-fg m-0"
-      : "font-serif font-normal text-h1 text-fg m-0";
+      ? "font-sans font-medium text-h2 text-fg m-0"
+      : "font-sans font-medium text-h1 text-fg m-0";
   return (
     <header class={`w-full ${props.class ?? ""}`} data-component="page-header">
       <Show when={props.eyebrow}>

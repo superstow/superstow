@@ -112,6 +112,10 @@ export default defineConfig({
       serif: "var(--font-serif)",
       sans: "var(--font-sans)",
       mono: "var(--font-mono)",
+      // The document reading body — resolves to serif or sans per the
+      // body_typeface preference. Distinct name to avoid colliding with the
+      // `body` fontSize role (which would make `font-body` ambiguous).
+      reading: "var(--body-font)",
     },
     fontSize: {
       hero: ["var(--type-hero)", { lineHeight: "1.05", letterSpacing: "-0.018em" }],
@@ -123,7 +127,7 @@ export default defineConfig({
       body: ["var(--type-body)", { lineHeight: "1.4" }],
       ui: ["var(--type-ui)", { lineHeight: "1.4" }],
       caption: ["var(--type-caption)", { lineHeight: "1.45" }],
-      eyebrow: ["var(--type-eyebrow)", { lineHeight: "1.3", letterSpacing: "0.06em" }],
+      eyebrow: ["var(--type-eyebrow)", { lineHeight: "1.3", letterSpacing: "0.13em" }],
       code: ["var(--type-code)", { lineHeight: "1.5" }],
     },
     transitionDuration: {
@@ -144,7 +148,7 @@ export default defineConfig({
     "interactive-row":
       "flex items-center gap-2 rounded-sm hover-surface focus-ring transition-colors duration-fast ease-mondview",
     /** Uppercase, tracked, tertiary label used for section eyebrows. */
-    "eyebrow-label": "font-sans text-eyebrow text-fg-tertiary uppercase tracking-wider",
+    "eyebrow-label": "font-mono text-eyebrow text-fg-tertiary uppercase",
     /** Frosted, sticky top-of-page chrome. */
     "topbar-surface":
       "sticky top-0 z-topbar backdrop-blur-[var(--blur-topbar)] bg-page/92 border-b border-hairline-2",

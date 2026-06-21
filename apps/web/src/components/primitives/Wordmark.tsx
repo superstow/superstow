@@ -36,13 +36,15 @@ export function Wordmark(props: WordmarkProps) {
       data-component="wordmark"
       data-variant={props.variant ?? "full"}
       data-size={typeof props.size === "string" ? props.size : "custom"}
-      class={`inline-block select-none font-serif font-normal text-fg leading-none tracking-[-0.012em] ${props.class ?? ""}`}
+      class={`inline-block select-none font-mono font-medium text-fg leading-none tracking-[-0.01em] ${props.class ?? ""}`}
       style={{ "font-size": `${px()}px` }}
     >
       <span
         data-component="wordmark-strike"
-        // Slightly thicker strike on the monogram so the accent reads at small sizes.
-        class={`line-through decoration-accent ${monogram() ? "decoration-[0.05em]" : "decoration-[0.025em]"}`}
+        // The one earned mark: a hairline strike over `mond` (`m` on the
+        // monogram), ~40% via --t3 so it reads as a quiet rule, not an accent.
+        // Slightly thicker on the monogram so it survives at icon sizes.
+        class={`line-through decoration-fg-tertiary ${monogram() ? "decoration-[0.06em]" : "decoration-[0.045em]"}`}
       >
         {monogram() ? "m" : "mond"}
       </span>

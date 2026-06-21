@@ -74,6 +74,8 @@ export type UiPrefs = {
   readingWidth?: number;
   sectionMarkers?: "on" | "off";
   fontScale?: 90 | 100 | 110;
+  /** Reading typeface for the document body. Default `"serif"`. */
+  bodyTypeface?: "serif" | "sans";
   /** Note-explorer sidebar collapsed in the workspace shell. */
   sidebarCollapsed?: boolean;
   /** Right-hand info drawer open in the workspace shell. */
@@ -152,6 +154,24 @@ export function applySidebarCollapsed(collapsed: boolean): void {
 export function applyInfoPanelOpen(open: boolean): void {
   const prefs = readPrefs();
   prefs.infoPanelOpen = open;
+  writePrefs(prefs);
+}
+
+/**
+ * Set the reading typeface for the document body. Default `"serif"` leaves the
+ * attribute absent (no flash); `"sans"` flips `--body-font` for the reading
+ * column only. Mirrors `applyFontScale`.
+ */
+export function applyBodyTypeface(t: "serif" | "sans"): void {
+  if (typeof document !== "undefined") {
+    if (t === "sans") {
+      document.documentElement.dataset.bodyTypeface = "sans";
+    } else {
+      delete document.documentElement.dataset.bodyTypeface;
+    }
+  }
+  const prefs = readPrefs();
+  prefs.bodyTypeface = t;
   writePrefs(prefs);
 }
 

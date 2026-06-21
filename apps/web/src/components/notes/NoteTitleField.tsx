@@ -61,7 +61,7 @@ export function NoteTitleField(props: Props) {
         placeholder="Untitled note"
         aria-label="Note name"
         spellcheck={false}
-        class="w-full max-w-full truncate bg-transparent border-none outline-none font-serif text-[2rem] leading-[1.15] tracking-[-0.012em] text-fg placeholder:text-fg-tertiary rounded-sm px-1 -mx-1 focus-ring"
+        class="w-full max-w-full truncate bg-transparent border-none outline-none font-reading text-[2rem] leading-[1.15] tracking-[-0.012em] text-fg placeholder:text-fg-tertiary rounded-sm px-1 -mx-1 focus-ring"
         data-testid="note-title"
       />
       <Show when={error()}>
