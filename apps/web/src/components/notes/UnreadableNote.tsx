@@ -18,7 +18,7 @@ export function UnreadableNote(props: Props) {
   return (
     <Card elevation="raised" tone="danger" padding="md">
       <div class="flex items-start gap-4">
-        <span aria-hidden="true" class="i-lucide-triangle-alert icon-lg text-danger mt-1" />
+        <span aria-hidden="true" class="i-iconoir-warning-triangle icon-lg text-danger mt-1" />
         <div class="flex flex-col gap-3 min-w-0">
           <h2 class="font-serif text-h3 text-fg">Could not decrypt this note.</h2>
           <p class="font-sans text-body text-fg-secondary leading-relaxed">

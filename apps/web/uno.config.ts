@@ -13,10 +13,14 @@ import { defineConfig, presetIcons, presetWind3 } from "unocss";
  * - Status:   `danger`, `danger-soft`, `success`
  * - Hairlines (border only): `hairline-1` / `hairline-2` / `hairline-3`
  *
- * Icons: only `@iconify-json/lucide` is installed; using any other icon
- * collection name (e.g. `i-phosphor-*`) produces a no-op at build time
- * which surfaces as a missing-icon placeholder. This is config-level
- * enforcement of the lucide-only icon discipline.
+ * Icons: only `@iconify-json/iconoir` is installed; using any other icon
+ * collection name (e.g. `i-lucide-*`) produces a no-op at build time which
+ * surfaces as a missing-icon placeholder. This is config-level enforcement
+ * of the iconoir-only icon discipline (no mixed sets in the core UI).
+ *
+ * Iconoir ships geometric glyphs at stroke-width 1.5 but with round caps and
+ * joins; the build transform below rewrites those to square caps and miter
+ * joins — the deliberate move away from rounded organic forms.
  */
 
 export default defineConfig({
@@ -36,11 +40,20 @@ export default defineConfig({
     presetWind3(),
     presetIcons({
       collections: {
-        lucide: () => import("@iconify-json/lucide/icons.json").then((m) => m.default),
+        iconoir: () => import("@iconify-json/iconoir/icons.json").then((m) => m.default),
       },
       extraProperties: {
         display: "inline-block",
         "vertical-align": "middle",
+      },
+      customizations: {
+        // Enforce the squared instrument stroke on every iconoir glyph:
+        // square caps + miter joins. stroke-width 1.5 is already iconoir's
+        // default, so we only rewrite the round cap/join the set ships with.
+        transform: (svg) =>
+          svg
+            .replace(/stroke-linecap="round"/g, 'stroke-linecap="square"')
+            .replace(/stroke-linejoin="round"/g, 'stroke-linejoin="miter"'),
       },
     }),
   ],

@@ -79,7 +79,7 @@ export function PendingProposalsRow() {
               class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-sm hover-surface focus-ring no-underline"
             >
               <span class="flex items-center gap-2 min-w-0">
-                <span class="i-lucide-inbox icon-sm text-fg-tertiary" aria-hidden="true" />
+                <span class="i-iconoir-drawer icon-sm text-fg-tertiary" aria-hidden="true" />
                 <span class="font-sans text-caption text-fg truncate">To review</span>
               </span>
               <span class="flex items-center gap-1.5 shrink-0">

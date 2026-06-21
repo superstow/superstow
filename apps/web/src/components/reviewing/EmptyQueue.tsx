@@ -11,7 +11,7 @@ export function EmptyQueue(props: Props) {
       <div class="flex flex-col items-center text-center gap-4 py-6">
         <span
           aria-hidden="true"
-          class={`${isHistory ? "i-lucide-archive" : "i-lucide-inbox"} w-10 h-10 text-fg-tertiary`}
+          class={`${isHistory ? "i-iconoir-archive" : "i-iconoir-drawer"} w-10 h-10 text-fg-tertiary`}
         />
         <span class="eyebrow-label">{isHistory ? "History" : "All clear"}</span>
         <p class="font-sans text-body text-fg-secondary max-w-md">

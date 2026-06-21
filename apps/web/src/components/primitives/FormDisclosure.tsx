@@ -18,7 +18,7 @@ export function FormDisclosure(props: FormDisclosureProps) {
       >
         <span
           class={[
-            "i-lucide-chevron-right w-[11px] h-[11px] shrink-0 transition-transform duration-[120ms]",
+            "i-iconoir-nav-arrow-right w-[11px] h-[11px] shrink-0 transition-transform duration-[120ms]",
             props.open ? "rotate-90" : "",
           ]
             .filter(Boolean)

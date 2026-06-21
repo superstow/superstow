@@ -111,7 +111,7 @@ export function WorkspaceShell(props: Props) {
               title="Show sidebar"
               class="absolute top-3 left-3 z-[3] inline-flex p-[6px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
             >
-              <span aria-hidden="true" class="i-lucide-panel-left icon-sm" />
+              <span aria-hidden="true" class="i-iconoir-sidebar-expand icon-sm" />
             </button>
           </Show>
           {/* The page-content scroll region. Simple page surfaces (settings,

@@ -215,7 +215,7 @@ export function NoteEditor(props: Props) {
               title="Show details"
               class="inline-flex p-[6px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
             >
-              <span aria-hidden="true" class="i-lucide-panel-right-open icon-sm" />
+              <span aria-hidden="true" class="i-iconoir-sidebar-expand icon-sm" />
             </button>
           </Show>
         </div>
@@ -229,7 +229,7 @@ export function NoteEditor(props: Props) {
               <div class="flex items-start gap-3">
                 <span
                   aria-hidden="true"
-                  class="i-lucide-triangle-alert icon-lg text-danger mt-0.5"
+                  class="i-iconoir-warning-triangle icon-lg text-danger mt-0.5"
                 />
                 <div class="flex flex-col gap-2 min-w-0">
                   <p class="font-sans text-body text-fg">

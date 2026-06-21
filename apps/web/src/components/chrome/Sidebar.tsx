@@ -366,12 +366,12 @@ export function Sidebar(props: Props) {
     return [
       {
         label: "Rename",
-        icon: "i-lucide-pencil",
+        icon: "i-iconoir-edit-pencil",
         onSelect: () => setEditing(target),
       },
       {
         label: armedNoteId() === target.noteId ? "Click again to delete" : "Delete",
-        icon: "i-lucide-trash-2",
+        icon: "i-iconoir-trash",
         danger: true,
         onSelect: () => {
           // If the note has inbound refs or is a folder's promoted project,
@@ -455,7 +455,7 @@ export function Sidebar(props: Props) {
             onClick={() => void createNote()}
             data-testid="new-note-button"
           >
-            <span class="i-lucide-file-plus icon-sm" aria-hidden="true" />
+            <span class="i-iconoir-page-plus icon-sm" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -464,7 +464,7 @@ export function Sidebar(props: Props) {
             aria-label="New composer"
             onClick={() => void createComposer()}
           >
-            <span class="i-lucide-plus icon-sm" aria-hidden="true" />
+            <span class="i-iconoir-plus icon-sm" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -473,7 +473,7 @@ export function Sidebar(props: Props) {
             aria-label="Collapse sidebar"
             onClick={() => ui?.toggleSidebar()}
           >
-            <span class="i-lucide-panel-left-close icon-sm" aria-hidden="true" />
+            <span class="i-iconoir-sidebar-collapse icon-sm" aria-hidden="true" />
           </button>
         </div>
       </div>

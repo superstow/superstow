@@ -205,9 +205,9 @@ function DesignPage() {
   ];
 
   const menuItems: ReadonlyArray<ContextMenuItem> = [
-    { label: "Rename", icon: "i-lucide-pencil", onSelect: () => {} },
-    { label: "Duplicate", icon: "i-lucide-copy", onSelect: () => {} },
-    { label: "Move to trash", icon: "i-lucide-trash-2", danger: true, onSelect: () => {} },
+    { label: "Rename", icon: "i-iconoir-edit-pencil", onSelect: () => {} },
+    { label: "Duplicate", icon: "i-iconoir-copy", onSelect: () => {} },
+    { label: "Move to trash", icon: "i-iconoir-trash", danger: true, onSelect: () => {} },
   ];
 
   return (
@@ -351,7 +351,7 @@ function DesignPage() {
             Accept
           </Button>
           <Button variant="secondary">
-            <span class="i-lucide-plus icon-sm" aria-hidden="true" />
+            <span class="i-iconoir-plus icon-sm" aria-hidden="true" />
             Add reference
           </Button>
           <Button disabled>Disabled</Button>
@@ -481,7 +481,7 @@ function DesignPage() {
                 class="absolute top-3 right-3 text-fg-tertiary hover:text-fg p-1.5 rounded-sm"
                 aria-label="Close"
               >
-                <span class="i-lucide-x block w-4 h-4" aria-hidden="true" />
+                <span class="i-iconoir-x block w-4 h-4" aria-hidden="true" />
               </button>
               <div class="px-7 pt-6 pb-7">
                 <h3 class="font-serif text-[1.25rem] text-fg m-0 mb-[10px]">Add MCP client</h3>
@@ -560,7 +560,7 @@ function DesignPage() {
           <ul class="flex flex-col list-none p-0 m-0">
             <li>
               <ListRow depth={0} tone="secondary">
-                <span class="i-lucide-chevron-right icon-sm" aria-hidden="true" />
+                <span class="i-iconoir-nav-arrow-right icon-sm" aria-hidden="true" />
                 <span class="flex-1 min-w-0 truncate">projects</span>
               </ListRow>
             </li>
@@ -755,34 +755,34 @@ function DesignPage() {
             </ToolbarBtn>
             <ToolbarSep />
             <ToolbarBtn>
-              <span class="i-lucide-bold w-[15px] h-[15px]" aria-hidden="true" />
+              <span class="i-iconoir-bold w-[15px] h-[15px]" aria-hidden="true" />
             </ToolbarBtn>
             <ToolbarBtn active>
-              <span class="i-lucide-italic w-[15px] h-[15px]" aria-hidden="true" />
+              <span class="i-iconoir-italic w-[15px] h-[15px]" aria-hidden="true" />
             </ToolbarBtn>
             <ToolbarBtn>
-              <span class="i-lucide-strikethrough w-[15px] h-[15px]" aria-hidden="true" />
+              <span class="i-iconoir-strikethrough w-[15px] h-[15px]" aria-hidden="true" />
             </ToolbarBtn>
             <ToolbarBtn>
-              <span class="i-lucide-code w-[15px] h-[15px]" aria-hidden="true" />
-            </ToolbarBtn>
-            <ToolbarSep />
-            <ToolbarBtn>
-              <span class="i-lucide-list w-[15px] h-[15px]" aria-hidden="true" />
-            </ToolbarBtn>
-            <ToolbarBtn>
-              <span class="i-lucide-list-ordered w-[15px] h-[15px]" aria-hidden="true" />
-            </ToolbarBtn>
-            <ToolbarBtn>
-              <span class="i-lucide-quote w-[15px] h-[15px]" aria-hidden="true" />
+              <span class="i-iconoir-code w-[15px] h-[15px]" aria-hidden="true" />
             </ToolbarBtn>
             <ToolbarSep />
             <ToolbarBtn>
-              <span class="i-lucide-link w-[15px] h-[15px]" aria-hidden="true" />
+              <span class="i-iconoir-list w-[15px] h-[15px]" aria-hidden="true" />
+            </ToolbarBtn>
+            <ToolbarBtn>
+              <span class="i-iconoir-numbered-list-left w-[15px] h-[15px]" aria-hidden="true" />
+            </ToolbarBtn>
+            <ToolbarBtn>
+              <span class="i-iconoir-quote w-[15px] h-[15px]" aria-hidden="true" />
+            </ToolbarBtn>
+            <ToolbarSep />
+            <ToolbarBtn>
+              <span class="i-iconoir-link w-[15px] h-[15px]" aria-hidden="true" />
             </ToolbarBtn>
             <ToolbarSpacer />
             <ToolbarStat>
-              <span class="i-lucide-check w-3 h-3 text-success" aria-hidden="true" />
+              <span class="i-iconoir-check w-3 h-3 text-success" aria-hidden="true" />
               Saved
             </ToolbarStat>
           </Toolbar>
@@ -802,13 +802,13 @@ function DesignPage() {
             </ToolbarSeg>
             <ToolbarSep />
             <ToolbarStat>
-              <span class="i-lucide-clock w-3 h-3" aria-hidden="true" />
+              <span class="i-iconoir-clock w-3 h-3" aria-hidden="true" />
               4,218 tokens
             </ToolbarStat>
             <ToolbarStat class="text-fg-tertiary">· 2.1% of 200k</ToolbarStat>
             <ToolbarSpacer />
             <ToolbarCta>
-              <span class="i-lucide-copy w-[13px] h-[13px]" aria-hidden="true" />
+              <span class="i-iconoir-copy w-[13px] h-[13px]" aria-hidden="true" />
               Copy
             </ToolbarCta>
           </Toolbar>

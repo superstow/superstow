@@ -92,7 +92,7 @@ export function ComposerToolbar(props: Props) {
       <ToolbarSep />
 
       <ToolbarStat class={BUDGET_COLOR[budgetState()]}>
-        <span class="i-lucide-clock w-3 h-3" aria-hidden="true" />
+        <span class="i-iconoir-clock w-3 h-3" aria-hidden="true" />
         <span data-testid="composer-token-count" data-budget-state={budgetState()}>
           ~{props.tokens.toLocaleString()} tokens
           <Show when={budgetStatusText()}>
@@ -118,7 +118,7 @@ export function ComposerToolbar(props: Props) {
           title="Show details"
           class="inline-flex p-[6px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
         >
-          <span aria-hidden="true" class="i-lucide-panel-right-open icon-sm" />
+          <span aria-hidden="true" class="i-iconoir-sidebar-expand icon-sm" />
         </button>
       </Show>
 
@@ -128,7 +128,7 @@ export function ComposerToolbar(props: Props) {
         class={!props.canCopy ? "opacity-40 cursor-not-allowed" : ""}
         data-testid="composer-copy-cta"
       >
-        <span class="i-lucide-clipboard-copy w-[13px] h-[13px]" aria-hidden="true" />
+        <span class="i-iconoir-copy w-[13px] h-[13px]" aria-hidden="true" />
         Copy
       </ToolbarCta>
     </div>

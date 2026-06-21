@@ -170,7 +170,7 @@ export function SideBySide(props: Props) {
               disabled={props.busy}
               onClick={() => props.onClose()}
             >
-              <span aria-hidden="true" class="i-lucide-arrow-left icon-sm mr-1.5" />
+              <span aria-hidden="true" class="i-iconoir-arrow-left icon-sm mr-1.5" />
               Back to review
             </Button>
             <span class="flex-1" />

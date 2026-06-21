@@ -57,7 +57,7 @@ export function TrashedComposerCard(props: Props) {
       </div>
       <Card elevation="flat" tone="warning" padding="md">
         <div class="flex items-start gap-3">
-          <span aria-hidden="true" class="i-lucide-trash-2 icon-md text-warning mt-0.5" />
+          <span aria-hidden="true" class="i-iconoir-trash icon-md text-warning mt-0.5" />
           <div class="flex flex-col gap-4 min-w-0">
             <p class="font-sans text-body text-fg">
               This composer is in the trash. Restore it to edit, or leave it for permanent deletion
@@ -71,7 +71,7 @@ export function TrashedComposerCard(props: Props) {
               onClick={() => void restore()}
               data-testid="trashed-composer-restore"
             >
-              <span class="i-lucide-rotate-ccw icon-sm" aria-hidden="true" />
+              <span class="i-iconoir-undo icon-sm" aria-hidden="true" />
               {inFlight() ? "Restoring…" : "Restore"}
             </Button>
             <Show when={error()}>

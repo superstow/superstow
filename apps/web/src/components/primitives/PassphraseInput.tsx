@@ -47,7 +47,7 @@ export function PassphraseInput(props: PassphraseInputProps) {
       >
         <span
           aria-hidden="true"
-          class={`${visible() ? "i-lucide-eye-off" : "i-lucide-eye"} w-4 h-4`}
+          class={`${visible() ? "i-iconoir-eye-off" : "i-iconoir-eye"} w-4 h-4`}
         />
       </button>
     </div>

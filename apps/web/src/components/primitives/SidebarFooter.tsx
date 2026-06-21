@@ -18,7 +18,7 @@ export function SidebarFooter(props: SidebarFooterProps) {
           class="flex-1 flex items-center gap-2 py-[7px] px-[10px] rounded-sm bg-transparent border-none text-fg-secondary text-[12.5px] cursor-pointer transition-colors duration-fast ease-mondview hover:bg-[rgba(234,236,238,0.04)] hover:text-fg focus-ring"
           onClick={props.onSettings}
         >
-          <span class="i-lucide-settings icon-sm shrink-0" aria-hidden="true" />
+          <span class="i-iconoir-settings icon-sm shrink-0" aria-hidden="true" />
           Settings
         </button>
         <button
@@ -26,7 +26,7 @@ export function SidebarFooter(props: SidebarFooterProps) {
           class="flex-1 flex items-center gap-2 py-[7px] px-[10px] rounded-sm bg-transparent border-none text-fg-secondary text-[12.5px] cursor-pointer transition-colors duration-fast ease-mondview hover:bg-danger-soft hover:text-danger focus-ring"
           onClick={props.onSignOut}
         >
-          <span class="i-lucide-log-out icon-sm shrink-0" aria-hidden="true" />
+          <span class="i-iconoir-log-out icon-sm shrink-0" aria-hidden="true" />
           Sign out
         </button>
       </div>

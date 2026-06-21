@@ -1,53 +1,77 @@
 /**
  * Theme: mondview-dark
  * Family: mondview (the project's native palette)
- * Mode:   dark
+ * Mode:   dark — the canonical mode for v1.
  *
- * Cool-charcoal surfaces, ink-blue accent. Also writes into `:root` as the
- * no-data-theme fallback so first-paint always renders even before the
- * pre-paint bootstrap fires.
+ * Achromatic instrument palette. Emphasis comes from weight, size, space,
+ * and hairlines, never from a tint. The flat tokens below (--base, --skin,
+ * --raised, --t1..--t4, --hair, --warn) are the canonical source of truth;
+ * the legacy --color-* role tokens are aliased onto them so existing
+ * components keep working while the per-surface specs migrate class names.
  *
- * Accent contrast against #181a1c ≈ 5.6:1 (AA, normal text).
+ * The single reserved tone is --warn (muted amber), permitted only on
+ * warning / over-threshold states. Everything else is achromatic.
  */
 
 :root,
 [data-theme="mondview-dark"] {
+  /* ── Canonical achromatic palette ──────────────────────────── */
+  --base: #0b0b0c; /* app background, drawers */
+  --skin: #151517; /* editor skin — the canvas the drawers peel from */
+  --raised: #1c1c1f; /* popovers, menus, raised surfaces */
+
+  --t1: #f4f4f5; /* primary text */
+  --t2: rgba(255, 255, 255, 0.72); /* secondary text, active labels */
+  --t3: rgba(255, 255, 255, 0.42); /* tertiary, metadata, placeholders */
+  --t4: rgba(255, 255, 255, 0.28); /* faint labels, eyebrows, disabled */
+
+  --hair: rgba(255, 255, 255, 0.07); /* structural hairlines */
+
+  /* The one reserved colour — warning / over-threshold only. */
+  --warn: #c9a96a;
+
+  /* ── Legacy role tokens, aliased onto the palette above ───────
+     Components still reference these names; the per-surface redesign
+     specs collapse the call sites onto the canonical tokens. */
+
   /* Surfaces */
-  --color-bg: #181a1c;
-  --color-surface: #1f2123;
-  --color-surface-2: #1b1d20;
-  --color-surface-raised: #26282a;
-  --color-sidebar-bg: #151719;
-  /* Paper sheet — a raised charcoal one notch above the page canvas so the
-     note body still reads as a sheet floating above #181a1c in dark mode. */
-  --color-paper: #212325;
+  --color-bg: var(--base);
+  --color-surface: var(--skin);
+  --color-surface-2: var(--skin);
+  --color-surface-raised: var(--raised);
+  --color-sidebar-bg: var(--base);
+  --color-paper: var(--skin);
 
   /* Text */
-  --color-text: #eaecee;
-  --color-text-secondary: rgba(234, 236, 238, 0.65);
-  --color-text-tertiary: rgba(234, 236, 238, 0.42);
+  --color-text: var(--t1);
+  --color-text-secondary: var(--t2);
+  --color-text-tertiary: var(--t3);
 
-  /* Hairlines */
-  --hairline-1: rgba(234, 236, 238, 0.11);
-  --hairline-2: rgba(234, 236, 238, 0.07);
-  --hairline-3: rgba(234, 236, 238, 0.04);
+  /* Hairlines — --hairline-1 is the raised focus/active rule (.10),
+     --hairline-2 the structural default (--hair), --hairline-3 the faintest. */
+  --hairline-1: rgba(255, 255, 255, 0.1);
+  --hairline-2: var(--hair);
+  --hairline-3: rgba(255, 255, 255, 0.04);
 
-  /* Accent — ink blue */
-  --color-accent: #7a92c4;
-  --color-accent-soft: rgba(122, 146, 196, 0.1);
-  --color-accent-soft-2: rgba(122, 146, 196, 0.06);
+  /* Accent — achromatic. Active states and primary fills are carried by
+     weight and contrast (light-on-dark), not by tint. */
+  --color-accent: var(--t1);
+  --color-accent-soft: var(--hair);
+  --color-accent-soft-2: rgba(255, 255, 255, 0.04);
 
-  /* Status */
-  --color-danger: #d97560;
-  --color-danger-soft: rgba(217, 117, 96, 0.1);
-  --color-success: #7eaa84;
-  --color-success-soft: rgba(126, 170, 132, 0.12);
-  --color-warning: #d6a45f;
-  --color-warning-soft: rgba(214, 164, 95, 0.12);
+  /* Status — achromatic except warning. A state that is not a warning is
+     carried by label and placement, not by colour. */
+  --color-danger: var(--t1);
+  --color-danger-soft: var(--hair);
+  --color-success: var(--t2);
+  --color-success-soft: var(--hair);
+  --color-warning: var(--warn);
+  --color-warning-soft: rgba(201, 169, 106, 0.12);
 
-  /* Elevation — single-layer shadows tuned for dark surfaces. */
-  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.4);
-  --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.55);
-  /* Paper float — deeper in dark mode so the sheet separates from the canvas. */
-  --shadow-paper: 0 1px 3px rgba(0, 0, 0, 0.5), 0 8px 24px rgba(0, 0, 0, 0.35);
+  /* Elevation — drawers read as elevated by skin/base layering plus a soft
+     directional shadow (finalised per-edge in the peel-shell spec); these
+     single-layer shadows cover popovers, modals, and the note paper sheet. */
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.6);
+  --shadow-paper: 0 1px 3px rgba(0, 0, 0, 0.55), 0 8px 24px rgba(0, 0, 0, 0.4);
 }

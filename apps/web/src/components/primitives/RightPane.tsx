@@ -18,7 +18,7 @@ export function RightPane(props: RightPaneProps) {
           aria-label="Collapse pane"
           onClick={props.onCollapse}
         >
-          <span class="i-lucide-chevron-right icon-sm" aria-hidden="true" />
+          <span class="i-iconoir-nav-arrow-right icon-sm" aria-hidden="true" />
         </button>
       </div>
       <div class="pt-1 px-4 pb-4">{props.children}</div>

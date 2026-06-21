@@ -25,10 +25,10 @@ export type ToastItem = {
 };
 
 const TONE_ICON: Record<NonNullable<ToastItem["tone"]>, string> = {
-  info: "i-lucide-info",
-  success: "i-lucide-check",
-  warning: "i-lucide-triangle-alert",
-  danger: "i-lucide-circle-x",
+  info: "i-iconoir-info-circle",
+  success: "i-iconoir-check",
+  warning: "i-iconoir-warning-triangle",
+  danger: "i-iconoir-xmark-circle",
 };
 
 const TONE_ICON_COLOR: Record<NonNullable<ToastItem["tone"]>, string> = {
@@ -148,7 +148,7 @@ function ToastView(props: ViewProps) {
         aria-label="Dismiss"
         onClick={props.onDismiss}
       >
-        <span aria-hidden="true" class="i-lucide-x icon-sm inline-block" />
+        <span aria-hidden="true" class="i-iconoir-x icon-sm inline-block" />
       </button>
     </div>
   );

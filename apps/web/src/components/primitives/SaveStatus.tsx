@@ -20,27 +20,27 @@ export function SaveStatus(props: Props) {
     >
       <Switch>
         <Match when={props.state === "idle"}>
-          <span aria-hidden="true" class="i-lucide-circle w-3.5 h-3.5" />
+          <span aria-hidden="true" class="i-iconoir-circle w-3.5 h-3.5" />
           <span>Idle</span>
         </Match>
         <Match when={props.state === "dirty"}>
-          <span aria-hidden="true" class="i-lucide-pencil w-3.5 h-3.5" />
+          <span aria-hidden="true" class="i-iconoir-edit-pencil w-3.5 h-3.5" />
           <span>Edited</span>
         </Match>
         <Match when={props.state === "saving"}>
-          <span aria-hidden="true" class="i-lucide-loader-2 w-3.5 h-3.5 animate-spin" />
+          <span aria-hidden="true" class="i-iconoir-refresh-double w-3.5 h-3.5 animate-spin" />
           <span>Saving…</span>
         </Match>
         <Match when={props.state === "saved"}>
-          <span aria-hidden="true" class="i-lucide-check w-3.5 h-3.5 text-fg-secondary" />
+          <span aria-hidden="true" class="i-iconoir-check w-3.5 h-3.5 text-fg-secondary" />
           <span>Saved</span>
         </Match>
         <Match when={props.state === "conflict"}>
-          <span aria-hidden="true" class="i-lucide-triangle-alert w-3.5 h-3.5 text-danger" />
+          <span aria-hidden="true" class="i-iconoir-warning-triangle w-3.5 h-3.5 text-danger" />
           <span class="text-fg">Conflict</span>
         </Match>
         <Match when={props.state === "error"}>
-          <span aria-hidden="true" class="i-lucide-x w-3.5 h-3.5 text-danger" />
+          <span aria-hidden="true" class="i-iconoir-x w-3.5 h-3.5 text-danger" />
           <span class="text-fg">Save failed</span>
         </Match>
       </Switch>

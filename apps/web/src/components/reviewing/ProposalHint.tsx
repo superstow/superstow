@@ -42,12 +42,12 @@ export function ProposalHint(props: Props) {
         onClick={() => setExpanded((v) => !v)}
       >
         <span class="flex items-center gap-2">
-          <span aria-hidden="true" class="i-lucide-triangle-alert icon-sm text-warning" />
+          <span aria-hidden="true" class="i-iconoir-warning-triangle icon-sm text-warning" />
           <span>{label()}</span>
         </span>
         <span
           aria-hidden="true"
-          class={`${expanded() ? "i-lucide-chevron-down" : "i-lucide-chevron-right"} icon-sm text-fg-tertiary`}
+          class={`${expanded() ? "i-iconoir-nav-arrow-down" : "i-iconoir-nav-arrow-right"} icon-sm text-fg-tertiary`}
         />
       </button>
 

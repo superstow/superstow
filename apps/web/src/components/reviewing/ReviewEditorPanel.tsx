@@ -516,7 +516,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           disabled={busy()}
           onClick={() => navigate(QUEUE_PATH)}
         >
-          <span aria-hidden="true" class="i-lucide-arrow-left icon-sm mr-1.5" />
+          <span aria-hidden="true" class="i-iconoir-arrow-left icon-sm mr-1.5" />
           Back to queue
         </Button>
         <Show
@@ -537,7 +537,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
                 onClick={() => props.loaded.prevId && navigate(editPath(props.loaded.prevId))}
                 class="p-1 rounded-sm text-fg-tertiary enabled:hover:text-fg enabled:hover:bg-[rgba(234,236,238,0.05)] disabled:opacity-40 disabled:cursor-not-allowed focus-ring border-none bg-transparent"
               >
-                <span aria-hidden="true" class="i-lucide-chevron-up icon-sm" />
+                <span aria-hidden="true" class="i-iconoir-nav-arrow-up icon-sm" />
               </button>
               <button
                 type="button"
@@ -546,7 +546,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
                 onClick={() => props.loaded.nextId && navigate(editPath(props.loaded.nextId))}
                 class="p-1 rounded-sm text-fg-tertiary enabled:hover:text-fg enabled:hover:bg-[rgba(234,236,238,0.05)] disabled:opacity-40 disabled:cursor-not-allowed focus-ring border-none bg-transparent"
               >
-                <span aria-hidden="true" class="i-lucide-chevron-down icon-sm" />
+                <span aria-hidden="true" class="i-iconoir-nav-arrow-down icon-sm" />
               </button>
             </span>
           </span>
@@ -604,7 +604,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           Discard
         </Button>
         <Button variant="primary" size="sm" disabled={busy()} onClick={() => void onAccept()}>
-          <span aria-hidden="true" class="i-lucide-check icon-sm mr-1.5" />
+          <span aria-hidden="true" class="i-iconoir-check icon-sm mr-1.5" />
           {confirmHard() ? "Accept anyway" : "Accept"}
         </Button>
       </div>

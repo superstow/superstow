@@ -21,7 +21,7 @@ export function SearchInput(props: SearchInputProps) {
       {showIcon() && (
         <span
           aria-hidden="true"
-          class="i-lucide-search icon-sm absolute left-2.5 text-fg-tertiary pointer-events-none"
+          class="i-iconoir-search icon-sm absolute left-2.5 text-fg-tertiary pointer-events-none"
         />
       )}
       <input

@@ -10,7 +10,20 @@
  */
 
 :root {
-  /* ── Surfaces ──────────────────────────────────────────────── */
+  /* ── Canonical achromatic palette ──────────────────────────────
+     The source of truth. Every --color-* role token below is an alias of
+     one of these (or a hairline derived from them); supplied per-theme. */
+  --base: initial; /* app background, drawers */
+  --skin: initial; /* editor skin — the peel canvas */
+  --raised: initial; /* popovers, menus, raised surfaces */
+  --t1: initial; /* primary text */
+  --t2: initial; /* secondary text, active labels */
+  --t3: initial; /* tertiary, metadata, placeholders */
+  --t4: initial; /* faint labels, eyebrows, disabled */
+  --hair: initial; /* structural hairlines */
+  --warn: initial; /* the one reserved tone — warning / over-threshold only */
+
+  /* ── Surfaces (alias --base/--skin/--raised) ───────────────── */
   --color-bg: initial;
   --color-surface: initial;
   --color-surface-2: initial;

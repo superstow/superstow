@@ -69,7 +69,7 @@ export function FormSelect(props: FormSelectProps) {
         >
           <span>{props.value}</span>
           <span
-            class="i-lucide-chevron-down w-[11px] h-[11px] text-fg-tertiary shrink-0"
+            class="i-iconoir-nav-arrow-down w-[11px] h-[11px] text-fg-tertiary shrink-0"
             aria-hidden="true"
           />
         </div>
@@ -87,7 +87,7 @@ export function FormSelect(props: FormSelectProps) {
           </For>
         </select>
         <span
-          class="i-lucide-chevron-down w-[11px] h-[11px] text-fg-tertiary shrink-0 absolute right-[9px] top-1/2 -translate-y-1/2 pointer-events-none"
+          class="i-iconoir-nav-arrow-down w-[11px] h-[11px] text-fg-tertiary shrink-0 absolute right-[9px] top-1/2 -translate-y-1/2 pointer-events-none"
           aria-hidden="true"
         />
       </div>

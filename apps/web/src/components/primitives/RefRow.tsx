@@ -50,7 +50,7 @@ export function RefRow(props: RefRowProps) {
       data-testid="ref-row"
     >
       <span
-        class="i-lucide-grip-vertical w-3 h-3 text-fg-tertiary shrink-0 cursor-grab"
+        class="i-iconoir-drag w-3 h-3 text-fg-tertiary shrink-0 cursor-grab"
         aria-hidden="true"
       />
       <span class="font-mono text-[12.5px] text-fg flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
@@ -73,7 +73,7 @@ export function RefRow(props: RefRowProps) {
         aria-label="Remove reference"
         onClick={props.onRemove}
       >
-        <span class="i-lucide-x w-[13px] h-[13px]" aria-hidden="true" />
+        <span class="i-iconoir-x w-[13px] h-[13px]" aria-hidden="true" />
       </button>
     </div>
   );

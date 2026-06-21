@@ -111,7 +111,7 @@ export function ComposerActionRow(props: Props) {
         onClick={onPreview}
         data-testid="composer-preview-button"
       >
-        <span class="i-lucide-eye icon-sm" aria-hidden="true" />
+        <span class="i-iconoir-eye icon-sm" aria-hidden="true" />
         Preview
       </Button>
       <Show when={!props.hidePrimaryCopy}>
@@ -122,7 +122,7 @@ export function ComposerActionRow(props: Props) {
           onClick={onCopy}
           data-testid="composer-copy-button"
         >
-          <span class="i-lucide-clipboard-copy icon-sm" aria-hidden="true" />
+          <span class="i-iconoir-copy icon-sm" aria-hidden="true" />
           Copy
         </Button>
       </Show>
@@ -142,7 +142,7 @@ export function ComposerActionRow(props: Props) {
         onClick={onExport}
         data-testid="composer-export-button"
       >
-        <span class="i-lucide-download icon-sm" aria-hidden="true" />
+        <span class="i-iconoir-download icon-sm" aria-hidden="true" />
         Export .md
       </Button>
 

@@ -21,10 +21,16 @@
   --space-24: 96px;
   --space-32: 128px;
 
-  /* ── Radius ────────────────────────────────────────────────── */
-  --radius-sm: 4px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
+  /* ── Radius — sharp ────────────────────────────────────────────
+     Corners are square everywhere; geometry carries identity where colour
+     cannot. Genuine circles (status dot, avatars) use an explicit
+     border-radius: 50% exception, not a radius scale. The legacy sm/md/lg
+     names are retained but all resolve to 0 so existing rounded-* call
+     sites collapse to square without per-component edits. */
+  --radius: 0;
+  --radius-sm: 0;
+  --radius-md: 0;
+  --radius-lg: 0;
 
   /* ── Font families ─────────────────────────────────────────── */
   --font-serif: "Newsreader", "Iowan Old Style", Palatino, Georgia, serif;

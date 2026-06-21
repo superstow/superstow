@@ -40,7 +40,7 @@ export function DeleteNoteDialog(props: Props) {
                 {(r) => (
                   <li class="font-sans text-caption text-fg truncate">
                     <span
-                      class="i-lucide-arrow-up-right icon-xs text-fg-tertiary"
+                      class="i-iconoir-arrow-up-right icon-xs text-fg-tertiary"
                       aria-hidden="true"
                     />{" "}
                     {r.name}

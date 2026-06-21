@@ -99,7 +99,7 @@ export function ProposalCard(props: Props) {
       </Show>
 
       <div class="flex items-center gap-2 flex-wrap font-mono text-caption text-fg-tertiary">
-        <span class="i-lucide-arrow-up-right icon-xs" aria-hidden="true" />
+        <span class="i-iconoir-arrow-up-right icon-xs" aria-hidden="true" />
         <span>from</span>
         <span class="text-fg-secondary">{props.item.pairingLabel}</span>
         <Show when={props.item.proposal.model}>

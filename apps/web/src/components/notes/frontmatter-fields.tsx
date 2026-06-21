@@ -200,7 +200,7 @@ function MultiRefControl(props: {
                 {isKnown(id) ? labelFor(id) : `${id} (unavailable)`}
                 <button
                   type="button"
-                  class="i-lucide-x w-[11px] h-[11px] text-fg-tertiary cursor-pointer hover:text-fg focus-ring"
+                  class="i-iconoir-x w-[11px] h-[11px] text-fg-tertiary cursor-pointer hover:text-fg focus-ring"
                   aria-label={`Remove ${labelFor(id)}`}
                   onClick={() => remove(id)}
                 />

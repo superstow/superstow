@@ -77,41 +77,46 @@ export function EditorToolbar(props: Props) {
       data-testid="editor-toolbar"
     >
       <ToolButton
-        icon="i-lucide-bold"
+        icon="i-iconoir-bold"
         label="Bold"
         active={s()?.marks.strong}
         onClick={() => cmd()?.toggleMark("strong")}
       />
       <ToolButton
-        icon="i-lucide-italic"
+        icon="i-iconoir-italic"
         label="Italic"
         active={s()?.marks.em}
         onClick={() => cmd()?.toggleMark("em")}
       />
       <ToolButton
-        icon="i-lucide-code"
+        icon="i-iconoir-code"
         label="Inline code"
         active={s()?.marks.code}
         onClick={() => cmd()?.toggleMark("code")}
       />
-      <ToolButton icon="i-lucide-link" label="Link" active={s()?.marks.link} onClick={promptLink} />
+      <ToolButton
+        icon="i-iconoir-link"
+        label="Link"
+        active={s()?.marks.link}
+        onClick={promptLink}
+      />
 
       <Sep />
 
       <ToolButton
-        icon="i-lucide-heading-1"
+        icon="i-iconoir-text"
         label="Heading 1"
         active={s()?.block === "heading1"}
         onClick={() => cmd()?.setBlock("heading1")}
       />
       <ToolButton
-        icon="i-lucide-heading-2"
+        icon="i-iconoir-text"
         label="Heading 2"
         active={s()?.block === "heading2"}
         onClick={() => cmd()?.setBlock("heading2")}
       />
       <ToolButton
-        icon="i-lucide-heading-3"
+        icon="i-iconoir-text"
         label="Heading 3"
         active={s()?.block === "heading3"}
         onClick={() => cmd()?.setBlock("heading3")}
@@ -120,31 +125,31 @@ export function EditorToolbar(props: Props) {
       <Sep />
 
       <ToolButton
-        icon="i-lucide-list"
+        icon="i-iconoir-list"
         label="Bullet list"
         active={s()?.list === "bullet"}
         onClick={() => cmd()?.toggleList("bullet")}
       />
       <ToolButton
-        icon="i-lucide-list-ordered"
+        icon="i-iconoir-numbered-list-left"
         label="Numbered list"
         active={s()?.list === "ordered"}
         onClick={() => cmd()?.toggleList("ordered")}
       />
       <ToolButton
-        icon="i-lucide-quote"
+        icon="i-iconoir-quote"
         label="Blockquote"
         active={s()?.blockquote}
         onClick={() => cmd()?.toggleBlockquote()}
       />
       <ToolButton
-        icon="i-lucide-square-code"
+        icon="i-iconoir-code-brackets-square"
         label="Code block"
         active={s()?.block === "code_block"}
         onClick={() => cmd()?.setBlock("code_block")}
       />
       <ToolButton
-        icon="i-lucide-minus"
+        icon="i-iconoir-minus"
         label="Horizontal rule"
         onClick={() => cmd()?.insertHorizontalRule()}
       />
@@ -152,13 +157,13 @@ export function EditorToolbar(props: Props) {
       <Sep />
 
       <ToolButton
-        icon="i-lucide-undo-2"
+        icon="i-iconoir-undo"
         label="Undo"
         disabled={!s()?.can.undo}
         onClick={() => cmd()?.undo()}
       />
       <ToolButton
-        icon="i-lucide-redo-2"
+        icon="i-iconoir-redo"
         label="Redo"
         disabled={!s()?.can.redo}
         onClick={() => cmd()?.redo()}

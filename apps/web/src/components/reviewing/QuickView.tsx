@@ -131,7 +131,7 @@ export function QuickView(props: Props) {
               disabled={props.busy}
               onClick={() => props.onClose()}
             >
-              <span aria-hidden="true" class="i-lucide-arrow-left icon-sm mr-1.5" />
+              <span aria-hidden="true" class="i-iconoir-arrow-left icon-sm mr-1.5" />
               Back to queue
             </Button>
             <span class="flex-1" />
@@ -145,7 +145,7 @@ export function QuickView(props: Props) {
                   onClick={() => props.onPrev()}
                   class="p-1 rounded-sm text-fg-tertiary enabled:hover:text-fg enabled:hover:bg-[rgba(234,236,238,0.05)] disabled:opacity-40 disabled:cursor-not-allowed focus-ring border-none bg-transparent"
                 >
-                  <span aria-hidden="true" class="i-lucide-chevron-up icon-sm" />
+                  <span aria-hidden="true" class="i-iconoir-nav-arrow-up icon-sm" />
                 </button>
                 <button
                   type="button"
@@ -154,7 +154,7 @@ export function QuickView(props: Props) {
                   onClick={() => props.onNext()}
                   class="p-1 rounded-sm text-fg-tertiary enabled:hover:text-fg enabled:hover:bg-[rgba(234,236,238,0.05)] disabled:opacity-40 disabled:cursor-not-allowed focus-ring border-none bg-transparent"
                 >
-                  <span aria-hidden="true" class="i-lucide-chevron-down icon-sm" />
+                  <span aria-hidden="true" class="i-iconoir-nav-arrow-down icon-sm" />
                 </button>
               </span>
             </span>

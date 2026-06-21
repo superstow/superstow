@@ -3,7 +3,7 @@ import { Portal } from "solid-js/web";
 
 export type ContextMenuItem = {
   label: string;
-  /** Optional Lucide icon class, e.g. `i-lucide-pencil`. */
+  /** Optional Lucide icon class, e.g. `i-iconoir-edit-pencil`. */
   icon?: string;
   /** Render in danger style (red). Useful for delete actions. */
   danger?: boolean;

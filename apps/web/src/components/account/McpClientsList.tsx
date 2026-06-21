@@ -66,7 +66,7 @@ export function McpClientsList(props: Props) {
           <div class="flex items-center justify-between gap-3">
             <span class="eyebrow-label">MCP clients</span>
             <Button variant="secondary" size="sm" onClick={() => setAddOpen(true)}>
-              <span class="i-lucide-plus icon-sm" aria-hidden="true" />
+              <span class="i-iconoir-plus icon-sm" aria-hidden="true" />
               Add MCP client
             </Button>
           </div>

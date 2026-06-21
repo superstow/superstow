@@ -24,7 +24,7 @@ export function ReviewRow(props: ReviewRowProps) {
       {...rest}
     >
       <span class="flex items-center gap-2">
-        <span class="i-lucide-inbox icon-sm text-accent" aria-hidden="true" />
+        <span class="i-iconoir-drawer icon-sm text-accent" aria-hidden="true" />
         <span>To review</span>
       </span>
       <span class="font-mono text-[11px] bg-accent text-page px-[6px] py-[1px] rounded-[3px] font-medium">

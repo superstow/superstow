@@ -373,7 +373,7 @@ export function ComposerSurface(props: Props) {
               <div class="flex items-start gap-3">
                 <span
                   aria-hidden="true"
-                  class="i-lucide-triangle-alert icon-lg text-danger mt-0.5"
+                  class="i-iconoir-warning-triangle icon-lg text-danger mt-0.5"
                 />
                 <div class="flex flex-col gap-2 min-w-0">
                   <p class="font-sans text-body text-fg">

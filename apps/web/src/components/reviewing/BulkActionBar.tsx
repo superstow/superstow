@@ -32,7 +32,7 @@ export function BulkActionBar(props: Props) {
             Clear
           </Button>
           <Button variant="danger" size="sm" disabled={props.busy} onClick={props.onDiscard}>
-            <span class="i-lucide-trash-2 icon-sm" aria-hidden="true" />
+            <span class="i-iconoir-trash icon-sm" aria-hidden="true" />
             Discard
           </Button>
         </section>

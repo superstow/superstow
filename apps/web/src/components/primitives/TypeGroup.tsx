@@ -23,7 +23,7 @@ export function TypeGroup(props: TypeGroupProps) {
         >
           <span
             class={[
-              "i-lucide-chevron-right w-3 h-3 text-fg-tertiary shrink-0 transition-transform duration-[120ms]",
+              "i-iconoir-nav-arrow-right w-3 h-3 text-fg-tertiary shrink-0 transition-transform duration-[120ms]",
               props.open ? "rotate-90" : "",
             ]
               .filter(Boolean)
@@ -44,7 +44,7 @@ export function TypeGroup(props: TypeGroupProps) {
             aria-label={`New ${props.name}`}
             onClick={props.onAdd}
           >
-            <span class="i-lucide-plus w-3 h-3" aria-hidden="true" />
+            <span class="i-iconoir-plus w-3 h-3" aria-hidden="true" />
           </button>
         </Show>
       </div>

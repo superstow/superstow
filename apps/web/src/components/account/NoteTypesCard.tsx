@@ -149,7 +149,7 @@ export function NoteTypesCard() {
         onClick={() => setEditor({ mode: "create" })}
         data-testid="note-types-add"
       >
-        <span aria-hidden="true" class="i-lucide-plus icon-sm" />
+        <span aria-hidden="true" class="i-iconoir-plus icon-sm" />
         Add a custom type
       </button>
 
@@ -418,7 +418,7 @@ function TypeEditor(props: {
                     aria-label="Remove field"
                     onClick={() => removeField(i())}
                   >
-                    <span aria-hidden="true" class="i-lucide-x icon-sm" />
+                    <span aria-hidden="true" class="i-iconoir-x icon-sm" />
                   </button>
                 </Show>
               </div>
