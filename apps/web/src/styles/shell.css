@@ -1,0 +1,108 @@
+/**
+ * The peel shell. One document on a constant editor skin, flanked by a left
+ * explorer drawer and a right frontmatter drawer that sit *beneath* the skin
+ * on --base. "Peeling" = the skin retracts its left/right inset to reveal the
+ * drawer underneath, with a soft directional shadow on the skin's edge selling
+ * the layering. Reduced-motion is handled by reset.css (it zeroes the
+ * transition-duration), so the drawers snap instantly with no transform.
+ */
+
+.peel-frame {
+  position: relative;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--base);
+}
+
+/* Drawers live beneath the skin, on the base layer. */
+.peel-drawer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  background: var(--base);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.peel-drawer--left {
+  left: 0;
+  width: var(--sidebar-width);
+}
+.peel-drawer--right {
+  right: 0;
+  width: var(--info-width);
+}
+
+/* The editor skin — the constant canvas, above the drawers. Its left/right
+   insets animate to peel a drawer into view; the directional shadow is cast
+   from the skin's retracting edge over the revealed drawer. */
+.peel-skin {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  background: var(--skin);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.peel-skin[data-motion="on"] {
+  transition:
+    left var(--peel-duration) var(--peel-easing),
+    right var(--peel-duration) var(--peel-easing);
+}
+.peel-skin[data-explorer="open"] {
+  left: var(--sidebar-width);
+  box-shadow: -18px 0 50px var(--peel-shadow);
+}
+.peel-skin[data-frontmatter="open"] {
+  right: var(--info-width);
+  box-shadow: 18px 0 50px var(--peel-shadow);
+}
+/* Both peeled: combine the two edge shadows. */
+.peel-skin[data-explorer="open"][data-frontmatter="open"] {
+  box-shadow:
+    -18px 0 50px var(--peel-shadow),
+    18px 0 50px var(--peel-shadow);
+}
+
+/* Spine grabbers — thin edge hotspots on the skin that peel a drawer on click.
+   A subtle centred bar is the only visible affordance; chrome stays quiet. */
+.peel-spine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 16px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--t4);
+}
+.peel-spine--left {
+  left: 0;
+}
+.peel-spine--right {
+  right: 0;
+}
+.peel-spine::after {
+  content: "";
+  width: 3px;
+  height: 46px;
+  background: var(--peel-spine);
+  transition: background var(--motion-fast) var(--motion-easing);
+}
+.peel-spine:hover::after,
+.peel-spine:focus-visible::after {
+  background: var(--peel-spine-hover);
+}
+.peel-spine:focus-visible {
+  outline: none;
+}

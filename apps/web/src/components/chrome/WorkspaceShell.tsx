@@ -1,5 +1,5 @@
 import { Navigate, useLocation } from "@solidjs/router";
-import { children, createSignal, type JSX, onMount, Show } from "solid-js";
+import { children, createSignal, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { isServer } from "solid-js/web";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { getContentKey } from "@/lib/crypto";
@@ -8,120 +8,158 @@ import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/the
 type Props = {
   /** Sign-out handler. The route owns the clear-bearer + navigate logic. */
   onSignOut?: () => void;
-  /** Note-explorer slot. Kept mounted and clipped on collapse, never unmounted. */
+  /** Note-explorer slot. Kept mounted in the left drawer, never unmounted. */
   sidebar?: JSX.Element;
   children?: JSX.Element;
 };
 
 /**
- * Collapsible left-rail wrapper. Instantiating the slot *here* — inside the
- * provider, via `children()` (which resolves the slot exactly once) — is
- * load-bearing: it ensures the passed-in `<Sidebar />` runs under the
- * `WorkspaceUiProvider` owner so its `useWorkspaceUi()` resolves. Reading
- * `props.sidebar` in the WorkspaceShell body instead would instantiate the
- * sidebar before the provider exists and break the collapse control.
- */
-function SidebarSlot(props: { collapsed: boolean; slot: JSX.Element }) {
-  const resolved = children(() => props.slot);
-  return (
-    <Show when={resolved()}>
-      <div
-        class="overflow-hidden shrink-0 transition-[width] duration-slow ease-mondview"
-        style={{ width: props.collapsed ? "0px" : "var(--sidebar-width)" }}
-        data-collapsed={props.collapsed ? "" : undefined}
-        inert={props.collapsed || undefined}
-      >
-        {resolved()}
-      </div>
-    </Show>
-  );
-}
-
-/**
- * The authed app shell — the chrome for every signed-in surface
- * (notes, composing, settings, welcome, reviewing). A collapsible note
- * sidebar on the left, and the content canvas. There is no top bar or
- * icon rail — the sidebar's brand row owns collapse, and the page-level
- * right pane (if any) lives inside the content component.
+ * The authed app shell — the peel shell. One document on a constant editor
+ * skin, flanked by two drawers that sit beneath it on the base layer: the
+ * explorer (left) and the frontmatter (right). "Peeling" retracts the skin's
+ * edge to reveal a drawer; the default reading state is the document with both
+ * tucked. Surfaces portal their frontmatter into the shell's right drawer.
  *
- * The auth/landing pages (signin, signup, index) are full-page and use
- * their own layouts; they don't go through this shell.
+ * The auth/landing pages (signin, signup, index) are full-page and use their
+ * own layouts; they don't go through this shell.
  */
 export function WorkspaceShell(props: Props) {
   const location = useLocation();
 
   // Lock guard. The content key is memory-only and wiped on page reload,
   // while the session cookie survives — so an authed surface can be reached
-  // with a valid session but no key (the "locked" state). Rather than render
-  // a keyless workspace where reads can't decrypt and writes can't encrypt,
-  // route to the unlock surface, preserving where the user was headed. The
-  // unlock surface confirms the session and re-derives the key from the
-  // passphrase. Skipped on the server (no key ever exists there; SSR is off
-  // in production anyway). See the vault-unlock decision record.
+  // with a valid session but no key (the "locked" state). Route to unlock,
+  // preserving the destination. Skipped on the server (no key there).
   if (!isServer && !getContentKey()) {
     const ret = encodeURIComponent(`${location.pathname}${location.search}`);
     return <Navigate href={`/unlock?return=${ret}`} />;
   }
 
-  const [collapsed, setCollapsed] = createSignal(false);
-  const [infoOpen, setInfoOpen] = createSignal(true);
+  // Drawer state. Default reading state = both tucked; we restore the user's
+  // last peel state on mount (remember-last-state). `collapsed` = explorer
+  // tucked; `infoOpen` = frontmatter peeled. Names kept for the composer /
+  // reviewing surfaces that still drive an in-surface pane until spec 07.
+  const [collapsed, setCollapsed] = createSignal(true);
+  const [infoOpen, setInfoOpen] = createSignal(false);
+  const [hasFrontmatter, setHasFrontmatter] = createSignal(false);
+  const [rightDrawerMount, setRightDrawerMount] = createSignal<HTMLElement>();
+  // Gates the skin's peel transition: off for the initial prefs-restore (so it
+  // doesn't animate on load), on for subsequent user toggles.
+  const [motionReady, setMotionReady] = createSignal(false);
 
-  // Apply stored preferences after mount to avoid SSR hydration mismatch.
   onMount(() => {
     const prefs = getUiPrefs();
-    if (prefs.sidebarCollapsed) setCollapsed(true);
-    // Only override the default-open state if the pref was explicitly saved.
-    if (prefs.infoPanelOpen === false) setInfoOpen(false);
+    // Remember-last-state: only un-tuck if the pref was explicitly opened.
+    if (prefs.sidebarCollapsed === false) setCollapsed(false);
+    if (prefs.infoPanelOpen === true) setInfoOpen(true);
+    requestAnimationFrame(() => setMotionReady(true));
+  });
+
+  const toggleSidebar = () =>
+    setCollapsed((c) => {
+      const next = !c;
+      applySidebarCollapsed(next);
+      return next;
+    });
+  const toggleInfo = () =>
+    setInfoOpen((o) => {
+      const next = !o;
+      applyInfoPanelOpen(next);
+      return next;
+    });
+  const setInfoOpenPersist = (open: boolean) => {
+    setInfoOpen(open);
+    applyInfoPanelOpen(open);
+  };
+
+  const explorerOpen = () => !collapsed();
+  const frontmatterPeeled = () => infoOpen() && hasFrontmatter();
+
+  // Peel toggles must work everywhere, including inside the editor
+  // (contenteditable), so they bypass the surface keyboard registry (which is
+  // top-scope-only and suppresses shortcuts while typing). Mod+\ peels the
+  // explorer, Mod+Shift+\ the frontmatter. Skipped inside an open modal.
+  onMount(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key !== "\\") return;
+      const t = e.target;
+      if (t instanceof HTMLElement && t.closest('[aria-modal="true"]')) return;
+      e.preventDefault();
+      if (e.shiftKey) {
+        if (hasFrontmatter()) toggleInfo();
+      } else {
+        toggleSidebar();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    onCleanup(() => document.removeEventListener("keydown", onKey));
   });
 
   const ui = {
     collapsed,
-    toggleSidebar: () =>
-      setCollapsed((c) => {
-        const next = !c;
-        applySidebarCollapsed(next);
-        return next;
-      }),
+    toggleSidebar,
     infoOpen,
-    toggleInfo: () =>
-      setInfoOpen((o) => {
-        const next = !o;
-        applyInfoPanelOpen(next);
-        return next;
-      }),
-    setInfoOpen: (open: boolean) => {
-      setInfoOpen(open);
-      applyInfoPanelOpen(open);
-    },
+    toggleInfo,
+    setInfoOpen: setInfoOpenPersist,
+    rightDrawerMount,
+    hasFrontmatter,
+    setHasFrontmatter,
   };
+
+  // Instantiate the explorer slot *inside* the provider (via `children()`,
+  // which resolves it once) so its `useWorkspaceUi()` resolves against this
+  // provider. Reading `props.sidebar` in the body would run it too early.
+  const resolvedSidebar = children(() => props.sidebar);
 
   return (
     <WorkspaceUiProvider value={ui}>
-      <div class="h-screen overflow-hidden flex bg-page">
-        <SidebarSlot collapsed={collapsed()} slot={props.sidebar} />
-        <main class="relative flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col">
-          {/* The sidebar's own collapse button is clipped away when collapsed,
-              so the only re-expand affordance lives here, floating over the
-              canvas at the top-left. */}
-          <Show when={collapsed()}>
+      <div class="peel-frame">
+        {/* Left explorer drawer, beneath the skin on the base layer. */}
+        <div
+          class="peel-drawer peel-drawer--left"
+          inert={collapsed() || undefined}
+          aria-hidden={collapsed() || undefined}
+        >
+          {resolvedSidebar()}
+        </div>
+
+        {/* Right frontmatter drawer — surfaces portal their pane into this node. */}
+        <div
+          class="peel-drawer peel-drawer--right"
+          ref={setRightDrawerMount}
+          inert={frontmatterPeeled() ? undefined : true}
+          aria-hidden={frontmatterPeeled() ? undefined : true}
+        />
+
+        {/* The editor skin — the constant canvas above the drawers. */}
+        <section
+          class="peel-skin"
+          data-explorer={explorerOpen() ? "open" : "closed"}
+          data-frontmatter={frontmatterPeeled() ? "open" : "closed"}
+          data-motion={motionReady() ? "on" : undefined}
+        >
+          {/* Spine grabbers — the quiet click affordance for peeling. */}
+          <button
+            type="button"
+            class="peel-spine peel-spine--left"
+            onClick={toggleSidebar}
+            aria-label={explorerOpen() ? "Hide explorer" : "Show explorer"}
+            title="Explorer"
+          />
+          <Show when={hasFrontmatter()}>
             <button
               type="button"
-              onClick={ui.toggleSidebar}
-              aria-label="Show sidebar"
-              title="Show sidebar"
-              class="absolute top-3 left-3 z-[3] inline-flex p-[6px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
-            >
-              <span aria-hidden="true" class="i-iconoir-sidebar-expand icon-sm" />
-            </button>
+              class="peel-spine peel-spine--right"
+              onClick={toggleInfo}
+              aria-label={frontmatterPeeled() ? "Hide frontmatter" : "Show frontmatter"}
+              title="Frontmatter"
+            />
           </Show>
-          {/* The page-content scroll region. Simple page surfaces (settings,
-              welcome, reviewing) scroll within it; the note/composer surfaces
-              are `h-full` and fill it exactly, owning their own inner scroll —
-              so this never scrolls for them. Keeping it here (rather than per
-              page) means every full-page surface scrolls correctly, and the
-              floating control above stays pinned outside the scroll. */}
+
+          {/* The page-content scroll region. Simple pages scroll within it;
+              the note/composer surfaces are h-full and own their inner scroll. */}
           <div class="flex-1 min-h-0 overflow-y-auto flex flex-col">{props.children}</div>
-        </main>
+        </section>
       </div>
     </WorkspaceUiProvider>
   );

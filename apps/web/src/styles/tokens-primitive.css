@@ -9,6 +9,11 @@
   --motion-slow: 280ms;
   --motion-easing: cubic-bezier(0.2, 0.8, 0.2, 1);
 
+  /* Peel motion — the drawer slide. The editor skin retracts its edge to
+     reveal the drawer beneath; reduced-motion zeroes this via reset.css. */
+  --peel-duration: 500ms;
+  --peel-easing: cubic-bezier(0.22, 0.61, 0.36, 1);
+
   /* ── Spacing scale (4px base, geometric sparse) ────────────── */
   --space-1: 4px;
   --space-2: 8px;
@@ -34,7 +39,8 @@
 
   /* ── Font families ─────────────────────────────────────────── */
   --font-serif: "IBM Plex Serif", Georgia, "Iowan Old Style", serif;
-  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-sans:
+    "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
 
   /* The document reading body. Default serif; flips to sans via the

@@ -10,12 +10,12 @@ import {
   onMount,
   Show,
 } from "solid-js";
+import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { NoteRow } from "@/components/primitives/NoteRow";
 import { ReviewRow } from "@/components/primitives/ReviewRow";
 import { SearchInput } from "@/components/primitives/SearchInput";
-import { SidebarFooter } from "@/components/primitives/SidebarFooter";
 import { TypeGroup } from "@/components/primitives/TypeGroup";
 import { Wordmark } from "@/components/primitives/Wordmark";
 import { resolveDefaultType } from "@/lib/account/notes-defaults";
@@ -437,7 +437,7 @@ export function Sidebar(props: Props) {
 
   return (
     <aside
-      class="w-[--sidebar-width] shrink-0 border-r border-hairline-2 bg-sidebar flex flex-col h-full"
+      class="w-full h-full bg-sidebar flex flex-col"
       aria-label="Note explorer"
       data-testid="sidebar"
     >
@@ -619,9 +619,10 @@ export function Sidebar(props: Props) {
         </Show>
       </div>
 
-      {/* ── Footer ── */}
-      <SidebarFooter
+      {/* ── Instrument status line ── */}
+      <InstrumentStatusLine
         accountSuffix={getAccountSuffix() || "…"}
+        noteCount={liveNotes().length}
         onSettings={() => navigate("/settings")}
         onSignOut={props.onSignOut}
       />

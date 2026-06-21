@@ -74,4 +74,9 @@
   --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.5);
   --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.6);
   --shadow-paper: 0 1px 3px rgba(0, 0, 0, 0.55), 0 8px 24px rgba(0, 0, 0, 0.4);
+
+  /* Peel shell */
+  --peel-shadow: rgba(0, 0, 0, 0.55);
+  --peel-spine: rgba(255, 255, 255, 0.14);
+  --peel-spine-hover: rgba(255, 255, 255, 0.32);
 }

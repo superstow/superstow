@@ -9,6 +9,7 @@ import "./styles/tokens-roles.css";
 import "./styles/themes/mondview-dark.css";
 import "./styles/themes/mondview-light.css";
 import "./styles/global.css";
+import "./styles/shell.css";
 
 export default function App() {
   onMount(() => {

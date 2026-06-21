@@ -18,6 +18,9 @@ function workspaceUi(): WorkspaceUi {
     infoOpen: () => true,
     toggleInfo: () => {},
     setInfoOpen: () => {},
+    rightDrawerMount: () => undefined,
+    hasFrontmatter: () => false,
+    setHasFrontmatter: () => {},
   };
 }
 

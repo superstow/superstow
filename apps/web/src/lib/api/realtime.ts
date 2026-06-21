@@ -7,11 +7,25 @@
  * transport; they get a `WsEvent` stream and an unsubscribe function.
  */
 
+import { type Accessor, createSignal } from "solid-js";
 import { getClientId } from "@/lib/client-id";
 import { subscribe as mockSubscribe } from "./mock/ws";
 import type { WsEvent } from "./types";
 
 export type WsEventHandler = (event: WsEvent) => void;
+
+/**
+ * Realtime connection status, for the instrument status line. "open" = the
+ * live stream is connected (synced); "reconnecting" = dropped and backing off;
+ * "offline" = won't recover without a re-auth. The mock transport (dev/test)
+ * is always "open". Defaults to "connecting" until the first open/close.
+ */
+export type ConnectionStatus = "connecting" | "open" | "reconnecting" | "offline";
+
+const [connectionStatus, setConnectionStatus] = createSignal<ConnectionStatus>("connecting");
+
+/** Reactive accessor for the realtime connection status. */
+export const wsConnectionStatus: Accessor<ConnectionStatus> = connectionStatus;
 
 /**
  * Hoisted to a module-const so Vite folds it to a literal `true` /
@@ -30,7 +44,11 @@ const KNOWN_TYPES = new Set<string>(["note.updated", "proposal.created", "propos
  * its surface.
  */
 export function subscribeToEvents(handler: WsEventHandler): () => void {
-  if (USE_MOCK_TRANSPORT) return mockSubscribe(handler, getClientId());
+  // The in-memory mock bus is always connected.
+  if (USE_MOCK_TRANSPORT) {
+    setConnectionStatus("open");
+    return mockSubscribe(handler, getClientId());
+  }
   // Guard: `location` is unavailable in non-browser environments (Bun native test runner).
   if (typeof location === "undefined") return () => {};
 
@@ -50,6 +68,7 @@ export function subscribeToEvents(handler: WsEventHandler): () => void {
 
     ws.addEventListener("open", () => {
       retryCount = 0;
+      setConnectionStatus("open");
       // The server's `recv_hello` requires this frame before it streams
       // events. `client_id` lets the server skip echoing this tab its own
       // writes. `since_event_id: 0` replays from the start on connect —
@@ -80,7 +99,12 @@ export function subscribeToEvents(handler: WsEventHandler): () => void {
 
     ws.addEventListener("close", (ev) => {
       // 4401/4403: auth failure — reconnecting won't help
-      if (ev.code === 4401 || ev.code === 4403 || cancelled) return;
+      if (ev.code === 4401 || ev.code === 4403) {
+        setConnectionStatus("offline");
+        return;
+      }
+      if (cancelled) return;
+      setConnectionStatus("reconnecting");
 
       const base = Math.min(BASE_DELAY * 2 ** retryCount, MAX_DELAY);
       const jitter = base * 0.2 * (Math.random() * 2 - 1);
@@ -95,5 +119,8 @@ export function subscribeToEvents(handler: WsEventHandler): () => void {
     cancelled = true;
     if (retryTimer !== null) clearTimeout(retryTimer);
     ws?.close(1000);
+    // Don't leave a stale "synced" reading if the subscription is torn down
+    // and later re-established.
+    setConnectionStatus("connecting");
   };
 }

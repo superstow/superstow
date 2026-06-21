@@ -69,4 +69,11 @@
 
   /* ── Effects ───────────────────────────────────────────────── */
   --blur-topbar: 8px;
+
+  /* ── Peel shell (drawer shadow + spine grabber) ───────────────
+     Theme-valued so the directional shadow and the grabber bar read
+     correctly on light as well as dark. */
+  --peel-shadow: initial;
+  --peel-spine: initial;
+  --peel-spine-hover: initial;
 }

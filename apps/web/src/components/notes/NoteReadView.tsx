@@ -6,10 +6,12 @@ import {
   For,
   type JSX,
   Match,
+  onCleanup,
   onMount,
   Show,
   Switch,
 } from "solid-js";
+import { Portal } from "solid-js/web";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Button } from "@/components/primitives/Button";
@@ -104,6 +106,11 @@ function PaperGutter(props: { children: JSX.Element }) {
 
 export function NoteReadView(props: Props) {
   const ui = useWorkspaceUi();
+
+  // This surface owns frontmatter — register it so the shell shows the right
+  // spine and peels the frontmatter drawer (which we portal our pane into).
+  onMount(() => ui?.setHasFrontmatter(true));
+  onCleanup(() => ui?.setHasFrontmatter(false));
 
   // Eager no-key check. createResource's fetcher only runs once a content
   // key exists (the source returns null otherwise); the no-key case is
@@ -290,27 +297,25 @@ export function NoteReadView(props: Props) {
         </Switch>
       </div>
 
-      {/* Right details drawer — width-collapse animation mirrors the left
-          sidebar; toggled from the rail's info button and the drawer header. */}
-      <div
-        class="overflow-hidden shrink-0 transition-[width] duration-slow ease-mondview"
-        style={{ width: ui?.infoOpen() ? "var(--info-width)" : "0px" }}
-        // Collapsed = clipped to 0 width; `inert` keeps the frontmatter fields
-        // out of the tab order and a11y tree while hidden.
-        inert={ui?.infoOpen() ? undefined : true}
-      >
-        {/* `resource.state` is the non-throwing readiness check — reading
-            `resource()` here would re-throw the error on the error paths. */}
-        <Show when={resource.state === "ready"}>
-          <NoteRightPane
-            type={metadata()?.type ?? "capture"}
-            frontmatter={metadata()?.frontmatter ?? {}}
-            noteId={metadata()?.note_id}
-            onChange={(next) => void saveMetadata(next)}
-            onClose={() => ui?.setInfoOpen(false)}
-          />
-        </Show>
-      </div>
+      {/* The frontmatter is the right peel drawer at the shell level. We
+          portal our pane into the shell's drawer node so it stays in this
+          surface's reactive scope (note metadata, save handlers) while
+          rendering beneath the skin; the shell owns the peel animation. */}
+      <Show when={ui?.rightDrawerMount()}>
+        {(mount) => (
+          <Portal mount={mount()}>
+            <Show when={resource.state === "ready"}>
+              <NoteRightPane
+                type={metadata()?.type ?? "capture"}
+                frontmatter={metadata()?.frontmatter ?? {}}
+                noteId={metadata()?.note_id}
+                onChange={(next) => void saveMetadata(next)}
+                onClose={() => ui?.setInfoOpen(false)}
+              />
+            </Show>
+          </Portal>
+        )}
+      </Show>
     </div>
   );
 }

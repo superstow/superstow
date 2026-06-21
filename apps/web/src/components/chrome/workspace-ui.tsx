@@ -1,18 +1,29 @@
 import { type Accessor, createContext, type ParentProps, useContext } from "solid-js";
 
 /**
- * Shared chrome state for the workspace shell — the collapse state of the note
- * sidebar and the open state of the right-hand info drawer. Lifted into context
- * so the icon rail (which toggles them) and the note view (which renders the
- * drawer body) can read/write the same signals without prop-drilling through
- * the route. The provider lives in `WorkspaceShell`.
+ * Shared chrome state for the peel shell. The explorer is the left drawer
+ * (`collapsed` = tucked), the frontmatter is the right drawer (`infoOpen` =
+ * peeled). Lifted into context so the explorer (which toggles), the surfaces
+ * (which portal their frontmatter into `rightDrawerMount` and register
+ * `hasFrontmatter`), and the spine grabbers all share the same signals. The
+ * provider lives in `WorkspaceShell`.
+ *
+ * The legacy `collapsed`/`infoOpen` names are kept so the composer/reviewing
+ * surfaces (still using the in-surface pane until spec 07) keep working.
  */
 export type WorkspaceUi = {
+  /** Explorer drawer tucked (true) or peeled (false). */
   collapsed: Accessor<boolean>;
   toggleSidebar: () => void;
+  /** Frontmatter drawer peeled (true) or tucked (false). */
   infoOpen: Accessor<boolean>;
   toggleInfo: () => void;
   setInfoOpen: (open: boolean) => void;
+  /** The shell's right-drawer mount node; surfaces `<Portal>` frontmatter here. */
+  rightDrawerMount: Accessor<HTMLElement | undefined>;
+  /** Whether the current surface has registered frontmatter (gates the right spine + skin peel). */
+  hasFrontmatter: Accessor<boolean>;
+  setHasFrontmatter: (has: boolean) => void;
 };
 
 const WorkspaceUiContext = createContext<WorkspaceUi>();
