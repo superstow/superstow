@@ -3,12 +3,14 @@ import { Portal } from "solid-js/web";
 
 export type ContextMenuItem = {
   label: string;
-  /** Optional Lucide icon class, e.g. `i-iconoir-edit-pencil`. */
+  /** Optional icon class, e.g. `i-iconoir-edit-pencil`. */
   icon?: string;
   /** Render in danger style (red). Useful for delete actions. */
   danger?: boolean;
   /** Disable the item. */
   disabled?: boolean;
+  /** When set, the item is a toggle: a check shows in the leading slot when true. */
+  checked?: boolean;
   onSelect: () => void;
 };
 
@@ -18,6 +20,8 @@ type Props = {
   y: number;
   items: ReadonlyArray<ContextMenuItem>;
   onClose: () => void;
+  /** Close after an item is selected. Default true; a multi-select (filter) sets false. */
+  closeOnSelect?: boolean;
 };
 
 const MENU_MIN_WIDTH = 180;
@@ -42,7 +46,7 @@ export function ContextMenu(props: Props) {
   function activate(item: ContextMenuItem) {
     if (item.disabled) return;
     item.onSelect();
-    close();
+    if (props.closeOnSelect !== false) close();
   }
 
   function onKeyDown(e: KeyboardEvent) {
@@ -124,7 +128,12 @@ export function ContextMenu(props: Props) {
                 "text-fg": !item.danger,
               }}
             >
-              {item.icon ? (
+              {item.checked !== undefined ? (
+                <span
+                  aria-hidden="true"
+                  class={`icon-sm ${item.checked ? "i-iconoir-check" : ""}`}
+                />
+              ) : item.icon ? (
                 <span aria-hidden="true" class={`${item.icon} icon-sm`} />
               ) : (
                 <span aria-hidden="true" class="icon-sm" />

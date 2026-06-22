@@ -36,12 +36,11 @@ export type TreeLeaf = {
 export const UNFILED = "Unfiled";
 
 export type BuildNoteTreeResult = {
-  /** Live tree (live notes + folders + Unfiled bucket). Composer notes excluded. */
+  /** Live tree (live notes incl. composers, by path, + folders + Unfiled). */
   readonly live: ReadonlyArray<TreeNode>;
   /**
-   * Flat list of live composer notes, sorted by display name. Composer
-   * is a system-only built-in note type — surfaced in its own sidebar
-   * group rather than mixed with drafting-type folders.
+   * Empty for `buildNoteTree` (composers render inline now); still populated
+   * by `buildProjectTree`, which groups by project rather than folder.
    */
   readonly composers: ReadonlyArray<TreeLeaf>;
   /** Flat list of soft-deleted notes, sorted by display name. */
@@ -61,10 +60,16 @@ export function buildNoteTree(
    * note shouldn't also appear as a stray leaf beside it.
    */
   excludeNoteIds?: ReadonlySet<string>,
+  /**
+   * Declared (possibly empty) folder paths to materialise even with no notes,
+   * so a folder the user created shows up before anything is filed in it.
+   */
+  declaredFolders?: ReadonlyArray<string>,
 ): BuildNoteTreeResult {
   const root = newFolderShell("", "");
   const unfiled = newFolderShell(UNFILED, UNFILED);
   const trashLeaves: TreeLeaf[] = [];
+  // Composers render inline in the tree by their path, like any other note.
   const composerLeaves: TreeLeaf[] = [];
 
   for (const note of notes) {
@@ -73,10 +78,6 @@ export function buildNoteTree(
       continue;
     }
     if (excludeNoteIds?.has(note.note_id)) continue;
-    if (note.type === "composer") {
-      composerLeaves.push(makeLeaf(note));
-      continue;
-    }
     const segments = splitPath(note.path);
     if (segments.length === 0) {
       addLeaf(unfiled, note);
@@ -88,6 +89,12 @@ export function buildNoteTree(
       cursor = ensureFolder(cursor, segment);
     }
     addLeaf(cursor, note);
+  }
+
+  // Materialise declared empty folders along their path.
+  for (const fp of declaredFolders ?? []) {
+    let cursor = root;
+    for (const segment of splitPath(fp)) cursor = ensureFolder(cursor, segment);
   }
 
   const unfiledHasNotes = unfiled._notes.length > 0;

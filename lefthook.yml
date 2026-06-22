@@ -96,7 +96,14 @@ pre-commit:
       # `--config auto`, which hits the network on every run to pick rules and
       # post metrics — flaky under this hook's parallel load. `--metrics=off`
       # drops the telemetry call too. Deterministic + offline once cached.
-      run: semgrep --config p/secrets --config p/python --config p/javascript --config p/typescript --config p/rust --config p/golang --error --quiet --metrics=off {staged_files}
+      #
+      # `--jobs 1`: this hook runs under `pre-commit: parallel`, so semgrep
+      # races rust-clippy + js-typecheck + trufflehog. semgrep-core defaults to
+      # one worker per CPU; that oversubscription OOMs its OCaml engine (a
+      # `make_prefilter` crash, exit 2) intermittently. A single worker keeps it
+      # light and deterministic under contention — standalone it's never the
+      # bottleneck, so the wall-clock cost is negligible.
+      run: semgrep --jobs 1 --config p/secrets --config p/python --config p/javascript --config p/typescript --config p/rust --config p/golang --error --quiet --metrics=off {staged_files}
 
 pre-push:
   parallel: true

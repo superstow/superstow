@@ -3,6 +3,7 @@ pub mod auth;
 pub mod embeddings;
 pub mod folder_projects;
 pub mod folder_settings;
+pub mod folders;
 pub mod health;
 pub mod mcp;
 pub mod notes;

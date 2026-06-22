@@ -66,6 +66,8 @@ export type Store = {
   pairings: Map<string, MockPairing>;
   folderSettings: Map<string, MockFolderSetting>;
   folderProjects: Map<string, MockFolderProject>;
+  /** Declared (possibly empty) folders, keyed by `"{account_id}/{folder_path}"`. */
+  folders: Map<string, { account_id: string; folder_path: string }>;
   /** Set of active bearer tokens → session_id for fast lookup. */
   tokenIndex: Map<string, string>;
 };
@@ -81,6 +83,7 @@ function emptyStore(): Store {
     pairings: new Map(),
     folderSettings: new Map(),
     folderProjects: new Map(),
+    folders: new Map(),
     tokenIndex: new Map(),
   };
 }
@@ -97,5 +100,6 @@ export function reset(): void {
   store.pairings.clear();
   store.folderSettings.clear();
   store.folderProjects.clear();
+  store.folders.clear();
   store.tokenIndex.clear();
 }

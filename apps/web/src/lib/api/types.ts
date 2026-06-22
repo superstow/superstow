@@ -338,6 +338,13 @@ export type ConflictDetails = {
   }>;
 };
 
+/* ─────────────────────── Folders (declared/empty) ─────────────────────── */
+
+/** A declared folder — exists even with no notes in it. */
+export type Folder = {
+  readonly folder_path: string;
+};
+
 /* ─────────────────────── Folder settings ─────────────────────── */
 
 /**

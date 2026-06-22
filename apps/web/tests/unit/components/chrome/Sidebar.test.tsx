@@ -49,7 +49,7 @@ function rowButton(label: string): HTMLButtonElement {
 }
 
 describe("Sidebar", () => {
-  it("defaults to the Folders pivot and renders the real folder tree", async () => {
+  it("renders the real folder tree (folders-first, the only spatial view)", async () => {
     renderAt("/welcome", () => <Sidebar />);
     // Top-level folders derived from the seed note paths.
     await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
@@ -60,8 +60,8 @@ describe("Sidebar", () => {
     // Folders are expanded by default → leaves are visible without a click.
     expect(screen.getByText("mock-layer")).toBeInTheDocument();
     expect(screen.getByText("2026-05-16")).toBeInTheDocument();
-    // Composers keeps its own pinned section.
-    expect(screen.getByText("Composers")).toBeInTheDocument();
+    // No pivot anywhere (folders-only).
+    expect(screen.queryByRole("tab", { name: "Project" })).toBeNull();
   });
 
   it("renders the To review row with the pending count", async () => {
@@ -84,56 +84,30 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
   });
 
-  it("narrows the tree to one note type via the type facet", async () => {
+  it("narrows the tree to one note type via the filter popover", async () => {
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("2026-05-16")).toBeInTheDocument(), {
       timeout: 3000,
     });
-    // Filter to decisions only → the capture and its folder fall away.
-    fireEvent.change(screen.getByLabelText("Filter by type"), {
-      target: { value: "decision" },
-    });
+    // Open the styled filter popover and check "Decision" → the capture and its
+    // folder fall away; the decision stays.
+    fireEvent.click(screen.getByLabelText("Filter by type"));
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Decision$/ }));
     await waitFor(() => expect(screen.queryByText("2026-05-16")).toBeNull());
     expect(screen.queryByText("captures")).toBeNull();
     expect(screen.getByText("mock-layer")).toBeInTheDocument();
   });
 
-  it("switches to the Project pivot and groups unassigned notes", async () => {
+  it("shows an empty state when a type filter matches nothing", async () => {
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
       timeout: 3000,
     });
-    fireEvent.click(screen.getByRole("tab", { name: "Project" }));
-    // Notes without a project ref collect under the Unassigned bucket.
-    await waitFor(() => expect(screen.getByText("Unassigned")).toBeInTheDocument());
-  });
-
-  it("groups notes under a bound project and shows its status badge", async () => {
-    // Promote the captures folder to the seeded project note (Mondview MVP).
-    await api.folders.projects.upsert("captures", "note-003");
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    fireEvent.click(screen.getByRole("tab", { name: "Project" }));
-    // The project folder is named from the project note's path (it appears both
-    // as the folder header and as its own openable leaf); its member capture
-    // now lands under it, and its lifecycle status shows as a badge.
-    await waitFor(() => expect(screen.getAllByText("mondview-mvp").length).toBeGreaterThan(0));
-    expect(screen.getByText("active")).toBeInTheDocument();
-    expect(screen.getByText("2026-05-16")).toBeInTheDocument();
-  });
-
-  it("shows an empty state in the Project pivot when a type filter matches nothing", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    fireEvent.click(screen.getByRole("tab", { name: "Project" }));
-    // The seed has no reference notes → the project tree is empty under the filter.
-    fireEvent.change(screen.getByLabelText("Filter by type"), {
-      target: { value: "reference" },
-    });
+    // The seed has no reference notes → filtering to Reference empties the tree.
+    fireEvent.click(screen.getByLabelText("Filter by type"));
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Reference$/ }));
     await waitFor(() => expect(screen.getByText("No notes of that type.")).toBeInTheDocument());
   });
 
@@ -218,56 +192,46 @@ describe("Sidebar", () => {
     expect(screen.getByRole("menuitem", { name: /Rename/i })).toBeInTheDocument();
   });
 
-  it("renders the Composers group with an empty state when seed has none", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("Composers")).toBeInTheDocument(), {
+  it("the + create menu creates a composer and navigates to it", async () => {
+    const { history } = renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("create-button")).toBeInTheDocument(), {
       timeout: 3000,
     });
-    expect(screen.getByText(/No composers yet\./)).toBeInTheDocument();
-  });
+    fireEvent.click(screen.getByTestId("create-button"));
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "New composer" }));
 
-  it("the brand-row + button creates a composer and surfaces it in the group", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByLabelText("New composer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-
-    fireEvent.click(screen.getByLabelText("New composer"));
-
-    await waitFor(() => expect(screen.getByTestId("composer-row")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(history.get()).toMatch(/^\/composing\//), { timeout: 3000 });
     const all = await api.notes.list();
     expect(all.find((n) => n.type === "composer")).toBeDefined();
   });
 
-  it("navigates a composer row to /composing/[id]", async () => {
+  it("renders a composer inline in the tree and navigates it to /composing/[id]", async () => {
     const created = await api.notes.create({
       type: "composer",
       initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
       initial_ops: [],
     });
+    await api.notes.updateMetadata(created.note_id, { path: "composers/my-prompt" });
     const { history } = renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByTestId("composer-row")).toBeInTheDocument(), {
+    await waitFor(() => expect(screen.getByText("my-prompt")).toBeInTheDocument(), {
       timeout: 3000,
     });
-    fireEvent.click(screen.getByTestId("composer-row"));
+    fireEvent.click(screen.getByText("my-prompt"));
     await waitFor(() => expect(history.get()).toBe(`/composing/${created.note_id}`));
   });
 
-  it("active-row highlighting works for the composing route", async () => {
-    await api.notes.create({
+  it("active-row highlighting works for a composer on the composing route", async () => {
+    const created = await api.notes.create({
       type: "composer",
       initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
       initial_ops: [],
     });
-    const all = await api.notes.list();
-    const composer = all.find((n) => n.type === "composer");
-    if (!composer) throw new Error("composer was not created");
-    renderAt(`/composing/${composer.note_id}`, () => <Sidebar />);
-    await waitFor(() => expect(screen.getByTestId("composer-row")).toBeInTheDocument(), {
+    await api.notes.updateMetadata(created.note_id, { path: "composers/active-one" });
+    renderAt(`/composing/${created.note_id}`, () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("active-one")).toBeInTheDocument(), {
       timeout: 3000,
     });
-    expect(screen.getByTestId("composer-row").getAttribute("data-active")).toBe("");
+    expect(rowButton("active-one").getAttribute("data-active")).toBe("");
   });
 });

@@ -5,7 +5,7 @@ type TypeGroupProps = {
   count: number;
   open?: boolean;
   onToggle?: () => void;
-  onAdd?: () => void;
+  onAdd?: (e: MouseEvent) => void;
   /** Small element shown after the name (e.g. a project status badge). */
   accessory?: JSX.Element;
   children?: JSX.Element;
@@ -41,8 +41,8 @@ export function TypeGroup(props: TypeGroupProps) {
           <button
             type="button"
             class="opacity-0 group-hover:opacity-100 inline-flex p-[3px] mr-2 rounded-[3px] border-none bg-transparent text-fg-tertiary transition-opacity duration-[120ms] cursor-pointer hover:text-fg hover:bg-[rgba(234,236,238,0.05)] focus-ring"
-            aria-label={`New ${props.name}`}
-            onClick={props.onAdd}
+            aria-label={`New in ${props.name}`}
+            onClick={(e) => props.onAdd?.(e)}
           >
             <span class="i-iconoir-plus w-3 h-3" aria-hidden="true" />
           </button>

@@ -306,6 +306,18 @@ pub struct FolderSettingUpsertRequest {
     pub auto_accept: bool,
 }
 
+/* ─────────────────────── Folders (declared/empty) ─────────────────────── */
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Folder {
+    pub folder_path: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FolderUpsertRequest {
+    pub folder_path: String,
+}
+
 /* ─────────────────────── Folder projects ─────────────────────── */
 
 #[derive(Debug, Clone, Serialize)]

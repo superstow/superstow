@@ -27,12 +27,11 @@ import { adForSnapshot, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
 import { createTypeRegistry } from "@/lib/notes/registry";
-import { defaultsForNewType } from "@/lib/notes/schemas";
+import { applyTypeChange, defaultsForNewType } from "@/lib/notes/schemas";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import {
   boundProjectIds,
   buildNoteTree,
-  buildProjectTree,
   findReferrers,
   foldersBoundTo,
   type TreeFolder,
@@ -63,10 +62,10 @@ type MenuTarget =
 type OpenMenu = { target: MenuTarget; x: number; y: number };
 
 /**
- * Sidebar navigation — folders-first. Live notes render as their real folder
- * tree (the default pivot) or grouped by project, with an optional type
- * filter narrowing leaves in place. Composers keep their own pinned section,
- * and the "To review" ReviewRow sits above with the live pending count.
+ * Sidebar navigation — folders-first; the folder tree is the only spatial view. Live
+ * notes render as their real `note.path` folder tree; composers render inline
+ * by path with a faint diamond cue. A `+` create menu and a filter popover sit
+ * in the header; the prominent "To review" row sits above the tree.
  */
 export function Sidebar(props: Props) {
   const ui = useWorkspaceUi();
@@ -135,58 +134,41 @@ export function Sidebar(props: Props) {
     });
   });
 
-  /* ─── Type buckets (drives the pinned Composers section) ─── */
+  /* ─── Explorer: the folder tree is the only spatial view ─── */
 
-  // Single pass over the live notes, bucketed by type. Avoids a separate
-  // O(n) filter per group; unknown/system types just get their own bucket.
-  const byType = createMemo(() => {
-    const groups: Record<string, NoteMetadata[]> = {};
-    for (const n of liveNotes()) {
-      let bucket = groups[n.type];
-      if (!bucket) {
-        bucket = [];
-        groups[n.type] = bucket;
-      }
-      bucket.push(n);
-    }
-    return groups;
+  // Type facet: notes are narrowed to the selected types before the tree is
+  // built (non-matching notes fall away). Empty set = all types. Multi-select.
+  const [typeFilter, setTypeFilter] = createSignal<ReadonlySet<NoteType>>(new Set());
+  const filteredNotes = createMemo(() => {
+    const tf = typeFilter();
+    const notes = liveNotes();
+    return tf.size === 0 ? notes : notes.filter((n) => tf.has(n.type));
   });
-  const notesOf = (type: NoteType): ReadonlyArray<NoteMetadata> => byType()[type] ?? [];
-
-  /* ─── Group collapse state (keyed by note type; Composers section) ─── */
-
-  const [collapsed, setCollapsed] = createSignal<ReadonlySet<NoteType>>(new Set<NoteType>());
-
-  function toggleGroup(type: NoteType) {
-    setCollapsed((prev) => {
+  function toggleTypeFilter(type: NoteType) {
+    setTypeFilter((prev) => {
       const next = new Set(prev);
       if (next.has(type)) next.delete(type);
       else next.add(type);
       return next;
     });
   }
-
-  /* ─── Explorer pivot: real folder tree (default) or grouped by project ─── */
-
-  const [pivot, setPivot] = createSignal<"folders" | "project">("folders");
-  // Optional type facet, applied to the live notes before either tree is built
-  // so empty folders fall away naturally. `null` means "all types".
-  const [typeFilter, setTypeFilter] = createSignal<NoteType | null>(null);
-  const filteredNotes = createMemo(() => {
-    const tf = typeFilter();
-    const notes = liveNotes();
-    return tf === null ? notes : notes.filter((n) => n.type === tf);
-  });
-  // Folder→project bindings drive the Project pivot and let the Folders pivot
-  // drop each folder's bound project note (it's represented by the folder).
+  // Folder→project bindings let the tree drop each folder's bound project note
+  // (it's represented by the folder). The project *pivot* is gone (folders-only)
+  // but the folder-to-project binding data model stays.
   const [bindings] = createResource(() => api.folders.projects.list(), { initialValue: [] });
+  // Declared (possibly empty) folders, so a folder shows before anything is filed.
+  const [declaredFolders, { refetch: refetchFolders }] = createResource(
+    () => api.folders.dirs.list().then((fs) => fs.map((f) => f.folder_path)),
+    { initialValue: [] },
+  );
   const excludedProjectIds = createMemo(() => boundProjectIds(bindings()));
-  const folderTree = createMemo(() => buildNoteTree(filteredNotes(), excludedProjectIds()));
-  const projectTree = createMemo(() => buildProjectTree(filteredNotes(), bindings()));
+  const folderTree = createMemo(() =>
+    buildNoteTree(filteredNotes(), excludedProjectIds(), declaredFolders()),
+  );
   // Resolve leaves against the full live set; filtered leaves are always a
   // subset of it, so this is a safe superset for lookup.
   const notesById = createMemo(() => new Map(liveNotes().map((n) => [n.note_id, n])));
-  // Collapse state for the project pivot, keyed by folder path (e.g. project:<id>).
+  // Folder collapse state, keyed by folder path.
   const [collapsedFolders, setCollapsedFolders] = createSignal<ReadonlySet<string>>(new Set());
   function toggleFolder(path: string) {
     setCollapsedFolders((prev) => {
@@ -201,7 +183,7 @@ export function Sidebar(props: Props) {
 
   const [creatingComposer, setCreatingComposer] = createSignal(false);
 
-  async function createComposer() {
+  async function createComposer(folderPath: string | null = null) {
     if (creatingComposer()) return;
     setCreatingComposer(true);
     setMutationError(null);
@@ -216,6 +198,9 @@ export function Sidebar(props: Props) {
         },
         initial_ops: [],
       });
+      if (folderPath) {
+        await api.notes.updateMetadata(created.note_id, { path: `${folderPath}/untitled` });
+      }
       refetchNotes();
       navigate(`/composing/${created.note_id}`);
     } catch (err) {
@@ -232,7 +217,7 @@ export function Sidebar(props: Props) {
   // Creates a live note of the user's default type (the `notes.defaultType` preference,
   // falling back to capture if unset/unknown), pre-filled with the type's
   // default frontmatter, then navigates to it. The body starts empty.
-  async function createNote() {
+  async function createNote(folderPath: string | null = null) {
     if (creatingNote()) return;
     const key = getContentKey();
     if (!key) return;
@@ -257,9 +242,10 @@ export function Sidebar(props: Props) {
         },
         initial_ops: [],
       });
-      if (schema) {
+      if (schema || folderPath) {
         await api.notes.updateMetadata(created.note_id, {
-          frontmatter: defaultsForNewType(schema),
+          ...(schema ? { frontmatter: defaultsForNewType(schema) } : {}),
+          ...(folderPath ? { path: `${folderPath}/untitled` } : {}),
         });
       }
       refetchNotes();
@@ -268,6 +254,40 @@ export function Sidebar(props: Props) {
       setMutationError(messageFor(err, "Couldn't create note."));
     } finally {
       setCreatingNote(false);
+    }
+  }
+
+  // ponytail: window.prompt for the folder name — upgrade to an inline field
+  // if it grates. Declares an empty folder server-side so it persists.
+  async function createFolder(parentPath: string | null = null) {
+    const name = window.prompt("Folder name")?.trim();
+    if (!name) return;
+    const full = parentPath ? `${parentPath}/${name}` : name;
+    setMutationError(null);
+    try {
+      await api.folders.dirs.create(full);
+      void refetchFolders();
+    } catch (err) {
+      setMutationError(messageFor(err, "Couldn't create folder."));
+    }
+  }
+
+  // Non-destructive note↔composer conversion. `applyTypeChange` parks fields
+  // the new type doesn't know into `_legacy`, so a round-trip loses nothing.
+  async function convertType(noteId: string, nextType: NoteType) {
+    const note = notesById().get(noteId);
+    if (!note) return;
+    setMutationError(null);
+    try {
+      const schema = registry.schemaFor(nextType);
+      const frontmatter = schema
+        ? applyTypeChange(note.frontmatter, schema).frontmatter
+        : note.frontmatter;
+      await api.notes.updateMetadata(noteId, { type: nextType, frontmatter });
+      refetchNotes();
+      navigate(nextType === "composer" ? `/composing/${noteId}` : `/notes/${noteId}`);
+    } catch (err) {
+      setMutationError(messageFor(err, "Couldn't convert."));
     }
   }
 
@@ -284,6 +304,10 @@ export function Sidebar(props: Props) {
   /* ─── Context menu ─── */
 
   const [menu, setMenu] = createSignal<OpenMenu | null>(null);
+  // Anchored toolbar menus: the create menu (carries the target folder path,
+  // null = root) and the type-filter popover.
+  const [createMenu, setCreateMenu] = createSignal<{ x: number; y: number; path: string | null }>();
+  const [filterMenu, setFilterMenu] = createSignal<{ x: number; y: number }>();
   const [editing, setEditing] = createSignal<MenuTarget | null>(null);
   const [armedNoteId, setArmedNoteId] = createSignal<string | null>(null);
   // A delete that would leave danglers opens this prompt instead of the
@@ -330,6 +354,29 @@ export function Sidebar(props: Props) {
     setMenu(null);
   }
 
+  // Anchor an anchored menu just under the clicked toolbar/row button.
+  function anchorUnder(e: MouseEvent): { x: number; y: number } {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    return { x: rect.left, y: rect.bottom + 4 };
+  }
+
+  const createMenuItems = (path: string | null): ContextMenuItem[] => [
+    { label: "New note", icon: "i-iconoir-page-plus", onSelect: () => void createNote(path) },
+    {
+      label: "New composer",
+      icon: "i-iconoir-chat-lines",
+      onSelect: () => void createComposer(path),
+    },
+    { label: "New folder", icon: "i-iconoir-folder-plus", onSelect: () => void createFolder(path) },
+  ];
+
+  const filterItems = (): ContextMenuItem[] =>
+    registry.userFacingTypes().map((t) => ({
+      label: t.label,
+      checked: typeFilter().has(t.type as NoteType),
+      onSelect: () => toggleTypeFilter(t.type as NoteType),
+    }));
+
   /* ─── Mutations ─── */
 
   async function commitRename(target: MenuTarget, raw: string) {
@@ -363,11 +410,21 @@ export function Sidebar(props: Props) {
   }
 
   function menuItemsFor(target: MenuTarget): ContextMenuItem[] {
+    const isComposer = notesById().get(target.noteId)?.type === "composer";
     return [
       {
         label: "Rename",
         icon: "i-iconoir-edit-pencil",
         onSelect: () => setEditing(target),
+      },
+      {
+        label: isComposer ? "Convert to note" : "Convert to composer",
+        icon: "i-iconoir-refresh-double",
+        onSelect: () =>
+          void convertType(
+            target.noteId,
+            isComposer ? resolveDefaultType(registry.registry().types) : ("composer" as NoteType),
+          ),
       },
       {
         label: armedNoteId() === target.noteId ? "Click again to delete" : "Delete",
@@ -412,6 +469,7 @@ export function Sidebar(props: Props) {
           onCommitRename={commitRename}
           onCancelRename={() => setEditing(null)}
           onOpenMenu={openMenu}
+          onCreate={(e, path) => setCreateMenu({ ...anchorUnder(e), path })}
         />
       )}
     </For>
@@ -425,7 +483,7 @@ export function Sidebar(props: Props) {
       when={nodes.length > 0}
       fallback={
         <p class="px-3 py-2 font-sans text-caption text-fg-tertiary italic">
-          <Show when={typeFilter()} fallback={emptyHint}>
+          <Show when={typeFilter().size > 0} fallback={emptyHint}>
             No notes of that type.
           </Show>
         </p>
@@ -450,21 +508,27 @@ export function Sidebar(props: Props) {
           <button
             type="button"
             class="inline-flex p-[5px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
-            title="New note"
-            aria-label="New note"
-            onClick={() => void createNote()}
-            data-testid="new-note-button"
+            title="Create"
+            aria-label="Create"
+            aria-haspopup="menu"
+            onClick={(e) => setCreateMenu({ ...anchorUnder(e), path: null })}
+            data-testid="create-button"
           >
-            <span class="i-iconoir-page-plus icon-sm" aria-hidden="true" />
+            <span class="i-iconoir-plus icon-sm" aria-hidden="true" />
           </button>
           <button
             type="button"
-            class="inline-flex p-[5px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
-            title="New composer"
-            aria-label="New composer"
-            onClick={() => void createComposer()}
+            class="inline-flex p-[5px] rounded-sm transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent hover:bg-[rgba(234,236,238,0.05)]"
+            classList={{
+              "text-fg": typeFilter().size > 0,
+              "text-fg-tertiary hover:text-fg": typeFilter().size === 0,
+            }}
+            title="Filter by type"
+            aria-label="Filter by type"
+            aria-haspopup="menu"
+            onClick={(e) => setFilterMenu(anchorUnder(e))}
           >
-            <span class="i-iconoir-plus icon-sm" aria-hidden="true" />
+            <span class="i-iconoir-filter icon-sm" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -531,86 +595,14 @@ export function Sidebar(props: Props) {
               />
             </div>
 
-            {/* ── Composers (special: own row type, route, empty state) ── */}
-            <TypeGroup
-              name="Composers"
-              count={notesOf("composer").length}
-              open={!collapsed().has("composer")}
-              onToggle={() => toggleGroup("composer")}
-              onAdd={() => void createComposer()}
-            >
-              <Show
-                when={notesOf("composer").length > 0}
-                fallback={
-                  <p class="px-[26px] py-1 font-sans text-caption text-fg-tertiary italic">
-                    No composers yet.
-                  </p>
-                }
-              >
-                <For each={notesOf("composer")}>
-                  {(note) => (
-                    <NoteRowItem
-                      note={note}
-                      href={`/composing/${note.note_id}`}
-                      active={activeNoteId() === note.note_id}
-                      editing={editing()?.kind === "composer" && editing()?.noteId === note.note_id}
-                      onCommitRename={(v) =>
-                        void commitRename(
-                          { kind: "composer", noteId: note.note_id, currentPath: note.path },
-                          v,
-                        )
-                      }
-                      onCancelRename={() => setEditing(null)}
-                      onOpenMenu={(e) =>
-                        openMenu(e, {
-                          kind: "composer",
-                          noteId: note.note_id,
-                          currentPath: note.path,
-                        })
-                      }
-                    />
-                  )}
-                </For>
-              </Show>
-            </TypeGroup>
-
-            {/* ── Live notes: real folder tree (default) or grouped by project ── */}
-            <div class="flex items-center gap-1 px-3 pb-1">
-              <div class="flex gap-1" role="tablist" aria-label="Group notes by">
-                <PivotTab
-                  label="Folders"
-                  active={pivot() === "folders"}
-                  onClick={() => setPivot("folders")}
-                />
-                <PivotTab
-                  label="Project"
-                  active={pivot() === "project"}
-                  onClick={() => setPivot("project")}
-                />
-              </div>
-              <div class="ml-auto">
-                <TypeFilter
-                  types={registry.userFacingTypes()}
-                  value={typeFilter()}
-                  onChange={setTypeFilter}
-                />
-              </div>
-            </div>
-            <Show
-              when={pivot() === "project"}
-              fallback={renderPivot(
-                folderTree().live,
-                <>
-                  No folders yet. Give a note a path like{" "}
-                  <span class="font-mono">captures/inbox</span> to file it into a folder.
-                </>,
-              )}
-            >
-              {renderPivot(
-                projectTree().live,
-                <>No projects yet. Promote a folder to a project in Settings.</>,
-              )}
-            </Show>
+            {/* ── Live notes: the folder tree is the only spatial view ── */}
+            {renderPivot(
+              folderTree().live,
+              <>
+                Nothing here yet. Create a note or a folder with <span class="font-mono">+</span>{" "}
+                above.
+              </>,
+            )}
           </Show>
         </Show>
 
@@ -630,6 +622,29 @@ export function Sidebar(props: Props) {
       <Show when={menu()}>
         {(m) => (
           <ContextMenu x={m().x} y={m().y} items={menuItemsFor(m().target)} onClose={closeMenu} />
+        )}
+      </Show>
+
+      <Show when={createMenu()}>
+        {(m) => (
+          <ContextMenu
+            x={m().x}
+            y={m().y}
+            items={createMenuItems(m().path)}
+            onClose={() => setCreateMenu(undefined)}
+          />
+        )}
+      </Show>
+
+      <Show when={filterMenu()}>
+        {(m) => (
+          <ContextMenu
+            x={m().x}
+            y={m().y}
+            items={filterItems()}
+            closeOnSelect={false}
+            onClose={() => setFilterMenu(undefined)}
+          />
         )}
       </Show>
 
@@ -653,64 +668,6 @@ export function Sidebar(props: Props) {
   );
 }
 
-/* ─── Composer note row (with rename + context menu) ─── */
-
-type NoteRowItemProps = {
-  note: NoteMetadata;
-  href: string;
-  active: boolean;
-  editing: boolean;
-  onCommitRename: (v: string) => void;
-  onCancelRename: () => void;
-  onOpenMenu: (e: MouseEvent | KeyboardEvent) => void;
-};
-
-function NoteRowItem(props: NoteRowItemProps) {
-  const navigate = useNavigate();
-  const label = () => displayNameFromPath(props.note.path) ?? props.note.note_id;
-  return (
-    <Show
-      when={props.editing}
-      fallback={
-        <NoteRow
-          active={props.active}
-          onClick={() => navigate(props.href)}
-          onContextMenu={props.onOpenMenu}
-          onKeyDown={(e: KeyboardEvent) => {
-            if (isMenuKey(e)) props.onOpenMenu(e);
-          }}
-          aria-haspopup="menu"
-          data-testid="composer-row"
-        >
-          {label()}
-        </NoteRow>
-      }
-    >
-      <RenameInput
-        initial={props.note.path ?? label()}
-        onCommit={props.onCommitRename}
-        onCancel={props.onCancelRename}
-      />
-    </Show>
-  );
-}
-
-/* ─── Pivot tab (Folders | Project) ─── */
-
-function PivotTab(props: { label: string; active: boolean; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={props.active}
-      onClick={props.onClick}
-      class="font-sans text-caption px-2 py-0.5 rounded-sm border-none cursor-pointer bg-transparent text-fg-tertiary aria-selected:bg-accent-soft aria-selected:text-accent-text"
-    >
-      {props.label}
-    </button>
-  );
-}
-
 /* ─── Project status badge (active | paused | done | abandoned) ─── */
 
 function StatusBadge(props: { status: string }) {
@@ -721,30 +678,7 @@ function StatusBadge(props: { status: string }) {
   );
 }
 
-/* ─── Type facet: narrows the active tree's leaves to one note type ─── */
-
-function TypeFilter(props: {
-  types: ReadonlyArray<{ type: string; label: string }>;
-  value: NoteType | null;
-  onChange: (value: NoteType | null) => void;
-}) {
-  return (
-    <select
-      aria-label="Filter by type"
-      value={props.value ?? ""}
-      onChange={(e) => {
-        const v = e.currentTarget.value;
-        props.onChange(v === "" ? null : (v as NoteType));
-      }}
-      class="font-sans text-caption px-1 py-0.5 rounded-sm border border-hairline-2 bg-transparent text-fg-tertiary cursor-pointer focus-ring outline-none"
-    >
-      <option value="">All types</option>
-      <For each={props.types}>{(t) => <option value={t.type}>{t.label}</option>}</For>
-    </select>
-  );
-}
-
-/* ─── Tree node, shared by both pivots (folder → TypeGroup, leaf → NoteListItem) ─── */
+/* ─── Tree node (folder → TypeGroup, leaf → NoteListItem) ─── */
 
 type ProjectTreeNodeProps = {
   node: TreeNode;
@@ -756,6 +690,7 @@ type ProjectTreeNodeProps = {
   onCommitRename: (target: MenuTarget, v: string) => void;
   onCancelRename: () => void;
   onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
+  onCreate: (e: MouseEvent, folderPath: string) => void;
 };
 
 function ProjectTreeNode(props: ProjectTreeNodeProps) {
@@ -798,6 +733,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
             accessory={<Show when={status()}>{(s) => <StatusBadge status={s()} />}</Show>}
             open={!props.collapsed.has(f().path)}
             onToggle={() => props.onToggleFolder(f().path)}
+            onAdd={(e) => props.onCreate(e, f().path)}
           >
             <For each={f().children}>{(child) => <ProjectTreeNode {...props} node={child} />}</For>
           </TypeGroup>
@@ -821,14 +757,17 @@ type NoteListItemProps = {
 function NoteListItem(props: NoteListItemProps) {
   const navigate = useNavigate();
   const label = () => displayNameFromPath(props.note.path) ?? props.note.note_id;
+  const isComposer = () => props.note.type === "composer";
+  const href = () =>
+    isComposer() ? `/composing/${props.note.note_id}` : `/notes/${props.note.note_id}`;
   const target = (): MenuTarget => ({
-    kind: "note",
+    kind: isComposer() ? "composer" : "note",
     noteId: props.note.note_id,
     currentPath: props.note.path,
     trashed: false,
   });
   const isEditing = () =>
-    props.editing?.kind === "note" && props.editing.noteId === props.note.note_id;
+    props.editing?.kind === target().kind && props.editing.noteId === props.note.note_id;
 
   return (
     <Show
@@ -836,13 +775,20 @@ function NoteListItem(props: NoteListItemProps) {
       fallback={
         <NoteRow
           active={props.activeId === props.note.note_id}
-          onClick={() => navigate(`/notes/${props.note.note_id}`)}
+          onClick={() => navigate(href())}
           onContextMenu={(e: MouseEvent) => props.onOpenMenu(e, target())}
           onKeyDown={(e: KeyboardEvent) => {
             if (isMenuKey(e)) props.onOpenMenu(e, target());
           }}
           aria-haspopup="menu"
         >
+          {/* A composer is a folder-resident note type — a faint mono diamond,
+              not a heavy icon. */}
+          <Show when={isComposer()}>
+            <span class="font-mono text-fg-tertiary mr-1.5" aria-hidden="true">
+              ◇
+            </span>
+          </Show>
           {label()}
         </NoteRow>
       }

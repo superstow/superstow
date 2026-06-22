@@ -34,6 +34,7 @@ import type {
   AuthSignupResponse,
   CheckoutCreateRequest,
   CheckoutCreateResponse,
+  Folder,
   FolderProject,
   FolderProjectUpsertRequest,
   FolderSetting,
@@ -796,6 +797,43 @@ const handleFolderProjectsDelete = withAuth(async (session, _req, folderPath: st
   return noContent();
 });
 
+/* ─────────────────────── Folders (declared/empty) ─────────────────────── */
+
+const handleFoldersList = withAuth(async (session) => {
+  const out: Folder[] = [];
+  for (const f of store.folders.values()) {
+    if (f.account_id !== session.account_id) continue;
+    out.push({ folder_path: f.folder_path });
+  }
+  out.sort((a, b) => a.folder_path.localeCompare(b.folder_path));
+  return ok(out);
+});
+
+const handleFoldersUpsert = withAuth(async (session, req) => {
+  const body = (await req.json()) as { folder_path: string };
+  if (!body.folder_path || body.folder_path.length === 0) {
+    return error(400, "invalid_input", "folder_path: must not be empty");
+  }
+  const errors = validatePath(body.folder_path);
+  if (errors.length > 0) {
+    return error(400, "invalid_input", errors[0]?.reason ?? "invalid folder_path", { errors });
+  }
+  store.folders.set(fsKey(session.account_id, body.folder_path), {
+    account_id: session.account_id,
+    folder_path: body.folder_path,
+  });
+  return ok({ folder_path: body.folder_path });
+});
+
+const handleFoldersDelete = withAuth(async (session, _req, folderPath: string) => {
+  const key = fsKey(session.account_id, folderPath);
+  if (!store.folders.has(key)) {
+    return error(404, "not_found", "folder not found");
+  }
+  store.folders.delete(key);
+  return noContent();
+});
+
 /* ─────────────────────── Router ─────────────────────── */
 
 type Route = {
@@ -956,6 +994,29 @@ const routes: Route[] = [
     pattern: /^\/api\/v1\/folders\/projects\/(.+)$/,
     handle: (req, m) =>
       handleFolderProjectsDelete(
+        req,
+        (m[1] ?? "")
+          .split("/")
+          .map((s) => decodeURIComponent(s))
+          .join("/"),
+      ),
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/folders\/dirs$/,
+    handle: (req) => handleFoldersList(req),
+  },
+  {
+    method: "PUT",
+    pattern: /^\/api\/v1\/folders\/dirs$/,
+    handle: (req) => handleFoldersUpsert(req),
+  },
+  {
+    // Wildcard tail mirrors the server's `/folders/dirs/*folder_path`.
+    method: "DELETE",
+    pattern: /^\/api\/v1\/folders\/dirs\/(.+)$/,
+    handle: (req, m) =>
+      handleFoldersDelete(
         req,
         (m[1] ?? "")
           .split("/")

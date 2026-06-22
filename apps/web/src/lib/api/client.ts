@@ -18,6 +18,7 @@ import type {
   AuthSignupResponse,
   CheckoutCreateRequest,
   CheckoutCreateResponse,
+  Folder,
   FolderProject,
   FolderSetting,
   McpPairing,
@@ -155,6 +156,21 @@ export const api = {
         return request<void>(
           "DELETE",
           `/folders/settings/${folderPath.split("/").map(encodeURIComponent).join("/")}`,
+        );
+      },
+    },
+    // Declared folders — empty folders that exist with no notes in them.
+    dirs: {
+      list: () => request<ReadonlyArray<Folder>>("GET", "/folders/dirs"),
+      create: (folderPath: string) =>
+        request<Folder>("PUT", "/folders/dirs", { folder_path: folderPath }),
+      delete: (folderPath: string) => {
+        if (folderPath.trim().length === 0) {
+          throw new Error("folder path is required to delete a folder");
+        }
+        return request<void>(
+          "DELETE",
+          `/folders/dirs/${folderPath.split("/").map(encodeURIComponent).join("/")}`,
         );
       },
     },
