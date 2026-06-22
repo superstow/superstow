@@ -17,7 +17,7 @@ import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
 import { createEditor, type EditorHandle, type EditorStateSnapshot } from "@/lib/editor/view";
 import { mergeStructure } from "@/lib/notes/sections";
 import { DocumentSurface } from "./DocumentSurface";
-import { SelectionBubble } from "./SelectionBubble";
+import { EditorToolbar } from "./EditorToolbar";
 
 const SAVE_DEBOUNCE_MS = 1500;
 const textEncoder = new TextEncoder();
@@ -197,26 +197,29 @@ export function NoteEditor(props: Props) {
 
   return (
     <div class="flex flex-col h-full min-h-0">
-      {/* ── Top edge: no persistent toolbar. Formatting appears as a selection
-          bubble (below); only the save status and a frontmatter affordance
-          live here, right-aligned and quiet. ── */}
-      <div class="sticky top-0 z-[2] flex items-center justify-end gap-[3px] px-8 pt-4 pb-2 bg-transparent">
-        <SaveStatus state={state()} />
-        <Show when={ui && !ui.infoOpen()}>
-          <button
-            type="button"
-            onClick={() => ui?.setInfoOpen(true)}
-            aria-label="Show frontmatter"
-            title="Show frontmatter"
-            class="inline-flex p-[6px] text-fg-tertiary hover:text-fg hover:bg-[rgba(255,255,255,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
-          >
-            <span aria-hidden="true" class="i-iconoir-sidebar-expand icon-sm" />
-          </button>
-        </Show>
+      {/* ── Floating formatting toolbar: sticky atop the editor, no chrome —
+          transparent, no border/blur/shadow. Centered, with the save status
+          and the frontmatter affordance sitting quiet on the right. ── */}
+      <div class="sticky top-0 z-[2] flex items-center px-8 pt-4 pb-2 bg-transparent">
+        <span class="flex-1 min-w-0" aria-hidden="true" />
+        <div class="flex items-center gap-[2px] max-w-full overflow-x-auto">
+          <EditorToolbar state={editorState} commands={handle} />
+        </div>
+        <div class="flex-1 min-w-0 flex items-center justify-end gap-[3px]">
+          <SaveStatus state={state()} />
+          <Show when={ui && !ui.infoOpen()}>
+            <button
+              type="button"
+              onClick={() => ui?.setInfoOpen(true)}
+              aria-label="Show frontmatter"
+              title="Show frontmatter"
+              class="inline-flex p-[6px] text-fg-tertiary hover:text-fg hover:bg-[rgba(255,255,255,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
+            >
+              <span aria-hidden="true" class="i-iconoir-sidebar-expand icon-sm" />
+            </button>
+          </Show>
+        </div>
       </div>
-
-      {/* Formatting on selection — replaces the persistent toolbar. */}
-      <SelectionBubble state={editorState} commands={handle} />
 
       {/* ── Scroll region: the document sits on a bordered paper sheet. ── */}
       <div class="flex-1 min-h-0 overflow-y-auto px-8 pt-2 pb-12">

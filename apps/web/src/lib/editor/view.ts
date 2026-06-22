@@ -49,9 +49,6 @@ export type EditorStateSnapshot = {
   list: "bullet" | "ordered" | null;
   blockquote: boolean;
   can: { undo: boolean; redo: boolean };
-  /** Whether the selection is a caret (empty) — the selection bubble shows
-   *  only on a non-empty selection. */
-  selectionEmpty: boolean;
 };
 
 type CreateEditorOptions = {
@@ -71,9 +68,6 @@ export type EditorHandle = {
   replaceDoc(doc: Node): void;
   focus(): void;
   isFocused(): boolean;
-  /** Viewport-coord bounding box of the current selection, or null when the
-   *  selection is a caret. Used to anchor the selection bubble. */
-  selectionRect(): { left: number; right: number; top: number; bottom: number } | null;
   /* ── Formatting commands (dispatch then refocus the surface) ── */
   toggleMark(name: Exclude<MarkName, "link">): void;
   setBlock(name: BlockName): void;
@@ -137,7 +131,6 @@ export function readEditorState(state: EditorState): EditorStateSnapshot {
     list,
     blockquote,
     can: { undo: undo(state), redo: redo(state) },
-    selectionEmpty: state.selection.empty,
   };
 }
 
@@ -251,18 +244,6 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
     },
     isFocused() {
       return view.hasFocus();
-    },
-    selectionRect() {
-      const { from, to, empty } = view.state.selection;
-      if (empty) return null;
-      const start = view.coordsAtPos(from);
-      const end = view.coordsAtPos(to);
-      return {
-        left: Math.min(start.left, end.left),
-        right: Math.max(start.right, end.right),
-        top: Math.min(start.top, end.top),
-        bottom: Math.max(start.bottom, end.bottom),
-      };
     },
     toggleMark(name) {
       run(toggleMark(schema.marks[name]));
