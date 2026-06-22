@@ -142,6 +142,30 @@ describe("Sidebar", () => {
     expect(screen.queryByText("mock-layer")).toBeNull();
   });
 
+  it("converts a note to a composer from the row menu without losing frontmatter", async () => {
+    // mock-layer is a decision with frontmatter; converting it to a composer
+    // must persist the type change and preserve its fields (no data loss).
+    const before = (await api.notes.list()).find((n) => n.note_id === "note-002");
+    const beforeFm = before?.frontmatter ?? {};
+    expect(Object.keys(beforeFm).length).toBeGreaterThan(0);
+
+    const { history } = renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: /Convert to composer/i }));
+
+    await waitFor(() => expect(history.get()).toBe("/composing/note-002"), { timeout: 3000 });
+    const after = (await api.notes.list()).find((n) => n.note_id === "note-002");
+    expect(after?.type).toBe("composer");
+    // Every original field survives (composer has no schema → nothing parked,
+    // but nothing dropped either).
+    for (const [k, v] of Object.entries(beforeFm)) {
+      expect(after?.frontmatter[k]).toEqual(v);
+    }
+  });
+
   it("two-click confirm soft-deletes a note", async () => {
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
