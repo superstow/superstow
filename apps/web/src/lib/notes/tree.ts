@@ -1,4 +1,4 @@
-import type { FolderProject, NoteMetadata } from "@/lib/api/types";
+import type { Folder, FolderProject, NoteMetadata } from "@/lib/api/types";
 import { noteDisplayName } from "@/lib/notes/display-name";
 
 /**
@@ -35,6 +35,23 @@ export type TreeLeaf = {
 /** Bucket name for notes whose `path` is null or empty. */
 export const UNFILED = "Unfiled";
 
+/** A deleted note or declared folder shown in the trash bin. */
+export type TrashItem =
+  | {
+      readonly kind: "note";
+      readonly note_id: string;
+      readonly name: string;
+      readonly type: NoteMetadata["type"];
+      readonly path: string | null;
+      readonly deleted_at: string;
+    }
+  | {
+      readonly kind: "folder";
+      readonly path: string;
+      readonly name: string;
+      readonly deleted_at: string;
+    };
+
 export type BuildNoteTreeResult = {
   /** Live tree (live notes incl. composers, by path, + folders + Unfiled). */
   readonly live: ReadonlyArray<TreeNode>;
@@ -43,14 +60,15 @@ export type BuildNoteTreeResult = {
    * by `buildProjectTree`, which groups by project rather than folder.
    */
   readonly composers: ReadonlyArray<TreeLeaf>;
-  /** Flat list of soft-deleted notes, sorted by display name. */
-  readonly trash: ReadonlyArray<TreeLeaf>;
+  /** Flat list of soft-deleted notes and declared folders, newest first. */
+  readonly trash: ReadonlyArray<TrashItem>;
 };
 
 /**
  * Build the live tree and the trash list. Soft-deleted notes
  * (`deleted_at !== null`) are pulled out of the main tree into a
- * separate Trash bucket — the sidebar renders that as a pseudo-folder.
+ * separate Trash bucket. Declared folders with `deleted_at !== null`
+ * are also surfaced in Trash.
  */
 export function buildNoteTree(
   notes: ReadonlyArray<NoteMetadata>,
@@ -64,17 +82,17 @@ export function buildNoteTree(
    * Declared (possibly empty) folder paths to materialise even with no notes,
    * so a folder the user created shows up before anything is filed in it.
    */
-  declaredFolders?: ReadonlyArray<string>,
+  declaredFolders?: ReadonlyArray<Folder>,
 ): BuildNoteTreeResult {
   const root = newFolderShell("", "");
   const unfiled = newFolderShell(UNFILED, UNFILED);
-  const trashLeaves: TreeLeaf[] = [];
+  const trashItems: TrashItem[] = [];
   // Composers render inline in the tree by their path, like any other note.
   const composerLeaves: TreeLeaf[] = [];
 
   for (const note of notes) {
     if (note.deleted_at !== null) {
-      trashLeaves.push(makeLeaf(note));
+      trashItems.push(makeTrashNote(note));
       continue;
     }
     if (excludeNoteIds?.has(note.note_id)) continue;
@@ -91,10 +109,14 @@ export function buildNoteTree(
     addLeaf(cursor, note);
   }
 
-  // Materialise declared empty folders along their path.
-  for (const fp of declaredFolders ?? []) {
+  // Materialise live declared empty folders along their path.
+  for (const folder of declaredFolders ?? []) {
+    if (folder.deleted_at !== null) {
+      trashItems.push(makeTrashFolder(folder));
+      continue;
+    }
     let cursor = root;
-    for (const segment of splitPath(fp)) cursor = ensureFolder(cursor, segment);
+    for (const segment of splitPath(folder.folder_path)) cursor = ensureFolder(cursor, segment);
   }
 
   const unfiledHasNotes = unfiled._notes.length > 0;
@@ -103,12 +125,17 @@ export function buildNoteTree(
   return {
     live: sortNodes(top),
     composers: [...composerLeaves].sort(byNameAlpha),
-    trash: [...trashLeaves].sort(byNameAlpha),
+    trash: [...trashItems].sort(byDeletedAtDesc),
   };
 }
 
 function byNameAlpha(a: TreeLeaf, b: TreeLeaf): number {
   return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+}
+
+function byDeletedAtDesc(a: TrashItem, b: TrashItem): number {
+  // ISO 8601 strings sort chronologically.
+  return b.deleted_at.localeCompare(a.deleted_at);
 }
 
 /**
@@ -147,7 +174,7 @@ export function buildProjectTree(
   notes: ReadonlyArray<NoteMetadata>,
   bindings: ReadonlyArray<FolderProject> = [],
 ): BuildNoteTreeResult {
-  const trashLeaves: TreeLeaf[] = [];
+  const trashItems: TrashItem[] = [];
   const composerLeaves: TreeLeaf[] = [];
   const projectNotes = new Map<string, NoteMetadata>();
   const membersByProject = new Map<string, TreeLeaf[]>();
@@ -156,7 +183,7 @@ export function buildProjectTree(
 
   for (const note of notes) {
     if (note.deleted_at !== null) {
-      trashLeaves.push(makeLeaf(note));
+      trashItems.push(makeTrashNote(note));
     } else if (note.type === "composer") {
       composerLeaves.push(makeLeaf(note));
     } else if (note.type === "project") {
@@ -224,7 +251,7 @@ export function buildProjectTree(
   return {
     live: sortNodes(top),
     composers: [...composerLeaves].sort(byNameAlpha),
-    trash: [...trashLeaves].sort(byNameAlpha),
+    trash: [...trashItems].sort(byDeletedAtDesc),
   };
 }
 
@@ -306,6 +333,36 @@ export function findReferrers(
 }
 
 /**
+ * Live notes outside `folderPath` whose frontmatter refs point at any live note
+ * inside `folderPath`. Used to warn before deleting a folder: deleting the
+ * folder trashes the inside notes, which would dangle inbound refs from outside.
+ */
+export function findReferrersForFolder(
+  folderPath: string,
+  notes: ReadonlyArray<NoteMetadata>,
+): ReadonlyArray<TreeLeaf> {
+  const insideIds = new Set(
+    notes
+      .filter((n) => n.deleted_at === null && isUnderPathPrefix(n.path, folderPath))
+      .map((n) => n.note_id),
+  );
+  if (insideIds.size === 0) return [];
+
+  const out: TreeLeaf[] = [];
+  for (const note of notes) {
+    if (note.deleted_at !== null || insideIds.has(note.note_id)) continue;
+    const fm = note.frontmatter;
+    const scalarHit = SCALAR_REF_KEYS.some(
+      (k) => typeof fm[k] === "string" && insideIds.has(fm[k] as string),
+    );
+    const related = fm.related;
+    const relatedHit = Array.isArray(related) && related.some((id) => insideIds.has(id));
+    if (scalarHit || relatedHit) out.push(makeLeaf(note));
+  }
+  return out.sort(byNameAlpha);
+}
+
+/**
  * Folder paths whose project binding points at `noteId` — the folders this note
  * is the promoted project for. Deleting the note leaves those folders resolving
  * to Unassigned (the resolver tolerates the dangling binding), so the user is
@@ -327,6 +384,11 @@ function pushInto<T>(map: Map<string, T[]>, key: string, value: T): void {
   const list = map.get(key);
   if (list) list.push(value);
   else map.set(key, [value]);
+}
+
+function isUnderPathPrefix(path: string | null, prefix: string): boolean {
+  if (!path) return false;
+  return path === prefix || path.startsWith(`${prefix}/`);
 }
 
 type MutFolder = {
@@ -360,6 +422,28 @@ function makeLeaf(note: NoteMetadata): TreeLeaf {
     name: noteDisplayName(note),
     type: note.type,
     path: note.path,
+  };
+}
+
+function makeTrashNote(note: NoteMetadata): TrashItem {
+  return {
+    kind: "note",
+    note_id: note.note_id,
+    name: noteDisplayName(note),
+    type: note.type,
+    path: note.path,
+    deleted_at: note.deleted_at ?? "",
+  };
+}
+
+function makeTrashFolder(folder: Folder): TrashItem {
+  const path = folder.folder_path;
+  const name = path.split("/").pop() ?? path;
+  return {
+    kind: "folder",
+    path,
+    name,
+    deleted_at: folder.deleted_at ?? "",
   };
 }
 

@@ -311,11 +311,25 @@ pub struct FolderSettingUpsertRequest {
 #[derive(Debug, Clone, Serialize)]
 pub struct Folder {
     pub folder_path: String,
+    pub deleted_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct FolderUpsertRequest {
     pub folder_path: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FolderListQuery {
+    /// Accepts "1" or "true"; anything else (or absent) means false.
+    #[serde(default)]
+    pub include_deleted: Option<String>,
+}
+
+impl FolderListQuery {
+    pub fn include_deleted_flag(&self) -> bool {
+        matches!(self.include_deleted.as_deref(), Some("1") | Some("true"))
+    }
 }
 
 /* ─────────────────────── Folder projects ─────────────────────── */

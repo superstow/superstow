@@ -1,4 +1,4 @@
-import { createMemo } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import { wsConnectionStatus } from "@/lib/api/realtime";
 
 type Props = {
@@ -6,8 +6,11 @@ type Props = {
   accountSuffix: string;
   /** Live note count. */
   noteCount: number;
+  /** Number of items currently in trash. */
+  trashCount?: number;
   onSettings?: () => void;
   onSignOut?: () => void;
+  onTrash?: () => void;
 };
 
 /**
@@ -47,6 +50,22 @@ export function InstrumentStatusLine(props: Props) {
         >
           <span class="i-iconoir-settings icon-sm shrink-0" aria-hidden="true" />
           Settings
+        </button>
+        <button
+          type="button"
+          class="flex-1 flex items-center gap-2 py-[7px] px-[10px] bg-transparent border-none font-sans text-[12.5px] cursor-pointer transition-colors duration-fast ease-mondview hover:bg-[rgba(255,255,255,0.04)] hover:text-fg focus-ring"
+          classList={{
+            "text-fg-tertiary": (props.trashCount ?? 0) === 0,
+            "text-fg": (props.trashCount ?? 0) > 0,
+          }}
+          onClick={props.onTrash}
+          aria-label="Trash"
+        >
+          <span class="i-iconoir-trash icon-sm shrink-0" aria-hidden="true" />
+          Trash
+          <Show when={(props.trashCount ?? 0) > 0}>
+            <span class="font-mono text-[10px] tabular-nums opacity-80">{props.trashCount}</span>
+          </Show>
         </button>
         <button
           type="button"

@@ -47,6 +47,7 @@ pub mod pool;
 pub mod proposals;
 pub mod sessions;
 pub mod snapshots;
+pub mod trash;
 pub mod types;
 
 pub use error::DbError;

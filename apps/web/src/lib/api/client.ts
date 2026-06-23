@@ -161,7 +161,11 @@ export const api = {
     },
     // Declared folders — empty folders that exist with no notes in them.
     dirs: {
-      list: () => request<ReadonlyArray<Folder>>("GET", "/folders/dirs"),
+      list: (opts?: { include_deleted?: boolean }) =>
+        request<ReadonlyArray<Folder>>(
+          "GET",
+          `/folders/dirs${opts?.include_deleted ? "?include_deleted=1" : ""}`,
+        ),
       create: (folderPath: string) =>
         request<Folder>("PUT", "/folders/dirs", { folder_path: folderPath }),
       delete: (folderPath: string) => {
@@ -171,6 +175,24 @@ export const api = {
         return request<void>(
           "DELETE",
           `/folders/dirs/${folderPath.split("/").map(encodeURIComponent).join("/")}`,
+        );
+      },
+      restore: (folderPath: string) => {
+        if (folderPath.trim().length === 0) {
+          throw new Error("folder path is required to restore a folder");
+        }
+        return request<Folder>(
+          "POST",
+          `/folders/dirs/restore/${folderPath.split("/").map(encodeURIComponent).join("/")}`,
+        );
+      },
+      permanent: (folderPath: string) => {
+        if (folderPath.trim().length === 0) {
+          throw new Error("folder path is required to permanently delete a folder");
+        }
+        return request<void>(
+          "DELETE",
+          `/folders/dirs/permanent/${folderPath.split("/").map(encodeURIComponent).join("/")}`,
         );
       },
     },

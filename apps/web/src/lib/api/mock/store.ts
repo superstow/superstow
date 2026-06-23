@@ -11,6 +11,7 @@
 
 import type {
   Account,
+  Folder,
   FolderProject,
   FolderSetting,
   KdfParams,
@@ -56,6 +57,11 @@ export type MockFolderProject = FolderProject & {
   account_id: string;
 };
 
+/** Declared folder marker, keyed by `"{account_id}/{folder_path}"`. */
+export type MockFolder = Folder & {
+  account_id: string;
+};
+
 export type Store = {
   accounts: Map<string, MockAccount>;
   sessions: Map<string, MockSession>;
@@ -67,7 +73,7 @@ export type Store = {
   folderSettings: Map<string, MockFolderSetting>;
   folderProjects: Map<string, MockFolderProject>;
   /** Declared (possibly empty) folders, keyed by `"{account_id}/{folder_path}"`. */
-  folders: Map<string, { account_id: string; folder_path: string }>;
+  folders: Map<string, MockFolder>;
   /** Set of active bearer tokens → session_id for fast lookup. */
   tokenIndex: Map<string, string>;
 };

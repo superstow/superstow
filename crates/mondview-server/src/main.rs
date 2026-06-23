@@ -1,8 +1,51 @@
 use std::env;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
+use mondview_db::trash;
 use mondview_server::{build_full_router, AppState};
+use time::{format_description::well_known::Rfc3339, Duration as TimeDuration, OffsetDateTime};
+
+const DEFAULT_TRASH_RETENTION_DAYS: u64 = 30;
+const DEFAULT_SWEEP_INTERVAL_HOURS: u64 = 24;
+
+fn parse_env_u64(name: &str, default: u64) -> u64 {
+    env::var(name)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(default)
+        .max(1)
+}
+
+fn trash_cutoff(retention_days: u64) -> String {
+    let cutoff = OffsetDateTime::now_utc() - TimeDuration::days(retention_days as i64);
+    cutoff
+        .format(&Rfc3339)
+        .expect("Rfc3339 formatting is infallible")
+}
+
+async fn sweep_task(db: mondview_db::DbPool, retention_days: u64) {
+    let interval_hours = parse_env_u64("TRASH_SWEEP_INTERVAL_HOURS", DEFAULT_SWEEP_INTERVAL_HOURS);
+    let mut interval = tokio::time::interval(Duration::from_secs(interval_hours * 3600));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        let cutoff = trash_cutoff(retention_days);
+        match trash::sweep(&db, &cutoff).await {
+            Ok(result) => {
+                println!(
+                    "trash sweep complete: {} notes purged, {} folders purged",
+                    result.notes_purged, result.folders_purged
+                );
+            }
+            Err(err) => {
+                eprintln!("trash sweep failed: {err}");
+            }
+        }
+        interval.tick().await;
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -12,9 +55,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| "127.0.0.1:3000".to_string())
         .parse()?;
     let assets_path = env::var("ASSETS_PATH").ok().map(PathBuf::from);
+    let retention_days = parse_env_u64("TRASH_RETENTION_DAYS", DEFAULT_TRASH_RETENTION_DAYS);
 
     let db = mondview_db::connect(&database_url).await?;
     mondview_db::run_migrations(&db).await?;
+
+    // Run one immediate sweep, then start the periodic background task.
+    let immediate_cutoff = trash_cutoff(retention_days);
+    match trash::sweep(&db, &immediate_cutoff).await {
+        Ok(result) => println!(
+            "initial trash sweep complete: {} notes purged, {} folders purged",
+            result.notes_purged, result.folders_purged
+        ),
+        Err(err) => eprintln!("initial trash sweep failed: {err}"),
+    }
+    tokio::task::spawn(sweep_task(db.clone(), retention_days));
 
     let state = AppState::new(db);
     let app = build_full_router(state, assets_path);

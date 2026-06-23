@@ -63,6 +63,14 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/folders/dirs/*folder_path",
             delete(routes::folders::delete),
         )
+        .route(
+            "/api/v1/folders/dirs/restore/*folder_path",
+            post(routes::folders::restore),
+        )
+        .route(
+            "/api/v1/folders/dirs/permanent/*folder_path",
+            delete(routes::folders::purge),
+        )
         .route("/api/v1/notes", post(routes::notes::create))
         .route(
             "/api/v1/notes/:id",

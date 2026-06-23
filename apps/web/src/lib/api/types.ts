@@ -343,6 +343,7 @@ export type ConflictDetails = {
 /** A declared folder — exists even with no notes in it. */
 export type Folder = {
   readonly folder_path: string;
+  readonly deleted_at: string | null;
 };
 
 /* ─────────────────────── Folder settings ─────────────────────── */

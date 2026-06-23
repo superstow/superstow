@@ -6,6 +6,7 @@ type TypeGroupProps = {
   open?: boolean;
   onToggle?: () => void;
   onAdd?: (e: MouseEvent) => void;
+  onContextMenu?: (e: MouseEvent) => void;
   /** Small element shown after the name (e.g. a project status badge). */
   accessory?: JSX.Element;
   children?: JSX.Element;
@@ -20,6 +21,7 @@ export function TypeGroup(props: TypeGroupProps) {
           type="button"
           class="flex flex-1 items-center gap-1 py-[6px] pl-2 pr-1 bg-transparent border-none cursor-pointer text-left focus-ring rounded-sm"
           onClick={props.onToggle}
+          onContextMenu={(e) => props.onContextMenu?.(e)}
         >
           <span
             class={[

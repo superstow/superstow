@@ -33,13 +33,16 @@ import {
   boundProjectIds,
   buildNoteTree,
   findReferrers,
+  findReferrersForFolder,
   foldersBoundTo,
+  type TrashItem,
   type TreeFolder,
   type TreeLeaf,
   type TreeNode,
 } from "@/lib/notes/tree";
 import { validatePath } from "@/lib/notes/validate";
 import { getAccountSuffix } from "@/lib/session";
+import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
 
 const COMPOSER_PLACEHOLDER_CIPHERTEXT = "";
@@ -57,7 +60,8 @@ type Props = {
 
 type MenuTarget =
   | { kind: "note"; noteId: string; currentPath: string | null; trashed: boolean }
-  | { kind: "composer"; noteId: string; currentPath: string | null };
+  | { kind: "composer"; noteId: string; currentPath: string | null }
+  | { kind: "folder"; folderPath: string };
 
 type OpenMenu = { target: MenuTarget; x: number; y: number };
 
@@ -156,15 +160,21 @@ export function Sidebar(props: Props) {
   // (it's represented by the folder). The project *pivot* is gone (folders-only)
   // but the folder-to-project binding data model stays.
   const [bindings] = createResource(() => api.folders.projects.list(), { initialValue: [] });
-  // Declared (possibly empty) folders, so a folder shows before anything is filed.
+  // Trash-mode toggle. When true the explorer body shows the trash bin instead
+  // of the live folder tree.
+  const [trashMode, setTrashMode] = createSignal(false);
+
+  // Declared folders (with deleted_at), fetched once. In trash mode we need the
+  // trashed folder markers too, so always load all rows and let the tree split them.
   const [declaredFolders, { refetch: refetchFolders }] = createResource(
-    () => api.folders.dirs.list().then((fs) => fs.map((f) => f.folder_path)),
+    () => api.folders.dirs.list({ include_deleted: true }),
     { initialValue: [] },
   );
   const excludedProjectIds = createMemo(() => boundProjectIds(bindings()));
   const folderTree = createMemo(() =>
     buildNoteTree(filteredNotes(), excludedProjectIds(), declaredFolders()),
   );
+  const trashCount = createMemo(() => folderTree().trash.length);
   // Resolve leaves against the full live set; filtered leaves are always a
   // subset of it, so this is a safe superset for lookup.
   const notesById = createMemo(() => new Map(liveNotes().map((n) => [n.note_id, n])));
@@ -318,6 +328,11 @@ export function Sidebar(props: Props) {
     referrers: ReadonlyArray<TreeLeaf>;
     boundFolders: ReadonlyArray<string>;
   } | null>(null);
+  const [deleteFolderPrompt, setDeleteFolderPrompt] = createSignal<{
+    folderPath: string;
+    noteCount: number;
+    referrers: ReadonlyArray<TreeLeaf>;
+  } | null>(null);
   const [mutationError, setMutationError] = createSignal<string | null>(null);
   let armTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -380,6 +395,7 @@ export function Sidebar(props: Props) {
   /* ─── Mutations ─── */
 
   async function commitRename(target: MenuTarget, raw: string) {
+    if (target.kind === "folder") return;
     const next = raw.trim();
     setEditing(null);
     setMutationError(null);
@@ -409,7 +425,99 @@ export function Sidebar(props: Props) {
     }
   }
 
+  async function commitDeleteFolder(folderPath: string) {
+    setDeleteFolderPrompt(null);
+    setMutationError(null);
+    try {
+      await api.folders.dirs.delete(folderPath);
+      refetchNotes();
+      void refetchFolders();
+    } catch (err) {
+      setMutationError(messageFor(err, "Delete folder failed."));
+    }
+  }
+
+  async function restoreTrashNote(noteId: string) {
+    setMutationError(null);
+    try {
+      await api.notes.restore(noteId);
+      refetchNotes();
+    } catch (err) {
+      setMutationError(messageFor(err, "Restore failed."));
+    }
+  }
+
+  async function purgeTrashNote(noteId: string) {
+    setMutationError(null);
+    try {
+      await api.notes.purge(noteId);
+      refetchNotes();
+    } catch (err) {
+      setMutationError(messageFor(err, "Delete permanently failed."));
+    }
+  }
+
+  async function restoreTrashFolder(folderPath: string) {
+    setMutationError(null);
+    try {
+      await api.folders.dirs.restore(folderPath);
+      refetchNotes();
+      void refetchFolders();
+    } catch (err) {
+      setMutationError(messageFor(err, "Restore failed."));
+    }
+  }
+
+  async function purgeTrashFolder(folderPath: string) {
+    setMutationError(null);
+    try {
+      await api.folders.dirs.permanent(folderPath);
+      void refetchFolders();
+    } catch (err) {
+      setMutationError(messageFor(err, "Delete permanently failed."));
+    }
+  }
+
+  async function emptyTrash() {
+    setMutationError(null);
+    try {
+      const items = folderTree().trash;
+      for (const item of items) {
+        if (item.kind === "note") {
+          await api.notes.purge(item.note_id);
+        } else {
+          await api.folders.dirs.permanent(item.path);
+        }
+      }
+      refetchNotes();
+      void refetchFolders();
+    } catch (err) {
+      setMutationError(messageFor(err, "Empty trash failed."));
+    }
+  }
+
   function menuItemsFor(target: MenuTarget): ContextMenuItem[] {
+    if (target.kind === "folder") {
+      const folderPath = target.folderPath;
+      const noteCount = liveNotes().filter((n) => isUnderFolder(n.path, folderPath)).length;
+      return [
+        {
+          label: "Delete",
+          icon: "i-iconoir-trash",
+          danger: true,
+          onSelect: () => {
+            const referrers = findReferrersForFolder(folderPath, liveNotes());
+            if (referrers.length > 0) {
+              setDeleteFolderPrompt({ folderPath, noteCount, referrers });
+            } else {
+              void commitDeleteFolder(folderPath);
+            }
+            closeMenu();
+          },
+        },
+      ];
+    }
+
     const isComposer = notesById().get(target.noteId)?.type === "composer";
     return [
       {
@@ -478,6 +586,57 @@ export function Sidebar(props: Props) {
   // A pivot's tree, or an empty state. The empty copy is facet-aware: an active
   // type filter that matches nothing reads differently from a genuinely empty
   // pivot (the `emptyHint` differs per pivot).
+  const renderTrash = (items: ReadonlyArray<TrashItem>) => (
+    <div class="flex flex-col">
+      <For each={items}>
+        {(item) => {
+          const isFolder = item.kind === "folder";
+          return (
+            <div class="group flex items-center gap-1 px-2 py-1">
+              <span
+                class="font-mono text-fg-tertiary mr-1"
+                classList={{
+                  "i-iconoir-folder icon-sm": isFolder,
+                  "i-iconoir-page icon-sm": !isFolder,
+                }}
+                aria-hidden="true"
+              />
+              <span class="flex-1 truncate font-sans text-caption text-fg">
+                {isFolder ? item.path : item.name}
+              </span>
+              <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity duration-fast">
+                <button
+                  type="button"
+                  class="inline-flex p-[3px] rounded-sm border-none bg-transparent text-fg-tertiary hover:text-fg focus-ring"
+                  title="Restore"
+                  aria-label={`Restore ${isFolder ? item.path : item.name}`}
+                  onClick={() =>
+                    isFolder
+                      ? void restoreTrashFolder(item.path)
+                      : void restoreTrashNote(item.note_id)
+                  }
+                >
+                  <span class="i-iconoir-undo icon-xs" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex p-[3px] rounded-sm border-none bg-transparent text-danger hover:text-danger focus-ring"
+                  title="Delete permanently"
+                  aria-label={`Delete ${isFolder ? item.path : item.name} permanently`}
+                  onClick={() =>
+                    isFolder ? void purgeTrashFolder(item.path) : void purgeTrashNote(item.note_id)
+                  }
+                >
+                  <span class="i-iconoir-trash icon-xs" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          );
+        }}
+      </For>
+    </div>
+  );
+
   const renderPivot = (nodes: ReadonlyArray<TreeNode>, emptyHint: JSX.Element) => (
     <Show
       when={nodes.length > 0}
@@ -586,23 +745,68 @@ export function Sidebar(props: Props) {
               </div>
             }
           >
-            {/* ── "To review" pinned row ── */}
-            <div class="mx-2 mb-[10px]" data-testid="pending-proposals-row">
-              <ReviewRow
-                count={pendingCount()}
-                active={location.pathname.startsWith("/reviewing")}
-                onClick={() => navigate("/reviewing")}
-              />
-            </div>
+            <Show
+              when={!trashMode()}
+              fallback={
+                /* ── Trash bin ── */
+                <div class="flex flex-col gap-2 px-3 py-1">
+                  <div class="flex items-center justify-between">
+                    <div class="flex items-center gap-2">
+                      <button
+                        type="button"
+                        class="inline-flex p-[3px] rounded-sm border-none bg-transparent text-fg-tertiary hover:text-fg focus-ring"
+                        title="Back to notes"
+                        aria-label="Back to notes"
+                        onClick={() => setTrashMode(false)}
+                      >
+                        <span class="i-iconoir-arrow-left icon-sm" aria-hidden="true" />
+                      </button>
+                      <span class="font-sans text-sm font-medium text-fg">Trash</span>
+                      <span class="font-mono text-caption text-fg-tertiary tabular-nums">
+                        {trashCount()} {trashCount() === 1 ? "item" : "items"}
+                      </span>
+                    </div>
+                    <Show when={trashCount() > 0}>
+                      <button
+                        type="button"
+                        class="font-sans text-caption text-danger hover:text-danger bg-transparent border-none cursor-pointer focus-ring"
+                        onClick={() => void emptyTrash()}
+                      >
+                        Empty trash
+                      </button>
+                    </Show>
+                  </div>
+                  <Show
+                    when={folderTree().trash.length > 0}
+                    fallback={
+                      <p class="py-2 font-sans text-caption text-fg-tertiary italic">
+                        Trash is empty.
+                      </p>
+                    }
+                  >
+                    {renderTrash(folderTree().trash)}
+                  </Show>
+                </div>
+              }
+            >
+              {/* ── "To review" pinned row ── */}
+              <div class="mx-2 mb-[10px]" data-testid="pending-proposals-row">
+                <ReviewRow
+                  count={pendingCount()}
+                  active={location.pathname.startsWith("/reviewing")}
+                  onClick={() => navigate("/reviewing")}
+                />
+              </div>
 
-            {/* ── Live notes: the folder tree is the only spatial view ── */}
-            {renderPivot(
-              folderTree().live,
-              <>
-                Nothing here yet. Create a note or a folder with <span class="font-mono">+</span>{" "}
-                above.
-              </>,
-            )}
+              {/* ── Live notes: the folder tree is the only spatial view ── */}
+              {renderPivot(
+                folderTree().live,
+                <>
+                  Nothing here yet. Create a note or a folder with <span class="font-mono">+</span>{" "}
+                  above.
+                </>,
+              )}
+            </Show>
           </Show>
         </Show>
 
@@ -615,8 +819,10 @@ export function Sidebar(props: Props) {
       <InstrumentStatusLine
         accountSuffix={getAccountSuffix() || "…"}
         noteCount={liveNotes().length}
+        trashCount={trashCount()}
         onSettings={() => navigate("/settings")}
         onSignOut={props.onSignOut}
+        onTrash={() => setTrashMode(true)}
       />
 
       <Show when={menu()}>
@@ -660,6 +866,23 @@ export function Sidebar(props: Props) {
               const id = p().noteId;
               setDeletePrompt(null);
               void commitDelete(id);
+            }}
+          />
+        )}
+      </Show>
+
+      <Show when={deleteFolderPrompt()}>
+        {(p) => (
+          <DeleteFolderDialog
+            open
+            folderPath={p().folderPath}
+            noteCount={p().noteCount}
+            referrers={p().referrers}
+            onCancel={() => setDeleteFolderPrompt(null)}
+            onConfirm={() => {
+              const path = p().folderPath;
+              setDeleteFolderPrompt(null);
+              void commitDeleteFolder(path);
             }}
           />
         )}
@@ -726,6 +949,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
           const s = note?.frontmatter.status;
           return typeof s === "string" && s.length > 0 ? s : null;
         };
+        const isRealFolder = () => !f().path.startsWith("project:");
         return (
           <TypeGroup
             name={f().name}
@@ -734,6 +958,11 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
             open={!props.collapsed.has(f().path)}
             onToggle={() => props.onToggleFolder(f().path)}
             onAdd={(e) => props.onCreate(e, f().path)}
+            onContextMenu={
+              isRealFolder()
+                ? (e) => props.onOpenMenu(e, { kind: "folder", folderPath: f().path })
+                : undefined
+            }
           >
             <For each={f().children}>{(child) => <ProjectTreeNode {...props} node={child} />}</For>
           </TypeGroup>
@@ -766,8 +995,12 @@ function NoteListItem(props: NoteListItemProps) {
     currentPath: props.note.path,
     trashed: false,
   });
-  const isEditing = () =>
-    props.editing?.kind === target().kind && props.editing.noteId === props.note.note_id;
+  const isEditing = () => {
+    const editing = props.editing;
+    if (!editing) return false;
+    if (editing.kind === "folder") return false;
+    return editing.noteId === props.note.note_id;
+  };
 
   return (
     <Show
@@ -848,4 +1081,9 @@ function messageFor(err: unknown, fallback: string): string {
   if (err instanceof ApiErrorResponse) return err.message || fallback;
   if (err instanceof Error) return err.message || fallback;
   return fallback;
+}
+
+function isUnderFolder(path: string | null, folderPath: string): boolean {
+  if (!path) return false;
+  return path === folderPath || path.startsWith(`${folderPath}/`);
 }

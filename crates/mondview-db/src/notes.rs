@@ -242,6 +242,31 @@ pub async fn soft_delete(
     Ok(result.rows_affected() > 0)
 }
 
+/// Soft-delete every live note under a folder path prefix. Boundary-aware:
+/// `prefix` matches `path = prefix` and `prefix/...` but not `prefixfoo`.
+/// Returns the number of notes modified.
+pub async fn soft_delete_by_path_prefix(
+    pool: &DbPool,
+    account_id: &str,
+    prefix: &str,
+    when: &str,
+) -> Result<u64, DbError> {
+    let result = sqlx::query(
+        "UPDATE notes SET deleted_at = ?, updated_at = ? \
+         WHERE account_id = ? AND deleted_at IS NULL \
+           AND (path = ? OR substr(path, 1, length(?) + 1) = ? || '/')",
+    )
+    .bind(when)
+    .bind(when)
+    .bind(account_id)
+    .bind(prefix)
+    .bind(prefix)
+    .bind(prefix)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 pub async fn restore(
     pool: &DbPool,
     note_id: &str,
@@ -260,6 +285,29 @@ pub async fn restore(
     Ok(result.rows_affected() > 0)
 }
 
+/// Restore every trashed note under a folder path prefix. See
+/// [`soft_delete_by_path_prefix`] for boundary semantics.
+pub async fn restore_by_path_prefix(
+    pool: &DbPool,
+    account_id: &str,
+    prefix: &str,
+    when: &str,
+) -> Result<u64, DbError> {
+    let result = sqlx::query(
+        "UPDATE notes SET deleted_at = NULL, updated_at = ? \
+         WHERE account_id = ? AND deleted_at IS NOT NULL \
+           AND (path = ? OR substr(path, 1, length(?) + 1) = ? || '/')",
+    )
+    .bind(when)
+    .bind(account_id)
+    .bind(prefix)
+    .bind(prefix)
+    .bind(prefix)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 /// Permanently delete a note belonging to `account_id`. FK
 /// ON DELETE CASCADE drops snapshots + ops.
 pub async fn purge(pool: &DbPool, note_id: &str, account_id: &str) -> Result<bool, DbError> {
@@ -269,6 +317,16 @@ pub async fn purge(pool: &DbPool, note_id: &str, account_id: &str) -> Result<boo
         .execute(pool)
         .await?;
     Ok(result.rows_affected() > 0)
+}
+
+/// Permanently delete all notes whose soft-delete timestamp is older than
+/// `before_when`. FK ON DELETE CASCADE drops snapshots + ops.
+pub async fn purge_expired(pool: &DbPool, before_when: &str) -> Result<u64, DbError> {
+    let result = sqlx::query("DELETE FROM notes WHERE deleted_at IS NOT NULL AND deleted_at < ?")
+        .bind(before_when)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected())
 }
 
 /// Apply a metadata patch with optimistic concurrency. Each `Some`
@@ -787,6 +845,82 @@ pub(crate) mod tests {
             .unwrap();
         assert!(got.deleted_at.is_none());
         assert_eq!(got.updated_at, "2026-05-23T04:00:00Z");
+    }
+
+    #[tokio::test]
+    async fn soft_delete_by_path_prefix_is_boundary_aware() {
+        let pool = pool_with_account("ACRN-PRE").await;
+        let mut alpha = note_sample("alpha", "ACRN-PRE");
+        alpha.path = Some("team/alpha".into());
+        let mut alphabeta = note_sample("alphabeta", "ACRN-PRE");
+        alphabeta.path = Some("team/alphabeta".into());
+        let mut unrelated = note_sample("unrelated", "ACRN-PRE");
+        unrelated.path = Some("other/path".into());
+
+        insert(&pool, &alpha).await.unwrap();
+        insert(&pool, &alphabeta).await.unwrap();
+        insert(&pool, &unrelated).await.unwrap();
+
+        let affected =
+            soft_delete_by_path_prefix(&pool, "ACRN-PRE", "team/alpha", "2026-05-23T05:00:00Z")
+                .await
+                .unwrap();
+        // Only `team/alpha` matches; `team/alphabeta` does not.
+        assert_eq!(affected, 1);
+
+        let all = list_for_account(&pool, "ACRN-PRE", true).await.unwrap();
+        let deleted: Vec<_> = all.iter().filter(|n| n.deleted_at.is_some()).collect();
+        assert_eq!(deleted.len(), 1);
+        assert_eq!(deleted[0].note_id, "alpha");
+    }
+
+    #[tokio::test]
+    async fn restore_by_path_prefix_restores_only_prefix() {
+        let pool = pool_with_account("ACRN-RRP").await;
+        let mut a = note_sample("a", "ACRN-RRP");
+        a.path = Some("team/alpha/a".into());
+        let mut b = note_sample("b", "ACRN-RRP");
+        b.path = Some("team/beta/b".into());
+
+        insert(&pool, &a).await.unwrap();
+        insert(&pool, &b).await.unwrap();
+        soft_delete_by_path_prefix(&pool, "ACRN-RRP", "team/alpha", "2026-05-23T05:00:00Z")
+            .await
+            .unwrap();
+        soft_delete_by_path_prefix(&pool, "ACRN-RRP", "team/beta", "2026-05-23T05:00:00Z")
+            .await
+            .unwrap();
+
+        let restored =
+            restore_by_path_prefix(&pool, "ACRN-RRP", "team/alpha", "2026-05-23T06:00:00Z")
+                .await
+                .unwrap();
+        assert_eq!(restored, 1);
+
+        let active = list_for_account(&pool, "ACRN-RRP", false).await.unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].note_id, "a");
+    }
+
+    #[tokio::test]
+    async fn purge_expired_only_removes_old_trash() {
+        let pool = pool_with_account("ACRN-NPE").await;
+        let mut old = note_sample("old", "ACRN-NPE");
+        old.deleted_at = Some("2026-06-01T00:00:00Z".into());
+        let mut recent = note_sample("recent", "ACRN-NPE");
+        recent.deleted_at = Some("2026-06-13T00:00:00Z".into());
+        let live = note_sample("live", "ACRN-NPE");
+
+        insert(&pool, &old).await.unwrap();
+        insert(&pool, &recent).await.unwrap();
+        insert(&pool, &live).await.unwrap();
+
+        let purged = purge_expired(&pool, "2026-06-07T00:00:00Z").await.unwrap();
+        assert_eq!(purged, 1);
+
+        let remaining = list_for_account(&pool, "ACRN-NPE", true).await.unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().all(|n| n.note_id != "old"));
     }
 
     #[tokio::test]

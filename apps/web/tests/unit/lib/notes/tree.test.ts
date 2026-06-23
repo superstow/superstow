@@ -5,6 +5,7 @@ import {
   buildNoteTree,
   buildProjectTree,
   findReferrers,
+  findReferrersForFolder,
   foldersBoundTo,
   type TreeFolder,
   type TreeNode,
@@ -77,7 +78,9 @@ describe("buildNoteTree", () => {
     if (!leaf || leaf.kind !== "note") throw new Error("expected note");
     expect(leaf.note_id).toBe("alive");
     expect(trash).toHaveLength(1);
-    expect(trash[0]?.note_id).toBe("dead");
+    const trashed = trash[0];
+    expect(trashed?.kind).toBe("note");
+    if (trashed?.kind === "note") expect(trashed.note_id).toBe("dead");
   });
 
   it("sorts folders alphabetically (case-insensitive) within each level", () => {
@@ -278,5 +281,73 @@ describe("foldersBoundTo", () => {
     expect(foldersBoundTo("p", bindings)).toEqual(["research", "work/beta"]);
     expect(foldersBoundTo("other", bindings)).toEqual(["ops"]);
     expect(foldersBoundTo("none", bindings)).toEqual([]);
+  });
+});
+
+describe("declared folders", () => {
+  it("materialises live declared folders into the live tree", () => {
+    const { live } = buildNoteTree([], undefined, [
+      { folder_path: "captures/inbox", deleted_at: null },
+    ]);
+    const captures = asFolder(live.find((n) => n.kind === "folder" && n.name === "captures"));
+    const inbox = asFolder(
+      captures.children.find((c) => c.kind === "folder" && c.name === "inbox"),
+    );
+    expect(inbox.children).toEqual([]);
+  });
+
+  it("sends trashed declared folders to the trash list", () => {
+    const { live, trash } = buildNoteTree([], undefined, [
+      { folder_path: "live-folder", deleted_at: null },
+      { folder_path: "trashed-folder", deleted_at: "2026-05-17T02:00:00Z" },
+    ]);
+    expect(live).toHaveLength(1);
+    expect(live[0]?.kind === "folder" && live[0].name).toBe("live-folder");
+    expect(trash).toHaveLength(1);
+    const trashed = trash[0];
+    expect(trashed?.kind).toBe("folder");
+    if (trashed?.kind === "folder") expect(trashed.path).toBe("trashed-folder");
+  });
+});
+
+describe("findReferrersForFolder", () => {
+  it("finds live notes outside the folder that reference notes inside it", () => {
+    const notes = [
+      note({ note_id: "inside", path: "team/alpha/x" }),
+      note({ note_id: "outside", path: "other", frontmatter: { project: "inside" } }),
+      note({ note_id: "also-inside", path: "team/alpha/y" }),
+    ];
+    const ids = findReferrersForFolder("team/alpha", notes).map((r) => r.note_id);
+    expect(ids).toEqual(["outside"]);
+  });
+
+  it("excludes references from notes inside the folder", () => {
+    const notes = [
+      note({ note_id: "a", path: "team/alpha/x" }),
+      note({ note_id: "b", path: "team/alpha/y", frontmatter: { project: "a" } }),
+    ];
+    expect(findReferrersForFolder("team/alpha", notes)).toHaveLength(0);
+  });
+
+  it("excludes soft-deleted referrers", () => {
+    const notes = [
+      note({ note_id: "inside", path: "team/alpha/x" }),
+      note({
+        note_id: "deleted-referrer",
+        path: "other",
+        frontmatter: { project: "inside" },
+        deleted_at: "2026-05-17T03:00:00Z",
+      }),
+    ];
+    expect(findReferrersForFolder("team/alpha", notes)).toHaveLength(0);
+  });
+
+  it("treats boundary-mismatched paths as outside the folder", () => {
+    const notes = [
+      note({ note_id: "inside", path: "team/alpha/x" }),
+      note({ note_id: "boundary", path: "team/alphabeta", frontmatter: { project: "inside" } }),
+    ];
+    const ids = findReferrersForFolder("team/alpha", notes).map((r) => r.note_id);
+    expect(ids).toEqual(["boundary"]);
   });
 });

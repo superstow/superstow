@@ -799,11 +799,17 @@ const handleFolderProjectsDelete = withAuth(async (session, _req, folderPath: st
 
 /* ─────────────────────── Folders (declared/empty) ─────────────────────── */
 
-const handleFoldersList = withAuth(async (session) => {
+function isUnderPath(path: string | null, prefix: string): boolean {
+  if (!path) return false;
+  return path === prefix || path.startsWith(`${prefix}/`);
+}
+
+const handleFoldersList = withAuth(async (session, _req, includeDeleted: boolean) => {
   const out: Folder[] = [];
   for (const f of store.folders.values()) {
     if (f.account_id !== session.account_id) continue;
-    out.push({ folder_path: f.folder_path });
+    if (!includeDeleted && f.deleted_at !== null) continue;
+    out.push({ folder_path: f.folder_path, deleted_at: f.deleted_at });
   }
   out.sort((a, b) => a.folder_path.localeCompare(b.folder_path));
   return ok(out);
@@ -821,13 +827,48 @@ const handleFoldersUpsert = withAuth(async (session, req) => {
   store.folders.set(fsKey(session.account_id, body.folder_path), {
     account_id: session.account_id,
     folder_path: body.folder_path,
+    deleted_at: null,
   });
-  return ok({ folder_path: body.folder_path });
+  return ok({ folder_path: body.folder_path, deleted_at: null });
 });
 
 const handleFoldersDelete = withAuth(async (session, _req, folderPath: string) => {
   const key = fsKey(session.account_id, folderPath);
-  if (!store.folders.has(key)) {
+  const folder = store.folders.get(key);
+  if (!folder || folder.deleted_at !== null) {
+    return error(404, "not_found", "folder not found");
+  }
+  const when = now();
+  store.folders.set(key, { ...folder, deleted_at: when });
+  for (const note of store.notes.values()) {
+    if (note.deleted_at === null && isUnderPath(note.path, folderPath)) {
+      store.notes.set(note.note_id, { ...note, deleted_at: when, updated_at: when });
+    }
+  }
+  return noContent();
+});
+
+const handleFoldersRestore = withAuth(async (session, _req, folderPath: string) => {
+  const key = fsKey(session.account_id, folderPath);
+  const folder = store.folders.get(key);
+  if (!folder || folder.deleted_at === null) {
+    return error(404, "not_found", "folder not found");
+  }
+  const when = now();
+  const restored = { ...folder, deleted_at: null as string | null };
+  store.folders.set(key, restored);
+  for (const note of store.notes.values()) {
+    if (note.deleted_at !== null && isUnderPath(note.path, folderPath)) {
+      store.notes.set(note.note_id, { ...note, deleted_at: null, updated_at: when });
+    }
+  }
+  return ok({ folder_path: restored.folder_path, deleted_at: null });
+});
+
+const handleFoldersPurge = withAuth(async (session, _req, folderPath: string) => {
+  const key = fsKey(session.account_id, folderPath);
+  const folder = store.folders.get(key);
+  if (!folder || folder.deleted_at === null) {
     return error(404, "not_found", "folder not found");
   }
   store.folders.delete(key);
@@ -1004,12 +1045,38 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: /^\/api\/v1\/folders\/dirs$/,
-    handle: (req) => handleFoldersList(req),
+    handle: (req, _m, url) =>
+      handleFoldersList(req, url.searchParams.get("include_deleted") === "1"),
   },
   {
     method: "PUT",
     pattern: /^\/api\/v1\/folders\/dirs$/,
     handle: (req) => handleFoldersUpsert(req),
+  },
+  {
+    // Restore and permanent must precede the generic soft-delete wildcard.
+    method: "POST",
+    pattern: /^\/api\/v1\/folders\/dirs\/restore\/(.+)$/,
+    handle: (req, m) =>
+      handleFoldersRestore(
+        req,
+        (m[1] ?? "")
+          .split("/")
+          .map((s) => decodeURIComponent(s))
+          .join("/"),
+      ),
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/api\/v1\/folders\/dirs\/permanent\/(.+)$/,
+    handle: (req, m) =>
+      handleFoldersPurge(
+        req,
+        (m[1] ?? "")
+          .split("/")
+          .map((s) => decodeURIComponent(s))
+          .join("/"),
+      ),
   },
   {
     // Wildcard tail mirrors the server's `/folders/dirs/*folder_path`.

@@ -1,22 +1,27 @@
-//! Declared-folder endpoints: list / declare / undeclare empty folders.
+//! Declared-folder endpoints: list / declare / trash / restore / purge.
 //!
 //! A folder is otherwise virtual (derived from `notes.path`); declaring one
 //! lets it exist with no notes so the explorer can show it. Plaintext path,
 //! account-scoped, idempotent.
+//!
+//! Deleting a folder soft-deletes the folder marker and every note under its
+//! path prefix. Restore reverses that. Permanent delete hard-deletes the
+//! folder marker itself (notes are purged independently by retention or by
+//! the user from the trash bin).
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     Extension, Json,
 };
-use mondview_db::folders;
+use mondview_db::{folders, notes};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
 use crate::routes::notes::validate_path;
 use crate::state::AppState;
-use crate::wire::{Folder, FolderUpsertRequest};
+use crate::wire::{Folder, FolderListQuery, FolderUpsertRequest};
 
 fn now_iso() -> String {
     OffsetDateTime::now_utc()
@@ -34,12 +39,15 @@ fn validate_folder_path(folder_path: &str) -> ApiResult<()> {
 pub async fn list(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    Query(query): Query<FolderListQuery>,
 ) -> ApiResult<Json<Vec<Folder>>> {
-    let rows = folders::list_for_account(&state.db, &auth.account_id).await?;
+    let rows = folders::list_for_account(&state.db, &auth.account_id, query.include_deleted_flag())
+        .await?;
     let out = rows
         .into_iter()
         .map(|row| Folder {
             folder_path: row.folder_path,
+            deleted_at: row.deleted_at,
         })
         .collect();
     Ok(Json(out))
@@ -54,16 +62,59 @@ pub async fn upsert(
     folders::upsert(&state.db, &auth.account_id, &req.folder_path, &now_iso()).await?;
     Ok(Json(Folder {
         folder_path: req.folder_path,
+        deleted_at: None,
     }))
 }
 
+/// Soft-delete a folder marker and cascade the soft-delete to every live note
+/// under the folder path prefix.
 pub async fn delete(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(folder_path): Path<String>,
 ) -> ApiResult<StatusCode> {
-    let deleted = folders::delete(&state.db, &auth.account_id, &folder_path).await?;
-    if !deleted {
+    let now = now_iso();
+    let trashed = folders::soft_delete(&state.db, &auth.account_id, &folder_path, &now).await?;
+    if !trashed {
+        return Err(ApiError::not_found("folder not found"));
+    }
+    notes::soft_delete_by_path_prefix(&state.db, &auth.account_id, &folder_path, &now).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Restore a trashed folder marker and cascade the restore to every trashed
+/// note under the folder path prefix.
+pub async fn restore(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(folder_path): Path<String>,
+) -> ApiResult<Json<Folder>> {
+    let now = now_iso();
+    let restored = folders::restore(&state.db, &auth.account_id, &folder_path, &now).await?;
+    if !restored {
+        return Err(ApiError::not_found("folder not found"));
+    }
+    notes::restore_by_path_prefix(&state.db, &auth.account_id, &folder_path, &now).await?;
+    let row = folders::list_for_account(&state.db, &auth.account_id, true)
+        .await?
+        .into_iter()
+        .find(|r| r.folder_path == folder_path)
+        .ok_or_else(|| ApiError::not_found("folder not found"))?;
+    Ok(Json(Folder {
+        folder_path: row.folder_path,
+        deleted_at: row.deleted_at,
+    }))
+}
+
+/// Hard-delete a trashed folder marker. Notes inside the folder remain in
+/// trash and are purged by retention or by the user from the trash bin.
+pub async fn purge(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(folder_path): Path<String>,
+) -> ApiResult<StatusCode> {
+    let purged = folders::purge(&state.db, &auth.account_id, &folder_path).await?;
+    if !purged {
         return Err(ApiError::not_found("folder not found"));
     }
     Ok(StatusCode::NO_CONTENT)

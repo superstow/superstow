@@ -30,7 +30,7 @@ describe("buildNoteTree — composers inline + declared folders", () => {
       (n): n is TreeFolder => n.kind === "folder" && n.name === "captures",
     );
     expect(captures).toBeDefined();
-    const ids = captures!.children.map((c) => (c.kind === "note" ? c.note_id : c.path));
+    const ids = captures?.children.map((c) => (c.kind === "note" ? c.note_id : c.path));
     expect(ids).toContain("n-comp");
     expect(ids).toContain("n-cap");
   });
@@ -45,20 +45,24 @@ describe("buildNoteTree — composers inline + declared folders", () => {
         deleted_at: "2026-05-19T01:00:00Z",
       }),
     ]);
-    expect(trash.map((t) => t.note_id)).toEqual(["dead"]);
+    expect(
+      trash.filter((t) => t.kind === "note").map((t) => (t.kind === "note" ? t.note_id : "")),
+    ).toEqual(["dead"]);
     expect(JSON.stringify(live)).not.toContain("dead");
   });
 
   it("materialises a declared empty folder even with no notes in it", () => {
-    const { live } = buildNoteTree([], undefined, ["captures/inbox"]);
+    const { live } = buildNoteTree([], undefined, [
+      { folder_path: "captures/inbox", deleted_at: null },
+    ]);
     const captures = live.find(
       (n): n is TreeFolder => n.kind === "folder" && n.name === "captures",
     );
     expect(captures).toBeDefined();
-    const inbox = captures!.children.find(
+    const inbox = captures?.children.find(
       (c): c is TreeFolder => c.kind === "folder" && c.name === "inbox",
     );
     expect(inbox).toBeDefined();
-    expect(inbox!.children).toEqual([]);
+    expect(inbox?.children).toEqual([]);
   });
 });
