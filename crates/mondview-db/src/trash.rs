@@ -15,10 +15,12 @@ pub struct SweepResult {
 
 /// Permanently delete all notes and declared folders whose `deleted_at`
 /// timestamp is older than `before_when` (an ISO 8601 cutoff). FK cascades
-/// drop snapshots and ops for purged notes.
+/// drop snapshots and ops for purged notes. Runs atomically in one transaction.
 pub async fn sweep(pool: &DbPool, before_when: &str) -> Result<SweepResult, DbError> {
-    let notes_purged = notes::purge_expired(pool, before_when).await?;
-    let folders_purged = folders::purge_expired(pool, before_when).await?;
+    let mut tx = pool.begin().await?;
+    let notes_purged = notes::purge_expired(&mut *tx, before_when).await?;
+    let folders_purged = folders::purge_expired(&mut *tx, before_when).await?;
+    tx.commit().await?;
 
     Ok(SweepResult {
         notes_purged,

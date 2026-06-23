@@ -26,6 +26,7 @@ import type { NoteMetadata, NoteType } from "@/lib/api/types";
 import { adForSnapshot, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
+import { isUnderPath } from "@/lib/notes/paths";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import { applyTypeChange, defaultsForNewType } from "@/lib/notes/schemas";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
@@ -471,7 +472,7 @@ export function Sidebar(props: Props) {
   async function purgeTrashFolder(folderPath: string) {
     setMutationError(null);
     try {
-      await api.folders.dirs.permanent(folderPath);
+      await api.folders.dirs.purge(folderPath);
       void refetchFolders();
     } catch (err) {
       setMutationError(messageFor(err, "Delete permanently failed."));
@@ -486,7 +487,7 @@ export function Sidebar(props: Props) {
         if (item.kind === "note") {
           await api.notes.purge(item.note_id);
         } else {
-          await api.folders.dirs.permanent(item.path);
+          await api.folders.dirs.purge(item.path);
         }
       }
       refetchNotes();
@@ -499,10 +500,10 @@ export function Sidebar(props: Props) {
   function menuItemsFor(target: MenuTarget): ContextMenuItem[] {
     if (target.kind === "folder") {
       const folderPath = target.folderPath;
-      const noteCount = liveNotes().filter((n) => isUnderFolder(n.path, folderPath)).length;
+      const noteCount = liveNotes().filter((n) => isUnderPath(n.path, folderPath)).length;
       return [
         {
-          label: "Delete",
+          label: "Move to trash",
           icon: "i-iconoir-trash",
           danger: true,
           onSelect: () => {
@@ -604,7 +605,7 @@ export function Sidebar(props: Props) {
               <span class="flex-1 truncate font-sans text-caption text-fg">
                 {isFolder ? item.path : item.name}
               </span>
-              <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity duration-fast">
+              <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-fast">
                 <button
                   type="button"
                   class="inline-flex p-[3px] rounded-sm border-none bg-transparent text-fg-tertiary hover:text-fg focus-ring"
@@ -1081,9 +1082,4 @@ function messageFor(err: unknown, fallback: string): string {
   if (err instanceof ApiErrorResponse) return err.message || fallback;
   if (err instanceof Error) return err.message || fallback;
   return fallback;
-}
-
-function isUnderFolder(path: string | null, folderPath: string): boolean {
-  if (!path) return false;
-  return path === folderPath || path.startsWith(`${folderPath}/`);
 }

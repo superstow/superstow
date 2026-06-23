@@ -17,6 +17,7 @@
  * Rust backend validates with serde.
  */
 
+import { isUnderPath } from "@/lib/notes/paths";
 import {
   joinErrors,
   validateFrontmatter,
@@ -798,11 +799,6 @@ const handleFolderProjectsDelete = withAuth(async (session, _req, folderPath: st
 });
 
 /* ─────────────────────── Folders (declared/empty) ─────────────────────── */
-
-function isUnderPath(path: string | null, prefix: string): boolean {
-  if (!path) return false;
-  return path === prefix || path.startsWith(`${prefix}/`);
-}
 
 const handleFoldersList = withAuth(async (session, _req, includeDeleted: boolean) => {
   const out: Folder[] = [];

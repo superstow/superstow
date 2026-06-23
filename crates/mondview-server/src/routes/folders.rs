@@ -14,7 +14,7 @@ use axum::{
     http::StatusCode,
     Extension, Json,
 };
-use mondview_db::{folders, notes};
+use mondview_db::{folders, notes, DbError};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use crate::auth::AuthContext;
@@ -67,34 +67,40 @@ pub async fn upsert(
 }
 
 /// Soft-delete a folder marker and cascade the soft-delete to every live note
-/// under the folder path prefix.
+/// under the folder path prefix. The folder update and note updates are one
+/// transaction so a partial failure cannot leave notes live while the folder
+/// marker is trashed (or vice versa).
 pub async fn delete(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(folder_path): Path<String>,
 ) -> ApiResult<StatusCode> {
     let now = now_iso();
-    let trashed = folders::soft_delete(&state.db, &auth.account_id, &folder_path, &now).await?;
+    let mut tx = state.db.begin().await.map_err(DbError::from)?;
+    let trashed = folders::soft_delete(&mut *tx, &auth.account_id, &folder_path, &now).await?;
     if !trashed {
         return Err(ApiError::not_found("folder not found"));
     }
-    notes::soft_delete_by_path_prefix(&state.db, &auth.account_id, &folder_path, &now).await?;
+    notes::soft_delete_by_path_prefix(&mut *tx, &auth.account_id, &folder_path, &now).await?;
+    tx.commit().await.map_err(DbError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Restore a trashed folder marker and cascade the restore to every trashed
-/// note under the folder path prefix.
+/// note under the folder path prefix. Runs atomically in one transaction.
 pub async fn restore(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(folder_path): Path<String>,
 ) -> ApiResult<Json<Folder>> {
     let now = now_iso();
-    let restored = folders::restore(&state.db, &auth.account_id, &folder_path, &now).await?;
+    let mut tx = state.db.begin().await.map_err(DbError::from)?;
+    let restored = folders::restore(&mut *tx, &auth.account_id, &folder_path, &now).await?;
     if !restored {
         return Err(ApiError::not_found("folder not found"));
     }
-    notes::restore_by_path_prefix(&state.db, &auth.account_id, &folder_path, &now).await?;
+    notes::restore_by_path_prefix(&mut *tx, &auth.account_id, &folder_path, &now).await?;
+    tx.commit().await.map_err(DbError::from)?;
     let row = folders::list_for_account(&state.db, &auth.account_id, true)
         .await?
         .into_iter()

@@ -4,7 +4,7 @@
 //! the note exists under a different account.
 
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
+use sqlx::{Executor, FromRow};
 
 use crate::error::DbError;
 use crate::pool::DbPool;
@@ -246,7 +246,7 @@ pub async fn soft_delete(
 /// `prefix` matches `path = prefix` and `prefix/...` but not `prefixfoo`.
 /// Returns the number of notes modified.
 pub async fn soft_delete_by_path_prefix(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     account_id: &str,
     prefix: &str,
     when: &str,
@@ -262,7 +262,7 @@ pub async fn soft_delete_by_path_prefix(
     .bind(prefix)
     .bind(prefix)
     .bind(prefix)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(result.rows_affected())
 }
@@ -288,7 +288,7 @@ pub async fn restore(
 /// Restore every trashed note under a folder path prefix. See
 /// [`soft_delete_by_path_prefix`] for boundary semantics.
 pub async fn restore_by_path_prefix(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     account_id: &str,
     prefix: &str,
     when: &str,
@@ -303,7 +303,7 @@ pub async fn restore_by_path_prefix(
     .bind(prefix)
     .bind(prefix)
     .bind(prefix)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(result.rows_affected())
 }
@@ -321,10 +321,13 @@ pub async fn purge(pool: &DbPool, note_id: &str, account_id: &str) -> Result<boo
 
 /// Permanently delete all notes whose soft-delete timestamp is older than
 /// `before_when`. FK ON DELETE CASCADE drops snapshots + ops.
-pub async fn purge_expired(pool: &DbPool, before_when: &str) -> Result<u64, DbError> {
+pub async fn purge_expired(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    before_when: &str,
+) -> Result<u64, DbError> {
     let result = sqlx::query("DELETE FROM notes WHERE deleted_at IS NOT NULL AND deleted_at < ?")
         .bind(before_when)
-        .execute(pool)
+        .execute(executor)
         .await?;
     Ok(result.rows_affected())
 }

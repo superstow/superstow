@@ -50,6 +50,10 @@ function buildUrl(path: string): string {
   return `http://localhost${BASE}${path}`;
 }
 
+function encodeFolderPath(folderPath: string): string {
+  return folderPath.split("/").map(encodeURIComponent).join("/");
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["content-type"] = "application/json";
@@ -172,28 +176,19 @@ export const api = {
         if (folderPath.trim().length === 0) {
           throw new Error("folder path is required to delete a folder");
         }
-        return request<void>(
-          "DELETE",
-          `/folders/dirs/${folderPath.split("/").map(encodeURIComponent).join("/")}`,
-        );
+        return request<void>("DELETE", `/folders/dirs/${encodeFolderPath(folderPath)}`);
       },
       restore: (folderPath: string) => {
         if (folderPath.trim().length === 0) {
           throw new Error("folder path is required to restore a folder");
         }
-        return request<Folder>(
-          "POST",
-          `/folders/dirs/restore/${folderPath.split("/").map(encodeURIComponent).join("/")}`,
-        );
+        return request<Folder>("POST", `/folders/dirs/restore/${encodeFolderPath(folderPath)}`);
       },
-      permanent: (folderPath: string) => {
+      purge: (folderPath: string) => {
         if (folderPath.trim().length === 0) {
           throw new Error("folder path is required to permanently delete a folder");
         }
-        return request<void>(
-          "DELETE",
-          `/folders/dirs/permanent/${folderPath.split("/").map(encodeURIComponent).join("/")}`,
-        );
+        return request<void>("DELETE", `/folders/dirs/permanent/${encodeFolderPath(folderPath)}`);
       },
     },
     projects: {

@@ -1,5 +1,6 @@
 import type { Folder, FolderProject, NoteMetadata } from "@/lib/api/types";
 import { noteDisplayName } from "@/lib/notes/display-name";
+import { isUnderPath } from "@/lib/notes/paths";
 
 /**
  * Pure utilities for building a sidebar tree from `NoteMetadata.path`.
@@ -343,7 +344,7 @@ export function findReferrersForFolder(
 ): ReadonlyArray<TreeLeaf> {
   const insideIds = new Set(
     notes
-      .filter((n) => n.deleted_at === null && isUnderPathPrefix(n.path, folderPath))
+      .filter((n) => n.deleted_at === null && isUnderPath(n.path, folderPath))
       .map((n) => n.note_id),
   );
   if (insideIds.size === 0) return [];
@@ -384,11 +385,6 @@ function pushInto<T>(map: Map<string, T[]>, key: string, value: T): void {
   const list = map.get(key);
   if (list) list.push(value);
   else map.set(key, [value]);
-}
-
-function isUnderPathPrefix(path: string | null, prefix: string): boolean {
-  if (!path) return false;
-  return path === prefix || path.startsWith(`${prefix}/`);
 }
 
 type MutFolder = {

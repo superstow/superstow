@@ -6,7 +6,7 @@
 //! note, and the row is harmless. Keyed on `(account_id, folder_path)`.
 
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
+use sqlx::{Executor, FromRow};
 
 use crate::error::DbError;
 use crate::pool::DbPool;
@@ -46,7 +46,7 @@ pub async fn upsert(
 
 /// Soft-delete a folder marker. Returns `true` if a matching live row was modified.
 pub async fn soft_delete(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     account_id: &str,
     folder_path: &str,
     when: &str,
@@ -59,14 +59,14 @@ pub async fn soft_delete(
     .bind(when)
     .bind(account_id)
     .bind(folder_path)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(result.rows_affected() > 0)
 }
 
 /// Restore a soft-deleted folder marker. Returns `true` if a matching trashed row was modified.
 pub async fn restore(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     account_id: &str,
     folder_path: &str,
     when: &str,
@@ -78,28 +78,35 @@ pub async fn restore(
     .bind(when)
     .bind(account_id)
     .bind(folder_path)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(result.rows_affected() > 0)
 }
 
 /// Hard-delete a single folder marker. Used for user-initiated permanent delete.
-pub async fn purge(pool: &DbPool, account_id: &str, folder_path: &str) -> Result<bool, DbError> {
+pub async fn purge(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    folder_path: &str,
+) -> Result<bool, DbError> {
     let result = sqlx::query(
         "DELETE FROM folders WHERE account_id = ? AND folder_path = ? AND deleted_at IS NOT NULL",
     )
     .bind(account_id)
     .bind(folder_path)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(result.rows_affected() > 0)
 }
 
 /// Hard-delete all expired folder markers. `before_when` is an ISO 8601 cutoff.
-pub async fn purge_expired(pool: &DbPool, before_when: &str) -> Result<u64, DbError> {
+pub async fn purge_expired(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    before_when: &str,
+) -> Result<u64, DbError> {
     let result = sqlx::query("DELETE FROM folders WHERE deleted_at IS NOT NULL AND deleted_at < ?")
         .bind(before_when)
-        .execute(pool)
+        .execute(executor)
         .await?;
     Ok(result.rows_affected())
 }
