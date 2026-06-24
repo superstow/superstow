@@ -38,26 +38,25 @@ export function InstrumentStatusLine(props: Props) {
 
   return (
     <div class="mt-auto">
-      {/* Navigation — quiet icon buttons above the readout (Trash lives in the
-          header icon row). */}
+      {/* Navigation — quiet labelled controls above the readout (Trash lives in
+          the header icon row; only two account controls sit here, so they fit
+          without wrapping). */}
       <nav class="flex items-center gap-1 px-3 pt-2">
         <button
           type="button"
-          class="inline-flex p-[7px] rounded-sm bg-transparent border-none text-fg-tertiary cursor-pointer transition-colors duration-fast ease-mondview hover:bg-[rgba(255,255,255,0.04)] hover:text-fg focus-ring"
-          title="Settings"
-          aria-label="Settings"
+          class="inline-flex items-center gap-2 py-[7px] px-[10px] rounded-sm bg-transparent border-none text-fg-tertiary font-sans text-[12.5px] cursor-pointer transition-colors duration-fast ease-mondview hover:bg-[rgba(255,255,255,0.04)] hover:text-fg focus-ring"
           onClick={props.onSettings}
         >
-          <span class="i-iconoir-settings icon-sm" aria-hidden="true" />
+          <span class="i-iconoir-settings icon-sm shrink-0" aria-hidden="true" />
+          Settings
         </button>
         <button
           type="button"
-          class="inline-flex p-[7px] rounded-sm bg-transparent border-none text-fg-tertiary cursor-pointer transition-colors duration-fast ease-mondview hover:bg-[rgba(255,255,255,0.04)] hover:text-fg focus-ring"
-          title="Sign out"
-          aria-label="Sign out"
+          class="inline-flex items-center gap-2 py-[7px] px-[10px] rounded-sm bg-transparent border-none text-fg-tertiary font-sans text-[12.5px] cursor-pointer transition-colors duration-fast ease-mondview hover:bg-[rgba(255,255,255,0.04)] hover:text-fg focus-ring"
           onClick={props.onSignOut}
         >
-          <span class="i-iconoir-log-out icon-sm" aria-hidden="true" />
+          <span class="i-iconoir-log-out icon-sm shrink-0" aria-hidden="true" />
+          Sign out
         </button>
       </nav>
 
