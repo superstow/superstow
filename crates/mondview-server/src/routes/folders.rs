@@ -21,7 +21,7 @@ use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
 use crate::routes::notes::validate_path;
 use crate::state::AppState;
-use crate::wire::{Folder, FolderListQuery, FolderUpsertRequest};
+use crate::wire::{Folder, FolderDirMoveRequest, FolderListQuery, FolderUpsertRequest};
 
 fn now_iso() -> String {
     OffsetDateTime::now_utc()
@@ -84,6 +84,46 @@ pub async fn delete(
     notes::soft_delete_by_path_prefix(&mut *tx, &auth.account_id, &folder_path, &now).await?;
     tx.commit().await.map_err(DbError::from)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Move (rename) a folder: rewrite the path prefix on every live note at or
+/// under the folder AND move the marker, in one transaction, so a partial move
+/// is impossible. Rejects moving a folder into its own subtree and moving onto
+/// a path that is already an occupied folder.
+pub async fn move_dir(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(req): Json<FolderDirMoveRequest>,
+) -> ApiResult<Json<Folder>> {
+    validate_folder_path(&req.from)?;
+    validate_folder_path(&req.to)?;
+    if req.from == req.to {
+        return Err(ApiError::invalid_input("from and to must differ"));
+    }
+    if req.to.starts_with(&format!("{}/", req.from)) {
+        return Err(ApiError::invalid_input(
+            "cannot move a folder into its own subtree",
+        ));
+    }
+    let now = now_iso();
+    let mut tx = state.db.begin().await.map_err(DbError::from)?;
+    // Conflict: the destination is already an occupied folder (a live marker, or
+    // live notes already filed there).
+    if folders::exists_live(&mut *tx, &auth.account_id, &req.to).await?
+        || notes::count_live_under_prefix(&mut *tx, &auth.account_id, &req.to).await? > 0
+    {
+        return Err(ApiError::conflict(
+            "a folder already exists at the target path",
+        ));
+    }
+    notes::rename_by_path_prefix(&mut *tx, &auth.account_id, &req.from, &req.to, &now).await?;
+    folders::delete_marker(&mut *tx, &auth.account_id, &req.from).await?;
+    folders::upsert(&mut *tx, &auth.account_id, &req.to, &now).await?;
+    tx.commit().await.map_err(DbError::from)?;
+    Ok(Json(Folder {
+        folder_path: req.to,
+        deleted_at: None,
+    }))
 }
 
 /// Restore a trashed folder marker and cascade the restore to every trashed

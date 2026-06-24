@@ -529,12 +529,15 @@ export function Sidebar(props: Props) {
       .filter((m) => m.to !== m.from);
     for (const m of moves) applyNoteMetadata(m.noteId, { path: m.to });
     try {
+      // Atomic on the server: one transaction moves the marker AND rewrites
+      // every descendant note path — no partial-move window. The optimistic
+      // overlays above keep the tree current and stay authoritative for the
+      // notes; refetchFolders reflects the moved marker (flash-free via
+      // declaredFolders.latest).
       await api.folders.dirs.move(srcPath, newFolderPath);
-      await Promise.all(moves.map((m) => api.notes.updateMetadata(m.noteId, { path: m.to })));
       void refetchFolders();
     } catch (err) {
       for (const m of moves) clearNoteOverlay(m.noteId);
-      refetchNotes();
       void refetchFolders();
       setMutationError(messageFor(err, "Move failed."));
     }

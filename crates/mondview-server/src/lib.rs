@@ -63,6 +63,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/folders/dirs/*folder_path",
             delete(routes::folders::delete),
         )
+        .route("/api/v1/folders/dirs/move", post(routes::folders::move_dir))
         .route(
             "/api/v1/folders/dirs/restore/*folder_path",
             post(routes::folders::restore),

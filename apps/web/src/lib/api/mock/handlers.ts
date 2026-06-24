@@ -17,7 +17,7 @@
  * Rust backend validates with serde.
  */
 
-import { isUnderPath } from "@/lib/notes/paths";
+import { isUnderPath, rewriteDescendantPath } from "@/lib/notes/paths";
 import {
   joinErrors,
   validateFrontmatter,
@@ -915,9 +915,31 @@ const handleFoldersMove = withAuth(async (session, req) => {
   if (isUnderPath(body.to, body.from)) {
     return error(400, "invalid_input", "cannot move a folder into its own subtree");
   }
-  const fromKey = fsKey(session.account_id, body.from);
   const toKey = fsKey(session.account_id, body.to);
-  store.folders.delete(fromKey);
+  // Conflict: the destination is already an occupied folder (a live marker or
+  // live notes already filed there).
+  const markerAtTo = store.folders.get(toKey);
+  const liveMarkerAtTo = markerAtTo != null && markerAtTo.deleted_at === null;
+  const liveNoteAtTo = [...store.notes.values()].some(
+    (n) => n.deleted_at === null && isUnderPath(n.path, body.to),
+  );
+  if (liveMarkerAtTo || liveNoteAtTo) {
+    return error(409, "conflict", "a folder already exists at the target path");
+  }
+  const when = now();
+  // Cascade descendant note paths (old prefix -> new prefix), boundary-aware,
+  // so the marker move and the note rewrites are one atomic operation (matches
+  // the real server's transactional move).
+  for (const n of store.notes.values()) {
+    if (n.deleted_at === null && isUnderPath(n.path, body.from)) {
+      store.notes.set(n.note_id, {
+        ...n,
+        path: rewriteDescendantPath(n.path, body.from, body.to),
+        updated_at: when,
+      });
+    }
+  }
+  store.folders.delete(fsKey(session.account_id, body.from));
   store.folders.set(toKey, {
     account_id: session.account_id,
     folder_path: body.to,

@@ -236,3 +236,36 @@ describe("mock API — config & infra", () => {
     expect((await api.notes.list()).length).toBe(3);
   });
 });
+
+describe("mock API — folder move", () => {
+  it("cascades descendant note paths and moves the marker atomically", async () => {
+    await api.notes.create({
+      type: "capture",
+      note_id: "note-mv",
+      initial_snapshot: {
+        snapshot_id: "snap-mv",
+        ciphertext: "Y2lwaGVy",
+        nonce: "",
+        associated_data: "",
+        op_count: 0,
+      },
+      initial_ops: [],
+    });
+    await api.notes.updateMetadata("note-mv", { path: "src/deep/leaf" });
+    await api.folders.dirs.create("src");
+
+    await api.folders.dirs.move("src", "archive/src");
+
+    const moved = (await api.notes.list()).find((x) => x.note_id === "note-mv");
+    expect(moved?.path).toBe("archive/src/deep/leaf");
+    const dirs = await api.folders.dirs.list({ include_deleted: true });
+    expect(dirs.some((f) => f.folder_path === "archive/src" && f.deleted_at === null)).toBe(true);
+    expect(dirs.some((f) => f.folder_path === "src")).toBe(false);
+  });
+
+  it("rejects a move onto an already-occupied folder with 409 conflict", async () => {
+    await api.folders.dirs.create("a");
+    await api.folders.dirs.create("b/a");
+    await expect(api.folders.dirs.move("a", "b/a")).rejects.toMatchObject({ code: "conflict" });
+  });
+});

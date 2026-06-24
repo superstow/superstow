@@ -23,7 +23,7 @@ pub struct FolderRow {
 /// Declare a folder (idempotent). Keyed on `(account_id, folder_path)`.
 /// Re-declaring a trashed folder clears `deleted_at`, restoring it.
 pub async fn upsert(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     account_id: &str,
     folder_path: &str,
     now: &str,
@@ -39,9 +39,42 @@ pub async fn upsert(
     .bind(folder_path)
     .bind(now)
     .bind(now)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
+}
+
+/// Hard-delete a folder marker regardless of its `deleted_at` state. Used by
+/// folder move to drop the source marker after the destination is written.
+pub async fn delete_marker(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    folder_path: &str,
+) -> Result<(), DbError> {
+    sqlx::query("DELETE FROM folders WHERE account_id = ? AND folder_path = ?")
+        .bind(account_id)
+        .bind(folder_path)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
+/// True when a LIVE declared marker exists at `folder_path`. Used to detect a
+/// folder-move target conflict.
+pub async fn exists_live(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    folder_path: &str,
+) -> Result<bool, DbError> {
+    let row: (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM folders \
+         WHERE account_id = ? AND folder_path = ? AND deleted_at IS NULL",
+    )
+    .bind(account_id)
+    .bind(folder_path)
+    .fetch_one(executor)
+    .await?;
+    Ok(row.0 > 0)
 }
 
 /// Soft-delete a folder marker. Returns `true` if a matching live row was modified.

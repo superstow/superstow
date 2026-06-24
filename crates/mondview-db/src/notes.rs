@@ -308,6 +308,55 @@ pub async fn restore_by_path_prefix(
     Ok(result.rows_affected())
 }
 
+/// Rewrite the path prefix on every LIVE note at or under `old_prefix` to live
+/// under `new_prefix` instead, preserving the suffix segments verbatim. Used by
+/// folder move. Boundary-aware: only `path == old_prefix` or a true descendant
+/// (`old_prefix/...`) is rewritten; a sibling like `old_prefixfoo` is left
+/// alone. Returns the number of notes rewritten.
+pub async fn rename_by_path_prefix(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    old_prefix: &str,
+    new_prefix: &str,
+    when: &str,
+) -> Result<u64, DbError> {
+    let result = sqlx::query(
+        "UPDATE notes SET path = ? || substr(path, length(?) + 1), updated_at = ? \
+         WHERE account_id = ? AND deleted_at IS NULL \
+           AND (path = ? OR substr(path, 1, length(?) + 1) = ? || '/')",
+    )
+    .bind(new_prefix)
+    .bind(old_prefix)
+    .bind(when)
+    .bind(account_id)
+    .bind(old_prefix)
+    .bind(old_prefix)
+    .bind(old_prefix)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// Count LIVE notes at or under `prefix` (boundary-aware). Used to detect a
+/// folder-move target conflict (is the destination already occupied?).
+pub async fn count_live_under_prefix(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    prefix: &str,
+) -> Result<i64, DbError> {
+    let row: (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM notes WHERE account_id = ? AND deleted_at IS NULL \
+           AND (path = ? OR substr(path, 1, length(?) + 1) = ? || '/')",
+    )
+    .bind(account_id)
+    .bind(prefix)
+    .bind(prefix)
+    .bind(prefix)
+    .fetch_one(executor)
+    .await?;
+    Ok(row.0)
+}
+
 /// Permanently delete a note belonging to `account_id`. FK
 /// ON DELETE CASCADE drops snapshots + ops.
 pub async fn purge(pool: &DbPool, note_id: &str, account_id: &str) -> Result<bool, DbError> {
@@ -875,6 +924,57 @@ pub(crate) mod tests {
         let deleted: Vec<_> = all.iter().filter(|n| n.deleted_at.is_some()).collect();
         assert_eq!(deleted.len(), 1);
         assert_eq!(deleted[0].note_id, "alpha");
+    }
+
+    #[tokio::test]
+    async fn rename_by_path_prefix_rewrites_descendants_boundary_aware() {
+        let pool = pool_with_account("ACRN-RN").await;
+        let mut root = note_sample("root", "ACRN-RN");
+        root.path = Some("team".into());
+        let mut deep = note_sample("deep", "ACRN-RN");
+        deep.path = Some("team/sub/deep".into());
+        let mut sibling = note_sample("sibling", "ACRN-RN");
+        sibling.path = Some("teamfoo/x".into()); // boundary: must NOT be rewritten
+        insert(&pool, &root).await.unwrap();
+        insert(&pool, &deep).await.unwrap();
+        insert(&pool, &sibling).await.unwrap();
+
+        let affected = rename_by_path_prefix(
+            &pool,
+            "ACRN-RN",
+            "team",
+            "archive/team",
+            "2026-05-23T05:00:00Z",
+        )
+        .await
+        .unwrap();
+        assert_eq!(affected, 2);
+
+        let path = |id: &str, all: &[NoteRow]| -> Option<String> {
+            all.iter()
+                .find(|n| n.note_id == id)
+                .and_then(|n| n.path.clone())
+        };
+        let all = list_for_account(&pool, "ACRN-RN", true).await.unwrap();
+        // Exact match and deep descendant move; the suffix is preserved verbatim.
+        assert_eq!(path("root", &all).as_deref(), Some("archive/team"));
+        assert_eq!(path("deep", &all).as_deref(), Some("archive/team/sub/deep"));
+        // The boundary sibling is untouched.
+        assert_eq!(path("sibling", &all).as_deref(), Some("teamfoo/x"));
+
+        // count_live_under_prefix sees the moved notes at the new prefix, none at old.
+        assert_eq!(
+            count_live_under_prefix(&pool, "ACRN-RN", "archive/team")
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            count_live_under_prefix(&pool, "ACRN-RN", "team")
+                .await
+                .unwrap(),
+            0
+        );
     }
 
     #[tokio::test]

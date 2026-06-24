@@ -320,6 +320,12 @@ pub struct FolderUpsertRequest {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct FolderDirMoveRequest {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct FolderListQuery {
     /// Accepts "1" or "true"; anything else (or absent) means false.
     #[serde(default)]
