@@ -1,3 +1,4 @@
+import { Key } from "@solid-primitives/keyed";
 import { A, useLocation, useNavigate } from "@solidjs/router";
 import {
   createEffect,
@@ -47,6 +48,12 @@ import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
 
 const COMPOSER_PLACEHOLDER_CIPHERTEXT = "";
+
+// Stable per-row key for the tree. `buildNoteTree` returns fresh node objects on
+// every refetch, so a reference-keyed `<For>` would recreate every row's DOM (a
+// visible flash on create/delete). Keying by the node's stable identity (folder
+// path / note id) lets unchanged rows keep their DOM across rebuilds.
+const nodeKey = (n: TreeNode): string => (n.kind === "folder" ? `d:${n.path}` : `n:${n.note_id}`);
 
 /** Shift+F10 or the ContextMenu key opens a row's menu. */
 function isMenuKey(e: KeyboardEvent): boolean {
@@ -554,11 +561,14 @@ export function Sidebar(props: Props) {
   }
 
   // Both pivots render the same generic tree node; only the node list differs.
-  const renderTree = (nodes: ReadonlyArray<TreeNode>) => (
-    <For each={nodes}>
+  // `nodes` is an accessor (not a value) so `folderTree()` is read reactively
+  // *inside* `<Key>` — keeping the `<Key>` element stable across refetches so it
+  // can reconcile rows by key instead of the whole list being re-created.
+  const renderTree = (nodes: () => ReadonlyArray<TreeNode>) => (
+    <Key each={nodes()} by={nodeKey}>
       {(node) => (
         <ProjectTreeNode
-          node={node}
+          node={node()}
           notesById={notesById()}
           collapsed={collapsedFolders()}
           onToggleFolder={toggleFolder}
@@ -570,7 +580,7 @@ export function Sidebar(props: Props) {
           onCreate={(e, path) => setCreateMenu({ ...anchorUnder(e), path })}
         />
       )}
-    </For>
+    </Key>
   );
 
   // A pivot's tree, or an empty state. The empty copy is facet-aware: an active
@@ -627,9 +637,9 @@ export function Sidebar(props: Props) {
     </div>
   );
 
-  const renderPivot = (nodes: ReadonlyArray<TreeNode>, emptyHint: JSX.Element) => (
+  const renderPivot = (nodes: () => ReadonlyArray<TreeNode>, emptyHint: JSX.Element) => (
     <Show
-      when={nodes.length > 0}
+      when={nodes().length > 0}
       fallback={
         <p class="px-3 py-2 font-sans text-caption text-fg-tertiary italic">
           <Show when={typeFilter().size > 0} fallback={emptyHint}>
@@ -805,7 +815,7 @@ export function Sidebar(props: Props) {
 
               {/* ── Live notes: the folder tree is the only spatial view ── */}
               {renderPivot(
-                folderTree().live,
+                () => folderTree().live,
                 <>
                   Nothing here yet. Create a note or a folder with <span class="font-mono">+</span>{" "}
                   above.
@@ -967,7 +977,9 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
                 : undefined
             }
           >
-            <For each={f().children}>{(child) => <ProjectTreeNode {...props} node={child} />}</For>
+            <Key each={f().children} by={nodeKey}>
+              {(child) => <ProjectTreeNode {...props} node={child()} />}
+            </Key>
           </TypeGroup>
         );
       }}
