@@ -64,6 +64,32 @@ pub async fn soft_delete(
     Ok(result.rows_affected() > 0)
 }
 
+/// Trash a folder, creating a marker if the folder was only derived from note
+/// paths (no declared row). Always leaves a trashed (`deleted_at` set) marker so
+/// the folder shows in the bin and can be restored as a unit. Idempotent.
+pub async fn trash(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    folder_path: &str,
+    when: &str,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO folders (account_id, folder_path, created_at, updated_at, deleted_at) \
+         VALUES (?, ?, ?, ?, ?) \
+         ON CONFLICT(account_id, folder_path) DO UPDATE SET \
+           deleted_at = excluded.deleted_at, \
+           updated_at = excluded.updated_at",
+    )
+    .bind(account_id)
+    .bind(folder_path)
+    .bind(when)
+    .bind(when)
+    .bind(when)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
 /// Restore a soft-deleted folder marker. Returns `true` if a matching trashed row was modified.
 pub async fn restore(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
@@ -182,6 +208,43 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn trash_creates_a_marker_for_a_derived_folder() {
+        let pool = pool_with_account("ACRN-FT").await;
+
+        // No declared row exists (the folder is derived from note paths); trash
+        // must still leave a trashed marker so the folder shows in the bin.
+        assert!(list_for_account(&pool, "ACRN-FT", true)
+            .await
+            .unwrap()
+            .is_empty());
+        trash(&pool, "ACRN-FT", "captures", "2026-06-13T01:00:00Z")
+            .await
+            .unwrap();
+        let all = list_for_account(&pool, "ACRN-FT", true).await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].deleted_at.as_deref(), Some("2026-06-13T01:00:00Z"));
+        // It's trashed, so it isn't a live folder.
+        assert!(list_for_account(&pool, "ACRN-FT", false)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // Restore brings it back as a live (now declared) folder.
+        assert!(
+            restore(&pool, "ACRN-FT", "captures", "2026-06-13T02:00:00Z")
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            list_for_account(&pool, "ACRN-FT", false)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]

@@ -77,10 +77,10 @@ pub async fn delete(
 ) -> ApiResult<StatusCode> {
     let now = now_iso();
     let mut tx = state.db.begin().await.map_err(DbError::from)?;
-    let trashed = folders::soft_delete(&mut *tx, &auth.account_id, &folder_path, &now).await?;
-    if !trashed {
-        return Err(ApiError::not_found("folder not found"));
-    }
+    // Trash (creating one if needed) the folder marker — folders are usually
+    // derived from note paths and have no declared row, so we must not 404 on a
+    // missing marker; the cascade to the notes underneath is the real work.
+    folders::trash(&mut *tx, &auth.account_id, &folder_path, &now).await?;
     notes::soft_delete_by_path_prefix(&mut *tx, &auth.account_id, &folder_path, &now).await?;
     tx.commit().await.map_err(DbError::from)?;
     Ok(StatusCode::NO_CONTENT)

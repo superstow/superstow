@@ -830,12 +830,15 @@ const handleFoldersUpsert = withAuth(async (session, req) => {
 
 const handleFoldersDelete = withAuth(async (session, _req, folderPath: string) => {
   const key = fsKey(session.account_id, folderPath);
-  const folder = store.folders.get(key);
-  if (!folder || folder.deleted_at !== null) {
-    return error(404, "not_found", "folder not found");
-  }
   const when = now();
-  store.folders.set(key, { ...folder, deleted_at: when });
+  // Folders are usually derived from note paths with no declared row, so trash
+  // the marker if it exists or create a trashed one either way (mirrors the
+  // server's upsert) — the cascade to the notes underneath is the real work.
+  store.folders.set(key, {
+    account_id: session.account_id,
+    folder_path: folderPath,
+    deleted_at: when,
+  });
   for (const note of store.notes.values()) {
     if (note.deleted_at === null && isUnderPath(note.path, folderPath)) {
       store.notes.set(note.note_id, { ...note, deleted_at: when, updated_at: when });
