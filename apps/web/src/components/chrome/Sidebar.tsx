@@ -697,8 +697,8 @@ export function Sidebar(props: Props) {
             type="button"
             class="inline-flex p-[5px] rounded-sm transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent hover:bg-[rgba(234,236,238,0.05)]"
             classList={{
-              "text-fg": trashMode() || trashCount() > 0,
-              "text-fg-tertiary hover:text-fg": !trashMode() && trashCount() === 0,
+              "text-fg": trashMode(),
+              "text-fg-tertiary hover:text-fg": !trashMode(),
             }}
             title="Trash"
             aria-label="Trash"
