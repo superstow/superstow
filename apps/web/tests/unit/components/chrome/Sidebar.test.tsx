@@ -279,4 +279,29 @@ describe("Sidebar", () => {
     const after = (await api.notes.list()).find((x) => x.note_id === "note-002");
     expect(after?.deleted_at ?? null).toBeNull();
   });
+
+  it("restoring a note from a trashed folder unfiles it (no folder resurrection)", async () => {
+    // note-002 is decisions/mock-layer. Delete the whole "decisions" folder:
+    // trashes the folder marker and cascades mock-layer to the bin.
+    await api.folders.dirs.delete("decisions");
+
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    fireEvent.click(screen.getByTestId("trash-toggle"));
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+
+    // Restore the single note. Its folder was trashed too, so it must NOT
+    // resurrect "decisions" — the note returns to Unfiled, keeping its name.
+    fireEvent.click(screen.getByRole("button", { name: /Restore mock-layer/i }));
+    await waitFor(async () => {
+      const n = (await api.notes.list()).find((x) => x.note_id === "note-002");
+      expect(n?.deleted_at ?? null).toBeNull();
+      expect(n?.path).toBe("mock-layer");
+    });
+    // The deleted folder stays trashed (not pulled back into the live tree).
+    const folders = await api.folders.dirs.list({ include_deleted: true });
+    expect(folders.find((f) => f.folder_path === "decisions")?.deleted_at).toBeTruthy();
+  });
 });

@@ -27,7 +27,7 @@ import type { NoteMetadata, NoteType } from "@/lib/api/types";
 import { adForSnapshot, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
-import { isUnderPath } from "@/lib/notes/paths";
+import { isUnderPath, leafName, parentFolder } from "@/lib/notes/paths";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import { applyTypeChange, defaultsForNewType } from "@/lib/notes/schemas";
 import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
@@ -440,10 +440,29 @@ export function Sidebar(props: Props) {
     }
   }
 
+  // True when any ancestor folder of `path` currently has a trashed marker —
+  // i.e. the note was deleted as part of a folder delete, not on its own.
+  function ancestorFolderTrashed(path: string | null): boolean {
+    const markers = declaredFolders.latest ?? [];
+    for (let p = parentFolder(path); p != null; p = parentFolder(p)) {
+      if (markers.some((f) => f.folder_path === p && f.deleted_at !== null)) return true;
+    }
+    return false;
+  }
+
   async function restoreTrashNote(noteId: string) {
     setMutationError(null);
     try {
+      // If the note's folder was trashed too (deleted as part of a folder
+      // delete), restoring the note must NOT resurrect that folder — bring it
+      // back to Unfiled, keeping its name. A note trashed on its own (folder
+      // still live) restores into that folder unchanged.
+      const note = store.allNotes().find((n) => n.note_id === noteId);
+      const unfile = note?.path != null && ancestorFolderTrashed(note.path);
       await api.notes.restore(noteId);
+      if (unfile && note?.path) {
+        await api.notes.updateMetadata(noteId, { path: leafName(note.path) });
+      }
       refetchNotes();
     } catch (err) {
       setMutationError(messageFor(err, "Restore failed."));
