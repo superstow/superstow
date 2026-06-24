@@ -327,7 +327,14 @@ const handleNoteCreate = withAuth(async (_session, req) => {
   // flow mints the id client-side so its AD can be formed before create), else mint.
   const noteId = body.note_id ?? newId("note");
   const createdAt = now();
-  const snapshotId = newId("snap");
+  // Honour the client-supplied snapshot_id (the real server does, and the
+  // envelope AD is bound to it) so a freshly-created note decrypts on read.
+  // Fall back to a mint only when the client omits it (older tests).
+  const snapshotId =
+    typeof body.initial_snapshot.snapshot_id === "string" &&
+    body.initial_snapshot.snapshot_id.length > 0
+      ? body.initial_snapshot.snapshot_id
+      : newId("snap");
 
   const metadata: NoteMetadata = {
     note_id: noteId,

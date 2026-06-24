@@ -9,6 +9,7 @@ import {
   decryptEnvelope,
   defaultKdfParams,
   deriveContentKey,
+  encryptEnvelope,
 } from "@/lib/crypto";
 import { ACCOUNT_NUMBER_STRICT_REGEX } from "@/lib/recovery-card";
 import { clearBearer, setBearer } from "@/lib/session";
@@ -101,6 +102,40 @@ describe("mock API — notes", () => {
     const fetched = await api.notes.get(created.note_id);
     expect(fetched.note_id).toBe(created.note_id);
     expect(fetched.ciphertext).toBe("Y2lwaGVy");
+  });
+
+  it("create preserves the client snapshot_id so a new note decrypts on read", async () => {
+    // Mirrors the real create flow: the body is encrypted with AD bound to the
+    // client-minted (note_id, snapshot_id). The mock must keep that snapshot_id
+    // (the real server does) or the read rebuilds the wrong AD and decryption
+    // fails with crypto.ad_mismatch.
+    const contentKey = await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS);
+    const noteId = "note-ad-roundtrip";
+    const snapshotId = "snap-ad-roundtrip";
+    const ad = adForSnapshot(noteId, snapshotId);
+    const ciphertext = encryptEnvelope(new TextEncoder().encode("fresh note body"), contentKey, ad);
+
+    const created = await api.notes.create({
+      note_id: noteId,
+      type: "capture",
+      initial_snapshot: {
+        snapshot_id: snapshotId,
+        ciphertext,
+        nonce: "",
+        associated_data: "",
+        op_count: 0,
+      },
+      initial_ops: [],
+    });
+
+    const fetched = await api.notes.get(created.note_id);
+    expect(fetched.snapshot_id).toBe(snapshotId);
+    const plain = decryptEnvelope(
+      fetched.ciphertext,
+      contentKey,
+      adForSnapshot(fetched.note_id, fetched.snapshot_id),
+    );
+    expect(new TextDecoder().decode(plain)).toBe("fresh note body");
   });
 
   it("returns 409 conflict when patching with a stale snapshot id", async () => {
