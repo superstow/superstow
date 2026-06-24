@@ -86,7 +86,13 @@ export function createNotesStore(): NotesStore {
   // prepareResource.
   const allNotes = createMemo<ReadonlyArray<NoteMetadata>>(() => {
     if (isServer) return [];
-    const base = resource() ?? [];
+    // Read `.latest`, NOT `resource()`. A mutation refetches by bumping the
+    // resource's SOURCE signal (refetchTrigger), and reading `resource()` after
+    // a source change SUSPENDS — which, because the explorer sits under the
+    // root <Suspense>, blanks the WHOLE app on every create/delete/convert.
+    // `.latest` keeps the previous list visible during the refetch and never
+    // suspends, so the refetch is invisible (the keyed tree reconciles the diff).
+    const base = resource.latest ?? [];
     const ov = overlay();
     if (ov.size === 0) return base;
     // Merge optimistic patches, keeping identity for unpatched notes so
