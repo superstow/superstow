@@ -24,3 +24,56 @@ export function leafName(path: string): string {
   const i = path.lastIndexOf("/");
   return i === -1 ? path : path.slice(i + 1);
 }
+
+/**
+ * The new `note.path` for a note dragged onto a target folder (or null = root,
+ * which unfiles the note by keeping only its leaf name). Boundary-sensitive:
+ * the trailing segment is preserved verbatim. Returns null when the note's
+ * location would not change (drop onto its own current folder).
+ */
+export function moveNotePath(notePath: string | null, targetFolder: string | null): string | null {
+  const leaf = notePath === null ? null : leafName(notePath);
+  if (leaf === null) return null; // an unfiled note stays unfiled
+  if (targetFolder === null) return leaf; // drop onto root: unfile
+  const next = `${targetFolder}/${leaf}`;
+  return next === notePath ? notePath : next;
+}
+
+/**
+ * Rewrite a note path that lives under `oldPrefix` to live under `newPrefix`
+ * instead, preserving the suffix segments verbatim. `newPrefix` may be a bare
+ * leaf (the folder was dragged to root). Boundary-safe: only a true descendant
+ * (equal to `oldPrefix` or starting with `oldPrefix/`) is rewritten; anything
+ * else is returned unchanged. Throws if `oldPrefix` is empty — a move must
+ * always name an explicit source folder.
+ */
+export function rewriteDescendantPath(
+  notePath: string | null,
+  oldPrefix: string,
+  newPrefix: string,
+): string | null {
+  if (notePath === null) return null;
+  if (oldPrefix.length === 0) {
+    throw new Error("rewriteDescendantPath: oldPrefix must be non-empty");
+  }
+  if (notePath === oldPrefix) {
+    return newPrefix.length === 0 ? null : newPrefix;
+  }
+  const suffix = notePath.slice(oldPrefix.length);
+  if (!suffix.startsWith("/")) return notePath; // not a descendant
+  const rest = suffix.slice(1);
+  return newPrefix.length === 0 ? rest : `${newPrefix}/${rest}`;
+}
+
+/**
+ * Self-subtree guard for folder drag: true when the drop target
+ * `maybeAncestor` is the source folder itself or one of its descendants —
+ * i.e. the move would drop `folderPath` into its own subtree, which creates
+ * a cycle and loops the prefix rewrite. Such a move is rejected. Root
+ * (`null`) is never inside any folder's subtree, so dropping onto root
+ * always passes.
+ */
+export function isInSubtree(folderPath: string, maybeAncestor: string | null): boolean {
+  if (maybeAncestor === null) return false;
+  return maybeAncestor === folderPath || isUnderPath(maybeAncestor, folderPath);
+}

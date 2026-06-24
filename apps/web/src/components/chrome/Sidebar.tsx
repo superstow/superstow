@@ -27,10 +27,23 @@ import type { NoteMetadata, NoteType } from "@/lib/api/types";
 import { adForSnapshot, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
-import { isUnderPath, leafName, parentFolder } from "@/lib/notes/paths";
+import {
+  isInSubtree,
+  isUnderPath,
+  leafName,
+  moveNotePath,
+  parentFolder,
+  rewriteDescendantPath,
+} from "@/lib/notes/paths";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import { applyTypeChange, defaultsForNewType } from "@/lib/notes/schemas";
-import { createNotesStore, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
+import {
+  applyNoteMetadata,
+  clearNoteOverlay,
+  createNotesStore,
+  enableNotesOnClient,
+  refetchNotes,
+} from "@/lib/notes/store";
 import {
   boundProjectIds,
   buildNoteTree,
@@ -71,6 +84,15 @@ type MenuTarget =
   | { kind: "folder"; folderPath: string };
 
 type OpenMenu = { target: MenuTarget; x: number; y: number };
+
+/** A Cut item held for a subsequent Paste-move into a folder. */
+type Clipboard = { kind: "note"; noteId: string } | { kind: "folder"; folderPath: string };
+
+/** Transient inline folder-creation row. `parentPath` null = root. */
+type NewFolder = { parentPath: string | null };
+
+/** Active drag-over drop target. `folder` null = root (unfile/move-to-root). */
+type DropTarget = { folder: string | null };
 
 /**
  * Sidebar navigation — folders-first; the folder tree is the only spatial view. Live
@@ -243,6 +265,16 @@ export function Sidebar(props: Props) {
 
   const [creatingNote, setCreatingNote] = createSignal(false);
 
+  // Inline folder creation: when set, an untitled row with a selected text
+  // field renders as the first child of `parentPath` (or top of the live tree
+  // at root). Enter commits, Escape cancels.
+  const [newFolder, setNewFolder] = createSignal<NewFolder | null>(null);
+
+  // Drag-and-drop state: the active drop target (for the hover highlight) and
+  // a Cut clipboard for the keyboard-accessible paste-move alternative.
+  const [dropTarget, setDropTarget] = createSignal<DropTarget | null>(null);
+  const [clipboard, setClipboard] = createSignal<Clipboard | null>(null);
+
   // Creates a live note of the user's default type (the `notes.defaultType` preference,
   // falling back to capture if unset/unknown), pre-filled with the type's
   // default frontmatter, then navigates to it. The body starts empty.
@@ -286,13 +318,35 @@ export function Sidebar(props: Props) {
     }
   }
 
-  // ponytail: window.prompt for the folder name — upgrade to an inline field
-  // if it grates. Declares an empty folder server-side so it persists.
-  async function createFolder(parentPath: string | null = null) {
-    const name = window.prompt("Folder name")?.trim();
-    if (!name) return;
+  // Inline folder creation: drops an untitled row with a selected text field
+  // into the explorer (matches the native file-manager new-folder gesture).
+  // Enter commits via api.folders.dirs.create; Escape cancels and creates
+  // nothing. Replaces the window.prompt placeholder. The target folder is
+  // expanded so the new row is visible immediately.
+  function startCreateFolder(parentPath: string | null) {
+    setNewFolder({ parentPath });
+    if (parentPath !== null) {
+      setCollapsedFolders((prev) => {
+        if (!prev.has(parentPath)) return prev;
+        const next = new Set(prev);
+        next.delete(parentPath);
+        return next;
+      });
+    }
+  }
+
+  async function commitCreateFolder(raw: string) {
+    const parentPath = newFolder()?.parentPath ?? null;
+    setNewFolder(null);
+    const name = raw.trim();
+    if (name.length === 0) return; // empty/cancelled name creates nothing
     const full = parentPath ? `${parentPath}/${name}` : name;
     setMutationError(null);
+    const errors = validatePath(full);
+    if (errors.length > 0) {
+      setMutationError(errors[0]?.reason ?? null);
+      return;
+    }
     try {
       await api.folders.dirs.create(full);
       void refetchFolders();
@@ -386,7 +440,7 @@ export function Sidebar(props: Props) {
       icon: "i-iconoir-chat-lines",
       onSelect: () => void createComposer(path),
     },
-    { label: "New folder", icon: "i-iconoir-folder-plus", onSelect: () => void createFolder(path) },
+    { label: "New folder", icon: "i-iconoir-folder-plus", onSelect: () => startCreateFolder(path) },
   ];
 
   const filterItems = (): ContextMenuItem[] =>
@@ -416,6 +470,166 @@ export function Sidebar(props: Props) {
     } catch (err) {
       setMutationError(messageFor(err, "Rename failed."));
     }
+  }
+
+  /* ─── Drag-and-drop / paste-move (optimistic, flash-free) ─── */
+
+  // Move a single note onto a target folder (null = root → unfile). Optimistic
+  // via the metadata overlay so the row relocates instantly with no refetch;
+  // on failure the overlay is reverted and a reconcile refetch runs.
+  async function moveNote(noteId: string, targetFolder: string | null) {
+    const note = notesById().get(noteId);
+    if (!note) return;
+    const next = moveNotePath(note.path, targetFolder);
+    if (next === note.path) return; // already there
+    const errors = validatePath(next);
+    if (errors.length > 0) {
+      setMutationError(errors[0]?.reason ?? null);
+      return;
+    }
+    applyNoteMetadata(noteId, { path: next });
+    try {
+      await api.notes.updateMetadata(noteId, { path: next });
+      // No refetchNotes on success — the overlay is authoritative and the
+      // realtime reconcile handles other tabs. Keeps the move flash-free.
+    } catch (err) {
+      clearNoteOverlay(noteId);
+      refetchNotes();
+      setMutationError(messageFor(err, "Move failed."));
+    }
+  }
+
+  // Move a folder and all its descendant notes onto a target folder (null =
+  // root). Rewrites every descendant note's path prefix (optimistic per note),
+  // then moves the declared-folder marker via the non-cascading move endpoint
+  // (trash-delete would soft-cascade to the notes — wrong for a move). Guards
+  // against dropping into the folder's own subtree.
+  async function moveFolder(srcPath: string, targetFolder: string | null) {
+    if (isInSubtree(srcPath, targetFolder)) {
+      setMutationError("Can't move a folder into its own subtree.");
+      return;
+    }
+    const newFolderPath =
+      targetFolder === null ? leafName(srcPath) : `${targetFolder}/${leafName(srcPath)}`;
+    if (newFolderPath === srcPath) return; // no-op
+    const errors = validatePath(newFolderPath);
+    if (errors.length > 0) {
+      setMutationError(errors[0]?.reason ?? null);
+      return;
+    }
+    // Capture descendant moves BEFORE applying the overlay (liveNotes merges
+    // the overlay, so reading after would see the new paths).
+    const moves = liveNotes()
+      .filter((n) => isUnderPath(n.path, srcPath))
+      .map((n) => ({
+        noteId: n.note_id,
+        from: n.path,
+        to: rewriteDescendantPath(n.path, srcPath, newFolderPath),
+      }))
+      .filter((m) => m.to !== m.from);
+    for (const m of moves) applyNoteMetadata(m.noteId, { path: m.to });
+    try {
+      await api.folders.dirs.move(srcPath, newFolderPath);
+      await Promise.all(moves.map((m) => api.notes.updateMetadata(m.noteId, { path: m.to })));
+      void refetchFolders();
+    } catch (err) {
+      for (const m of moves) clearNoteOverlay(m.noteId);
+      refetchNotes();
+      void refetchFolders();
+      setMutationError(messageFor(err, "Move failed."));
+    }
+  }
+
+  // Resolve a drop event's source payload ("mvnote:<id>" / "mvfolder:<path>")
+  // or the Cut clipboard, then run the appropriate move. Shared by the native
+  // DnD drop handlers and the keyboard paste-move menu item.
+  async function resolveAndMove(source: Clipboard, targetFolder: string | null) {
+    if (source.kind === "note") {
+      await moveNote(source.noteId, targetFolder);
+    } else {
+      await moveFolder(source.folderPath, targetFolder);
+    }
+  }
+
+  // DnD payload read. jsdom doesn't provide a DataTransfer on synthetic
+  // events; in that case fall back to the clipboard so the keyboard path and
+  // drag path share one resolver. In a real browser the DataTransfer is
+  // always present — if it exists but has no custom payload, the drag didn't
+  // originate from our tree, so we ignore it (don't fall back to clipboard).
+  function readDragSource(e: DragEvent): Clipboard | null {
+    const dt = e.dataTransfer;
+    if (dt) {
+      const notePayload = dt.getData("text/mvnote");
+      if (notePayload) return { kind: "note", noteId: notePayload };
+      const folderPayload = dt.getData("text/mvfolder");
+      if (folderPayload) return { kind: "folder", folderPath: folderPayload };
+      return null; // external drag — no custom payload, ignore
+    }
+    return clipboard(); // jsdom: no DataTransfer, use the Cut clipboard
+  }
+
+  function onNoteDragStart(e: DragEvent, noteId: string) {
+    const dt = e.dataTransfer;
+    if (dt) {
+      dt.setData("text/mvnote", noteId);
+      dt.effectAllowed = "move";
+    }
+  }
+
+  function onFolderDragStart(e: DragEvent, folderPath: string) {
+    const dt = e.dataTransfer;
+    if (dt) {
+      dt.setData("text/mvfolder", folderPath);
+      dt.effectAllowed = "move";
+    }
+  }
+
+  function onFolderDragOver(e: DragEvent, folderPath: string) {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    setDropTarget({ folder: folderPath });
+  }
+
+  function onFolderDragLeave(folderPath: string) {
+    setDropTarget((cur) => (cur?.folder === folderPath ? null : cur));
+  }
+
+  async function onFolderDrop(e: DragEvent, folderPath: string) {
+    e.preventDefault();
+    e.stopPropagation();
+    setDropTarget(null);
+    const source = readDragSource(e);
+    if (source) await resolveAndMove(source, folderPath);
+  }
+
+  // Root drop target (the scroll container background → unfile/move-to-root).
+  function onRootDragOver(e: DragEvent) {
+    // Only treat the container itself as a drop target, not rows bubbling up.
+    if (e.target !== e.currentTarget) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    setDropTarget({ folder: null });
+  }
+
+  function onRootDragLeave() {
+    setDropTarget((cur) => (cur?.folder === null ? null : cur));
+  }
+
+  async function onRootDrop(e: DragEvent) {
+    if (e.target !== e.currentTarget) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDropTarget(null);
+    const source = readDragSource(e);
+    if (source) await resolveAndMove(source, null);
+  }
+
+  // Paste-move: runs the same move as a drop, sourced from the Cut clipboard.
+  async function pasteMoveInto(targetFolder: string) {
+    const item = clipboard();
+    if (!item) return;
+    setClipboard(null);
+    await resolveAndMove(item, targetFolder);
   }
 
   async function commitDelete(noteId: string) {
@@ -522,26 +736,50 @@ export function Sidebar(props: Props) {
     if (target.kind === "folder") {
       const folderPath = target.folderPath;
       const noteCount = liveNotes().filter((n) => isUnderPath(n.path, folderPath)).length;
-      return [
+      // Create items first (create inside this folder), then paste-move,
+      // then the destructive action — matches the right-click-create spec.
+      const items: ContextMenuItem[] = [
+        ...createMenuItems(folderPath),
         {
-          label: "Move to trash",
-          icon: "i-iconoir-trash",
-          danger: true,
-          onSelect: () => {
-            const referrers = findReferrersForFolder(folderPath, liveNotes());
-            if (referrers.length > 0) {
-              setDeleteFolderPrompt({ folderPath, noteCount, referrers });
-            } else {
-              void commitDeleteFolder(folderPath);
-            }
-            closeMenu();
-          },
+          label: "Paste move here",
+          icon: "i-iconoir-clipboard-check",
+          disabled: clipboard() === null,
+          onSelect: () => void pasteMoveInto(folderPath),
         },
       ];
+      const clip = clipboard();
+      // Disable Paste-move when it would drop a folder into its own subtree.
+      if (clip?.kind === "folder" && isInSubtree(clip.folderPath, folderPath)) {
+        const pasteItem = items[items.length - 1];
+        if (pasteItem) pasteItem.disabled = true;
+      }
+      items.push({
+        label: "Cut",
+        icon: "i-iconoir-cut",
+        onSelect: () => setClipboard({ kind: "folder", folderPath }),
+      });
+      items.push({
+        label: "Move to trash",
+        icon: "i-iconoir-trash",
+        danger: true,
+        onSelect: () => {
+          const referrers = findReferrersForFolder(folderPath, liveNotes());
+          if (referrers.length > 0) {
+            setDeleteFolderPrompt({ folderPath, noteCount, referrers });
+          } else {
+            void commitDeleteFolder(folderPath);
+          }
+          closeMenu();
+        },
+      });
+      return items;
     }
 
     const isComposer = notesById().get(target.noteId)?.type === "composer";
+    const siblingPath = parentFolder(target.currentPath);
+    // Create as a sibling of the note (or at root when the note is unfiled).
     return [
+      ...createMenuItems(siblingPath),
       {
         label: "Rename",
         icon: "i-iconoir-edit-pencil",
@@ -557,13 +795,15 @@ export function Sidebar(props: Props) {
           ),
       },
       {
+        label: "Cut",
+        icon: "i-iconoir-cut",
+        onSelect: () => setClipboard({ kind: "note", noteId: target.noteId }),
+      },
+      {
         label: "Move to trash",
         icon: "i-iconoir-trash",
         danger: true,
         onSelect: () => {
-          // A referenced note (inbound refs, or a folder's promoted project)
-          // gets a confirm prompt naming the danglers; otherwise it goes
-          // straight to trash — recoverable for 30 days, so no extra confirm.
           const referrers = findReferrers(target.noteId, liveNotes());
           const boundFolders = foldersBoundTo(target.noteId, bindings());
           if (referrers.length > 0 || boundFolders.length > 0) {
@@ -601,10 +841,28 @@ export function Sidebar(props: Props) {
           onCancelRename={() => setEditing(null)}
           onOpenMenu={openMenu}
           onCreate={(e, path) => setCreateMenu({ ...anchorUnder(e), path })}
+          newFolder={newFolder()}
+          onCommitNewFolder={(v) => void commitCreateFolder(v)}
+          onCancelNewFolder={() => setNewFolder(null)}
+          dropTarget={dropTarget()}
+          onNoteDragStart={onNoteDragStart}
+          onFolderDragStart={onFolderDragStart}
+          onFolderDragOver={onFolderDragOver}
+          onFolderDragLeave={onFolderDragLeave}
+          onFolderDrop={onFolderDrop}
         />
       )}
     </Key>
   );
+
+  // Root-level inline new-folder row (above the tree when creating at root).
+  const rootNewFolderRow = () =>
+    newFolder()?.parentPath === null ? (
+      <NewFolderRow
+        onCommit={(v) => void commitCreateFolder(v)}
+        onCancel={() => setNewFolder(null)}
+      />
+    ) : null;
 
   // A pivot's tree, or an empty state. The empty copy is facet-aware: an active
   // type filter that matches nothing reads differently from a genuinely empty
@@ -662,7 +920,7 @@ export function Sidebar(props: Props) {
 
   const renderPivot = (nodes: () => ReadonlyArray<TreeNode>, emptyHint: JSX.Element) => (
     <Show
-      when={nodes().length > 0}
+      when={nodes().length > 0 || rootNewFolderRow()}
       fallback={
         <p class="px-3 py-2 font-sans text-caption text-fg-tertiary italic">
           <Show when={typeFilter().size > 0} fallback={emptyHint}>
@@ -671,6 +929,7 @@ export function Sidebar(props: Props) {
         </p>
       }
     >
+      {rootNewFolderRow()}
       {renderTree(nodes)}
     </Show>
   );
@@ -751,7 +1010,23 @@ export function Sidebar(props: Props) {
       </div>
 
       {/* ── Scrollable nav ── */}
-      <div class="flex-1 overflow-y-auto py-1" aria-live="polite">
+      <div
+        class="flex-1 overflow-y-auto py-1"
+        aria-live="polite"
+        role="tree"
+        data-testid="sidebar-scroll"
+        classList={{ "bg-accent-soft-2": dropTarget()?.folder === null }}
+        onContextMenu={(e: MouseEvent) => {
+          // Right-clicking empty explorer space opens the create menu at root.
+          // Only when the click landed on the container itself, not a row.
+          if (e.target !== e.currentTarget) return;
+          e.preventDefault();
+          setCreateMenu({ x: e.clientX, y: e.clientY, path: null });
+        }}
+        onDragOver={onRootDragOver}
+        onDragLeave={onRootDragLeave}
+        onDrop={onRootDrop}
+      >
         <Show when={hydrated()}>
           <Show
             when={!searchQuery().trim()}
@@ -950,6 +1225,17 @@ type ProjectTreeNodeProps = {
   onCancelRename: () => void;
   onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
   onCreate: (e: MouseEvent, folderPath: string) => void;
+  // Inline new-folder row + commit/cancel.
+  newFolder: NewFolder | null;
+  onCommitNewFolder: (value: string) => void;
+  onCancelNewFolder: () => void;
+  // Drag-and-drop: a whole-row draggable, folder headers are drop targets.
+  dropTarget: DropTarget | null;
+  onNoteDragStart: (e: DragEvent, noteId: string) => void;
+  onFolderDragStart: (e: DragEvent, folderPath: string) => void;
+  onFolderDragOver: (e: DragEvent, folderPath: string) => void;
+  onFolderDragLeave: (folderPath: string) => void;
+  onFolderDrop: (e: DragEvent, folderPath: string) => void;
 };
 
 function ProjectTreeNode(props: ProjectTreeNodeProps) {
@@ -970,6 +1256,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
               onCommitRename={props.onCommitRename}
               onCancelRename={props.onCancelRename}
               onOpenMenu={props.onOpenMenu}
+              onNoteDragStart={props.onNoteDragStart}
             />
           )}
         </Show>
@@ -986,6 +1273,8 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
           return typeof s === "string" && s.length > 0 ? s : null;
         };
         const isRealFolder = () => !f().path.startsWith("project:");
+        const isDropActive = () => props.dropTarget?.folder === f().path && isRealFolder();
+        const showNewFolderRow = () => isRealFolder() && props.newFolder?.parentPath === f().path;
         return (
           <TypeGroup
             name={f().name}
@@ -999,7 +1288,16 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
                 ? (e) => props.onOpenMenu(e, { kind: "folder", folderPath: f().path })
                 : undefined
             }
+            draggable={isRealFolder()}
+            onDragStart={isRealFolder() ? (e) => props.onFolderDragStart(e, f().path) : undefined}
+            onDragOver={isRealFolder() ? (e) => props.onFolderDragOver(e, f().path) : undefined}
+            onDragLeave={isRealFolder() ? () => props.onFolderDragLeave(f().path) : undefined}
+            onDrop={isRealFolder() ? (e) => props.onFolderDrop(e, f().path) : undefined}
+            dropActive={isDropActive()}
           >
+            <Show when={showNewFolderRow()}>
+              <NewFolderRow onCommit={props.onCommitNewFolder} onCancel={props.onCancelNewFolder} />
+            </Show>
             <Key each={f().children} by={nodeKey}>
               {(child) => <ProjectTreeNode {...props} node={child()} />}
             </Key>
@@ -1019,6 +1317,7 @@ type NoteListItemProps = {
   onCommitRename: (target: MenuTarget, v: string) => void;
   onCancelRename: () => void;
   onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
+  onNoteDragStart: (e: DragEvent, noteId: string) => void;
 };
 
 function NoteListItem(props: NoteListItemProps) {
@@ -1051,6 +1350,8 @@ function NoteListItem(props: NoteListItemProps) {
           onKeyDown={(e: KeyboardEvent) => {
             if (isMenuKey(e)) props.onOpenMenu(e, target());
           }}
+          onDragStart={(e: DragEvent) => props.onNoteDragStart(e, props.note.note_id)}
+          draggable
           aria-haspopup="menu"
         >
           {/* A composer is a folder-resident note type — a faint mono diamond,
@@ -1110,6 +1411,64 @@ function RenameInput(props: {
       aria-label="Rename"
       data-testid="rename-input"
     />
+  );
+}
+
+/* ─── Inline new-folder row ─── */
+
+function NewFolderRow(props: { onCommit: (value: string) => void; onCancel: () => void }) {
+  let inputRef: HTMLInputElement | undefined;
+  const [value, setValue] = createSignal("untitled");
+  // Guards against double-firing: when Enter or Escape unmounts the input,
+  // the browser fires blur on the removed element. Without this flag, blur
+  // would call onCommit a second time (Enter) or accidentally commit after a
+  // cancel (Escape). RenameInput avoids this by using onCancel for blur too
+  // (idempotent), but NewFolderRow commits on blur (matches OS new-folder
+  // gesture) and cancels on Escape — different actions, so the guard is needed.
+  let done = false;
+
+  function commit() {
+    if (done) return;
+    done = true;
+    props.onCommit(value());
+  }
+
+  function cancel() {
+    if (done) return;
+    done = true;
+    props.onCancel();
+  }
+
+  function onKeyDown(e: KeyboardEvent) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commit();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      cancel();
+    }
+  }
+
+  return (
+    <div class="group flex items-center gap-1 py-[5px] pl-2 pr-1">
+      <span class="i-iconoir-folder w-3 h-3 text-fg-tertiary shrink-0" aria-hidden="true" />
+      <input
+        ref={(el) => {
+          inputRef = el;
+          queueMicrotask(() => {
+            inputRef?.focus();
+            inputRef?.select();
+          });
+        }}
+        value={value()}
+        onInput={(e) => setValue(e.currentTarget.value)}
+        onBlur={() => commit()}
+        onKeyDown={onKeyDown}
+        class="flex-1 mr-1 font-sans text-[12.5px] bg-surface-2 border border-hairline-2 rounded-sm focus-ring outline-none px-1 py-0.5"
+        aria-label="New folder name"
+        data-testid="new-folder-input"
+      />
+    </div>
   );
 }
 

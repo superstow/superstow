@@ -381,6 +381,19 @@ export type FolderProjectUpsertRequest = {
   readonly project_note_id: string;
 };
 
+/**
+ * Non-cascading folder-marker move (drag/drop reorg). Distinct from a
+ * trash-delete (`DELETE /folders/dirs/*`), which soft-cascades to every
+ * note under the prefix. A move upserts the marker at `to` and hard-deletes
+ * the `from` row without touching any note — the note-path rewrites are a
+ * separate client concern (per-note `updateMetadata`). `to` may be a bare
+ * leaf (move to root); `from` must name an existing folder path.
+ */
+export type FolderDirMoveRequest = {
+  readonly from: string;
+  readonly to: string;
+};
+
 /* ─────────────────────── MCP pairings ─────────────────────── */
 
 export type McpPairing = {

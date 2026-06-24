@@ -19,6 +19,7 @@ import type {
   CheckoutCreateRequest,
   CheckoutCreateResponse,
   Folder,
+  FolderDirMoveRequest,
   FolderProject,
   FolderSetting,
   McpPairing,
@@ -183,6 +184,18 @@ export const api = {
           throw new Error("folder path is required to restore a folder");
         }
         return request<Folder>("POST", `/folders/dirs/restore/${encodeFolderPath(folderPath)}`);
+      },
+      // Non-cascading move (drag/drop reorg): upsert the `to` marker and
+      // hard-delete the `from` row. Note-path rewrites are separate calls.
+      move: (from: string, to: string) => {
+        if (from.trim().length === 0) {
+          throw new Error("source folder path is required to move a folder");
+        }
+        if (to.trim().length === 0) {
+          throw new Error("target folder path is required to move a folder");
+        }
+        const body: FolderDirMoveRequest = { from, to };
+        return request<Folder>("POST", "/folders/dirs/move", body);
       },
       purge: (folderPath: string) => {
         if (folderPath.trim().length === 0) {

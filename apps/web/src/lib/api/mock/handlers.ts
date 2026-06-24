@@ -36,6 +36,7 @@ import type {
   CheckoutCreateRequest,
   CheckoutCreateResponse,
   Folder,
+  FolderDirMoveRequest,
   FolderProject,
   FolderProjectUpsertRequest,
   FolderSetting,
@@ -881,6 +882,50 @@ const handleFoldersPurge = withAuth(async (session, _req, folderPath: string) =>
   return noContent();
 });
 
+/**
+ * Non-cascading folder-marker move (drag/drop reorg). Upserts the marker at
+ * `to` (live, deleted_at null) and hard-deletes the `from` row — no soft
+ * cascade to descendant notes (that belongs to trash-delete, not move). The
+ * note-path rewrites are the client's separate per-note `updateMetadata`
+ * calls. Guards the same self-subtree cycle the client guards: `to` must not
+ * be `from` or inside `from`'s subtree. Validates both paths via `validatePath`.
+ */
+const handleFoldersMove = withAuth(async (session, req) => {
+  const body = (await req.json()) as FolderDirMoveRequest;
+  if (!body.from || body.from.length === 0) {
+    return error(400, "invalid_input", "from: must not be empty");
+  }
+  if (!body.to || body.to.length === 0) {
+    return error(400, "invalid_input", "to: must not be empty");
+  }
+  const fromErrors = validatePath(body.from);
+  if (fromErrors.length > 0) {
+    return error(400, "invalid_input", fromErrors[0]?.reason ?? "invalid from", {
+      errors: fromErrors,
+    });
+  }
+  const toErrors = validatePath(body.to);
+  if (toErrors.length > 0) {
+    return error(400, "invalid_input", toErrors[0]?.reason ?? "invalid to", {
+      errors: toErrors,
+    });
+  }
+  if (body.from === body.to) return error(400, "invalid_input", "from and to must differ");
+  // Reject moving a folder into its own subtree (would cycle the prefix rewrite).
+  if (isUnderPath(body.to, body.from)) {
+    return error(400, "invalid_input", "cannot move a folder into its own subtree");
+  }
+  const fromKey = fsKey(session.account_id, body.from);
+  const toKey = fsKey(session.account_id, body.to);
+  store.folders.delete(fromKey);
+  store.folders.set(toKey, {
+    account_id: session.account_id,
+    folder_path: body.to,
+    deleted_at: null,
+  });
+  return ok({ folder_path: body.to, deleted_at: null });
+});
+
 /* ─────────────────────── Router ─────────────────────── */
 
 type Route = {
@@ -1083,6 +1128,14 @@ const routes: Route[] = [
           .map((s) => decodeURIComponent(s))
           .join("/"),
       ),
+  },
+  {
+    // Non-cascading folder-marker move (drag/drop reorg). Body carries both
+    // paths, so no wildcard decode is needed; sits beside the other /dirs
+    // sub-resources, ahead of the generic soft-delete wildcard.
+    method: "POST",
+    pattern: /^\/api\/v1\/folders\/dirs\/move$/,
+    handle: (req) => handleFoldersMove(req),
   },
   {
     // Wildcard tail mirrors the server's `/folders/dirs/*folder_path`.

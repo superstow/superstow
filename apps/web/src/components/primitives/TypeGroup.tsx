@@ -11,6 +11,14 @@ type TypeGroupProps = {
   accessory?: JSX.Element;
   children?: JSX.Element;
   class?: string;
+  // Drag-and-drop: the header is draggable and a drop target. `dropActive`
+  // applies the hover-highlight cue while a drag is over this folder.
+  draggable?: boolean;
+  onDragStart?: (e: DragEvent) => void;
+  onDragOver?: (e: DragEvent) => void;
+  onDragLeave?: () => void;
+  onDrop?: (e: DragEvent) => void;
+  dropActive?: boolean;
 };
 
 export function TypeGroup(props: TypeGroupProps) {
@@ -20,8 +28,17 @@ export function TypeGroup(props: TypeGroupProps) {
         <button
           type="button"
           class="flex flex-1 items-center gap-1 py-[6px] pl-2 pr-1 bg-transparent border-none cursor-pointer text-left focus-ring rounded-sm"
+          classList={{
+            "bg-accent-soft-2": props.dropActive,
+            "border-t-2 border-t-accent -mt-px": props.dropActive,
+          }}
           onClick={props.onToggle}
           onContextMenu={(e) => props.onContextMenu?.(e)}
+          draggable={props.draggable}
+          onDragStart={props.onDragStart}
+          onDragOver={props.onDragOver}
+          onDragLeave={props.onDragLeave}
+          onDrop={props.onDrop}
         >
           <span
             class={[

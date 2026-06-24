@@ -9,11 +9,12 @@
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { api } from "@/lib/api/client";
 import { install } from "@/lib/api/mock/install";
 import { store } from "@/lib/api/mock/store";
+import { clearContentKey, setContentKey } from "@/lib/crypto";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { clearBearer } from "@/lib/session";
 
@@ -34,6 +35,7 @@ beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   clearBearer();
+  setContentKey(new Uint8Array(32).fill(0xaa));
   await install();
   _resetNotesStoreForTests();
 });
@@ -41,6 +43,7 @@ beforeEach(async () => {
 afterEach(() => {
   globalThis.fetch = originalFetch;
   clearBearer();
+  clearContentKey();
 });
 
 /** Find the closest `[data-active]`-bearing button for a row's label. */
@@ -303,5 +306,253 @@ describe("Sidebar", () => {
     // The deleted folder stays trashed (not pulled back into the live tree).
     const folders = await api.folders.dirs.list({ include_deleted: true });
     expect(folders.find((f) => f.folder_path === "decisions")?.deleted_at).toBeTruthy();
+  });
+
+  /* ── 04c: right-click create ── */
+
+  it("right-clicking a folder offers New note/composer/folder and creates inside it", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    // Create items appear on the folder menu.
+    expect(screen.getByRole("menuitem", { name: "New note" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "New composer" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "New folder" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Move to trash/i })).toBeInTheDocument();
+
+    // New note from a folder creates INSIDE it (path prefixed by the folder).
+    fireEvent.click(screen.getByRole("menuitem", { name: "New note" }));
+    await waitFor(
+      async () => {
+        const all = await api.notes.list();
+        const created = all.find((n) => n.path?.startsWith("decisions/") && n.type === "capture");
+        expect(created).toBeDefined();
+      },
+      { timeout: 3000 },
+    );
+  });
+
+  it("right-clicking a note offers create items that create as a sibling", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    expect(screen.getByRole("menuitem", { name: "New note" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Rename/i })).toBeInTheDocument();
+
+    // New note from a note row creates as a SIBLING (same parent: decisions).
+    fireEvent.click(screen.getByRole("menuitem", { name: "New note" }));
+    await waitFor(
+      async () => {
+        const all = await api.notes.list();
+        const created = all.find(
+          (n) =>
+            n.path?.startsWith("decisions/") &&
+            n.path !== "decisions/mock-layer" &&
+            n.type === "capture",
+        );
+        expect(created).toBeDefined();
+      },
+      { timeout: 3000 },
+    );
+  });
+
+  it("right-clicking empty explorer space opens the create menu at root", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    // Right-click the scroll container background (target = currentTarget).
+    const scroll = screen.getByTestId("sidebar-scroll");
+    fireEvent.contextMenu(scroll, { clientX: 10, clientY: 200 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    expect(screen.getByRole("menuitem", { name: "New note" })).toBeInTheDocument();
+
+    // New folder from empty-space creates at root.
+    fireEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
+    await waitFor(() => expect(screen.getByTestId("new-folder-input")).toBeInTheDocument());
+  });
+
+  /* ── 04c: inline folder creation (no window.prompt) ── */
+
+  it("creates a folder inline: type a name + Enter commits, no browser prompt", async () => {
+    const promptSpy = vi.spyOn(window, "prompt");
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("create-button")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.click(screen.getByTestId("create-button"));
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
+
+    const input = await screen.findByTestId("new-folder-input");
+    expect(input).toBeInTheDocument();
+    expect((input as HTMLInputElement).value).toBe("untitled");
+    fireEvent.input(input, { target: { value: "from-inline" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(
+      async () => {
+        const folders = await api.folders.dirs.list();
+        expect(folders.find((f) => f.folder_path === "from-inline")).toBeDefined();
+      },
+      { timeout: 3000 },
+    );
+    expect(promptSpy).not.toHaveBeenCalled();
+    promptSpy.mockRestore();
+  });
+
+  it("Escape cancels inline folder creation and creates nothing", async () => {
+    const before = (await api.folders.dirs.list()).length;
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("create-button")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.click(screen.getByTestId("create-button"));
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
+    const input = await screen.findByTestId("new-folder-input");
+    fireEvent.keyDown(input, { key: "Escape" });
+
+    await waitFor(() => expect(screen.queryByTestId("new-folder-input")).toBeNull());
+    const after = (await api.folders.dirs.list()).length;
+    expect(after).toBe(before); // nothing created
+  });
+
+  /* ── 04c: drag-and-drop / paste-move reorg ── */
+
+  it("Cut + Paste-move a note into a folder rewrites its path", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    // Cut the note (decisions/mock-layer).
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Cut" }));
+
+    // Paste-move into the "captures" folder.
+    fireEvent.contextMenu(screen.getByText("captures"), { clientX: 50, clientY: 50 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Paste move here" }));
+
+    await waitFor(
+      async () => {
+        const n = (await api.notes.list()).find((x) => x.note_id === "note-002");
+        expect(n?.path).toBe("captures/mock-layer");
+      },
+      { timeout: 3000 },
+    );
+  });
+
+  it("Cut + drop-to-root unfiles the note (keeps the leaf name)", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    // Cut the note (decisions/mock-layer) — sets the clipboard.
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Cut" }));
+
+    // Drop onto the scroll-container background (root). jsdom doesn't carry a
+    // DataTransfer payload, so the drop resolver falls back to the clipboard.
+    const scroll = screen.getByTestId("sidebar-scroll");
+    fireEvent.drop(scroll);
+
+    await waitFor(
+      async () => {
+        const n = (await api.notes.list()).find((x) => x.note_id === "note-002");
+        expect(n?.path).toBe("mock-layer");
+      },
+      { timeout: 3000 },
+    );
+  });
+
+  it("Cut + Paste-move a folder rewrites descendant note paths and moves the marker", async () => {
+    // Seed a second note inside decisions so the move has descendants.
+    const extra = await api.notes.create({
+      type: "decision",
+      initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+      initial_ops: [],
+    });
+    await api.notes.updateMetadata(extra.note_id, { path: "decisions/child-note" });
+
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    // Cut the "decisions" folder.
+    fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Cut" }));
+
+    // Paste-move into the "captures" folder.
+    fireEvent.contextMenu(screen.getByText("captures"), { clientX: 50, clientY: 50 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Paste move here" }));
+
+    await waitFor(
+      async () => {
+        const all = await api.notes.list();
+        const mockLayer = all.find((n) => n.note_id === "note-002");
+        const child = all.find((n) => n.note_id === extra.note_id);
+        expect(mockLayer?.path).toBe("captures/decisions/mock-layer");
+        expect(child?.path).toBe("captures/decisions/child-note");
+      },
+      { timeout: 3000 },
+    );
+
+    // The folder marker moved (non-cascading): new path declared, old gone.
+    const folders = await api.folders.dirs.list();
+    expect(folders.find((f) => f.folder_path === "captures/decisions")).toBeDefined();
+    expect(folders.find((f) => f.folder_path === "decisions")).toBeUndefined();
+  });
+
+  it("a folder can't be paste-moved into its own subtree", async () => {
+    // Declare "decisions" so the marker is in dirs.list() and seed a nested
+    // folder so "decisions/sub" is a visible drop target.
+    await api.folders.dirs.create("decisions");
+    await api.folders.dirs.create("decisions/sub");
+
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    // Cut the "decisions" folder.
+    fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Cut" }));
+
+    // Expand decisions so "sub" is visible, then paste-move into "sub" (its
+    // own descendant — must be blocked).
+    if (!screen.queryByText("sub")) {
+      fireEvent.click(screen.getByText("decisions"));
+      await waitFor(() => expect(screen.getByText("sub")).toBeInTheDocument());
+    }
+    fireEvent.contextMenu(screen.getByText("sub"), { clientX: 50, clientY: 50 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    // The Paste item is disabled (can't move a folder into its own subtree).
+    const pasteItem = screen.getByRole("menuitem", { name: "Paste move here" });
+    expect((pasteItem as HTMLButtonElement).disabled).toBe(true);
+
+    // Confirm the marker didn't move.
+    const folders = await api.folders.dirs.list();
+    expect(folders.find((f) => f.folder_path === "decisions")).toBeDefined();
+    expect(folders.find((f) => f.folder_path === "sub")).toBeUndefined();
   });
 });
