@@ -47,7 +47,6 @@ import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
 
 const COMPOSER_PLACEHOLDER_CIPHERTEXT = "";
-const DELETE_CONFIRM_TIMEOUT_MS = 5000;
 
 /** Shift+F10 or the ContextMenu key opens a row's menu. */
 function isMenuKey(e: KeyboardEvent): boolean {
@@ -328,7 +327,6 @@ export function Sidebar(props: Props) {
   const [createMenu, setCreateMenu] = createSignal<{ x: number; y: number; path: string | null }>();
   const [filterMenu, setFilterMenu] = createSignal<{ x: number; y: number }>();
   const [editing, setEditing] = createSignal<MenuTarget | null>(null);
-  const [armedNoteId, setArmedNoteId] = createSignal<string | null>(null);
   // A delete that would leave danglers opens this prompt instead of the
   // two-click arm, listing what it affects so the user resolves deliberately.
   const [deletePrompt, setDeletePrompt] = createSignal<{
@@ -343,20 +341,6 @@ export function Sidebar(props: Props) {
     referrers: ReadonlyArray<TreeLeaf>;
   } | null>(null);
   const [mutationError, setMutationError] = createSignal<string | null>(null);
-  let armTimer: ReturnType<typeof setTimeout> | null = null;
-
-  onCleanup(() => {
-    if (armTimer !== null) clearTimeout(armTimer);
-  });
-
-  function arm(noteId: string) {
-    setArmedNoteId(noteId);
-    if (armTimer !== null) clearTimeout(armTimer);
-    armTimer = setTimeout(() => {
-      setArmedNoteId((id) => (id === noteId ? null : id));
-      armTimer = null;
-    }, DELETE_CONFIRM_TIMEOUT_MS);
-  }
 
   function openMenu(e: MouseEvent | KeyboardEvent, target: MenuTarget) {
     e.preventDefault();
@@ -424,7 +408,6 @@ export function Sidebar(props: Props) {
   }
 
   async function commitDelete(noteId: string) {
-    setArmedNoteId(null);
     setMutationError(null);
     try {
       await api.notes.delete(noteId);
@@ -544,13 +527,13 @@ export function Sidebar(props: Props) {
           ),
       },
       {
-        label: armedNoteId() === target.noteId ? "Click again to delete" : "Delete",
+        label: "Move to trash",
         icon: "i-iconoir-trash",
         danger: true,
         onSelect: () => {
-          // If the note has inbound refs or is a folder's promoted project,
-          // surface those danglers in a confirm prompt; otherwise the fast
-          // two-click arm applies.
+          // A referenced note (inbound refs, or a folder's promoted project)
+          // gets a confirm prompt naming the danglers; otherwise it goes
+          // straight to trash — recoverable for 30 days, so no extra confirm.
           const referrers = findReferrers(target.noteId, liveNotes());
           const boundFolders = foldersBoundTo(target.noteId, bindings());
           if (referrers.length > 0 || boundFolders.length > 0) {
@@ -562,10 +545,8 @@ export function Sidebar(props: Props) {
               boundFolders,
             });
             closeMenu();
-          } else if (armedNoteId() === target.noteId) {
-            void commitDelete(target.noteId);
           } else {
-            arm(target.noteId);
+            void commitDelete(target.noteId);
           }
         },
       },

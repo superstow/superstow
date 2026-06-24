@@ -166,18 +166,14 @@ describe("Sidebar", () => {
     }
   });
 
-  it("two-click confirm soft-deletes a note", async () => {
+  it("one-click 'Move to trash' soft-deletes an unreferenced note", async () => {
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
 
+    // mock-layer has no inbound refs, so a single click trashes it (no confirm).
     fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete$/i }));
-
-    // Menu closes after a select; reopen and confirm.
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: /Click again to delete/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Move to trash/i }));
 
     await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull(), { timeout: 3000 });
   });
@@ -196,9 +192,10 @@ describe("Sidebar", () => {
 
     fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete$/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Move to trash/i }));
 
-    // The confirm dialog appears (not the silent two-click arm), naming the dangler.
+    // A referenced note opens the confirm dialog naming the dangler, rather
+    // than going straight to trash.
     await waitFor(() => expect(screen.getByText(/references this note/i)).toBeInTheDocument());
 
     // Confirming moves the note to Trash.
