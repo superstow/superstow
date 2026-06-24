@@ -186,7 +186,11 @@ export function Sidebar(props: Props) {
     buildNoteTree(
       [...filteredNotes(), ...store.trashedNotes()],
       excludedProjectIds(),
-      declaredFolders(),
+      // `.latest`, not `declaredFolders()`: refetchFolders() (folder create /
+      // delete) otherwise suspends this read and — since the explorer is under
+      // the root <Suspense> — blanks the whole app. `.latest` keeps the
+      // previous folder list during the refetch and never suspends.
+      declaredFolders.latest ?? [],
     ),
   );
   const trashCount = createMemo(() => folderTree().trash.length);
