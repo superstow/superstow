@@ -1,4 +1,4 @@
-import { createMemo, Show } from "solid-js";
+import { createMemo } from "solid-js";
 import { wsConnectionStatus } from "@/lib/api/realtime";
 
 type Props = {
@@ -6,11 +6,8 @@ type Props = {
   accountSuffix: string;
   /** Live note count. */
   noteCount: number;
-  /** Number of items currently in trash. */
-  trashCount?: number;
   onSettings?: () => void;
   onSignOut?: () => void;
-  onTrash?: () => void;
 };
 
 /**
@@ -41,39 +38,26 @@ export function InstrumentStatusLine(props: Props) {
 
   return (
     <div class="mt-auto">
-      {/* Navigation — above the readout. */}
-      <nav class="flex gap-1 px-3 pt-2">
+      {/* Navigation — quiet icon buttons above the readout (Trash lives in the
+          header icon row). */}
+      <nav class="flex items-center gap-1 px-3 pt-2">
         <button
           type="button"
-          class="flex-1 flex items-center gap-2 py-[7px] px-[10px] bg-transparent border-none text-fg-tertiary font-sans text-[12.5px] cursor-pointer transition-colors duration-fast ease-mondview hover:bg-[rgba(255,255,255,0.04)] hover:text-fg focus-ring"
+          class="inline-flex p-[7px] rounded-sm bg-transparent border-none text-fg-tertiary cursor-pointer transition-colors duration-fast ease-mondview hover:bg-[rgba(255,255,255,0.04)] hover:text-fg focus-ring"
+          title="Settings"
+          aria-label="Settings"
           onClick={props.onSettings}
         >
-          <span class="i-iconoir-settings icon-sm shrink-0" aria-hidden="true" />
-          Settings
+          <span class="i-iconoir-settings icon-sm" aria-hidden="true" />
         </button>
         <button
           type="button"
-          class="flex-1 flex items-center gap-2 py-[7px] px-[10px] bg-transparent border-none font-sans text-[12.5px] cursor-pointer transition-colors duration-fast ease-mondview hover:bg-[rgba(255,255,255,0.04)] hover:text-fg focus-ring"
-          classList={{
-            "text-fg-tertiary": (props.trashCount ?? 0) === 0,
-            "text-fg": (props.trashCount ?? 0) > 0,
-          }}
-          onClick={props.onTrash}
-          aria-label="Trash"
-        >
-          <span class="i-iconoir-trash icon-sm shrink-0" aria-hidden="true" />
-          Trash
-          <Show when={(props.trashCount ?? 0) > 0}>
-            <span class="font-mono text-[10px] tabular-nums opacity-80">{props.trashCount}</span>
-          </Show>
-        </button>
-        <button
-          type="button"
-          class="flex-1 flex items-center gap-2 py-[7px] px-[10px] bg-transparent border-none text-fg-tertiary font-sans text-[12.5px] cursor-pointer transition-colors duration-fast ease-mondview hover:bg-[rgba(255,255,255,0.04)] hover:text-fg focus-ring"
+          class="inline-flex p-[7px] rounded-sm bg-transparent border-none text-fg-tertiary cursor-pointer transition-colors duration-fast ease-mondview hover:bg-[rgba(255,255,255,0.04)] hover:text-fg focus-ring"
+          title="Sign out"
+          aria-label="Sign out"
           onClick={props.onSignOut}
         >
-          <span class="i-iconoir-log-out icon-sm shrink-0" aria-hidden="true" />
-          Sign out
+          <span class="i-iconoir-log-out icon-sm" aria-hidden="true" />
         </button>
       </nav>
 

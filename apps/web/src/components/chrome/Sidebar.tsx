@@ -172,8 +172,16 @@ export function Sidebar(props: Props) {
     { initialValue: [] },
   );
   const excludedProjectIds = createMemo(() => boundProjectIds(bindings()));
+  // Feed the builder live (type-filtered) notes AND trashed notes: it routes
+  // deleted_at rows into `.trash` and the rest into the live tree, so the bin
+  // surfaces trashed notes (not just trashed folders). Trash stays unfiltered
+  // by the type facet — the bin shows everything, like folders do.
   const folderTree = createMemo(() =>
-    buildNoteTree(filteredNotes(), excludedProjectIds(), declaredFolders()),
+    buildNoteTree(
+      [...filteredNotes(), ...store.trashedNotes()],
+      excludedProjectIds(),
+      declaredFolders(),
+    ),
   );
   const trashCount = createMemo(() => folderTree().trash.length);
   // Resolve leaves against the full live set; filtered leaves are always a
@@ -692,6 +700,21 @@ export function Sidebar(props: Props) {
           </button>
           <button
             type="button"
+            class="inline-flex p-[5px] rounded-sm transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent hover:bg-[rgba(234,236,238,0.05)]"
+            classList={{
+              "text-fg": trashMode() || trashCount() > 0,
+              "text-fg-tertiary hover:text-fg": !trashMode() && trashCount() === 0,
+            }}
+            title="Trash"
+            aria-label="Trash"
+            aria-pressed={trashMode()}
+            onClick={() => setTrashMode((t) => !t)}
+            data-testid="trash-toggle"
+          >
+            <span class="i-iconoir-trash icon-sm" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
             class="inline-flex p-[5px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
             title="Collapse sidebar"
             aria-label="Collapse sidebar"
@@ -820,10 +843,8 @@ export function Sidebar(props: Props) {
       <InstrumentStatusLine
         accountSuffix={getAccountSuffix() || "…"}
         noteCount={liveNotes().length}
-        trashCount={trashCount()}
         onSettings={() => navigate("/settings")}
         onSignOut={props.onSignOut}
-        onTrash={() => setTrashMode(true)}
       />
 
       <Show when={menu()}>

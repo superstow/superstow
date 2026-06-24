@@ -258,4 +258,28 @@ describe("Sidebar", () => {
     });
     expect(rowButton("active-one").getAttribute("data-active")).toBe("");
   });
+
+  it("shows a trashed note in the bin (header Trash) and restores it", async () => {
+    // Soft-delete a seeded note so it lands in trash.
+    const n = store.notes.get("note-002");
+    if (n) store.notes.set("note-002", { ...n, deleted_at: "2026-06-20T00:00:00Z" });
+
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    // Trashed note is gone from the live tree.
+    expect(screen.queryByText("mock-layer")).toBeNull();
+
+    // Open the trash bin via the header Trash icon → the trashed NOTE appears
+    // (this is the wiring the bug broke: notes never reached the bin).
+    fireEvent.click(screen.getByTestId("trash-toggle"));
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+
+    // Restore → it leaves the bin and the note is live again.
+    fireEvent.click(screen.getByRole("button", { name: /Restore mock-layer/i }));
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull(), { timeout: 3000 });
+    const after = (await api.notes.list()).find((x) => x.note_id === "note-002");
+    expect(after?.deleted_at ?? null).toBeNull();
+  });
 });

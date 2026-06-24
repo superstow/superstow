@@ -1,4 +1,7 @@
-// @refresh reload
+// ponytail: no `@refresh reload` here — it forces a full page reload on every
+// HMR update, which wipes the memory-only E2EE content key and re-locks the app
+// mid-session during development. Granular HMR preserves module state (the key).
+// Dev-only concern; the pragma is stripped from production builds either way.
 import { mount, StartClient } from "@solidjs/start/client";
 
 const root = document.getElementById("app");
