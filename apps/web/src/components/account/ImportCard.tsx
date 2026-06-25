@@ -90,19 +90,9 @@ export function ImportCard() {
       return;
     }
     setBusy(true);
-    // Folders already promoted to a project (from a prior import) — so a
-    // re-import doesn't mint duplicate projects. Best-effort: on failure we
-    // treat none as bound and let the server's idempotent upsert sort it out.
-    const boundFolders = await api.folders.projects
-      .list()
-      .then((rows) => new Set(rows.map((r) => r.folder_path)))
-      .catch(() => new Set<string>());
     const deps: ImportApplyDeps = {
       mintNoteId,
       manifest: manifest ? manifestToImportMap(manifest) : undefined,
-      existingProjectFolders: boundFolders,
-      createBinding: (folderPath, projectNoteId) =>
-        api.folders.projects.upsert(folderPath, projectNoteId).then(() => {}),
       createNote: async ({ noteId, type, body }) => {
         const snapshotId = crypto.randomUUID();
         const ciphertext = encryptEnvelope(
@@ -370,11 +360,6 @@ function ResultState(props: { result: ImportResult; onDone: () => void }) {
         <p class="font-serif text-[20px] mb-1">Import complete</p>
         <p class="font-sans text-caption text-fg-secondary">
           {props.result.created} note{props.result.created === 1 ? "" : "s"} imported
-          <Show when={props.result.projectsCreated > 0}>
-            , {props.result.projectsCreated} folder
-            {props.result.projectsCreated === 1 ? "" : "s"} promoted to project
-            {props.result.projectsCreated === 1 ? "" : "s"}
-          </Show>
           <Show when={props.result.skipped > 0}>, {props.result.skipped} already present</Show>
           <Show when={props.result.failed > 0}>
             . <span class="text-warning">{props.result.failed} failed.</span>

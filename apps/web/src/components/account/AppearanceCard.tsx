@@ -5,9 +5,7 @@ import {
   applyBodyTypeface,
   applyFontScale,
   applyReduceMotion,
-  applyTheme,
   getUiPrefs,
-  type ThemePreference,
   type UiPrefs,
 } from "@/lib/theme";
 
@@ -17,11 +15,6 @@ export function AppearanceCard() {
   onMount(() => {
     setPrefs(getUiPrefs());
   });
-
-  function setTheme(v: ThemePreference) {
-    applyTheme(v);
-    setPrefs((p) => ({ ...p, theme: v }));
-  }
 
   function setReduceMotion(v: "system" | "always") {
     applyReduceMotion(v);
@@ -41,19 +34,6 @@ export function AppearanceCard() {
   return (
     <Card elevation="flat" header={<span class="eyebrow-label">Appearance</span>}>
       <div class="flex flex-col gap-6">
-        <Row label="Theme">
-          <SegmentedControl
-            ariaLabel="Theme"
-            value={prefs().theme ?? "system"}
-            onChange={setTheme}
-            options={[
-              { value: "system", label: "System" },
-              { value: "mondview-light", label: "Light" },
-              { value: "mondview-dark", label: "Dark" },
-            ]}
-          />
-        </Row>
-
         <Row label="Motion">
           <SegmentedControl
             ariaLabel="Motion"

@@ -1,7 +1,7 @@
 /**
- * Integration test: Settings → Trusted folders. Offers the user's real
- * folders (from note paths) to opt into auto-accept, persisting through the
- * folder-settings API.
+ * Integration test: Settings → Trusted folders. A curated list of trusted
+ * folders (with Untrust) plus an add control that offers the user's untrusted
+ * folders (from note paths), persisting through the folder-settings API.
  */
 
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
@@ -30,42 +30,45 @@ afterEach(() => {
 });
 
 describe("TrustedFoldersCard", () => {
-  it("lists the user's folders derived from note paths", async () => {
+  it("offers the user's untrusted folders in the add control", async () => {
     render(() => <TrustedFoldersCard />);
-    // The seed notes live under captures/, decisions/, projects/.
-    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
+    // The seed notes live under captures/, decisions/, projects/ — all offered.
+    await waitFor(
+      () => expect(screen.getByRole("option", { name: "captures" })).toBeInTheDocument(),
+      { timeout: 3000 },
+    );
+    expect(screen.getByRole("option", { name: "decisions" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "projects" })).toBeInTheDocument();
+    // Nothing trusted yet → the empty-state copy is shown.
+    expect(screen.getByText(/No trusted folders/i)).toBeInTheDocument();
+  });
+
+  it("adds a folder to the trusted list and persists it through the API", async () => {
+    render(() => <TrustedFoldersCard />);
+    const select = await waitFor(() => screen.getByRole("combobox", { name: /folder to trust/i }), {
       timeout: 3000,
     });
-    expect(screen.getByText("decisions")).toBeInTheDocument();
-    expect(screen.getByText("projects")).toBeInTheDocument();
-  });
+    fireEvent.change(select, { target: { value: "captures" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
-  it("trusts a folder and persists it through the API", async () => {
-    render(() => <TrustedFoldersCard />);
-    const toggle = await waitFor(
-      () => screen.getByRole("switch", { name: /trust folder captures/i }),
-      { timeout: 3000 },
+    // It moves into the trusted list (with an Untrust action) and persists.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Untrust" })).toBeInTheDocument(),
     );
-    expect(toggle).toHaveAttribute("aria-checked", "false");
-
-    fireEvent.click(toggle);
-
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
-    const settings = await api.folders.settings.list();
-    expect(settings).toEqual([{ folder_path: "captures", auto_accept: true }]);
+    expect(await api.folders.settings.list()).toEqual([
+      { folder_path: "captures", auto_accept: true },
+    ]);
   });
 
-  it("reflects an already-trusted folder as on, and untrusts it", async () => {
+  it("lists an already-trusted folder and untrusts it", async () => {
     await api.folders.settings.upsert("decisions", true);
     render(() => <TrustedFoldersCard />);
-    const toggle = await waitFor(
-      () => screen.getByRole("switch", { name: /trust folder decisions/i }),
-      { timeout: 3000 },
-    );
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
 
-    fireEvent.click(toggle);
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"));
+    fireEvent.click(screen.getByRole("button", { name: "Untrust" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Untrust" })).toBeNull());
     expect(await api.folders.settings.list()).toEqual([]);
   });
 });

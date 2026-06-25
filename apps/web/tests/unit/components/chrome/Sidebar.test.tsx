@@ -336,6 +336,29 @@ describe("Sidebar", () => {
     );
   });
 
+  it("'Trust this folder' from the folder menu persists via the settings API", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Trust this folder" }));
+
+    await waitFor(async () =>
+      expect(await api.folders.settings.list()).toEqual([
+        { folder_path: "decisions", auto_accept: true },
+      ]),
+    );
+
+    // Re-opening the menu now offers Untrust.
+    fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
+    await waitFor(() =>
+      expect(screen.getByRole("menuitem", { name: "Untrust folder" })).toBeInTheDocument(),
+    );
+  });
+
   it("right-clicking a note offers create items that create as a sibling", async () => {
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {

@@ -2,10 +2,8 @@ import { PageHeader } from "@/components/primitives/PageHeader";
 import { AccountPanel } from "./AccountPanel";
 import { AppearanceCard } from "./AppearanceCard";
 import { ExportCard } from "./ExportCard";
-import { FoldersAndProjectsCard } from "./FoldersAndProjectsCard";
 import { ImportCard } from "./ImportCard";
 import { NoteTypesCard } from "./NoteTypesCard";
-import { ProjectMigrationCard } from "./ProjectMigrationCard";
 import { TrustedFoldersCard } from "./TrustedFoldersCard";
 
 /**
@@ -27,9 +25,7 @@ export function SettingsPanel() {
         <div class="flex flex-col gap-6">
           <AppearanceCard />
           <NoteTypesCard />
-          <FoldersAndProjectsCard />
           <TrustedFoldersCard />
-          <ProjectMigrationCard />
         </div>
       </section>
 

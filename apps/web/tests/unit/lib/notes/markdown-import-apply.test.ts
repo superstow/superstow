@@ -9,14 +9,12 @@ function deps(over: Partial<ImportApplyDeps> = {}): {
   deps: ImportApplyDeps;
   created: Array<{ noteId: string; type: string; body: string }>;
   patched: Array<{ noteId: string; patch: { path: string; type: string; frontmatter: unknown } }>;
-  bound: Array<{ folderPath: string; projectNoteId: string }>;
 } {
   const created: Array<{ noteId: string; type: string; body: string }> = [];
   const patched: Array<{
     noteId: string;
     patch: { path: string; type: string; frontmatter: unknown };
   }> = [];
-  const bound: Array<{ folderPath: string; projectNoteId: string }> = [];
   let n = 0;
   const d: ImportApplyDeps = {
     createNote: async (input) => {
@@ -26,12 +24,9 @@ function deps(over: Partial<ImportApplyDeps> = {}): {
       patched.push({ noteId, patch });
     },
     mintNoteId: () => `id-${++n}`,
-    createBinding: async (folderPath, projectNoteId) => {
-      bound.push({ folderPath, projectNoteId });
-    },
     ...over,
   };
-  return { deps: d, created, patched, bound };
+  return { deps: d, created, patched };
 }
 
 describe("applyImport", () => {
@@ -102,54 +97,22 @@ describe("applyImport", () => {
     const result = await applyImport(plan, d);
     expect(result.skipped).toBe(1);
     expect(result.created).toBe(1);
-    // The two notes have no slash → no folders → no projects.
-    expect(result.projectsCreated).toBe(0);
     expect(created.map((c) => c.body)).toEqual(["B"]);
   });
 
-  it("promotes each top-level folder to a project note + binding", async () => {
+  it("imports notes under folders without minting any project notes or bindings", async () => {
+    // Projects are deferred: import is a plain round-trip — folders stay derived
+    // from note paths, no folder is auto-promoted to a project.
     const plan = buildImportPlan([
       { path: "docs/notes/a.md", text: "---\ntype: capture\n---\nA" },
-      { path: "docs/b.md", text: "---\ntype: capture\n---\nB" },
       { path: "work/c.md", text: "---\ntype: capture\n---\nC" },
-      // A root file (no slash) is not a folder and is not promoted.
-      { path: "README.md", text: "Readme" },
     ]);
-    const { deps: d, created, patched, bound } = deps();
+    const { deps: d, created, patched } = deps();
     const result = await applyImport(plan, d);
 
-    expect(result.created).toBe(4);
-    expect(result.projectsCreated).toBe(2);
-    // Two project notes minted, each an active project at the folder's path.
-    const projects = patched.filter(
-      (p) => (p.patch.frontmatter as Record<string, unknown>).type === "project",
-    );
-    expect(projects.map((p) => p.patch.path).sort()).toEqual(["docs", "work"]);
-    for (const p of projects) {
-      expect(p.patch.frontmatter).toMatchObject({ type: "project", status: "active" });
-    }
-    // Each folder is bound to the project note minted for it.
-    expect(bound.map((b) => b.folderPath).sort()).toEqual(["docs", "work"]);
-    const docsBinding = bound.find((b) => b.folderPath === "docs");
-    const docsProject = patched.find(
-      (p) =>
-        (p.patch.frontmatter as Record<string, unknown>).type === "project" &&
-        p.patch.path === "docs",
-    );
-    expect(docsBinding?.projectNoteId).toBe(docsProject?.noteId);
-    // Project notes are created in addition to the imported notes.
-    expect(created.filter((c) => c.type === "project")).toHaveLength(2);
-  });
-
-  it("does not re-promote a folder already bound to a project", async () => {
-    const plan = buildImportPlan([
-      { path: "docs/a.md", text: "---\ntype: capture\n---\nA" },
-      { path: "work/b.md", text: "---\ntype: capture\n---\nB" },
-    ]);
-    const { deps: d, bound } = deps({ existingProjectFolders: new Set(["docs"]) });
-    const result = await applyImport(plan, d);
-    // Only the unbound folder is promoted.
-    expect(result.projectsCreated).toBe(1);
-    expect(bound.map((b) => b.folderPath)).toEqual(["work"]);
+    expect(result.created).toBe(2);
+    // No synthetic project notes created; paths are preserved verbatim.
+    expect(created.every((c) => c.type === "capture")).toBe(true);
+    expect(patched.map((p) => p.patch.path).sort()).toEqual(["docs/notes/a", "work/c"]);
   });
 });

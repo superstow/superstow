@@ -1,6 +1,6 @@
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
+import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { Toggle } from "@/components/primitives/Toggle";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { createNotesStore } from "@/lib/notes/store";
@@ -14,36 +14,40 @@ import { folderPaths } from "@/lib/notes/tree";
  * in the pending queue — for the "endless stream from the AI" workflow.
  * Off by default; every other folder keeps the normal review-everything
  * behaviour. Auto-accepted writes still appear (and are undoable) in History.
+ *
+ * Presentation: a curated list of the folders the user has trusted (with an
+ * add control), not a toggle against every folder. The primary way in is the
+ * explorer's "Trust this folder" right-click action.
  */
 export function TrustedFoldersCard() {
   const store = createNotesStore();
   const [settings, { refetch }] = createResource(() => api.folders.settings.list());
   const [error, setError] = createSignal<string | null>(null);
   const [pending, setPending] = createSignal<string | null>(null);
+  const [toAdd, setToAdd] = createSignal("");
 
-  // The set of currently-trusted folder paths.
-  const trusted = createMemo<ReadonlySet<string>>(
-    () => new Set((settings() ?? []).filter((s) => s.auto_accept).map((s) => s.folder_path)),
+  // The folders the user has trusted, sorted.
+  const trusted = createMemo<ReadonlyArray<string>>(() =>
+    (settings() ?? [])
+      .filter((s) => s.auto_accept)
+      .map((s) => s.folder_path)
+      .sort((a, b) => a.localeCompare(b)),
   );
 
-  // The folders to offer: the user's real folders, unioned with any already
-  // trusted (so a trusted folder still shows even if its notes were removed).
-  const folders = createMemo<ReadonlyArray<string>>(() => {
-    const fromNotes = folderPaths(store.liveNotes());
-    const union = new Set<string>(fromNotes);
-    for (const s of settings() ?? []) union.add(s.folder_path);
-    return [...union].sort((a, b) => a.localeCompare(b));
+  // Existing folders not yet trusted — the options for the add control.
+  const untrusted = createMemo<ReadonlyArray<string>>(() => {
+    const trustedSet = new Set(trusted());
+    return [...new Set(folderPaths(store.liveNotes()))]
+      .filter((p) => !trustedSet.has(p))
+      .sort((a, b) => a.localeCompare(b));
   });
 
-  async function toggle(folderPath: string, next: boolean) {
+  async function setTrust(folderPath: string, next: boolean) {
     setError(null);
     setPending(folderPath);
     try {
-      if (next) {
-        await api.folders.settings.upsert(folderPath, true);
-      } else {
-        await api.folders.settings.delete(folderPath);
-      }
+      if (next) await api.folders.settings.upsert(folderPath, true);
+      else await api.folders.settings.delete(folderPath);
       await refetch();
     } catch (err) {
       setError(
@@ -52,6 +56,13 @@ export function TrustedFoldersCard() {
     } finally {
       setPending(null);
     }
+  }
+
+  async function addTrusted() {
+    const path = toAdd();
+    if (!path) return;
+    setToAdd("");
+    await setTrust(path, true);
   }
 
   return (
@@ -65,29 +76,53 @@ export function TrustedFoldersCard() {
       </p>
 
       <Show
-        when={folders().length > 0}
+        when={trusted().length > 0}
         fallback={
-          <p class="font-sans text-caption text-fg-tertiary">
-            No folders yet. Give a note a path (e.g. <span class="font-mono">captures/inbox</span>)
-            to file it into a folder, then trust it here.
+          <p class="font-sans text-caption text-fg-tertiary mb-4">
+            No trusted folders. Right-click a folder in the explorer and choose{" "}
+            <span class="text-fg-secondary">Trust this folder</span>, or add one below.
           </p>
         }
       >
-        <ul class="flex flex-col gap-1 list-none pl-0 m-0">
-          <For each={folders()}>
+        <ul class="flex flex-col gap-1 list-none pl-0 m-0 mb-4">
+          <For each={trusted()}>
             {(path) => (
               <li class="flex items-center justify-between gap-4 py-2 border-b border-hairline-3 last:border-b-0">
                 <span class="font-mono text-ui text-fg-secondary truncate">{path}</span>
-                <Toggle
-                  checked={trusted().has(path)}
-                  disabled={settings.loading || pending() === path}
-                  ariaLabel={`Trust folder ${path} for auto-accept`}
-                  onChange={(next) => void toggle(path, next)}
-                />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={pending() === path}
+                  onClick={() => void setTrust(path, false)}
+                >
+                  Untrust
+                </Button>
               </li>
             )}
           </For>
         </ul>
+      </Show>
+
+      <Show when={untrusted().length > 0}>
+        <div class="flex items-center gap-2">
+          <select
+            class="flex-1 font-mono text-ui bg-surface-2 text-fg-secondary border border-hairline-2 rounded-sm px-2 py-1.5 focus-ring outline-none"
+            value={toAdd()}
+            onChange={(e) => setToAdd(e.currentTarget.value)}
+            aria-label="Folder to trust"
+          >
+            <option value="">Add a folder…</option>
+            <For each={untrusted()}>{(p) => <option value={p}>{p}</option>}</For>
+          </select>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={toAdd() === "" || pending() !== null}
+            onClick={() => void addTrusted()}
+          >
+            Add
+          </Button>
+        </div>
       </Show>
 
       <Show when={error()}>

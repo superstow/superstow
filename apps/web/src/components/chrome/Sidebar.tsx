@@ -199,6 +199,17 @@ export function Sidebar(props: Props) {
     () => api.folders.dirs.list({ include_deleted: true }),
     { initialValue: [] },
   );
+  // Per-folder trust (auto-accept) settings, for the "Trust this folder" menu
+  // action. Read via `.latest` (the explorer-reactivity guardrail) so a refetch
+  // never suspends the root <Suspense>.
+  const [folderSettings, { refetch: refetchFolderSettings }] = createResource(
+    () => api.folders.settings.list(),
+    { initialValue: [] },
+  );
+  const trustedPaths = createMemo<ReadonlySet<string>>(
+    () =>
+      new Set((folderSettings.latest ?? []).filter((s) => s.auto_accept).map((s) => s.folder_path)),
+  );
   const excludedProjectIds = createMemo(() => boundProjectIds(bindings()));
   // Feed the builder live (type-filtered) notes AND trashed notes: it routes
   // deleted_at rows into `.trash` and the rest into the live tree, so the bin
@@ -657,6 +668,21 @@ export function Sidebar(props: Props) {
     }
   }
 
+  // Trust / untrust a folder for the agent review-queue bypass (auto-accept).
+  async function toggleTrust(folderPath: string) {
+    setMutationError(null);
+    try {
+      if (trustedPaths().has(folderPath)) {
+        await api.folders.settings.delete(folderPath);
+      } else {
+        await api.folders.settings.upsert(folderPath, true);
+      }
+      void refetchFolderSettings();
+    } catch (err) {
+      setMutationError(messageFor(err, "Couldn't update the folder's trust setting."));
+    }
+  }
+
   // True when any ancestor folder of `path` currently has a trashed marker —
   // i.e. the note was deleted as part of a folder delete, not on its own.
   function ancestorFolderTrashed(path: string | null): boolean {
@@ -761,6 +787,19 @@ export function Sidebar(props: Props) {
         icon: "i-iconoir-cut",
         onSelect: () => setClipboard({ kind: "folder", folderPath }),
       });
+      items.push(
+        trustedPaths().has(folderPath)
+          ? {
+              label: "Untrust folder",
+              icon: "i-iconoir-shield-check",
+              onSelect: () => void toggleTrust(folderPath),
+            }
+          : {
+              label: "Trust this folder",
+              icon: "i-iconoir-shield-check",
+              onSelect: () => void toggleTrust(folderPath),
+            },
+      );
       items.push({
         label: "Move to trash",
         icon: "i-iconoir-trash",
@@ -1205,16 +1244,6 @@ export function Sidebar(props: Props) {
   );
 }
 
-/* ─── Project status badge (active | paused | done | abandoned) ─── */
-
-function StatusBadge(props: { status: string }) {
-  return (
-    <span class="font-mono text-[9px] uppercase tracking-[0.06em] px-1 py-px rounded-sm bg-surface-2 text-fg-tertiary shrink-0">
-      {props.status}
-    </span>
-  );
-}
-
 /* ─── Tree node (folder → TypeGroup, leaf → NoteListItem) ─── */
 
 type ProjectTreeNodeProps = {
@@ -1266,36 +1295,21 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
       }
     >
       {(f) => {
-        // A project folder's path is `project:<id>`; surface that project's
-        // lifecycle status as a badge. Real folders (Folders pivot) have no
-        // such prefix, so they get no badge.
-        const status = (): string | null => {
-          if (!f().path.startsWith("project:")) return null;
-          const note = props.notesById.get(f().path.slice("project:".length));
-          const s = note?.frontmatter.status;
-          return typeof s === "string" && s.length > 0 ? s : null;
-        };
-        const isRealFolder = () => !f().path.startsWith("project:");
-        const isDropActive = () => props.dropTarget?.folder === f().path && isRealFolder();
-        const showNewFolderRow = () => isRealFolder() && props.newFolder?.parentPath === f().path;
+        const isDropActive = () => props.dropTarget?.folder === f().path;
+        const showNewFolderRow = () => props.newFolder?.parentPath === f().path;
         return (
           <TypeGroup
             name={f().name}
             count={f().children.filter((c) => c.kind === "note").length}
-            accessory={<Show when={status()}>{(s) => <StatusBadge status={s()} />}</Show>}
             open={!props.collapsed.has(f().path)}
             onToggle={() => props.onToggleFolder(f().path)}
             onAdd={(e) => props.onCreate(e, f().path)}
-            onContextMenu={
-              isRealFolder()
-                ? (e) => props.onOpenMenu(e, { kind: "folder", folderPath: f().path })
-                : undefined
-            }
-            draggable={isRealFolder()}
-            onDragStart={isRealFolder() ? (e) => props.onFolderDragStart(e, f().path) : undefined}
-            onDragOver={isRealFolder() ? (e) => props.onFolderDragOver(e, f().path) : undefined}
-            onDragLeave={isRealFolder() ? () => props.onFolderDragLeave(f().path) : undefined}
-            onDrop={isRealFolder() ? (e) => props.onFolderDrop(e, f().path) : undefined}
+            onContextMenu={(e) => props.onOpenMenu(e, { kind: "folder", folderPath: f().path })}
+            draggable
+            onDragStart={(e) => props.onFolderDragStart(e, f().path)}
+            onDragOver={(e) => props.onFolderDragOver(e, f().path)}
+            onDragLeave={() => props.onFolderDragLeave(f().path)}
+            onDrop={(e) => props.onFolderDrop(e, f().path)}
             dropActive={isDropActive()}
           >
             <Show when={showNewFolderRow()}>
