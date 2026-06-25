@@ -52,9 +52,7 @@ describe("buildNoteTree — composers inline + declared folders", () => {
   });
 
   it("materialises a declared empty folder even with no notes in it", () => {
-    const { live } = buildNoteTree([], undefined, [
-      { folder_path: "captures/inbox", deleted_at: null },
-    ]);
+    const { live } = buildNoteTree([], [{ folder_path: "captures/inbox", deleted_at: null }]);
     const captures = live.find(
       (n): n is TreeFolder => n.kind === "folder" && n.name === "captures",
     );

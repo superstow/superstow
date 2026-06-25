@@ -60,7 +60,9 @@ export function TrustedFoldersCard() {
 
   async function addTrusted() {
     const path = toAdd();
-    if (!path) return;
+    // Only trust a real, currently-untrusted folder (the select is the UI
+    // affordance; this is the guard against a tampered value).
+    if (!path || !untrusted().includes(path)) return;
     setToAdd("");
     await setTrust(path, true);
   }

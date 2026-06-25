@@ -9,8 +9,6 @@ type Props = {
   noteName: string;
   /** Live notes whose frontmatter refs point at this note. */
   referrers: ReadonlyArray<TreeLeaf>;
-  /** Folder paths this note is the promoted project for. */
-  boundFolders: ReadonlyArray<string>;
   busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -18,10 +16,9 @@ type Props = {
 
 /**
  * Delete confirmation that surfaces danglers before a referenced note is
- * removed: the inbound-ref notes (which would point at a deleted note) and any
- * folders this note is the promoted project for (which would fall back to
- * Unassigned). The delete is a soft delete — recoverable from Trash — so this
- * is a deliberate-resolution prompt, not a destructive warning.
+ * removed: the inbound-ref notes that would be left pointing at a deleted note.
+ * The delete is a soft delete — recoverable from Trash — so this is a
+ * deliberate-resolution prompt, not a destructive warning.
  */
 export function DeleteNoteDialog(props: Props) {
   return (
@@ -49,14 +46,6 @@ export function DeleteNoteDialog(props: Props) {
               </For>
             </ul>
           </div>
-        </Show>
-
-        <Show when={props.boundFolders.length > 0}>
-          <p class="font-sans text-caption text-fg-secondary">
-            This note is the project for{" "}
-            <span class="text-fg">{props.boundFolders.join(", ")}</span> — those folders will fall
-            back to Unassigned.
-          </p>
         </Show>
 
         <p class="font-sans text-caption text-fg-tertiary">

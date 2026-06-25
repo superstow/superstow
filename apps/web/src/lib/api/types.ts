@@ -365,23 +365,6 @@ export type FolderSettingUpsertRequest = {
 };
 
 /**
- * A folder-to-project binding: the folder is promoted to the `type: project`
- * note `project_note_id`. Notes under the folder belong to the project by
- * default (resolved longest-prefix); membership is never written into a note's
- * frontmatter. Folder paths and note ids are routing-visible, same posture as
- * `path`.
- */
-export type FolderProject = {
-  readonly folder_path: string;
-  readonly project_note_id: string;
-};
-
-export type FolderProjectUpsertRequest = {
-  readonly folder_path: string;
-  readonly project_note_id: string;
-};
-
-/**
  * Non-cascading folder-marker move (drag/drop reorg). Distinct from a
  * trash-delete (`DELETE /folders/dirs/*`), which soft-cascades to every
  * note under the prefix. A move upserts the marker at `to` and hard-deletes

@@ -1,15 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { FolderProject, NoteMetadata } from "@/lib/api/types";
+import type { NoteMetadata } from "@/lib/api/types";
 import {
-  boundProjectIds,
   buildNoteTree,
-  buildProjectTree,
   findReferrers,
   findReferrersForFolder,
-  foldersBoundTo,
   type TreeFolder,
   type TreeNode,
-  UNASSIGNED,
   UNFILED,
 } from "@/lib/notes/tree";
 
@@ -105,133 +101,6 @@ describe("buildNoteTree", () => {
   });
 });
 
-describe("buildProjectTree", () => {
-  it("groups members under projects, nests sub-projects, and buckets unassigned", () => {
-    const { live } = buildProjectTree([
-      note({ note_id: "p1", type: "project", path: "projects/alpha" }),
-      note({
-        note_id: "p2",
-        type: "project",
-        path: "projects/beta",
-        frontmatter: { parent: "p1" },
-      }),
-      note({ note_id: "n1", type: "decision", frontmatter: { project: "p1" } }),
-      note({ note_id: "n2", type: "capture", frontmatter: { project: "ghost" } }), // dangling
-      note({ note_id: "n3", type: "capture" }), // no project
-    ]);
-
-    // Top level: the Alpha project + Unassigned.
-    const alpha = asFolder(live.find((n) => n.kind === "folder" && n.name === "alpha"));
-    expect(alpha.path).toBe("project:p1");
-    // Alpha contains: the Beta sub-project folder, its own leaf, and member n1.
-    const beta = asFolder(alpha.children.find((c) => c.kind === "folder"));
-    expect(beta.name).toBe("beta");
-    const alphaNoteIds = alpha.children
-      .filter((c): c is Extract<TreeNode, { kind: "note" }> => c.kind === "note")
-      .map((c) => c.note_id);
-    expect(alphaNoteIds).toContain("p1"); // the project note itself
-    expect(alphaNoteIds).toContain("n1"); // its member
-
-    const unassigned = asFolder(live.find((n) => n.kind === "folder" && n.name === UNASSIGNED));
-    const unassignedIds = unassigned.children.map((c) => (c.kind === "note" ? c.note_id : ""));
-    expect(unassignedIds).toEqual(expect.arrayContaining(["n2", "n3"]));
-    // Beta is nested under Alpha, not a second top-level folder.
-    expect(live.some((n) => n.kind === "folder" && n.name === "beta")).toBe(false);
-  });
-
-  it("does not infinite-loop on a parent cycle (renders each project once)", () => {
-    const { live } = buildProjectTree([
-      note({ note_id: "a", type: "project", path: "a", frontmatter: { parent: "b" } }),
-      note({ note_id: "b", type: "project", path: "b", frontmatter: { parent: "a" } }),
-    ]);
-    // Both projects render exactly once across the whole tree.
-    const ids = new Set<string>();
-    const walk = (n: TreeNode) => {
-      if (n.kind === "folder") {
-        if (n.path.startsWith("project:")) ids.add(n.path);
-        n.children.forEach(walk);
-      }
-    };
-    live.forEach(walk);
-    expect(ids).toEqual(new Set(["project:a", "project:b"]));
-  });
-
-  it("groups members by folder→project binding (longest-prefix)", () => {
-    const { live } = buildProjectTree(
-      [
-        note({ note_id: "p-team", type: "project", path: "team" }),
-        note({ note_id: "p-beta", type: "project", path: "team/beta" }),
-        note({ note_id: "n1", type: "capture", path: "team/specs/x" }),
-        note({ note_id: "n2", type: "capture", path: "team/beta/y" }),
-        note({ note_id: "n3", type: "capture", path: "other/z" }), // no binding
-      ],
-      [
-        { folder_path: "team", project_note_id: "p-team" },
-        { folder_path: "team/beta", project_note_id: "p-beta" },
-      ],
-    );
-
-    const team = asFolder(live.find((n) => n.kind === "folder" && n.path === "project:p-team"));
-    const teamIds = team.children.filter((c) => c.kind === "note").map((c) => c.note_id);
-    expect(teamIds).toContain("n1"); // team/specs/x → team
-    expect(teamIds).not.toContain("n2"); // team/beta/y → the deeper binding
-
-    const beta = asFolder(live.find((n) => n.kind === "folder" && n.path === "project:p-beta"));
-    const betaIds = beta.children.filter((c) => c.kind === "note").map((c) => c.note_id);
-    expect(betaIds).toContain("n2");
-
-    const unassigned = asFolder(live.find((n) => n.kind === "folder" && n.name === UNASSIGNED));
-    expect(unassigned.children.map((c) => (c.kind === "note" ? c.note_id : ""))).toContain("n3");
-  });
-
-  it("lets an explicit frontmatter.project override the folder binding", () => {
-    const { live } = buildProjectTree(
-      [
-        note({ note_id: "p-team", type: "project", path: "team" }),
-        note({ note_id: "p-work", type: "project", path: "work" }),
-        // Lives under team/ but is explicitly about the work project.
-        note({
-          note_id: "n1",
-          type: "capture",
-          path: "team/x",
-          frontmatter: { project: "p-work" },
-        }),
-      ],
-      [{ folder_path: "team", project_note_id: "p-team" }],
-    );
-    const work = asFolder(live.find((n) => n.kind === "folder" && n.path === "project:p-work"));
-    expect(work.children.filter((c) => c.kind === "note").map((c) => c.note_id)).toContain("n1");
-    const team = asFolder(live.find((n) => n.kind === "folder" && n.path === "project:p-team"));
-    expect(team.children.filter((c) => c.kind === "note").map((c) => c.note_id)).not.toContain(
-      "n1",
-    );
-  });
-});
-
-describe("buildNoteTree exclusion", () => {
-  it("omits a folder's bound project note from the folder tree", () => {
-    const bindings = [{ folder_path: "team", project_note_id: "p-team" }];
-    const { live } = buildNoteTree(
-      [
-        note({ note_id: "p-team", type: "project", path: "team" }), // the project note
-        note({ note_id: "n1", type: "capture", path: "team/a" }),
-      ],
-      boundProjectIds(bindings),
-    );
-    // The folder `team` exists for its member, but the project note "team" is
-    // not a stray top-level leaf beside it.
-    const topLevelLeafIds = live
-      .filter((n) => n.kind === "note")
-      .map((n) => (n.kind === "note" ? n.note_id : ""));
-    expect(topLevelLeafIds).not.toContain("p-team");
-    expect(live.some((n) => n.kind === "folder" && n.name === "team")).toBe(true);
-  });
-});
-
-function binding(folder_path: string, project_note_id: string): FolderProject {
-  return { folder_path, project_note_id };
-}
-
 describe("findReferrers", () => {
   it("finds notes whose scalar and list refs point at the target", () => {
     const notes = [
@@ -275,20 +144,9 @@ describe("findReferrers", () => {
   });
 });
 
-describe("foldersBoundTo", () => {
-  it("returns the folder paths a note is the promoted project for, sorted", () => {
-    const bindings = [binding("work/beta", "p"), binding("research", "p"), binding("ops", "other")];
-    expect(foldersBoundTo("p", bindings)).toEqual(["research", "work/beta"]);
-    expect(foldersBoundTo("other", bindings)).toEqual(["ops"]);
-    expect(foldersBoundTo("none", bindings)).toEqual([]);
-  });
-});
-
 describe("declared folders", () => {
   it("materialises live declared folders into the live tree", () => {
-    const { live } = buildNoteTree([], undefined, [
-      { folder_path: "captures/inbox", deleted_at: null },
-    ]);
+    const { live } = buildNoteTree([], [{ folder_path: "captures/inbox", deleted_at: null }]);
     const captures = asFolder(live.find((n) => n.kind === "folder" && n.name === "captures"));
     const inbox = asFolder(
       captures.children.find((c) => c.kind === "folder" && c.name === "inbox"),
@@ -297,10 +155,13 @@ describe("declared folders", () => {
   });
 
   it("sends trashed declared folders to the trash list", () => {
-    const { live, trash } = buildNoteTree([], undefined, [
-      { folder_path: "live-folder", deleted_at: null },
-      { folder_path: "trashed-folder", deleted_at: "2026-05-17T02:00:00Z" },
-    ]);
+    const { live, trash } = buildNoteTree(
+      [],
+      [
+        { folder_path: "live-folder", deleted_at: null },
+        { folder_path: "trashed-folder", deleted_at: "2026-05-17T02:00:00Z" },
+      ],
+    );
     expect(live).toHaveLength(1);
     expect(live[0]?.kind === "folder" && live[0].name).toBe("live-folder");
     expect(trash).toHaveLength(1);

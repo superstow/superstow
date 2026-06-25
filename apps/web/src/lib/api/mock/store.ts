@@ -12,7 +12,6 @@
 import type {
   Account,
   Folder,
-  FolderProject,
   FolderSetting,
   KdfParams,
   McpPairing,
@@ -52,11 +51,6 @@ export type MockFolderSetting = FolderSetting & {
   account_id: string;
 };
 
-/** Folder-to-project bindings, keyed by `"{account_id}/{folder_path}"`. */
-export type MockFolderProject = FolderProject & {
-  account_id: string;
-};
-
 /** Declared folder marker, keyed by `"{account_id}/{folder_path}"`. */
 export type MockFolder = Folder & {
   account_id: string;
@@ -71,7 +65,6 @@ export type Store = {
   proposals: Map<string, MockProposal>;
   pairings: Map<string, MockPairing>;
   folderSettings: Map<string, MockFolderSetting>;
-  folderProjects: Map<string, MockFolderProject>;
   /** Declared (possibly empty) folders, keyed by `"{account_id}/{folder_path}"`. */
   folders: Map<string, MockFolder>;
   /** Set of active bearer tokens → session_id for fast lookup. */
@@ -88,7 +81,6 @@ function emptyStore(): Store {
     proposals: new Map(),
     pairings: new Map(),
     folderSettings: new Map(),
-    folderProjects: new Map(),
     folders: new Map(),
     tokenIndex: new Map(),
   };
@@ -105,7 +97,6 @@ export function reset(): void {
   store.proposals.clear();
   store.pairings.clear();
   store.folderSettings.clear();
-  store.folderProjects.clear();
   store.folders.clear();
   store.tokenIndex.clear();
 }

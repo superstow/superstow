@@ -45,11 +45,9 @@ import {
   refetchNotes,
 } from "@/lib/notes/store";
 import {
-  boundProjectIds,
   buildNoteTree,
   findReferrers,
   findReferrersForFolder,
-  foldersBoundTo,
   type TrashItem,
   type TreeFolder,
   type TreeLeaf,
@@ -185,10 +183,6 @@ export function Sidebar(props: Props) {
       return next;
     });
   }
-  // Folder→project bindings let the tree drop each folder's bound project note
-  // (it's represented by the folder). The project *pivot* is gone (folders-only)
-  // but the folder-to-project binding data model stays.
-  const [bindings] = createResource(() => api.folders.projects.list(), { initialValue: [] });
   // Trash-mode toggle. When true the explorer body shows the trash bin instead
   // of the live folder tree.
   const [trashMode, setTrashMode] = createSignal(false);
@@ -210,7 +204,6 @@ export function Sidebar(props: Props) {
     () =>
       new Set((folderSettings.latest ?? []).filter((s) => s.auto_accept).map((s) => s.folder_path)),
   );
-  const excludedProjectIds = createMemo(() => boundProjectIds(bindings()));
   // Feed the builder live (type-filtered) notes AND trashed notes: it routes
   // deleted_at rows into `.trash` and the rest into the live tree, so the bin
   // surfaces trashed notes (not just trashed folders). Trash stays unfiltered
@@ -218,7 +211,6 @@ export function Sidebar(props: Props) {
   const folderTree = createMemo(() =>
     buildNoteTree(
       [...filteredNotes(), ...store.trashedNotes()],
-      excludedProjectIds(),
       // `.latest`, not `declaredFolders()`: refetchFolders() (folder create /
       // delete) otherwise suspends this read and — since the explorer is under
       // the root <Suspense> — blanks the whole app. `.latest` keeps the
@@ -409,7 +401,6 @@ export function Sidebar(props: Props) {
     noteId: string;
     noteName: string;
     referrers: ReadonlyArray<TreeLeaf>;
-    boundFolders: ReadonlyArray<string>;
   } | null>(null);
   const [deleteFolderPrompt, setDeleteFolderPrompt] = createSignal<{
     folderPath: string;
@@ -847,14 +838,12 @@ export function Sidebar(props: Props) {
         danger: true,
         onSelect: () => {
           const referrers = findReferrers(target.noteId, liveNotes());
-          const boundFolders = foldersBoundTo(target.noteId, bindings());
-          if (referrers.length > 0 || boundFolders.length > 0) {
+          if (referrers.length > 0) {
             const note = notesById().get(target.noteId);
             setDeletePrompt({
               noteId: target.noteId,
               noteName: note ? noteDisplayName(note) : "this note",
               referrers,
-              boundFolders,
             });
             closeMenu();
           } else {
@@ -1213,7 +1202,6 @@ export function Sidebar(props: Props) {
             open
             noteName={p().noteName}
             referrers={p().referrers}
-            boundFolders={p().boundFolders}
             onCancel={() => setDeletePrompt(null)}
             onConfirm={() => {
               const id = p().noteId;

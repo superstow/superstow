@@ -1,4 +1,4 @@
-import type { Folder, FolderProject, NoteMetadata } from "@/lib/api/types";
+import type { Folder, NoteMetadata } from "@/lib/api/types";
 import { noteDisplayName } from "@/lib/notes/display-name";
 import { isUnderPath } from "@/lib/notes/paths";
 
@@ -56,10 +56,7 @@ export type TrashItem =
 export type BuildNoteTreeResult = {
   /** Live tree (live notes incl. composers, by path, + folders + Unfiled). */
   readonly live: ReadonlyArray<TreeNode>;
-  /**
-   * Empty for `buildNoteTree` (composers render inline now); still populated
-   * by `buildProjectTree`, which groups by project rather than folder.
-   */
+  /** Always empty — composers render inline in the tree by their path. */
   readonly composers: ReadonlyArray<TreeLeaf>;
   /** Flat list of soft-deleted notes and declared folders, newest first. */
   readonly trash: ReadonlyArray<TrashItem>;
@@ -73,12 +70,6 @@ export type BuildNoteTreeResult = {
  */
 export function buildNoteTree(
   notes: ReadonlyArray<NoteMetadata>,
-  /**
-   * Note ids to omit from the folder tree. Used to drop a folder's bound
-   * project note — the folder already represents the project, so the project
-   * note shouldn't also appear as a stray leaf beside it.
-   */
-  excludeNoteIds?: ReadonlySet<string>,
   /**
    * Declared (possibly empty) folder paths to materialise even with no notes,
    * so a folder the user created shows up before anything is filed in it.
@@ -96,7 +87,6 @@ export function buildNoteTree(
       trashItems.push(makeTrashNote(note));
       continue;
     }
-    if (excludeNoteIds?.has(note.note_id)) continue;
     const segments = splitPath(note.path);
     if (segments.length === 0) {
       addLeaf(unfiled, note);
@@ -157,154 +147,6 @@ export function folderPaths(notes: ReadonlyArray<NoteMetadata>): ReadonlyArray<s
   return paths;
 }
 
-/** Bucket name for notes with no (or an unknown) project. */
-export const UNASSIGNED = "Unassigned";
-
-/**
- * Build a project-grouped tree: one folder per `type: project` note (nesting a
- * project under its `parent` project), with member notes as leaves, plus the
- * project note itself so it stays openable. Notes with no project land in
- * "Unassigned". Composer + trash are split out exactly as `buildNoteTree` does.
- *
- * A note's project is resolved by {@link effectiveProjectId}: an explicit
- * `frontmatter.project` wins; otherwise the longest-prefix folder→project
- * `bindings` apply ("top folder is the project by default"); otherwise none.
- * Pure.
- */
-export function buildProjectTree(
-  notes: ReadonlyArray<NoteMetadata>,
-  bindings: ReadonlyArray<FolderProject> = [],
-): BuildNoteTreeResult {
-  const trashItems: TrashItem[] = [];
-  const composerLeaves: TreeLeaf[] = [];
-  const projectNotes = new Map<string, NoteMetadata>();
-  const membersByProject = new Map<string, TreeLeaf[]>();
-  const unassigned: TreeLeaf[] = [];
-  const nonProject: NoteMetadata[] = [];
-
-  for (const note of notes) {
-    if (note.deleted_at !== null) {
-      trashItems.push(makeTrashNote(note));
-    } else if (note.type === "composer") {
-      composerLeaves.push(makeLeaf(note));
-    } else if (note.type === "project") {
-      projectNotes.set(note.note_id, note);
-    } else {
-      nonProject.push(note);
-    }
-  }
-
-  for (const note of nonProject) {
-    const pid = effectiveProjectId(note, projectNotes, bindings);
-    if (pid) {
-      pushInto(membersByProject, pid, makeLeaf(note));
-    } else {
-      unassigned.push(makeLeaf(note));
-    }
-  }
-
-  // parent → child project ids (a valid parent is a known, non-self project).
-  const hasValidParent = (p: NoteMetadata): boolean => {
-    const par = p.frontmatter.parent;
-    return typeof par === "string" && par !== p.note_id && projectNotes.has(par);
-  };
-  const childrenByParent = new Map<string, string[]>();
-  for (const p of projectNotes.values()) {
-    if (hasValidParent(p)) pushInto(childrenByParent, p.frontmatter.parent as string, p.note_id);
-  }
-
-  const placed = new Set<string>();
-  const folderFor = (p: NoteMetadata): TreeFolder => {
-    placed.add(p.note_id);
-    const children: TreeNode[] = [];
-    for (const childId of childrenByParent.get(p.note_id) ?? []) {
-      if (placed.has(childId)) continue; // cycle guard
-      const sub = projectNotes.get(childId);
-      if (sub) children.push(folderFor(sub));
-    }
-    children.push(makeLeaf(p)); // the project note itself, openable
-    for (const leaf of membersByProject.get(p.note_id) ?? []) children.push(leaf);
-    return {
-      kind: "folder",
-      name: noteDisplayName(p),
-      path: `project:${p.note_id}`,
-      children: sortNodes(children),
-    };
-  };
-
-  const top: TreeNode[] = [];
-  for (const p of projectNotes.values()) {
-    if (!hasValidParent(p) && !placed.has(p.note_id)) top.push(folderFor(p));
-  }
-  // Leftover projects (only reachable inside a parent cycle) render at the top.
-  for (const p of projectNotes.values()) {
-    if (!placed.has(p.note_id)) top.push(folderFor(p));
-  }
-  if (unassigned.length > 0) {
-    top.push({
-      kind: "folder",
-      name: UNASSIGNED,
-      path: UNASSIGNED,
-      children: sortNodes(unassigned),
-    });
-  }
-
-  return {
-    live: sortNodes(top),
-    composers: [...composerLeaves].sort(byNameAlpha),
-    trash: [...trashItems].sort(byDeletedAtDesc),
-  };
-}
-
-/**
- * The project a note belongs to: an explicit, valid `frontmatter.project` wins;
- * otherwise the longest-prefix folder→project binding applies; otherwise null.
- * A resolved id must point at a known `type: project` note (a dangling ref or a
- * binding to a since-deleted project resolves to null → Unassigned).
- */
-export function effectiveProjectId(
-  note: NoteMetadata,
-  projectNotes: ReadonlyMap<string, NoteMetadata>,
-  bindings: ReadonlyArray<FolderProject>,
-): string | null {
-  const explicit = typeof note.frontmatter.project === "string" ? note.frontmatter.project : "";
-  if (explicit && projectNotes.has(explicit)) return explicit;
-  const bound = longestPrefixBinding(note.path, bindings);
-  if (bound && projectNotes.has(bound)) return bound;
-  return null;
-}
-
-/**
- * The project id bound to the longest folder prefix of `path`, or null. A
- * binding folder `f` covers `path` when `path === f` or `path` starts with `f`
- * followed by a `/` (so `team` covers `team/x` but not `teamwork/x`); among
- * matches the deepest folder wins (`team/beta` over `team`). Mirrors the
- * server-side resolver.
- */
-export function longestPrefixBinding(
-  path: string | null,
-  bindings: ReadonlyArray<FolderProject>,
-): string | null {
-  if (!path) return null;
-  let best: FolderProject | null = null;
-  for (const binding of bindings) {
-    const f = binding.folder_path;
-    const matches = path === f || (path.startsWith(f) && path[f.length] === "/");
-    if (!matches) continue;
-    if (best === null || f.length > best.folder_path.length) best = binding;
-  }
-  return best ? best.project_note_id : null;
-}
-
-/**
- * The set of note ids that are a folder's bound project — to exclude from the
- * folder tree (the folder represents the project, so the project note
- * shouldn't also appear as a stray leaf beside it).
- */
-export function boundProjectIds(bindings: ReadonlyArray<FolderProject>): ReadonlySet<string> {
-  return new Set(bindings.map((b) => b.project_note_id));
-}
-
 /**
  * Frontmatter ref fields that point at another note by id. Mirrors the server's
  * scalar backlink keys; `related` is the one multi-value ref.
@@ -361,22 +203,6 @@ export function findReferrersForFolder(
     if (scalarHit || relatedHit) out.push(makeLeaf(note));
   }
   return out.sort(byNameAlpha);
-}
-
-/**
- * Folder paths whose project binding points at `noteId` — the folders this note
- * is the promoted project for. Deleting the note leaves those folders resolving
- * to Unassigned (the resolver tolerates the dangling binding), so the user is
- * warned first.
- */
-export function foldersBoundTo(
-  noteId: string,
-  bindings: ReadonlyArray<FolderProject>,
-): ReadonlyArray<string> {
-  return bindings
-    .filter((b) => b.project_note_id === noteId)
-    .map((b) => b.folder_path)
-    .sort();
 }
 
 /* ─────────────────────── Internals ─────────────────────── */

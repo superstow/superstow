@@ -37,7 +37,6 @@ pub mod embedding_jobs;
 pub mod embeddings;
 pub mod error;
 pub mod events;
-pub mod folder_projects;
 pub mod folder_settings;
 pub mod folders;
 pub mod notes;

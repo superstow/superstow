@@ -338,20 +338,6 @@ impl FolderListQuery {
     }
 }
 
-/* ─────────────────────── Folder projects ─────────────────────── */
-
-#[derive(Debug, Clone, Serialize)]
-pub struct FolderProject {
-    pub folder_path: String,
-    pub project_note_id: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct FolderProjectUpsertRequest {
-    pub folder_path: String,
-    pub project_note_id: String,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProposalListQuery {
     /// "pending" | "resolved". Absent = all.
