@@ -29,7 +29,12 @@ commit-msg:
         fi
 
 pre-commit:
-  parallel: true
+  # Sequential, not parallel. semgrep-core's rule prefilter intermittently OOMs
+  # (a `make_prefilter` crash, exit 2) when it races the heavy hooks (tsc,
+  # clippy, trufflehog) for CPU — reliably so under extra machine load. Running
+  # the hooks one at a time gives semgrep the whole core and makes commits
+  # deterministic; each hook is fast standalone, so the wall-clock cost is small.
+  parallel: false
   commands:
     leak-guard-files:
       # Scan staged additions for leak-signature patterns. Operates on the

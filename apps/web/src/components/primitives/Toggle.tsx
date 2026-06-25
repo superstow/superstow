@@ -25,13 +25,15 @@ export function Toggle(props: Props) {
       onClick={() => props.onChange(!props.checked)}
       data-checked={props.checked ? "" : undefined}
       class={`relative inline-flex items-center w-9 h-5 p-0 rounded-full border transition-colors duration-fast ease-mondview focus-ring cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-        props.checked ? "bg-accent border-accent" : "bg-hairline-2 border-hairline-2"
+        props.checked
+          ? "bg-[rgba(255,255,255,0.2)] border-[rgba(255,255,255,0.32)]"
+          : "bg-hairline-2 border-hairline-2"
       } ${props.class ?? ""}`}
     >
       <span
         aria-hidden="true"
         class={`block w-4 h-4 ml-[1px] rounded-full transition-transform duration-fast ease-mondview ${
-          props.checked ? "translate-x-4 bg-white" : "translate-x-0 bg-fg-secondary"
+          props.checked ? "translate-x-4 bg-fg" : "translate-x-0 bg-fg-tertiary"
         }`}
       />
     </button>

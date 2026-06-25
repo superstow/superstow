@@ -3,10 +3,9 @@ import type { JSX } from "solid-js";
 import { Wordmark } from "@/components/primitives/Wordmark";
 
 /**
- * The shared sign-in / unlock skeleton (redesign spec 06, mock v17). A sparse
- * monochrome left column — wordmark pinned top-left, the credential block (the
- * passed children) centred — flanked by a decorative monochrome gradient panel
- * in the right third behind a hairline frame.
+ * The shared sign-in / unlock skeleton (redesign spec 06). A monochrome left
+ * half holds the credential block (the passed children) centred, with a larger
+ * wordmark above it; the right half is a decorative monochrome gradient panel.
  *
  * The gradient is the feature itself, not a photo placeholder; it's purely
  * decorative (aria-hidden) and drops on narrow viewports so the credentials
@@ -15,29 +14,29 @@ import { Wordmark } from "@/components/primitives/Wordmark";
 export function AuthFrame(props: { children: JSX.Element }) {
   return (
     <main class="min-h-screen bg-page text-fg flex">
-      {/* Left credential column: wordmark pinned top-left, credentials centred. */}
-      <div class="relative flex-1 flex flex-col items-center justify-center min-h-screen px-8 py-12">
-        <A
-          href="/"
-          class="absolute top-10 left-8 sm:left-12 no-underline focus-ring rounded-sm"
-          aria-label="mondview home"
-        >
-          <Wordmark size="sm" />
-        </A>
-        <div class="w-full max-w-[380px]">{props.children}</div>
+      {/* Left half: a larger wordmark above the centred credential block. */}
+      <div class="flex-1 flex flex-col items-center justify-center min-h-screen px-8 py-12">
+        <div class="w-full max-w-[380px]">
+          <A
+            href="/"
+            class="inline-block no-underline focus-ring rounded-sm mb-9"
+            aria-label="mondview home"
+          >
+            <Wordmark size="lg" />
+          </A>
+          {props.children}
+        </div>
       </div>
 
-      {/* Right third: a decorative monochrome gradient panel behind a hairline. */}
-      <div class="hidden lg:block w-[34%] max-w-[460px] shrink-0 p-6">
-        <div
-          class="h-full border border-hairline-3 overflow-hidden"
-          style={{
-            background:
-              "radial-gradient(120% 70% at 52% 4%, rgba(255,255,255,0.07), transparent 52%), linear-gradient(90deg, transparent 38%, rgba(255,255,255,0.035) 50%, transparent 62%), #0b0b0c",
-          }}
-          aria-hidden="true"
-        />
-      </div>
+      {/* Right half: a decorative monochrome gradient panel. */}
+      <div
+        class="hidden lg:block w-1/2 shrink-0"
+        style={{
+          background:
+            "radial-gradient(120% 70% at 52% 4%, rgba(255,255,255,0.07), transparent 52%), linear-gradient(90deg, transparent 30%, rgba(255,255,255,0.04) 50%, transparent 70%), #0b0b0c",
+        }}
+        aria-hidden="true"
+      />
     </main>
   );
 }
