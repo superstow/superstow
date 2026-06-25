@@ -97,11 +97,12 @@ pre-commit:
 
     # Semgrep is split per language so each commit loads ONLY the rule packs
     # relevant to its staged files (e.g. a TS-only commit loads 3 packs, not 6).
-    # Loading all six packs every time made semgrep-core's rule prefilter OOM (a
-    # `make_prefilter` crash, exit 2) under this hook's parallel contention with
-    # tsc / clippy / trufflehog. Pinned packs (cached, offline), `--jobs 1` (one
-    # worker so it doesn't oversubscribe CPU under `pre-commit: parallel`), and
-    # `--metrics=off` (no telemetry call) keep each run light + deterministic.
+    # Loading all six packs at once made semgrep-core's rule prefilter OOM (a
+    # `make_prefilter` crash, exit 2) on a loaded machine. With the hooks now
+    # sequential (`parallel: false` above), semgrep also has the core to itself;
+    # the per-language split keeps each run's rule set small on top of that.
+    # Pinned packs (cached, offline), `--jobs 1`, and `--metrics=off` (no
+    # telemetry call) keep each run light, deterministic, and network-free.
     semgrep-js:
       glob: "*.{ts,tsx,js,jsx}"
       run: semgrep --jobs 1 --config p/secrets --config p/javascript --config p/typescript --error --quiet --metrics=off {staged_files}
