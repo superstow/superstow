@@ -90,20 +90,28 @@ pre-commit:
       glob: "bun.lock"
       run: scripts/lockfile-guard.sh
 
-    semgrep:
-      glob: "*.{rs,ts,tsx,js,jsx,py,go}"
-      # Pinned registry packs (cached locally after first download) instead of
-      # `--config auto`, which hits the network on every run to pick rules and
-      # post metrics — flaky under this hook's parallel load. `--metrics=off`
-      # drops the telemetry call too. Deterministic + offline once cached.
-      #
-      # `--jobs 1`: this hook runs under `pre-commit: parallel`, so semgrep
-      # races rust-clippy + js-typecheck + trufflehog. semgrep-core defaults to
-      # one worker per CPU; that oversubscription OOMs its OCaml engine (a
-      # `make_prefilter` crash, exit 2) intermittently. A single worker keeps it
-      # light and deterministic under contention — standalone it's never the
-      # bottleneck, so the wall-clock cost is negligible.
-      run: semgrep --jobs 1 --config p/secrets --config p/python --config p/javascript --config p/typescript --config p/rust --config p/golang --error --quiet --metrics=off {staged_files}
+    # Semgrep is split per language so each commit loads ONLY the rule packs
+    # relevant to its staged files (e.g. a TS-only commit loads 3 packs, not 6).
+    # Loading all six packs every time made semgrep-core's rule prefilter OOM (a
+    # `make_prefilter` crash, exit 2) under this hook's parallel contention with
+    # tsc / clippy / trufflehog. Pinned packs (cached, offline), `--jobs 1` (one
+    # worker so it doesn't oversubscribe CPU under `pre-commit: parallel`), and
+    # `--metrics=off` (no telemetry call) keep each run light + deterministic.
+    semgrep-js:
+      glob: "*.{ts,tsx,js,jsx}"
+      run: semgrep --jobs 1 --config p/secrets --config p/javascript --config p/typescript --error --quiet --metrics=off {staged_files}
+
+    semgrep-rust:
+      glob: "*.rs"
+      run: semgrep --jobs 1 --config p/secrets --config p/rust --error --quiet --metrics=off {staged_files}
+
+    semgrep-python:
+      glob: "*.py"
+      run: semgrep --jobs 1 --config p/secrets --config p/python --error --quiet --metrics=off {staged_files}
+
+    semgrep-go:
+      glob: "*.go"
+      run: semgrep --jobs 1 --config p/secrets --config p/golang --error --quiet --metrics=off {staged_files}
 
 pre-push:
   parallel: true
