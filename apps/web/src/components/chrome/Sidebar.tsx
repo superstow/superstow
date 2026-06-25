@@ -17,6 +17,7 @@ import { ContextMenu, type ContextMenuItem } from "@/components/primitives/Conte
 import { NoteRow } from "@/components/primitives/NoteRow";
 import { ReviewRow } from "@/components/primitives/ReviewRow";
 import { SearchInput } from "@/components/primitives/SearchInput";
+import { TreeIndent } from "@/components/primitives/TreeIndent";
 import { TypeGroup } from "@/components/primitives/TypeGroup";
 import { Wordmark } from "@/components/primitives/Wordmark";
 import { resolveDefaultType } from "@/lib/account/notes-defaults";
@@ -863,6 +864,7 @@ export function Sidebar(props: Props) {
       {(node) => (
         <ProjectTreeNode
           node={node()}
+          depth={0}
           notesById={notesById()}
           collapsed={collapsedFolders()}
           onToggleFolder={toggleFolder}
@@ -890,6 +892,7 @@ export function Sidebar(props: Props) {
   const rootNewFolderRow = () =>
     newFolder()?.parentPath === null ? (
       <NewFolderRow
+        depth={0}
         onCommit={(v) => void commitCreateFolder(v)}
         onCancel={() => setNewFolder(null)}
       />
@@ -960,8 +963,13 @@ export function Sidebar(props: Props) {
         </p>
       }
     >
-      {rootNewFolderRow()}
-      {renderTree(nodes)}
+      {/* w-max so the inner tree can exceed the drawer width (deep nesting /
+          long names scroll horizontally); min-w-full so every row's highlight
+          spans the full scrolled width. */}
+      <div class="w-max min-w-full">
+        {rootNewFolderRow()}
+        {renderTree(nodes)}
+      </div>
     </Show>
   );
 
@@ -1040,9 +1048,10 @@ export function Sidebar(props: Props) {
         />
       </div>
 
-      {/* ── Scrollable nav ── */}
+      {/* ── Scrollable nav (both axes: vertical for long trees, horizontal for
+          deep nesting / long names) ── */}
       <div
-        class="flex-1 overflow-y-auto py-1"
+        class="flex-1 overflow-auto py-1"
         aria-live="polite"
         role="tree"
         data-testid="sidebar-scroll"
@@ -1236,6 +1245,8 @@ export function Sidebar(props: Props) {
 
 type ProjectTreeNodeProps = {
   node: TreeNode;
+  /** Nesting level (0 = top). Drives the indent rail + guides. */
+  depth: number;
   notesById: ReadonlyMap<string, NoteMetadata>;
   collapsed: ReadonlySet<string>;
   onToggleFolder: (path: string) => void;
@@ -1271,6 +1282,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
           {(n) => (
             <NoteListItem
               note={n()}
+              depth={props.depth}
               activeId={props.activeId}
               editing={props.editing}
               onCommitRename={props.onCommitRename}
@@ -1288,7 +1300,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
         return (
           <TypeGroup
             name={f().name}
-            count={f().children.filter((c) => c.kind === "note").length}
+            depth={props.depth}
             open={!props.collapsed.has(f().path)}
             onToggle={() => props.onToggleFolder(f().path)}
             onAdd={(e) => props.onCreate(e, f().path)}
@@ -1301,10 +1313,14 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
             dropActive={isDropActive()}
           >
             <Show when={showNewFolderRow()}>
-              <NewFolderRow onCommit={props.onCommitNewFolder} onCancel={props.onCancelNewFolder} />
+              <NewFolderRow
+                depth={props.depth + 1}
+                onCommit={props.onCommitNewFolder}
+                onCancel={props.onCancelNewFolder}
+              />
             </Show>
             <Key each={f().children} by={nodeKey}>
-              {(child) => <ProjectTreeNode {...props} node={child()} />}
+              {(child) => <ProjectTreeNode {...props} node={child()} depth={props.depth + 1} />}
             </Key>
           </TypeGroup>
         );
@@ -1317,6 +1333,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
 
 type NoteListItemProps = {
   note: NoteMetadata;
+  depth: number;
   activeId: string | null;
   editing: MenuTarget | null;
   onCommitRename: (target: MenuTarget, v: string) => void;
@@ -1350,6 +1367,7 @@ function NoteListItem(props: NoteListItemProps) {
       fallback={
         <NoteRow
           active={props.activeId === props.note.note_id}
+          depth={props.depth}
           onClick={() => navigate(href())}
           onContextMenu={(e: MouseEvent) => props.onOpenMenu(e, target())}
           onKeyDown={(e: KeyboardEvent) => {
@@ -1359,18 +1377,24 @@ function NoteListItem(props: NoteListItemProps) {
           draggable
           aria-haspopup="menu"
         >
-          {/* A composer is a folder-resident note type — a faint mono diamond,
-              not a heavy icon. */}
-          <Show when={isComposer()}>
-            <span class="font-mono text-fg-tertiary mr-1.5" aria-hidden="true">
+          {/* A composer keeps its faint diamond; a plain note gets a page icon. */}
+          <Show
+            when={isComposer()}
+            fallback={<span class="i-iconoir-page icon-xs text-fg-tertiary" aria-hidden="true" />}
+          >
+            <span
+              class="font-mono text-fg-tertiary text-[11px] w-3 text-center shrink-0"
+              aria-hidden="true"
+            >
               ◇
             </span>
           </Show>
-          {label()}
+          <span class="leading-none">{label()}</span>
         </NoteRow>
       }
     >
       <RenameInput
+        depth={props.depth}
         initial={props.note.path ?? label()}
         onCommit={(v) => props.onCommitRename(target(), v)}
         onCancel={props.onCancelRename}
@@ -1382,6 +1406,7 @@ function NoteListItem(props: NoteListItemProps) {
 /* ─── Rename input ─── */
 
 function RenameInput(props: {
+  depth: number;
   initial: string;
   onCommit: (value: string) => void;
   onCancel: () => void;
@@ -1400,28 +1425,36 @@ function RenameInput(props: {
   }
 
   return (
-    <input
-      ref={(el) => {
-        inputRef = el;
-        queueMicrotask(() => {
-          inputRef?.focus();
-          inputRef?.select();
-        });
-      }}
-      value={value()}
-      onInput={(e) => setValue(e.currentTarget.value)}
-      onBlur={() => props.onCancel()}
-      onKeyDown={onKeyDown}
-      class="w-full pl-[26px] pr-2 py-1 font-sans text-caption bg-surface-2 border border-hairline-2 rounded-sm focus-ring outline-none"
-      aria-label="Rename"
-      data-testid="rename-input"
-    />
+    <div class="flex items-center pl-1 pr-1">
+      <TreeIndent depth={props.depth} />
+      <span class="shrink-0 w-3" aria-hidden="true" />
+      <input
+        ref={(el) => {
+          inputRef = el;
+          queueMicrotask(() => {
+            inputRef?.focus();
+            inputRef?.select();
+          });
+        }}
+        value={value()}
+        onInput={(e) => setValue(e.currentTarget.value)}
+        onBlur={() => props.onCancel()}
+        onKeyDown={onKeyDown}
+        class="flex-1 min-w-0 ml-1.5 px-1.5 py-0.5 font-sans text-caption bg-surface-2 border border-hairline-2 rounded-sm focus-ring outline-none"
+        aria-label="Rename"
+        data-testid="rename-input"
+      />
+    </div>
   );
 }
 
 /* ─── Inline new-folder row ─── */
 
-function NewFolderRow(props: { onCommit: (value: string) => void; onCancel: () => void }) {
+function NewFolderRow(props: {
+  depth: number;
+  onCommit: (value: string) => void;
+  onCancel: () => void;
+}) {
   let inputRef: HTMLInputElement | undefined;
   const [value, setValue] = createSignal("untitled");
   // Guards against double-firing: when Enter or Escape unmounts the input,
@@ -1455,8 +1488,10 @@ function NewFolderRow(props: { onCommit: (value: string) => void; onCancel: () =
   }
 
   return (
-    <div class="group flex items-center gap-1 py-[5px] pl-2 pr-1">
-      <span class="i-iconoir-folder w-3 h-3 text-fg-tertiary shrink-0" aria-hidden="true" />
+    <div class="flex items-center pl-1 pr-1">
+      <TreeIndent depth={props.depth} />
+      <span class="shrink-0 w-3" aria-hidden="true" />
+      <span class="i-iconoir-folder icon-xs text-fg-tertiary ml-1.5" aria-hidden="true" />
       <input
         ref={(el) => {
           inputRef = el;
@@ -1469,7 +1504,7 @@ function NewFolderRow(props: { onCommit: (value: string) => void; onCancel: () =
         onInput={(e) => setValue(e.currentTarget.value)}
         onBlur={() => commit()}
         onKeyDown={onKeyDown}
-        class="flex-1 mr-1 font-sans text-[12.5px] bg-surface-2 border border-hairline-2 rounded-sm focus-ring outline-none px-1 py-0.5"
+        class="flex-1 min-w-0 mx-1.5 font-sans text-[12.5px] bg-surface-2 border border-hairline-2 rounded-sm focus-ring outline-none px-1 py-0.5"
         aria-label="New folder name"
         data-testid="new-folder-input"
       />

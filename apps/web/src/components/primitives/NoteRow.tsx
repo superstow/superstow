@@ -1,32 +1,41 @@
 import { type JSX, splitProps } from "solid-js";
+import { TreeIndent } from "./TreeIndent";
 
 type NoteRowProps = {
   active?: boolean;
+  /** Nesting level (0 = top). Drives the indent rail + guides. Defaults to 0. */
+  depth?: number;
   class?: string;
   children?: JSX.Element;
 } & Omit<JSX.ButtonHTMLAttributes<HTMLButtonElement>, "class" | "children">;
 
+/**
+ * A file row in the explorer tree: the indent rail (with guides) + a
+ * chevron-width spacer (so the icon aligns under sibling folders' icons) + the
+ * children (icon + name). Whitespace-nowrap, never truncated — long names scroll
+ * horizontally with the tree. The active (open) note gets a full-row highlight.
+ */
 export function NoteRow(props: NoteRowProps) {
-  const [local, rest] = splitProps(props, ["active", "class", "children"]);
+  const [local, rest] = splitProps(props, ["active", "depth", "class", "children"]);
   return (
     <button
       type="button"
       data-active={local.active ? "" : undefined}
-      style={{
-        "border-left": `2px solid ${local.active ? "var(--color-accent)" : "transparent"}`,
-      }}
       class={[
-        "flex items-center gap-2 py-[5px] pl-[26px] pr-3 text-[12.5px] cursor-pointer w-full text-left transition-colors duration-fast ease-mondview focus-ring border-r-0 border-t-0 border-b-0",
+        "flex items-center gap-1.5 h-[24px] w-full pl-1 pr-3 text-[13px] cursor-pointer text-left whitespace-nowrap transition-colors duration-fast ease-mondview focus-ring border-none",
         local.active
-          ? "bg-accent-soft-2 text-fg"
-          : "bg-transparent text-fg-secondary hover:bg-[rgba(234,236,238,0.03)] hover:text-fg",
+          ? "bg-[rgba(255,255,255,0.08)] text-fg"
+          : "bg-transparent text-fg-secondary hover:bg-[rgba(255,255,255,0.04)] hover:text-fg",
         local.class ?? "",
       ]
         .filter(Boolean)
         .join(" ")}
       {...rest}
     >
-      <span class="overflow-hidden text-ellipsis whitespace-nowrap flex-1">{local.children}</span>
+      <TreeIndent depth={local.depth ?? 0} />
+      {/* Chevron-width spacer: aligns the file icon under sibling folder icons. */}
+      <span class="shrink-0 w-3" aria-hidden="true" />
+      {local.children}
     </button>
   );
 }

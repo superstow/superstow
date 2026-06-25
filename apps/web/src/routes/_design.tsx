@@ -700,13 +700,13 @@ function DesignPage() {
       >
         <div class="flex flex-wrap gap-3">
           <div class="bg-sidebar py-2 w-[280px] rounded-md border border-hairline-3">
-            <TypeGroup name="Decisions" count={36} open>
+            <TypeGroup name="Decisions" open>
               <NoteRow active>035 — unocss for styling</NoteRow>
               <NoteRow>034 — styling and icon system</NoteRow>
             </TypeGroup>
           </div>
           <div class="bg-sidebar py-2 w-[280px] rounded-md border border-hairline-3">
-            <TypeGroup name="Projects" count={4} />
+            <TypeGroup name="Projects" />
           </div>
         </div>
         <span class="spec-cap mt-2">expanded · with active child · collapsed</span>
