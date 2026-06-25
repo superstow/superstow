@@ -202,6 +202,52 @@ async fn login_with_correct_hash_mints_new_session() {
 }
 
 #[tokio::test]
+async fn login_remember_false_yields_a_shorter_session() {
+    let app = build_app().await;
+    let (account_id, _) = signup_and_get_token(&app).await;
+
+    let long_body = Body::from(
+        json!({"account_id": account_id, "passphrase_hash": FAKE_HASH, "remember": true})
+            .to_string(),
+    );
+    let long_res = app
+        .clone()
+        .oneshot(req_with_addr(Method::POST, "/api/v1/auth/login", long_body))
+        .await
+        .unwrap();
+    assert_eq!(long_res.status(), StatusCode::OK);
+    let long = read_json(long_res.into_body()).await["session"]["expires_at"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let short_body = Body::from(
+        json!({"account_id": account_id, "passphrase_hash": FAKE_HASH, "remember": false})
+            .to_string(),
+    );
+    let short_res = app
+        .clone()
+        .oneshot(req_with_addr(
+            Method::POST,
+            "/api/v1/auth/login",
+            short_body,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(short_res.status(), StatusCode::OK);
+    let short = read_json(short_res.into_body()).await["session"]["expires_at"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // RFC3339 strings sort chronologically: the unremembered session expires first.
+    assert!(
+        short < long,
+        "remember=false should expire before remember=true ({short} vs {long})"
+    );
+}
+
+#[tokio::test]
 async fn login_with_wrong_hash_returns_401() {
     let app = build_app().await;
     let (account_id, _) = signup_and_get_token(&app).await;

@@ -1,7 +1,8 @@
-import { Show } from "solid-js";
-import { Button } from "@/components/primitives/Button";
+import { createSignal, Show } from "solid-js";
+import { AuthPassphraseRow } from "@/components/auth/AuthPassphraseRow";
+import { EncryptionCue } from "@/components/auth/EncryptionCue";
 import { Input } from "@/components/primitives/Input";
-import { PassphraseInput } from "@/components/primitives/PassphraseInput";
+import { Toggle } from "@/components/primitives/Toggle";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { KdfParams } from "@/lib/api/types";
@@ -42,6 +43,9 @@ function errorCopy(code: string | null): string {
 export function LoginForm(props: Props) {
   const controller = createLoginState();
   const { state, setAccount, setPassphrase, beginSubmit, failWith, canSubmit } = controller;
+  // "stay signed in on this device" — maps to session-cookie duration, not the
+  // key. Default on. Even when on, a reload re-locks (the key is memory-only).
+  const [remember, setRemember] = createSignal(true);
 
   async function onSubmit(e: Event) {
     e.preventDefault();
@@ -86,6 +90,7 @@ export function LoginForm(props: Props) {
       const response = await api.auth.login({
         account_id: accountId,
         passphrase_hash: hash,
+        remember: remember(),
       });
       setBearer(response.bearer_token);
       setAccountId(accountId);
@@ -101,46 +106,42 @@ export function LoginForm(props: Props) {
   }
 
   return (
-    <form class="flex flex-col gap-8" onSubmit={onSubmit} noValidate>
-      <header class="flex flex-col gap-2">
-        <h2 class="font-serif text-h2 text-fg">Sign in</h2>
-        <p class="text-body text-fg-secondary leading-relaxed">
-          Enter the account number from your recovery card and the passphrase you chose at signup.
-        </p>
-      </header>
+    <form class="flex flex-col gap-7" onSubmit={onSubmit} noValidate aria-label="Sign in">
+      <div class="flex flex-col gap-6">
+        <Input
+          underline
+          mono
+          id="login-account"
+          type="text"
+          aria-label="Account number"
+          class="text-[15px] tracking-[0.06em]"
+          value={state.accountInput}
+          onInput={(e) => setAccount((e.currentTarget as HTMLInputElement).value)}
+          autocapitalize="off"
+          autocomplete="username"
+          spellcheck={false}
+          invalid={state.errorCode === "invalid_input"}
+          placeholder="account number"
+          disabled={state.status === "submitting"}
+        />
 
-      <div class="flex flex-col gap-5">
-        <div class="flex flex-col gap-2">
-          <label for="login-account" class="eyebrow-label">
-            Account number
-          </label>
-          <Input
-            id="login-account"
-            type="text"
-            class="font-mono"
-            value={state.accountInput}
-            onInput={(e) => setAccount((e.currentTarget as HTMLInputElement).value)}
-            autocapitalize="off"
-            autocomplete="username"
-            spellcheck={false}
-            invalid={state.errorCode === "invalid_input"}
-            placeholder="ACRN-XXXX-XXXX-XXXX-XXXX"
-            disabled={state.status === "submitting"}
-          />
-        </div>
+        <AuthPassphraseRow
+          id="login-passphrase"
+          value={state.passphrase}
+          onValue={setPassphrase}
+          invalid={state.status === "error"}
+          disabled={state.status === "submitting"}
+          submitLabel="Sign in"
+        />
+      </div>
 
-        <div class="flex flex-col gap-2">
-          <label for="login-passphrase" class="eyebrow-label">
-            Passphrase
-          </label>
-          <PassphraseInput
-            id="login-passphrase"
-            value={state.passphrase}
-            onValue={setPassphrase}
-            autocomplete="current-password"
-            disabled={state.status === "submitting"}
-          />
-        </div>
+      <div class="flex items-center justify-between gap-4 px-0.5">
+        <span class="font-sans text-[13px] text-fg-tertiary">stay signed in on this device</span>
+        <Toggle
+          checked={remember()}
+          onChange={setRemember}
+          ariaLabel="Stay signed in on this device"
+        />
       </div>
 
       <Show when={state.status === "error"}>
@@ -160,9 +161,7 @@ export function LoginForm(props: Props) {
         </p>
       </Show>
 
-      <Button variant="primary" size="lg" class="w-full" type="submit" disabled={!canSubmit()}>
-        {state.status === "submitting" ? "Signing in…" : "Sign in"}
-      </Button>
+      <EncryptionCue />
     </form>
   );
 }

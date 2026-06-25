@@ -75,6 +75,12 @@ export type AuthLoginParamsResponse = {
 export type AuthLoginRequest = {
   readonly account_id: string;
   readonly passphrase_hash: string;
+  /**
+   * "Stay signed in on this device" — a long session when true, a short one
+   * when false. Maps to session-cookie duration only, never the content key.
+   * Omitted defaults to true (server-side), preserving the prior behaviour.
+   */
+  readonly remember?: boolean;
 };
 
 export type AuthLoginResponse = {

@@ -153,7 +153,7 @@ function publicAccount(session: MockSession): Account {
   return rest;
 }
 
-function mintSession(accountId: string, userAgent: string | null) {
+function mintSession(accountId: string, userAgent: string | null, expiresAt: string | null = null) {
   const createdAt = now();
   const sessionId = newId("sess");
   const token = newId("tok");
@@ -164,11 +164,18 @@ function mintSession(accountId: string, userAgent: string | null) {
     last_seen_at: createdAt,
     user_agent: userAgent,
     is_current: true,
+    expires_at: expiresAt,
     bearer_token: token,
   };
   store.sessions.set(sessionId, record);
   store.tokenIndex.set(token, sessionId);
   return { record, token };
+}
+
+/** Session lifetime: long when "stay signed in", short otherwise. */
+function sessionExpiry(remember: boolean): string {
+  const days = remember ? 90 : 1;
+  return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
 }
 
 /* ─────────────────────── Auth ─────────────────────── */
@@ -232,6 +239,7 @@ async function handleAuthLogin(req: Request): Promise<Response> {
   const { record: sessionRecord, token } = mintSession(
     account.account_id,
     req.headers.get("user-agent"),
+    sessionExpiry(body.remember !== false),
   );
 
   const { passphrase_hash: _h, kdf_params: _k, ...accountPublic } = accountSnapshot;

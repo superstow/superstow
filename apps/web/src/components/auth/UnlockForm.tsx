@@ -1,6 +1,6 @@
 import { createEffect, createResource, createSignal, Show } from "solid-js";
-import { Button } from "@/components/primitives/Button";
-import { PassphraseInput } from "@/components/primitives/PassphraseInput";
+import { AuthPassphraseRow } from "@/components/auth/AuthPassphraseRow";
+import { EncryptionCue } from "@/components/auth/EncryptionCue";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { computePassphraseHash, deriveContentKey, setContentKey } from "@/lib/crypto";
@@ -92,40 +92,32 @@ export function UnlockForm(props: Props) {
   }
 
   return (
-    <form class="flex flex-col gap-8" onSubmit={onSubmit} noValidate>
-      <header class="flex flex-col gap-2">
-        <h2 class="font-serif text-h2 text-fg">Locked</h2>
-        <p class="text-body text-fg-secondary leading-relaxed">
-          You're still signed in, but your encryption key was cleared when the page reloaded — it
-          only ever lives in this tab's memory. Enter your passphrase to unlock and keep working.
-        </p>
-      </header>
-
-      <div class="flex flex-col gap-5">
-        <Show when={acct()}>
-          {(current) => (
-            <div class="flex flex-col gap-2">
-              <span class="eyebrow-label">Account</span>
-              <span class="font-mono text-ui text-fg-secondary">
+    <form class="flex flex-col gap-7" onSubmit={onSubmit} noValidate aria-label="Unlock">
+      <div class="flex flex-col gap-3">
+        <div class="flex items-baseline justify-between gap-4">
+          <span class="eyebrow-label">Locked</span>
+          <Show when={acct()}>
+            {(current) => (
+              <span class="font-mono text-[12px] text-fg-tertiary tabular-nums">
                 {accountSuffix(current().account_id)}
               </span>
-            </div>
-          )}
-        </Show>
-
-        <div class="flex flex-col gap-2">
-          <label for="unlock-passphrase" class="eyebrow-label">
-            Passphrase
-          </label>
-          <PassphraseInput
-            id="unlock-passphrase"
-            value={passphrase()}
-            onValue={setPassphrase}
-            autocomplete="current-password"
-            disabled={submitting() || account.loading}
-          />
+            )}
+          </Show>
         </div>
+        <p class="font-sans text-caption text-fg-tertiary leading-relaxed max-w-[340px]">
+          Your key was cleared when the page reloaded — it only lives in this tab's memory. Enter
+          your passphrase to unlock.
+        </p>
       </div>
+
+      <AuthPassphraseRow
+        id="unlock-passphrase"
+        value={passphrase()}
+        onValue={setPassphrase}
+        invalid={!!errorCode()}
+        disabled={submitting() || account.loading}
+        submitLabel="Unlock"
+      />
 
       <Show when={errorCode()}>
         <p class="font-sans text-caption text-danger" role="alert">
@@ -133,14 +125,15 @@ export function UnlockForm(props: Props) {
         </p>
       </Show>
 
-      <div class="flex flex-col gap-3">
-        <Button variant="primary" size="lg" class="w-full" type="submit" disabled={!canSubmit()}>
-          {submitting() ? "Unlocking…" : "Unlock"}
-        </Button>
-        <Button variant="link" type="button" onClick={() => props.onSignOut()}>
-          Sign out instead
-        </Button>
-      </div>
+      <button
+        type="button"
+        onClick={() => props.onSignOut()}
+        class="self-start font-sans text-[13px] text-fg-tertiary hover:text-fg transition-colors duration-fast ease-mondview bg-transparent border-none cursor-pointer p-0 focus-ring rounded-sm"
+      >
+        Sign out instead
+      </button>
+
+      <EncryptionCue />
     </form>
   );
 }

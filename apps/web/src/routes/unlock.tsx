@@ -1,5 +1,5 @@
 import { useNavigate, useSearchParams } from "@solidjs/router";
-import { AuthCardLayout } from "@/components/auth/AuthCardLayout";
+import { AuthFrame } from "@/components/auth/AuthFrame";
 import { UnlockForm } from "@/components/auth/UnlockForm";
 import { endSession } from "@/lib/session";
 
@@ -29,7 +29,7 @@ export default function UnlockRoute() {
   };
 
   return (
-    <AuthCardLayout>
+    <AuthFrame>
       <UnlockForm
         onUnlocked={() => navigate(returnTo(), { replace: true })}
         onNoSession={() => navigate("/signin", { replace: true })}
@@ -38,6 +38,6 @@ export default function UnlockRoute() {
           navigate("/", { replace: true });
         }}
       />
-    </AuthCardLayout>
+    </AuthFrame>
   );
 }

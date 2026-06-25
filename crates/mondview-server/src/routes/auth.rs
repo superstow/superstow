@@ -44,6 +44,9 @@ fn session_cookie(session_id: &str) -> String {
 /// for self-hosters with stricter security policies.
 const SESSION_DURATION_DAYS_DEFAULT: i64 = 90;
 
+/// Session lifetime when "stay signed in" is off — a short, transient session.
+const SHORT_SESSION_DAYS: i64 = 1;
+
 fn session_duration_days() -> i64 {
     std::env::var("SESSION_DURATION_DAYS")
         .ok()
@@ -294,8 +297,15 @@ pub async fn login(
     };
 
     let session_id = new_session_id();
+    // "Stay signed in" maps to session lifetime: the full duration when on, a
+    // short one when off. The content key is unaffected either way.
+    let session_days = if req.remember {
+        session_duration_days()
+    } else {
+        SHORT_SESSION_DAYS
+    };
     let expires_at = Some(
-        (now_dt + time::Duration::days(session_duration_days()))
+        (now_dt + time::Duration::days(session_days))
             .format(&Rfc3339)
             .expect("Rfc3339 formatting is infallible for OffsetDateTime"),
     );

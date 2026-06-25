@@ -76,10 +76,19 @@ pub struct AuthLoginParamsResponse {
     pub kdf_params: KdfParams,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct AuthLoginRequest {
     pub account_id: String,
     pub passphrase_hash: String,
+    /// "Stay signed in on this device": a long session when true, a short one
+    /// when false. Maps to session lifetime only, never the content key.
+    /// Absent defaults to true (the prior always-long behaviour).
+    #[serde(default = "default_true")]
+    pub remember: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

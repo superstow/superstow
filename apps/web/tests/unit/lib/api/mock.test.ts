@@ -38,6 +38,24 @@ describe("mock API — auth", () => {
     expect(res.session.is_current).toBe(true);
   });
 
+  it("'stay signed in' (remember) maps to a longer session than remember=false", async () => {
+    const hash = await computePassphraseHash(SEED_PASSPHRASE, SEED_KDF_PARAMS);
+    const long = await api.auth.login({
+      account_id: SEED_ACCOUNT_NUMBER,
+      passphrase_hash: hash,
+      remember: true,
+    });
+    const short = await api.auth.login({
+      account_id: SEED_ACCOUNT_NUMBER,
+      passphrase_hash: hash,
+      remember: false,
+    });
+    const horizonDays = (iso: string | null | undefined) =>
+      (new Date(iso ?? "").getTime() - Date.now()) / (24 * 60 * 60 * 1000);
+    expect(horizonDays(long.session.expires_at)).toBeGreaterThan(30);
+    expect(horizonDays(short.session.expires_at)).toBeLessThan(2);
+  });
+
   it("rejects login with a wrong passphrase using a vague error code", async () => {
     await expect(
       api.auth.login({ account_id: SEED_ACCOUNT_NUMBER, passphrase_hash: "wrong" }),
