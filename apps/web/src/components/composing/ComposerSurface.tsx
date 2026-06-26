@@ -70,9 +70,6 @@ type Props = {
   onWrapperFormatChange: (format: WrapperFormat) => void;
   contextWindow: number;
   tokenBudgetWarnAt: number;
-  /** Right-pane toggle state, mirrored from the workspace UI. */
-  infoOpen?: boolean;
-  onShowDetails?: () => void;
   onSaved?: (snapshot: NoteSnapshot) => void;
   onEncryptError?: (code: EnvelopeErrorCode) => void;
   onConflictReload?: () => void;
@@ -362,12 +359,10 @@ export function ComposerSurface(props: Props) {
         saveState={saveState()}
         canCopy={canCopy()}
         onCopy={() => actionCommands?.copy()}
-        infoOpen={props.infoOpen}
-        onShowDetails={props.onShowDetails}
       />
 
       <div class="flex-1 min-h-0 overflow-y-auto px-8 pt-2 pb-12">
-        <div class="mx-auto w-full max-w-[760px] bg-paper border border-hairline-2 rounded-lg shadow-paper px-12 pt-12 pb-20">
+        <div class="mx-auto w-full max-w-[760px] px-12 pt-12 pb-20">
           <Show when={saveState() === "conflict"}>
             <Card elevation="flat" tone="danger" padding="sm" class="mb-6">
               <div class="flex items-start gap-3">

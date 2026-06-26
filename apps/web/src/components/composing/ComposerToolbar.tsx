@@ -27,9 +27,6 @@ type Props = {
   /** Whether there's anything to copy (gates the CTA). */
   canCopy: boolean;
   onCopy: () => void;
-  /** Re-open the right pane when it's collapsed. */
-  infoOpen?: boolean;
-  onShowDetails?: () => void;
 };
 
 // Achromatic until over the warn threshold, then the one reserved colour
@@ -132,18 +129,6 @@ export function ComposerToolbar(props: Props) {
       <ToolbarStat>
         <SaveStatus state={props.saveState} />
       </ToolbarStat>
-
-      <Show when={props.infoOpen === false}>
-        <button
-          type="button"
-          onClick={props.onShowDetails}
-          aria-label="Show details"
-          title="Show details"
-          class="inline-flex p-[6px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
-        >
-          <span aria-hidden="true" class="i-iconoir-sidebar-expand icon-sm" />
-        </button>
-      </Show>
 
       <ToolbarCta
         onClick={() => props.onCopy()}

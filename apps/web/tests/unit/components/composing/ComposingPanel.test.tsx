@@ -10,15 +10,18 @@ import { adForSnapshot, encryptEnvelope, setContentKey } from "@/lib/crypto";
 import { _resetNotesStoreForTests, refetchNotes } from "@/lib/notes/store";
 import { clearBearer } from "@/lib/session";
 
-/** A workspace-ui stub with the right pane open so the Composer pane is live. */
+/** A workspace-ui stub with the right pane open + a real mount node, so the
+ *  Composer pane (portaled into the shell's right drawer) renders. */
 function workspaceUi(): WorkspaceUi {
+  const mount = document.createElement("div");
+  document.body.appendChild(mount);
   return {
     collapsed: () => false,
     toggleSidebar: () => {},
     infoOpen: () => true,
     toggleInfo: () => {},
     setInfoOpen: () => {},
-    rightDrawerMount: () => undefined,
+    rightDrawerMount: () => mount,
     hasFrontmatter: () => false,
     setHasFrontmatter: () => {},
   };

@@ -1,4 +1,14 @@
-import { createMemo, createResource, createSignal, Match, onMount, Show, Switch } from "solid-js";
+import {
+  createMemo,
+  createResource,
+  createSignal,
+  Match,
+  onCleanup,
+  onMount,
+  Show,
+  Switch,
+} from "solid-js";
+import { Portal } from "solid-js/web";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Card } from "@/components/primitives/Card";
@@ -105,6 +115,12 @@ export function ComposingPanel(props: Props) {
     enableNotesOnClient();
     if (!getContentKey()) props.onUnauthorized?.();
   });
+
+  // The composer settings live in the shell's right peel drawer, like the note
+  // editor's frontmatter — so the peel spine + keyboard shortcut open it and no
+  // in-toolbar toggle is needed.
+  onMount(() => ui?.setHasFrontmatter(true));
+  onCleanup(() => ui?.setHasFrontmatter(false));
 
   const view = createMemo<View>(() => {
     const res = store.resource;
@@ -309,8 +325,6 @@ export function ComposingPanel(props: Props) {
                   onWrapperFormatChange={changeWrapperFormat}
                   contextWindow={composerSettings()?.contextWindow ?? 0}
                   tokenBudgetWarnAt={composerSettings()?.tokenBudgetWarnAt ?? 80}
-                  infoOpen={ui?.infoOpen()}
-                  onShowDetails={() => ui?.setInfoOpen(true)}
                   onSaved={setLiveSnapshot}
                   onEncryptError={setEncryptError}
                   onConflictReload={() => {
@@ -325,30 +339,32 @@ export function ComposingPanel(props: Props) {
         </Switch>
       </div>
 
-      {/* Right details pane — width-collapse mirrors the note reader. */}
-      <div
-        class="overflow-hidden shrink-0 transition-[width] duration-slow ease-mondview"
-        style={{ width: ui?.infoOpen() ? "var(--info-width)" : "0px" }}
-        inert={ui?.infoOpen() ? undefined : true}
-      >
-        <Show when={readyMeta()}>
-          {(meta) => (
-            <ComposerRightPane
-              targetModel={readTargetModel(meta().frontmatter)}
-              wrapperFormat={wrapperFormat()}
-              contextWindow={composerSettings()?.contextWindow ?? 0}
-              tokenBudgetWarnAt={composerSettings()?.tokenBudgetWarnAt ?? 80}
-              tags={composerSettings()?.tags ?? []}
-              onWrapperFormatChange={changeWrapperFormat}
-              onTargetModelChange={changeTargetModel}
-              onContextWindowChange={changeContextWindow}
-              onWarnAtChange={changeWarnAt}
-              onTagsChange={changeTags}
-              onClose={() => ui?.setInfoOpen(false)}
-            />
-          )}
-        </Show>
-      </div>
+      {/* Composer settings live in the shell's right peel drawer (the shell owns
+          the peel animation + spine), so we portal the pane in like the note
+          editor's frontmatter — keeping it in this surface's reactive scope. */}
+      <Show when={ui?.rightDrawerMount()}>
+        {(mount) => (
+          <Portal mount={mount()}>
+            <Show when={readyMeta()}>
+              {(meta) => (
+                <ComposerRightPane
+                  targetModel={readTargetModel(meta().frontmatter)}
+                  wrapperFormat={wrapperFormat()}
+                  contextWindow={composerSettings()?.contextWindow ?? 0}
+                  tokenBudgetWarnAt={composerSettings()?.tokenBudgetWarnAt ?? 80}
+                  tags={composerSettings()?.tags ?? []}
+                  onWrapperFormatChange={changeWrapperFormat}
+                  onTargetModelChange={changeTargetModel}
+                  onContextWindowChange={changeContextWindow}
+                  onWarnAtChange={changeWarnAt}
+                  onTagsChange={changeTags}
+                  onClose={() => ui?.setInfoOpen(false)}
+                />
+              )}
+            </Show>
+          </Portal>
+        )}
+      </Show>
     </div>
   );
 }
