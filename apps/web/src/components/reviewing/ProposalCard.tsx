@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import { Badge, type BadgeTone } from "@/components/primitives/Badge";
+import { Badge } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
@@ -42,13 +42,6 @@ const BADGE_LABEL: Record<DecryptedProposal["badge"], string> = {
   "auto-accepted": "auto-accepted (trusted folder)",
 };
 
-const BADGE_TONE: Record<DecryptedProposal["badge"], BadgeTone> = {
-  new: "accent",
-  edit: "default",
-  delete: "danger",
-  "auto-accepted": "success",
-};
-
 export function ProposalCard(props: Props) {
   function onCardClick(event: MouseEvent) {
     if (!event.shiftKey) return;
@@ -76,9 +69,8 @@ export function ProposalCard(props: Props) {
       onClick={onCardClick}
     >
       <div class="flex items-center justify-between gap-3">
-        <Badge tone={BADGE_TONE[props.item.badge]} data-badge={props.item.badge}>
-          {BADGE_LABEL[props.item.badge]}
-        </Badge>
+        {/* Kind badges are mono — the label carries the meaning, not colour. */}
+        <Badge data-badge={props.item.badge}>{BADGE_LABEL[props.item.badge]}</Badge>
         <span
           class="font-sans text-caption text-fg-tertiary tabular-nums"
           title={shortDate(props.item.proposal.created_at)}

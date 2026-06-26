@@ -1,10 +1,14 @@
 import { For, type JSX, Show, splitProps } from "solid-js";
 
-// Shared control chrome — transparent surface, hairline border, mono 12px,
-// 30px tall. Used by both FormSelect modes so the display twin and the
-// functional editor can't drift.
-const FORM_CONTROL_CLASS =
-  "w-full bg-transparent border border-hairline-2 rounded-sm text-fg font-mono text-[12px] px-[9px] h-[30px]";
+// Shared control chrome — transparent surface, mono 12px, 30px tall. The border
+// is variant-driven: the default `bordered` look (hairline box) or the `bare`
+// look (de-bordered label+value with a bottom hairline only on focus, per the
+// editor frontmatter). Both light their hairline on focus, never accent.
+const CONTROL_BORDER_BORDERED =
+  "border border-hairline-2 rounded-sm px-[9px] focus:border-hairline-1";
+const CONTROL_BORDER_BARE =
+  "border-0 border-b border-transparent rounded-none px-0 focus:border-hairline-1";
+const controlBorder = (bare?: boolean) => (bare ? CONTROL_BORDER_BARE : CONTROL_BORDER_BORDERED);
 
 // ─── FormRow ──────────────────────────────────────────────────────────────────
 
@@ -47,6 +51,8 @@ type FormSelectProps = {
    *  native `<select>`; otherwise it renders display-only (showcase use). */
   options?: ReadonlyArray<FormSelectOption>;
   onChange?: (value: string) => void;
+  /** De-bordered (label+value, hairline on focus only). */
+  bare?: boolean;
   class?: string;
   "data-testid"?: string;
 };
@@ -65,7 +71,7 @@ export function FormSelect(props: FormSelectProps) {
       when={props.options && props.onChange}
       fallback={
         <div
-          class={`${FORM_CONTROL_CLASS} flex items-center justify-between cursor-pointer ${props.class ?? ""}`}
+          class={`w-full bg-transparent text-fg font-mono text-[12px] h-[30px] ${controlBorder(props.bare)} flex items-center justify-between cursor-pointer ${props.class ?? ""}`}
         >
           <span>{props.value}</span>
           <span
@@ -79,7 +85,7 @@ export function FormSelect(props: FormSelectProps) {
         <select
           value={props.value}
           onChange={(e) => props.onChange?.(e.currentTarget.value)}
-          class={`${FORM_CONTROL_CLASS} appearance-none pr-7 cursor-pointer outline-none focus:border-accent transition-colors duration-fast ease-mondview ${props.class ?? ""}`}
+          class={`w-full bg-transparent text-fg font-mono text-[12px] h-[30px] ${controlBorder(props.bare)} appearance-none pr-7 cursor-pointer outline-none transition-colors duration-fast ease-mondview ${props.class ?? ""}`}
           data-testid={props["data-testid"]}
         >
           <For each={props.options}>
@@ -100,16 +106,19 @@ export function FormSelect(props: FormSelectProps) {
 type FormInputProps = {
   mono?: boolean;
   locked?: boolean;
+  /** De-bordered (label+value, hairline on focus only). */
+  bare?: boolean;
   class?: string;
 } & Omit<JSX.InputHTMLAttributes<HTMLInputElement>, "class">;
 
 export function FormInput(props: FormInputProps) {
-  const [local, rest] = splitProps(props, ["mono", "locked", "class", "readOnly"]);
+  const [local, rest] = splitProps(props, ["mono", "locked", "bare", "class", "readOnly"]);
   return (
     <input
       {...rest}
       class={[
-        "w-full bg-transparent border border-hairline-2 rounded-sm text-fg font-sans text-[13px] px-[9px] h-[30px] transition-colors duration-fast ease-mondview focus:outline-none focus:border-accent",
+        "w-full bg-transparent text-fg font-sans text-[13px] h-[30px] transition-colors duration-fast ease-mondview focus:outline-none",
+        controlBorder(local.bare),
         local.mono ? "font-mono text-[12px]" : "",
         local.locked ? "text-fg-tertiary cursor-not-allowed" : "",
         local.class ?? "",

@@ -32,10 +32,12 @@ type Props = {
   onShowDetails?: () => void;
 };
 
+// Achromatic until over the warn threshold, then the one reserved colour
+// (--warn amber). The over-budget meter is the only colour on this surface.
 const BUDGET_COLOR: Record<BudgetState, string> = {
   neutral: "text-fg-tertiary",
-  warm: "text-accent",
-  danger: "text-danger",
+  warm: "text-warning",
+  danger: "text-warning",
 };
 
 /**
@@ -57,6 +59,13 @@ export function ComposerToolbar(props: Props) {
     // legible without a misleading "0%".
     const shown = pct < 10 ? pct.toFixed(1) : String(Math.round(pct));
     return `· ${shown}% of ${formatContextWindow(w)}`;
+  });
+
+  // Fill fraction for the meter bar (0–100, clamped). Null when no window set.
+  const pctValue = createMemo(() => {
+    const w = props.contextWindow;
+    if (!w || w <= 0) return null;
+    return Math.min(100, (props.tokens / w) * 100);
   });
 
   const budgetStatusText = createMemo(() => {
@@ -100,6 +109,20 @@ export function ComposerToolbar(props: Props) {
           </Show>
         </span>
       </ToolbarStat>
+      <Show when={pctValue() != null}>
+        {/* Budget meter: achromatic fill until over the warn threshold, then --warn. */}
+        <span
+          class="inline-block w-[56px] h-[3px] bg-[rgba(255,255,255,0.1)] overflow-hidden"
+          aria-hidden="true"
+          data-testid="composer-budget-meter"
+          data-budget-state={budgetState()}
+        >
+          <span
+            class={`block h-full ${budgetState() === "neutral" ? "bg-[rgba(255,255,255,0.45)]" : "bg-warning"}`}
+            style={{ width: `${pctValue() ?? 0}%` }}
+          />
+        </span>
+      </Show>
       <Show when={pctLabel()}>
         {(label) => <ToolbarStat class="text-fg-tertiary">{label()}</ToolbarStat>}
       </Show>

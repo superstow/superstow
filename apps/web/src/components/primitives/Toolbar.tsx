@@ -87,11 +87,8 @@ type ToolbarSegProps = {
 };
 
 export function ToolbarSeg(props: ToolbarSegProps) {
-  return (
-    <div class={`inline-flex border border-hairline-2 rounded-sm p-[2px] ${props.class ?? ""}`}>
-      {props.children}
-    </div>
-  );
+  // Weight, not chrome: inline toggles with no box; the active one is underlined.
+  return <div class={`inline-flex items-center gap-1 ${props.class ?? ""}`}>{props.children}</div>;
 }
 
 type ToolbarSegOptProps = {
@@ -108,8 +105,10 @@ export function ToolbarSegOpt(props: ToolbarSegOptProps) {
       aria-pressed={local.active}
       data-active={local.active ? "" : undefined}
       class={[
-        "bg-transparent border-none font-mono text-[10.5px] px-[9px] py-[3px] rounded-[3px] tracking-[0.04em] uppercase cursor-pointer transition-colors duration-[100ms] focus-ring",
-        local.active ? "bg-accent-soft text-accent" : "text-fg-secondary hover:text-fg",
+        "bg-transparent border-none font-mono text-[10.5px] px-1 py-[3px] tracking-[0.04em] uppercase cursor-pointer transition-colors duration-[100ms] focus-ring",
+        local.active
+          ? "text-fg shadow-[inset_0_-1px_0_rgba(255,255,255,0.5)]"
+          : "text-fg-tertiary hover:text-fg",
         local.class ?? "",
       ]
         .filter(Boolean)

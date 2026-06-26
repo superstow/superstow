@@ -128,6 +128,7 @@ export function FieldControl(props: {
         when={isSelect()}
         fallback={
           <FormInput
+            bare
             type={inputTypeFor(props.field.kind)}
             mono={props.field.kind === "date" || props.field.kind === "datetime"}
             value={display()}
@@ -138,6 +139,7 @@ export function FieldControl(props: {
         }
       >
         <FormSelect
+          bare
           value={display()}
           options={selectOptions()}
           onChange={(v) => props.onChange(coerceFieldValue(props.field, v))}
@@ -193,7 +195,7 @@ function MultiRefControl(props: {
           <For each={selected()}>
             {(id) => (
               <span
-                class="inline-flex items-center gap-[5px] py-[2px] pl-[7px] pr-[4px] rounded-[3px] bg-surface border border-hairline-2 font-mono text-[11px]"
+                class="inline-flex items-center gap-[5px] py-[2px] pl-[7px] pr-[4px] bg-surface border border-hairline-2 font-mono text-[11px]"
                 classList={{ "text-fg-secondary": isKnown(id), "text-warning": !isKnown(id) }}
                 data-testid={`field-${props.field.key}-chip`}
               >
@@ -210,6 +212,7 @@ function MultiRefControl(props: {
         </div>
       </Show>
       <FormSelect
+        bare
         value=""
         options={addOptions()}
         onChange={add}

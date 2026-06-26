@@ -11,8 +11,9 @@ type Props = {
 
 /**
  * Read-only "Changes" view for an edit proposal: the proposed body rendered as
- * track-changes suggestion marks — additions accent-underlined, deletions
- * struck through in a muted danger tone. Whitespace (including newlines) is
+ * track-changes suggestion marks — additions bright + underlined, deletions
+ * faint + struck through. The diff is monochrome: it reads by text decoration
+ * and weight, never colour (no red/green). Whitespace (including newlines) is
  * preserved via `pre-wrap` so the prose structure reads naturally rather than
  * as a `+`/`-` line diff. Editing happens in the Result view (the real editor);
  * this surface is for reading what the proposal changes.
@@ -34,13 +35,16 @@ export function SuggestionView(props: Props) {
                   <Show
                     when={seg.kind === "added"}
                     fallback={
-                      <span class="text-danger line-through decoration-1" data-diff="removed">
+                      <span
+                        class="text-fg-tertiary line-through decoration-[rgba(255,255,255,0.32)]"
+                        data-diff="removed"
+                      >
                         {seg.text}
                       </span>
                     }
                   >
                     <span
-                      class="bg-accent-soft text-accent-text border-b border-accent rounded-[2px]"
+                      class="text-fg underline decoration-[rgba(255,255,255,0.42)] underline-offset-[3px]"
                       data-diff="added"
                     >
                       {seg.text}

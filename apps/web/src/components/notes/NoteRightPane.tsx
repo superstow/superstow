@@ -137,12 +137,13 @@ export function NoteRightPane(props: Props) {
         when={typeOptions().length > 1}
         fallback={
           <FormRow label="type" locked>
-            <FormInput mono locked value={props.type} readOnly />
+            <FormInput bare mono locked value={props.type} readOnly />
           </FormRow>
         }
       >
         <FormRow label="type" required>
           <FormSelect
+            bare
             value={props.type}
             options={[...typeOptions()]}
             onChange={(v) => switchType(v)}
