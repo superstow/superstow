@@ -223,7 +223,7 @@ export function NoteEditor(props: Props) {
 
       {/* ── Scroll region: the document sits on a bordered paper sheet. ── */}
       <div class="flex-1 min-h-0 overflow-y-auto px-8 pt-2 pb-12">
-        <div class="mx-auto w-full max-w-[760px] px-12 pt-12 pb-20">
+        <div class="mx-auto w-full max-w-[1000px] px-12 pt-12 pb-20">
           <Show when={state() === "conflict"}>
             <Card elevation="flat" tone="danger" padding="sm" class="mb-6">
               <div class="flex items-start gap-3">

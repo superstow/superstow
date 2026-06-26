@@ -63,7 +63,7 @@ export function ReviewEditor(props: Props) {
       </div>
 
       <div class="flex-1 min-h-0 overflow-y-auto px-8 pt-2 pb-12">
-        <div class="mx-auto w-full max-w-[760px] bg-paper border border-hairline-2 rounded-lg shadow-paper px-12 pt-12 pb-20">
+        <div class="mx-auto w-full max-w-[1000px] bg-paper border border-hairline-2 rounded-lg shadow-paper px-12 pt-12 pb-20">
           <Show when={props.title}>
             <div class="mb-2">{props.title}</div>
           </Show>
