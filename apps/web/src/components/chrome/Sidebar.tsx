@@ -12,7 +12,6 @@ import {
   Show,
 } from "solid-js";
 import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
-import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { NoteRow } from "@/components/primitives/NoteRow";
 import { ReviewRow } from "@/components/primitives/ReviewRow";
@@ -100,7 +99,6 @@ type DropTarget = { folder: string | null };
  * in the header; the prominent "To review" row sits above the tree.
  */
 export function Sidebar(props: Props) {
-  const ui = useWorkspaceUi();
   const store = createNotesStore();
   const liveNotes = store.liveNotes;
   const registry = createTypeRegistry();
@@ -1010,30 +1008,6 @@ export function Sidebar(props: Props) {
           >
             <span class="i-iconoir-filter icon-sm" aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            class="inline-flex p-[5px] rounded-sm transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent hover:bg-[rgba(234,236,238,0.05)]"
-            classList={{
-              "text-fg": trashMode(),
-              "text-fg-tertiary hover:text-fg": !trashMode(),
-            }}
-            title="Trash"
-            aria-label="Trash"
-            aria-pressed={trashMode()}
-            onClick={() => setTrashMode((t) => !t)}
-            data-testid="trash-toggle"
-          >
-            <span class="i-iconoir-trash icon-sm" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            class="inline-flex p-[5px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
-            title="Collapse sidebar"
-            aria-label="Collapse sidebar"
-            onClick={() => ui?.toggleSidebar()}
-          >
-            <span class="i-iconoir-sidebar-collapse icon-sm" aria-hidden="true" />
-          </button>
         </div>
       </div>
 
@@ -1172,6 +1146,8 @@ export function Sidebar(props: Props) {
       <InstrumentStatusLine
         accountSuffix={getAccountSuffix() || "…"}
         noteCount={liveNotes().length}
+        trashActive={trashMode()}
+        onTrash={() => setTrashMode((t) => !t)}
         onSettings={() => navigate("/settings")}
         onSignOut={props.onSignOut}
       />
