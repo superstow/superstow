@@ -200,24 +200,13 @@ export function NoteEditor(props: Props) {
       {/* ── Floating formatting toolbar: sticky atop the editor, no chrome —
           transparent, no border/blur/shadow. Centered, with the save status
           and the frontmatter affordance sitting quiet on the right. ── */}
-      <div class="sticky top-0 z-[2] flex items-center px-8 pt-4 pb-2 bg-transparent">
+      <div class="sticky top-0 z-2 flex items-center px-8 pt-4 pb-2 bg-transparent">
         <span class="flex-1 min-w-0" aria-hidden="true" />
         <div class="flex items-center gap-[2px] max-w-full overflow-x-auto">
           <EditorToolbar state={editorState} commands={handle} />
         </div>
         <div class="flex-1 min-w-0 flex items-center justify-end gap-[3px]">
           <SaveStatus state={state()} />
-          <Show when={ui && !ui.infoOpen()}>
-            <button
-              type="button"
-              onClick={() => ui?.setInfoOpen(true)}
-              aria-label="Show frontmatter"
-              title="Show frontmatter"
-              class="inline-flex p-[6px] text-fg-tertiary hover:text-fg hover:bg-[rgba(255,255,255,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
-            >
-              <span aria-hidden="true" class="i-iconoir-sidebar-expand icon-sm" />
-            </button>
-          </Show>
         </div>
       </div>
 
