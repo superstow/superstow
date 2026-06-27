@@ -25,14 +25,21 @@ pub struct NoteRow {
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: Option<String>,
+    /// Agent provenance of the note's creation, set when an agent's new-note
+    /// proposal is accepted (auto-accept path). Plaintext, immutable. `None`
+    /// for human-created notes. Edits carry their own provenance on the op-log.
+    pub origin_pairing_id: Option<String>,
+    pub origin_model: Option<String>,
+    pub origin_prompt_hint: Option<String>,
 }
 
 pub async fn insert(pool: &DbPool, row: &NoteRow) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO notes \
          (note_id, account_id, type, title_ciphertext, path, frontmatter, structure, \
-          created_at, updated_at, deleted_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          created_at, updated_at, deleted_at, \
+          origin_pairing_id, origin_model, origin_prompt_hint) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.note_id)
     .bind(&row.account_id)
@@ -44,6 +51,9 @@ pub async fn insert(pool: &DbPool, row: &NoteRow) -> Result<(), DbError> {
     .bind(&row.created_at)
     .bind(&row.updated_at)
     .bind(&row.deleted_at)
+    .bind(&row.origin_pairing_id)
+    .bind(&row.origin_model)
+    .bind(&row.origin_prompt_hint)
     .execute(pool)
     .await?;
     Ok(())
@@ -607,6 +617,9 @@ pub(crate) mod tests {
             created_at: "2026-05-23T00:00:00Z".into(),
             updated_at: "2026-05-23T00:00:00Z".into(),
             deleted_at: None,
+            origin_pairing_id: None,
+            origin_model: None,
+            origin_prompt_hint: None,
         }
     }
 

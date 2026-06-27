@@ -100,6 +100,18 @@ pub struct AuthLoginResponse {
 
 /* ─────────────────────── Notes & ops ─────────────────────── */
 
+/// Agent provenance carried on a note's origin or an op — the pairing that
+/// authored it, and (optionally) the model + a one-line prompt hint. Immutable
+/// history. Plaintext, routing-visible (same posture as the proposal columns).
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentProvenance {
+    pub pairing_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_hint: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct NoteMetadata {
     pub note_id: String,
@@ -114,6 +126,10 @@ pub struct NoteMetadata {
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: Option<String>,
+    /// Agent origin, present only when the note was created by an accepted
+    /// agent proposal (auto-accept path). Immutable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<AgentProvenance>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -136,6 +152,10 @@ pub struct Op {
     pub nonce: String,
     pub associated_data: String,
     pub created_at: String,
+    /// Agent provenance, present only when the op was introduced by accepting a
+    /// proposal. Immutable, append-only history.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<AgentProvenance>,
 }
 
 /// Client may supply `note_id` and `snapshot_id` so the AD envelope can be

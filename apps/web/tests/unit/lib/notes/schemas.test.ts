@@ -92,14 +92,14 @@ describe("applyTypeChange (_legacy preservation)", () => {
       type: "reference",
       tags: ["x"],
       [LEGACY_KEY]: JSON.stringify({ old: "1" }),
-      source: "https://e.com",
+      // A field no builtin schema declares — `source` is now universal, so it
+      // would not orphan; use a genuinely-unknown field to exercise the merge.
+      archived_url: "https://e.com",
     };
-    // reference → capture keeps date-less; source is not on capture? capture has source.
-    // Switch to decision instead: source is not on decision, so it orphans.
     const result = applyTypeChange(withLegacy, SCHEMAS.decision);
     const legacy = readLegacy(result.frontmatter);
     expect(legacy.old).toBe("1"); // pre-existing legacy preserved
-    expect(legacy.source).toBe("https://e.com"); // newly orphaned merged in
+    expect(legacy.archived_url).toBe("https://e.com"); // newly orphaned merged in
   });
 });
 

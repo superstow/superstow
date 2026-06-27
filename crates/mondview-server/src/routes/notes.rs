@@ -24,8 +24,8 @@ use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::wire::{
-    NoteCreateRequest, NoteListQuery, NoteMetadata, NoteMetadataPatchRequest, NoteOpsQuery,
-    NotePatchRequest, NoteSearchQuery, NoteSnapshot, Op,
+    AgentProvenance, NoteCreateRequest, NoteListQuery, NoteMetadata, NoteMetadataPatchRequest,
+    NoteOpsQuery, NotePatchRequest, NoteSearchQuery, NoteSnapshot, Op,
 };
 
 fn now_iso() -> String {
@@ -68,6 +68,14 @@ fn note_metadata_from_row(row: &NoteRow) -> ApiResult<NoteMetadata> {
         created_at: row.created_at.clone(),
         updated_at: row.updated_at.clone(),
         deleted_at: row.deleted_at.clone(),
+        origin: row
+            .origin_pairing_id
+            .as_ref()
+            .map(|pairing_id| AgentProvenance {
+                pairing_id: pairing_id.clone(),
+                model: row.origin_model.clone(),
+                prompt_hint: row.origin_prompt_hint.clone(),
+            }),
     })
 }
 
@@ -92,6 +100,11 @@ fn op_from_row(row: &OpRow) -> Op {
         nonce: row.nonce.clone(),
         associated_data: row.associated_data.clone(),
         created_at: row.created_at.clone(),
+        provenance: row.pairing_id.as_ref().map(|pairing_id| AgentProvenance {
+            pairing_id: pairing_id.clone(),
+            model: row.model.clone(),
+            prompt_hint: row.prompt_hint.clone(),
+        }),
     }
 }
 
@@ -346,6 +359,10 @@ pub async fn create(
         created_at: now.clone(),
         updated_at: now.clone(),
         deleted_at: None,
+        // Human-created note: no agent origin.
+        origin_pairing_id: None,
+        origin_model: None,
+        origin_prompt_hint: None,
     };
     notes::insert(&state.db, &note_row).await?;
 
@@ -373,6 +390,9 @@ pub async fn create(
                 nonce: o.nonce.clone(),
                 associated_data: o.associated_data.clone(),
                 created_at: now.clone(),
+                pairing_id: None,
+                model: None,
+                prompt_hint: None,
             })
             .collect();
         ops::insert_batch(&state.db, &op_rows).await?;
@@ -454,6 +474,9 @@ pub async fn patch(
                 nonce: o.nonce.clone(),
                 associated_data: o.associated_data.clone(),
                 created_at: now.clone(),
+                pairing_id: None,
+                model: None,
+                prompt_hint: None,
             })
             .collect();
         ops::insert_batch(&state.db, &op_rows).await?;

@@ -11,9 +11,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NoteRightPane } from "@/components/notes/NoteRightPane";
 import { api } from "@/lib/api/client";
 import { install } from "@/lib/api/mock/install";
+import { SEED_BEARER_TOKEN } from "@/lib/api/mock/seed";
 import { serializeTypeDefinition } from "@/lib/notes/registry";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
-import { clearBearer } from "@/lib/session";
+import { clearBearer, setBearer } from "@/lib/session";
 
 // NoteRightPane uses useNavigate (the "Referenced by" rows), so renders need a
 // Router context.
@@ -180,5 +181,40 @@ describe("NoteRightPane (referenced by)", () => {
       timeout: 3000,
     });
     expect(screen.queryByTestId("referenced-by")).not.toBeInTheDocument();
+  });
+
+  it("shows a read-only origin line resolved to the pairing label", async () => {
+    // Authenticated so the pane's pairings lookup resolves the label.
+    setBearer(SEED_BEARER_TOKEN);
+    renderPane(() => (
+      <NoteRightPane
+        type="capture"
+        frontmatter={{}}
+        noteId="note-x"
+        origin={{ pairing_id: "pair-001", model: "claude-opus-4.8", prompt_hint: "scaffolded it" }}
+        onChange={() => {}}
+        onClose={() => {}}
+      />
+    ));
+    // The pairing id resolves async to its human label, not the raw id.
+    await waitFor(() =>
+      expect(screen.getByTestId("note-origin").textContent).toContain("Claude Code (dev)"),
+    );
+    const section = screen.getByTestId("note-origin");
+    expect(section.textContent).toContain("claude-opus-4.8");
+    expect(section.textContent).toContain("scaffolded it");
+  });
+
+  it("renders no origin line when the note has no provenance", () => {
+    renderPane(() => (
+      <NoteRightPane
+        type="capture"
+        frontmatter={{}}
+        noteId="note-y"
+        onChange={() => {}}
+        onClose={() => {}}
+      />
+    ));
+    expect(screen.queryByTestId("note-origin")).not.toBeInTheDocument();
   });
 });

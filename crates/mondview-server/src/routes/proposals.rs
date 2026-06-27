@@ -227,10 +227,16 @@ pub async fn accept(
             .with_details(serde_json::to_value(&details)?));
         }
 
-        // Apply edited_ops if any.
+        // Apply edited_ops if any. The accepted ops carry the proposal's agent
+        // provenance so the authorship persists as immutable note history.
         if let Some(ops_input) = &req.edited_ops {
             if !ops_input.is_empty() {
-                let op_rows = build_op_rows(ops_input, note_id, &ctx.account_id, &now);
+                let prov = OpProvenance {
+                    pairing_id: Some(proposal.pairing_id.as_str()),
+                    model: proposal.model.as_deref(),
+                    prompt_hint: proposal.prompt_hint.as_deref(),
+                };
+                let op_rows = build_op_rows(ops_input, note_id, &ctx.account_id, &now, &prov);
                 ops::insert_batch(&state.db, &op_rows).await?;
                 notes::touch_updated_at(&state.db, note_id, &ctx.account_id, &now).await?;
             }
@@ -490,7 +496,21 @@ pub async fn undo(
     Ok(Json(proposal_from_row(&updated)))
 }
 
-fn build_op_rows(inputs: &[OpInput], note_id: &str, account_id: &str, at: &str) -> Vec<OpRow> {
+/// Provenance stamped onto each accepted op — the agent origin carried over
+/// from the proposal so it survives as immutable note history.
+struct OpProvenance<'a> {
+    pairing_id: Option<&'a str>,
+    model: Option<&'a str>,
+    prompt_hint: Option<&'a str>,
+}
+
+fn build_op_rows(
+    inputs: &[OpInput],
+    note_id: &str,
+    account_id: &str,
+    at: &str,
+    prov: &OpProvenance<'_>,
+) -> Vec<OpRow> {
     inputs
         .iter()
         .map(|o| OpRow {
@@ -502,6 +522,9 @@ fn build_op_rows(inputs: &[OpInput], note_id: &str, account_id: &str, at: &str) 
             nonce: o.nonce.clone(),
             associated_data: o.associated_data.clone(),
             created_at: at.to_string(),
+            pairing_id: prov.pairing_id.map(str::to_string),
+            model: prov.model.map(str::to_string),
+            prompt_hint: prov.prompt_hint.map(str::to_string),
         })
         .collect()
 }

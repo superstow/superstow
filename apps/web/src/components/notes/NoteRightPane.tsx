@@ -1,5 +1,5 @@
 import { useNavigate } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, Show } from "solid-js";
 import {
   buildRefOptions,
   type FieldRowIssue,
@@ -8,7 +8,13 @@ import {
 import { FormDisclosure } from "@/components/primitives/FormDisclosure";
 import { FormInput, FormRow, FormSelect } from "@/components/primitives/FormRow";
 import { RightPane } from "@/components/primitives/RightPane";
-import { type Frontmatter, type FrontmatterValue, isSystemNoteType } from "@/lib/api/types";
+import { api } from "@/lib/api/client";
+import {
+  type AgentProvenance,
+  type Frontmatter,
+  type FrontmatterValue,
+  isSystemNoteType,
+} from "@/lib/api/types";
 import { groupBackrefs, referencedBy } from "@/lib/notes/backrefs";
 import { noteDisplayName } from "@/lib/notes/display-name";
 import { type SchemaIssue, validateNote } from "@/lib/notes/frontmatter-validate";
@@ -25,6 +31,8 @@ type Props = {
   frontmatter: Frontmatter;
   /** The current note's id, for the reverse-lookup ("Referenced by") panel. */
   noteId?: string;
+  /** Agent origin, when the note was created from an accepted proposal. */
+  origin?: AgentProvenance;
   /** Persist a field edit or a type switch. */
   onChange: (next: { type: string; frontmatter: Frontmatter }) => void;
   /** Collapse the pane (the toolbar's show-details button reopens it). */
@@ -54,6 +62,22 @@ export function NoteRightPane(props: Props) {
   const types = createTypeRegistry();
 
   const schema = (): FrontmatterSchema | null => types.schemaFor(props.type);
+
+  // Resolve the origin pairing's human label. Fetch only when the note has an
+  // origin; read `.latest` (never the suspending accessor) per the explorer
+  // reactivity rule, since this pane renders under the shell's Suspense.
+  const [pairings] = createResource(
+    () => (props.origin ? "origin" : null),
+    () => api.pairings.list(),
+    { initialValue: [] },
+  );
+  const originLabel = (): string | null => {
+    const o = props.origin;
+    if (!o) return null;
+    return (
+      (pairings.latest ?? []).find((p) => p.pairing_id === o.pairing_id)?.label ?? o.pairing_id
+    );
+  };
 
   // The type picker lists every user-facing type. The current type is always
   // included even if it's unknown to the registry (so a note with a deleted
@@ -235,6 +259,26 @@ export function NoteRightPane(props: Props) {
             )}
           </For>
         </section>
+      </Show>
+
+      {/* ── origin (read-only agent provenance) ── */}
+      <Show when={props.origin}>
+        {(origin) => (
+          <section class="pt-3 mt-1 border-t border-hairline-3" data-testid="note-origin">
+            <p class="px-3 font-mono text-[10.5px] text-fg-tertiary tracking-[0.04em] mb-1.5">
+              origin
+            </p>
+            <p class="px-3 font-mono text-[12px] text-fg-secondary">
+              from {originLabel()}
+              <Show when={origin().model}>{(m) => <span> · {m()}</span>}</Show>
+            </p>
+            <Show when={origin().prompt_hint}>
+              {(h) => (
+                <p class="px-3 font-sans text-caption text-fg-tertiary italic mt-0.5">{h()}</p>
+              )}
+            </Show>
+          </section>
+        )}
       </Show>
     </RightPane>
   );

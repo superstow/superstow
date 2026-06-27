@@ -1162,6 +1162,10 @@ async fn auto_accept_proposal(
             nonce: String::new(),
             associated_data: String::new(),
             created_at: now.to_string(),
+            // The accepted edit carries its agent provenance as immutable history.
+            pairing_id: Some(pairing_id.to_string()),
+            model: prov.model.clone(),
+            prompt_hint: prov.prompt_hint.clone(),
         };
         mondview_db::ops::insert_batch(db, &[op])
             .await
@@ -1216,6 +1220,11 @@ async fn auto_accept_proposal(
             created_at: now.to_string(),
             updated_at: now.to_string(),
             deleted_at: None,
+            // The note was created by an agent proposal — record its origin as
+            // immutable provenance (new notes have no op to carry it).
+            origin_pairing_id: Some(pairing_id.to_string()),
+            origin_model: prov.model.clone(),
+            origin_prompt_hint: prov.prompt_hint.clone(),
         };
         mondview_db::notes::insert(db, &note_row)
             .await
@@ -1540,6 +1549,9 @@ mod propose_tests {
                 created_at: "2026-01-01T00:00:00Z".into(),
                 updated_at: "2026-01-01T00:00:00Z".into(),
                 deleted_at: None,
+                origin_pairing_id: None,
+                origin_model: None,
+                origin_prompt_hint: None,
             },
         )
         .await
@@ -1581,6 +1593,9 @@ mod propose_tests {
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
             deleted_at: None,
+            origin_pairing_id: None,
+            origin_model: None,
+            origin_prompt_hint: None,
         };
         mondview_db::notes::insert(&db, &mk("n-a", "projects/alpha/x", "proj-1"))
             .await
@@ -1624,6 +1639,9 @@ mod propose_tests {
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
             deleted_at: None,
+            origin_pairing_id: None,
+            origin_model: None,
+            origin_prompt_hint: None,
         };
         // The target, plus notes referencing it via project (scalar), related
         // (list member), and one that doesn't reference it at all.
@@ -1675,6 +1693,9 @@ mod propose_tests {
                 created_at: "2026-01-01T00:00:00Z".into(),
                 updated_at: "2026-01-01T00:00:00Z".into(),
                 deleted_at: None,
+                origin_pairing_id: None,
+                origin_model: None,
+                origin_prompt_hint: None,
             },
         )
         .await
@@ -1727,6 +1748,9 @@ mod propose_tests {
                 created_at: "2026-01-01T00:00:00Z".into(),
                 updated_at: "2026-01-01T00:00:00Z".into(),
                 deleted_at: None,
+                origin_pairing_id: None,
+                origin_model: None,
+                origin_prompt_hint: None,
             },
         )
         .await

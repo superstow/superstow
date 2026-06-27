@@ -111,6 +111,7 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
       { key: "project", label: "project", kind: "ref", refType: "project" },
       { key: "related", label: "related", kind: "ref", refType: ANY_REF, multi: true },
       { key: "tags", label: "tags", kind: "tags" },
+      { key: "source", label: "source", kind: "text", placeholder: "https://…" },
     ],
   },
   project: {
@@ -132,6 +133,7 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
       { key: "parent", label: "parent", kind: "ref", refType: "project" },
       { key: "related", label: "related", kind: "ref", refType: ANY_REF, multi: true },
       { key: "tags", label: "tags", kind: "tags" },
+      { key: "source", label: "source", kind: "text", placeholder: "https://…" },
     ],
   },
   reference: {

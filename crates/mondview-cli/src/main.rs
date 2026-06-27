@@ -352,6 +352,9 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
                 created_at: now.clone(),
                 updated_at: now.clone(),
                 deleted_at: None,
+                origin_pairing_id: None,
+                origin_model: None,
+                origin_prompt_hint: None,
             },
         )
         .await?;

@@ -158,6 +158,17 @@ export type NoteStructure = {
   readonly sections: ReadonlyArray<NoteSectionStructure>;
 };
 
+/**
+ * Agent provenance — the pairing that authored a note's origin or an op, plus
+ * an optional model + one-line prompt hint. Immutable history; plaintext,
+ * routing-visible (same posture as the proposal-provenance fields).
+ */
+export type AgentProvenance = {
+  readonly pairing_id: string;
+  readonly model?: string;
+  readonly prompt_hint?: string;
+};
+
 export type NoteMetadata = {
   readonly note_id: string;
   readonly type: NoteType;
@@ -169,6 +180,8 @@ export type NoteMetadata = {
   readonly created_at: string;
   readonly updated_at: string;
   readonly deleted_at: string | null;
+  /** Present only when the note was created by an accepted agent proposal. */
+  readonly origin?: AgentProvenance;
 };
 
 export type NoteSnapshot = {
@@ -189,6 +202,8 @@ export type Op = {
   readonly nonce: string;
   readonly associated_data: string;
   readonly created_at: string;
+  /** Present only when the op was introduced by accepting an agent proposal. */
+  readonly provenance?: AgentProvenance;
 };
 
 export type NoteCreateRequest = {

@@ -54,6 +54,9 @@ mod tests {
             created_at: "2026-06-01T00:00:00Z".into(),
             updated_at: "2026-06-01T00:00:00Z".into(),
             deleted_at: deleted_at.map(|s| s.into()),
+            origin_pairing_id: None,
+            origin_model: None,
+            origin_prompt_hint: None,
         }
     }
 

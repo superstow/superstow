@@ -424,8 +424,8 @@ async fn accept_with_edited_ops_inserts_ops() {
             frontmatter_json: None,
             schema_status: None,
             issues_json: None,
-            model: None,
-            prompt_hint: None,
+            model: Some("claude-opus-4.8".to_string()),
+            prompt_hint: Some("tighten the intro".to_string()),
             summary: None,
         },
     )
@@ -454,7 +454,8 @@ async fn accept_with_edited_ops_inserts_ops() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 
-    // Verify ops were inserted.
+    // Verify ops were inserted, carrying the proposal's agent provenance as
+    // immutable history (pairing + model + prompt hint).
     let res2 = app
         .router
         .clone()
@@ -467,6 +468,12 @@ async fn accept_with_edited_ops_inserts_ops() {
     let ops_body = read_json(res2.into_body()).await;
     assert_eq!(ops_body.as_array().unwrap().len(), 1);
     assert_eq!(ops_body[0]["kind"], "paragraph.replace");
+    assert_eq!(ops_body[0]["provenance"]["pairing_id"], "pair_eo");
+    assert_eq!(ops_body[0]["provenance"]["model"], "claude-opus-4.8");
+    assert_eq!(
+        ops_body[0]["provenance"]["prompt_hint"],
+        "tighten the intro"
+    );
 }
 
 #[tokio::test]

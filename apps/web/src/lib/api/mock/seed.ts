@@ -111,6 +111,8 @@ export async function seed(): Promise<void> {
     title: string;
     path: string;
     frontmatter?: Record<string, string | number | boolean | null | ReadonlyArray<string>>;
+    /** Agent provenance, for a note created from an accepted proposal. */
+    origin?: { pairing_id: string; model?: string; prompt_hint?: string };
   }> = [
     {
       note_id: "note-001",
@@ -136,6 +138,12 @@ export async function seed(): Promise<void> {
       title: "Mondview MVP",
       path: "projects/mondview-mvp",
       frontmatter: { status: "active", owner: "maintainer", due: "2026-09-01" },
+      // Created by an agent proposal auto-accepted into a trusted folder.
+      origin: {
+        pairing_id: "pair-001",
+        model: "claude-opus-4.8",
+        prompt_hint: "scaffold the MVP project note",
+      },
     },
   ];
 
@@ -157,6 +165,7 @@ export async function seed(): Promise<void> {
       created_at: now,
       updated_at: now,
       deleted_at: null,
+      origin: spec.origin,
     });
     store.snapshots.set(spec.note_id, {
       note_id: spec.note_id,
@@ -200,11 +209,15 @@ export async function seed(): Promise<void> {
     frontmatter?: Record<string, string | number | boolean | null | ReadonlyArray<string>>;
     hints?: ReadonlyArray<import("../types").ProposalHint>;
     force_conflict_on_accept?: boolean;
+    model?: string;
+    prompt_hint?: string;
   }> = [
     {
       proposal_id: "prop-001",
       target: "note-002",
       body: "Proposed addition: latency simulator",
+      model: "claude-opus-4.8",
+      prompt_hint: "add a latency simulator to the mock layer",
       hints: [
         {
           kind: "overlap",
@@ -253,6 +266,8 @@ export async function seed(): Promise<void> {
       frontmatter: spec.frontmatter,
       hints: spec.hints,
       force_conflict_on_accept: spec.force_conflict_on_accept,
+      model: spec.model,
+      prompt_hint: spec.prompt_hint,
     });
   }
 }

@@ -18,6 +18,12 @@ pub struct OpRow {
     pub nonce: String,
     pub associated_data: String,
     pub created_at: String,
+    /// Agent provenance, set when the op was introduced by accepting a proposal
+    /// (reviewed or auto-accepted). Plaintext, append-only, immutable history.
+    /// `None` for ordinary client edits.
+    pub pairing_id: Option<String>,
+    pub model: Option<String>,
+    pub prompt_hint: Option<String>,
 }
 
 /// Insert a batch of ops atomically. Empty batches are a no-op.
@@ -32,8 +38,8 @@ pub async fn insert_batch(pool: &DbPool, ops: &[OpRow]) -> Result<(), DbError> {
         sqlx::query(
             "INSERT INTO ops \
              (op_id, note_id, account_id, kind, payload_ciphertext, nonce, \
-              associated_data, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+              associated_data, created_at, pairing_id, model, prompt_hint) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&op.op_id)
         .bind(&op.note_id)
@@ -43,6 +49,9 @@ pub async fn insert_batch(pool: &DbPool, ops: &[OpRow]) -> Result<(), DbError> {
         .bind(&op.nonce)
         .bind(&op.associated_data)
         .bind(&op.created_at)
+        .bind(&op.pairing_id)
+        .bind(&op.model)
+        .bind(&op.prompt_hint)
         .execute(&mut *tx)
         .await?;
     }
@@ -61,7 +70,8 @@ pub async fn list_since(
 ) -> Result<Vec<OpRow>, DbError> {
     let rows = sqlx::query_as::<_, OpRow>(
         "SELECT o.op_id, o.note_id, o.account_id, o.kind, o.payload_ciphertext, \
-                o.nonce, o.associated_data, o.created_at \
+                o.nonce, o.associated_data, o.created_at, \
+                o.pairing_id, o.model, o.prompt_hint \
          FROM ops o \
          JOIN notes n ON o.note_id = n.note_id \
          WHERE o.note_id = ? AND n.account_id = ? AND o.created_at > ? \
@@ -111,6 +121,9 @@ mod tests {
             nonce: String::new(),
             associated_data: String::new(),
             created_at: created_at.into(),
+            pairing_id: None,
+            model: None,
+            prompt_hint: None,
         }
     }
 
@@ -170,6 +183,32 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn provenance_round_trips_per_op_and_is_immutable() {
+        let pool = pool_with_two_accounts().await;
+        notes::insert(&pool, &notes::tests::note_sample("note_pv", "ACRN-OWN"))
+            .await
+            .unwrap();
+
+        // An agent-accepted op carries provenance; a later ordinary edit op
+        // carries none. Each op holds its own — a new op never rewrites the old.
+        let mut agent_op = op_sample("op_a", "note_pv", "ACRN-OWN", "2026-05-23T01:00:00Z");
+        agent_op.pairing_id = Some("pair-xyz".into());
+        agent_op.model = Some("claude-opus-4.8".into());
+        agent_op.prompt_hint = Some("tighten the intro".into());
+        let plain_op = op_sample("op_b", "note_pv", "ACRN-OWN", "2026-05-23T02:00:00Z");
+        insert_batch(&pool, &[agent_op, plain_op]).await.unwrap();
+
+        let ops = list_since(&pool, "note_pv", "ACRN-OWN", "").await.unwrap();
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0].pairing_id.as_deref(), Some("pair-xyz"));
+        assert_eq!(ops[0].model.as_deref(), Some("claude-opus-4.8"));
+        assert_eq!(ops[0].prompt_hint.as_deref(), Some("tighten the intro"));
+        // The ordinary edit op is unmarked, and the agent op's provenance stands.
+        assert!(ops[1].pairing_id.is_none());
+        assert!(ops[1].model.is_none());
     }
 
     #[tokio::test]

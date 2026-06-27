@@ -175,6 +175,9 @@ impl TestCtx {
             created_at: now.to_string(),
             updated_at: now.to_string(),
             deleted_at: None,
+            origin_pairing_id: None,
+            origin_model: None,
+            origin_prompt_hint: None,
         };
         mondview_db::notes::insert(&self.pool, &note).await.unwrap();
 
@@ -220,6 +223,9 @@ impl TestCtx {
             created_at: "2026-01-01T00:00:00Z".to_string(),
             updated_at: "2026-01-01T00:00:00Z".to_string(),
             deleted_at: None,
+            origin_pairing_id: None,
+            origin_model: None,
+            origin_prompt_hint: None,
         };
         mondview_db::notes::insert(&self.pool, &note).await.unwrap();
         note_id
@@ -1025,6 +1031,9 @@ async fn list_notes_orders_and_limits() {
             created_at: ts.1.to_string(),
             updated_at: ts.1.to_string(),
             deleted_at: None,
+            origin_pairing_id: None,
+            origin_model: None,
+            origin_prompt_hint: None,
         };
         mondview_db::notes::insert(&ctx.pool, &note).await.unwrap();
     }
@@ -1145,7 +1154,8 @@ async fn propose_new_note_in_trusted_folder_auto_accepts() {
                         // capture requires `date`; a schema-clean proposal is a
                         // prerequisite for auto-accept (a hard issue falls back
                         // to pending — see the schema-validation gate).
-                        "frontmatter": { "date": "2026-06-16" }
+                        "frontmatter": { "date": "2026-06-16" },
+                        "provenance": { "model": "claude-opus-4.8", "prompt_hint": "log the sync" }
                     }
                 }),
             ),
@@ -1174,6 +1184,12 @@ async fn propose_new_note_in_trusted_folder_auto_accepts() {
     assert_eq!(notes.len(), 1);
     let note = &notes[0];
     assert_eq!(note.path.as_deref(), Some("captures/2026-06"));
+    // The note carries its agent origin as immutable provenance (new notes have
+    // no op to hold it). The pairing_id is the prefix of the MCP bearer token.
+    let pairing_id = mcp_bearer.split('.').next().unwrap();
+    assert_eq!(note.origin_pairing_id.as_deref(), Some(pairing_id));
+    assert_eq!(note.origin_model.as_deref(), Some("claude-opus-4.8"));
+    assert_eq!(note.origin_prompt_hint.as_deref(), Some("log the sync"));
     let snap = mondview_db::snapshots::get_latest_for_note(&ctx.pool, &note.note_id, &account_id)
         .await
         .unwrap()
@@ -1287,7 +1303,11 @@ async fn auto_accepted_edit_is_visible_on_read() {
                 "tools/call",
                 json!({
                     "name": "propose_note",
-                    "arguments": {"target_note_id": note_id, "body": "revised body"}
+                    "arguments": {
+                        "target_note_id": note_id,
+                        "body": "revised body",
+                        "provenance": {"model": "claude-opus-4.8", "prompt_hint": "tighten the intro"}
+                    }
                 }),
             ),
             Some(&mcp_bearer),
@@ -1295,6 +1315,16 @@ async fn auto_accepted_edit_is_visible_on_read() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["result"]["auto_accepted"], true);
+
+    // The accepting op carries the agent provenance as immutable history.
+    let ops = mondview_db::ops::list_since(&ctx.pool, &note_id, &account_id, "")
+        .await
+        .unwrap();
+    let op = ops.last().expect("an op was written for the edit");
+    let pairing_id = mcp_bearer.split('.').next().unwrap();
+    assert_eq!(op.pairing_id.as_deref(), Some(pairing_id));
+    assert_eq!(op.model.as_deref(), Some("claude-opus-4.8"));
+    assert_eq!(op.prompt_hint.as_deref(), Some("tighten the intro"));
 
     // Read it back: the agent must see its own accepted edit.
     let (status, body) = ctx
