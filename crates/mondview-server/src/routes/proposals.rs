@@ -228,7 +228,11 @@ pub async fn accept(
         }
 
         // Apply edited_ops if any. The accepted ops carry the proposal's agent
-        // provenance so the authorship persists as immutable note history.
+        // provenance so the change's origin persists as immutable note history.
+        // Deliberate semantic: provenance records *where this change came from*
+        // (the agent proposal that introduced it), not verbatim authorship — a
+        // reviewer who tweaks the body before accepting is refining the proposed
+        // change, not erasing its agent origin. ("Proposed by", not "typed by".)
         if let Some(ops_input) = &req.edited_ops {
             if !ops_input.is_empty() {
                 let prov = OpProvenance {

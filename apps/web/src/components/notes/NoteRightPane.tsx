@@ -265,18 +265,22 @@ export function NoteRightPane(props: Props) {
       <Show when={props.origin}>
         {(origin) => (
           <section class="pt-3 mt-1 border-t border-hairline-3" data-testid="note-origin">
-            <p class="px-3 font-mono text-[10.5px] text-fg-tertiary tracking-[0.04em] mb-1.5">
-              origin
-            </p>
-            <p class="px-3 font-mono text-[12px] text-fg-secondary">
-              from {originLabel()}
-              <Show when={origin().model}>{(m) => <span> · {m()}</span>}</Show>
-            </p>
-            <Show when={origin().prompt_hint}>
-              {(h) => (
-                <p class="px-3 font-sans text-caption text-fg-tertiary italic mt-0.5">{h()}</p>
-              )}
-            </Show>
+            {/* A definition list ties the "origin" label to its value for
+                assistive tech (the value is immutable provenance, not a field). */}
+            <dl class="px-3 m-0">
+              <dt class="font-mono text-[10.5px] text-fg-tertiary tracking-[0.04em] mb-1.5">
+                origin
+              </dt>
+              <dd class="m-0 font-mono text-[12px] text-fg-secondary">
+                from {originLabel()}
+                <Show when={origin().model}>{(m) => <span> · {m()}</span>}</Show>
+              </dd>
+              <Show when={origin().prompt_hint}>
+                {(h) => (
+                  <dd class="m-0 font-sans text-caption text-fg-tertiary italic mt-0.5">{h()}</dd>
+                )}
+              </Show>
+            </dl>
           </section>
         )}
       </Show>
