@@ -112,7 +112,7 @@ export async function seed(): Promise<void> {
     path: string;
     frontmatter?: Record<string, string | number | boolean | null | ReadonlyArray<string>>;
     /** Agent provenance, for a note created from an accepted proposal. */
-    origin?: { pairing_id: string; model?: string; prompt_hint?: string };
+    origin?: { pairing_id: string; model?: string; prompt_hint?: string; session_id?: string };
   }> = [
     {
       note_id: "note-001",
@@ -143,6 +143,7 @@ export async function seed(): Promise<void> {
         pairing_id: "pair-001",
         model: "claude-opus-4.8",
         prompt_hint: "scaffold the MVP project note",
+        session_id: "a4f1e0c2-7d3b-4e19-9c05-3f9a2b1c8e7d",
       },
     },
   ];
@@ -211,6 +212,7 @@ export async function seed(): Promise<void> {
     force_conflict_on_accept?: boolean;
     model?: string;
     prompt_hint?: string;
+    session_id?: string;
   }> = [
     {
       proposal_id: "prop-001",
@@ -218,6 +220,7 @@ export async function seed(): Promise<void> {
       body: "Proposed addition: latency simulator",
       model: "claude-opus-4.8",
       prompt_hint: "add a latency simulator to the mock layer",
+      session_id: "b81d5c93-2f6a-4c07-8ab4-1e2d3c4b5a69",
       hints: [
         {
           kind: "overlap",
@@ -268,6 +271,7 @@ export async function seed(): Promise<void> {
       force_conflict_on_accept: spec.force_conflict_on_accept,
       model: spec.model,
       prompt_hint: spec.prompt_hint,
+      session_id: spec.session_id,
     });
   }
 }

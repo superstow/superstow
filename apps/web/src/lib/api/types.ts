@@ -160,13 +160,16 @@ export type NoteStructure = {
 
 /**
  * Agent provenance — the pairing that authored a note's origin or an op, plus
- * an optional model + one-line prompt hint. Immutable history; plaintext,
- * routing-visible (same posture as the proposal-provenance fields).
+ * an optional model, a one-line prompt hint, and the opaque id of the agent run
+ * that produced it. Immutable history; plaintext, routing-visible (same posture
+ * as the proposal-provenance fields).
  */
 export type AgentProvenance = {
   readonly pairing_id: string;
   readonly model?: string;
   readonly prompt_hint?: string;
+  /** Agent-minted and opaque; the server captures it without interpreting it. */
+  readonly session_id?: string;
 };
 
 export type NoteMetadata = {
@@ -311,11 +314,13 @@ export type Proposal = {
   readonly issues?: ReadonlyArray<SchemaIssue>;
   /**
    * Agent provenance (optional): the model that produced the proposal, a
-   * one-line hint of why, and a short queue-card summary. Surfaced in History.
+   * one-line hint of why, the opaque id of the agent run, and a short
+   * queue-card summary. Surfaced in History.
    */
   readonly model?: string;
   readonly prompt_hint?: string;
   readonly summary?: string;
+  readonly session_id?: string;
 };
 
 export type ProposalAcceptRequest = {

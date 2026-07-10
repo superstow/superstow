@@ -23,12 +23,17 @@ fn db_err<E>(_: E) -> (i32, String) {
 }
 
 /// Optional agent provenance carried by every propose-* tool: the model, a
-/// one-line `prompt_hint`, and a short `summary` for the queue card. All
-/// plaintext, bounded, and surfaced in History (not vault content).
+/// one-line `prompt_hint`, an opaque `session_id` identifying the agent run,
+/// and a short `summary` for the queue card. All plaintext, bounded, and
+/// surfaced in History (not vault content).
 #[derive(Default)]
 struct Provenance {
     model: Option<String>,
     prompt_hint: Option<String>,
+    /// Agent-minted, opaque. Captured verbatim; never interpreted or
+    /// synthesised. Bounding truncates deterministically, so equal ids stay
+    /// equal and grouping by session survives.
+    session_id: Option<String>,
     summary: Option<String>,
 }
 
@@ -44,6 +49,7 @@ impl Provenance {
         Provenance {
             model: bounded(p.and_then(|p| p.get("model")), 120),
             prompt_hint: bounded(p.and_then(|p| p.get("prompt_hint")), 200),
+            session_id: bounded(p.and_then(|p| p.get("session_id")), 128),
             summary: bounded(args.get("summary"), 120),
         }
     }
@@ -654,8 +660,9 @@ pub async fn propose_note(
         Some(_) => return Err((-32602, "frontmatter must be a JSON object".to_string())),
     };
 
-    // Agent provenance: optional model + one-line prompt_hint + a short summary
-    // for the queue card. Plaintext metadata; bounded; surfaced in History.
+    // Agent provenance: optional model + one-line prompt_hint + an opaque
+    // session_id for the agent run + a short summary for the queue card.
+    // Plaintext metadata; bounded; surfaced in History.
     let prov = Provenance::from_args(args);
 
     // Type is meaningful for a new note; an edit's type comes from its target.
@@ -803,6 +810,7 @@ pub async fn propose_note(
         model: prov.model.clone(),
         prompt_hint: prov.prompt_hint.clone(),
         summary: prov.summary.clone(),
+        session_id: prov.session_id.clone(),
     };
 
     mondview_db::proposals::insert(db, &row)
@@ -1166,6 +1174,7 @@ async fn auto_accept_proposal(
             pairing_id: Some(pairing_id.to_string()),
             model: prov.model.clone(),
             prompt_hint: prov.prompt_hint.clone(),
+            session_id: prov.session_id.clone(),
         };
         mondview_db::ops::insert_batch(db, &[op])
             .await
@@ -1225,6 +1234,7 @@ async fn auto_accept_proposal(
             origin_pairing_id: Some(pairing_id.to_string()),
             origin_model: prov.model.clone(),
             origin_prompt_hint: prov.prompt_hint.clone(),
+            origin_session_id: prov.session_id.clone(),
         };
         mondview_db::notes::insert(db, &note_row)
             .await
@@ -1271,6 +1281,7 @@ async fn auto_accept_proposal(
         model: prov.model.clone(),
         prompt_hint: prov.prompt_hint.clone(),
         summary: prov.summary.clone(),
+        session_id: prov.session_id.clone(),
     };
     mondview_db::proposals::insert(db, &row)
         .await
@@ -1552,6 +1563,7 @@ mod propose_tests {
                 origin_pairing_id: None,
                 origin_model: None,
                 origin_prompt_hint: None,
+                origin_session_id: None,
             },
         )
         .await
@@ -1596,6 +1608,7 @@ mod propose_tests {
             origin_pairing_id: None,
             origin_model: None,
             origin_prompt_hint: None,
+            origin_session_id: None,
         };
         mondview_db::notes::insert(&db, &mk("n-a", "projects/alpha/x", "proj-1"))
             .await
@@ -1642,6 +1655,7 @@ mod propose_tests {
             origin_pairing_id: None,
             origin_model: None,
             origin_prompt_hint: None,
+            origin_session_id: None,
         };
         // The target, plus notes referencing it via project (scalar), related
         // (list member), and one that doesn't reference it at all.
@@ -1696,6 +1710,7 @@ mod propose_tests {
                 origin_pairing_id: None,
                 origin_model: None,
                 origin_prompt_hint: None,
+                origin_session_id: None,
             },
         )
         .await
@@ -1751,6 +1766,7 @@ mod propose_tests {
                 origin_pairing_id: None,
                 origin_model: None,
                 origin_prompt_hint: None,
+                origin_session_id: None,
             },
         )
         .await

@@ -41,6 +41,9 @@ pub struct ProposalRow {
     pub model: Option<String>,
     pub prompt_hint: Option<String>,
     pub summary: Option<String>,
+    /// Opaque, agent-minted id for the run that produced this proposal. Carried
+    /// so the reviewed-accept path can stamp it onto the accepting op.
+    pub session_id: Option<String>,
 }
 
 pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
@@ -49,8 +52,8 @@ pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
          (proposal_id, account_id, target_note_id, pairing_id, body_ciphertext, \
           nonce, associated_data, status, resolution_reason_ciphertext, \
           created_at, resolved_at, auto_accepted, note_type, frontmatter_json, \
-          schema_status, issues_json, model, prompt_hint, summary) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          schema_status, issues_json, model, prompt_hint, summary, session_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.proposal_id)
     .bind(&row.account_id)
@@ -71,6 +74,7 @@ pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
     .bind(&row.model)
     .bind(&row.prompt_hint)
     .bind(&row.summary)
+    .bind(&row.session_id)
     .execute(pool)
     .await?;
     Ok(())
@@ -210,6 +214,7 @@ mod tests {
             model: None,
             prompt_hint: None,
             summary: None,
+            session_id: None,
         }
     }
 

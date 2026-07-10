@@ -75,6 +75,7 @@ fn note_metadata_from_row(row: &NoteRow) -> ApiResult<NoteMetadata> {
                 pairing_id: pairing_id.clone(),
                 model: row.origin_model.clone(),
                 prompt_hint: row.origin_prompt_hint.clone(),
+                session_id: row.origin_session_id.clone(),
             }),
     })
 }
@@ -104,6 +105,7 @@ fn op_from_row(row: &OpRow) -> Op {
             pairing_id: pairing_id.clone(),
             model: row.model.clone(),
             prompt_hint: row.prompt_hint.clone(),
+            session_id: row.session_id.clone(),
         }),
     }
 }
@@ -363,6 +365,7 @@ pub async fn create(
         origin_pairing_id: None,
         origin_model: None,
         origin_prompt_hint: None,
+        origin_session_id: None,
     };
     notes::insert(&state.db, &note_row).await?;
 
@@ -393,6 +396,7 @@ pub async fn create(
                 pairing_id: None,
                 model: None,
                 prompt_hint: None,
+                session_id: None,
             })
             .collect();
         ops::insert_batch(&state.db, &op_rows).await?;
@@ -477,6 +481,7 @@ pub async fn patch(
                 pairing_id: None,
                 model: None,
                 prompt_hint: None,
+                session_id: None,
             })
             .collect();
         ops::insert_batch(&state.db, &op_rows).await?;

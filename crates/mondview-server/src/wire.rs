@@ -101,8 +101,9 @@ pub struct AuthLoginResponse {
 /* ─────────────────────── Notes & ops ─────────────────────── */
 
 /// Agent provenance carried on a note's origin or an op — the pairing that
-/// authored it, and (optionally) the model + a one-line prompt hint. Immutable
-/// history. Plaintext, routing-visible (same posture as the proposal columns).
+/// authored it, and (optionally) the model, a one-line prompt hint, and the
+/// opaque id of the agent run that produced it. Immutable history. Plaintext,
+/// routing-visible (same posture as the proposal columns).
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentProvenance {
     pub pairing_id: String,
@@ -110,6 +111,8 @@ pub struct AgentProvenance {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_hint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -312,13 +315,16 @@ pub struct Proposal {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issues: Option<serde_json::Value>,
     /// Agent provenance (optional): the model that produced it, a one-line hint
-    /// of why, and a short queue-card summary. Surfaced in History.
+    /// of why, the opaque id of the agent run, and a short queue-card summary.
+    /// Surfaced in History.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_hint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /* ─────────────────────── Folder settings ─────────────────────── */

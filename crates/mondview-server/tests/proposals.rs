@@ -143,6 +143,7 @@ impl TestApp {
                 model: None,
                 prompt_hint: None,
                 summary: None,
+                session_id: None,
             },
         )
         .await
@@ -369,6 +370,7 @@ async fn accept_proposal_conflict_409() {
             model: None,
             prompt_hint: None,
             summary: None,
+            session_id: None,
         },
     )
     .await
@@ -427,6 +429,7 @@ async fn accept_with_edited_ops_inserts_ops() {
             model: Some("claude-opus-4.8".to_string()),
             prompt_hint: Some("tighten the intro".to_string()),
             summary: None,
+            session_id: Some("run-7f3a".to_string()),
         },
     )
     .await
@@ -455,7 +458,7 @@ async fn accept_with_edited_ops_inserts_ops() {
     assert_eq!(res.status(), StatusCode::OK);
 
     // Verify ops were inserted, carrying the proposal's agent provenance as
-    // immutable history (pairing + model + prompt hint).
+    // immutable history (pairing + model + prompt hint + session).
     let res2 = app
         .router
         .clone()
@@ -474,6 +477,7 @@ async fn accept_with_edited_ops_inserts_ops() {
         ops_body[0]["provenance"]["prompt_hint"],
         "tighten the intro"
     );
+    assert_eq!(ops_body[0]["provenance"]["session_id"], "run-7f3a");
 }
 
 #[tokio::test]
@@ -507,6 +511,7 @@ async fn accept_rejects_oversized_materialized_snapshot() {
             model: None,
             prompt_hint: None,
             summary: None,
+            session_id: None,
         },
     )
     .await
@@ -914,6 +919,7 @@ async fn stale_read_hint_when_note_updated() {
             model: None,
             prompt_hint: None,
             summary: None,
+            session_id: None,
         },
     )
     .await

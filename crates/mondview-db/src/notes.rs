@@ -31,6 +31,9 @@ pub struct NoteRow {
     pub origin_pairing_id: Option<String>,
     pub origin_model: Option<String>,
     pub origin_prompt_hint: Option<String>,
+    /// Opaque, agent-minted id for the run that created this note. Captured
+    /// verbatim; the server never interprets it.
+    pub origin_session_id: Option<String>,
 }
 
 pub async fn insert(pool: &DbPool, row: &NoteRow) -> Result<(), DbError> {
@@ -38,8 +41,8 @@ pub async fn insert(pool: &DbPool, row: &NoteRow) -> Result<(), DbError> {
         "INSERT INTO notes \
          (note_id, account_id, type, title_ciphertext, path, frontmatter, structure, \
           created_at, updated_at, deleted_at, \
-          origin_pairing_id, origin_model, origin_prompt_hint) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          origin_pairing_id, origin_model, origin_prompt_hint, origin_session_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.note_id)
     .bind(&row.account_id)
@@ -54,6 +57,7 @@ pub async fn insert(pool: &DbPool, row: &NoteRow) -> Result<(), DbError> {
     .bind(&row.origin_pairing_id)
     .bind(&row.origin_model)
     .bind(&row.origin_prompt_hint)
+    .bind(&row.origin_session_id)
     .execute(pool)
     .await?;
     Ok(())
@@ -620,6 +624,7 @@ pub(crate) mod tests {
             origin_pairing_id: None,
             origin_model: None,
             origin_prompt_hint: None,
+            origin_session_id: None,
         }
     }
 

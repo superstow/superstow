@@ -178,6 +178,7 @@ impl TestCtx {
             origin_pairing_id: None,
             origin_model: None,
             origin_prompt_hint: None,
+            origin_session_id: None,
         };
         mondview_db::notes::insert(&self.pool, &note).await.unwrap();
 
@@ -226,6 +227,7 @@ impl TestCtx {
             origin_pairing_id: None,
             origin_model: None,
             origin_prompt_hint: None,
+            origin_session_id: None,
         };
         mondview_db::notes::insert(&self.pool, &note).await.unwrap();
         note_id
@@ -754,7 +756,11 @@ async fn propose_note_stores_provenance() {
                     "arguments": {
                         "body": "x",
                         "summary": "add a capture",
-                        "provenance": {"model": "claude-opus-4-8", "prompt_hint": "user asked to log it"}
+                        "provenance": {
+                            "model": "claude-opus-4-8",
+                            "prompt_hint": "user asked to log it",
+                            "session_id": "run-7f3a"
+                        }
                     }
                 }),
             ),
@@ -770,6 +776,123 @@ async fn propose_note_stores_provenance() {
     assert_eq!(row.model.as_deref(), Some("claude-opus-4-8"));
     assert_eq!(row.prompt_hint.as_deref(), Some("user asked to log it"));
     assert_eq!(row.summary.as_deref(), Some("add a capture"));
+    assert_eq!(row.session_id.as_deref(), Some("run-7f3a"));
+}
+
+/// A proposal carrying no `session_id` behaves exactly as before: the column is
+/// NULL rather than an empty string or a server-synthesised id.
+#[tokio::test]
+async fn propose_note_without_session_id_leaves_it_null() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x0Du8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(
+                13,
+                "tools/call",
+                json!({
+                    "name": "propose_note",
+                    "arguments": {
+                        "body": "x",
+                        "provenance": {"model": "claude-opus-4-8"}
+                    }
+                }),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let proposal_id = body["result"]["proposal_id"].as_str().unwrap();
+    let row = mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, &account_id)
+        .await
+        .unwrap()
+        .expect("proposal should exist");
+    assert_eq!(row.model.as_deref(), Some("claude-opus-4-8"));
+    assert!(row.session_id.is_none());
+}
+
+/// `session_id` is bounded server-side. Truncation is deterministic, so two
+/// calls in one run still land on the same id and continue to group together.
+#[tokio::test]
+async fn propose_note_bounds_an_oversized_session_id() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x0Eu8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+
+    let long_id = "s".repeat(400);
+    let mut stored = Vec::new();
+    for id in [14, 15] {
+        let (status, body) = ctx
+            .send_mcp(
+                jrpc(
+                    id,
+                    "tools/call",
+                    json!({
+                        "name": "propose_note",
+                        "arguments": {
+                            "body": "x",
+                            "provenance": {"session_id": long_id}
+                        }
+                    }),
+                ),
+                Some(&mcp_bearer),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let proposal_id = body["result"]["proposal_id"].as_str().unwrap();
+        let row = mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, &account_id)
+            .await
+            .unwrap()
+            .expect("proposal should exist");
+        stored.push(row.session_id.expect("session_id should be stored"));
+    }
+
+    assert_eq!(stored[0].chars().count(), 128);
+    // Same input truncates to the same value, so grouping by session survives.
+    assert_eq!(stored[0], stored[1]);
+}
+
+/// The propose-* tools advertise `session_id` so agents can discover it. The
+/// base `propose_note` advertises the whole provenance object too.
+#[tokio::test]
+async fn propose_tools_advertise_session_id_provenance() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x0Fu8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+
+    let (status, body) = ctx
+        .send_mcp(jrpc(16, "tools/list", json!({})), Some(&mcp_bearer))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let tools = body["result"]["tools"].as_array().unwrap();
+
+    for name in [
+        "propose_note",
+        "propose_note_create",
+        "propose_note_edit",
+        "propose_note_append",
+    ] {
+        let tool = tools
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("{name} should be advertised"));
+        let provenance = &tool["inputSchema"]["properties"]["provenance"];
+        assert!(
+            provenance["properties"]["session_id"].is_object(),
+            "{name} should advertise provenance.session_id"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1034,6 +1157,7 @@ async fn list_notes_orders_and_limits() {
             origin_pairing_id: None,
             origin_model: None,
             origin_prompt_hint: None,
+            origin_session_id: None,
         };
         mondview_db::notes::insert(&ctx.pool, &note).await.unwrap();
     }
@@ -1155,7 +1279,7 @@ async fn propose_new_note_in_trusted_folder_auto_accepts() {
                         // prerequisite for auto-accept (a hard issue falls back
                         // to pending — see the schema-validation gate).
                         "frontmatter": { "date": "2026-06-16" },
-                        "provenance": { "model": "claude-opus-4.8", "prompt_hint": "log the sync" }
+                        "provenance": { "model": "claude-opus-4.8", "prompt_hint": "log the sync", "session_id": "run-7f3a" }
                     }
                 }),
             ),
@@ -1190,6 +1314,7 @@ async fn propose_new_note_in_trusted_folder_auto_accepts() {
     assert_eq!(note.origin_pairing_id.as_deref(), Some(pairing_id));
     assert_eq!(note.origin_model.as_deref(), Some("claude-opus-4.8"));
     assert_eq!(note.origin_prompt_hint.as_deref(), Some("log the sync"));
+    assert_eq!(note.origin_session_id.as_deref(), Some("run-7f3a"));
     let snap = mondview_db::snapshots::get_latest_for_note(&ctx.pool, &note.note_id, &account_id)
         .await
         .unwrap()
@@ -1306,7 +1431,7 @@ async fn auto_accepted_edit_is_visible_on_read() {
                     "arguments": {
                         "target_note_id": note_id,
                         "body": "revised body",
-                        "provenance": {"model": "claude-opus-4.8", "prompt_hint": "tighten the intro"}
+                        "provenance": {"model": "claude-opus-4.8", "prompt_hint": "tighten the intro", "session_id": "run-7f3a"}
                     }
                 }),
             ),
@@ -1325,6 +1450,7 @@ async fn auto_accepted_edit_is_visible_on_read() {
     assert_eq!(op.pairing_id.as_deref(), Some(pairing_id));
     assert_eq!(op.model.as_deref(), Some("claude-opus-4.8"));
     assert_eq!(op.prompt_hint.as_deref(), Some("tighten the intro"));
+    assert_eq!(op.session_id.as_deref(), Some("run-7f3a"));
 
     // Read it back: the agent must see its own accepted edit.
     let (status, body) = ctx

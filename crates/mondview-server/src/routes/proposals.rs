@@ -66,6 +66,7 @@ fn proposal_from_row(row: &ProposalRow) -> Proposal {
         model: row.model.clone(),
         prompt_hint: row.prompt_hint.clone(),
         summary: row.summary.clone(),
+        session_id: row.session_id.clone(),
     }
 }
 
@@ -127,6 +128,7 @@ fn proposal_with_hints(row: &ProposalRow, notes: &HashMap<String, NoteRow>) -> P
         model: row.model.clone(),
         prompt_hint: row.prompt_hint.clone(),
         summary: row.summary.clone(),
+        session_id: row.session_id.clone(),
     }
 }
 
@@ -239,6 +241,7 @@ pub async fn accept(
                     pairing_id: Some(proposal.pairing_id.as_str()),
                     model: proposal.model.as_deref(),
                     prompt_hint: proposal.prompt_hint.as_deref(),
+                    session_id: proposal.session_id.as_deref(),
                 };
                 let op_rows = build_op_rows(ops_input, note_id, &ctx.account_id, &now, &prov);
                 ops::insert_batch(&state.db, &op_rows).await?;
@@ -506,6 +509,7 @@ struct OpProvenance<'a> {
     pairing_id: Option<&'a str>,
     model: Option<&'a str>,
     prompt_hint: Option<&'a str>,
+    session_id: Option<&'a str>,
 }
 
 fn build_op_rows(
@@ -529,6 +533,7 @@ fn build_op_rows(
             pairing_id: prov.pairing_id.map(str::to_string),
             model: prov.model.map(str::to_string),
             prompt_hint: prov.prompt_hint.map(str::to_string),
+            session_id: prov.session_id.map(str::to_string),
         })
         .collect()
 }

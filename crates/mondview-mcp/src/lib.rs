@@ -594,7 +594,12 @@ fn tools_schema() -> Value {
                     "type": {
                         "type": "string",
                         "description": "Optional (new notes only): the note type_id. Defaults to 'capture'."
-                    }
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "Short (<=120 char) one-line summary for the queue card."
+                    },
+                    "provenance": provenance_schema()
                 },
                 "required": ["body"]
             }
@@ -649,13 +654,18 @@ fn tools_schema() -> Value {
 }
 
 /// Shared inputSchema for the `provenance` field on every propose-* tool.
+///
+/// `session_id` is agent-supplied and opaque: the agent owns its stability, and
+/// the server captures it verbatim without interpreting, validating, or
+/// synthesising one when absent.
 fn provenance_schema() -> Value {
     json!({
         "type": "object",
         "description": "Optional agent provenance.",
         "properties": {
             "model": {"type": "string", "description": "The model that produced this, e.g. 'claude-opus-4-8'."},
-            "prompt_hint": {"type": "string", "description": "One-line (<=200 char) hint of why."}
+            "prompt_hint": {"type": "string", "description": "One-line (<=200 char) hint of why."},
+            "session_id": {"type": "string", "description": "Opaque (<=128 char) id for one logical agent run, minted by you. Send the same value for every proposal in a run so the resulting changes group together. Captured verbatim; the server never interprets it."}
         }
     })
 }

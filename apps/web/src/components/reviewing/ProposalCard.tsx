@@ -3,6 +3,7 @@ import { Badge } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
+import { shortSessionId } from "@/lib/format/id";
 import { ProposalHint, type SimilarNote } from "./ProposalHint";
 import type { DecryptedProposal } from "./proposal-data";
 import { SchemaIssuesChip } from "./SchemaIssuesChip";
@@ -99,6 +100,14 @@ export function ProposalCard(props: Props) {
             <>
               <span aria-hidden="true">·</span>
               <span class="text-fg-secondary">{m()}</span>
+            </>
+          )}
+        </Show>
+        <Show when={props.item.proposal.session_id}>
+          {(s) => (
+            <>
+              <span aria-hidden="true">·</span>
+              <span class="text-fg-secondary">{shortSessionId(s())}</span>
             </>
           )}
         </Show>

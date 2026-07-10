@@ -57,6 +57,7 @@ mod tests {
             origin_pairing_id: None,
             origin_model: None,
             origin_prompt_hint: None,
+            origin_session_id: None,
         }
     }
 

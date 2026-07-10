@@ -355,6 +355,7 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
                 origin_pairing_id: None,
                 origin_model: None,
                 origin_prompt_hint: None,
+                origin_session_id: None,
             },
         )
         .await?;
@@ -438,6 +439,7 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
                 model: None,
                 prompt_hint: None,
                 summary: None,
+                session_id: None,
             },
         )
         .await?;

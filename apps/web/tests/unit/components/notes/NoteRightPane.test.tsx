@@ -191,7 +191,12 @@ describe("NoteRightPane (referenced by)", () => {
         type="capture"
         frontmatter={{}}
         noteId="note-x"
-        origin={{ pairing_id: "pair-001", model: "claude-opus-4.8", prompt_hint: "scaffolded it" }}
+        origin={{
+          pairing_id: "pair-001",
+          model: "claude-opus-4.8",
+          prompt_hint: "scaffolded it",
+          session_id: "a4f1e0c2-7d3b-4e19-9c05-3f9a2b1c8e7d",
+        }}
         onChange={() => {}}
         onClose={() => {}}
       />
@@ -203,6 +208,27 @@ describe("NoteRightPane (referenced by)", () => {
     const section = screen.getByTestId("note-origin");
     expect(section.textContent).toContain("claude-opus-4.8");
     expect(section.textContent).toContain("scaffolded it");
+    // The opaque session id is shortened for display, never shown in full.
+    expect(section.textContent).toContain("a4f1e0c2");
+    expect(section.textContent).not.toContain("a4f1e0c2-7d3b");
+  });
+
+  it("shows the session id on the origin line when the model is absent", async () => {
+    setBearer(SEED_BEARER_TOKEN);
+    renderPane(() => (
+      <NoteRightPane
+        type="capture"
+        frontmatter={{}}
+        noteId="note-z"
+        origin={{ pairing_id: "pair-001", session_id: "b81d5c93-2f6a-4c07" }}
+        onChange={() => {}}
+        onClose={() => {}}
+      />
+    ));
+    await waitFor(() =>
+      expect(screen.getByTestId("note-origin").textContent).toContain("Claude Code (dev)"),
+    );
+    expect(screen.getByTestId("note-origin").textContent).toContain("b81d5c93");
   });
 
   it("renders no origin line when the note has no provenance", () => {

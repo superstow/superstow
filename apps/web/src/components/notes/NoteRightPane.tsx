@@ -15,6 +15,7 @@ import {
   type FrontmatterValue,
   isSystemNoteType,
 } from "@/lib/api/types";
+import { shortSessionId } from "@/lib/format/id";
 import { groupBackrefs, referencedBy } from "@/lib/notes/backrefs";
 import { noteDisplayName } from "@/lib/notes/display-name";
 import { type SchemaIssue, validateNote } from "@/lib/notes/frontmatter-validate";
@@ -274,6 +275,9 @@ export function NoteRightPane(props: Props) {
               <dd class="m-0 font-mono text-[12px] text-fg-secondary">
                 from {originLabel()}
                 <Show when={origin().model}>{(m) => <span> · {m()}</span>}</Show>
+                <Show when={origin().session_id}>
+                  {(s) => <span> · {shortSessionId(s())}</span>}
+                </Show>
               </dd>
               <Show when={origin().prompt_hint}>
                 {(h) => (

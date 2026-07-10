@@ -24,6 +24,9 @@ pub struct OpRow {
     pub pairing_id: Option<String>,
     pub model: Option<String>,
     pub prompt_hint: Option<String>,
+    /// Opaque, agent-minted id for the run that produced this op. Captured
+    /// verbatim; the server never interprets it.
+    pub session_id: Option<String>,
 }
 
 /// Insert a batch of ops atomically. Empty batches are a no-op.
@@ -38,8 +41,8 @@ pub async fn insert_batch(pool: &DbPool, ops: &[OpRow]) -> Result<(), DbError> {
         sqlx::query(
             "INSERT INTO ops \
              (op_id, note_id, account_id, kind, payload_ciphertext, nonce, \
-              associated_data, created_at, pairing_id, model, prompt_hint) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              associated_data, created_at, pairing_id, model, prompt_hint, session_id) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&op.op_id)
         .bind(&op.note_id)
@@ -52,6 +55,7 @@ pub async fn insert_batch(pool: &DbPool, ops: &[OpRow]) -> Result<(), DbError> {
         .bind(&op.pairing_id)
         .bind(&op.model)
         .bind(&op.prompt_hint)
+        .bind(&op.session_id)
         .execute(&mut *tx)
         .await?;
     }
@@ -71,7 +75,7 @@ pub async fn list_since(
     let rows = sqlx::query_as::<_, OpRow>(
         "SELECT o.op_id, o.note_id, o.account_id, o.kind, o.payload_ciphertext, \
                 o.nonce, o.associated_data, o.created_at, \
-                o.pairing_id, o.model, o.prompt_hint \
+                o.pairing_id, o.model, o.prompt_hint, o.session_id \
          FROM ops o \
          JOIN notes n ON o.note_id = n.note_id \
          WHERE o.note_id = ? AND n.account_id = ? AND o.created_at > ? \
@@ -124,6 +128,7 @@ mod tests {
             pairing_id: None,
             model: None,
             prompt_hint: None,
+            session_id: None,
         }
     }
 
@@ -198,6 +203,7 @@ mod tests {
         agent_op.pairing_id = Some("pair-xyz".into());
         agent_op.model = Some("claude-opus-4.8".into());
         agent_op.prompt_hint = Some("tighten the intro".into());
+        agent_op.session_id = Some("run-7f3a".into());
         let plain_op = op_sample("op_b", "note_pv", "ACRN-OWN", "2026-05-23T02:00:00Z");
         insert_batch(&pool, &[agent_op, plain_op]).await.unwrap();
 
@@ -206,9 +212,11 @@ mod tests {
         assert_eq!(ops[0].pairing_id.as_deref(), Some("pair-xyz"));
         assert_eq!(ops[0].model.as_deref(), Some("claude-opus-4.8"));
         assert_eq!(ops[0].prompt_hint.as_deref(), Some("tighten the intro"));
+        assert_eq!(ops[0].session_id.as_deref(), Some("run-7f3a"));
         // The ordinary edit op is unmarked, and the agent op's provenance stands.
         assert!(ops[1].pairing_id.is_none());
         assert!(ops[1].model.is_none());
+        assert!(ops[1].session_id.is_none());
     }
 
     #[tokio::test]
