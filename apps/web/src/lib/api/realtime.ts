@@ -8,7 +8,7 @@
  */
 
 import { type Accessor, createSignal } from "solid-js";
-import { getClientId } from "@/lib/client-id";
+import { clientIdStore } from "@/lib/client-id";
 import { subscribe as mockSubscribe } from "./mock/ws";
 import type { WsEvent } from "./types";
 
@@ -47,7 +47,7 @@ export function subscribeToEvents(handler: WsEventHandler): () => void {
   // The in-memory mock bus is always connected.
   if (USE_MOCK_TRANSPORT) {
     setConnectionStatus("open");
-    return mockSubscribe(handler, getClientId());
+    return mockSubscribe(handler, clientIdStore.get());
   }
   // Guard: `location` is unavailable in non-browser environments (Bun native test runner).
   if (typeof location === "undefined") return () => {};
@@ -74,7 +74,9 @@ export function subscribeToEvents(handler: WsEventHandler): () => void {
       // writes. `since_event_id: 0` replays from the start on connect —
       // the store's reconcile is debounced, and incremental replay (needs
       // event_id in broadcasts) is a separate follow-up.
-      ws?.send(JSON.stringify({ type: "hello", since_event_id: 0, client_id: getClientId() }));
+      ws?.send(
+        JSON.stringify({ type: "hello", since_event_id: 0, client_id: clientIdStore.get() }),
+      );
     });
 
     ws.addEventListener("error", () => {

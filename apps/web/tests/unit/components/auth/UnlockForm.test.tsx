@@ -10,21 +10,21 @@ import { UnlockForm } from "@/components/auth/UnlockForm";
 import { install } from "@/lib/api/mock/install";
 import { SEED_PASSPHRASE } from "@/lib/api/mock/seed";
 import { clearContentKey, getContentKey } from "@/lib/crypto";
-import { clearBearer, setBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 const originalFetch = globalThis.fetch;
 
 beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
-  clearBearer();
+  sessionStore.signOut();
   clearContentKey();
   await install();
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  clearBearer();
+  sessionStore.signOut();
   clearContentKey();
 });
 
@@ -74,7 +74,7 @@ describe("UnlockForm", () => {
   it("falls through to sign-in when there is no valid session", async () => {
     // A bad bearer is sent as an explicit header, defeating the seed fallback,
     // so GET /account returns 401 — i.e. there is no real session to unlock.
-    setBearer("not-a-real-token");
+    sessionStore.signIn("not-a-real-token", "ACRN-TEST-0000-0000-0000");
     const { props } = renderForm();
     await waitFor(() => expect(props.onNoSession).toHaveBeenCalled());
   });

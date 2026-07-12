@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api/client";
 import { install } from "@/lib/api/mock/install";
 import { _resetMockBusForTests, publish as publishWs } from "@/lib/api/mock/ws";
-import { getClientId } from "@/lib/client-id";
+import { clientIdStore } from "@/lib/client-id";
 import {
   _resetNotesStoreForTests,
   applyNoteMetadata,
@@ -13,19 +13,19 @@ import {
   refetchNotes,
   resetNotesStore,
 } from "@/lib/notes/store";
-import { clearBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
-  clearBearer();
+  sessionStore.signOut();
   await install();
   _resetNotesStoreForTests();
   _resetMockBusForTests();
 });
 
 afterEach(() => {
-  clearBearer();
+  sessionStore.signOut();
   _resetNotesStoreForTests();
   vi.restoreAllMocks();
 });
@@ -167,9 +167,9 @@ describe("notes store — realtime reconcile", () => {
     applyNoteMetadata("note-001", { frontmatter: { status: "accepted" } });
 
     const listSpy = vi.spyOn(api.notes, "list");
-    // Echo of this tab's own write — origin matches getClientId(), so the mock
+    // Echo of this tab's own write — origin matches clientIdStore.get(), so the mock
     // bus excludes the store's subscriber (mirrors the server's exclusion).
-    publishWs({ type: "note.updated", note_id: "note-001" }, getClientId());
+    publishWs({ type: "note.updated", note_id: "note-001" }, clientIdStore.get());
 
     // Wait past the reconcile debounce (200ms) to be sure nothing fires.
     await new Promise((r) => setTimeout(r, 350));

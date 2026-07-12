@@ -12,7 +12,7 @@ import { PendingProposalsRow } from "@/components/chrome/PendingProposalsRow";
 import { api } from "@/lib/api/client";
 import { install } from "@/lib/api/mock/install";
 import { _resetMockBusForTests, publish } from "@/lib/api/mock/ws";
-import { clearBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 function renderRow() {
   const history = createMemoryHistory();
@@ -29,14 +29,14 @@ const originalFetch = globalThis.fetch;
 beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
-  clearBearer();
+  sessionStore.signOut();
   _resetMockBusForTests();
   await install();
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  clearBearer();
+  sessionStore.signOut();
   _resetMockBusForTests();
 });
 

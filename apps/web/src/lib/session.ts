@@ -1,41 +1,27 @@
 /**
- * Client-side session-token store. Module-scoped variable; never persisted.
+ * Session module entry point. State lives in the encapsulated `SessionStore`
+ * (see ./session/store); this file re-exports the production singleton plus the
+ * one cross-cutting teardown (`endSession`) that also resets the content key,
+ * notes store, and client id.
  *
- * Page reload loses the token (the user re-logs in). This matches the
- * encryption-key posture: nothing sensitive in localStorage. Once we add
- * a real "remember me" affordance, that lives in a separate decision.
+ * Sign-in/out go through `sessionStore.signIn` / `sessionStore.signOut`
+ * directly. Nothing here is persisted — a page reload loses the session,
+ * matching the encryption-key posture. A durable "remember me" affordance is a
+ * separate decision (see the remember-me spec).
  */
 
-import { resetClientId } from "./client-id";
+import { clientIdStore } from "./client-id";
 import { clearContentKey } from "./crypto/content-key";
 import { resetNotesStore } from "./notes/store";
+import {
+  createTestSessionStore,
+  type SessionStatus,
+  type SessionStore,
+  sessionStore,
+} from "./session/store";
 
-let bearer: string | null = null;
-let accountId: string | null = null;
-
-export function setBearer(token: string): void {
-  bearer = token;
-}
-
-export function getBearer(): string | null {
-  return bearer;
-}
-
-export function clearBearer(): void {
-  bearer = null;
-}
-
-/** Store the authenticated account identifier for the sidebar footer display. */
-export function setAccountId(id: string): void {
-  accountId = id;
-}
-
-/** Last 4 chars of the account ID, formatted as "…XXXX". Empty string when not set. */
-export function getAccountSuffix(): string {
-  if (!accountId) return "";
-  const stripped = accountId.replace(/-/g, "");
-  return `…${stripped.slice(-4)}`;
-}
+export type { SessionStatus, SessionStore };
+export { createTestSessionStore, sessionStore };
 
 /**
  * Drop all session-scoped state. Used by sign-out and any other path
@@ -44,9 +30,8 @@ export function getAccountSuffix(): string {
  * memory.
  */
 export function endSession(): void {
-  clearBearer();
+  sessionStore.signOut();
   clearContentKey();
-  accountId = null;
   resetNotesStore();
-  resetClientId();
+  clientIdStore.reset();
 }

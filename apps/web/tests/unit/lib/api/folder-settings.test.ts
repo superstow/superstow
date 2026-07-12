@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { install } from "@/lib/api/mock/install";
-import { clearBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 const originalFetch = globalThis.fetch;
 
@@ -10,12 +10,12 @@ beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   await install();
-  clearBearer();
+  sessionStore.signOut();
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  clearBearer();
+  sessionStore.signOut();
 });
 
 describe("folder settings API", () => {

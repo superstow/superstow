@@ -13,14 +13,14 @@ import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
 import { _resetMockBusForTests, publish } from "@/lib/api/mock/ws";
 import { clearContentKey, deriveContentKey, setContentKey } from "@/lib/crypto";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
-import { clearBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 const originalFetch = globalThis.fetch;
 
 beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
-  clearBearer();
+  sessionStore.signOut();
   clearContentKey();
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();
@@ -29,7 +29,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  clearBearer();
+  sessionStore.signOut();
   clearContentKey();
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();

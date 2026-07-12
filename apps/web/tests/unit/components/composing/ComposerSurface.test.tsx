@@ -5,7 +5,7 @@ import { ComposerSurface } from "@/components/composing/ComposerSurface";
 import { install } from "@/lib/api/mock/install";
 import type { NoteSnapshot } from "@/lib/api/types";
 import { bodyToJson, emptyComposerDoc } from "@/lib/editor/composer-serialise";
-import { clearBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 const KEY = new Uint8Array(32).fill(0x11);
 
@@ -35,11 +35,11 @@ const BODY_WITH_REF = bodyToJson({
 beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
-  clearBearer();
+  sessionStore.signOut();
   await install();
 });
 
-afterEach(() => clearBearer());
+afterEach(() => sessionStore.signOut());
 
 function renderSurface(snap: () => NoteSnapshot, body: () => string) {
   return render(() => (

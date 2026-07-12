@@ -14,29 +14,10 @@
  * scoped per account, so the worst a same-account client could do by spoofing
  * another tab's (random UUID) id is make that tab miss one `note.updated` it
  * would otherwise reconcile on; the tab still reconciles on the next event.
+ *
+ * State lives in the encapsulated `ClientIdStore` (see ./client-id/store);
+ * this file is the module entry point. Callers use `clientIdStore.get()` and
+ * `clientIdStore.reset()` directly.
  */
 
-function generate(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  // Fallback for environments without crypto.randomUUID. Prefer CSPRNG bytes;
-  // the id is only an echo-suppression tag (not a secret), but avoid a
-  // trivially predictable value.
-  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
-    const bytes = crypto.getRandomValues(new Uint8Array(16));
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  }
-  return `cid-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-let clientId = generate();
-
-export function getClientId(): string {
-  return clientId;
-}
-
-/** Rotate the id (sign-out) so a fresh session doesn't reuse the old origin. */
-export function resetClientId(): void {
-  clientId = generate();
-}
+export { type ClientIdStore, clientIdStore, createTestClientIdStore } from "./client-id/store";

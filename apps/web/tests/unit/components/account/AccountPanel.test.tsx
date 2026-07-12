@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AccountPanel } from "@/components/account/AccountPanel";
 import { install } from "@/lib/api/mock/install";
 import { SEED_ACCOUNT_NUMBER } from "@/lib/api/mock/seed";
-import { clearBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 /**
  * Render a component inside a router context. AppShell uses <A>, which
@@ -30,13 +30,13 @@ const originalFetch = globalThis.fetch;
 beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
-  clearBearer();
+  sessionStore.signOut();
   await install();
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  clearBearer();
+  sessionStore.signOut();
 });
 
 describe("AccountPanel", () => {

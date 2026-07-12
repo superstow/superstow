@@ -11,10 +11,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NoteRightPane } from "@/components/notes/NoteRightPane";
 import { api } from "@/lib/api/client";
 import { install } from "@/lib/api/mock/install";
-import { SEED_BEARER_TOKEN } from "@/lib/api/mock/seed";
+import { SEED_ACCOUNT_NUMBER, SEED_BEARER_TOKEN } from "@/lib/api/mock/seed";
 import { serializeTypeDefinition } from "@/lib/notes/registry";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
-import { clearBearer, setBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 // NoteRightPane uses useNavigate (the "Referenced by" rows), so renders need a
 // Router context.
@@ -31,14 +31,14 @@ const originalFetch = globalThis.fetch;
 beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
-  clearBearer();
+  sessionStore.signOut();
   await install();
   _resetNotesStoreForTests();
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  clearBearer();
+  sessionStore.signOut();
 });
 
 /** Create a `meeting` user-defined type and wait for the store to surface it. */
@@ -185,7 +185,7 @@ describe("NoteRightPane (referenced by)", () => {
 
   it("shows a read-only origin line resolved to the pairing label", async () => {
     // Authenticated so the pane's pairings lookup resolves the label.
-    setBearer(SEED_BEARER_TOKEN);
+    sessionStore.signIn(SEED_BEARER_TOKEN, SEED_ACCOUNT_NUMBER);
     renderPane(() => (
       <NoteRightPane
         type="capture"
@@ -214,7 +214,7 @@ describe("NoteRightPane (referenced by)", () => {
   });
 
   it("shows the session id on the origin line when the model is absent", async () => {
-    setBearer(SEED_BEARER_TOKEN);
+    sessionStore.signIn(SEED_BEARER_TOKEN, SEED_ACCOUNT_NUMBER);
     renderPane(() => (
       <NoteRightPane
         type="capture"

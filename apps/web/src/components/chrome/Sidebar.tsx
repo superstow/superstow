@@ -54,7 +54,7 @@ import {
   type TreeNode,
 } from "@/lib/notes/tree";
 import { validatePath } from "@/lib/notes/validate";
-import { getAccountSuffix } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
 
@@ -1144,7 +1144,7 @@ export function Sidebar(props: Props) {
 
       {/* ── Instrument status line ── */}
       <InstrumentStatusLine
-        accountSuffix={getAccountSuffix() || "…"}
+        accountSuffix={sessionStore.getAccountSuffix() || "…"}
         noteCount={liveNotes().length}
         trashActive={trashMode()}
         onTrash={() => setTrashMode((t) => !t)}

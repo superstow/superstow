@@ -4,10 +4,13 @@
  * Surfaces import `api` and call typed methods (`api.account.create(...)`).
  * They never construct URLs or hand-roll request shapes. This keeps the
  * mock layer and the eventual real-server swap behind a single boundary.
+ *
+ * The client now receives session and client-id stores via dependency injection
+ * for better testability.
  */
 
-import { getClientId } from "@/lib/client-id";
-import { getBearer } from "@/lib/session";
+import { type ClientIdStore, clientIdStore } from "@/lib/client-id/store";
+import { type SessionStore, sessionStore } from "@/lib/session/store";
 import { type ApiError, ApiErrorResponse } from "./errors";
 import type {
   Account,
@@ -54,172 +57,195 @@ function encodeFolderPath(folderPath: string): string {
   return folderPath.split("/").map(encodeURIComponent).join("/");
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = {};
-  if (body !== undefined) headers["content-type"] = "application/json";
-  const bearer = getBearer();
-  if (bearer) headers.authorization = `Bearer ${bearer}`;
-  // Stamps the originating tab so the server can skip echoing this client
-  // its own `note.updated` events (see lib/client-id.ts).
-  headers["x-client-id"] = getClientId();
-
-  const res = await fetch(buildUrl(path), {
-    method,
-    credentials: "include",
-    headers: Object.keys(headers).length === 0 ? undefined : headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-
-  if (!res.ok) {
-    let payload: ApiError;
-    try {
-      payload = (await res.json()) as ApiError;
-    } catch {
-      payload = { code: "server_error", message: `HTTP ${res.status}` };
-    }
-    throw new ApiErrorResponse(res.status, payload);
-  }
-
-  if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+/**
+ * Configuration for creating an API client with dependency injection.
+ */
+export interface ApiClientConfig {
+  sessionStore: SessionStore;
+  clientIdStore: ClientIdStore;
 }
 
-export const api = {
-  auth: {
-    signup: (body: AuthSignupRequest) => request<AuthSignupResponse>("POST", "/auth/signup", body),
-    loginParams: (accountId: string) =>
-      request<AuthLoginParamsResponse>(
-        "GET",
-        `/auth/login-params?account_id=${encodeURIComponent(accountId)}`,
-      ),
-    login: (body: AuthLoginRequest) => request<AuthLoginResponse>("POST", "/auth/login", body),
-  },
+/**
+ * Create an API client with injected dependencies.
+ * This enables proper testing with isolated session and client-id stores.
+ */
+export function createApiClient(config: ApiClientConfig) {
+  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = {};
+    if (body !== undefined) headers["content-type"] = "application/json";
 
-  account: {
-    get: () => request<Account>("GET", "/account"),
-  },
+    const bearer = config.sessionStore.getBearer();
+    if (bearer) headers.authorization = `Bearer ${bearer}`;
 
-  sessions: {
-    list: () => request<ReadonlyArray<Session>>("GET", "/sessions"),
-    revoke: (sessionId: string) => request<void>("DELETE", `/sessions/${sessionId}`),
-  },
+    // Stamps the originating tab so the server can skip echoing this client
+    // its own `note.updated` events (see lib/client-id.ts).
+    headers["x-client-id"] = config.clientIdStore.get();
 
-  notes: {
-    list: (opts?: { include_deleted?: boolean }) =>
-      request<ReadonlyArray<NoteMetadata>>(
-        "GET",
-        `/account/notes${opts?.include_deleted ? "?include_deleted=1" : ""}`,
-      ),
-    restore: (noteId: string) => request<NoteMetadata>("POST", `/notes/${noteId}/restore`),
-    purge: (noteId: string) => request<void>("DELETE", `/notes/${noteId}/permanent`),
-    get: (noteId: string) => request<NoteSnapshot>("GET", `/notes/${noteId}`),
-    create: (body: NoteCreateRequest) => request<NoteMetadata>("POST", "/notes", body),
-    patch: (noteId: string, body: NotePatchRequest) =>
-      request<NoteSnapshot>("PATCH", `/notes/${noteId}`, body),
-    updateMetadata: (noteId: string, body: NoteMetadataPatchRequest) =>
-      request<NoteMetadata>("PATCH", `/notes/${noteId}/metadata`, body),
-    opsSince: (noteId: string, since: string) =>
-      request<ReadonlyArray<Op>>("GET", `/notes/${noteId}/ops?since=${encodeURIComponent(since)}`),
-    delete: (noteId: string) => request<void>("DELETE", `/notes/${noteId}`),
-    search: (q: string, limit = 20) =>
-      request<ReadonlyArray<NoteMetadata>>(
-        "GET",
-        `/account/notes/search?q=${encodeURIComponent(q)}&limit=${limit}`,
-      ),
-  },
+    const res = await fetch(buildUrl(path), {
+      method,
+      credentials: "include",
+      headers: Object.keys(headers).length === 0 ? undefined : headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
 
-  proposals: {
-    list: (status?: "pending" | "resolved") =>
-      request<ReadonlyArray<Proposal>>(
-        "GET",
-        `/account/proposals${status ? `?status=${status}` : ""}`,
-      ),
-    accept: (proposalId: string, body: ProposalAcceptRequest) =>
-      request<Proposal>("POST", `/proposals/${proposalId}/accept`, body),
-    reject: (proposalId: string, body: ProposalRejectRequest) =>
-      request<Proposal>("POST", `/proposals/${proposalId}/reject`, body),
-    dismiss: (proposalId: string) => request<void>("DELETE", `/proposals/${proposalId}`),
-    undo: (proposalId: string) => request<Proposal>("POST", `/proposals/${proposalId}/undo`),
-  },
+    if (!res.ok) {
+      let payload: ApiError;
+      try {
+        payload = (await res.json()) as ApiError;
+      } catch {
+        payload = { code: "server_error", message: `HTTP ${res.status}` };
+      }
+      throw new ApiErrorResponse(res.status, payload);
+    }
 
-  folders: {
-    settings: {
-      list: () => request<ReadonlyArray<FolderSetting>>("GET", "/folders/settings"),
-      // Upsert carries the folder_path in the body; the server keys on it.
-      upsert: (folderPath: string, autoAccept: boolean) =>
-        request<FolderSetting>("PUT", "/folders/settings", {
-          folder_path: folderPath,
-          auto_accept: autoAccept,
-        }),
-      // The path rides in the URL; encode each segment but keep the slashes so
-      // it matches the server's wildcard route (`/folders/settings/*path`).
-      delete: (folderPath: string) => {
-        if (folderPath.trim().length === 0) {
-          throw new Error("folder path is required to delete a folder setting");
-        }
-        return request<void>(
-          "DELETE",
-          `/folders/settings/${folderPath.split("/").map(encodeURIComponent).join("/")}`,
-        );
-      },
-    },
-    // Declared folders — empty folders that exist with no notes in them.
-    dirs: {
-      list: (opts?: { include_deleted?: boolean }) =>
-        request<ReadonlyArray<Folder>>(
+    if (res.status === 204) return undefined as T;
+    return (await res.json()) as T;
+  }
+
+  return {
+    auth: {
+      signup: (body: AuthSignupRequest) =>
+        request<AuthSignupResponse>("POST", "/auth/signup", body),
+      loginParams: (accountId: string) =>
+        request<AuthLoginParamsResponse>(
           "GET",
-          `/folders/dirs${opts?.include_deleted ? "?include_deleted=1" : ""}`,
+          `/auth/login-params?account_id=${encodeURIComponent(accountId)}`,
         ),
-      create: (folderPath: string) =>
-        request<Folder>("PUT", "/folders/dirs", { folder_path: folderPath }),
-      delete: (folderPath: string) => {
-        if (folderPath.trim().length === 0) {
-          throw new Error("folder path is required to delete a folder");
-        }
-        return request<void>("DELETE", `/folders/dirs/${encodeFolderPath(folderPath)}`);
+      login: (body: AuthLoginRequest) => request<AuthLoginResponse>("POST", "/auth/login", body),
+    },
+
+    account: {
+      get: () => request<Account>("GET", "/account"),
+    },
+
+    sessions: {
+      list: () => request<ReadonlyArray<Session>>("GET", "/sessions"),
+      revoke: (sessionId: string) => request<void>("DELETE", `/sessions/${sessionId}`),
+    },
+
+    notes: {
+      list: (opts?: { include_deleted?: boolean }) =>
+        request<ReadonlyArray<NoteMetadata>>(
+          "GET",
+          `/account/notes${opts?.include_deleted ? "?include_deleted=1" : ""}`,
+        ),
+      restore: (noteId: string) => request<NoteMetadata>("POST", `/notes/${noteId}/restore`),
+      purge: (noteId: string) => request<void>("DELETE", `/notes/${noteId}/permanent`),
+      get: (noteId: string) => request<NoteSnapshot>("GET", `/notes/${noteId}`),
+      create: (body: NoteCreateRequest) => request<NoteMetadata>("POST", "/notes", body),
+      patch: (noteId: string, body: NotePatchRequest) =>
+        request<NoteSnapshot>("PATCH", `/notes/${noteId}`, body),
+      updateMetadata: (noteId: string, body: NoteMetadataPatchRequest) =>
+        request<NoteMetadata>("PATCH", `/notes/${noteId}/metadata`, body),
+      opsSince: (noteId: string, since: string) =>
+        request<ReadonlyArray<Op>>(
+          "GET",
+          `/notes/${noteId}/ops?since=${encodeURIComponent(since)}`,
+        ),
+      delete: (noteId: string) => request<void>("DELETE", `/notes/${noteId}`),
+      search: (q: string, limit = 20) =>
+        request<ReadonlyArray<NoteMetadata>>(
+          "GET",
+          `/account/notes/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+        ),
+    },
+
+    proposals: {
+      list: (status?: "pending" | "resolved") =>
+        request<ReadonlyArray<Proposal>>(
+          "GET",
+          `/account/proposals${status ? `?status=${status}` : ""}`,
+        ),
+      accept: (proposalId: string, body: ProposalAcceptRequest) =>
+        request<Proposal>("POST", `/proposals/${proposalId}/accept`, body),
+      reject: (proposalId: string, body: ProposalRejectRequest) =>
+        request<Proposal>("POST", `/proposals/${proposalId}/reject`, body),
+      dismiss: (proposalId: string) => request<void>("DELETE", `/proposals/${proposalId}`),
+      undo: (proposalId: string) => request<Proposal>("POST", `/proposals/${proposalId}/undo`),
+    },
+
+    folders: {
+      settings: {
+        list: () => request<ReadonlyArray<FolderSetting>>("GET", "/folders/settings"),
+        // Upsert carries the folder_path in the body; the server keys on it.
+        upsert: (folderPath: string, autoAccept: boolean) =>
+          request<FolderSetting>("PUT", "/folders/settings", {
+            folder_path: folderPath,
+            auto_accept: autoAccept,
+          }),
+        // The path rides in the URL; encode each segment but keep the slashes so
+        // it matches the server's wildcard route (`/folders/settings/*path`).
+        delete: (folderPath: string) => {
+          if (folderPath.trim().length === 0) {
+            throw new Error("folder path is required to delete a folder setting");
+          }
+          return request<void>(
+            "DELETE",
+            `/folders/settings/${folderPath.split("/").map(encodeURIComponent).join("/")}`,
+          );
+        },
       },
-      restore: (folderPath: string) => {
-        if (folderPath.trim().length === 0) {
-          throw new Error("folder path is required to restore a folder");
-        }
-        return request<Folder>("POST", `/folders/dirs/restore/${encodeFolderPath(folderPath)}`);
-      },
-      // Non-cascading move (drag/drop reorg): upsert the `to` marker and
-      // hard-delete the `from` row. Note-path rewrites are separate calls.
-      move: (from: string, to: string) => {
-        if (from.trim().length === 0) {
-          throw new Error("source folder path is required to move a folder");
-        }
-        if (to.trim().length === 0) {
-          throw new Error("target folder path is required to move a folder");
-        }
-        const body: FolderDirMoveRequest = { from, to };
-        return request<Folder>("POST", "/folders/dirs/move", body);
-      },
-      purge: (folderPath: string) => {
-        if (folderPath.trim().length === 0) {
-          throw new Error("folder path is required to permanently delete a folder");
-        }
-        return request<void>("DELETE", `/folders/dirs/permanent/${encodeFolderPath(folderPath)}`);
+      // Declared folders — empty folders that exist with no notes in them.
+      dirs: {
+        list: (opts?: { include_deleted?: boolean }) =>
+          request<ReadonlyArray<Folder>>(
+            "GET",
+            `/folders/dirs${opts?.include_deleted ? "?include_deleted=1" : ""}`,
+          ),
+        create: (folderPath: string) =>
+          request<Folder>("PUT", "/folders/dirs", { folder_path: folderPath }),
+        delete: (folderPath: string) => {
+          if (folderPath.trim().length === 0) {
+            throw new Error("folder path is required to delete a folder");
+          }
+          return request<void>("DELETE", `/folders/dirs/${encodeFolderPath(folderPath)}`);
+        },
+        restore: (folderPath: string) => {
+          if (folderPath.trim().length === 0) {
+            throw new Error("folder path is required to restore a folder");
+          }
+          return request<Folder>("POST", `/folders/dirs/restore/${encodeFolderPath(folderPath)}`);
+        },
+        // Non-cascading move (drag/drop reorg): upsert the `to` marker and
+        // hard-delete the `from` row. Note-path rewrites are separate calls.
+        move: (from: string, to: string) => {
+          if (from.trim().length === 0) {
+            throw new Error("source folder path is required to move a folder");
+          }
+          if (to.trim().length === 0) {
+            throw new Error("target folder path is required to move a folder");
+          }
+          const body: FolderDirMoveRequest = { from, to };
+          return request<Folder>("POST", "/folders/dirs/move", body);
+        },
+        purge: (folderPath: string) => {
+          if (folderPath.trim().length === 0) {
+            throw new Error("folder path is required to permanently delete a folder");
+          }
+          return request<void>("DELETE", `/folders/dirs/permanent/${encodeFolderPath(folderPath)}`);
+        },
       },
     },
-  },
 
-  pairings: {
-    list: () => request<ReadonlyArray<McpPairing>>("GET", "/mcp/pairings"),
-    create: (body: PairingCreateRequest) =>
-      request<PairingCreateResponse>("POST", "/mcp/pairings", body),
-    revoke: (pairingId: string) => request<void>("DELETE", `/mcp/pairings/${pairingId}`),
-    setLimits: (pairingId: string, body: PairingLimitsRequest) =>
-      request<McpPairing>("PATCH", `/mcp/pairings/${pairingId}`, body),
-  },
+    pairings: {
+      list: () => request<ReadonlyArray<McpPairing>>("GET", "/mcp/pairings"),
+      create: (body: PairingCreateRequest) =>
+        request<PairingCreateResponse>("POST", "/mcp/pairings", body),
+      revoke: (pairingId: string) => request<void>("DELETE", `/mcp/pairings/${pairingId}`),
+      setLimits: (pairingId: string, body: PairingLimitsRequest) =>
+        request<McpPairing>("PATCH", `/mcp/pairings/${pairingId}`, body),
+    },
 
-  billing: {
-    checkout: (body: CheckoutCreateRequest) =>
-      request<CheckoutCreateResponse>("POST", "/billing/polar-checkout", body),
-  },
+    billing: {
+      checkout: (body: CheckoutCreateRequest) =>
+        request<CheckoutCreateResponse>("POST", "/billing/polar-checkout", body),
+    },
 
-  siteConfig: {
-    get: () => request<SiteConfig>("GET", "/site-config"),
-  },
-} as const;
+    siteConfig: {
+      get: () => request<SiteConfig>("GET", "/site-config"),
+    },
+  } as const;
+}
+
+// Production singleton, wired to the production session and client-id stores.
+export const api = createApiClient({ sessionStore, clientIdStore });

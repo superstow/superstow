@@ -12,14 +12,14 @@ import { api } from "@/lib/api/client";
 import { install } from "@/lib/api/mock/install";
 import { serializeTypeDefinition } from "@/lib/notes/registry";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
-import { clearBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 const originalFetch = globalThis.fetch;
 
 beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
-  clearBearer();
+  sessionStore.signOut();
   await install();
   _resetNotesStoreForTests();
   _resetNotesDefaultsForTests();
@@ -27,7 +27,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  clearBearer();
+  sessionStore.signOut();
   _resetNotesDefaultsForTests();
 });
 

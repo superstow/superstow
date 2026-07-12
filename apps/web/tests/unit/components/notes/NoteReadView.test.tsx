@@ -12,7 +12,7 @@ import { install } from "@/lib/api/mock/install";
 import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
 import { clearContentKey, deriveContentKey, setContentKey } from "@/lib/crypto";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
-import { clearBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 // NoteReadView embeds NoteRightPane, which uses useNavigate — renders need a
 // Router context.
@@ -29,7 +29,7 @@ const originalFetch = globalThis.fetch;
 beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
-  clearBearer();
+  sessionStore.signOut();
   clearContentKey();
   await install();
   _resetNotesStoreForTests();
@@ -37,7 +37,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  clearBearer();
+  sessionStore.signOut();
   clearContentKey();
 });
 

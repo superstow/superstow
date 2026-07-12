@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vite
 import { LoginForm } from "@/components/auth/LoginForm";
 import { install } from "@/lib/api/mock/install";
 import { SEED_ACCOUNT_NUMBER, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
-import { clearBearer, getBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 const originalFetch = globalThis.fetch;
 let onSuccess: Mock<() => void>;
@@ -17,14 +17,14 @@ beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   onSuccess = vi.fn<() => void>();
-  clearBearer();
+  sessionStore.signOut();
   await install();
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
   delete (window as unknown as Record<string, unknown>).__mvMockFail;
-  clearBearer();
+  sessionStore.signOut();
 });
 
 function renderForm() {
@@ -45,7 +45,7 @@ describe("LoginForm", () => {
     fireEvent.click(screen.getByRole("button", { name: /Sign in/ }));
 
     await waitFor(() => expect(onSuccess).toHaveBeenCalledOnce(), { timeout: 5000 });
-    expect(getBearer()).toBeTruthy();
+    expect(sessionStore.getBearer()).toBeTruthy();
   }, 10000);
 
   it("accepts account numbers with no dashes / lowercase", async () => {

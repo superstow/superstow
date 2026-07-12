@@ -8,7 +8,7 @@ import { api } from "@/lib/api/client";
 import { install } from "@/lib/api/mock/install";
 import { adForSnapshot, encryptEnvelope, setContentKey } from "@/lib/crypto";
 import { _resetNotesStoreForTests, refetchNotes } from "@/lib/notes/store";
-import { clearBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 /** A workspace-ui stub with the right pane open + a real mount node, so the
  *  Composer pane (portaled into the shell's right drawer) renders. */
@@ -57,7 +57,7 @@ const originalFetch = globalThis.fetch;
 beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
-  clearBearer();
+  sessionStore.signOut();
   await install();
   _resetNotesStoreForTests();
   setContentKey(CONTENT_KEY);
@@ -65,7 +65,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  clearBearer();
+  sessionStore.signOut();
 });
 
 describe("ComposingPanel", () => {

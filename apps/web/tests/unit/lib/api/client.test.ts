@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api/client";
-import { getClientId } from "@/lib/client-id";
+import { clientIdStore } from "@/lib/client-id";
 
 describe("api client — x-client-id header", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -18,6 +18,6 @@ describe("api client — x-client-id header", () => {
     expect(fetchSpy).toHaveBeenCalled();
     const init = fetchSpy.mock.calls[0]?.[1] as RequestInit;
     const headers = init.headers as Record<string, string>;
-    expect(headers["x-client-id"]).toBe(getClientId());
+    expect(headers["x-client-id"]).toBe(clientIdStore.get());
   });
 });

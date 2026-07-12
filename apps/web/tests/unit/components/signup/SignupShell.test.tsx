@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vite
 import { SignupShell } from "@/components/signup/SignupShell";
 import { install } from "@/lib/api/mock/install";
 import { ACCOUNT_NUMBER_STRICT_REGEX } from "@/lib/recovery-card";
-import { clearBearer, getBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 const originalFetch = globalThis.fetch;
 let onComplete: Mock<() => void>;
@@ -21,13 +21,13 @@ beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   onComplete = vi.fn<() => void>();
-  clearBearer();
+  sessionStore.signOut();
   await install();
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  clearBearer();
+  sessionStore.signOut();
 });
 
 function renderShell() {
@@ -59,7 +59,7 @@ describe("signup flow", () => {
       { timeout: 5000 },
     );
 
-    expect(getBearer()).toBeTruthy(); // session bearer was set
+    expect(sessionStore.getBearer()).toBeTruthy(); // session bearer was set
     const accountNumberEl = screen.getByText(ACCOUNT_NUMBER_STRICT_REGEX);
     const accountNumber = accountNumberEl.textContent ?? "";
 

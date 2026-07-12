@@ -21,7 +21,7 @@ import {
   saveWorkingCopy,
   setWorkingCopyBackend,
 } from "@/lib/reviewing/working-copy";
-import { clearBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 const originalFetch = globalThis.fetch;
 
@@ -70,7 +70,7 @@ async function setSeedKey() {
 beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
-  clearBearer();
+  sessionStore.signOut();
   clearContentKey();
   // Fresh in-memory working-copy backend per test (jsdom has no IndexedDB).
   setWorkingCopyBackend(null);
@@ -80,7 +80,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  clearBearer();
+  sessionStore.signOut();
   clearContentKey();
   setWorkingCopyBackend(null);
   _resetMockBusForTests();

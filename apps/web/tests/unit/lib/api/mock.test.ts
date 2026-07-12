@@ -12,7 +12,7 @@ import {
   encryptEnvelope,
 } from "@/lib/crypto";
 import { ACCOUNT_NUMBER_STRICT_REGEX } from "@/lib/recovery-card";
-import { clearBearer, setBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 const originalFetch = globalThis.fetch;
 
@@ -20,13 +20,13 @@ beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   await install(); // installs the wrapper and seeds the store
-  clearBearer();
+  sessionStore.signOut();
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
   delete (window as unknown as Record<string, unknown>).__mvMockFail;
-  clearBearer();
+  sessionStore.signOut();
 });
 
 describe("mock API — auth", () => {
@@ -84,7 +84,7 @@ describe("mock API — auth", () => {
     const params = defaultKdfParams();
     const hash = await computePassphraseHash("newpassphrase-strong", params);
     const signed = await api.auth.signup({ passphrase_hash: hash, kdf_params: params });
-    setBearer(signed.bearer_token);
+    sessionStore.signIn(signed.bearer_token, signed.account.account_id);
     const me = await api.account.get();
     expect(me.account_id).toBe(signed.account.account_id);
     expect(me.account_id).not.toBe(SEED_ACCOUNT_NUMBER);

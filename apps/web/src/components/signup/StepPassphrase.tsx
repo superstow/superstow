@@ -9,7 +9,7 @@ import {
   deriveContentKey,
   setContentKey,
 } from "@/lib/crypto";
-import { setAccountId, setBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 import type { SignupController, StrengthLevel } from "@/lib/signup/state";
 
 type Props = {
@@ -86,8 +86,7 @@ export function StepPassphrase(props: Props) {
         deriveContentKey(state.passphrase, params),
       ]);
       const response = await api.auth.signup({ passphrase_hash: hash, kdf_params: params });
-      setBearer(response.bearer_token);
-      setAccountId(response.account.account_id);
+      sessionStore.signIn(response.bearer_token, response.account.account_id);
       setContentKey(contentKey);
       recordMintedAccount(response.account.account_id);
     } catch (err) {

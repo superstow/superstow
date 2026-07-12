@@ -1,5 +1,5 @@
 import { useNavigate } from "@solidjs/router";
-import { endSession } from "@/lib/session";
+import { endSession } from "./session";
 
 /**
  * Session navigation shared by every authed route. `signOut` clears the

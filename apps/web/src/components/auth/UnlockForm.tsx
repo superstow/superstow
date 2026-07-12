@@ -4,7 +4,7 @@ import { EncryptionCue } from "@/components/auth/EncryptionCue";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { computePassphraseHash, deriveContentKey, setContentKey } from "@/lib/crypto";
-import { setAccountId, setBearer } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 
 type Props = {
   /** The key was re-derived and set. The route navigates back to where the user was. */
@@ -80,8 +80,7 @@ export function UnlockForm(props: Props) {
         account_id: current.account_id,
         passphrase_hash: hash,
       });
-      setBearer(response.bearer_token);
-      setAccountId(current.account_id);
+      sessionStore.signIn(response.bearer_token, current.account_id);
       setContentKey(contentKey);
       props.onUnlocked();
     } catch (err) {
