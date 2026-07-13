@@ -1,0 +1,25 @@
+[package]
+name = "mondview-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Portable content-encryption primitives (Argon2id KDF, XChaCha20Poly1305 envelope, associated data). Compiles native and to wasm32."
+
+[dependencies]
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+base64 = "0.22"
+rand = "0.8"
+subtle = "2.6"
+thiserror = "2.0"
+sha2 = "0.10"
+hex = "0.4"
+zeroize = "1.8"
+
+# On wasm, the RNG (nonce generation) is backed by the browser's
+# crypto.getRandomValues via getrandom's `js` feature.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }

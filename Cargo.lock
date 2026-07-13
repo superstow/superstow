@@ -1140,8 +1140,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "wasi",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1912,13 +1914,23 @@ dependencies = [
 name = "mondview-core"
 version = "0.0.0"
 dependencies = [
+ "mondview-crypto",
+]
+
+[[package]]
+name = "mondview-crypto"
+version = "0.0.0"
+dependencies = [
+ "argon2",
  "base64 0.22.1",
  "chacha20poly1305",
+ "getrandom 0.2.17",
  "hex",
  "rand 0.8.6",
  "sha2",
  "subtle",
  "thiserror 2.0.18",
+ "zeroize",
 ]
 
 [[package]]

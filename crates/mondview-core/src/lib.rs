@@ -1,21 +1,17 @@
 #![forbid(unsafe_code)]
 
-pub mod ad;
-pub mod envelope;
-pub mod ids;
-pub mod kdf;
-pub mod token;
+//! Server-side core. The content-encryption primitives (Argon2id KDF,
+//! XChaCha20Poly1305 envelope, associated data, content-addressed IDs,
+//! pairing tokens) now live in `mondview-crypto` so they can also compile to
+//! wasm for the web app. This crate re-exports that surface unchanged, so
+//! existing callers keep importing `mondview_core::<item>`.
 
-mod crockford;
-
-pub use ad::{
+pub use mondview_crypto::{
     ad_for_embedding, ad_for_mcp_wrapped_key, ad_for_op_under_proposal, ad_for_proposal,
-    ad_for_snapshot,
+    ad_for_snapshot, decrypt_envelope, encrypt_envelope, generate_pairing_bearer, new_account_id,
+    new_note_id, new_op_id, new_pairing_id, new_proposal_id, new_session_id, new_snapshot_id,
+    verify_pairing_bearer, verify_passphrase_hash, EnvelopeError,
 };
-pub use envelope::{decrypt_envelope, encrypt_envelope, EnvelopeError};
-pub use ids::{
-    new_account_id, new_note_id, new_op_id, new_pairing_id, new_proposal_id, new_session_id,
-    new_snapshot_id,
-};
-pub use kdf::verify_passphrase_hash;
-pub use token::{generate_pairing_bearer, verify_pairing_bearer};
+
+// Module paths preserved for any caller reaching in by submodule.
+pub use mondview_crypto::{ad, envelope, ids, kdf, token};
