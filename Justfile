@@ -21,14 +21,17 @@ dev:
 serve-api:
     cargo run -p mondview-cli -- serve
 
-# Rebuild the wasm crypto package consumed by the web app. Run after any
-# change to mondview-crypto or mondview-crypto-wasm; the output under
-# packages/crypto-wasm is committed so the web app builds without wasm-pack.
+# Build the wasm crypto package consumed by the web app. The output under
+# packages/crypto-wasm (JS/wasm/.d.ts) is generated, not committed — run this
+# once on a fresh clone and after any change to mondview-crypto(-wasm), before
+# building or testing the web app. `--no-pack` preserves the tracked
+# package.json.
 build-crypto-wasm:
     wasm-pack build crates/mondview-crypto-wasm \
         --target bundler \
-        --out-dir "$(pwd)/packages/crypto-wasm" \
-        --out-name mondview_crypto
+        --out-dir "$(pwd)/packages/crypto-wasm/pkg" \
+        --out-name mondview_crypto \
+        --no-pack
 
 build:
     #!/usr/bin/env bash

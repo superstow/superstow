@@ -43,6 +43,25 @@ jobs:
       - name: checkout
         uses: https://code.forgejo.org/actions/checkout@v4
 
+      # The crypto is one Rust crate compiled to wasm; the generated
+      # packages/crypto-wasm/pkg is not committed, so CI builds it from source
+      # (this also proves the wasm the app ships is exactly what the source
+      # produces). Pinned wasm-bindgen via wasm-pack keeps the output stable.
+      - name: install rust + wasm-pack
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --target wasm32-unknown-unknown  # leak-guard: allow
+          curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: build crypto wasm
+        run: |
+          . "$HOME/.cargo/env"
+          wasm-pack build crates/mondview-crypto-wasm \
+            --target bundler \
+            --out-dir "$(pwd)/packages/crypto-wasm/pkg" \
+            --out-name mondview_crypto \
+            --no-pack
+
       - name: install bun
         run: |
           curl -fsSL https://bun.com/install | bash

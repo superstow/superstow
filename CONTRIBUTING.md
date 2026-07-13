@@ -12,9 +12,17 @@ For anything beyond a typo fix or a docs tweak, please open an issue first to di
 
 ```sh
 bun install
-just check    # cargo fmt + clippy + biome ci + tsc --noEmit
-just test     # cargo nextest + bun test
+just build-crypto-wasm    # once on a fresh clone (and after any crypto change)
+just check                # cargo fmt + clippy + biome ci + tsc --noEmit
+just test                 # cargo nextest + bun test
 ```
+
+The web app's crypto is one Rust crate (`mondview-crypto`) compiled to wasm.
+The compiled output under `packages/crypto-wasm/pkg` is generated, not
+committed, so the shipped binary is always verifiable from source — run
+`just build-crypto-wasm` once on a fresh clone (needs the `wasm32` Rust target
+and `wasm-pack`) before building or testing the web app. CI builds it the same
+way.
 
 `just check` and `just test` mirror what CI runs. If they pass locally, the Codeberg CI run will pass too.
 

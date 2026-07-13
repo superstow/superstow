@@ -12,6 +12,12 @@ apps/web/dist/
 .vinxi/
 .output/
 
+# Generated wasm-bindgen output. Only the hand-written package.json is
+# tracked; the pkg/ dir (JS/wasm/.d.ts) is built from the Rust source via
+# `just build-crypto-wasm` (in CI and on a fresh clone), so the compiled
+# crypto binary is never committed — it is always verifiable from source.
+/packages/crypto-wasm/pkg/
+
 # Editor & OS
 .DS_Store
 .idea/
