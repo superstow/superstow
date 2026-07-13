@@ -15,7 +15,6 @@
     "@fontsource/ibm-plex-mono": "^5.2.5",
     "@fontsource/ibm-plex-sans": "^5.2.5",
     "@fontsource/ibm-plex-serif": "^5.2.5",
-    "@noble/ciphers": "2.2.0",
     "@solid-primitives/keyed": "1.5.3",
     "@solidjs/router": "^0.15.3",
     "@solidjs/start": "^1.1.7",
@@ -23,7 +22,7 @@
     "@zxcvbn-ts/language-common": "3.0.4",
     "@zxcvbn-ts/language-en": "3.0.2",
     "fflate": "0.8.3",
-    "hash-wasm": "4.12.0",
+    "mondview-crypto-wasm": "workspace:*",
     "prosemirror-commands": "1.7.1",
     "prosemirror-history": "1.5.0",
     "prosemirror-inputrules": "1.5.1",
@@ -49,6 +48,8 @@
     "jsdom": "^25.0.1",
     "unocss": "^66.6.8",
     "vite-plugin-solid": "^2.11.0",
+    "vite-plugin-top-level-await": "^1.5.0",
+    "vite-plugin-wasm": "^3.4.1",
     "vitest": "^4.1.8"
   }
 }

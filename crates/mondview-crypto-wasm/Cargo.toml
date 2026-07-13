@@ -1,0 +1,17 @@
+[package]
+name = "mondview-crypto-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "wasm-bindgen bindings for mondview-crypto, consumed by the web app."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mondview-crypto = { version = "0.0.0", path = "../mondview-crypto" }
+wasm-bindgen = "0.2"
+base64 = "0.22"

@@ -1934,6 +1934,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mondview-crypto-wasm"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "mondview-crypto",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "mondview-db"
 version = "0.0.0"
 dependencies = [

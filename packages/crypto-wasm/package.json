@@ -1,0 +1,26 @@
+{
+  "name": "mondview-crypto-wasm",
+  "type": "module",
+  "collaborators": [
+    "mondview contributors"
+  ],
+  "description": "wasm-bindgen bindings for mondview-crypto, consumed by the web app.",
+  "version": "0.0.0",
+  "license": "AGPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "https://codeberg.org/mondview/mondview"
+  },
+  "files": [
+    "mondview_crypto_bg.wasm",
+    "mondview_crypto.js",
+    "mondview_crypto_bg.js",
+    "mondview_crypto.d.ts"
+  ],
+  "main": "mondview_crypto.js",
+  "types": "mondview_crypto.d.ts",
+  "sideEffects": [
+    "./mondview_crypto.js",
+    "./snippets/*"
+  ]
+}

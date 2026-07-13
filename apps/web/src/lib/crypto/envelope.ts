@@ -15,15 +15,19 @@
  * replaying an old snapshot under a different note — fails the Poly1305
  * authentication check and `decryptEnvelope` throws.
  *
- * Library: `@noble/ciphers/chacha`'s `xchacha20poly1305`. Audited;
- * tree-shakes to ~3 KB gzipped. Encrypts in-process — no WASM, no
- * external worker.
+ * Cipher: XChaCha20Poly1305 from `mondview-crypto` (Rust), run in the
+ * browser via its wasm build so the client and server share one
+ * implementation and emit byte-identical envelopes. The wasm build owns the
+ * nonce, serialisation, and the constant-time AD check; the helpers below
+ * (`serialise`/`parse`/`EnvelopeError`) remain for callers that inspect the
+ * wire format.
  */
 
-import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
-import { base64ToBytes, bytesToBase64 } from "./kdf";
+import {
+  decryptEnvelope as wasmDecryptEnvelope,
+  encryptEnvelope as wasmEncryptEnvelope,
+} from "mondview-crypto-wasm";
 
-const VERSION = 0x01;
 const NONCE_LENGTH = 24;
 const VERSION_OFFSET = 0;
 const NONCE_OFFSET = 1;
@@ -108,10 +112,11 @@ export function encryptEnvelope(
   ad: Uint8Array,
 ): string {
   const plainBytes = typeof plaintext === "string" ? textEncoder.encode(plaintext) : plaintext;
-  const nonce = new Uint8Array(NONCE_LENGTH);
-  crypto.getRandomValues(nonce);
-  const ciphertext = xchacha20poly1305(key, nonce, ad).encrypt(plainBytes);
-  return bytesToBase64(serialise(VERSION, nonce, ad, ciphertext));
+  try {
+    return wasmEncryptEnvelope(plainBytes, key, ad);
+  } catch (err) {
+    throw new EnvelopeError("malformed", err instanceof Error ? err.message : "encrypt failed");
+  }
 }
 
 /**
@@ -126,34 +131,23 @@ export function decryptEnvelope(
   key: Uint8Array,
   expectedAd: Uint8Array,
 ): Uint8Array {
-  let parsed: ParsedEnvelope;
   try {
-    parsed = parse(base64ToBytes(envelopeB64));
+    return wasmDecryptEnvelope(envelopeB64, key, expectedAd);
   } catch (err) {
-    if (err instanceof EnvelopeError) throw err;
-    throw new EnvelopeError("malformed", "envelope not valid base64");
-  }
-  if (parsed.version !== VERSION) {
-    throw new EnvelopeError(
-      "version_mismatch",
-      `envelope version ${parsed.version} not supported (expected ${VERSION})`,
-    );
-  }
-  if (!constantTimeEqual(parsed.ad, expectedAd)) {
-    throw new EnvelopeError("ad_mismatch", "envelope associated-data does not match expected");
-  }
-  try {
-    return xchacha20poly1305(key, parsed.nonce, parsed.ad).decrypt(parsed.ciphertext);
-  } catch {
-    throw new EnvelopeError("decrypt_failed", "authenticated decryption failed");
+    // The wasm layer throws with the EnvelopeErrorCode as its message.
+    const message = err instanceof Error ? err.message : "";
+    const code: EnvelopeErrorCode = isEnvelopeErrorCode(message) ? message : "malformed";
+    throw new EnvelopeError(code, message || "authenticated decryption failed");
   }
 }
 
-function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i]! ^ b[i]!;
-  return diff === 0;
+function isEnvelopeErrorCode(value: string): value is EnvelopeErrorCode {
+  return (
+    value === "version_mismatch" ||
+    value === "ad_mismatch" ||
+    value === "decrypt_failed" ||
+    value === "malformed"
+  );
 }
 
 /* ─────────────────────── Associated-data constructors ─────────────────────── */

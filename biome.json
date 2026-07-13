@@ -7,7 +7,15 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!**/dist", "!**/node_modules", "!**/target", "!**/.vinxi", "!**/.output"]
+    "includes": [
+      "**",
+      "!**/dist",
+      "!**/node_modules",
+      "!**/target",
+      "!**/.vinxi",
+      "!**/.output",
+      "!packages/crypto-wasm"
+    ]
   },
   "formatter": {
     "enabled": true,

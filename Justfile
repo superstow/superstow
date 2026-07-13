@@ -21,6 +21,15 @@ dev:
 serve-api:
     cargo run -p mondview-cli -- serve
 
+# Rebuild the wasm crypto package consumed by the web app. Run after any
+# change to mondview-crypto or mondview-crypto-wasm; the output under
+# packages/crypto-wasm is committed so the web app builds without wasm-pack.
+build-crypto-wasm:
+    wasm-pack build crates/mondview-crypto-wasm \
+        --target bundler \
+        --out-dir "$(pwd)/packages/crypto-wasm" \
+        --out-name mondview_crypto
+
 build:
     #!/usr/bin/env bash
     set -euo pipefail
