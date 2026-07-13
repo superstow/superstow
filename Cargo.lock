@@ -1968,6 +1968,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mondview-engine"
+version = "0.0.0"
+dependencies = [
+ "mondview-core",
+ "mondview-db",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
 name = "mondview-mcp"
 version = "0.0.0"
 dependencies = [

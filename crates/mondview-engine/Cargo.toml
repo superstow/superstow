@@ -1,0 +1,21 @@
+[package]
+name = "mondview-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Transport-agnostic domain layer over mondview-db, shared by the HTTP server and MCP."
+
+[dependencies]
+mondview-core = { version = "0.0.0", path = "../mondview-core" }
+mondview-db = { version = "0.0.0", path = "../mondview-db" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2.0"
+sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }
+
+[dev-dependencies]
+mondview-db = { version = "0.0.0", path = "../mondview-db", features = ["test-support"] }
+tokio = { version = "1", features = ["macros", "rt"] }
