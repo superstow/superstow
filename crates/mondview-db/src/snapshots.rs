@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Executor, FromRow};
 
 use crate::error::DbError;
-use crate::pool::DbPool;
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct SnapshotRow {
@@ -49,7 +48,7 @@ pub async fn insert(
 /// Return the head snapshot for `note_id`, but only if the note belongs
 /// to `account_id`. A snapshot under another account returns `None`.
 pub async fn get_latest_for_note(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     note_id: &str,
     account_id: &str,
 ) -> Result<Option<SnapshotRow>, DbError> {
@@ -63,7 +62,7 @@ pub async fn get_latest_for_note(
     )
     .bind(note_id)
     .bind(account_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
     Ok(row)
 }

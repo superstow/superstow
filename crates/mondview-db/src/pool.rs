@@ -35,8 +35,18 @@ pub async fn connect(database_url: &str) -> Result<DbPool, DbError> {
 /// engine) get a transaction boundary from the persistence layer without
 /// reaching for `sqlx`'s pool API directly. The returned handle borrows a
 /// pooled connection for `'static`; commit or roll back before dropping.
+///
+/// Uses `BEGIN IMMEDIATE`, which acquires SQLite's single write lock up front
+/// rather than lazily on the first write. This makes a read-then-write inside
+/// the transaction atomic against other writers: an optimistic-concurrency
+/// check (e.g. "is this still the head snapshot?") followed by a dependent
+/// write cannot be undercut by a concurrent committer sneaking in between —
+/// the second writer blocks (up to the busy timeout) and then observes the
+/// committed state, yielding a clean conflict instead of a lost update or a
+/// deferred-upgrade `SQLITE_BUSY`. SQLite already serialises writers, so this
+/// only moves *when* the lock is taken, not overall concurrency.
 pub async fn begin(pool: &DbPool) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, DbError> {
-    Ok(pool.begin().await?)
+    Ok(pool.begin_with("BEGIN IMMEDIATE").await?)
 }
 
 /// Lightweight connectivity check. Returns `true` if the pool can serve

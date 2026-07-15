@@ -108,6 +108,38 @@ impl ApiError {
     }
 }
 
+/// Translate a domain error from `mondview-engine` into the server's wire
+/// error. The engine is transport-agnostic and never knows about HTTP status
+/// codes; this is the single place that maps its taxonomy onto `ApiError`.
+/// Behaviour must match what the handlers produced inline before the engine
+/// extraction — in particular a `Conflict` whose `details` is JSON `null`
+/// surfaces with no `details` key (note create/patch), while a non-null
+/// `details` is carried through verbatim (proposal accept's `ConflictDetails`).
+impl From<mondview_engine::EngineError> for ApiError {
+    fn from(err: mondview_engine::EngineError) -> Self {
+        use mondview_engine::EngineError;
+        match err {
+            EngineError::NotFound(m) => ApiError::not_found(m),
+            EngineError::InvalidInput(m) => ApiError::invalid_input(m),
+            EngineError::NotAuthorized(m) => {
+                ApiError::new(StatusCode::FORBIDDEN, ApiErrorCode::NotAuthorized, m)
+            }
+            EngineError::Conflict { message, details } => {
+                let e = ApiError::conflict(message);
+                if details.is_null() {
+                    e
+                } else {
+                    e.with_details(details)
+                }
+            }
+            // Redacted to a generic 500 by `IntoResponse`, same as a direct
+            // `ApiError::Db`/`ApiError::Json` — reuse those arms.
+            EngineError::Db(e) => ApiError::Db(e),
+            EngineError::Json(e) => ApiError::Json(e),
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct ApiErrorBody<'a> {
     code: ApiErrorCode,

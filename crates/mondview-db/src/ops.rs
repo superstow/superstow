@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Acquire, Executor, FromRow};
 
 use crate::error::DbError;
-use crate::pool::DbPool;
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct OpRow {
@@ -76,7 +75,7 @@ where
 /// ascending. Gated by `account_id` via a join with notes — a caller who
 /// guesses a note id from another account gets an empty list.
 pub async fn list_since(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     note_id: &str,
     account_id: &str,
     since: &str,
@@ -93,7 +92,7 @@ pub async fn list_since(
     .bind(note_id)
     .bind(account_id)
     .bind(since)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await?;
     Ok(rows)
 }

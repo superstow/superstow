@@ -47,6 +47,15 @@ pub fn validate_path(path: Option<&str>) -> EngineResult<()> {
     Ok(())
 }
 
+/// Validate a folder path. Unlike a note path, a folder must be non-empty
+/// (there is no "unfiled" folder); otherwise the note-path rules apply.
+pub fn validate_folder_path(folder_path: &str) -> EngineResult<()> {
+    if folder_path.is_empty() {
+        return Err(EngineError::invalid_input("folder_path: must not be empty"));
+    }
+    validate_path(Some(folder_path))
+}
+
 fn validate_frontmatter_value(val: &Value) -> EngineResult<()> {
     match val {
         Value::String(s) => {

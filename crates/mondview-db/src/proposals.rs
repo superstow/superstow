@@ -104,7 +104,7 @@ pub async fn count_auto_accepted_since(
 }
 
 pub async fn get_by_id(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     proposal_id: &str,
     account_id: &str,
 ) -> Result<Option<ProposalRow>, DbError> {
@@ -113,7 +113,7 @@ pub async fn get_by_id(
     )
     .bind(proposal_id)
     .bind(account_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
     Ok(row)
 }

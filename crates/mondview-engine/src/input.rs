@@ -61,6 +61,24 @@ pub struct NotePatchInput {
     pub previous_snapshot_id: String,
 }
 
+/// A client-sealed head snapshot supplied when accepting a proposal, so the
+/// note's head reflects the accepted edit (the server can't re-key op ciphertext
+/// under E2EE). Omitted for new-note accepts (they already create a snapshot).
+#[derive(Debug, Clone, Deserialize)]
+pub struct MaterializedSnapshotInput {
+    pub snapshot_id: String,
+    pub ciphertext: String,
+}
+
+/// Accept a proposal: optionally the reviewer's edited ops (re-sealed) and the
+/// materialised head snapshot. Both absent = accept the proposal as-is (status
+/// flip only).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ProposalAcceptInput {
+    pub edited_ops: Option<Vec<OpInput>>,
+    pub materialized_snapshot: Option<MaterializedSnapshotInput>,
+}
+
 /// Patch note metadata. Every field is tri-state: absent (outer `None`) leaves
 /// the column unchanged; an explicit JSON `null` (inner `None`) clears it; a
 /// value sets it. `note_type` and `frontmatter` have no "clear to null" state,

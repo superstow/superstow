@@ -67,7 +67,7 @@ pub async fn insert(
 }
 
 pub async fn get_by_id(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     note_id: &str,
     account_id: &str,
 ) -> Result<Option<NoteRow>, DbError> {
@@ -75,7 +75,7 @@ pub async fn get_by_id(
         sqlx::query_as::<_, NoteRow>("SELECT * FROM notes WHERE note_id = ? AND account_id = ?")
             .bind(note_id)
             .bind(account_id)
-            .fetch_optional(pool)
+            .fetch_optional(executor)
             .await?;
     Ok(row)
 }
