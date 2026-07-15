@@ -31,6 +31,14 @@ pub async fn connect(database_url: &str) -> Result<DbPool, DbError> {
     Ok(pool)
 }
 
+/// Begin a transaction on `pool`. Thin wrapper so callers (notably the
+/// engine) get a transaction boundary from the persistence layer without
+/// reaching for `sqlx`'s pool API directly. The returned handle borrows a
+/// pooled connection for `'static`; commit or roll back before dropping.
+pub async fn begin(pool: &DbPool) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, DbError> {
+    Ok(pool.begin().await?)
+}
+
 /// Lightweight connectivity check. Returns `true` if the pool can serve
 /// a query, `false` on any error (pool exhausted, file missing, I/O error).
 pub async fn ping(pool: &DbPool) -> bool {

@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
+use sqlx::{Executor, FromRow};
 
 use crate::error::DbError;
 use crate::pool::DbPool;
@@ -46,7 +46,10 @@ pub struct ProposalRow {
     pub session_id: Option<String>,
 }
 
-pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
+pub async fn insert(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    row: &ProposalRow,
+) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO proposals \
          (proposal_id, account_id, target_note_id, pairing_id, body_ciphertext, \
@@ -75,7 +78,7 @@ pub async fn insert(pool: &DbPool, row: &ProposalRow) -> Result<(), DbError> {
     .bind(&row.prompt_hint)
     .bind(&row.summary)
     .bind(&row.session_id)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
@@ -145,7 +148,7 @@ pub async fn list_for_account(
 /// caller can't resolve someone else's proposal. Returns `true` if the
 /// row was modified.
 pub async fn update_status(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     proposal_id: &str,
     account_id: &str,
     status: ProposalStatus,
@@ -162,13 +165,13 @@ pub async fn update_status(
     .bind(resolution_reason_ciphertext)
     .bind(proposal_id)
     .bind(account_id)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(result.rows_affected() > 0)
 }
 
 pub async fn set_hints(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     proposal_id: &str,
     account_id: &str,
     hints_json: &str,
@@ -177,7 +180,7 @@ pub async fn set_hints(
         .bind(hints_json)
         .bind(proposal_id)
         .bind(account_id)
-        .execute(pool)
+        .execute(executor)
         .await?;
     Ok(())
 }

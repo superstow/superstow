@@ -5,7 +5,7 @@
 //! the table bounded — the spec is ~1000 rows per account.
 
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
+use sqlx::{Executor, FromRow};
 
 use crate::error::DbError;
 use crate::pool::DbPool;
@@ -23,7 +23,7 @@ pub struct EventRow {
 /// Insert a new event. Returns the autoincrement `event_id` so the WS
 /// layer can include it in the broadcast frame.
 pub async fn insert(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     account_id: &str,
     event_type: &str,
     payload: &str,
@@ -37,7 +37,7 @@ pub async fn insert(
     .bind(event_type)
     .bind(payload)
     .bind(created_at)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(result.last_insert_rowid())
 }

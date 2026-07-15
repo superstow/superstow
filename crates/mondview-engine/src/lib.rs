@@ -17,10 +17,16 @@ use mondview_db::DbPool;
 
 pub mod error;
 pub mod events;
+pub mod input;
 pub mod ops;
+pub mod validation;
 
 pub use error::{EngineError, EngineResult};
 pub use events::{EventSink, FnEventSink, NullEventSink};
+pub use input::{
+    InitialSnapshotInput, NoteCreateInput, NoteMetadataPatchInput, NotePatchInput,
+    PatchSnapshotInput,
+};
 pub use ops::{build_op_rows, OpInput, OpProvenance};
 
 /// How many events per account the durable ring buffer retains for WS replay.

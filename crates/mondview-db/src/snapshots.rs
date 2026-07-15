@@ -4,7 +4,7 @@
 //! belongs to the calling account.
 
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
+use sqlx::{Executor, FromRow};
 
 use crate::error::DbError;
 use crate::pool::DbPool;
@@ -25,7 +25,10 @@ pub struct SnapshotRow {
 /// a preceding `notes::get_by_id`). For stronger atomicity, wrap the
 /// ownership check + this insert in a single transaction at the server
 /// layer.
-pub async fn insert(pool: &DbPool, row: &SnapshotRow) -> Result<(), DbError> {
+pub async fn insert(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    row: &SnapshotRow,
+) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO snapshots \
          (snapshot_id, note_id, ciphertext, nonce, associated_data, op_count, created_at) \
@@ -38,7 +41,7 @@ pub async fn insert(pool: &DbPool, row: &SnapshotRow) -> Result<(), DbError> {
     .bind(&row.associated_data)
     .bind(row.op_count)
     .bind(&row.created_at)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
@@ -71,7 +74,7 @@ pub async fn get_latest_for_note(
 /// depth: the note already belongs to the caller via the proposal). Returns rows
 /// affected.
 pub async fn delete_for_note_at(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     note_id: &str,
     account_id: &str,
     at: &str,
@@ -83,7 +86,7 @@ pub async fn delete_for_note_at(
     .bind(note_id)
     .bind(at)
     .bind(account_id)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(result.rows_affected())
 }

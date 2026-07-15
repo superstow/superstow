@@ -3,7 +3,7 @@
 //! join's cheap WHERE-clause path.
 
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
+use sqlx::{Acquire, Executor, FromRow};
 
 use crate::error::DbError;
 use crate::pool::DbPool;
@@ -32,11 +32,20 @@ pub struct OpRow {
 /// Insert a batch of ops atomically. Empty batches are a no-op.
 /// Trust-the-server: every op's `account_id` is expected to match the
 /// calling account; the server's auth middleware sets it.
-pub async fn insert_batch(pool: &DbPool, ops: &[OpRow]) -> Result<(), DbError> {
+///
+/// Takes anything that can begin a transaction: a `&DbPool` (opens a fresh
+/// transaction) or an in-progress `&mut Transaction` / connection (opens a
+/// nested savepoint that releases on success). Either way the batch is
+/// all-or-nothing, and when the caller passes its own transaction the ops
+/// compose into that outer unit of work.
+pub async fn insert_batch<'a, A>(acquire: A, ops: &[OpRow]) -> Result<(), DbError>
+where
+    A: Acquire<'a, Database = sqlx::Sqlite>,
+{
     if ops.is_empty() {
         return Ok(());
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = acquire.begin().await?;
     for op in ops {
         sqlx::query(
             "INSERT INTO ops \
@@ -93,7 +102,7 @@ pub async fn list_since(
 /// undo to reverse ops that were inserted when the proposal was accepted.
 /// Account-scoped (defence in depth). Returns the number of rows deleted.
 pub async fn delete_for_note_at(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     note_id: &str,
     account_id: &str,
     at: &str,
@@ -105,7 +114,7 @@ pub async fn delete_for_note_at(
     .bind(note_id)
     .bind(at)
     .bind(account_id)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(result.rows_affected())
 }
@@ -175,6 +184,57 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn insert_batch_composes_into_an_outer_transaction() {
+        // When handed an in-progress transaction, insert_batch opens a nested
+        // savepoint that composes into the caller's unit of work: if the outer
+        // transaction rolls back, the ops go with it.
+        let pool = pool_with_two_accounts().await;
+        notes::insert(&pool, &notes::tests::note_sample("note_tx", "ACRN-OWN"))
+            .await
+            .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        insert_batch(
+            &mut *tx,
+            &[op_sample(
+                "op_r",
+                "note_tx",
+                "ACRN-OWN",
+                "2026-05-23T01:00:00Z",
+            )],
+        )
+        .await
+        .unwrap();
+        // Roll the outer transaction back — the batch must not survive.
+        tx.rollback().await.unwrap();
+        assert!(
+            list_since(&pool, "note_tx", "ACRN-OWN", "")
+                .await
+                .unwrap()
+                .is_empty(),
+            "ops must roll back with the outer transaction"
+        );
+
+        // Now commit the outer transaction — the batch persists.
+        let mut tx = pool.begin().await.unwrap();
+        insert_batch(
+            &mut *tx,
+            &[op_sample(
+                "op_c",
+                "note_tx",
+                "ACRN-OWN",
+                "2026-05-23T02:00:00Z",
+            )],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let ops = list_since(&pool, "note_tx", "ACRN-OWN", "").await.unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0].op_id, "op_c");
     }
 
     #[tokio::test]

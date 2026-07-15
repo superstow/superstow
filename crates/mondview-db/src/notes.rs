@@ -36,7 +36,10 @@ pub struct NoteRow {
     pub origin_session_id: Option<String>,
 }
 
-pub async fn insert(pool: &DbPool, row: &NoteRow) -> Result<(), DbError> {
+pub async fn insert(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    row: &NoteRow,
+) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO notes \
          (note_id, account_id, type, title_ciphertext, path, frontmatter, structure, \
@@ -58,7 +61,7 @@ pub async fn insert(pool: &DbPool, row: &NoteRow) -> Result<(), DbError> {
     .bind(&row.origin_model)
     .bind(&row.origin_prompt_hint)
     .bind(&row.origin_session_id)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
@@ -469,7 +472,7 @@ pub async fn update_metadata(
 /// for that path). Sets `updated_at` to `new_updated_at`.
 /// Returns `true` if a matching row was modified.
 pub async fn force_update_metadata(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     note_id: &str,
     account_id: &str,
     new_updated_at: &str,
@@ -510,13 +513,13 @@ pub async fn force_update_metadata(
     }
     query = query.bind(new_updated_at).bind(note_id).bind(account_id);
 
-    let result = query.execute(pool).await?;
+    let result = query.execute(executor).await?;
     Ok(result.rows_affected() > 0)
 }
 
 /// Bump only `updated_at` — used after a new snapshot/op batch lands.
 pub async fn touch_updated_at(
-    pool: &DbPool,
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
     note_id: &str,
     account_id: &str,
     when: &str,
@@ -526,7 +529,7 @@ pub async fn touch_updated_at(
             .bind(when)
             .bind(note_id)
             .bind(account_id)
-            .execute(pool)
+            .execute(executor)
             .await?;
     Ok(result.rows_affected() > 0)
 }
