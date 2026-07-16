@@ -15,6 +15,7 @@ import {
 } from "@/lib/crypto";
 import { createLoginState } from "@/lib/login/state";
 import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
 
 type Props = {
   /** Called after a successful sign-in. The route owns navigation. */
@@ -93,7 +94,10 @@ export function LoginForm(props: Props) {
         remember: remember(),
       });
       sessionStore.signIn(response.bearer_token, accountId);
+      // Dual-key bridge (transitional): legacy holder + transport share one key
+      // buffer until the guard/custody swap retires `setContentKey`.
       setContentKey(contentKey);
+      transport.unlock(contentKey);
       props.onSuccess();
     } catch (err) {
       if (err instanceof ApiErrorResponse) {

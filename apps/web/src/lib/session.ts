@@ -19,6 +19,7 @@ import {
   type SessionStore,
   sessionStore,
 } from "./session/store";
+import { transport } from "./transport";
 
 export type { SessionStatus, SessionStore };
 export { createTestSessionStore, sessionStore };
@@ -31,7 +32,10 @@ export { createTestSessionStore, sessionStore };
  */
 export function endSession(): void {
   sessionStore.signOut();
+  // Dual-key bridge (transitional): lock both the legacy holder and the
+  // transport until the guard/custody swap retires `clearContentKey`.
   clearContentKey();
+  transport.lock();
   resetNotesStore();
   clientIdStore.reset();
 }

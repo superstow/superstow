@@ -17,7 +17,8 @@
 import { createSignal } from "solid-js";
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { createApiClient } from "@/lib/api/client";
-import type { NoteMetadata, Proposal } from "@/lib/api/types";
+import { ApiErrorResponse } from "@/lib/api/errors";
+import type { NoteCreateRequest, NoteMetadata, Proposal } from "@/lib/api/types";
 import {
   adForOpUnderProposal,
   adForProposal,
@@ -26,6 +27,7 @@ import {
   EnvelopeError,
   encryptEnvelope,
 } from "@/lib/crypto";
+import { TransportLockedError } from "./errors";
 import type {
   CreateNoteInput,
   DecryptedSnapshot,
@@ -60,7 +62,7 @@ export function createHttpTransport({ api }: HttpTransportConfig): Transport {
   const [unlocked, setUnlocked] = createSignal(false);
 
   function requireKey(): Uint8Array {
-    if (!key) throw new Error("vault is locked: no content key");
+    if (!key) throw new TransportLockedError();
     return key;
   }
 
@@ -74,9 +76,31 @@ export function createHttpTransport({ api }: HttpTransportConfig): Transport {
     purge: api.notes.purge,
     opsSince: api.notes.opsSince,
 
+    // Strict reader for a *sealed* snapshot: it always decrypts and surfaces a
+    // failure loudly. It deliberately does NOT special-case an empty ciphertext
+    // as an empty body — an empty ciphertext is unauthenticated (no MAC over
+    // nothing), and a note can legitimately hold content at op_count 0 (an
+    // import), so silently trusting a server-sent "" would let the server blank
+    // a note into a silent-empty read and bait a destructive overwrite on the
+    // next save. The only legitimate empty ciphertext is an unsealed composer
+    // placeholder; reading that back is a composer-scoped concern (a reader that
+    // can prove op_count 0 == fresh), not this general note reader.
     async readBody(noteId: string): Promise<DecryptedSnapshot> {
       const contentKey = requireKey();
       const snap = await api.notes.get(noteId);
+      // Integrity: the AD is built from `snap.note_id`, so a server that
+      // returned a *different* note under this id would still decrypt cleanly
+      // against its own AD and hand back a valid-but-wrong body. Reject the
+      // substitution here so every caller of the one reader is safe from it.
+      // The requested note can't be shown either way, so this surfaces as
+      // `not_found` (deliberately collapsing the tampering signal into the
+      // existing missing-note UX, kept distinct from locked/decrypt errors).
+      if (snap.note_id !== noteId) {
+        throw new ApiErrorResponse(404, {
+          code: "not_found",
+          message: `server returned note ${snap.note_id} for requested ${noteId}`,
+        });
+      }
       const ad = adForSnapshot(snap.note_id, snap.snapshot_id);
       const plain = decryptEnvelope(snap.ciphertext, contentKey, ad);
       return {
@@ -89,22 +113,30 @@ export function createHttpTransport({ api }: HttpTransportConfig): Transport {
 
     async createNote(input: CreateNoteInput): Promise<NoteMetadata> {
       const noteId = input.noteId ?? mintNoteId();
-      const snapshotId = crypto.randomUUID();
-      const ciphertext = encryptEnvelope(
-        textEncoder.encode(input.body),
-        requireKey(),
-        adForSnapshot(noteId, snapshotId),
-      );
-      let meta = await api.notes.create({
-        note_id: noteId,
-        type: input.type,
-        initial_snapshot: {
+      let initialSnapshot: NoteCreateRequest["initial_snapshot"];
+      if (input.body === null) {
+        // Keyless placeholder: post an unsealed empty snapshot with no client
+        // snapshot id (the server mints one) — no content key needed.
+        initialSnapshot = { ciphertext: "", nonce: "", associated_data: "", op_count: 0 };
+      } else {
+        // Sealed: the client mints the snapshot id its AD binds.
+        const snapshotId = crypto.randomUUID();
+        initialSnapshot = {
           snapshot_id: snapshotId,
-          ciphertext,
+          ciphertext: encryptEnvelope(
+            textEncoder.encode(input.body),
+            requireKey(),
+            adForSnapshot(noteId, snapshotId),
+          ),
           nonce: "",
           associated_data: "",
           op_count: 0,
-        },
+        };
+      }
+      let meta = await api.notes.create({
+        note_id: noteId,
+        type: input.type,
+        initial_snapshot: initialSnapshot,
         initial_ops: [],
       });
       // Routing metadata is plaintext server-side; a follow-up patch applies it.

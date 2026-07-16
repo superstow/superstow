@@ -5,6 +5,7 @@ import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { computePassphraseHash, deriveContentKey, setContentKey } from "@/lib/crypto";
 import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
 
 type Props = {
   /** The key was re-derived and set. The route navigates back to where the user was. */
@@ -81,7 +82,10 @@ export function UnlockForm(props: Props) {
         passphrase_hash: hash,
       });
       sessionStore.signIn(response.bearer_token, current.account_id);
+      // Dual-key bridge (transitional): the legacy holder and the transport
+      // share one key buffer until the guard/custody swap retires `setContentKey`.
       setContentKey(contentKey);
+      transport.unlock(contentKey);
       props.onUnlocked();
     } catch (err) {
       setErrorCode(err instanceof ApiErrorResponse ? err.code : "server_error");

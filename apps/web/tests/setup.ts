@@ -1,6 +1,8 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@solidjs/testing-library";
 import { afterEach } from "vitest";
+import { clearContentKey } from "@/lib/crypto";
+import { transport } from "@/lib/transport";
 
 // Deterministic localStorage for the test environment. Node 24 ships an
 // experimental `globalThis.localStorage` that is undefined unless
@@ -77,4 +79,10 @@ if (typeof Element !== "undefined") {
 
 afterEach(() => {
   cleanup();
+  // Never leak the content key across tests. During the dual-key bridge both
+  // holders may share one buffer, so lock BOTH — locking only the transport
+  // would leave the legacy holder pointing at a now-zeroed buffer for the next
+  // test. Both calls are idempotent when a suite already cleared its own.
+  transport.lock();
+  clearContentKey();
 });

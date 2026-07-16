@@ -33,8 +33,16 @@ export interface DecryptedSnapshot {
 
 export interface CreateNoteInput {
   readonly type: NoteType;
-  /** Plaintext; `""` for a blank note. */
-  readonly body: string;
+  /**
+   * Plaintext body to seal, or `null` for a **keyless placeholder** — an
+   * unsealed note that posts `ciphertext: ""` with no snapshot id (the shape
+   * the composer creates before its first save). `""` seals a genuinely empty
+   * body (a blank note); `null` seals nothing at all. A placeholder is NOT
+   * readable through the strict `readBody` (an empty ciphertext fails loud);
+   * only a composer-scoped reader that can prove the note is fresh reads it
+   * back as empty.
+   */
+  readonly body: string | null;
   /** Optional client-supplied id; the transport mints one when absent. */
   readonly noteId?: string;
   /** Applied via a follow-up metadata patch, folded in by the gateway. */

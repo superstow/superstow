@@ -10,6 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import { api } from "@/lib/api/client";
+import { ApiErrorResponse } from "@/lib/api/errors";
 import { install } from "@/lib/api/mock/install";
 import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
 import { store } from "@/lib/api/mock/store";
@@ -20,7 +21,7 @@ import {
   decryptEnvelope,
   deriveContentKey,
 } from "@/lib/crypto";
-import { createTestTransport, type Transport } from "@/lib/transport";
+import { createTestTransport, type Transport, TransportLockedError } from "@/lib/transport";
 
 const originalFetch = globalThis.fetch;
 const textDecoder = new TextDecoder();
@@ -129,5 +130,43 @@ describe("HttpTransport crypto round-trip", () => {
     const meta = await transport.notes.createNote({ type: "capture", body: "secret" });
     transport.unlock(new Uint8Array(32).fill(0xaa));
     await expect(transport.notes.readBody(meta.note_id)).rejects.toThrow();
+  });
+});
+
+describe("HttpTransport readBody guards + keyless placeholder", () => {
+  it("createNote({ body: null }) posts an unsealed keyless placeholder", async () => {
+    const meta = await transport.notes.createNote({ type: "composer", body: null });
+    // Stored with an empty ciphertext and no seal (the composer-create shape).
+    const snap = await api.notes.get(meta.note_id);
+    expect(snap.ciphertext).toBe("");
+  });
+
+  it("readBody is strict: an empty ciphertext fails loud rather than reading empty", async () => {
+    // An empty ciphertext is unauthenticated; the general reader must never
+    // silently render it as an empty body (that would let a server blank a note
+    // and bait a destructive overwrite). Reading a placeholder is a
+    // composer-scoped concern, not this reader's.
+    const meta = await transport.notes.createNote({ type: "composer", body: null });
+    await expect(transport.notes.readBody(meta.note_id)).rejects.toThrow();
+  });
+
+  it("a keyless placeholder create needs no key; a sealed body while locked throws", async () => {
+    transport.lock();
+    // No content key required for the unsealed placeholder.
+    const placeholder = await transport.notes.createNote({ type: "composer", body: null });
+    expect(placeholder.note_id).toBeTruthy();
+    // Sealing a real body without a key is a locked-vault error.
+    await expect(transport.notes.createNote({ type: "capture", body: "x" })).rejects.toThrow(
+      TransportLockedError,
+    );
+  });
+
+  it("readBody rejects a note the server returned under a different id", async () => {
+    const meta = await transport.notes.createNote({ type: "capture", body: "x" });
+    const real = await api.notes.get(meta.note_id);
+    // Simulate a substituted note: same shape, wrong note_id. The AD would still
+    // verify against the wrong id, so the guard is the only thing that catches it.
+    vi.spyOn(api.notes, "get").mockResolvedValue({ ...real, note_id: "note_someoneelse" });
+    await expect(transport.notes.readBody(meta.note_id)).rejects.toThrow(ApiErrorResponse);
   });
 });

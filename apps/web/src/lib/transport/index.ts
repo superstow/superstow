@@ -13,6 +13,7 @@ import { api, type createApiClient } from "@/lib/api/client";
 import { createHttpTransport } from "./http";
 import type { Transport } from "./types";
 
+export { TransportLockedError } from "./errors";
 export type {
   CreateNoteInput,
   DecryptedSnapshot,
