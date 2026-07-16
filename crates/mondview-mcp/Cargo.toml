@@ -19,6 +19,7 @@ base64 = "0.22"
 mondview-core = { version = "0.0.0", path = "../mondview-core" }
 mondview-db = { version = "0.0.0", path = "../mondview-db" }
 mondview-embeddings = { version = "0.0.0", path = "../mondview-embeddings" }
+mondview-engine = { version = "0.0.0", path = "../mondview-engine" }
 tracing = "0.1"
 zeroize = "1"
 

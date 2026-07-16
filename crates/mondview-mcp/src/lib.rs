@@ -71,8 +71,13 @@ impl McpRateLimiter {
 #[derive(Clone)]
 pub struct McpState {
     pub db: DbPool,
-    pub event_publisher: EventPublisher,
     pub embedding_worker: Option<Arc<mondview_embeddings::EmbeddingWorker>>,
+    /// The shared domain engine. MCP seals server-side, then routes its write
+    /// primitives through this so op-build / materialisation / event emission
+    /// aren't reimplemented here. Its live event sink wraps the `event_publisher`
+    /// passed to [`McpState::new`], so engine-committed writes fan out to the
+    /// same subscribers.
+    pub engine: mondview_engine::Engine,
     rate_limiter: Arc<McpRateLimiter>,
 }
 
@@ -82,10 +87,21 @@ impl McpState {
         event_publisher: EventPublisher,
         embedding_worker: Option<Arc<mondview_embeddings::EmbeddingWorker>>,
     ) -> Self {
+        // Adapt the server's `EventPublisher` callback into the engine's event
+        // sink; engine-committed MCP writes then fan out to the same subscribers.
+        let sink = Arc::new(mondview_engine::FnEventSink(
+            move |account_id: &str, payload: Arc<String>| {
+                event_publisher(account_id.to_string(), payload)
+            },
+        ));
+        // MCP never calls the engine's auth methods, so the default policy is
+        // fine; this also avoids coupling `mcp` to the server's config.
+        let engine =
+            mondview_engine::Engine::new(db.clone(), sink, mondview_engine::AuthPolicy::default());
         Self {
             db,
-            event_publisher,
             embedding_worker,
+            engine,
             rate_limiter: Arc::new(McpRateLimiter::new()),
         }
     }
@@ -386,11 +402,10 @@ async fn dispatch(
                 }
                 "propose_note" => {
                     tools::propose_note(
-                        &state.db,
+                        &state.engine,
                         &auth.account_id,
                         &auth.pairing_id,
                         &auth.content_key,
-                        &state.event_publisher,
                         &state.embedding_worker,
                         &args,
                     )
@@ -398,11 +413,10 @@ async fn dispatch(
                 }
                 "propose_note_create" => {
                     tools::propose_note_create(
-                        &state.db,
+                        &state.engine,
                         &auth.account_id,
                         &auth.pairing_id,
                         &auth.content_key,
-                        &state.event_publisher,
                         &state.embedding_worker,
                         &args,
                     )
@@ -410,11 +424,10 @@ async fn dispatch(
                 }
                 "propose_note_edit" => {
                     tools::propose_note_edit(
-                        &state.db,
+                        &state.engine,
                         &auth.account_id,
                         &auth.pairing_id,
                         &auth.content_key,
-                        &state.event_publisher,
                         &state.embedding_worker,
                         &args,
                     )
@@ -422,11 +435,10 @@ async fn dispatch(
                 }
                 "propose_note_append" => {
                     tools::propose_note_append(
-                        &state.db,
+                        &state.engine,
                         &auth.account_id,
                         &auth.pairing_id,
                         &auth.content_key,
-                        &state.event_publisher,
                         &state.embedding_worker,
                         &args,
                     )

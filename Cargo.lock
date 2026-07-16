@@ -1991,6 +1991,7 @@ dependencies = [
  "mondview-core",
  "mondview-db",
  "mondview-embeddings",
+ "mondview-engine",
  "serde",
  "serde_json",
  "time",

@@ -6,16 +6,19 @@
 use std::sync::Arc;
 
 use mondview_db::{
-    accounts, embedding_jobs, embeddings, events, folder_settings, notes, notes::NoteFilter,
-    notes::NoteRow, ops::OpRow, proposals, proposals::ProposalRow, snapshots,
-    snapshots::SnapshotRow, AccountStatus, DbPool, NoteType, ProposalStatus,
+    accounts, embedding_jobs, embeddings, folder_settings, notes, notes::NoteFilter,
+    notes::NoteRow, proposals, proposals::ProposalRow, snapshots, AccountStatus, DbPool, NoteType,
+    ProposalStatus,
 };
 use mondview_embeddings::EmbeddingWorker;
+use mondview_engine::{
+    AutoAcceptCommit, Engine, MaterializedSnapshotInput, OpInput, OwnedOpProvenance,
+};
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 use zeroize::Zeroizing;
 
-use crate::{schema_validate, sections, EventPublisher};
+use crate::{schema_validate, sections};
 
 /// Map a DB error to the generic MCP server-error tuple.
 fn db_err<E>(_: E) -> (i32, String) {
@@ -583,14 +586,14 @@ const MAX_PROPOSAL_BODY_BYTES: usize = 1_048_576; // 1 MiB
 const MAX_FRONTMATTER_BYTES: usize = 16_384; // 16 KiB
 
 pub async fn propose_note(
-    db: &DbPool,
+    engine: &Engine,
     account_id: &str,
     pairing_id: &str,
     content_key: &[u8; 32],
-    event_publisher: &EventPublisher,
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
+    let db = engine.db();
     // The MCP server is the crypto boundary: the agent holds no content key
     // (it already receives plaintext from read_note), so the proposal body
     // arrives as PLAINTEXT and is sealed here under the proposal AD. This also
@@ -768,11 +771,10 @@ pub async fn propose_note(
 
     if auto_accept {
         return auto_accept_proposal(
-            db,
+            engine,
             account_id,
             pairing_id,
             content_key,
-            event_publisher,
             &proposal_id,
             target_note_id.as_deref(),
             effective_path.as_deref(),
@@ -871,10 +873,10 @@ pub async fn propose_note(
         let _ = mondview_db::proposals::set_hints(db, &proposal_id, account_id, &hints_json).await;
     }
 
-    // Emit a proposal.created event to the events ring-buffer so WS clients
-    // can replay it on reconnect, and publish to the in-process event bus for
-    // clients that are currently connected.
-    let event_payload = serde_json::to_string(&json!({
+    // Emit a proposal.created event through the engine (durable ring-buffer for
+    // WS replay + live fan-out to connected clients). Best-effort: an emit
+    // failure must not fail the accepted-into-queue proposal.
+    let event_payload = json!({
         "type": "proposal.created",
         "proposal": {
             "proposal_id": &proposal_id,
@@ -891,11 +893,10 @@ pub async fn propose_note(
             "schema_status": schema_status,
             "issues": issues_value
         }
-    }))
-    .unwrap_or_default();
-
-    let _ = events::insert(db, account_id, "proposal.created", &event_payload, &now).await;
-    event_publisher(account_id.to_string(), Arc::new(event_payload));
+    });
+    let _ = engine
+        .emit_event(account_id, "proposal.created", &event_payload, &now)
+        .await;
 
     Ok(json!({
         "content": [{
@@ -923,11 +924,10 @@ pub async fn propose_note(
 /// Propose a NEW note. Ignores any `target_note_id`; carries type/frontmatter/
 /// body/path/summary/provenance straight through.
 pub async fn propose_note_create(
-    db: &DbPool,
+    engine: &Engine,
     account_id: &str,
     pairing_id: &str,
     content_key: &[u8; 32],
-    event_publisher: &EventPublisher,
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
@@ -936,11 +936,10 @@ pub async fn propose_note_create(
         o.remove("target_note_id");
     }
     propose_note(
-        db,
+        engine,
         account_id,
         pairing_id,
         content_key,
-        event_publisher,
         embedding_worker,
         &a,
     )
@@ -950,14 +949,14 @@ pub async fn propose_note_create(
 /// Propose an EDIT (whole-body) to an existing note. `note_id` becomes the
 /// target; an edit's type/frontmatter/path come from the target, not the agent.
 pub async fn propose_note_edit(
-    db: &DbPool,
+    engine: &Engine,
     account_id: &str,
     pairing_id: &str,
     content_key: &[u8; 32],
-    event_publisher: &EventPublisher,
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
+    let db = engine.db();
     let note_id = args
         .get("note_id")
         .and_then(|v| v.as_str())
@@ -989,11 +988,10 @@ pub async fn propose_note_edit(
         o.remove("path");
     }
     propose_note(
-        db,
+        engine,
         account_id,
         pairing_id,
         content_key,
-        event_publisher,
         embedding_worker,
         &a,
     )
@@ -1004,14 +1002,14 @@ pub async fn propose_note_edit(
 /// Reads the current body (the MCP layer holds the content key), produces the
 /// appended whole body, and routes it through the edit path.
 pub async fn propose_note_append(
-    db: &DbPool,
+    engine: &Engine,
     account_id: &str,
     pairing_id: &str,
     content_key: &[u8; 32],
-    event_publisher: &EventPublisher,
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
+    let db = engine.db();
     let note_id = args
         .get("note_id")
         .and_then(|v| v.as_str())
@@ -1067,11 +1065,10 @@ pub async fn propose_note_append(
         a["provenance"] = p.clone();
     }
     propose_note(
-        db,
+        engine,
         account_id,
         pairing_id,
         content_key,
-        event_publisher,
         embedding_worker,
         &a,
     )
@@ -1135,11 +1132,10 @@ fn append_to_body(body: &str, section_heading: Option<&str>, content: &str) -> S
 /// the Undo affordance.
 #[allow(clippy::too_many_arguments)]
 async fn auto_accept_proposal(
-    db: &DbPool,
+    engine: &Engine,
     account_id: &str,
     pairing_id: &str,
     content_key: &[u8; 32],
-    event_publisher: &EventPublisher,
     proposal_id: &str,
     target_note_id: Option<&str>,
     effective_path: Option<&str>,
@@ -1152,63 +1148,47 @@ async fn auto_accept_proposal(
     proposal_body_ciphertext: &str,
     now: &str,
 ) -> Result<Value, (i32, String)> {
-    let committed_note_id: String;
-    let committed_snapshot_id: Option<String>;
-
-    if let Some(note_id) = target_note_id {
-        // Edit: append a `replace_body` op sealed under the op-under-proposal
-        // AD — the exact shape the interactive accept path inserts.
+    // Seal the materialisation the engine will persist. The SAME plaintext is
+    // re-sealed under the committed AD (a fresh snapshot for a new note, plus a
+    // `replace_body` op for an edit) so the server never rests plaintext and the
+    // committed ciphertext decrypts cleanly on the client. MCP mints the ids and
+    // seals here; the engine persists them verbatim in one transaction.
+    let (commit, committed_note_id): (AutoAcceptCommit, String) = if let Some(note_id) =
+        target_note_id
+    {
         let op_ad = mondview_core::ad_for_op_under_proposal(proposal_id);
-        let payload = mondview_core::encrypt_envelope(body.as_bytes(), content_key, &op_ad)
+        let op_ciphertext = mondview_core::encrypt_envelope(body.as_bytes(), content_key, &op_ad)
             .map_err(|_| (-32000, "encryption failed".to_string()))?;
-        let op = OpRow {
-            op_id: mondview_core::new_op_id(),
-            note_id: note_id.to_string(),
-            account_id: account_id.to_string(),
-            kind: "replace_body".to_string(),
-            payload_ciphertext: payload,
-            nonce: String::new(),
-            associated_data: String::new(),
-            created_at: now.to_string(),
-            // The accepted edit carries its agent provenance as immutable history.
-            pairing_id: Some(pairing_id.to_string()),
-            model: prov.model.clone(),
-            prompt_hint: prov.prompt_hint.clone(),
-            session_id: prov.session_id.clone(),
-        };
-        mondview_db::ops::insert_batch(db, &[op])
-            .await
-            .map_err(|_| (-32000, "database error".to_string()))?;
-        // ...AND materialise a fresh snapshot so reads reflect the accepted edit
-        // (read_note and NoteReadView both decrypt the latest snapshot). The
-        // server holds the content key via the pairing, so it can seal the body
-        // under the snapshot AD directly. Same `now` as the op so undo, which
-        // deletes both by timestamp, reverts them together.
+        // Materialise a fresh snapshot too, so reads reflect the accepted edit;
+        // same `now` as the op so undo (which deletes both by timestamp) reverts
+        // them together.
         let snapshot_id = mondview_core::new_snapshot_id();
         let snap_ad = mondview_core::ad_for_snapshot(note_id, &snapshot_id);
         let snap_ciphertext =
             mondview_core::encrypt_envelope(body.as_bytes(), content_key, &snap_ad)
                 .map_err(|_| (-32000, "encryption failed".to_string()))?;
-        let snap = SnapshotRow {
-            snapshot_id: snapshot_id.clone(),
+        let commit = AutoAcceptCommit::Edit {
             note_id: note_id.to_string(),
-            ciphertext: snap_ciphertext,
-            nonce: String::new(),
-            associated_data: String::new(),
-            op_count: 0,
-            created_at: now.to_string(),
+            // The accepted edit carries its agent provenance as immutable history.
+            ops: vec![OpInput {
+                kind: "replace_body".to_string(),
+                payload_ciphertext: op_ciphertext,
+                nonce: String::new(),
+                associated_data: String::new(),
+            }],
+            provenance: OwnedOpProvenance {
+                pairing_id: Some(pairing_id.to_string()),
+                model: prov.model.clone(),
+                prompt_hint: prov.prompt_hint.clone(),
+                session_id: prov.session_id.clone(),
+            },
+            snapshot: MaterializedSnapshotInput {
+                snapshot_id,
+                ciphertext: snap_ciphertext,
+            },
         };
-        mondview_db::snapshots::insert(db, &snap)
-            .await
-            .map_err(|_| (-32000, "database error".to_string()))?;
-        mondview_db::notes::touch_updated_at(db, note_id, account_id, now)
-            .await
-            .map_err(|_| (-32000, "database error".to_string()))?;
-        committed_note_id = note_id.to_string();
-        committed_snapshot_id = Some(snapshot_id);
+        (commit, note_id.to_string())
     } else {
-        // New note: mint ids, seal under the snapshot AD, write note + initial
-        // snapshot directly (mirrors notes::create), filed at the trusted path.
         let note_id = mondview_core::new_note_id();
         let snapshot_id = mondview_core::new_snapshot_id();
         let snap_ad = mondview_core::ad_for_snapshot(&note_id, &snapshot_id);
@@ -1222,38 +1202,27 @@ async fn auto_accept_proposal(
             path: effective_path.map(str::to_string),
             // Deferred: auto-accept does not yet materialise the proposed
             // frontmatter onto the note (that lands with the schema-validation
-            // pass); the proposal row retains it. Don't wire frontmatter_json in
-            // here without the validator.
+            // pass); the proposal row retains it.
             frontmatter: "{}".to_string(),
             structure: None,
             created_at: now.to_string(),
             updated_at: now.to_string(),
             deleted_at: None,
-            // The note was created by an agent proposal — record its origin as
-            // immutable provenance (new notes have no op to carry it).
+            // New notes have no op to carry provenance — record it on the note.
             origin_pairing_id: Some(pairing_id.to_string()),
             origin_model: prov.model.clone(),
             origin_prompt_hint: prov.prompt_hint.clone(),
             origin_session_id: prov.session_id.clone(),
         };
-        mondview_db::notes::insert(db, &note_row)
-            .await
-            .map_err(|_| (-32000, "database error".to_string()))?;
-        let snap = SnapshotRow {
-            snapshot_id: snapshot_id.clone(),
-            note_id: note_id.clone(),
-            ciphertext,
-            nonce: String::new(),
-            associated_data: String::new(),
-            op_count: 0,
-            created_at: now.to_string(),
+        let commit = AutoAcceptCommit::NewNote {
+            note: note_row,
+            snapshot: MaterializedSnapshotInput {
+                snapshot_id,
+                ciphertext,
+            },
         };
-        mondview_db::snapshots::insert(db, &snap)
-            .await
-            .map_err(|_| (-32000, "database error".to_string()))?;
-        committed_note_id = note_id;
-        committed_snapshot_id = Some(snapshot_id);
-    }
+        (commit, note_id)
+    };
 
     // Record the proposal as already-accepted for the History audit trail.
     let row = ProposalRow {
@@ -1283,42 +1252,39 @@ async fn auto_accept_proposal(
         summary: prov.summary.clone(),
         session_id: prov.session_id.clone(),
     };
-    mondview_db::proposals::insert(db, &row)
+    // Persist the materialisation + the accepted proposal + both events in one
+    // transaction. MCP's minted ids are used verbatim (they bind the sealed AD).
+    // The proposal.resolved payload (transport shape) is projected from the
+    // persisted row; the engine emits it plus a note.updated, both durable in the
+    // transaction and fanned out after commit.
+    engine
+        .commit_auto_accepted(
+            account_id,
+            row,
+            commit,
+            |p| {
+                json!({
+                    "type": "proposal.resolved",
+                    "proposal": {
+                        "proposal_id": p.proposal_id,
+                        "account_id": p.account_id,
+                        "target_note_id": p.target_note_id,
+                        "pairing_id": p.pairing_id,
+                        "body_ciphertext": p.body_ciphertext,
+                        "nonce": p.nonce,
+                        "associated_data": p.associated_data,
+                        "status": p.status,
+                        "created_at": p.created_at,
+                        "resolved_at": p.resolved_at,
+                        "resolution_reason_ciphertext": p.resolution_reason_ciphertext,
+                        "auto_accepted": p.auto_accepted
+                    }
+                })
+            },
+            now,
+        )
         .await
         .map_err(|_| (-32000, "database error".to_string()))?;
-
-    // proposal.resolved (already accepted) + a note event so every connected
-    // client reconciles. No origin → delivered to all of the user's clients.
-    let resolved_payload = serde_json::to_string(&json!({
-        "type": "proposal.resolved",
-        "proposal": {
-            "proposal_id": proposal_id,
-            "account_id": account_id,
-            "target_note_id": row.target_note_id,
-            "pairing_id": pairing_id,
-            "body_ciphertext": proposal_body_ciphertext,
-            "nonce": "",
-            "associated_data": "",
-            "status": "accepted",
-            "created_at": now,
-            "resolved_at": now,
-            "resolution_reason_ciphertext": null,
-            "auto_accepted": true
-        }
-    }))
-    .unwrap_or_default();
-    let _ = events::insert(db, account_id, "proposal.resolved", &resolved_payload, now).await;
-    event_publisher(account_id.to_string(), Arc::new(resolved_payload));
-
-    let note_event = serde_json::to_string(&json!({
-        "type": "note.updated",
-        "note_id": committed_note_id,
-        "snapshot_id": committed_snapshot_id,
-        "origin": null
-    }))
-    .unwrap_or_default();
-    let _ = events::insert(db, account_id, "note.updated", &note_event, now).await;
-    event_publisher(account_id.to_string(), Arc::new(note_event));
 
     Ok(json!({
         "content": [{
@@ -1371,9 +1337,10 @@ mod propose_tests {
     use mondview_db::{accounts::AccountRow, pairings::PairingRow, AccountStatus};
     use serde_json::json;
 
-    /// In-memory pool with one account + pairing, a throwaway content key, and a
-    /// no-op event publisher — the minimum propose_note needs.
-    async fn harness() -> (DbPool, [u8; 32], EventPublisher) {
+    /// In-memory engine (no live sink) with one account + pairing and a
+    /// throwaway content key — the minimum propose_note needs. Returns the pool
+    /// too, for read-back assertions.
+    async fn harness() -> (Engine, DbPool, [u8; 32]) {
         let db = mondview_db::pool::test_pool().await;
         mondview_db::accounts::insert(
             &db,
@@ -1408,8 +1375,8 @@ mod propose_tests {
         )
         .await
         .unwrap();
-        let publisher: EventPublisher = Arc::new(|_, _| {});
-        (db, [7u8; 32], publisher)
+        let engine = Engine::without_sink(db.clone());
+        (engine, db, [7u8; 32])
     }
 
     fn response_text(res: &Value) -> Value {
@@ -1419,14 +1386,14 @@ mod propose_tests {
 
     #[tokio::test]
     async fn returns_and_stores_schema_status_for_a_flagged_proposal() {
-        let (db, key, publisher) = harness().await;
+        let (engine, db, key) = harness().await;
         // A new decision note missing its required `status` → hard.
         let args = json!({
             "type": "decision",
             "body": "the body",
             "frontmatter": { "date": "2026-01-01" }
         });
-        let res = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &args)
+        let res = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &args)
             .await
             .unwrap();
 
@@ -1451,13 +1418,13 @@ mod propose_tests {
 
     #[tokio::test]
     async fn clean_proposal_has_clean_status() {
-        let (db, key, publisher) = harness().await;
+        let (engine, _db, key) = harness().await;
         let args = json!({
             "type": "capture",
             "body": "b",
             "frontmatter": { "date": "2026-01-01" }
         });
-        let res = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &args)
+        let res = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &args)
             .await
             .unwrap();
         assert_eq!(response_text(&res)["schema_status"], "clean");
@@ -1465,7 +1432,7 @@ mod propose_tests {
 
     #[tokio::test]
     async fn hard_invalid_into_trusted_folder_falls_back_to_pending() {
-        let (db, key, publisher) = harness().await;
+        let (engine, db, key) = harness().await;
         mondview_db::folder_settings::upsert(
             &db,
             "ACRN-T",
@@ -1482,7 +1449,7 @@ mod propose_tests {
             "body": "b",
             "frontmatter": { "date": "2026-01-01" }
         });
-        let res = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &args)
+        let res = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &args)
             .await
             .unwrap();
 
@@ -1499,7 +1466,7 @@ mod propose_tests {
 
     #[tokio::test]
     async fn clean_into_trusted_folder_auto_accepts() {
-        let (db, key, publisher) = harness().await;
+        let (engine, db, key) = harness().await;
         mondview_db::folder_settings::upsert(
             &db,
             "ACRN-T",
@@ -1515,7 +1482,7 @@ mod propose_tests {
             "body": "b",
             "frontmatter": { "date": "2026-01-01" }
         });
-        let res = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &args)
+        let res = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &args)
             .await
             .unwrap();
         assert_eq!(res["auto_accepted"], json!(true));
@@ -1541,7 +1508,7 @@ mod propose_tests {
 
     #[tokio::test]
     async fn validates_against_a_user_defined_type() {
-        let (db, key, publisher) = harness().await;
+        let (engine, db, key) = harness().await;
         // Seed a custom "event" type whose `when` (datetime) is required.
         mondview_db::notes::insert(
             &db,
@@ -1571,7 +1538,7 @@ mod propose_tests {
 
         // Missing the required `when` → hard (proves the custom schema is enforced).
         let bad = json!({ "type": "event", "body": "b", "frontmatter": {} });
-        let res = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &bad)
+        let res = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &bad)
             .await
             .unwrap();
         let parsed = response_text(&res);
@@ -1585,7 +1552,7 @@ mod propose_tests {
         // A conformant event is clean — proves the type loaded (not unknown_type).
         let good =
             json!({ "type": "event", "body": "b", "frontmatter": { "when": "2026-01-01T10:00" } });
-        let res2 = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &good)
+        let res2 = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &good)
             .await
             .unwrap();
         assert_eq!(response_text(&res2)["schema_status"], "clean");
@@ -1593,7 +1560,7 @@ mod propose_tests {
 
     #[tokio::test]
     async fn list_notes_filters_by_project_and_path() {
-        let (db, _key, _publisher) = harness().await;
+        let (_engine, db, _key) = harness().await;
         let mk = |id: &str, path: &str, project: &str| mondview_db::notes::NoteRow {
             note_id: id.into(),
             account_id: "ACRN-T".into(),
@@ -1640,7 +1607,7 @@ mod propose_tests {
 
     #[tokio::test]
     async fn list_notes_reverse_lookup_by_referenced_by() {
-        let (db, _key, _publisher) = harness().await;
+        let (_engine, db, _key) = harness().await;
         let mk = |id: &str, fm: Value| mondview_db::notes::NoteRow {
             note_id: id.into(),
             account_id: "ACRN-T".into(),
@@ -1692,7 +1659,7 @@ mod propose_tests {
 
     #[tokio::test]
     async fn validates_a_project_ref_against_existing_projects() {
-        let (db, key, publisher) = harness().await;
+        let (engine, db, key) = harness().await;
         // Seed a real project note to reference.
         mondview_db::notes::insert(
             &db,
@@ -1722,7 +1689,7 @@ mod propose_tests {
             "body": "b",
             "frontmatter": { "status": "accepted", "date": "2026-01-01", "project": "proj-real" }
         });
-        let r1 = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &good)
+        let r1 = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &good)
             .await
             .unwrap();
         assert_eq!(response_text(&r1)["schema_status"], "clean");
@@ -1733,7 +1700,7 @@ mod propose_tests {
             "body": "b",
             "frontmatter": { "status": "accepted", "date": "2026-01-01", "project": "ghost" }
         });
-        let r2 = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &bad)
+        let r2 = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &bad)
             .await
             .unwrap();
         let parsed = response_text(&r2);
@@ -1747,7 +1714,7 @@ mod propose_tests {
 
     #[tokio::test]
     async fn edit_proposal_is_not_schema_validated() {
-        let (db, key, publisher) = harness().await;
+        let (engine, db, key) = harness().await;
         // Seed a target note to edit.
         let note_id = "note-edit";
         mondview_db::notes::insert(
@@ -1772,7 +1739,7 @@ mod propose_tests {
         .await
         .unwrap();
         let args = json!({ "target_note_id": note_id, "body": "edited" });
-        let res = propose_note(&db, "ACRN-T", "pair-t", &key, &publisher, &None, &args)
+        let res = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &args)
             .await
             .unwrap();
         // No type proposed for an edit → no server verdict.

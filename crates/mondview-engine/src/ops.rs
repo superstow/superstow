@@ -29,6 +29,28 @@ pub struct OpProvenance<'a> {
     pub session_id: Option<&'a str>,
 }
 
+/// Owned form of [`OpProvenance`], for inputs that carry provenance across an
+/// API boundary (e.g. the MCP auto-accept commit, where the caller owns the
+/// strings). Borrow it as an [`OpProvenance`] for [`build_op_rows`].
+#[derive(Debug, Default, Clone)]
+pub struct OwnedOpProvenance {
+    pub pairing_id: Option<String>,
+    pub model: Option<String>,
+    pub prompt_hint: Option<String>,
+    pub session_id: Option<String>,
+}
+
+impl OwnedOpProvenance {
+    pub fn as_provenance(&self) -> OpProvenance<'_> {
+        OpProvenance {
+            pairing_id: self.pairing_id.as_deref(),
+            model: self.model.as_deref(),
+            prompt_hint: self.prompt_hint.as_deref(),
+            session_id: self.session_id.as_deref(),
+        }
+    }
+}
+
 /// Build persistable op rows from inputs, minting an id per op and stamping the
 /// shared timestamp + provenance. Behaviour is identical to the prior inline
 /// builders; this is their single source of truth.

@@ -17,6 +17,7 @@ use mondview_db::DbPool;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 pub mod auth;
+pub mod auto_accept;
 pub mod error;
 pub mod events;
 pub mod folder_settings;
@@ -27,13 +28,14 @@ pub mod ops;
 pub mod proposals;
 pub mod validation;
 
+pub use auto_accept::AutoAcceptCommit;
 pub use error::{EngineError, EngineResult};
 pub use events::{EventSink, FnEventSink, NullEventSink};
 pub use input::{
     InitialSnapshotInput, KdfParams, LoginInput, MaterializedSnapshotInput, NoteCreateInput,
     NoteMetadataPatchInput, NotePatchInput, PatchSnapshotInput, ProposalAcceptInput, SignupInput,
 };
-pub use ops::{build_op_rows, OpInput, OpProvenance};
+pub use ops::{build_op_rows, OpInput, OpProvenance, OwnedOpProvenance};
 
 /// How many events per account the durable ring buffer retains for WS replay.
 pub const EVENT_RING_CAPACITY: i64 = 1000;
@@ -118,6 +120,30 @@ impl Engine {
     /// uniformly.
     async fn begin(&self) -> EngineResult<sqlx::Transaction<'static, sqlx::Sqlite>> {
         Ok(mondview_db::begin(&self.db).await?)
+    }
+
+    /// Persist a single event durably (pool, not in a transaction) and fan it
+    /// out live. For callers that legitimately emit outside a domain transaction
+    /// — e.g. the MCP `proposal.created` on the pending-propose path, whose
+    /// hint computation must run between the proposal insert and the event, so
+    /// the event can't join a write tx. Best-effort ring prune, same as the
+    /// in-transaction path. Prefer the in-tx `events::insert` + [`emit_committed`]
+    /// whenever the event accompanies a domain write.
+    pub async fn emit_event(
+        &self,
+        account_id: &str,
+        event_type: &str,
+        payload: &serde_json::Value,
+        at: &str,
+    ) -> EngineResult<()> {
+        let serialized = serde_json::to_string(payload)?;
+        // Durable persist + prune are best-effort: a ring-buffer failure must not
+        // suppress the live broadcast (a reconnecting client refetches anyway).
+        let _ =
+            mondview_db::events::insert(&self.db, account_id, event_type, &serialized, at).await;
+        let _ = mondview_db::events::prune(&self.db, account_id, EVENT_RING_CAPACITY).await;
+        self.sink.emit(account_id, Arc::new(serialized));
+        Ok(())
     }
 
     /// Live event fan-out. Call this **after** `tx.commit()` — `payload` must be
