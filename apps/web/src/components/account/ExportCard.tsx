@@ -1,13 +1,10 @@
 import { createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { api } from "@/lib/api/client";
 import { isSystemNoteType } from "@/lib/api/types";
-import { adForSnapshot, decryptEnvelope, getContentKey } from "@/lib/crypto";
 import { type ExportNote, zipExport } from "@/lib/notes/markdown-export";
 import { createNotesStore } from "@/lib/notes/store";
-
-const decoder = new TextDecoder();
+import { transport } from "@/lib/transport";
 
 /**
  * Settings → Export. Builds a markdown-per-note zip (YAML frontmatter + body)
@@ -21,8 +18,9 @@ export function ExportCard() {
   const [result, setResult] = createSignal<string | null>(null);
 
   async function exportAll() {
-    const key = getContentKey();
-    if (!key) {
+    // Guard and per-note reads both consult the transport, so the check can't
+    // disagree with what readBody sees (they'd read different holders otherwise).
+    if (!transport.isUnlocked()) {
       setResult("Your notes are locked. Unlock them first, then export.");
       return;
     }
@@ -35,9 +33,7 @@ export function ExportCard() {
       let failed = 0;
       for (const meta of metas) {
         try {
-          const snapshot = await api.notes.get(meta.note_id);
-          const ad = adForSnapshot(meta.note_id, snapshot.snapshot_id);
-          const body = decoder.decode(decryptEnvelope(snapshot.ciphertext, key, ad));
+          const { body } = await transport.notes.readBody(meta.note_id);
           notes.push({
             id: meta.note_id,
             path: meta.path ?? `untitled/${meta.note_id}`,

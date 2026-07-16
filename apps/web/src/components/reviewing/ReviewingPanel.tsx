@@ -89,14 +89,13 @@ const UNDO_TIMEOUT_MS = 10_000;
 
 async function loadProposals(args: {
   status: ProposalStatus | "pending" | "resolved";
-  key: Uint8Array;
 }): Promise<LoadResult> {
   try {
     const [proposals, pairings] = await Promise.all([
       api.proposals.list(args.status as "pending" | "resolved"),
       api.pairings.list(),
     ]);
-    return projectProposals(proposals, pairings, args.key);
+    return projectProposals(proposals, pairings);
   } catch (err) {
     if (err instanceof ApiErrorResponse && err.code === "not_authenticated") {
       throw "unauthorized" satisfies LoadError;
@@ -120,9 +119,8 @@ export function ReviewingPanel(props: Props) {
   });
 
   const [resource, { refetch }] = createResource(() => {
-    const key = getContentKey();
-    if (!key) return null;
-    return { status: isHistory() ? "resolved" : "pending", key } as const;
+    if (!getContentKey()) return null;
+    return { status: isHistory() ? "resolved" : "pending" } as const;
   }, loadProposals);
 
   // Per-proposal optimistic + busy flags. `createStore` gives O(1)

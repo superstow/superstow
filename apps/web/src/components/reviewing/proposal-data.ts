@@ -1,33 +1,26 @@
 /**
- * Shared types + decoder used by the reviewing surface to project the raw
+ * Shared types + projection used by the reviewing surface to turn the raw
  * Proposal wire shape into something cards can render directly.
  *
- * Decryption is per-proposal and synchronous once the content key is in
- * memory. AD reconstruction lives here so card components stay
- * presentation-only.
+ * Body decryption runs through `transport.proposals.readBody`, which owns the
+ * content key and AD reconstruction — card components stay presentation-only.
  */
 
 import type { McpPairing, Proposal } from "@/lib/api/types";
-import {
-  adForProposal,
-  decryptEnvelope,
-  EnvelopeError,
-  type EnvelopeErrorCode,
-} from "@/lib/crypto";
+import type { EnvelopeErrorCode } from "@/lib/crypto";
 import {
   type SchemaResolver,
   type SchemaStatus,
   type SchemaValidation,
   validateNote,
 } from "@/lib/notes/frontmatter-validate";
+import { transport } from "@/lib/transport";
 
 /** Runtime guard: the wire `schema_status` is a free string, so don't trust it
  *  blindly (a corrupt/out-of-band value must not pass as a valid verdict). */
 function isSchemaStatus(s: unknown): s is SchemaStatus {
   return s === "clean" || s === "soft" || s === "hard";
 }
-
-const textDecoder = new TextDecoder();
 
 export type ProposalBadge = "new" | "edit" | "delete" | "auto-accepted";
 
@@ -59,20 +52,6 @@ export function badgeFor(proposal: Proposal): ProposalBadge {
   return proposal.target_note_id === null ? "new" : "edit";
 }
 
-export function decryptProposalBody(
-  proposal: Proposal,
-  contentKey: Uint8Array,
-): { body: string } | { decryptError: EnvelopeErrorCode } {
-  const ad = adForProposal(proposal.proposal_id, proposal.pairing_id);
-  try {
-    const plain = decryptEnvelope(proposal.body_ciphertext, contentKey, ad);
-    return { body: textDecoder.decode(plain) };
-  } catch (err) {
-    if (err instanceof EnvelopeError) return { decryptError: err.code };
-    return { decryptError: "decrypt_failed" };
-  }
-}
-
 /**
  * Validate a proposal's proposed metadata. Only new-note proposals carry a
  * `type` (an edit derives its type from the target note), so edits return
@@ -95,12 +74,11 @@ export function schemaForProposal(
 export function projectProposals(
   proposals: ReadonlyArray<Proposal>,
   pairings: ReadonlyArray<McpPairing>,
-  contentKey: Uint8Array,
   resolver?: SchemaResolver,
 ): ReadonlyArray<DecryptedProposal> {
   const labels = new Map(pairings.map((p) => [p.pairing_id, p.label]));
   return proposals.map((proposal) => {
-    const decrypted = decryptProposalBody(proposal, contentKey);
+    const decrypted = transport.proposals.readBody(proposal);
     return {
       proposal,
       badge: badgeFor(proposal),

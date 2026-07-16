@@ -11,9 +11,10 @@ import { ApiErrorResponse } from "@/lib/api/errors";
 import { install } from "@/lib/api/mock/install";
 import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
 import { _resetMockBusForTests, publish } from "@/lib/api/mock/ws";
-import { clearContentKey, deriveContentKey, setContentKey } from "@/lib/crypto";
+import { deriveContentKey } from "@/lib/crypto";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 import { sessionStore } from "@/lib/session";
+import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 const originalFetch = globalThis.fetch;
 
@@ -21,7 +22,7 @@ beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   sessionStore.signOut();
-  clearContentKey();
+  lockForTest();
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();
   await install();
@@ -30,14 +31,14 @@ beforeEach(async () => {
 afterEach(() => {
   globalThis.fetch = originalFetch;
   sessionStore.signOut();
-  clearContentKey();
+  lockForTest();
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();
 });
 
 describe("ReviewingPanel — pending", () => {
   it("decrypts and lists the seeded pending proposals", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
@@ -49,7 +50,7 @@ describe("ReviewingPanel — pending", () => {
   });
 
   it("renders the empty state when no proposals are pending", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     // Pre-resolve all seeded proposals via the mock API so the list comes
     // back empty for the pending view. prop-003 has the force-conflict
     // flag, so dismiss it (which bypasses the accept-side flag) instead.
@@ -73,7 +74,7 @@ describe("ReviewingPanel — pending", () => {
 
 describe("ReviewingPanel — history", () => {
   it("lists resolved proposals and not pending ones", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     const { api } = await import("@/lib/api/client");
     await api.proposals.accept("prop-001", {});
     render(() => <ReviewingPanel view="history" />);
@@ -86,7 +87,7 @@ describe("ReviewingPanel — history", () => {
   });
 
   it("renders the history empty state when nothing is resolved", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel view="history" />);
     await waitFor(() => expect(screen.getByTestId("empty-queue")).toBeInTheDocument(), {
       timeout: 5000,
@@ -95,7 +96,7 @@ describe("ReviewingPanel — history", () => {
   });
 
   it("renders seeded hints inline on the card that carries them", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     const overlapCard = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -107,7 +108,7 @@ describe("ReviewingPanel — history", () => {
   });
 
   it("does not render Accept/Discard buttons on history cards", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     const { api } = await import("@/lib/api/client");
     await api.proposals.accept("prop-001", {});
     render(() => <ReviewingPanel view="history" />);
@@ -122,7 +123,7 @@ describe("ReviewingPanel — history", () => {
 
 describe("ReviewingPanel — action loop", () => {
   it("accept hides the card and surfaces an undo toast", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
 
     const latencyCard = await waitFor(
@@ -144,7 +145,7 @@ describe("ReviewingPanel — action loop", () => {
   });
 
   it("clicking Undo on the toast restores the card to the queue", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
 
     const latencyCard = await waitFor(
@@ -166,7 +167,7 @@ describe("ReviewingPanel — action loop", () => {
   });
 
   it("discard hides the card and shows the Discarded toast", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
 
     const card = await waitFor(
@@ -190,7 +191,7 @@ describe("ReviewingPanel — action loop", () => {
 
 describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   it("`/` toggles the filter bar; `?` toggles the shortcuts panel", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
@@ -210,7 +211,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("`j` moves focus down the list", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
@@ -226,7 +227,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("`a` accepts the focused proposal", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
@@ -241,7 +242,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("shift+click on a card toggles bulk selection + reveals the action bar", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -255,7 +256,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("bulk discard from the action bar hides all selected cards and toasts once", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     const first = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -279,7 +280,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("Escape clears bulk selection when the panels are closed", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -292,7 +293,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("`j` moves real DOM focus to the matching <li>", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
@@ -311,7 +312,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("bulkUndo surfaces a danger toast when the underlying undo fails", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
 
     // Patch fetch so /undo always fails. Other endpoints route through
     // the installed mock. The proposal genuinely stays dismissed
@@ -360,7 +361,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("focusedIndex clamps visually when items shrink", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
@@ -394,7 +395,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
 
 describe("ReviewingPanel — edit-first navigation", () => {
   it("invokes onEditProposal (and skips the inline panel) when a handler is supplied", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     const onEditProposal = vi.fn();
     render(() => <ReviewingPanel onEditProposal={onEditProposal} />);
 
@@ -413,7 +414,7 @@ describe("ReviewingPanel — edit-first navigation", () => {
 
 describe("ReviewingPanel — quick view", () => {
   it("View opens the read-only peek; Back to queue closes it", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -427,7 +428,7 @@ describe("ReviewingPanel — quick view", () => {
   });
 
   it("Accept from the peek closes it and shows the Accepted toast", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -442,7 +443,7 @@ describe("ReviewingPanel — quick view", () => {
   });
 
   it("Escape closes the peek", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -455,7 +456,7 @@ describe("ReviewingPanel — quick view", () => {
   });
 
   it("prev/next walks the queue from within the peek", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -473,7 +474,7 @@ describe("ReviewingPanel — quick view", () => {
   });
 
   it("Discard from the peek closes it and shows the Discarded toast", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -490,7 +491,7 @@ describe("ReviewingPanel — quick view", () => {
 
 describe("ReviewingPanel — side by side", () => {
   async function openSideBySide() {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     // prop-001 carries an overlap hint pointing at note-003 (decryptable).
     const card = await waitFor(
@@ -564,7 +565,7 @@ describe("ReviewingPanel — side by side", () => {
 
 describe("ReviewingPanel — conflict dialog", () => {
   it("accepting a conflict-flagged proposal opens the ConflictDialog with the changed paragraphs", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
 
     const conflictCard = await waitFor(
@@ -590,7 +591,7 @@ describe("ReviewingPanel — conflict dialog", () => {
   });
 
   it("ConflictDialog → Edit first closes the dialog and opens the editor route", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     const onEditProposal = vi.fn();
     render(() => <ReviewingPanel onEditProposal={onEditProposal} />);
 
@@ -612,7 +613,7 @@ describe("ReviewingPanel — conflict dialog", () => {
   });
 
   it("ConflictDialog → Cancel leaves the card pending in the queue without acting", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
 
     const conflictCard = await waitFor(
@@ -636,7 +637,7 @@ describe("ReviewingPanel — conflict dialog", () => {
   });
 
   it("ConflictDialog → Discard hides the card and shows the Discarded toast", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
 
     await waitFor(
@@ -668,7 +669,7 @@ describe("ReviewingPanel — conflict dialog", () => {
 
 describe("ReviewingPanel — live updates", () => {
   it("refetches and surfaces a new card when proposal.created lands", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(3), {
       timeout: 5000,
@@ -687,7 +688,7 @@ describe("ReviewingPanel — live updates", () => {
   });
 
   it("refetches and drops the card when proposal.resolved fires for an unhidden id", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed new note: error handling spec/)).toBeInTheDocument(),
@@ -721,7 +722,7 @@ describe("ReviewingPanel — live updates", () => {
   });
 
   it("history view does not subscribe to the bus", async () => {
-    setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
     const { api } = await import("@/lib/api/client");
     await api.proposals.accept("prop-001", {});
     render(() => <ReviewingPanel view="history" />);

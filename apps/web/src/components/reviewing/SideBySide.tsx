@@ -2,9 +2,8 @@ import { createResource, createSignal, Match, onCleanup, onMount, Show, Switch }
 import { Portal } from "solid-js/web";
 import { DocumentSurface } from "@/components/notes/DocumentSurface";
 import { Button } from "@/components/primitives/Button";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import { adForSnapshot, decryptEnvelope, getContentKey } from "@/lib/crypto";
+import { TransportLockedError, transport } from "@/lib/transport";
 import type { DecryptedProposal } from "./proposal-data";
 
 const FOCUSABLE_SELECTOR = [
@@ -15,8 +14,6 @@ const FOCUSABLE_SELECTOR = [
   "textarea:not([disabled])",
   '[tabindex]:not([tabindex="-1"])',
 ].join(",");
-
-const textDecoder = new TextDecoder();
 
 type Resolution = "keep" | "supersede" | "merge";
 
@@ -44,16 +41,14 @@ type Props = {
 type ExistingBody = { ok: true; body: string } | { ok: false; error: string };
 
 async function loadExistingBody(noteId: string): Promise<ExistingBody> {
-  const key = getContentKey();
-  if (!key) return { ok: false, error: "Unlock your vault to compare." };
   try {
-    const snapshot = await api.notes.get(noteId);
-    if (snapshot.note_id !== noteId) {
-      return { ok: false, error: "Server returned a different note." };
-    }
-    const ad = adForSnapshot(snapshot.note_id, snapshot.snapshot_id);
-    return { ok: true, body: textDecoder.decode(decryptEnvelope(snapshot.ciphertext, key, ad)) };
+    // The transport owns the key + AD and guards against a note-id substitution.
+    const { body } = await transport.notes.readBody(noteId);
+    return { ok: true, body };
   } catch (err) {
+    if (err instanceof TransportLockedError) {
+      return { ok: false, error: "Unlock your vault to compare." };
+    }
     if (err instanceof ApiErrorResponse) {
       return { ok: false, error: `Couldn't load the note (${err.code}).` };
     }

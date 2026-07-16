@@ -15,13 +15,14 @@ import { ApiErrorResponse } from "@/lib/api/errors";
 import { install } from "@/lib/api/mock/install";
 import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
 import { _resetMockBusForTests } from "@/lib/api/mock/ws";
-import { clearContentKey, deriveContentKey, setContentKey } from "@/lib/crypto";
+import { deriveContentKey } from "@/lib/crypto";
 import {
   loadWorkingCopy,
   saveWorkingCopy,
   setWorkingCopyBackend,
 } from "@/lib/reviewing/working-copy";
 import { sessionStore } from "@/lib/session";
+import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 const originalFetch = globalThis.fetch;
 
@@ -64,14 +65,14 @@ function renderMerge(proposalId: string, mergeInto: string) {
 }
 
 async function setSeedKey() {
-  setContentKey(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+  unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
 }
 
 beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   sessionStore.signOut();
-  clearContentKey();
+  lockForTest();
   // Fresh in-memory working-copy backend per test (jsdom has no IndexedDB).
   setWorkingCopyBackend(null);
   _resetMockBusForTests();
@@ -81,7 +82,7 @@ beforeEach(async () => {
 afterEach(() => {
   globalThis.fetch = originalFetch;
   sessionStore.signOut();
-  clearContentKey();
+  lockForTest();
   setWorkingCopyBackend(null);
   _resetMockBusForTests();
   vi.restoreAllMocks();

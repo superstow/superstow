@@ -14,7 +14,7 @@ import { Card } from "@/components/primitives/Card";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Frontmatter } from "@/lib/api/types";
-import { adForSnapshot, decryptEnvelope, encryptEnvelope, getContentKey } from "@/lib/crypto";
+import { adForSnapshot, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
 import { applyNormalise } from "@/lib/notes/frontmatter-normalise";
@@ -23,6 +23,7 @@ import { createTypeRegistry } from "@/lib/notes/registry";
 import { refetchNotes } from "@/lib/notes/store";
 import { acceptProposal } from "@/lib/proposals/materialize";
 import { deleteWorkingCopy, loadWorkingCopy, saveWorkingCopy } from "@/lib/reviewing/working-copy";
+import { transport } from "@/lib/transport";
 import { type DecryptedProposal, projectProposals, schemaForProposal } from "./proposal-data";
 import { ReviewEditor } from "./ReviewEditor";
 import { ReviewFrontmatterRail } from "./ReviewFrontmatterRail";
@@ -30,7 +31,6 @@ import { SchemaIssuesChip } from "./SchemaIssuesChip";
 import { SuggestionView } from "./SuggestionView";
 
 const SAVE_DEBOUNCE_MS = 1000;
-const textDecoder = new TextDecoder();
 const QUEUE_PATH = "/reviewing";
 const editPath = (id: string) => `/reviewing/edit/${id}`;
 
@@ -86,15 +86,14 @@ type LoadArgs = { proposalId: string; mergeInto?: string };
 
 async function loadForReview(args: LoadArgs): Promise<LoadState> {
   const { proposalId, mergeInto } = args;
-  const key = getContentKey();
-  if (!key) return { kind: "unauthorized" };
+  if (!getContentKey()) return { kind: "unauthorized" };
   let items: ReadonlyArray<DecryptedProposal>;
   try {
     const [proposals, pairings] = await Promise.all([
       api.proposals.list("pending"),
       api.pairings.list(),
     ]);
-    items = projectProposals(proposals, pairings, key);
+    items = projectProposals(proposals, pairings);
   } catch (err) {
     if (err instanceof ApiErrorResponse && err.code === "not_authenticated") {
       return { kind: "unauthorized" };
@@ -121,7 +120,7 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
   };
 
   if (mergeInto !== undefined) {
-    const base = await loadSnapshot(mergeInto, key);
+    const base = await loadSnapshot(mergeInto);
     if (!base) return { kind: "merge_unreadable" };
     return {
       kind: "ok",
@@ -148,7 +147,7 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
     initialBody: wc?.body ?? item.body,
     initialFrontmatter,
     draftLoaded,
-    targetBody: await loadSnapshot(item.proposal.target_note_id, key).then((s) => s?.body ?? null),
+    targetBody: await loadSnapshot(item.proposal.target_note_id).then((s) => s?.body ?? null),
     ...position,
   };
 }
@@ -161,20 +160,13 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
  */
 async function loadSnapshot(
   noteId: string | null,
-  key: Uint8Array,
 ): Promise<{ body: string; snapshotId: string; opCount: number } | null> {
   if (noteId === null) return null;
   try {
-    const snapshot = await api.notes.get(noteId);
-    // Guard against a server returning a different note under the requested id;
-    // the AD below would otherwise verify against the server-supplied note_id.
-    if (snapshot.note_id !== noteId) return null;
-    const ad = adForSnapshot(snapshot.note_id, snapshot.snapshot_id);
-    return {
-      body: textDecoder.decode(decryptEnvelope(snapshot.ciphertext, key, ad)),
-      snapshotId: snapshot.snapshot_id,
-      opCount: snapshot.op_count,
-    };
+    // The transport owns the key + AD and guards the note-id substitution; any
+    // failure (locked / not-found / decrypt) collapses to null, as before.
+    const { body, snapshotId, opCount } = await transport.notes.readBody(noteId);
+    return { body, snapshotId, opCount };
   } catch {
     return null;
   }
