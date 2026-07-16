@@ -1,7 +1,10 @@
 /**
- * Unit test for acceptProposal: the edit path sends a single replace_body op;
- * the new-note path creates then accepts, and rolls the created note back if
- * the accept fails so a failed acceptance can't strand an orphan note.
+ * Unit test for transport.proposals.accept: the edit path sends a single
+ * replace_body op; the new-note path creates then accepts, and rolls the
+ * created note back if the accept (or frontmatter write) fails so a failed
+ * acceptance can't strand an orphan note. The transport owns the content key,
+ * so callers pass only the item; the `api.notes`/`api.proposals` calls it makes
+ * internally stay observable to these spies.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,9 +13,9 @@ import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { install } from "@/lib/api/mock/install";
 import { _resetMockBusForTests } from "@/lib/api/mock/ws";
-import { clearContentKey, setContentKey } from "@/lib/crypto";
-import { acceptProposal } from "@/lib/proposals/materialize";
 import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
+import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 const originalFetch = globalThis.fetch;
 
@@ -46,21 +49,21 @@ beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   sessionStore.signOut();
-  clearContentKey();
+  lockForTest();
   _resetMockBusForTests();
   await install();
-  setContentKey(makeKey());
+  unlockForTest(makeKey());
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
   sessionStore.signOut();
-  clearContentKey();
+  lockForTest();
   _resetMockBusForTests();
   vi.restoreAllMocks();
 });
 
-describe("acceptProposal — new note", () => {
+describe("transport.proposals.accept — new note", () => {
   it("creates the note then accepts the proposal", async () => {
     const createSpy = vi.spyOn(api.notes, "create");
     // prop-new isn't in the mock seed; stub accept so this exercises the
@@ -71,7 +74,7 @@ describe("acceptProposal — new note", () => {
     const purgeSpy = vi.spyOn(api.notes, "purge");
     const updateSpy = vi.spyOn(api.notes, "updateMetadata");
 
-    await acceptProposal(newNoteItem(), makeKey());
+    await transport.proposals.accept(newNoteItem());
 
     expect(createSpy).toHaveBeenCalledOnce();
     expect(acceptSpy).toHaveBeenCalledWith("prop-new", {});
@@ -99,7 +102,7 @@ describe("acceptProposal — new note", () => {
         frontmatter: { status: "proposed" },
       },
     };
-    await acceptProposal(item, makeKey());
+    await transport.proposals.accept(item);
 
     expect(createSpy.mock.calls[0]?.[0].type).toBe("decision");
     const createdId = createSpy.mock.calls[0]?.[0].note_id;
@@ -118,7 +121,7 @@ describe("acceptProposal — new note", () => {
       ...newNoteItem(),
       proposal: { ...newNoteItem().proposal, type: "decision", frontmatter: { status: "nope" } },
     };
-    await expect(acceptProposal(item, makeKey())).rejects.toThrow();
+    await expect(transport.proposals.accept(item)).rejects.toThrow();
 
     const createdId = createSpy.mock.calls[0]?.[0].note_id;
     expect(purgeSpy).toHaveBeenCalledWith(createdId);
@@ -133,7 +136,7 @@ describe("acceptProposal — new note", () => {
       new ApiErrorResponse(500, { code: "server_error", message: "boom" }),
     );
 
-    await expect(acceptProposal(newNoteItem(), makeKey())).rejects.toThrow();
+    await expect(transport.proposals.accept(newNoteItem())).rejects.toThrow();
 
     // The note we created is the one we roll back.
     const createdId = createSpy.mock.calls[0]?.[0].note_id;
@@ -142,7 +145,7 @@ describe("acceptProposal — new note", () => {
   });
 });
 
-describe("acceptProposal — edit", () => {
+describe("transport.proposals.accept — edit", () => {
   it("accepts with a single replace_body op and never creates or purges", async () => {
     const createSpy = vi.spyOn(api.notes, "create");
     const purgeSpy = vi.spyOn(api.notes, "purge");
@@ -155,7 +158,7 @@ describe("acceptProposal — edit", () => {
       proposal: { ...newNoteItem().proposal, proposal_id: "prop-edit", target_note_id: "note-1" },
       badge: "edit",
     };
-    await acceptProposal(item, makeKey());
+    await transport.proposals.accept(item);
 
     expect(createSpy).not.toHaveBeenCalled();
     expect(purgeSpy).not.toHaveBeenCalled();

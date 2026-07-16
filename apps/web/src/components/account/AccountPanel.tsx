@@ -1,5 +1,5 @@
 import { createResource, Show } from "solid-js";
-import { api } from "@/lib/api/client";
+import { transport } from "@/lib/transport";
 import { AccountInfoCard } from "./AccountInfoCard";
 import { ComposerDefaultsCard } from "./ComposerDefaultsCard";
 import { McpClientsList } from "./McpClientsList";
@@ -12,7 +12,7 @@ import { SessionsList } from "./SessionsList";
  * into a section. Sign out lives on the rail, not here.
  */
 export function AccountPanel() {
-  const [account] = createResource(() => api.account.get());
+  const [account] = createResource(() => transport.account.get());
 
   return (
     <div class="flex flex-col gap-6">

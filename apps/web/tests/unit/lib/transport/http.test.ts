@@ -150,6 +150,17 @@ describe("HttpTransport readBody guards + keyless placeholder", () => {
     await expect(transport.notes.readBody(meta.note_id)).rejects.toThrow();
   });
 
+  it("readComposerBody reads a fresh placeholder as empty, but decrypts a sealed body", async () => {
+    // A fresh composer (placeholder, op_count 0) reads back as an empty body...
+    const placeholder = await transport.notes.createNote({ type: "composer", body: null });
+    const fresh = await transport.notes.readComposerBody(placeholder.note_id);
+    expect(fresh.body).toBe("");
+    // ...while a sealed composer body still round-trips through decrypt.
+    const sealed = await transport.notes.createNote({ type: "composer", body: "instructions" });
+    const read = await transport.notes.readComposerBody(sealed.note_id);
+    expect(read.body).toBe("instructions");
+  });
+
   it("a keyless placeholder create needs no key; a sealed body while locked throws", async () => {
     transport.lock();
     // No content key required for the unsealed placeholder.
@@ -168,5 +179,12 @@ describe("HttpTransport readBody guards + keyless placeholder", () => {
     // verify against the wrong id, so the guard is the only thing that catches it.
     vi.spyOn(api.notes, "get").mockResolvedValue({ ...real, note_id: "note_someoneelse" });
     await expect(transport.notes.readBody(meta.note_id)).rejects.toThrow(ApiErrorResponse);
+  });
+
+  it("readComposerBody rejects a note the server returned under a different id", async () => {
+    const meta = await transport.notes.createNote({ type: "composer", body: "instr" });
+    const real = await api.notes.get(meta.note_id);
+    vi.spyOn(api.notes, "get").mockResolvedValue({ ...real, note_id: "note_someoneelse" });
+    await expect(transport.notes.readComposerBody(meta.note_id)).rejects.toThrow(ApiErrorResponse);
   });
 });

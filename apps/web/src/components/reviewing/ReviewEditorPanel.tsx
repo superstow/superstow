@@ -21,7 +21,6 @@ import { applyNormalise } from "@/lib/notes/frontmatter-normalise";
 import { validateNote } from "@/lib/notes/frontmatter-validate";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import { refetchNotes } from "@/lib/notes/store";
-import { acceptProposal } from "@/lib/proposals/materialize";
 import { deleteWorkingCopy, loadWorkingCopy, saveWorkingCopy } from "@/lib/reviewing/working-copy";
 import { transport } from "@/lib/transport";
 import { type DecryptedProposal, projectProposals, schemaForProposal } from "./proposal-data";
@@ -91,7 +90,7 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
   try {
     const [proposals, pairings] = await Promise.all([
       api.proposals.list("pending"),
-      api.pairings.list(),
+      transport.pairings.list(),
     ]);
     items = projectProposals(proposals, pairings);
   } catch (err) {
@@ -410,8 +409,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   const merge = () => props.loaded.merge;
 
   function onAccept(): void {
-    const key = getContentKey();
-    if (!key) {
+    if (!getContentKey()) {
       props.onUnauthorized?.();
       return;
     }
@@ -449,14 +447,11 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       : async () => {
           // Materialise the edited body + frontmatter (new-note accept uses the
           // proposal's type/frontmatter; the working copy may have normalised them).
-          await acceptProposal(
-            {
-              ...props.loaded.item,
-              body: body(),
-              proposal: { ...props.loaded.item.proposal, frontmatter: frontmatter() },
-            },
-            key,
-          );
+          await transport.proposals.accept({
+            ...props.loaded.item,
+            body: body(),
+            proposal: { ...props.loaded.item.proposal, frontmatter: frontmatter() },
+          });
         };
     void resolveWith(action).catch((err) => {
       const conflictMsg = merge()

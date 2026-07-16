@@ -43,8 +43,6 @@ type Props = {
   /** The instructions doc to seed the editor with (read once at mount). */
   initialDoc: Node;
   availableNotes?: ReadonlyArray<NoteMetadata>;
-  /** Content key used to decrypt referenced notes for inline-ref resolution. */
-  contentKey: Uint8Array;
   /** Fired on every doc-changing transaction with the new instructions doc. */
   onChange: (doc: Node) => void;
   /**
@@ -452,7 +450,6 @@ export function InstructionsEditor(props: Props) {
         noteId,
         sectionId: node.attrs.section_id as string | null,
         meta: metaById.get(noteId) ?? null,
-        contentKey: props.contentKey,
       });
       return false;
     });

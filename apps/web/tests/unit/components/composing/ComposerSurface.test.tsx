@@ -3,22 +3,12 @@ import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ComposerSurface } from "@/components/composing/ComposerSurface";
 import { install } from "@/lib/api/mock/install";
-import type { NoteSnapshot } from "@/lib/api/types";
 import { bodyToJson, emptyComposerDoc } from "@/lib/editor/composer-serialise";
 import { sessionStore } from "@/lib/session";
+import type { DecryptedSnapshot } from "@/lib/transport";
 
-const KEY = new Uint8Array(32).fill(0x11);
-
-function snapshot(id: string): NoteSnapshot {
-  return {
-    note_id: "composer-1",
-    snapshot_id: id,
-    ciphertext: "x",
-    nonce: "",
-    associated_data: "",
-    op_count: 1,
-    created_at: "2026-01-01T00:00:00Z",
-  };
+function snapshot(id: string): DecryptedSnapshot {
+  return { noteId: "composer-1", snapshotId: id, opCount: 1, body: "" };
 }
 
 const EMPTY_BODY = bodyToJson({
@@ -41,12 +31,11 @@ beforeEach(async () => {
 
 afterEach(() => sessionStore.signOut());
 
-function renderSurface(snap: () => NoteSnapshot, body: () => string) {
+function renderSurface(snap: () => DecryptedSnapshot, body: () => string) {
   return render(() => (
     <ComposerSurface
       initialSnapshot={snap()}
       initialBody={body()}
-      contentKey={KEY}
       wrapperFormat="xml"
       onWrapperFormatChange={() => {}}
       contextWindow={0}

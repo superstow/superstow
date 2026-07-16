@@ -76,6 +76,10 @@ export interface NotesGateway {
   // Plaintext-domain (seal / unseal inside the transport).
   /** GET the head snapshot and decrypt it. Throws `EnvelopeError` on failure. */
   readBody(noteId: string): Promise<DecryptedSnapshot>;
+  /** Like `readBody`, but reads a fresh composer's unsealed placeholder
+   *  (`ciphertext === "" && op_count === 0`) back as an empty body. Any other
+   *  empty ciphertext still fails loud. */
+  readComposerBody(noteId: string): Promise<DecryptedSnapshot>;
   /** Seal `body` under the snapshot AD and POST it (plus optional metadata). */
   createNote(input: CreateNoteInput): Promise<NoteMetadata>;
   /** Seal `body` as a new head snapshot and PATCH it; returns the new snapshot. */

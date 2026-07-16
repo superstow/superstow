@@ -22,7 +22,7 @@ import { getContentKey } from "@/lib/crypto";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import { refetchNotes } from "@/lib/notes/store";
-import { acceptProposal } from "@/lib/proposals/materialize";
+import { transport } from "@/lib/transport";
 import { BulkActionBar } from "./BulkActionBar";
 import { ConflictDialog } from "./ConflictDialog";
 import { EmptyQueue } from "./EmptyQueue";
@@ -93,7 +93,7 @@ async function loadProposals(args: {
   try {
     const [proposals, pairings] = await Promise.all([
       api.proposals.list(args.status as "pending" | "resolved"),
-      api.pairings.list(),
+      transport.pairings.list(),
     ]);
     return projectProposals(proposals, pairings);
   } catch (err) {
@@ -277,14 +277,13 @@ export function ReviewingPanel(props: Props) {
 
   function onAccept(proposalId: string) {
     const item = resource()?.find((p) => p.proposal.proposal_id === proposalId);
-    const key = getContentKey();
     void runActionWithUndo(
       proposalId,
       "Accepted.",
       async () => {
         if (!item) throw new Error("Proposal not found — try refreshing.");
-        if (!key) throw new Error("Session expired — please sign in again.");
-        await acceptProposal(item, key);
+        if (!getContentKey()) throw new Error("Session expired — please sign in again.");
+        await transport.proposals.accept(item);
       },
       refetchNotes,
     );
@@ -353,9 +352,8 @@ export function ReviewingPanel(props: Props) {
    */
   async function onSbsSupersede(proposalId: string, existingId: string) {
     const item = visibleItems().find((p) => p.proposal.proposal_id === proposalId);
-    const key = getContentKey();
     setSideBySide(null);
-    if (!item || !key) {
+    if (!item || !getContentKey()) {
       toasts.push({
         message: "Couldn't supersede — try again.",
         tone: "danger",
@@ -366,11 +364,11 @@ export function ReviewingPanel(props: Props) {
     setBusy(proposalId, true);
     setHidden(proposalId, true);
 
-    // Phase 1: accept the new note. acceptProposal purges its own note on
-    // failure, so restoring the card here is safe.
+    // Phase 1: accept the new note. transport.proposals.accept purges its own
+    // note on failure, so restoring the card here is safe.
     let newId: string;
     try {
-      newId = await acceptProposal(item, key);
+      newId = await transport.proposals.accept(item);
     } catch (err) {
       setHidden(proposalId, false);
       setBusy(proposalId, false);

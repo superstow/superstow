@@ -3,7 +3,6 @@ import { AuthPassphraseRow } from "@/components/auth/AuthPassphraseRow";
 import { EncryptionCue } from "@/components/auth/EncryptionCue";
 import { Input } from "@/components/primitives/Input";
 import { Toggle } from "@/components/primitives/Toggle";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { KdfParams } from "@/lib/api/types";
 import { normalizeAccountNumber } from "@/lib/auth/normalize-account-number";
@@ -71,7 +70,7 @@ export function LoginForm(props: Props) {
       // is defence in depth, not a complete mitigation.
       let kdfParams: KdfParams;
       try {
-        const params = await api.auth.loginParams(accountId);
+        const params = await transport.auth.loginParams(accountId);
         kdfParams = params.kdf_params;
       } catch (err) {
         // not_found path — run Argon2id anyway against default params so a
@@ -88,7 +87,7 @@ export function LoginForm(props: Props) {
         computePassphraseHash(state.passphrase, kdfParams),
         deriveContentKey(state.passphrase, kdfParams),
       ]);
-      const response = await api.auth.login({
+      const response = await transport.auth.login({
         account_id: accountId,
         passphrase_hash: hash,
         remember: remember(),

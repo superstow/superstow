@@ -1,7 +1,6 @@
 import { createEffect, createResource, createSignal, Show } from "solid-js";
 import { AuthPassphraseRow } from "@/components/auth/AuthPassphraseRow";
 import { EncryptionCue } from "@/components/auth/EncryptionCue";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { computePassphraseHash, deriveContentKey, setContentKey } from "@/lib/crypto";
 import { sessionStore } from "@/lib/session";
@@ -47,7 +46,7 @@ export function UnlockForm(props: Props) {
   // Probe the session via the cookie. Success → we know the account → show the
   // passphrase field. Failure → there is no session, so this is really a
   // signed-out state; hand off to full sign-in.
-  const [account] = createResource(() => api.account.get());
+  const [account] = createResource(() => transport.account.get());
 
   // Reading an errored resource directly re-throws; this accessor returns
   // undefined on error so the render stays calm while the effect below routes
@@ -72,12 +71,12 @@ export function UnlockForm(props: Props) {
     setSubmitting(true);
     setErrorCode(null);
     try {
-      const params = await api.auth.loginParams(current.account_id);
+      const params = await transport.auth.loginParams(current.account_id);
       const [hash, contentKey] = await Promise.all([
         computePassphraseHash(passphrase(), params.kdf_params),
         deriveContentKey(passphrase(), params.kdf_params),
       ]);
-      const response = await api.auth.login({
+      const response = await transport.auth.login({
         account_id: current.account_id,
         passphrase_hash: hash,
       });

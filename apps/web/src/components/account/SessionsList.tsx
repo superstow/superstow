@@ -2,15 +2,15 @@ import { createResource, createSignal, For, Show } from "solid-js";
 import { Badge } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Session } from "@/lib/api/types";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
+import { transport } from "@/lib/transport";
 
 const CONFIRM_TIMEOUT_MS = 5000;
 
 export function SessionsList() {
-  const [sessions, { refetch }] = createResource(() => api.sessions.list());
+  const [sessions, { refetch }] = createResource(() => transport.sessions.list());
   const [armedId, setArmedId] = createSignal<string | null>(null);
   const [pendingId, setPendingId] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
@@ -28,7 +28,7 @@ export function SessionsList() {
     setPendingId(sessionId);
     setError(null);
     try {
-      await api.sessions.revoke(sessionId);
+      await transport.sessions.revoke(sessionId);
       await refetch();
     } catch (err) {
       setError(err instanceof ApiErrorResponse ? err.message : "Couldn't revoke session.");

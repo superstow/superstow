@@ -1,10 +1,10 @@
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { createNotesStore } from "@/lib/notes/store";
 import { folderPaths } from "@/lib/notes/tree";
+import { transport } from "@/lib/transport";
 
 /**
  * Settings → Trusted folders.
@@ -21,7 +21,7 @@ import { folderPaths } from "@/lib/notes/tree";
  */
 export function TrustedFoldersCard() {
   const store = createNotesStore();
-  const [settings, { refetch }] = createResource(() => api.folders.settings.list());
+  const [settings, { refetch }] = createResource(() => transport.folders.settings.list());
   const [error, setError] = createSignal<string | null>(null);
   const [pending, setPending] = createSignal<string | null>(null);
   const [toAdd, setToAdd] = createSignal("");
@@ -46,8 +46,8 @@ export function TrustedFoldersCard() {
     setError(null);
     setPending(folderPath);
     try {
-      if (next) await api.folders.settings.upsert(folderPath, true);
-      else await api.folders.settings.delete(folderPath);
+      if (next) await transport.folders.settings.upsert(folderPath, true);
+      else await transport.folders.settings.delete(folderPath);
       await refetch();
     } catch (err) {
       setError(

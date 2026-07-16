@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { NoteMetadata, NoteSnapshot } from "@/lib/api/types";
-import { adForSnapshot, encryptEnvelope } from "@/lib/crypto";
+import type { NoteMetadata } from "@/lib/api/types";
 import {
   _resetContentCacheForTests,
   chipStateFromResolution,
@@ -16,8 +14,8 @@ import {
   subscribeResolution,
 } from "@/lib/editor/ref-content-cache";
 import { mergeStructure } from "@/lib/notes/sections";
-
-const CONTENT_KEY = new Uint8Array(32).fill(0x99);
+import type { DecryptedSnapshot } from "@/lib/transport";
+import { transport } from "@/lib/transport";
 
 function makeMeta(overrides: Partial<NoteMetadata> = {}): NoteMetadata {
   return {
@@ -34,27 +32,15 @@ function makeMeta(overrides: Partial<NoteMetadata> = {}): NoteMetadata {
   };
 }
 
-function encryptBody(noteId: string, snapshotId: string, body: string): string {
-  const ad = adForSnapshot(noteId, snapshotId);
-  return encryptEnvelope(new TextEncoder().encode(body), CONTENT_KEY, ad);
-}
-
-function makeSnapshot(noteId: string, body: string): NoteSnapshot {
-  const snapshotId = `snap-${noteId}`;
-  return {
-    note_id: noteId,
-    snapshot_id: snapshotId,
-    ciphertext: body.length === 0 ? "" : encryptBody(noteId, snapshotId, body),
-    nonce: "",
-    associated_data: "",
-    op_count: 1,
-    created_at: "2026-05-20T00:00:00Z",
-  };
+/** The plaintext snapshot the composer-scoped reader returns (decryption + AD
+ *  live inside the transport, so the fixture is just the body). */
+function makeSnapshot(noteId: string, body: string): DecryptedSnapshot {
+  return { noteId, snapshotId: `snap-${noteId}`, opCount: 1, body };
 }
 
 // Wait until the cache holds a non-loading state for the given key. The
 // cache writes happen synchronously inside the async `resolve()` for
-// most paths (no awaits before the setState), but the api call is real
+// most paths (no awaits before the setState), but the read call is real
 // async so we yield a microtask or two before reading.
 async function waitForState(
   noteId: string,
@@ -72,11 +58,11 @@ async function waitForState(
 
 describe("ref-content-cache", () => {
   // biome-ignore lint/suspicious/noExplicitAny: vi.SpyInstance generic gymnastics
-  let getSpy: any;
+  let readSpy: any;
 
   beforeEach(() => {
     _resetContentCacheForTests();
-    getSpy = vi.spyOn(api.notes, "get");
+    readSpy = vi.spyOn(transport.notes, "readComposerBody");
   });
 
   afterEach(() => {
@@ -93,25 +79,25 @@ describe("ref-content-cache", () => {
   });
 
   it("marks not_found when meta is null (note not visible to this vault)", async () => {
-    ensureResolution({ noteId: "note-x", sectionId: null, meta: null, contentKey: CONTENT_KEY });
+    ensureResolution({ noteId: "note-x", sectionId: null, meta: null });
     const state = await waitForState("note-x", null, (s) => s?.kind === "not_found");
     expect(state).toEqual({ kind: "not_found" });
-    expect(getSpy).not.toHaveBeenCalled();
+    expect(readSpy).not.toHaveBeenCalled();
   });
 
   it("marks not_found when meta.deleted_at is set (soft-deleted target)", async () => {
     const meta = makeMeta({ deleted_at: "2026-05-20T01:00:00Z" });
-    ensureResolution({ noteId: meta.note_id, sectionId: null, meta, contentKey: CONTENT_KEY });
+    ensureResolution({ noteId: meta.note_id, sectionId: null, meta });
     const state = await waitForState(meta.note_id, null, (s) => s?.kind === "not_found");
     expect(state).toEqual({ kind: "not_found" });
-    expect(getSpy).not.toHaveBeenCalled();
+    expect(readSpy).not.toHaveBeenCalled();
   });
 
   it("fetches, decrypts, and resolves whole-note content when section_id is null", async () => {
     const body = "# Section\n\nHello world";
     const meta = makeMeta();
-    getSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, body));
-    ensureResolution({ noteId: meta.note_id, sectionId: null, meta, contentKey: CONTENT_KEY });
+    readSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, body));
+    ensureResolution({ noteId: meta.note_id, sectionId: null, meta });
     const state = await waitForState(meta.note_id, null, (s) => s?.kind === "resolved");
     expect(state?.kind).toBe("resolved");
     if (state?.kind !== "resolved") throw new Error("unreachable");
@@ -120,10 +106,10 @@ describe("ref-content-cache", () => {
     expect(state.tokens).toBe(Math.ceil(body.length / 4));
   });
 
-  it("resolves with empty content for a fresh note (empty ciphertext)", async () => {
+  it("resolves with empty content for a fresh note (empty body)", async () => {
     const meta = makeMeta();
-    getSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, ""));
-    ensureResolution({ noteId: meta.note_id, sectionId: null, meta, contentKey: CONTENT_KEY });
+    readSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, ""));
+    ensureResolution({ noteId: meta.note_id, sectionId: null, meta });
     const state = await waitForState(meta.note_id, null, (s) => s?.kind === "resolved");
     expect(state).toEqual({ kind: "resolved", content: "", tokens: 0, oversized: false });
   });
@@ -131,8 +117,8 @@ describe("ref-content-cache", () => {
   it("flags oversized=true when the resolved content exceeds the threshold", async () => {
     const body = "x".repeat(OVERSIZED_TOKEN_THRESHOLD * 4 + 4);
     const meta = makeMeta();
-    getSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, body));
-    ensureResolution({ noteId: meta.note_id, sectionId: null, meta, contentKey: CONTENT_KEY });
+    readSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, body));
+    ensureResolution({ noteId: meta.note_id, sectionId: null, meta });
     const state = await waitForState(meta.note_id, null, (s) => s?.kind === "resolved");
     expect(state?.kind).toBe("resolved");
     if (state?.kind !== "resolved") throw new Error("unreachable");
@@ -145,8 +131,8 @@ describe("ref-content-cache", () => {
     const structure = mergeStructure(null, body);
     const meta = makeMeta({ structure });
     const betaId = structure.sections[1]!.id;
-    getSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, body));
-    ensureResolution({ noteId: meta.note_id, sectionId: betaId, meta, contentKey: CONTENT_KEY });
+    readSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, body));
+    ensureResolution({ noteId: meta.note_id, sectionId: betaId, meta });
     const state = await waitForState(meta.note_id, betaId, (s) => s?.kind === "resolved");
     expect(state?.kind).toBe("resolved");
     if (state?.kind !== "resolved") throw new Error("unreachable");
@@ -157,13 +143,8 @@ describe("ref-content-cache", () => {
     const body = "# Alpha\n\nA body";
     const structure = mergeStructure(null, body);
     const meta = makeMeta({ structure });
-    getSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, body));
-    ensureResolution({
-      noteId: meta.note_id,
-      sectionId: "ghost-anchor",
-      meta,
-      contentKey: CONTENT_KEY,
-    });
+    readSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, body));
+    ensureResolution({ noteId: meta.note_id, sectionId: "ghost-anchor", meta });
     const state = await waitForState(meta.note_id, "ghost-anchor", (s) =>
       s?.kind === "section_missing" ? true : false,
     );
@@ -172,43 +153,41 @@ describe("ref-content-cache", () => {
     expect(state.content).toBe(body);
   });
 
-  it("marks not_found when api.notes.get raises an ApiErrorResponse with not_found", async () => {
+  it("marks not_found when the reader raises an ApiErrorResponse with not_found", async () => {
     const meta = makeMeta();
-    getSpy.mockRejectedValueOnce(
+    readSpy.mockRejectedValueOnce(
       new ApiErrorResponse(404, { code: "not_found", message: "vanished" }),
     );
-    ensureResolution({ noteId: meta.note_id, sectionId: null, meta, contentKey: CONTENT_KEY });
+    ensureResolution({ noteId: meta.note_id, sectionId: null, meta });
     const state = await waitForState(meta.note_id, null, (s) => s?.kind === "not_found");
     expect(state).toEqual({ kind: "not_found" });
   });
 
   it("marks error on a generic network failure", async () => {
     const meta = makeMeta();
-    getSpy.mockRejectedValueOnce(new Error("network down"));
-    ensureResolution({ noteId: meta.note_id, sectionId: null, meta, contentKey: CONTENT_KEY });
+    readSpy.mockRejectedValueOnce(new Error("network down"));
+    ensureResolution({ noteId: meta.note_id, sectionId: null, meta });
     const state = await waitForState(meta.note_id, null, (s) => s?.kind === "error");
     expect(state).toEqual({ kind: "error" });
   });
 
-  it("marks error when decryption fails (wrong content key)", async () => {
-    const body = "secret body";
+  it("marks error when the reader fails to decrypt", async () => {
     const meta = makeMeta();
-    getSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, body));
-    // Different key from the one the snapshot was encrypted with.
-    const wrongKey = new Uint8Array(32).fill(0x11);
-    ensureResolution({ noteId: meta.note_id, sectionId: null, meta, contentKey: wrongKey });
+    // A wrong key / tamper surfaces as a throw out of the reader (not not_found).
+    readSpy.mockRejectedValueOnce(new Error("decrypt failed"));
+    ensureResolution({ noteId: meta.note_id, sectionId: null, meta });
     const state = await waitForState(meta.note_id, null, (s) => s?.kind === "error");
     expect(state).toEqual({ kind: "error" });
   });
 
   it("ensureResolution is idempotent — repeated calls don't re-fetch", async () => {
     const meta = makeMeta();
-    getSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, "body"));
-    ensureResolution({ noteId: meta.note_id, sectionId: null, meta, contentKey: CONTENT_KEY });
+    readSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, "body"));
+    ensureResolution({ noteId: meta.note_id, sectionId: null, meta });
     await waitForState(meta.note_id, null, (s) => s?.kind === "resolved");
-    ensureResolution({ noteId: meta.note_id, sectionId: null, meta, contentKey: CONTENT_KEY });
-    ensureResolution({ noteId: meta.note_id, sectionId: null, meta, contentKey: CONTENT_KEY });
-    expect(getSpy).toHaveBeenCalledTimes(1);
+    ensureResolution({ noteId: meta.note_id, sectionId: null, meta });
+    ensureResolution({ noteId: meta.note_id, sectionId: null, meta });
+    expect(readSpy).toHaveBeenCalledTimes(1);
   });
 
   it("invalidateNote drops all entries for the noteId (any section)", async () => {
@@ -216,9 +195,9 @@ describe("ref-content-cache", () => {
     const structure = mergeStructure(null, body);
     const meta = makeMeta({ structure });
     const alphaId = structure.sections[0]!.id;
-    getSpy.mockResolvedValue(makeSnapshot(meta.note_id, body));
-    ensureResolution({ noteId: meta.note_id, sectionId: null, meta, contentKey: CONTENT_KEY });
-    ensureResolution({ noteId: meta.note_id, sectionId: alphaId, meta, contentKey: CONTENT_KEY });
+    readSpy.mockResolvedValue(makeSnapshot(meta.note_id, body));
+    ensureResolution({ noteId: meta.note_id, sectionId: null, meta });
+    ensureResolution({ noteId: meta.note_id, sectionId: alphaId, meta });
     await waitForState(meta.note_id, null, (s) => s?.kind === "resolved");
     await waitForState(meta.note_id, alphaId, (s) => s?.kind === "resolved");
     invalidateNote(meta.note_id);
@@ -227,17 +206,16 @@ describe("ref-content-cache", () => {
   });
 
   it("an in-flight resolve that's invalidated mid-fetch no-ops (generation guard)", async () => {
-    // Setup: a snapshot fetch that we control via a deferred promise so
-    // we can fire `invalidateNote` while the resolver is paused at the
-    // `await api.notes.get`.
+    // Setup: a read that we control via a deferred promise so we can fire
+    // `invalidateNote` while the resolver is paused at the `await` read.
     const meta = makeMeta();
-    let resolveSnapshot: (s: NoteSnapshot) => void = () => {};
-    const snapshotPromise = new Promise<NoteSnapshot>((res) => {
+    let resolveSnapshot: (s: DecryptedSnapshot) => void = () => {};
+    const snapshotPromise = new Promise<DecryptedSnapshot>((res) => {
       resolveSnapshot = res;
     });
-    getSpy.mockReturnValueOnce(snapshotPromise);
+    readSpy.mockReturnValueOnce(snapshotPromise);
 
-    ensureResolution({ noteId: meta.note_id, sectionId: null, meta, contentKey: CONTENT_KEY });
+    ensureResolution({ noteId: meta.note_id, sectionId: null, meta });
     // Cache is in `loading` while the deferred fetch is pending.
     expect(resolutionFor(meta.note_id, null)?.kind).toBe("loading");
 
@@ -257,12 +235,12 @@ describe("ref-content-cache", () => {
 
   it("a fresh ensureResolution after invalidate re-fetches at the new generation", async () => {
     const meta = makeMeta();
-    getSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, "first body"));
-    ensureResolution({ noteId: meta.note_id, sectionId: null, meta, contentKey: CONTENT_KEY });
+    readSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, "first body"));
+    ensureResolution({ noteId: meta.note_id, sectionId: null, meta });
     await waitForState(meta.note_id, null, (s) => s?.kind === "resolved");
     invalidateNote(meta.note_id);
-    getSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, "second body"));
-    ensureResolution({ noteId: meta.note_id, sectionId: null, meta, contentKey: CONTENT_KEY });
+    readSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, "second body"));
+    ensureResolution({ noteId: meta.note_id, sectionId: null, meta });
     const state = await waitForState(
       meta.note_id,
       null,
@@ -271,17 +249,17 @@ describe("ref-content-cache", () => {
     expect(state?.kind).toBe("resolved");
     if (state?.kind !== "resolved") throw new Error("unreachable");
     expect(state.content).toBe("second body");
-    expect(getSpy).toHaveBeenCalledTimes(2);
+    expect(readSpy).toHaveBeenCalledTimes(2);
   });
 
   it("subscribeResolution fires on state transitions and returns an unsub", async () => {
     const meta = makeMeta();
-    getSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, "body"));
+    readSpy.mockResolvedValueOnce(makeSnapshot(meta.note_id, "body"));
     let count = 0;
     const unsub = subscribeResolution(() => {
       count++;
     });
-    ensureResolution({ noteId: meta.note_id, sectionId: null, meta, contentKey: CONTENT_KEY });
+    ensureResolution({ noteId: meta.note_id, sectionId: null, meta });
     await waitForState(meta.note_id, null, (s) => s?.kind === "resolved");
     // At least one notify for loading, one for resolved.
     expect(count).toBeGreaterThanOrEqual(2);

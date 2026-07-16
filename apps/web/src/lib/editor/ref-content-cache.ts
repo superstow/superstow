@@ -1,8 +1,7 @@
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { NoteMetadata } from "@/lib/api/types";
-import { adForSnapshot, decryptEnvelope } from "@/lib/crypto";
 import { extractSectionMarkdown } from "@/lib/notes/sections";
+import { transport } from "@/lib/transport";
 import { estimateTokens } from "./token-estimate";
 
 /**
@@ -94,7 +93,6 @@ export type EnsureInput = {
    * note isn't visible to the user's vault).
    */
   readonly meta: NoteMetadata | null;
-  readonly contentKey: Uint8Array;
 };
 
 /**
@@ -172,20 +170,20 @@ function notify(): void {
 }
 
 async function resolve(input: EnsureInput, key: ResolutionKey, myGen: number): Promise<void> {
-  // Caller-supplied `contentKey` is captured by reference; if the
-  // caller ever zeroes it post-call (defensive sign-out wipe), the
-  // decrypt below will fail with EnvelopeError and surface as `error`.
-  // Acceptable today — sign-out also invokes `clearAll()` which bumps
-  // the generation so the stale resolve's setState no-ops anyway.
-
   if (!input.meta || input.meta.deleted_at !== null) {
     setStateIfCurrent(key, myGen, { kind: "not_found" });
     return;
   }
-  let snapshot: Awaited<ReturnType<typeof api.notes.get>>;
+  // The transport owns the key + AD; the composer-scoped reader tolerates a
+  // fresh placeholder (returns an empty body) and throws on decrypt/tamper.
+  let body: string;
   try {
-    snapshot = await api.notes.get(input.noteId);
+    const snap = await transport.notes.readComposerBody(input.noteId);
+    body = snap.body;
   } catch (err) {
+    // A `not_found` (missing note or a server note-id substitution) is distinct
+    // from a decrypt/network failure; everything else is the same "couldn't read
+    // it" outcome to the user.
     if (err instanceof ApiErrorResponse && err.code === "not_found") {
       setStateIfCurrent(key, myGen, { kind: "not_found" });
     } else {
@@ -193,22 +191,10 @@ async function resolve(input: EnsureInput, key: ResolutionKey, myGen: number): P
     }
     return;
   }
-  if (snapshot.ciphertext === "") {
+  if (body === "") {
     setStateIfCurrent(key, myGen, { kind: "resolved", content: "", tokens: 0, oversized: false });
     return;
   }
-  let plain: Uint8Array;
-  try {
-    const ad = adForSnapshot(snapshot.note_id, snapshot.snapshot_id);
-    plain = decryptEnvelope(snapshot.ciphertext, input.contentKey, ad);
-  } catch {
-    // EnvelopeError covers bad-key / tamper / AD-mismatch; any other
-    // throw lands here too. From the user's perspective they're the
-    // same outcome: the note couldn't be read.
-    setStateIfCurrent(key, myGen, { kind: "error" });
-    return;
-  }
-  const body = new TextDecoder().decode(plain);
 
   if (input.sectionId !== null) {
     const sectionContent = extractSectionMarkdown(body, input.sectionId, input.meta.structure);

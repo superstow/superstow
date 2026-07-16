@@ -6,9 +6,11 @@ import { type WorkspaceUi, WorkspaceUiProvider } from "@/components/chrome/works
 import { ComposingPanel } from "@/components/composing/ComposingPanel";
 import { api } from "@/lib/api/client";
 import { install } from "@/lib/api/mock/install";
-import { adForSnapshot, encryptEnvelope, setContentKey } from "@/lib/crypto";
+import { adForSnapshot, encryptEnvelope } from "@/lib/crypto";
 import { _resetNotesStoreForTests, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
+import { unlockForTest } from "../../../support/unlock";
 
 /** A workspace-ui stub with the right pane open + a real mount node, so the
  *  Composer pane (portaled into the shell's right drawer) renders. */
@@ -60,7 +62,7 @@ beforeEach(async () => {
   sessionStore.signOut();
   await install();
   _resetNotesStoreForTests();
-  setContentKey(CONTENT_KEY);
+  unlockForTest(CONTENT_KEY);
 });
 
 afterEach(() => {
@@ -114,7 +116,7 @@ describe("ComposingPanel", () => {
 
     // Spy AFTER the initial load so we only capture post-swap traffic.
     const listSpy = vi.spyOn(api.notes, "list");
-    const getSpy = vi.spyOn(api.notes, "get");
+    const readSpy = vi.spyOn(transport.notes, "readComposerBody");
     const patchSpy = vi.spyOn(api.notes, "updateMetadata");
 
     fireEvent.click(screen.getByTestId("composer-format-json"));
@@ -130,7 +132,7 @@ describe("ComposingPanel", () => {
     // Let any stray effects settle, then assert no list refetch / body reload.
     await new Promise((r) => setTimeout(r, 50));
     expect(listSpy).not.toHaveBeenCalled();
-    expect(getSpy).not.toHaveBeenCalled();
+    expect(readSpy).not.toHaveBeenCalled();
   });
 
   it("shows an empty target_model field when frontmatter has none", async () => {

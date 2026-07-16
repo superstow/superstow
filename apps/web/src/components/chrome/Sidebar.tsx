@@ -187,14 +187,14 @@ export function Sidebar(props: Props) {
   // Declared folders (with deleted_at), fetched once. In trash mode we need the
   // trashed folder markers too, so always load all rows and let the tree split them.
   const [declaredFolders, { refetch: refetchFolders }] = createResource(
-    () => api.folders.dirs.list({ include_deleted: true }),
+    () => transport.folders.dirs.list({ include_deleted: true }),
     { initialValue: [] },
   );
   // Per-folder trust (auto-accept) settings, for the "Trust this folder" menu
   // action. Read via `.latest` (the explorer-reactivity guardrail) so a refetch
   // never suspends the root <Suspense>.
   const [folderSettings, { refetch: refetchFolderSettings }] = createResource(
-    () => api.folders.settings.list(),
+    () => transport.folders.settings.list(),
     { initialValue: [] },
   );
   const trustedPaths = createMemo<ReadonlySet<string>>(
@@ -299,7 +299,7 @@ export function Sidebar(props: Props) {
 
   // Inline folder creation: drops an untitled row with a selected text field
   // into the explorer (matches the native file-manager new-folder gesture).
-  // Enter commits via api.folders.dirs.create; Escape cancels and creates
+  // Enter commits via transport.folders.dirs.create; Escape cancels and creates
   // nothing. Replaces the window.prompt placeholder. The target folder is
   // expanded so the new row is visible immediately.
   function startCreateFolder(parentPath: string | null) {
@@ -327,7 +327,7 @@ export function Sidebar(props: Props) {
       return;
     }
     try {
-      await api.folders.dirs.create(full);
+      await transport.folders.dirs.create(full);
       void refetchFolders();
     } catch (err) {
       setMutationError(messageFor(err, "Couldn't create folder."));
@@ -512,7 +512,7 @@ export function Sidebar(props: Props) {
       // overlays above keep the tree current and stay authoritative for the
       // notes; refetchFolders reflects the moved marker (flash-free via
       // declaredFolders.latest).
-      await api.folders.dirs.move(srcPath, newFolderPath);
+      await transport.folders.dirs.move(srcPath, newFolderPath);
       void refetchFolders();
     } catch (err) {
       for (const m of moves) clearNoteOverlay(m.noteId);
@@ -627,7 +627,7 @@ export function Sidebar(props: Props) {
     setDeleteFolderPrompt(null);
     setMutationError(null);
     try {
-      await api.folders.dirs.delete(folderPath);
+      await transport.folders.dirs.delete(folderPath);
       refetchNotes();
       void refetchFolders();
     } catch (err) {
@@ -640,9 +640,9 @@ export function Sidebar(props: Props) {
     setMutationError(null);
     try {
       if (trustedPaths().has(folderPath)) {
-        await api.folders.settings.delete(folderPath);
+        await transport.folders.settings.delete(folderPath);
       } else {
-        await api.folders.settings.upsert(folderPath, true);
+        await transport.folders.settings.upsert(folderPath, true);
       }
       void refetchFolderSettings();
     } catch (err) {
@@ -692,7 +692,7 @@ export function Sidebar(props: Props) {
   async function restoreTrashFolder(folderPath: string) {
     setMutationError(null);
     try {
-      await api.folders.dirs.restore(folderPath);
+      await transport.folders.dirs.restore(folderPath);
       refetchNotes();
       void refetchFolders();
     } catch (err) {
@@ -703,7 +703,7 @@ export function Sidebar(props: Props) {
   async function purgeTrashFolder(folderPath: string) {
     setMutationError(null);
     try {
-      await api.folders.dirs.purge(folderPath);
+      await transport.folders.dirs.purge(folderPath);
       void refetchFolders();
     } catch (err) {
       setMutationError(messageFor(err, "Delete permanently failed."));
@@ -718,7 +718,7 @@ export function Sidebar(props: Props) {
         if (item.kind === "note") {
           await api.notes.purge(item.note_id);
         } else {
-          await api.folders.dirs.purge(item.path);
+          await transport.folders.dirs.purge(item.path);
         }
       }
       refetchNotes();

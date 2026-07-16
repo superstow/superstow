@@ -8,7 +8,6 @@ import {
 import { FormDisclosure } from "@/components/primitives/FormDisclosure";
 import { FormInput, FormRow, FormSelect } from "@/components/primitives/FormRow";
 import { RightPane } from "@/components/primitives/RightPane";
-import { api } from "@/lib/api/client";
 import {
   type AgentProvenance,
   type Frontmatter,
@@ -26,6 +25,7 @@ import {
   type FrontmatterSchema,
   readLegacy,
 } from "@/lib/notes/schemas";
+import { transport } from "@/lib/transport";
 
 type Props = {
   type: string;
@@ -69,7 +69,7 @@ export function NoteRightPane(props: Props) {
   // reactivity rule, since this pane renders under the shell's Suspense.
   const [pairings] = createResource(
     () => (props.origin ? "origin" : null),
-    () => api.pairings.list(),
+    () => transport.pairings.list(),
     { initialValue: [] },
   );
   const originLabel = (): string | null => {

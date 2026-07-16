@@ -15,15 +15,9 @@ import { Card } from "@/components/primitives/Card";
 import { CompositionSection } from "@/components/primitives/CompositionSection";
 import { Instructions } from "@/components/primitives/Instructions";
 import type { SaveState } from "@/components/primitives/SaveStatus";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { Frontmatter, NoteMetadata, NoteSnapshot } from "@/lib/api/types";
-import {
-  adForSnapshot,
-  EnvelopeError,
-  type EnvelopeErrorCode,
-  encryptEnvelope,
-} from "@/lib/crypto";
+import type { Frontmatter, NoteMetadata } from "@/lib/api/types";
+import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/crypto";
 import { docToComposerReferenceOnly } from "@/lib/editor/composer-export";
 import {
   bodyToJson,
@@ -45,6 +39,7 @@ import {
   type ResolvedRef,
   type WrapperFormat,
 } from "@/lib/editor/wrapper-format";
+import { type DecryptedSnapshot, transport } from "@/lib/transport";
 import { ComposerActionRow } from "./ComposerActionRow";
 import { ComposerDescriptionField } from "./ComposerDescriptionField";
 import { ComposerToolbar } from "./ComposerToolbar";
@@ -52,13 +47,12 @@ import { InstructionsEditor } from "./InstructionsEditor";
 import { type RefRowItem, RefsList, reorderList } from "./RefsList";
 
 const SAVE_DEBOUNCE_MS = 1500;
-const textEncoder = new TextEncoder();
 
 type Props = {
-  initialSnapshot: NoteSnapshot;
-  /** Decrypted body JSON, or null for a fresh composer (empty ciphertext). */
+  /** Plaintext head snapshot: coordinates (`noteId`/`snapshotId`/`opCount`) + `body`. */
+  initialSnapshot: DecryptedSnapshot;
+  /** Decrypted body JSON, or null for a fresh composer (unsealed placeholder). */
   initialBody: string | null;
-  contentKey: Uint8Array;
   availableNotes?: ReadonlyArray<NoteMetadata>;
   /** Title element (composer name + rename) built by the panel. */
   title?: JSX.Element;
@@ -70,7 +64,7 @@ type Props = {
   onWrapperFormatChange: (format: WrapperFormat) => void;
   contextWindow: number;
   tokenBudgetWarnAt: number;
-  onSaved?: (snapshot: NoteSnapshot) => void;
+  onSaved?: (snapshot: DecryptedSnapshot) => void;
   onEncryptError?: (code: EnvelopeErrorCode) => void;
   onConflictReload?: () => void;
   onRefClick?: (targetNoteId: string) => void;
@@ -119,7 +113,7 @@ export function ComposerSurface(props: Props) {
   // Set while a PATCH is in flight so a concurrent flush (edit-then-⌘S) can't
   // race two saves off the same `previous_snapshot_id`.
   let saving = false;
-  let currentSnapshotId = props.initialSnapshot.snapshot_id;
+  let currentSnapshotId = props.initialSnapshot.snapshotId;
   let instructionsHandle: { replaceDoc: (doc: Node) => void } | null = null;
   let actionCommands: {
     copy: () => void;
@@ -154,45 +148,26 @@ export function ComposerSurface(props: Props) {
     // Clear up front so an edit landing during the await re-dirties.
     dirty = false;
     const json = bodyToJson(currentBody());
-    const newSnapshotId = crypto.randomUUID();
-    const noteId = props.initialSnapshot.note_id;
-    const ad = adForSnapshot(noteId, newSnapshotId);
-
-    let ciphertext: string;
-    try {
-      ciphertext = encryptEnvelope(textEncoder.encode(json), props.contentKey, ad);
-    } catch (err) {
-      saving = false;
-      if (err instanceof EnvelopeError) {
-        props.onEncryptError?.(err.code);
-        return;
-      }
-      throw err;
-    }
+    const noteId = props.initialSnapshot.noteId;
 
     setSaveState("saving");
+    let updated: DecryptedSnapshot;
     try {
-      const updated = await api.notes.patch(noteId, {
-        snapshot: {
-          snapshot_id: newSnapshotId,
-          ciphertext,
-          nonce: "",
-          associated_data: "",
-          op_count: props.initialSnapshot.op_count + 1,
-        },
-        ops: [],
-        previous_snapshot_id: currentSnapshotId,
+      // The transport mints the snapshot id, seals, and PATCHes; the caller
+      // keeps the op-count increment (patchBody posts op_count verbatim).
+      updated = await transport.notes.patchBody(noteId, {
+        body: json,
+        previousSnapshotId: currentSnapshotId,
+        opCount: props.initialSnapshot.opCount + 1,
       });
-      if (unmounted) return;
-      currentSnapshotId = updated.snapshot_id;
-      saving = false;
-      setSaveState("saved");
-      props.onSaved?.(updated);
-      // Edits that landed mid-save left `dirty` true — flush them next.
-      if (dirty) scheduleSave();
     } catch (err) {
       saving = false;
       if (unmounted) return;
+      if (err instanceof EnvelopeError) {
+        props.onEncryptError?.(err.code);
+        setSaveState("dirty");
+        return;
+      }
       if (err instanceof ApiErrorResponse && err.code === "conflict") {
         // Don't auto-retry: a stale baseline would just re-conflict. The user
         // reloads (onConflictReload), which re-seeds via the snapshot effect.
@@ -200,7 +175,15 @@ export function ComposerSurface(props: Props) {
         return;
       }
       setSaveState("error");
+      return;
     }
+    if (unmounted) return;
+    currentSnapshotId = updated.snapshotId;
+    saving = false;
+    setSaveState("saved");
+    props.onSaved?.(updated);
+    // Edits that landed mid-save left `dirty` true — flush them next.
+    if (dirty) scheduleSave();
   }
 
   // Re-seed when the snapshot changes underneath us (a conflict reload, or a
@@ -209,7 +192,7 @@ export function ComposerSurface(props: Props) {
   // skips the initial value (the body is seeded from it at construction).
   createEffect(
     on(
-      () => props.initialSnapshot.snapshot_id,
+      () => props.initialSnapshot.snapshotId,
       (snapshotId) => {
         if (snapshotId === currentSnapshotId) return; // our own save echo
         const next = parseBody(props.initialBody);
@@ -275,7 +258,6 @@ export function ComposerSurface(props: Props) {
         noteId: ref.target_note_id,
         sectionId: ref.section_id,
         meta: byId.get(ref.target_note_id) ?? null,
-        contentKey: props.contentKey,
       });
     }
   });
@@ -431,7 +413,6 @@ export function ComposerSurface(props: Props) {
                 <InstructionsEditor
                   initialDoc={instructions()}
                   availableNotes={props.availableNotes}
-                  contentKey={props.contentKey}
                   registerHandle={(h) => {
                     instructionsHandle = h;
                   }}

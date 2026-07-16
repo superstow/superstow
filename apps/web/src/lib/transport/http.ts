@@ -111,6 +111,33 @@ export function createHttpTransport({ api }: HttpTransportConfig): Transport {
       };
     },
 
+    // Composer-scoped reader: like `readBody`, but tolerates the unsealed
+    // placeholder a fresh composer starts as. `ciphertext === "" && op_count 0`
+    // is an airtight "fresh" signal for composers (they never hold content at
+    // op_count 0), so it returns an empty body with no key. Any OTHER empty
+    // ciphertext (op_count >= 1) falls through to decrypt and fails loud — a
+    // server can't blank a *saved* composer into a silent-empty read.
+    async readComposerBody(noteId: string): Promise<DecryptedSnapshot> {
+      const snap = await api.notes.get(noteId);
+      if (snap.note_id !== noteId) {
+        throw new ApiErrorResponse(404, {
+          code: "not_found",
+          message: `server returned note ${snap.note_id} for requested ${noteId}`,
+        });
+      }
+      if (snap.ciphertext === "" && snap.op_count === 0) {
+        return { noteId: snap.note_id, snapshotId: snap.snapshot_id, opCount: 0, body: "" };
+      }
+      const ad = adForSnapshot(snap.note_id, snap.snapshot_id);
+      const plain = decryptEnvelope(snap.ciphertext, requireKey(), ad);
+      return {
+        noteId: snap.note_id,
+        snapshotId: snap.snapshot_id,
+        opCount: snap.op_count,
+        body: textDecoder.decode(plain),
+      };
+    },
+
     async createNote(input: CreateNoteInput): Promise<NoteMetadata> {
       const noteId = input.noteId ?? mintNoteId();
       let initialSnapshot: NoteCreateRequest["initial_snapshot"];

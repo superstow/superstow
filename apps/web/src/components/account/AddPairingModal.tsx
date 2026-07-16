@@ -3,9 +3,9 @@ import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 import { PassphraseInput } from "@/components/primitives/PassphraseInput";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { adForMcpWrappedKey, bytesToBase64, deriveContentKey, encryptEnvelope } from "@/lib/crypto";
+import { transport } from "@/lib/transport";
 
 type Props = {
   open: boolean;
@@ -73,7 +73,7 @@ export function AddPairingModal(props: Props) {
     setBusy(true);
     setError(null);
     try {
-      const { kdf_params } = await api.auth.loginParams(props.accountId);
+      const { kdf_params } = await transport.auth.loginParams(props.accountId);
       const contentKey = await deriveContentKey(passphrase(), kdf_params);
       const pairingKey = new Uint8Array(32);
       crypto.getRandomValues(pairingKey);
@@ -87,7 +87,7 @@ export function AddPairingModal(props: Props) {
       // strings are immutable — the encoded copy will linger until GC.
       contentKey.fill(0);
       pairingKey.fill(0);
-      const { bearer_token } = await api.pairings.create({
+      const { bearer_token } = await transport.pairings.create({
         label: trimmedLabel(),
         wrapped_content_key: wrappedBase64,
         pairing_key: pairingKeyBase64,

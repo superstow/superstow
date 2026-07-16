@@ -1,10 +1,10 @@
 import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { McpPairing } from "@/lib/api/types";
 import { relativeTime } from "@/lib/format/datetime";
+import { transport } from "@/lib/transport";
 import { AddPairingModal } from "./AddPairingModal";
 
 type Props = {
@@ -14,7 +14,7 @@ type Props = {
 const CONFIRM_TIMEOUT_MS = 5000;
 
 export function McpClientsList(props: Props) {
-  const [pairings, { refetch }] = createResource(() => api.pairings.list());
+  const [pairings, { refetch }] = createResource(() => transport.pairings.list());
   const [armedId, setArmedId] = createSignal<string | null>(null);
   const [pendingId, setPendingId] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
@@ -33,7 +33,7 @@ export function McpClientsList(props: Props) {
     setPendingId(pairingId);
     setError(null);
     try {
-      await api.pairings.revoke(pairingId);
+      await transport.pairings.revoke(pairingId);
       await refetch();
     } catch (err) {
       setError(err instanceof ApiErrorResponse ? err.message : "Couldn't revoke pairing.");
@@ -162,7 +162,7 @@ function PairingLimits(props: { pairing: McpPairing; onSaved: () => void }) {
     setSaving(true);
     setErr(null);
     try {
-      await api.pairings.setLimits(props.pairing.pairing_id, {
+      await transport.pairings.setLimits(props.pairing.pairing_id, {
         rate_limit_per_minute: perMin(),
         auto_accept_hourly_cap: hourly(),
       });

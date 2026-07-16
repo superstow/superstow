@@ -14,14 +14,8 @@ import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Card } from "@/components/primitives/Card";
 import { readProfileDefaults } from "@/lib/account/composer-defaults";
 import { api } from "@/lib/api/client";
-import type { Frontmatter, NoteMetadata, NoteSnapshot } from "@/lib/api/types";
-import {
-  adForSnapshot,
-  decryptEnvelope,
-  EnvelopeError,
-  type EnvelopeErrorCode,
-  getContentKey,
-} from "@/lib/crypto";
+import type { Frontmatter, NoteMetadata } from "@/lib/api/types";
+import { type EnvelopeErrorCode, getContentKey } from "@/lib/crypto";
 import { jsonToBody } from "@/lib/editor/composer-serialise";
 import {
   parseContextWindow,
@@ -39,6 +33,7 @@ import {
   enableNotesOnClient,
 } from "@/lib/notes/store";
 import { validatePath } from "@/lib/notes/validate";
+import { type DecryptedSnapshot, transport } from "@/lib/transport";
 import { ComposerRightPane } from "./ComposerRightPane";
 import { ComposerSurface } from "./ComposerSurface";
 import { TrashedComposerCard } from "./TrashedComposerCard";
@@ -59,41 +54,33 @@ type View =
   | { kind: "ready"; meta: NoteMetadata };
 
 type BodyResult =
-  | { kind: "fresh"; snapshot: NoteSnapshot }
-  | { kind: "loaded"; snapshot: NoteSnapshot; body: string }
+  | { kind: "fresh"; snapshot: DecryptedSnapshot }
+  | { kind: "loaded"; snapshot: DecryptedSnapshot; body: string }
   | { kind: "unreadable" };
 
-type EditorInput = { snapshot: NoteSnapshot; body: string | null; key: Uint8Array };
+type EditorInput = { snapshot: DecryptedSnapshot; body: string | null };
 
-async function fetchBody(input: { noteId: string; key: Uint8Array }): Promise<BodyResult> {
-  let snapshot: NoteSnapshot;
+async function fetchBody(noteId: string): Promise<BodyResult> {
+  // The composer-scoped reader tolerates a fresh placeholder (empty body) and
+  // throws on decrypt/tamper/not-found — all of which collapse to "unreadable".
+  let snap: DecryptedSnapshot;
   try {
-    snapshot = await api.notes.get(input.noteId);
+    snap = await transport.notes.readComposerBody(noteId);
   } catch {
     return { kind: "unreadable" };
   }
 
-  if (snapshot.ciphertext === "") {
-    return { kind: "fresh", snapshot };
+  if (snap.body === "") {
+    return { kind: "fresh", snapshot: snap };
   }
 
-  const ad = adForSnapshot(snapshot.note_id, snapshot.snapshot_id);
-  let plain: Uint8Array;
   try {
-    plain = decryptEnvelope(snapshot.ciphertext, input.key, ad);
-  } catch (err) {
-    if (err instanceof EnvelopeError) return { kind: "unreadable" };
-    return { kind: "unreadable" };
-  }
-
-  const json = new TextDecoder().decode(plain);
-  try {
-    jsonToBody(json); // validate shape — throws ComposerParseError on mismatch
+    jsonToBody(snap.body); // validate shape — throws ComposerParseError on mismatch
   } catch {
     return { kind: "unreadable" };
   }
 
-  return { kind: "loaded", snapshot, body: json };
+  return { kind: "loaded", snapshot: snap, body: snap.body };
 }
 
 function readTargetModel(fm: Frontmatter): string {
@@ -158,7 +145,7 @@ export function ComposingPanel(props: Props) {
   // The surface's own saves echo back here; passed as the live `initialSnapshot`
   // so the next save carries a fresh `previous_snapshot_id` and `op_count`
   // (mirrors NoteReadView). Reset to null on a conflict reload.
-  const [liveSnapshot, setLiveSnapshot] = createSignal<NoteSnapshot | null>(null);
+  const [liveSnapshot, setLiveSnapshot] = createSignal<DecryptedSnapshot | null>(null);
 
   // Body fetch is gated on a STABLE ready boolean (not the `view()` object),
   // so an optimistic metadata patch — which changes the notes list — never
@@ -166,10 +153,10 @@ export function ComposingPanel(props: Props) {
   // re-evaluates only when readiness flips or the content key changes.
   const isReady = createMemo(() => view().kind === "ready");
 
-  const [bodyResource, { refetch: refetchBody }] = createResource(() => {
-    const key = getContentKey();
-    return isReady() && key ? { noteId: props.noteId, key } : null;
-  }, fetchBody);
+  const [bodyResource, { refetch: refetchBody }] = createResource(
+    () => (isReady() && getContentKey() ? props.noteId : null),
+    fetchBody,
+  );
 
   const profileDefaults = createMemo(() => readProfileDefaults());
 
@@ -249,10 +236,9 @@ export function ComposingPanel(props: Props) {
 
   const editorInput = createMemo<EditorInput | null>(() => {
     const r = bodyResource();
-    const key = getContentKey();
-    if (!key) return null;
-    if (r?.kind === "fresh") return { snapshot: r.snapshot, body: null, key };
-    if (r?.kind === "loaded") return { snapshot: r.snapshot, body: r.body, key };
+    if (!getContentKey()) return null;
+    if (r?.kind === "fresh") return { snapshot: r.snapshot, body: null };
+    if (r?.kind === "loaded") return { snapshot: r.snapshot, body: r.body };
     return null;
   });
 
@@ -311,7 +297,6 @@ export function ComposingPanel(props: Props) {
                 <ComposerSurface
                   initialSnapshot={liveSnapshot() ?? input().snapshot}
                   initialBody={input().body}
-                  contentKey={input().key}
                   availableNotes={availableNotes()}
                   composerName={displayNameFromPath(readyMeta()?.path ?? null) ?? "composer"}
                   frontmatter={readyMeta()?.frontmatter ?? {}}
