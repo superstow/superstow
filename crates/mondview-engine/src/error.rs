@@ -24,6 +24,20 @@ pub enum EngineError {
     /// The account is not permitted to perform the operation.
     #[error("{0}")]
     NotAuthorized(String),
+    /// A submitted passphrase hash fails the strength/shape rules at signup.
+    #[error("{0}")]
+    PassphraseTooWeak(String),
+    /// Credentials did not authenticate (wrong account or passphrase). The
+    /// message is deliberately uniform so it can't distinguish the two.
+    #[error("{0}")]
+    NotAuthenticated(String),
+    /// A rate/brute-force limit was tripped (e.g. too many failed logins for an
+    /// account within the window).
+    #[error("{0}")]
+    RateLimited(String),
+    /// The account exists but is closed.
+    #[error("{0}")]
+    AccountClosed(String),
     /// A persistence-layer failure. Transport adapters redact these to a 500.
     #[error(transparent)]
     Db(#[from] DbError),
@@ -43,6 +57,22 @@ impl EngineError {
 
     pub fn not_authorized(msg: impl Into<String>) -> Self {
         Self::NotAuthorized(msg.into())
+    }
+
+    pub fn passphrase_too_weak(msg: impl Into<String>) -> Self {
+        Self::PassphraseTooWeak(msg.into())
+    }
+
+    pub fn not_authenticated(msg: impl Into<String>) -> Self {
+        Self::NotAuthenticated(msg.into())
+    }
+
+    pub fn rate_limited(msg: impl Into<String>) -> Self {
+        Self::RateLimited(msg.into())
+    }
+
+    pub fn account_closed(msg: impl Into<String>) -> Self {
+        Self::AccountClosed(msg.into())
     }
 
     pub fn conflict(msg: impl Into<String>, details: serde_json::Value) -> Self {

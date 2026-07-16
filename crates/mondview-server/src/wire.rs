@@ -22,15 +22,10 @@ where
     Option::<T>::deserialize(de).map(Some)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct KdfParams {
-    pub algorithm: String, // "argon2id"
-    pub v: u32,            // 19 (Argon2 algorithm version)
-    pub t: u32,
-    pub m: u32,
-    pub p: u32,
-    pub salt: String, // base64; 16 raw bytes
-}
+/// The KDF-params wire shape lives in `mondview-engine` (the signup request, the
+/// stored JSON, and the login-params response all share it). Re-exported here so
+/// existing `crate::wire::KdfParams` references keep working.
+pub use mondview_engine::KdfParams;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Account {
@@ -53,11 +48,9 @@ pub struct Session {
     pub expires_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct AuthSignupRequest {
-    pub passphrase_hash: String,
-    pub kdf_params: KdfParams,
-}
+// The signup request shape is `mondview_engine::SignupInput` (the handler
+// deserialises into it directly); it is field-identical to the former
+// `AuthSignupRequest` and shares the re-exported `KdfParams` above.
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthSignupResponse {
@@ -76,20 +69,9 @@ pub struct AuthLoginParamsResponse {
     pub kdf_params: KdfParams,
 }
 
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct AuthLoginRequest {
-    pub account_id: String,
-    pub passphrase_hash: String,
-    /// "Stay signed in on this device": a long session when true, a short one
-    /// when false. Maps to session lifetime only, never the content key.
-    /// Absent defaults to true (the prior always-long behaviour).
-    #[serde(default = "default_true")]
-    pub remember: bool,
-}
+// The login request shape is `mondview_engine::LoginInput` (the handler
+// deserialises into it directly); it is field-identical to the former
+// `AuthLoginRequest`, `remember` included (absent → true).
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthLoginResponse {

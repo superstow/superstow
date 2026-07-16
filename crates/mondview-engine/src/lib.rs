@@ -16,6 +16,7 @@ use std::sync::Arc;
 use mondview_db::DbPool;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
+pub mod auth;
 pub mod error;
 pub mod events;
 pub mod folder_settings;
@@ -29,8 +30,8 @@ pub mod validation;
 pub use error::{EngineError, EngineResult};
 pub use events::{EventSink, FnEventSink, NullEventSink};
 pub use input::{
-    InitialSnapshotInput, MaterializedSnapshotInput, NoteCreateInput, NoteMetadataPatchInput,
-    NotePatchInput, PatchSnapshotInput, ProposalAcceptInput,
+    InitialSnapshotInput, KdfParams, LoginInput, MaterializedSnapshotInput, NoteCreateInput,
+    NoteMetadataPatchInput, NotePatchInput, PatchSnapshotInput, ProposalAcceptInput, SignupInput,
 };
 pub use ops::{build_op_rows, OpInput, OpProvenance};
 
@@ -47,25 +48,61 @@ pub(crate) fn now_iso() -> String {
         .expect("Rfc3339 formatting is infallible")
 }
 
+/// Default long-session lifetime in days. The composition root may override it
+/// (see `AppState`'s engine wiring); the engine itself stays deployment-agnostic
+/// and never reads the environment.
+pub const DEFAULT_SESSION_DURATION_DAYS: i64 = 90;
+
+/// Tunable auth policy the engine's auth methods read. Held on the engine (not
+/// passed per-call) so one place owns brute-force + session-lifetime tuning.
+/// Built by the composition root ([`Default`] plus any deployment overrides) —
+/// the engine reads no configuration itself.
+#[derive(Debug, Clone)]
+pub struct AuthPolicy {
+    /// Failed logins for an account within `login_failure_window` that trip the
+    /// per-account lockout. The `(threshold + 1)`th failure is blocked.
+    pub login_failure_threshold: u32,
+    /// Rolling window for counting per-account login failures.
+    pub login_failure_window: std::time::Duration,
+    /// Session lifetime (days) when "stay signed in" is on.
+    pub session_duration_days: i64,
+    /// Session lifetime (days) when "stay signed in" is off.
+    pub short_session_days: i64,
+}
+
+impl Default for AuthPolicy {
+    fn default() -> Self {
+        Self {
+            login_failure_threshold: 5,
+            login_failure_window: std::time::Duration::from_secs(60 * 60),
+            session_duration_days: DEFAULT_SESSION_DURATION_DAYS,
+            short_session_days: 1,
+        }
+    }
+}
+
 /// The domain engine. Cheap to clone (all fields are handles). Account scope is
 /// a per-call parameter, not per-instance, so one `Engine` serves every account.
 #[derive(Clone)]
 pub struct Engine {
     db: DbPool,
     sink: Arc<dyn EventSink>,
+    auth: AuthPolicy,
 }
 
 impl Engine {
-    pub fn new(db: DbPool, sink: Arc<dyn EventSink>) -> Self {
-        Self { db, sink }
+    pub fn new(db: DbPool, sink: Arc<dyn EventSink>, auth: AuthPolicy) -> Self {
+        Self { db, sink, auth }
     }
 
     /// Construct an engine with no live event fan-out (durable persistence
-    /// still happens). For tests and contexts with no subscribers.
+    /// still happens) and the default auth policy. For tests and contexts with
+    /// no subscribers.
     pub fn without_sink(db: DbPool) -> Self {
         Self {
             db,
             sink: Arc::new(NullEventSink),
+            auth: AuthPolicy::default(),
         }
     }
 

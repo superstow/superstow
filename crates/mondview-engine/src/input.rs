@@ -11,10 +11,51 @@
 //! field is left unchanged, an explicit `null` clears the column.
 
 use mondview_db::NoteType;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::ops::OpInput;
+
+/// Argon2id key-derivation parameters. The single source of truth for this
+/// shape: the signup request carries it, the account row stores its JSON, and
+/// the login-params response returns it (`mondview-server`'s `wire` module
+/// re-exports this type). Field names/order are the wire contract — do not add
+/// `rename`/`skip`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KdfParams {
+    pub algorithm: String, // "argon2id"
+    pub v: u32,            // 19 (Argon2 algorithm version)
+    pub t: u32,
+    pub m: u32,
+    pub p: u32,
+    pub salt: String, // base64; 16 raw bytes
+}
+
+/// Create an account: the client-computed passphrase hash (server-auth secret)
+/// and the KDF parameters used to derive it. Field-identical to the wire signup
+/// request so the HTTP layer deserialises into it directly.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SignupInput {
+    pub passphrase_hash: String,
+    pub kdf_params: KdfParams,
+}
+
+/// Authenticate: the account number, the client-computed passphrase hash, and
+/// whether to mint a long ("stay signed in") or short session. A struct rather
+/// than loose `&str` args so the account id and the secret hash can't be
+/// transposed at the call site. Field-identical to the wire login request —
+/// note `remember` absent defaults to `true` (the prior always-long behaviour).
+#[derive(Debug, Clone, Deserialize)]
+pub struct LoginInput {
+    pub account_id: String,
+    pub passphrase_hash: String,
+    #[serde(default = "default_true")]
+    pub remember: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
 
 /// A snapshot the client supplies on note create. `snapshot_id` is optional —
 /// the client may mint it so the AD envelope can be built before the request is

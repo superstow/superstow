@@ -124,6 +124,10 @@ impl From<mondview_engine::EngineError> for ApiError {
             EngineError::NotAuthorized(m) => {
                 ApiError::new(StatusCode::FORBIDDEN, ApiErrorCode::NotAuthorized, m)
             }
+            EngineError::PassphraseTooWeak(m) => ApiError::passphrase_too_weak(m),
+            EngineError::NotAuthenticated(m) => ApiError::not_authenticated(m),
+            EngineError::RateLimited(m) => ApiError::rate_limited(m),
+            EngineError::AccountClosed(m) => ApiError::account_closed(m),
             EngineError::Conflict { message, details } => {
                 let e = ApiError::conflict(message);
                 if details.is_null() {

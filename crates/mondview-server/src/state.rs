@@ -5,10 +5,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mondview_db::DbPool;
-use mondview_engine::{Engine, FnEventSink};
+use mondview_engine::{AuthPolicy, Engine, FnEventSink};
 
 use crate::event_bus::EventBus;
 use crate::rate_limit::IpRateLimiter;
+
+/// Resolve the engine's [`AuthPolicy`], applying deployment overrides here at
+/// the composition root so the engine stays configuration-agnostic (it also
+/// backs the desktop build, which has no server env). `SESSION_DURATION_DAYS`
+/// overrides the long-session lifetime for self-hosters with stricter policies;
+/// it must parse as a positive integer, and is read once at startup.
+fn auth_policy() -> AuthPolicy {
+    let session_duration_days = std::env::var("SESSION_DURATION_DAYS")
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(mondview_engine::DEFAULT_SESSION_DURATION_DAYS);
+    AuthPolicy {
+        session_duration_days,
+        ..AuthPolicy::default()
+    }
+}
 
 /// Build an [`Engine`] whose live event fan-out is bound to `event_bus`, so a
 /// write committed through the engine reaches the same subscribers the WS layer
@@ -19,7 +36,7 @@ fn engine_for(db: DbPool, event_bus: &Arc<EventBus>) -> Engine {
     let sink = Arc::new(FnEventSink(
         move |account_id: &str, payload: Arc<String>| bus.publish(account_id, payload),
     ));
-    Engine::new(db, sink)
+    Engine::new(db, sink, auth_policy())
 }
 
 #[derive(Clone)]
@@ -34,10 +51,6 @@ pub struct AppState {
     /// targeted. Prevents account-id enumeration via the response oracle
     /// and bounds brute force from a single source.
     pub login_limiter: Arc<IpRateLimiter>,
-    /// Number of failed logins (per submitted account_id) within
-    /// `login_failure_window` that triggers the 429 response.
-    pub login_failure_threshold: u32,
-    pub login_failure_window: Duration,
     /// How often the WS handler sends Ping frames. Override in tests to
     /// run the heartbeat cycle without wall-clock delays.
     pub ws_ping_interval: Duration,
@@ -53,8 +66,6 @@ impl AppState {
             engine,
             login_params_limiter: Arc::new(IpRateLimiter::new(20, Duration::from_secs(60))),
             login_limiter: Arc::new(IpRateLimiter::new(20, Duration::from_secs(60))),
-            login_failure_threshold: 5,
-            login_failure_window: Duration::from_secs(60 * 60),
             ws_ping_interval: Duration::from_secs(30),
         }
     }
@@ -72,8 +83,6 @@ impl AppState {
             engine,
             login_params_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
             login_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
-            login_failure_threshold: 5,
-            login_failure_window: Duration::from_secs(60 * 60),
             ws_ping_interval: Duration::from_secs(30),
         }
     }
