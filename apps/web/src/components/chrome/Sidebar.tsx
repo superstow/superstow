@@ -24,7 +24,6 @@ import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { subscribeToEvents } from "@/lib/api/realtime";
 import type { NoteMetadata, NoteType } from "@/lib/api/types";
-import { adForSnapshot, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
 import {
@@ -55,10 +54,9 @@ import {
 } from "@/lib/notes/tree";
 import { validatePath } from "@/lib/notes/validate";
 import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
 import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
-
-const COMPOSER_PLACEHOLDER_CIPHERTEXT = "";
 
 // Stable per-row key for the tree. `buildNoteTree` returns fresh node objects on
 // every refetch, so a reference-keyed `<For>` would recreate every row's DOM (a
@@ -241,19 +239,13 @@ export function Sidebar(props: Props) {
     setCreatingComposer(true);
     setMutationError(null);
     try {
-      const created = await api.notes.create({
+      // A composer starts as an unsealed placeholder (body: null) — it holds no
+      // content until its first save, so it needs no content key.
+      const created = await transport.notes.createNote({
         type: "composer",
-        initial_snapshot: {
-          ciphertext: COMPOSER_PLACEHOLDER_CIPHERTEXT,
-          nonce: "",
-          associated_data: "",
-          op_count: 0,
-        },
-        initial_ops: [],
+        body: null,
+        path: folderPath ? `${folderPath}/untitled` : undefined,
       });
-      if (folderPath) {
-        await api.notes.updateMetadata(created.note_id, { path: `${folderPath}/untitled` });
-      }
       refetchNotes();
       navigate(`/composing/${created.note_id}`);
     } catch (err) {
@@ -282,35 +274,20 @@ export function Sidebar(props: Props) {
   // default frontmatter, then navigates to it. The body starts empty.
   async function createNote(folderPath: string | null = null) {
     if (creatingNote()) return;
-    const key = getContentKey();
-    if (!key) return;
+    if (!transport.isUnlocked()) return;
     setCreatingNote(true);
     setMutationError(null);
     try {
       const typeId = resolveDefaultType(registry.registry().types);
       const schema = registry.schemaFor(typeId);
-      const noteId = crypto.randomUUID();
-      const snapshotId = crypto.randomUUID();
-      const ad = adForSnapshot(noteId, snapshotId);
-      const ciphertext = encryptEnvelope(new TextEncoder().encode(""), key, ad);
-      const created = await api.notes.create({
-        note_id: noteId,
+      // The transport mints the id, seals the empty body, and folds in the
+      // frontmatter + path follow-up.
+      const created = await transport.notes.createNote({
         type: typeId,
-        initial_snapshot: {
-          snapshot_id: snapshotId,
-          ciphertext,
-          nonce: "",
-          associated_data: "",
-          op_count: 0,
-        },
-        initial_ops: [],
+        body: "",
+        frontmatter: schema ? defaultsForNewType(schema) : undefined,
+        path: folderPath ? `${folderPath}/untitled` : undefined,
       });
-      if (schema || folderPath) {
-        await api.notes.updateMetadata(created.note_id, {
-          ...(schema ? { frontmatter: defaultsForNewType(schema) } : {}),
-          ...(folderPath ? { path: `${folderPath}/untitled` } : {}),
-        });
-      }
       refetchNotes();
       navigate(`/notes/${created.note_id}`);
     } catch (err) {

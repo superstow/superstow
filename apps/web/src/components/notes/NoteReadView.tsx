@@ -18,14 +18,8 @@ import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { Frontmatter, NoteSnapshot, NoteType } from "@/lib/api/types";
-import {
-  adForSnapshot,
-  decryptEnvelope,
-  EnvelopeError,
-  type EnvelopeErrorCode,
-  getContentKey,
-} from "@/lib/crypto";
+import type { Frontmatter, NoteType } from "@/lib/api/types";
+import { EnvelopeError, type EnvelopeErrorCode, getContentKey } from "@/lib/crypto";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import {
   applyNoteMetadata,
@@ -34,11 +28,10 @@ import {
   enableNotesOnClient,
 } from "@/lib/notes/store";
 import { validatePath } from "@/lib/notes/validate";
+import { type DecryptedSnapshot, TransportLockedError, transport } from "@/lib/transport";
 import { NoteEditor } from "./NoteEditor";
 import { NoteRightPane } from "./NoteRightPane";
 import { UnreadableNote } from "./UnreadableNote";
-
-const textDecoder = new TextDecoder();
 
 type ReadErrorKind = "not_found" | "unauthorized" | "decrypt_failed" | "network";
 
@@ -53,10 +46,8 @@ class ReadError extends Error {
   }
 }
 
-type ReadResult = {
-  snapshot: NoteSnapshot;
-  body: string;
-};
+/** The decrypted head snapshot the editor renders (coordinates + plaintext body). */
+type ReadResult = DecryptedSnapshot;
 
 type Props = {
   noteId: string;
@@ -74,27 +65,20 @@ type Props = {
  * fetcher doesn't fire). The unauthorized callback for the no-key case
  * is wired separately in the component via onMount.
  */
-async function fetchAndDecrypt(input: { noteId: string; key: Uint8Array }): Promise<ReadResult> {
-  let snapshot: NoteSnapshot;
+async function fetchAndDecrypt(noteId: string): Promise<ReadResult> {
   try {
-    snapshot = await api.notes.get(input.noteId);
+    return await transport.notes.readBody(noteId);
   } catch (err) {
+    // Classify the transport's typed throws into the view's four states. The
+    // typed branches MUST precede the network fallthrough — a wrong-key read is
+    // `decrypt_failed`, a locked vault is `unauthorized`, not `network`.
+    if (err instanceof TransportLockedError) throw new ReadError("unauthorized");
     if (err instanceof ApiErrorResponse) {
       if (err.code === "not_authenticated") throw new ReadError("unauthorized");
       if (err.code === "not_found") throw new ReadError("not_found");
+      throw new ReadError("network");
     }
-    throw new ReadError("network");
-  }
-  // snapshot_id IS the head op id at materialisation time. AD binds
-  // (note_id, head_op_id, snapshot type tag) so reordering fails.
-  const ad = adForSnapshot(snapshot.note_id, snapshot.snapshot_id);
-  try {
-    const plain = decryptEnvelope(snapshot.ciphertext, input.key, ad);
-    return { snapshot, body: textDecoder.decode(plain) };
-  } catch (err) {
-    if (err instanceof EnvelopeError) {
-      throw new ReadError("decrypt_failed", err.code);
-    }
+    if (err instanceof EnvelopeError) throw new ReadError("decrypt_failed", err.code);
     throw new ReadError("network");
   }
 }
@@ -120,7 +104,7 @@ export function NoteReadView(props: Props) {
   });
 
   const [encryptError, setEncryptError] = createSignal<EnvelopeErrorCode | null>(null);
-  const [liveSnapshot, setLiveSnapshot] = createSignal<NoteSnapshot | null>(null);
+  const [liveSnapshot, setLiveSnapshot] = createSignal<DecryptedSnapshot | null>(null);
 
   // The note's metadata (type + frontmatter) lives in the notes store.
   // We mount our own resource here so this component reactively reads
@@ -144,11 +128,12 @@ export function NoteReadView(props: Props) {
   });
 
   // Source returns null when there's no key — createResource treats null
-  // as "don't fetch", which is exactly what we want here.
-  const [resource, { refetch }] = createResource(() => {
-    const key = getContentKey();
-    return key ? { noteId: props.noteId, key } : null;
-  }, fetchAndDecrypt);
+  // as "don't fetch", which is exactly what we want here. The transport owns
+  // the key now, so the source only carries the note id.
+  const [resource, { refetch }] = createResource(
+    () => (getContentKey() ? props.noteId : null),
+    fetchAndDecrypt,
+  );
 
   // Solid wraps non-Error throws as Error("Unknown error", { cause }).
   // Our ReadError class extends Error so unwrap isn't strictly needed in
@@ -248,49 +233,45 @@ export function NoteReadView(props: Props) {
           <Match when={resource()}>
             {(data) => (
               <Show when={getContentKey()}>
-                {(contentKey) => (
-                  <NoteEditor
-                    initialSnapshot={liveSnapshot() ?? data().snapshot}
-                    initialBody={data().body}
-                    contentKey={contentKey()}
-                    structure={metadata()?.structure ?? null}
-                    title={
-                      <NoteTitleField
-                        name={displayNameFromPath(metadata()?.path ?? null)}
-                        onCommit={(leaf) => void renameLeaf(leaf)}
-                      />
-                    }
-                    meta={
-                      <For each={metaParts()}>
-                        {(part, i) => (
-                          <>
-                            <Show when={i() > 0}>
-                              <span class="text-hairline-1" aria-hidden="true">
-                                ·
-                              </span>
-                            </Show>
-                            <span>{part}</span>
-                          </>
-                        )}
-                      </For>
-                    }
-                    onStructureChange={(next) => {
-                      // Optimistic + background: a body save recomputes the
-                      // section structure every time; persisting it must not
-                      // refetch the list or re-render the tree on each save.
-                      applyNoteMetadata(props.noteId, { structure: next });
-                      void api.notes
-                        .updateMetadata(props.noteId, { structure: next })
-                        .catch(() => clearNoteOverlay(props.noteId));
-                    }}
-                    onSaved={(s) => setLiveSnapshot(s)}
-                    onEncryptError={(code) => setEncryptError(code)}
-                    onConflictReload={() => {
-                      setLiveSnapshot(null);
-                      refetch();
-                    }}
-                  />
-                )}
+                <NoteEditor
+                  initialSnapshot={liveSnapshot() ?? data()}
+                  structure={metadata()?.structure ?? null}
+                  title={
+                    <NoteTitleField
+                      name={displayNameFromPath(metadata()?.path ?? null)}
+                      onCommit={(leaf) => void renameLeaf(leaf)}
+                    />
+                  }
+                  meta={
+                    <For each={metaParts()}>
+                      {(part, i) => (
+                        <>
+                          <Show when={i() > 0}>
+                            <span class="text-hairline-1" aria-hidden="true">
+                              ·
+                            </span>
+                          </Show>
+                          <span>{part}</span>
+                        </>
+                      )}
+                    </For>
+                  }
+                  onStructureChange={(next) => {
+                    // Optimistic + background: a body save recomputes the
+                    // section structure every time; persisting it must not
+                    // refetch the list or re-render the tree on each save.
+                    applyNoteMetadata(props.noteId, { structure: next });
+                    void api.notes
+                      .updateMetadata(props.noteId, { structure: next })
+                      .catch(() => clearNoteOverlay(props.noteId));
+                  }}
+                  onSaved={(s) => setLiveSnapshot(s)}
+                  onEncryptError={(code) => setEncryptError(code)}
+                  onConflictReload={() => {
+                    setLiveSnapshot(null);
+                    refetch();
+                  }}
+                />
               </Show>
             )}
           </Match>

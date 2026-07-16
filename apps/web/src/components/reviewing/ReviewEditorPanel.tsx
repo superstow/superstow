@@ -14,7 +14,7 @@ import { Card } from "@/components/primitives/Card";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Frontmatter } from "@/lib/api/types";
-import { adForSnapshot, encryptEnvelope, getContentKey } from "@/lib/crypto";
+import { getContentKey } from "@/lib/crypto";
 import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
 import { applyNormalise } from "@/lib/notes/frontmatter-normalise";
@@ -432,23 +432,12 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
         // dismiss the (new-note) proposal — it's been merged, not created.
         async () => {
           // Phase 1: write the merged body to the existing note. A failure here
-          // is retryable (nothing committed) and surfaces via resolveWith.
-          const newSnapshotId = crypto.randomUUID();
-          const ciphertext = encryptEnvelope(
-            body(),
-            key,
-            adForSnapshot(m.targetNoteId, newSnapshotId),
-          );
-          await api.notes.patch(m.targetNoteId, {
-            snapshot: {
-              snapshot_id: newSnapshotId,
-              ciphertext,
-              nonce: "",
-              associated_data: "",
-              op_count: m.targetOpCount + 1,
-            },
-            ops: [],
-            previous_snapshot_id: m.targetSnapshotId,
+          // is retryable (nothing committed) and surfaces via resolveWith. The
+          // transport seals + PATCHes; the caller keeps the op-count increment.
+          await transport.notes.patchBody(m.targetNoteId, {
+            body: body(),
+            previousSnapshotId: m.targetSnapshotId,
+            opCount: m.targetOpCount + 1,
           });
           // Phase 2: the note is merged. Dismiss the now-redundant proposal, but
           // don't let a dismiss failure bubble — re-running the merge would fold

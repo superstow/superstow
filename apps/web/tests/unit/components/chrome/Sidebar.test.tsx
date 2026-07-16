@@ -14,9 +14,9 @@ import { Sidebar } from "@/components/chrome/Sidebar";
 import { api } from "@/lib/api/client";
 import { install } from "@/lib/api/mock/install";
 import { store } from "@/lib/api/mock/store";
-import { clearContentKey, setContentKey } from "@/lib/crypto";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
+import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 function renderAt(path: string, component: () => JSX.Element) {
   const history = createMemoryHistory();
@@ -35,7 +35,7 @@ beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   sessionStore.signOut();
-  setContentKey(new Uint8Array(32).fill(0xaa));
+  unlockForTest(new Uint8Array(32).fill(0xaa));
   await install();
   _resetNotesStoreForTests();
 });
@@ -43,7 +43,7 @@ beforeEach(async () => {
 afterEach(() => {
   globalThis.fetch = originalFetch;
   sessionStore.signOut();
-  clearContentKey();
+  lockForTest();
 });
 
 /** Find the closest `[data-active]`-bearing button for a row's label. */

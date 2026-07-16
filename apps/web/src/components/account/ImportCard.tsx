@@ -1,8 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { api } from "@/lib/api/client";
-import { adForSnapshot, encryptEnvelope, getContentKey } from "@/lib/crypto";
 import { type ExportManifest, manifestToImportMap } from "@/lib/notes/markdown-export";
 import { buildImportPlan, type ImportFile, type ImportPlan } from "@/lib/notes/markdown-import";
 import {
@@ -12,8 +10,8 @@ import {
 } from "@/lib/notes/markdown-import-apply";
 import { filesFromEntries, readImportArchive } from "@/lib/notes/markdown-import-files";
 import { refetchNotes } from "@/lib/notes/store";
+import { transport } from "@/lib/transport";
 
-const textEncoder = new TextEncoder();
 const MAX_ROWS = 80;
 
 function mintNoteId(): string {
@@ -81,8 +79,7 @@ export function ImportCard() {
   }
 
   async function runImport(plan: ImportPlan, manifest: ExportManifest | null) {
-    const key = getContentKey();
-    if (!key) {
+    if (!transport.isUnlocked()) {
       setStage({
         kind: "error",
         message: "Your notes are locked. Unlock them first, then import.",
@@ -91,29 +88,15 @@ export function ImportCard() {
     }
     setBusy(true);
     const deps: ImportApplyDeps = {
+      // Ids are minted up front (before any create) so wikilink refs resolve in
+      // one pass; the transport honors the supplied `noteId` when sealing.
       mintNoteId,
       manifest: manifest ? manifestToImportMap(manifest) : undefined,
       createNote: async ({ noteId, type, body }) => {
-        const snapshotId = crypto.randomUUID();
-        const ciphertext = encryptEnvelope(
-          textEncoder.encode(body),
-          key,
-          adForSnapshot(noteId, snapshotId),
-        );
-        await api.notes.create({
-          note_id: noteId,
-          type,
-          initial_snapshot: {
-            snapshot_id: snapshotId,
-            ciphertext,
-            nonce: "",
-            associated_data: "",
-            op_count: 0,
-          },
-          initial_ops: [],
-        });
+        await transport.notes.createNote({ type, body, noteId });
       },
-      updateMetadata: (noteId, patch) => api.notes.updateMetadata(noteId, patch).then(() => {}),
+      updateMetadata: (noteId, patch) =>
+        transport.notes.updateMetadata(noteId, patch).then(() => {}),
     };
     try {
       const result = await applyImport(plan, deps);

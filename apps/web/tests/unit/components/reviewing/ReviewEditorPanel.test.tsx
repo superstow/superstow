@@ -22,6 +22,7 @@ import {
   setWorkingCopyBackend,
 } from "@/lib/reviewing/working-copy";
 import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 const originalFetch = globalThis.fetch;
@@ -199,7 +200,7 @@ describe("ReviewEditorPanel — suggestion marks", () => {
 
   it("merge mode folds the proposal into the existing note and writes an edit on accept", async () => {
     await setSeedKey();
-    const patchSpy = vi.spyOn(api.notes, "patch");
+    const patchSpy = vi.spyOn(transport.notes, "patchBody");
     const dismissSpy = vi.spyOn(api.proposals, "dismiss");
     // Merge prop-001 (decryptable) into note-003 (decryptable under the seed key).
     renderMerge("prop-001", "note-003");
@@ -243,7 +244,7 @@ describe("ReviewEditorPanel — suggestion marks", () => {
 
   it("merge commits the note edit even if dismissing the proposal fails", async () => {
     await setSeedKey();
-    const patchSpy = vi.spyOn(api.notes, "patch");
+    const patchSpy = vi.spyOn(transport.notes, "patchBody");
     vi.spyOn(api.proposals, "dismiss").mockRejectedValue(
       new ApiErrorResponse(500, { code: "server_error", message: "boom" }),
     );

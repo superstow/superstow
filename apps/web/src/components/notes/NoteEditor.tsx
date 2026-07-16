@@ -4,28 +4,21 @@ import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { NoteSnapshot, NoteStructure } from "@/lib/api/types";
-import {
-  adForSnapshot,
-  EnvelopeError,
-  type EnvelopeErrorCode,
-  encryptEnvelope,
-} from "@/lib/crypto";
+import type { NoteStructure } from "@/lib/api/types";
+import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/crypto";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
 import { createEditor, type EditorHandle, type EditorStateSnapshot } from "@/lib/editor/view";
 import { mergeStructure } from "@/lib/notes/sections";
+import { type DecryptedSnapshot, transport } from "@/lib/transport";
 import { DocumentSurface } from "./DocumentSurface";
 import { EditorToolbar } from "./EditorToolbar";
 
 const SAVE_DEBOUNCE_MS = 1500;
-const textEncoder = new TextEncoder();
 
 type Props = {
-  initialSnapshot: NoteSnapshot;
-  initialBody: string;
-  contentKey: Uint8Array;
+  /** Plaintext head snapshot: coordinates (`noteId`/`snapshotId`/`opCount`) + `body`. */
+  initialSnapshot: DecryptedSnapshot;
   /** Previous structure to merge against — preserves ids across edits. */
   structure: NoteStructure | null;
   /** The note title, rendered as the first line of the document. */
@@ -34,20 +27,20 @@ type Props = {
   meta?: JSX.Element;
   /** Persist a recomputed structure (after-save). The caller refetches afterward. */
   onStructureChange?: (next: NoteStructure) => Promise<void> | void;
-  onSaved?: (snapshot: NoteSnapshot) => void;
+  onSaved?: (snapshot: DecryptedSnapshot) => void;
   onEncryptError?: (code: EnvelopeErrorCode) => void;
   onConflictReload?: () => void;
 };
 
 /**
  * The note paper. Owns the ProseMirror view, the save state machine, and the
- * encrypt → PATCH pipeline. Always editable: the formatting
- * toolbar is the top band, the title is the first line in the paper, and the
- * save status floats over the canvas.
+ * save → transport pipeline. Always editable: the formatting toolbar is the top
+ * band, the title is the first line in the paper, and the save status floats
+ * over the canvas.
  *
- * Snapshot ID is minted client-side (`crypto.randomUUID()`) because the
- * envelope's AD binds note_id + snapshot_id and the client has to know the id
- * before encrypting.
+ * It speaks plaintext to `transport.notes.patchBody`; the transport mints the
+ * snapshot id, seals under the snapshot AD, and PATCHes — this component never
+ * touches the content key or ciphertext.
  */
 export function NoteEditor(props: Props) {
   const ui = useWorkspaceUi();
@@ -56,7 +49,7 @@ export function NoteEditor(props: Props) {
   let pendingDoc: Node | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let unmounted = false;
-  let currentSnapshotId = props.initialSnapshot.snapshot_id;
+  let currentSnapshotId = props.initialSnapshot.snapshotId;
 
   const [state, setState] = createSignal<SaveState>("idle");
   const [editorState, setEditorState] = createSignal<EditorStateSnapshot | null>(null);
@@ -76,51 +69,41 @@ export function NoteEditor(props: Props) {
     pendingDoc = null;
 
     const markdown = docToMarkdown(doc);
-    const newSnapshotId = crypto.randomUUID();
-    const noteId = props.initialSnapshot.note_id;
-    const ad = adForSnapshot(noteId, newSnapshotId);
-
-    let ciphertext: string;
-    try {
-      ciphertext = encryptEnvelope(textEncoder.encode(markdown), props.contentKey, ad);
-    } catch (err) {
-      if (err instanceof EnvelopeError) {
-        props.onEncryptError?.(err.code);
-        return;
-      }
-      throw err;
-    }
+    const noteId = props.initialSnapshot.noteId;
 
     setState("saving");
+    let updated: DecryptedSnapshot;
     try {
-      const updated = await api.notes.patch(noteId, {
-        snapshot: {
-          snapshot_id: newSnapshotId,
-          ciphertext,
-          nonce: "",
-          associated_data: "",
-          op_count: props.initialSnapshot.op_count + 1,
-        },
-        ops: [],
-        previous_snapshot_id: currentSnapshotId,
+      // The transport mints the snapshot id, seals, and PATCHes. The caller
+      // still owns the op-count increment (patchBody posts op_count verbatim).
+      updated = await transport.notes.patchBody(noteId, {
+        body: markdown,
+        previousSnapshotId: currentSnapshotId,
+        opCount: props.initialSnapshot.opCount + 1,
       });
-      if (unmounted) return;
-      currentSnapshotId = updated.snapshot_id;
-      setState("saved");
-      props.onSaved?.(updated);
-      // Recompute section/paragraph structure against the saved markdown
-      // and persist via the metadata channel. Stable ids survive heading
-      // renames and paragraph reorders (see lib/notes/sections).
-      const nextStructure = mergeStructure(props.structure, markdown);
-      void props.onStructureChange?.(nextStructure);
     } catch (err) {
       if (unmounted) return;
+      if (err instanceof EnvelopeError) {
+        props.onEncryptError?.(err.code);
+        setState("dirty");
+        return;
+      }
       if (err instanceof ApiErrorResponse && err.code === "conflict") {
         setState("conflict");
         return;
       }
       setState("error");
+      return;
     }
+    if (unmounted) return;
+    currentSnapshotId = updated.snapshotId;
+    setState("saved");
+    props.onSaved?.(updated);
+    // Recompute section/paragraph structure against the saved markdown
+    // and persist via the metadata channel. Stable ids survive heading
+    // renames and paragraph reorders (see lib/notes/sections).
+    const nextStructure = mergeStructure(props.structure, markdown);
+    void props.onStructureChange?.(nextStructure);
   }
 
   function scheduleSave() {
@@ -146,7 +129,7 @@ export function NoteEditor(props: Props) {
     if (!containerRef) return;
     editor = createEditor({
       container: containerRef,
-      initialDoc: markdownToDoc(props.initialBody),
+      initialDoc: markdownToDoc(props.initialSnapshot.body),
       onChange: handleDocChange,
       onSaveShortcut: handleSaveShortcut,
       onStateChange: setEditorState,
@@ -168,14 +151,14 @@ export function NoteEditor(props: Props) {
   // `previous_snapshot_id` and re-conflicts). Our own saves also bump the id
   // (onSaved → liveSnapshot), but `flushSave` already advanced
   // `currentSnapshotId`, so that echo matches and we skip it — avoiding
-  // clobbering the live doc with the now-stale `initialBody`. `defer` skips the
-  // initial value (the editor is seeded from it in onMount).
+  // clobbering the live doc with the now-stale `initialSnapshot.body`. `defer`
+  // skips the initial value (the editor is seeded from it in onMount).
   createEffect(
     on(
-      () => props.initialSnapshot.snapshot_id,
+      () => props.initialSnapshot.snapshotId,
       (snapshotId) => {
         if (snapshotId === currentSnapshotId) return; // our own save echo
-        editor?.replaceDoc(markdownToDoc(props.initialBody));
+        editor?.replaceDoc(markdownToDoc(props.initialSnapshot.body));
         currentSnapshotId = snapshotId;
         pendingDoc = null;
         clearDebounce();

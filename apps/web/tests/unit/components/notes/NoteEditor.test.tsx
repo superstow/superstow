@@ -1,32 +1,22 @@
 /**
  * Integration test for the editor + save flow. Drives the surface by
- * intercepting `api.notes.patch` and reading back what would have hit
- * the wire, then exercising debounce/⌘S/conflict via the ProseMirror
- * contenteditable.
+ * intercepting `transport.notes.patchBody` and reading back the plaintext it
+ * would seal, then exercising debounce/⌘S/conflict via the ProseMirror
+ * contenteditable. (The seal itself is covered by the transport's round-trip
+ * seam test; here we only assert the editor hands over the right plaintext.)
  */
 
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteEditor } from "@/components/notes/NoteEditor";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { NotePatchRequest, NoteSnapshot } from "@/lib/api/types";
-import { adForSnapshot, decryptEnvelope } from "@/lib/crypto";
+import { type DecryptedSnapshot, type PatchBodyInput, transport } from "@/lib/transport";
 
-const CONTENT_KEY = new Uint8Array(32).fill(0x42);
 const NOTE_ID = "note-test";
 const INITIAL_SNAPSHOT_ID = "snap-initial";
 
-function makeSnapshot(): NoteSnapshot {
-  return {
-    note_id: NOTE_ID,
-    snapshot_id: INITIAL_SNAPSHOT_ID,
-    ciphertext: "",
-    nonce: "",
-    associated_data: "",
-    op_count: 0,
-    created_at: "2026-05-17T00:00:00Z",
-  };
+function makeSnapshot(body = ""): DecryptedSnapshot {
+  return { noteId: NOTE_ID, snapshotId: INITIAL_SNAPSHOT_ID, opCount: 0, body };
 }
 
 describe("NoteEditor", () => {
@@ -35,7 +25,7 @@ describe("NoteEditor", () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
-    patchSpy = vi.spyOn(api.notes, "patch");
+    patchSpy = vi.spyOn(transport.notes, "patchBody");
   });
 
   afterEach(() => {
@@ -55,54 +45,39 @@ describe("NoteEditor", () => {
     fireEvent.input(editable, { bubbles: true });
   }
 
-  it("debounces saves and encrypts under the new snapshot's AD", async () => {
-    patchSpy.mockImplementation(async (_id: string, body: NotePatchRequest) => {
-      return {
-        ...body.snapshot,
-        note_id: NOTE_ID,
-        snapshot_id: body.snapshot.snapshot_id,
-        created_at: "2026-05-17T00:00:01Z",
-      } as NoteSnapshot;
-    });
+  it("debounces saves and hands the plaintext body to patchBody", async () => {
+    patchSpy.mockImplementation(
+      async (_id: string, input: PatchBodyInput): Promise<DecryptedSnapshot> => ({
+        noteId: NOTE_ID,
+        snapshotId: "snap-new",
+        opCount: input.opCount,
+        body: input.body,
+      }),
+    );
 
-    render(() => (
-      <NoteEditor
-        initialSnapshot={makeSnapshot()}
-        initialBody="Hello"
-        contentKey={CONTENT_KEY}
-        structure={null}
-      />
-    ));
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
 
     typeInEditor(" world");
     expect(patchSpy).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1500);
     await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
 
-    const body = patchSpy.mock.calls[0]![1] as NotePatchRequest;
-    expect(body.previous_snapshot_id).toBe(INITIAL_SNAPSHOT_ID);
-    expect(body.snapshot.snapshot_id).toMatch(/.+/);
-
-    const ad = adForSnapshot(NOTE_ID, body.snapshot.snapshot_id);
-    const plain = decryptEnvelope(body.snapshot.ciphertext, CONTENT_KEY, ad);
-    const text = new TextDecoder().decode(plain);
-    expect(text).toContain("world");
+    expect(patchSpy.mock.calls[0]?.[0]).toBe(NOTE_ID);
+    const input = patchSpy.mock.calls[0]?.[1] as PatchBodyInput;
+    expect(input.previousSnapshotId).toBe(INITIAL_SNAPSHOT_ID);
+    expect(input.opCount).toBe(1);
+    expect(input.body).toContain("world");
   });
 
   it("collapses rapid keystrokes into a single PATCH", async () => {
     patchSpy.mockResolvedValue({
-      ...makeSnapshot(),
-      snapshot_id: "snap-next",
-    });
+      noteId: NOTE_ID,
+      snapshotId: "snap-next",
+      opCount: 1,
+      body: "a",
+    } satisfies DecryptedSnapshot);
 
-    render(() => (
-      <NoteEditor
-        initialSnapshot={makeSnapshot()}
-        initialBody="a"
-        contentKey={CONTENT_KEY}
-        structure={null}
-      />
-    ));
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("a")} structure={null} />);
 
     typeInEditor("b");
     typeInEditor("c");
@@ -122,9 +97,7 @@ describe("NoteEditor", () => {
 
     render(() => (
       <NoteEditor
-        initialSnapshot={makeSnapshot()}
-        initialBody="Hello"
-        contentKey={CONTENT_KEY}
+        initialSnapshot={makeSnapshot("Hello")}
         structure={null}
         onConflictReload={onConflictReload}
       />
