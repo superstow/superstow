@@ -1,0 +1,133 @@
+/**
+ * Transport-seam crypto round-trip. The existing suite can't catch a seal/AD
+ * regression because the fetch mock treats ciphertext OPAQUELY (it never
+ * decrypts). This test seals through `HttpTransport`, then decrypts the result
+ * under the reconstructed associated data with the same key — proving the
+ * transport binds the right AD in the right order. It's the guard for the
+ * highest-risk part of Phase 2 (the proposal-accept materialize re-seal).
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
+import { api } from "@/lib/api/client";
+import { install } from "@/lib/api/mock/install";
+import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
+import { store } from "@/lib/api/mock/store";
+import type { Proposal, ProposalAcceptRequest } from "@/lib/api/types";
+import {
+  adForOpUnderProposal,
+  adForSnapshot,
+  decryptEnvelope,
+  deriveContentKey,
+} from "@/lib/crypto";
+import { createTestTransport, type Transport } from "@/lib/transport";
+
+const originalFetch = globalThis.fetch;
+const textDecoder = new TextDecoder();
+
+function mkProposal(overrides: Partial<Proposal>): Proposal {
+  return {
+    proposal_id: "prop-x",
+    target_note_id: null,
+    pairing_id: "pair-x",
+    body_ciphertext: "",
+    nonce: "",
+    associated_data: "",
+    status: "pending",
+    created_at: "2026-07-16T00:00:00Z",
+    resolved_at: null,
+    resolution_reason_ciphertext: null,
+    ...overrides,
+  };
+}
+
+let key: Uint8Array;
+let transport: Transport;
+
+beforeEach(async () => {
+  (globalThis as { window?: object }).window ??= {};
+  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
+  await install();
+  key = await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS);
+  transport = createTestTransport();
+  transport.unlock(key);
+});
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  transport.lock();
+  vi.restoreAllMocks();
+});
+
+describe("HttpTransport crypto round-trip", () => {
+  it("createNote seals a snapshot that readBody decrypts to the same plaintext", async () => {
+    const meta = await transport.notes.createNote({ type: "capture", body: "# hello\nworld" });
+    const read = await transport.notes.readBody(meta.note_id);
+    expect(read.body).toBe("# hello\nworld");
+  });
+
+  it("patchBody seals a fresh head that readBody decrypts", async () => {
+    const meta = await transport.notes.createNote({ type: "capture", body: "v1" });
+    const head = await transport.notes.readBody(meta.note_id);
+    await transport.notes.patchBody(meta.note_id, {
+      body: "v2",
+      previousSnapshotId: head.snapshotId,
+      opCount: head.opCount + 1,
+    });
+    const read = await transport.notes.readBody(meta.note_id);
+    expect(read.body).toBe("v2");
+  });
+
+  it("accept (new note) materialises a snapshot that decrypts on read", async () => {
+    const proposal = mkProposal({ proposal_id: "p-new", target_note_id: null, type: "capture" });
+    store.proposals.set(proposal.proposal_id, proposal);
+    const item: DecryptedProposal = {
+      proposal,
+      badge: "new",
+      pairingLabel: "x",
+      body: "agent-authored body",
+    };
+    const noteId = await transport.proposals.accept(item);
+    const read = await transport.notes.readBody(noteId);
+    expect(read.body).toBe("agent-authored body");
+  });
+
+  it("accept (edit) seals the op under the op-AD and the snapshot under the snapshot-AD", async () => {
+    // Target note to edit. The mock's accept doesn't apply the materialized
+    // snapshot, so we verify the seal by capturing the request and decrypting
+    // its ciphertext directly under the reconstructed ADs.
+    const target = await transport.notes.createNote({ type: "capture", body: "original" });
+    const proposal = mkProposal({ proposal_id: "p-edit", target_note_id: target.note_id });
+    store.proposals.set(proposal.proposal_id, proposal);
+    const acceptSpy = vi.spyOn(api.proposals, "accept");
+
+    const item: DecryptedProposal = {
+      proposal,
+      badge: "edit",
+      pairingLabel: "x",
+      body: "edited body",
+    };
+    await transport.proposals.accept(item);
+
+    const sent = acceptSpy.mock.calls[0]?.[1] as ProposalAcceptRequest | undefined;
+    const op = sent?.edited_ops?.[0];
+    const snap = sent?.materialized_snapshot;
+    if (!op || !snap) throw new Error("accept must carry edited_ops + materialized_snapshot");
+    // The replace_body op must decrypt under adForOpUnderProposal(proposalId).
+    const opPlain = decryptEnvelope(op.payload_ciphertext, key, adForOpUnderProposal("p-edit"));
+    expect(textDecoder.decode(opPlain)).toBe("edited body");
+    // The materialized snapshot must decrypt under adForSnapshot(target, snapshot_id).
+    const snapPlain = decryptEnvelope(
+      snap.ciphertext,
+      key,
+      adForSnapshot(target.note_id, snap.snapshot_id),
+    );
+    expect(textDecoder.decode(snapPlain)).toBe("edited body");
+  });
+
+  it("readBody throws under the wrong key (AD/key binding is real)", async () => {
+    const meta = await transport.notes.createNote({ type: "capture", body: "secret" });
+    transport.unlock(new Uint8Array(32).fill(0xaa));
+    await expect(transport.notes.readBody(meta.note_id)).rejects.toThrow();
+  });
+});

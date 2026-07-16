@@ -1,0 +1,35 @@
+/**
+ * The transport seam's public surface. The production singleton wraps the prod
+ * ciphertext `api` client; it self-constructs on first import (like `api` and
+ * `sessionStore`), so there is no composition-root wiring to add. Injecting it
+ * is a plain module import — the app's established DI convention (interface +
+ * factory + singleton), not a Solid context.
+ *
+ * A future `IpcTransport` would be swapped in here (one line) and every call
+ * site — which only ever sees the plaintext `Transport` interface — is unchanged.
+ */
+
+import { api, type createApiClient } from "@/lib/api/client";
+import { createHttpTransport } from "./http";
+import type { Transport } from "./types";
+
+export type {
+  CreateNoteInput,
+  DecryptedSnapshot,
+  NotesGateway,
+  PatchBodyInput,
+  ProposalBodyResult,
+  ProposalsGateway,
+  Transport,
+} from "./types";
+
+/** Production singleton. */
+export const transport: Transport = createHttpTransport({ api });
+
+/** Test factory: an isolated transport over an injected api client (defaults to
+ *  the prod one, which the fetch mock patches). Its lock state is its own. */
+export function createTestTransport(overrides?: {
+  api?: ReturnType<typeof createApiClient>;
+}): Transport {
+  return createHttpTransport({ api: overrides?.api ?? api });
+}

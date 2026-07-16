@@ -1,0 +1,269 @@
+/**
+ * `HttpTransport` — the web implementation of the plaintext transport seam.
+ *
+ * It COMPOSES the existing ciphertext `api` client (the stable, tested HTTP +
+ * session layer) and adds the crypto layer ABOVE it: it holds the content key in
+ * a closure-private variable, seals plaintext under the correct associated data
+ * before POSTing, and decrypts ciphertext responses back to plaintext. The
+ * frontend above it never touches key material or ciphertext.
+ *
+ * Crypto is reused VERBATIM from `lib/crypto` — the `adFor*` builders and
+ * `encrypt/decryptEnvelope` are imported, never re-implemented, so the AD
+ * byte-layout keeps mirroring the Rust `ad_for_*` exactly. A future desktop
+ * `IpcTransport` implements the same `Transport` interface with plaintext IPC and
+ * no crypto here (the engine encrypts).
+ */
+
+import { createSignal } from "solid-js";
+import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
+import type { createApiClient } from "@/lib/api/client";
+import type { NoteMetadata, Proposal } from "@/lib/api/types";
+import {
+  adForOpUnderProposal,
+  adForProposal,
+  adForSnapshot,
+  decryptEnvelope,
+  EnvelopeError,
+  encryptEnvelope,
+} from "@/lib/crypto";
+import type {
+  CreateNoteInput,
+  DecryptedSnapshot,
+  PatchBodyInput,
+  ProposalBodyResult,
+  Transport,
+} from "./types";
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+/** Content-addressed note id (mirrors the id the server would mint). */
+function mintNoteId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(10));
+  return `note_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+type ApiClient = ReturnType<typeof createApiClient>;
+
+export interface HttpTransportConfig {
+  readonly api: ApiClient;
+}
+
+export function createHttpTransport({ api }: HttpTransportConfig): Transport {
+  // The unlocked content key. Private to this closure — never exported, never
+  // handed to a caller. Zeroed on lock/replace (the discipline from the retired
+  // content-key.ts holder).
+  let key: Uint8Array | null = null;
+  // Reactive "is unlocked" flag, per instance and kept in lock-step with `key`
+  // (both flip together in unlock/lock), so guards reading `isUnlocked()` react
+  // to this transport's own key state — no shared-signal divergence.
+  const [unlocked, setUnlocked] = createSignal(false);
+
+  function requireKey(): Uint8Array {
+    if (!key) throw new Error("vault is locked: no content key");
+    return key;
+  }
+
+  const notes = {
+    // Pass-through — no note-body crypto.
+    list: api.notes.list,
+    search: api.notes.search,
+    updateMetadata: api.notes.updateMetadata,
+    restore: api.notes.restore,
+    delete: api.notes.delete,
+    purge: api.notes.purge,
+    opsSince: api.notes.opsSince,
+
+    async readBody(noteId: string): Promise<DecryptedSnapshot> {
+      const contentKey = requireKey();
+      const snap = await api.notes.get(noteId);
+      const ad = adForSnapshot(snap.note_id, snap.snapshot_id);
+      const plain = decryptEnvelope(snap.ciphertext, contentKey, ad);
+      return {
+        noteId: snap.note_id,
+        snapshotId: snap.snapshot_id,
+        opCount: snap.op_count,
+        body: textDecoder.decode(plain),
+      };
+    },
+
+    async createNote(input: CreateNoteInput): Promise<NoteMetadata> {
+      const noteId = input.noteId ?? mintNoteId();
+      const snapshotId = crypto.randomUUID();
+      const ciphertext = encryptEnvelope(
+        textEncoder.encode(input.body),
+        requireKey(),
+        adForSnapshot(noteId, snapshotId),
+      );
+      let meta = await api.notes.create({
+        note_id: noteId,
+        type: input.type,
+        initial_snapshot: {
+          snapshot_id: snapshotId,
+          ciphertext,
+          nonce: "",
+          associated_data: "",
+          op_count: 0,
+        },
+        initial_ops: [],
+      });
+      // Routing metadata is plaintext server-side; a follow-up patch applies it.
+      const hasFrontmatter = input.frontmatter && Object.keys(input.frontmatter).length > 0;
+      if (hasFrontmatter || input.path !== undefined) {
+        meta = await api.notes.updateMetadata(noteId, {
+          ...(hasFrontmatter ? { frontmatter: input.frontmatter } : {}),
+          ...(input.path !== undefined ? { path: input.path } : {}),
+        });
+      }
+      return meta;
+    },
+
+    async patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot> {
+      const snapshotId = crypto.randomUUID();
+      const ciphertext = encryptEnvelope(
+        textEncoder.encode(input.body),
+        requireKey(),
+        adForSnapshot(noteId, snapshotId),
+      );
+      const snap = await api.notes.patch(noteId, {
+        snapshot: {
+          snapshot_id: snapshotId,
+          ciphertext,
+          nonce: "",
+          associated_data: "",
+          op_count: input.opCount,
+        },
+        ops: [],
+        previous_snapshot_id: input.previousSnapshotId,
+      });
+      // We hold the plaintext we just sealed — no need to re-decrypt.
+      return {
+        noteId,
+        snapshotId: snap.snapshot_id,
+        opCount: snap.op_count,
+        body: input.body,
+      };
+    },
+  } satisfies Transport["notes"];
+
+  const proposals = {
+    // Pass-through.
+    list: api.proposals.list,
+    reject: api.proposals.reject,
+    dismiss: api.proposals.dismiss,
+    undo: api.proposals.undo,
+
+    readBody(proposal: Proposal): ProposalBodyResult {
+      const ad = adForProposal(proposal.proposal_id, proposal.pairing_id);
+      try {
+        const plain = decryptEnvelope(proposal.body_ciphertext, requireKey(), ad);
+        return { body: textDecoder.decode(plain) };
+      } catch (err) {
+        if (err instanceof EnvelopeError) return { decryptError: err.code };
+        return { decryptError: "decrypt_failed" };
+      }
+    },
+
+    async accept(item: DecryptedProposal): Promise<string> {
+      if (item.body === null) {
+        throw new Error("Proposal body could not be decrypted — cannot accept.");
+      }
+      const { proposal } = item;
+      const body = item.body;
+      const contentKey = requireKey();
+
+      if (proposal.target_note_id !== null) {
+        // Edit: seal both a `replace_body` op (audit/undo, under the op AD) and a
+        // materialised head snapshot (so the next read reflects the edit, under
+        // the snapshot AD) — the server can't re-key op ciphertext under E2EE.
+        const opCiphertext = encryptEnvelope(
+          textEncoder.encode(body),
+          contentKey,
+          adForOpUnderProposal(proposal.proposal_id),
+        );
+        const snapshotId = crypto.randomUUID();
+        const snapCiphertext = encryptEnvelope(
+          textEncoder.encode(body),
+          contentKey,
+          adForSnapshot(proposal.target_note_id, snapshotId),
+        );
+        await api.proposals.accept(proposal.proposal_id, {
+          edited_ops: [
+            {
+              kind: "replace_body",
+              payload_ciphertext: opCiphertext,
+              nonce: "",
+              associated_data: "",
+            },
+          ],
+          materialized_snapshot: { snapshot_id: snapshotId, ciphertext: snapCiphertext },
+        });
+        return proposal.target_note_id;
+      }
+
+      // New note: mint ids so the AD can be formed before create, seal, create,
+      // set frontmatter, accept — rolling the note back on any post-create error.
+      const noteId = mintNoteId();
+      const snapshotId = crypto.randomUUID();
+      const ciphertext = encryptEnvelope(
+        textEncoder.encode(body),
+        contentKey,
+        adForSnapshot(noteId, snapshotId),
+      );
+      await api.notes.create({
+        note_id: noteId,
+        type: proposal.type ?? "capture",
+        initial_snapshot: {
+          snapshot_id: snapshotId,
+          ciphertext,
+          nonce: "",
+          associated_data: "",
+          op_count: 0,
+        },
+        initial_ops: [],
+      });
+      try {
+        const fm = proposal.frontmatter;
+        if (fm && Object.keys(fm).length > 0) {
+          await api.notes.updateMetadata(noteId, { frontmatter: fm });
+        }
+        await api.proposals.accept(proposal.proposal_id, {});
+      } catch (err) {
+        try {
+          await api.notes.purge(noteId);
+        } catch {
+          /* best-effort rollback */
+        }
+        throw err;
+      }
+      return noteId;
+    },
+  } satisfies Transport["proposals"];
+
+  return {
+    notes,
+    proposals,
+    // Pass-through domains — no note-body crypto.
+    folders: api.folders,
+    sessions: api.sessions,
+    pairings: api.pairings,
+    account: api.account,
+    auth: api.auth,
+    billing: api.billing,
+    siteConfig: api.siteConfig,
+
+    unlock(newKey: Uint8Array): void {
+      if (key && key !== newKey) key.fill(0);
+      key = newKey;
+      setUnlocked(true);
+    },
+    lock(): void {
+      if (key) key.fill(0);
+      key = null;
+      setUnlocked(false);
+    },
+    isUnlocked(): boolean {
+      return unlocked();
+    },
+  };
+}
