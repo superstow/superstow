@@ -15,7 +15,7 @@ import { Card } from "@/components/primitives/Card";
 import { readProfileDefaults } from "@/lib/account/composer-defaults";
 import { api } from "@/lib/api/client";
 import type { Frontmatter, NoteMetadata } from "@/lib/api/types";
-import { type EnvelopeErrorCode, getContentKey } from "@/lib/crypto";
+import type { EnvelopeErrorCode } from "@/lib/crypto";
 import { jsonToBody } from "@/lib/editor/composer-serialise";
 import {
   parseContextWindow,
@@ -100,7 +100,7 @@ export function ComposingPanel(props: Props) {
 
   onMount(() => {
     enableNotesOnClient();
-    if (!getContentKey()) props.onUnauthorized?.();
+    if (!transport.isUnlocked()) props.onUnauthorized?.();
   });
 
   // The composer settings live in the shell's right peel drawer, like the note
@@ -154,7 +154,7 @@ export function ComposingPanel(props: Props) {
   const isReady = createMemo(() => view().kind === "ready");
 
   const [bodyResource, { refetch: refetchBody }] = createResource(
-    () => (isReady() && getContentKey() ? props.noteId : null),
+    () => (isReady() && transport.isUnlocked() ? props.noteId : null),
     fetchBody,
   );
 
@@ -236,7 +236,7 @@ export function ComposingPanel(props: Props) {
 
   const editorInput = createMemo<EditorInput | null>(() => {
     const r = bodyResource();
-    if (!getContentKey()) return null;
+    if (!transport.isUnlocked()) return null;
     if (r?.kind === "fresh") return { snapshot: r.snapshot, body: null };
     if (r?.kind === "loaded") return { snapshot: r.snapshot, body: r.body };
     return null;

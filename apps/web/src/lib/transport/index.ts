@@ -10,13 +10,17 @@
  */
 
 import { api, type createApiClient } from "@/lib/api/client";
+import type { DraftBackend } from "./drafts-store";
 import { createHttpTransport } from "./http";
 import type { Transport } from "./types";
 
+export type { DraftBackend } from "./drafts-store";
 export { TransportLockedError } from "./errors";
 export type {
   CreateNoteInput,
   DecryptedSnapshot,
+  Draft,
+  DraftsGateway,
   NotesGateway,
   PatchBodyInput,
   ProposalBodyResult,
@@ -28,9 +32,11 @@ export type {
 export const transport: Transport = createHttpTransport({ api });
 
 /** Test factory: an isolated transport over an injected api client (defaults to
- *  the prod one, which the fetch mock patches). Its lock state is its own. */
+ *  the prod one, which the fetch mock patches). Its lock state is its own, and
+ *  passing `draftBackend` isolates its draft storage too. */
 export function createTestTransport(overrides?: {
   api?: ReturnType<typeof createApiClient>;
+  draftBackend?: DraftBackend;
 }): Transport {
-  return createHttpTransport({ api: overrides?.api ?? api });
+  return createHttpTransport({ api: overrides?.api ?? api, draftBackend: overrides?.draftBackend });
 }

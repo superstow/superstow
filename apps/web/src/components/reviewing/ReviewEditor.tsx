@@ -9,7 +9,7 @@ type Props = {
    *  otherwise the decrypted proposal body. */
   initialBody: string;
   /** Fires with the serialised markdown on every doc change. The panel owns
-   *  persistence (debounced write to the working-copy store). */
+   *  persistence (debounced write to the draft store). */
   onChange: (markdown: string) => void;
   /** Title line rendered at the top of the paper. */
   title?: JSX.Element;

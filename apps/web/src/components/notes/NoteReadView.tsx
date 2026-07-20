@@ -19,7 +19,7 @@ import { Card } from "@/components/primitives/Card";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Frontmatter, NoteType } from "@/lib/api/types";
-import { EnvelopeError, type EnvelopeErrorCode, getContentKey } from "@/lib/crypto";
+import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/crypto";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import {
   applyNoteMetadata,
@@ -100,7 +100,7 @@ export function NoteReadView(props: Props) {
   // key exists (the source returns null otherwise); the no-key case is
   // handled here, before any fetch, by signalling the route to redirect.
   onMount(() => {
-    if (!getContentKey()) props.onUnauthorized?.();
+    if (!transport.isUnlocked()) props.onUnauthorized?.();
   });
 
   const [encryptError, setEncryptError] = createSignal<EnvelopeErrorCode | null>(null);
@@ -131,7 +131,7 @@ export function NoteReadView(props: Props) {
   // as "don't fetch", which is exactly what we want here. The transport owns
   // the key now, so the source only carries the note id.
   const [resource, { refetch }] = createResource(
-    () => (getContentKey() ? props.noteId : null),
+    () => (transport.isUnlocked() ? props.noteId : null),
     fetchAndDecrypt,
   );
 
@@ -232,7 +232,7 @@ export function NoteReadView(props: Props) {
 
           <Match when={resource()}>
             {(data) => (
-              <Show when={getContentKey()}>
+              <Show when={transport.isUnlocked()}>
                 <NoteEditor
                   initialSnapshot={liveSnapshot() ?? data()}
                   structure={metadata()?.structure ?? null}

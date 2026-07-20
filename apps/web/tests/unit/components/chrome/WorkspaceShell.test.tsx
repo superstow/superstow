@@ -9,7 +9,7 @@ import { render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
-import { clearContentKey, setContentKey } from "@/lib/crypto";
+import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 function renderAt(path: string, component: () => JSX.Element) {
   const history = createMemoryHistory();
@@ -24,10 +24,10 @@ function renderAt(path: string, component: () => JSX.Element) {
 
 beforeEach(() => {
   (globalThis as { window?: object }).window ??= {};
-  clearContentKey();
+  lockForTest();
 });
 
-afterEach(() => clearContentKey());
+afterEach(() => lockForTest());
 
 describe("WorkspaceShell lock guard", () => {
   it("redirects to /unlock (preserving the return path) when there is no content key", async () => {
@@ -42,7 +42,7 @@ describe("WorkspaceShell lock guard", () => {
   });
 
   it("renders the workspace when the content key is present", () => {
-    setContentKey(new Uint8Array(32));
+    unlockForTest(new Uint8Array(32));
     const { history } = renderAt("/welcome", () => (
       <WorkspaceShell>
         <div>WORKSPACE CONTENT</div>

@@ -9,8 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UnlockForm } from "@/components/auth/UnlockForm";
 import { install } from "@/lib/api/mock/install";
 import { SEED_PASSPHRASE } from "@/lib/api/mock/seed";
-import { clearContentKey, getContentKey } from "@/lib/crypto";
 import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
+import { lockForTest } from "../../../support/unlock";
 
 const originalFetch = globalThis.fetch;
 
@@ -18,14 +19,14 @@ beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   sessionStore.signOut();
-  clearContentKey();
+  lockForTest();
   await install();
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
   sessionStore.signOut();
-  clearContentKey();
+  lockForTest();
 });
 
 function renderForm(overrides: Partial<Parameters<typeof UnlockForm>[0]> = {}) {
@@ -54,7 +55,7 @@ describe("UnlockForm", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /^Unlock$/ }));
     await waitFor(() => expect(props.onUnlocked).toHaveBeenCalledOnce(), { timeout: 5000 });
-    expect(getContentKey()).toBeTruthy();
+    expect(transport.isUnlocked()).toBe(true);
   }, 10000);
 
   it("shows an inline error and sets no key on the wrong passphrase", async () => {
@@ -68,7 +69,7 @@ describe("UnlockForm", () => {
       timeout: 5000,
     });
     expect(props.onUnlocked).not.toHaveBeenCalled();
-    expect(getContentKey()).toBeNull();
+    expect(transport.isUnlocked()).toBe(false);
   }, 10000);
 
   it("falls through to sign-in when there is no valid session", async () => {

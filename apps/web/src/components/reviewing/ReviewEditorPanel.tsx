@@ -14,14 +14,12 @@ import { Card } from "@/components/primitives/Card";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Frontmatter } from "@/lib/api/types";
-import { getContentKey } from "@/lib/crypto";
 import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
 import { applyNormalise } from "@/lib/notes/frontmatter-normalise";
 import { validateNote } from "@/lib/notes/frontmatter-validate";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import { refetchNotes } from "@/lib/notes/store";
-import { deleteWorkingCopy, loadWorkingCopy, saveWorkingCopy } from "@/lib/reviewing/working-copy";
 import { transport } from "@/lib/transport";
 import { type DecryptedProposal, projectProposals, schemaForProposal } from "./proposal-data";
 import { ReviewEditor } from "./ReviewEditor";
@@ -85,7 +83,7 @@ type LoadArgs = { proposalId: string; mergeInto?: string };
 
 async function loadForReview(args: LoadArgs): Promise<LoadState> {
   const { proposalId, mergeInto } = args;
-  if (!getContentKey()) return { kind: "unauthorized" };
+  if (!transport.isUnlocked()) return { kind: "unauthorized" };
   let items: ReadonlyArray<DecryptedProposal>;
   try {
     const [proposals, pairings] = await Promise.all([
@@ -108,7 +106,7 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
   // merge mode so a plain-edit draft for the same proposal can't seed (and then
   // overwrite) the merge, or vice versa.
   const wcKey = mergeInto !== undefined ? `${proposalId}::merge:${mergeInto}` : proposalId;
-  const wc = await loadWorkingCopy(wcKey);
+  const wc = await transport.drafts.load(wcKey);
   const initialFrontmatter = (wc?.frontmatter ?? item.proposal.frontmatter ?? {}) as Frontmatter;
   const draftLoaded = wc !== null;
   const position = {
@@ -173,7 +171,7 @@ async function loadSnapshot(
 
 export function ReviewEditorPanel(props: Props) {
   onMount(() => {
-    if (!getContentKey()) props.onUnauthorized?.();
+    if (!transport.isUnlocked()) props.onUnauthorized?.();
   });
 
   const [state] = createResource(
@@ -299,8 +297,8 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       : [],
   );
 
-  // Debounced, serialised persistence to the working-copy store. Per the
-  // store's contract each write awaits the previous one so an older debounce
+  // Debounced, serialised persistence of the review draft. Per the gateway's
+  // ordering contract each write awaits the previous one so an older debounce
   // can't clobber a newer save. Best-effort: if IndexedDB is unavailable the
   // draft simply isn't durable across reload, which we don't surface as an error.
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -308,7 +306,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   let dirty = false;
   // Set once accept/discard begins. Saving and resolving are mutually
   // exclusive: no new persist may be enqueued after this flips, or it could
-  // land after deleteWorkingCopy and resurrect a resolved draft.
+  // land after drafts.delete and resurrect a resolved draft.
   let resolving = false;
 
   // Persist reads the live body + frontmatter signals so any edit path (body
@@ -317,7 +315,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     if (resolving) return;
     saveChain = saveChain
       .then(() =>
-        saveWorkingCopy({
+        transport.drafts.save({
           proposalId: wcKey,
           body: body(),
           frontmatter: frontmatter(),
@@ -396,7 +394,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     try {
       await saveChain.catch(() => {});
       await action();
-      await deleteWorkingCopy(wcKey);
+      await transport.drafts.delete(wcKey);
       navigate(QUEUE_PATH);
     } catch (err) {
       // Resolve failed: re-enable saving and let the user retry or keep editing.
@@ -409,7 +407,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   const merge = () => props.loaded.merge;
 
   function onAccept(): void {
-    if (!getContentKey()) {
+    if (!transport.isUnlocked()) {
       props.onUnauthorized?.();
       return;
     }

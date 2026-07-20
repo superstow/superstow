@@ -11,7 +11,6 @@
  */
 
 import { clientIdStore } from "./client-id";
-import { clearContentKey } from "./crypto/content-key";
 import { resetNotesStore } from "./notes/store";
 import {
   createTestSessionStore,
@@ -32,9 +31,6 @@ export { createTestSessionStore, sessionStore };
  */
 export function endSession(): void {
   sessionStore.signOut();
-  // Dual-key bridge (transitional): lock both the legacy holder and the
-  // transport until the guard/custody swap retires `clearContentKey`.
-  clearContentKey();
   transport.lock();
   resetNotesStore();
   clientIdStore.reset();

@@ -27,6 +27,8 @@ import {
   EnvelopeError,
   encryptEnvelope,
 } from "@/lib/crypto";
+import { createDraftsGateway } from "./drafts";
+import type { DraftBackend } from "./drafts-store";
 import { TransportLockedError } from "./errors";
 import type {
   CreateNoteInput,
@@ -49,12 +51,13 @@ type ApiClient = ReturnType<typeof createApiClient>;
 
 export interface HttpTransportConfig {
   readonly api: ApiClient;
+  /** Draft storage substrate; defaults to the auto-selected module backend. */
+  readonly draftBackend?: DraftBackend;
 }
 
-export function createHttpTransport({ api }: HttpTransportConfig): Transport {
+export function createHttpTransport({ api, draftBackend }: HttpTransportConfig): Transport {
   // The unlocked content key. Private to this closure — never exported, never
-  // handed to a caller. Zeroed on lock/replace (the discipline from the retired
-  // content-key.ts holder).
+  // handed to a caller, and the only copy in the app. Zeroed on lock/replace.
   let key: Uint8Array | null = null;
   // Reactive "is unlocked" flag, per instance and kept in lock-step with `key`
   // (both flip together in unlock/lock), so guards reading `isUnlocked()` react
@@ -299,9 +302,15 @@ export function createHttpTransport({ api }: HttpTransportConfig): Transport {
     },
   } satisfies Transport["proposals"];
 
+  // Drafts are client-local, not HTTP — composed from a shared factory so the
+  // desktop transport reuses the same seal/prune behaviour rather than
+  // reimplementing it. The key thunk never leaves `lib/transport`.
+  const drafts = createDraftsGateway({ getKey: () => key, backend: draftBackend });
+
   return {
     notes,
     proposals,
+    drafts,
     // Pass-through domains — no note-body crypto.
     folders: api.folders,
     sessions: api.sessions,

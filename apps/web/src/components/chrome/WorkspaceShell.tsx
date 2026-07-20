@@ -2,8 +2,8 @@ import { Navigate, useLocation } from "@solidjs/router";
 import { children, createSignal, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { isServer } from "solid-js/web";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
-import { getContentKey } from "@/lib/crypto";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
+import { transport } from "@/lib/transport";
 
 type Props = {
   /** Sign-out handler. The route owns the clear-bearer + navigate logic. */
@@ -30,7 +30,7 @@ export function WorkspaceShell(props: Props) {
   // while the session cookie survives — so an authed surface can be reached
   // with a valid session but no key (the "locked" state). Route to unlock,
   // preserving the destination. Skipped on the server (no key there).
-  if (!isServer && !getContentKey()) {
+  if (!isServer && !transport.isUnlocked()) {
     const ret = encodeURIComponent(`${location.pathname}${location.search}`);
     return <Navigate href={`/unlock?return=${ret}`} />;
   }

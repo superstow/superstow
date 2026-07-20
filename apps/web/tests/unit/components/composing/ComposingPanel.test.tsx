@@ -7,6 +7,7 @@ import { ComposingPanel } from "@/components/composing/ComposingPanel";
 import { api } from "@/lib/api/client";
 import { install } from "@/lib/api/mock/install";
 import { adForSnapshot, encryptEnvelope } from "@/lib/crypto";
+import { bodyToJson, emptyComposerBody } from "@/lib/editor/composer-serialise";
 import { _resetNotesStoreForTests, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
@@ -198,12 +199,18 @@ describe("ComposingPanel", () => {
   });
 
   it("shows the unreadable state when the snapshot body fails to decrypt", async () => {
-    const wrongKey = new Uint8Array(32).fill(0x00);
+    // Seal a body that is VALID once decrypted, under a key that provably
+    // differs from the live one. If the plaintext were reachable the composer
+    // would render normally, so reaching the unreadable state can only mean
+    // decryption failed — this must not be able to pass via the parse path.
+    const wrongKey = new Uint8Array(32).fill(0x99);
+    expect(wrongKey).not.toEqual(CONTENT_KEY);
     const id = await freshComposer();
     const current = await api.notes.get(id);
     const newSnapshotId = crypto.randomUUID();
     const ad = adForSnapshot(id, newSnapshotId);
-    const ciphertext = encryptEnvelope(new TextEncoder().encode("{}"), wrongKey, ad);
+    const valid = new TextEncoder().encode(bodyToJson(emptyComposerBody()));
+    const ciphertext = encryptEnvelope(valid, wrongKey, ad);
     await api.notes.patch(id, {
       snapshot: {
         snapshot_id: newSnapshotId,

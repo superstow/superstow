@@ -1,32 +1,23 @@
 /**
- * Test unlock/lock helpers spanning the Phase 2 dual-key bridge.
+ * Test unlock/lock helpers.
  *
- * Mid-migration the content key lives in BOTH the legacy `content-key` holder
- * (read by surfaces not yet migrated) and the prod `transport` singleton (read
- * by migrated surfaces). A test that renders a surface must populate whichever
- * holder that surface reads — so these helpers set both. When the guard/custody
- * swap retires the legacy holder, the whole suite flips to transport-only by
- * editing these two functions, not every call site.
+ * The content key lives in exactly one place — the prod `transport` singleton's
+ * private closure — so these are thin wrappers over its custody methods. They
+ * stay as named helpers because suites call them dozens of times and they read
+ * as intent ("this test runs unlocked") rather than as plumbing.
  *
- * Use `unlockForTest(key)` in place of a bare `setContentKey(key)` and
- * `lockForTest()` in place of `clearContentKey()`.
- *
- * INVARIANT: within one suite, do not mix these with raw `setContentKey`/
- * `clearContentKey`. The two holders share one key buffer; a raw
- * `setContentKey(other)` after `unlockForTest(key)` zeroes `key` and moves only
- * the legacy holder, leaving the transport pointing at the now-zeroed buffer —
- * a migrated `readBody` would then decrypt with dead key material. Pick one
- * mutator per suite (these during/after the migration).
+ * `unlockForTest` COPIES the key before handing it over. `transport.unlock`
+ * and `lock` zero the buffer they hold, in place — so passing a module-scope
+ * fixture directly would leave it as 32 zero bytes after the first test's
+ * teardown, and every later test would silently unlock with an all-zero key.
+ * Copying makes that whole class of bug unreachable from the suite.
  */
-import { clearContentKey, setContentKey } from "@/lib/crypto";
 import { transport } from "@/lib/transport";
 
 export function unlockForTest(key: Uint8Array): void {
-  setContentKey(key);
-  transport.unlock(key);
+  transport.unlock(Uint8Array.from(key));
 }
 
 export function lockForTest(): void {
-  clearContentKey();
   transport.lock();
 }

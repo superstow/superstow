@@ -1,6 +1,6 @@
 /**
  * Integration test: render ReviewEditorPanel (editor review mode) against
- * the seeded mock inside a MemoryRouter. Covers load + ribbon, working-copy
+ * the seeded mock inside a MemoryRouter. Covers load + ribbon, draft
  * rehydration, and the accept / discard flows (which materialise or dismiss
  * the proposal, clear the working copy, and return to the queue).
  */
@@ -16,13 +16,9 @@ import { install } from "@/lib/api/mock/install";
 import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
 import { _resetMockBusForTests } from "@/lib/api/mock/ws";
 import { deriveContentKey } from "@/lib/crypto";
-import {
-  loadWorkingCopy,
-  saveWorkingCopy,
-  setWorkingCopyBackend,
-} from "@/lib/reviewing/working-copy";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
+import { setDraftBackend } from "@/lib/transport/drafts-store";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 const originalFetch = globalThis.fetch;
@@ -74,8 +70,8 @@ beforeEach(async () => {
   (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   sessionStore.signOut();
   lockForTest();
-  // Fresh in-memory working-copy backend per test (jsdom has no IndexedDB).
-  setWorkingCopyBackend(null);
+  // Fresh in-memory draft backend per test (jsdom has no IndexedDB).
+  setDraftBackend(null);
   _resetMockBusForTests();
   await install();
 });
@@ -84,7 +80,7 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
   sessionStore.signOut();
   lockForTest();
-  setWorkingCopyBackend(null);
+  setDraftBackend(null);
   _resetMockBusForTests();
   vi.restoreAllMocks();
 });
@@ -104,7 +100,7 @@ describe("ReviewEditorPanel — load + ribbon", () => {
 
   it("rehydrates the editor from an existing working copy", async () => {
     await setSeedKey();
-    await saveWorkingCopy({
+    await transport.drafts.save({
       proposalId: "prop-001",
       body: "REHYDRATED DRAFT BODY",
       frontmatter: {},
@@ -129,10 +125,10 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     });
   });
 
-  it("rehydrates working-copy frontmatter and materialises it on accept", async () => {
+  it("rehydrates draft frontmatter and materialises it on accept", async () => {
     await setSeedKey();
     // prop-002 is a new-note proposal; seed a draft carrying frontmatter.
-    await saveWorkingCopy({
+    await transport.drafts.save({
       proposalId: "prop-002",
       body: "draft body",
       frontmatter: { source: "https://example.test" },
@@ -225,7 +221,7 @@ describe("ReviewEditorPanel — suggestion marks", () => {
     await setSeedKey();
     // A plain-edit draft for prop-001 must NOT seed the merge (which would
     // overwrite the existing note with just the draft).
-    await saveWorkingCopy({
+    await transport.drafts.save({
       proposalId: "prop-001",
       body: "PLAIN-EDIT-DRAFT-SENTINEL",
       frontmatter: {},
@@ -273,7 +269,7 @@ describe("ReviewEditorPanel — suggestion marks", () => {
 describe("ReviewEditorPanel — resolve", () => {
   it("discard dismisses the proposal, clears the working copy, returns to queue", async () => {
     await setSeedKey();
-    await saveWorkingCopy({
+    await transport.drafts.save({
       proposalId: "prop-001",
       body: "draft to discard",
       frontmatter: {},
@@ -290,7 +286,7 @@ describe("ReviewEditorPanel — resolve", () => {
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
     const pending = await api.proposals.list("pending");
     expect(pending.some((p) => p.proposal_id === "prop-001")).toBe(false);
-    expect(await loadWorkingCopy("prop-001")).toBeNull();
+    expect(await transport.drafts.load("prop-001")).toBeNull();
   });
 
   it("discarding right after an edit does not resurrect the draft (save/resolve race)", async () => {
@@ -303,7 +299,7 @@ describe("ReviewEditorPanel — resolve", () => {
     // editor is the live surface before typing.
     fireEvent.click(screen.getByRole("button", { name: /^Result$/ }));
 
-    // Arm the debounced working-copy save without letting it fire, then discard
+    // Arm the debounced draft save without letting it fire, then discard
     // inside the debounce window. The cleared timer + resolving guard must keep
     // the draft deleted; the bug was onCleanup re-persisting after the delete.
     const editable = screen
@@ -319,12 +315,12 @@ describe("ReviewEditorPanel — resolve", () => {
 
     // Wait past the 1s debounce to prove no queued/flushed save lands afterwards.
     await new Promise((r) => setTimeout(r, 1200));
-    expect(await loadWorkingCopy("prop-001")).toBeNull();
+    expect(await transport.drafts.load("prop-001")).toBeNull();
   });
 
   it("accept materialises the proposal, clears the working copy, returns to queue", async () => {
     await setSeedKey();
-    await saveWorkingCopy({
+    await transport.drafts.save({
       proposalId: "prop-001",
       body: "# Reviewed\n\nedited before accept",
       frontmatter: {},
@@ -341,7 +337,7 @@ describe("ReviewEditorPanel — resolve", () => {
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
     const pending = await api.proposals.list("pending");
     expect(pending.some((p) => p.proposal_id === "prop-001")).toBe(false);
-    expect(await loadWorkingCopy("prop-001")).toBeNull();
+    expect(await transport.drafts.load("prop-001")).toBeNull();
   });
 });
 
@@ -349,7 +345,7 @@ describe("ReviewEditorPanel — schema actions", () => {
   it("Auto-normalise shelves a soft issue and clears the chip", async () => {
     await setSeedKey();
     // prop-002 is type reference; inject a draft with an unknown field (soft).
-    await saveWorkingCopy({
+    await transport.drafts.save({
       proposalId: "prop-002",
       body: "draft body",
       frontmatter: { foo: "bar" },
@@ -384,7 +380,7 @@ describe("ReviewEditorPanel — schema actions", () => {
   it("soft-blocks accept on an unresolved hard issue until a second confirm", async () => {
     await setSeedKey();
     // tags must be a list → a string value is a wrong_type HARD issue.
-    await saveWorkingCopy({
+    await transport.drafts.save({
       proposalId: "prop-002",
       body: "draft body",
       frontmatter: { tags: "notalist" },
@@ -409,7 +405,7 @@ describe("ReviewEditorPanel — schema actions", () => {
 
   it("re-arms the block when frontmatter changes after a confirm", async () => {
     await setSeedKey();
-    await saveWorkingCopy({
+    await transport.drafts.save({
       proposalId: "prop-002",
       body: "draft body",
       frontmatter: { tags: "notalist" }, // wrong_type hard
@@ -437,7 +433,7 @@ describe("ReviewEditorPanel — schema actions", () => {
 
   it("does not block accept on soft-only issues", async () => {
     await setSeedKey();
-    await saveWorkingCopy({
+    await transport.drafts.save({
       proposalId: "prop-002",
       body: "draft body",
       frontmatter: { foo: "bar" }, // unknown field → soft

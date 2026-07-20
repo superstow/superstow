@@ -100,9 +100,52 @@ export interface ProposalsGateway {
   accept(item: DecryptedProposal): Promise<string>;
 }
 
+/** A draft of a proposal under review: the user's in-progress edits, held
+ *  client-side until Accept promotes them or Discard throws them away. */
+export interface Draft {
+  readonly proposalId: string;
+  /** Markdown body as edited by the user. */
+  readonly body: string;
+  /** Typed frontmatter form values (shape depends on the note type). */
+  readonly frontmatter: Record<string, unknown>;
+  /** Destination path (new-note proposals); null = unfiled / inherit. */
+  readonly path: string | null;
+  /** Epoch ms of the last edit. Diagnostics + last-write ordering only. */
+  readonly updatedAt: number;
+}
+
+/**
+ * Review drafts. Client-only: the bytes never reach the server, but they ARE
+ * sealed at rest under the content key, so custody belongs here rather than in
+ * the store — the key stays private to the transport, with no generic
+ * seal/unseal escape hatch.
+ */
+export interface DraftsGateway {
+  /**
+   * Seal and persist a draft. Throws `TransportLockedError` when locked — a
+   * plaintext draft at rest would break the posture, so it fails rather than
+   * degrading.
+   *
+   * ORDERING CONTRACT: the caller must serialise saves per proposal (await the
+   * previous `save` before scheduling the next). Each write is an independent
+   * store transaction, so concurrent saves are not ordered here; without
+   * caller-side serialisation an older write can land last and clobber a newer
+   * one (`updatedAt` records intent but is not enforced). The debounced
+   * single-writer-per-proposal editor satisfies this.
+   */
+  save(draft: Draft): Promise<void>;
+  /** Load and unseal a draft. `null` when absent, when locked, or when the
+   *  record can't be decrypted/parsed (e.g. it belongs to another account) —
+   *  an undecryptable record is pruned, a locked one is left intact so the
+   *  draft survives a lock/unlock cycle. */
+  load(proposalId: string): Promise<Draft | null>;
+  delete(proposalId: string): Promise<void>;
+}
+
 export interface Transport {
   readonly notes: NotesGateway;
   readonly proposals: ProposalsGateway;
+  readonly drafts: DraftsGateway;
   // Pass-through domains — forwarded to the underlying HTTP client verbatim.
   readonly folders: ApiClient["folders"];
   readonly sessions: ApiClient["sessions"];

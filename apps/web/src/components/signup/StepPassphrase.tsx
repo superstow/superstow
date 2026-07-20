@@ -2,12 +2,7 @@ import { createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import {
-  computePassphraseHash,
-  defaultKdfParams,
-  deriveContentKey,
-  setContentKey,
-} from "@/lib/crypto";
+import { computePassphraseHash, defaultKdfParams, deriveContentKey } from "@/lib/crypto";
 import { sessionStore } from "@/lib/session";
 import type { SignupController, StrengthLevel } from "@/lib/signup/state";
 import { transport } from "@/lib/transport";
@@ -87,9 +82,6 @@ export function StepPassphrase(props: Props) {
       ]);
       const response = await transport.auth.signup({ passphrase_hash: hash, kdf_params: params });
       sessionStore.signIn(response.bearer_token, response.account.account_id);
-      // Dual-key bridge (transitional): legacy holder + transport share one key
-      // buffer until the guard/custody swap retires `setContentKey`.
-      setContentKey(contentKey);
       transport.unlock(contentKey);
       recordMintedAccount(response.account.account_id);
     } catch (err) {

@@ -18,7 +18,6 @@ import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { subscribeToEvents } from "@/lib/api/realtime";
 import type { ConflictDetails, ProposalStatus } from "@/lib/api/types";
-import { getContentKey } from "@/lib/crypto";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import { refetchNotes } from "@/lib/notes/store";
@@ -115,11 +114,11 @@ export function ReviewingPanel(props: Props) {
   );
 
   onMount(() => {
-    if (!getContentKey()) props.onUnauthorized?.();
+    if (!transport.isUnlocked()) props.onUnauthorized?.();
   });
 
   const [resource, { refetch }] = createResource(() => {
-    if (!getContentKey()) return null;
+    if (!transport.isUnlocked()) return null;
     return { status: isHistory() ? "resolved" : "pending" } as const;
   }, loadProposals);
 
@@ -282,7 +281,7 @@ export function ReviewingPanel(props: Props) {
       "Accepted.",
       async () => {
         if (!item) throw new Error("Proposal not found — try refreshing.");
-        if (!getContentKey()) throw new Error("Session expired — please sign in again.");
+        if (!transport.isUnlocked()) throw new Error("Session expired — please sign in again.");
         await transport.proposals.accept(item);
       },
       refetchNotes,
@@ -353,7 +352,7 @@ export function ReviewingPanel(props: Props) {
   async function onSbsSupersede(proposalId: string, existingId: string) {
     const item = visibleItems().find((p) => p.proposal.proposal_id === proposalId);
     setSideBySide(null);
-    if (!item || !getContentKey()) {
+    if (!item || !transport.isUnlocked()) {
       toasts.push({
         message: "Couldn't supersede — try again.",
         tone: "danger",

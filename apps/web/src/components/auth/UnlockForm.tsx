@@ -2,7 +2,7 @@ import { createEffect, createResource, createSignal, Show } from "solid-js";
 import { AuthPassphraseRow } from "@/components/auth/AuthPassphraseRow";
 import { EncryptionCue } from "@/components/auth/EncryptionCue";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import { computePassphraseHash, deriveContentKey, setContentKey } from "@/lib/crypto";
+import { computePassphraseHash, deriveContentKey } from "@/lib/crypto";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 
@@ -81,9 +81,6 @@ export function UnlockForm(props: Props) {
         passphrase_hash: hash,
       });
       sessionStore.signIn(response.bearer_token, current.account_id);
-      // Dual-key bridge (transitional): the legacy holder and the transport
-      // share one key buffer until the guard/custody swap retires `setContentKey`.
-      setContentKey(contentKey);
       transport.unlock(contentKey);
       props.onUnlocked();
     } catch (err) {
