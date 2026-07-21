@@ -89,7 +89,7 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
       transport.proposals.list("pending"),
       transport.pairings.list(),
     ]);
-    items = projectProposals(proposals, pairings);
+    items = await projectProposals(proposals, pairings);
   } catch (err) {
     if (err instanceof ApiErrorResponse && err.code === "not_authenticated") {
       return { kind: "unauthorized" };

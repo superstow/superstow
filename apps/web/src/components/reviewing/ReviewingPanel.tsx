@@ -80,7 +80,7 @@ type Props = {
 };
 
 type LoadError = "unauthorized" | "network";
-type LoadResult = ReturnType<typeof projectProposals>;
+type LoadResult = Awaited<ReturnType<typeof projectProposals>>;
 
 /** Duration the user has to undo an action before it's committed. */
 const UNDO_TIMEOUT_MS = 10_000;
@@ -93,7 +93,7 @@ async function loadProposals(args: {
       transport.proposals.list(args.status as "pending" | "resolved"),
       transport.pairings.list(),
     ]);
-    return projectProposals(proposals, pairings);
+    return await projectProposals(proposals, pairings);
   } catch (err) {
     if (err instanceof ApiErrorResponse && err.code === "not_authenticated") {
       throw "unauthorized" satisfies LoadError;

@@ -94,8 +94,10 @@ export interface ProposalsGateway {
   readonly undo: ApiClient["proposals"]["undo"];
 
   // Plaintext-domain.
-  /** Decrypt one proposal's body (synchronous — the ciphertext is in hand). */
-  readBody(proposal: Proposal): ProposalBodyResult;
+  /** Decrypt one proposal's body. Async so a transport that decrypts off-thread
+   *  (the desktop `IpcTransport`, over an IPC round-trip) can implement it; the
+   *  HTTP transport already holds the ciphertext and resolves immediately. */
+  readBody(proposal: Proposal): Promise<ProposalBodyResult>;
   /** Accept a proposal: the two-seal materialize. Returns the affected note id. */
   accept(item: DecryptedProposal): Promise<string>;
 }

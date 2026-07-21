@@ -65,20 +65,24 @@ describe("schemaForProposal", () => {
 });
 
 describe("projectProposals schema attachment", () => {
-  it("attaches schema when a resolver is supplied", () => {
-    const [item] = projectProposals([prop({ type: "decision", frontmatter: {} })], [], resolver);
+  it("attaches schema when a resolver is supplied", async () => {
+    const [item] = await projectProposals(
+      [prop({ type: "decision", frontmatter: {} })],
+      [],
+      resolver,
+    );
     expect(item?.schema?.schema_status).toBe("hard");
   });
 
-  it("leaves schema undefined when no resolver is supplied", () => {
-    const [item] = projectProposals([prop({ type: "decision", frontmatter: {} })], []);
+  it("leaves schema undefined when no resolver is supplied", async () => {
+    const [item] = await projectProposals([prop({ type: "decision", frontmatter: {} })], []);
     expect(item?.schema).toBeUndefined();
   });
 });
 
 describe("attachSchema", () => {
-  it("refreshes schema on already-projected items", () => {
-    const items = projectProposals(
+  it("refreshes schema on already-projected items", async () => {
+    const items = await projectProposals(
       [prop({ type: "capture", frontmatter: { date: "2026-01-01" } })],
       [],
     );

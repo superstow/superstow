@@ -71,23 +71,25 @@ export function schemaForProposal(
     : undefined;
 }
 
-export function projectProposals(
+export async function projectProposals(
   proposals: ReadonlyArray<Proposal>,
   pairings: ReadonlyArray<McpPairing>,
   resolver?: SchemaResolver,
-): ReadonlyArray<DecryptedProposal> {
+): Promise<ReadonlyArray<DecryptedProposal>> {
   const labels = new Map(pairings.map((p) => [p.pairing_id, p.label]));
-  return proposals.map((proposal) => {
-    const decrypted = transport.proposals.readBody(proposal);
-    return {
-      proposal,
-      badge: badgeFor(proposal),
-      pairingLabel: labels.get(proposal.pairing_id) ?? "Unknown client",
-      body: "body" in decrypted ? decrypted.body : null,
-      decryptError: "decryptError" in decrypted ? decrypted.decryptError : undefined,
-      schema: resolver ? schemaForProposal(proposal, resolver) : undefined,
-    };
-  });
+  return Promise.all(
+    proposals.map(async (proposal) => {
+      const decrypted = await transport.proposals.readBody(proposal);
+      return {
+        proposal,
+        badge: badgeFor(proposal),
+        pairingLabel: labels.get(proposal.pairing_id) ?? "Unknown client",
+        body: "body" in decrypted ? decrypted.body : null,
+        decryptError: "decryptError" in decrypted ? decrypted.decryptError : undefined,
+        schema: resolver ? schemaForProposal(proposal, resolver) : undefined,
+      };
+    }),
+  );
 }
 
 /** Attach (or refresh) client-computed schema on already-projected items. */

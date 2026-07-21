@@ -215,7 +215,9 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     dismiss: api.proposals.dismiss,
     undo: api.proposals.undo,
 
-    readBody(proposal: Proposal): ProposalBodyResult {
+    // Resolves synchronously in practice (the ciphertext is already in hand);
+    // `async` only to satisfy the interface's off-thread-capable contract.
+    async readBody(proposal: Proposal): Promise<ProposalBodyResult> {
       const ad = adForProposal(proposal.proposal_id, proposal.pairing_id);
       try {
         const plain = decryptEnvelope(proposal.body_ciphertext, requireKey(), ad);
