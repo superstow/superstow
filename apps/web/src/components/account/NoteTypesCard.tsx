@@ -3,7 +3,6 @@ import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Input } from "@/components/primitives/Input";
 import { readDefaultType, writeDefaultType } from "@/lib/account/notes-defaults";
-import { ApiErrorResponse } from "@/lib/api/errors";
 import {
   createTypeRegistry,
   draftsFromSchema,
@@ -12,7 +11,7 @@ import {
 } from "@/lib/notes/registry";
 import type { FrontmatterFieldKind, FrontmatterSchema } from "@/lib/notes/schemas";
 import { refetchNotes } from "@/lib/notes/store";
-import { transport } from "@/lib/transport";
+import { ApiErrorResponse, transport } from "@/lib/transport";
 
 const FIELD_KINDS: ReadonlyArray<{ kind: FrontmatterFieldKind; label: string }> = [
   { kind: "text", label: "string" },

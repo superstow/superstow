@@ -2,11 +2,10 @@ import { createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Eyebrow } from "@/components/primitives/Eyebrow";
-import { ApiErrorResponse } from "@/lib/api/errors";
 import type { NoteMetadata } from "@/lib/api/types";
 import { composerDisplayName } from "@/lib/notes/display-name";
 import { refetchNotes } from "@/lib/notes/store";
-import { transport } from "@/lib/transport";
+import { ApiErrorResponse, transport } from "@/lib/transport";
 
 type Props = {
   meta: NoteMetadata;

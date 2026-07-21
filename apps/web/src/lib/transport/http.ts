@@ -20,9 +20,11 @@ import type { createApiClient } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { NoteCreateRequest, NoteMetadata, Proposal } from "@/lib/api/types";
 import {
+  adForMcpWrappedKey,
   adForOpUnderProposal,
   adForProposal,
   adForSnapshot,
+  bytesToBase64,
   decryptEnvelope,
   deriveContentKey,
   EnvelopeError,
@@ -311,14 +313,47 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
   // reimplementing it. The key thunk never leaves `lib/transport`.
   const drafts = createDraftsGateway({ getKey: () => key, backend: draftBackend });
 
+  const pairings = {
+    // Pass-through.
+    list: api.pairings.list,
+    create: api.pairings.create,
+    revoke: api.pairings.revoke,
+    setLimits: api.pairings.setLimits,
+
+    // Derive + wrap the content key for MCP escrow, entirely inside the
+    // transport — the raw key is created, used, and zeroed here, so no key
+    // bytes reach the component (the last webview-side key crypto, now sealed).
+    async wrapContentKey(input: { accountId: string; passphrase: string }) {
+      const { kdf_params } = await api.auth.loginParams(input.accountId);
+      const contentKey = await deriveContentKey(input.passphrase, kdf_params);
+      try {
+        const pairingKey = new Uint8Array(32);
+        crypto.getRandomValues(pairingKey);
+        const wrappedContentKey = encryptEnvelope(
+          contentKey,
+          pairingKey,
+          adForMcpWrappedKey(input.accountId),
+        );
+        const pairingKeyB64 = bytesToBase64(pairingKey);
+        // The base64 string crosses the wire by design (the server unwraps for
+        // a paired agent); zero the raw pairing-key buffer now.
+        pairingKey.fill(0);
+        return { wrappedContentKey, pairingKey: pairingKeyB64 };
+      } finally {
+        // Always zero the derived content key, even if wrapping throws.
+        contentKey.fill(0);
+      }
+    },
+  } satisfies Transport["pairings"];
+
   return {
     notes,
     proposals,
     drafts,
+    pairings,
     // Pass-through domains — no note-body crypto.
     folders: api.folders,
     sessions: api.sessions,
-    pairings: api.pairings,
     account: api.account,
     auth: api.auth,
     billing: api.billing,
@@ -327,6 +362,10 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     async unlock(secret: UnlockSecret): Promise<void> {
       // Derive here (never in a component) so the content key only ever exists
       // inside this closure. The `key` escape hatch stays raw-bytes for tests.
+      // NB derivation runs serially after the caller's passphrase-hash (the two
+      // Argon2id passes used to run in Promise.all in the components) — that
+      // parallelism was deliberately traded for key custody. Don't "optimise"
+      // it by hoisting the derive back out; that re-exposes the key to the webview.
       const newKey =
         "key" in secret ? secret.key : await deriveContentKey(secret.passphrase, secret.kdfParams);
       if (key && key !== newKey) key.fill(0);

@@ -1,11 +1,10 @@
 import { createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
-import { ApiErrorResponse } from "@/lib/api/errors";
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
 import { sessionStore } from "@/lib/session";
 import type { SignupController, StrengthLevel } from "@/lib/signup/state";
-import { transport } from "@/lib/transport";
+import { ApiErrorResponse, transport } from "@/lib/transport";
 
 type Props = {
   controller: SignupController;

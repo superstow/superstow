@@ -14,6 +14,13 @@ import type { DraftBackend } from "./drafts-store";
 import { createHttpTransport } from "./http";
 import type { Transport } from "./types";
 
+export type { ApiError, ApiErrorCode } from "@/lib/api/errors";
+// The error contract the seam speaks. `HttpTransport` both throws and forwards
+// `ApiErrorResponse` (with its `ApiErrorCode`), and every caller classifies on
+// it — so it is part of the `Transport` interface's contract, re-exported here
+// as the one place a second implementation (the desktop `IpcTransport`) must
+// satisfy. `TransportLockedError` is the transport's own locked-vault error.
+export { ApiErrorResponse } from "@/lib/api/errors";
 export type { DraftBackend } from "./drafts-store";
 export { TransportLockedError } from "./errors";
 export type {
@@ -22,10 +29,12 @@ export type {
   Draft,
   DraftsGateway,
   NotesGateway,
+  PairingsGateway,
   PatchBodyInput,
   ProposalBodyResult,
   ProposalsGateway,
   Transport,
+  WrappedContentKey,
 } from "./types";
 
 /** Production singleton. */

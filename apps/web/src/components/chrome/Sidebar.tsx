@@ -20,7 +20,6 @@ import { TreeIndent } from "@/components/primitives/TreeIndent";
 import { TypeGroup } from "@/components/primitives/TypeGroup";
 import { Wordmark } from "@/components/primitives/Wordmark";
 import { resolveDefaultType } from "@/lib/account/notes-defaults";
-import { ApiErrorResponse } from "@/lib/api/errors";
 import type { NoteMetadata, NoteType } from "@/lib/api/types";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
@@ -53,7 +52,7 @@ import {
 import { validatePath } from "@/lib/notes/validate";
 import { realtime } from "@/lib/realtime";
 import { sessionStore } from "@/lib/session";
-import { transport } from "@/lib/transport";
+import { ApiErrorResponse, transport } from "@/lib/transport";
 import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
 

@@ -15,7 +15,6 @@ import { Card } from "@/components/primitives/Card";
 import { CompositionSection } from "@/components/primitives/CompositionSection";
 import { Instructions } from "@/components/primitives/Instructions";
 import type { SaveState } from "@/components/primitives/SaveStatus";
-import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Frontmatter, NoteMetadata } from "@/lib/api/types";
 import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/crypto";
 import { docToComposerReferenceOnly } from "@/lib/editor/composer-export";
@@ -39,7 +38,7 @@ import {
   type ResolvedRef,
   type WrapperFormat,
 } from "@/lib/editor/wrapper-format";
-import { type DecryptedSnapshot, transport } from "@/lib/transport";
+import { ApiErrorResponse, type DecryptedSnapshot, transport } from "@/lib/transport";
 import { ComposerActionRow } from "./ComposerActionRow";
 import { ComposerDescriptionField } from "./ComposerDescriptionField";
 import { ComposerToolbar } from "./ComposerToolbar";

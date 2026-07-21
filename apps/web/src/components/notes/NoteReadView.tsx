@@ -16,7 +16,6 @@ import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Frontmatter, NoteType } from "@/lib/api/types";
 import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/crypto";
 import { displayNameFromPath } from "@/lib/notes/display-name";
@@ -27,7 +26,12 @@ import {
   enableNotesOnClient,
 } from "@/lib/notes/store";
 import { validatePath } from "@/lib/notes/validate";
-import { type DecryptedSnapshot, TransportLockedError, transport } from "@/lib/transport";
+import {
+  ApiErrorResponse,
+  type DecryptedSnapshot,
+  TransportLockedError,
+  transport,
+} from "@/lib/transport";
 import { NoteEditor } from "./NoteEditor";
 import { NoteRightPane } from "./NoteRightPane";
 import { UnreadableNote } from "./UnreadableNote";

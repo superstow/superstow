@@ -3,13 +3,12 @@ import { AuthPassphraseRow } from "@/components/auth/AuthPassphraseRow";
 import { EncryptionCue } from "@/components/auth/EncryptionCue";
 import { Input } from "@/components/primitives/Input";
 import { Toggle } from "@/components/primitives/Toggle";
-import { ApiErrorResponse } from "@/lib/api/errors";
 import type { KdfParams } from "@/lib/api/types";
 import { normalizeAccountNumber } from "@/lib/auth/normalize-account-number";
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
 import { createLoginState } from "@/lib/login/state";
 import { sessionStore } from "@/lib/session";
-import { transport } from "@/lib/transport";
+import { ApiErrorResponse, transport } from "@/lib/transport";
 
 type Props = {
   /** Called after a successful sign-in. The route owns navigation. */

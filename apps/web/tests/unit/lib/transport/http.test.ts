@@ -12,12 +12,14 @@ import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { install } from "@/lib/api/mock/install";
-import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
+import { SEED_ACCOUNT_NUMBER, SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
 import { store } from "@/lib/api/mock/store";
 import type { Proposal, ProposalAcceptRequest } from "@/lib/api/types";
 import {
+  adForMcpWrappedKey,
   adForOpUnderProposal,
   adForSnapshot,
+  base64ToBytes,
   decryptEnvelope,
   deriveContentKey,
 } from "@/lib/crypto";
@@ -130,6 +132,41 @@ describe("HttpTransport crypto round-trip", () => {
     const meta = await transport.notes.createNote({ type: "capture", body: "secret" });
     await transport.unlock({ key: new Uint8Array(32).fill(0xaa) });
     await expect(transport.notes.readBody(meta.note_id)).rejects.toThrow();
+  });
+
+  it("wrapContentKey wraps the derived content key so the pairing key unwraps it", async () => {
+    // The transport derives the content key and seals it under adForMcpWrappedKey.
+    // The mock can't verify that crypto, so unwrap it here: decrypt the wrapped
+    // blob with the returned pairing key under the reconstructed AD and confirm
+    // it equals the independently-derived content key.
+    const { wrappedContentKey, pairingKey } = await transport.pairings.wrapContentKey({
+      accountId: SEED_ACCOUNT_NUMBER,
+      passphrase: SEED_PASSPHRASE,
+    });
+    const pairingKeyBytes = base64ToBytes(pairingKey);
+    const unwrapped = decryptEnvelope(
+      wrappedContentKey,
+      pairingKeyBytes,
+      adForMcpWrappedKey(SEED_ACCOUNT_NUMBER),
+    );
+    const expected = await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS);
+    expect(unwrapped).toEqual(expected);
+  });
+
+  it("wrapContentKey binds the account into the AD (wrong account fails to unwrap)", async () => {
+    const { wrappedContentKey, pairingKey } = await transport.pairings.wrapContentKey({
+      accountId: SEED_ACCOUNT_NUMBER,
+      passphrase: SEED_PASSPHRASE,
+    });
+    const pairingKeyBytes = base64ToBytes(pairingKey);
+    // Same key, wrong account in the AD → the AEAD tag check must reject it.
+    expect(() =>
+      decryptEnvelope(
+        wrappedContentKey,
+        pairingKeyBytes,
+        adForMcpWrappedKey("ACRN-0000-0000-0000-0000"),
+      ),
+    ).toThrow();
   });
 });
 

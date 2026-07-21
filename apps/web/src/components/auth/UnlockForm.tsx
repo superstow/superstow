@@ -1,10 +1,9 @@
 import { createEffect, createResource, createSignal, Show } from "solid-js";
 import { AuthPassphraseRow } from "@/components/auth/AuthPassphraseRow";
 import { EncryptionCue } from "@/components/auth/EncryptionCue";
-import { ApiErrorResponse } from "@/lib/api/errors";
 import { computePassphraseHash } from "@/lib/crypto";
 import { sessionStore } from "@/lib/session";
-import { transport } from "@/lib/transport";
+import { ApiErrorResponse, transport } from "@/lib/transport";
 
 type Props = {
   /** The key was re-derived and set. The route navigates back to where the user was. */

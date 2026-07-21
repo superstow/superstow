@@ -2,10 +2,9 @@ import { createResource, createSignal, For, Show } from "solid-js";
 import { Badge } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Session } from "@/lib/api/types";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
-import { transport } from "@/lib/transport";
+import { ApiErrorResponse, transport } from "@/lib/transport";
 
 const CONFIRM_TIMEOUT_MS = 5000;
 

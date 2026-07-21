@@ -14,7 +14,7 @@ import type { RealtimeBackend } from "./types";
 
 const KNOWN_TYPES = new Set<string>(["note.updated", "proposal.created", "proposal.resolved"]);
 
-export const wsBackend: RealtimeBackend = (handler, setStatus) => {
+export const wsBackend: RealtimeBackend = (handler) => {
   // Guard: `location` is unavailable in non-browser environments.
   if (typeof location === "undefined") return () => {};
 
@@ -34,7 +34,6 @@ export const wsBackend: RealtimeBackend = (handler, setStatus) => {
 
     ws.addEventListener("open", () => {
       retryCount = 0;
-      setStatus("open");
       // The server's `recv_hello` requires this frame before it streams events.
       // `client_id` lets the server skip echoing this tab its own writes.
       // `since_event_id: 0` replays from the start on connect — the store's
@@ -66,13 +65,9 @@ export const wsBackend: RealtimeBackend = (handler, setStatus) => {
     });
 
     ws.addEventListener("close", (ev) => {
-      // 4401/4403: auth failure — reconnecting won't help
-      if (ev.code === 4401 || ev.code === 4403) {
-        setStatus("offline");
-        return;
-      }
+      // 4401/4403: auth failure — reconnecting won't help.
+      if (ev.code === 4401 || ev.code === 4403) return;
       if (cancelled) return;
-      setStatus("reconnecting");
 
       const base = Math.min(BASE_DELAY * 2 ** retryCount, MAX_DELAY);
       const jitter = base * 0.2 * (Math.random() * 2 - 1);
@@ -87,8 +82,5 @@ export const wsBackend: RealtimeBackend = (handler, setStatus) => {
     cancelled = true;
     if (retryTimer !== null) clearTimeout(retryTimer);
     ws?.close(1000);
-    // Don't leave a stale "synced" reading if the subscription is torn down and
-    // later re-established.
-    setStatus("connecting");
   };
 };

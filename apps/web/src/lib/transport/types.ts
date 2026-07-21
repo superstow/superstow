@@ -26,8 +26,11 @@ type ApiClient = ReturnType<typeof createApiClient>;
  * caller never touches key bytes — the property the desktop `IpcTransport`
  * needs (it ships the passphrase to Rust, which derives and holds the key; the
  * webview never sees it). Raw `key` bytes are the test/internal escape hatch,
- * where deriving via Argon2id per call would be prohibitively slow; a desktop
- * transport rejects that variant.
+ * where deriving via Argon2id per call would be prohibitively slow. Its
+ * test-only status is a convention, not a type guarantee: `HttpTransport`
+ * accepts `{ key }` but nothing in prod passes it (the path is inert there), and
+ * a desktop transport should reject it — the webview must not inject raw bytes
+ * into the Rust-held key.
  */
 export type UnlockSecret =
   | { readonly passphrase: string; readonly kdfParams: KdfParams }
@@ -115,6 +118,31 @@ export interface ProposalsGateway {
   accept(item: DecryptedProposal): Promise<string>;
 }
 
+/** The escrow material an MCP pairing stores: the content key wrapped under a
+ *  fresh random pairing key, plus that pairing key (base64). Both cross the
+ *  wire by design so the server can unwrap for a paired agent; the RAW content
+ *  key never leaves the transport. */
+export interface WrappedContentKey {
+  readonly wrappedContentKey: string;
+  readonly pairingKey: string;
+}
+
+export interface PairingsGateway {
+  // Pass-through.
+  readonly list: ApiClient["pairings"]["list"];
+  readonly create: ApiClient["pairings"]["create"];
+  readonly revoke: ApiClient["pairings"]["revoke"];
+  readonly setLimits: ApiClient["pairings"]["setLimits"];
+
+  // Plaintext-domain (crypto inside the transport).
+  /** Derive the account's content key from the passphrase and wrap it under a
+   *  fresh random pairing key for MCP escrow. The derived key is created,
+   *  used, and zeroed INSIDE the transport — no key bytes reach the caller (the
+   *  property the desktop `IpcTransport` needs). Returns only the wire-bound
+   *  escrow material for a follow-up `create`. */
+  wrapContentKey(input: { accountId: string; passphrase: string }): Promise<WrappedContentKey>;
+}
+
 /** A draft of a proposal under review: the user's in-progress edits, held
  *  client-side until Accept promotes them or Discard throws them away. */
 export interface Draft {
@@ -162,9 +190,18 @@ export interface Transport {
   readonly proposals: ProposalsGateway;
   readonly drafts: DraftsGateway;
   // Pass-through domains — forwarded to the underlying HTTP client verbatim.
+  //
+  // These (and the pass-through methods on the gateways above) are typed as the
+  // HTTP client's own methods and are copied BY REFERENCE at construction
+  // (`folders: api.folders`). Two consequences: a desktop `IpcTransport` must
+  // reproduce these exact signatures, and in tests you must spy/patch the
+  // TRANSPORT surface (`vi.spyOn(transport.notes, "list")`), not the underlying
+  // client — a spy on `api.notes.list` is invisible through the copied
+  // reference. (Methods a gateway calls INTERNALLY, e.g. `accept` -> `api.notes.
+  // updateMetadata`, are still spy-able on `api`.)
   readonly folders: ApiClient["folders"];
   readonly sessions: ApiClient["sessions"];
-  readonly pairings: ApiClient["pairings"];
+  readonly pairings: PairingsGateway;
   readonly account: ApiClient["account"];
   readonly auth: ApiClient["auth"];
   readonly billing: ApiClient["billing"];

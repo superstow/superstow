@@ -2,8 +2,7 @@ import { createResource, createSignal, Match, onCleanup, onMount, Show, Switch }
 import { Portal } from "solid-js/web";
 import { DocumentSurface } from "@/components/notes/DocumentSurface";
 import { Button } from "@/components/primitives/Button";
-import { ApiErrorResponse } from "@/lib/api/errors";
-import { TransportLockedError, transport } from "@/lib/transport";
+import { ApiErrorResponse, TransportLockedError, transport } from "@/lib/transport";
 import type { DecryptedProposal } from "./proposal-data";
 
 const FOCUSABLE_SELECTOR = [

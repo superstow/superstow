@@ -3,9 +3,7 @@ import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 import { PassphraseInput } from "@/components/primitives/PassphraseInput";
-import { ApiErrorResponse } from "@/lib/api/errors";
-import { adForMcpWrappedKey, bytesToBase64, deriveContentKey, encryptEnvelope } from "@/lib/crypto";
-import { transport } from "@/lib/transport";
+import { ApiErrorResponse, transport } from "@/lib/transport";
 
 type Props = {
   open: boolean;
@@ -73,24 +71,20 @@ export function AddPairingModal(props: Props) {
     setBusy(true);
     setError(null);
     try {
-      const { kdf_params } = await transport.auth.loginParams(props.accountId);
-      const contentKey = await deriveContentKey(passphrase(), kdf_params);
-      const pairingKey = new Uint8Array(32);
-      crypto.getRandomValues(pairingKey);
-      const ad = adForMcpWrappedKey(props.accountId);
-      const wrappedBase64 = encryptEnvelope(contentKey, pairingKey, ad);
-      const pairingKeyBase64 = bytesToBase64(pairingKey);
-      // Zero the raw content key as soon as the wrap is done. The
-      // pairing key is base64-encoded into a string above; the
-      // underlying Uint8Array is zeroed here, but the string copy
-      // crosses the wire by design so the server can unwrap later. JS
-      // strings are immutable — the encoded copy will linger until GC.
-      contentKey.fill(0);
-      pairingKey.fill(0);
+      // The transport derives the content key, wraps it under a fresh pairing
+      // key, and zeroes the raw key internally — no key bytes touch this
+      // component. Only the wire-bound escrow material comes back. The
+      // base64-encoded pairing key crosses the wire by design (the server
+      // unwraps for a paired agent); JS strings are immutable, so that copy
+      // lingers until GC — an accepted best-effort limit of in-browser hygiene.
+      const { wrappedContentKey, pairingKey } = await transport.pairings.wrapContentKey({
+        accountId: props.accountId,
+        passphrase: passphrase(),
+      });
       const { bearer_token } = await transport.pairings.create({
         label: trimmedLabel(),
-        wrapped_content_key: wrappedBase64,
-        pairing_key: pairingKeyBase64,
+        wrapped_content_key: wrappedContentKey,
+        pairing_key: pairingKey,
       });
       // setPassphrase("") swaps the signal value but cannot zero the
       // original UTF-16 string buffer in the V8 heap. Same caveat as

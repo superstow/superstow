@@ -1,7 +1,6 @@
-import { ApiErrorResponse } from "@/lib/api/errors";
 import type { NoteMetadata } from "@/lib/api/types";
 import { extractSectionMarkdown } from "@/lib/notes/sections";
-import { transport } from "@/lib/transport";
+import { ApiErrorResponse, transport } from "@/lib/transport";
 import { estimateTokens } from "./token-estimate";
 
 /**
