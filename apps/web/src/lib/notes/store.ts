@@ -1,7 +1,7 @@
 import { createMemo, createResource, createSignal, type Resource } from "solid-js";
 import { isServer } from "solid-js/web";
-import { subscribeToEvents } from "@/lib/api/realtime";
 import type { NoteMetadata } from "@/lib/api/types";
+import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
 
 /**
@@ -120,7 +120,7 @@ export function enableNotesOnClient(): void {
   if (isServer) return;
   if (!enabled()) setEnabled(true);
   if (!realtimeUnsub) {
-    realtimeUnsub = subscribeToEvents((event) => {
+    realtimeUnsub = realtime.subscribeToEvents((event) => {
       if (event.type === "note.updated") scheduleReconcile(event.note_id);
     });
   }

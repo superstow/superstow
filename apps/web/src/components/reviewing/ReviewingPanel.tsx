@@ -15,11 +15,11 @@ import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import { subscribeToEvents } from "@/lib/api/realtime";
 import type { ConflictDetails, ProposalStatus } from "@/lib/api/types";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import { refetchNotes } from "@/lib/notes/store";
+import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
 import { BulkActionBar } from "./BulkActionBar";
 import { ConflictDialog } from "./ConflictDialog";
@@ -157,7 +157,7 @@ export function ReviewingPanel(props: Props) {
   // WsEvent gains a variant.
   onMount(() => {
     if (isHistory()) return;
-    const unsubscribe = subscribeToEvents((event) => {
+    const unsubscribe = realtime.subscribeToEvents((event) => {
       switch (event.type) {
         case "proposal.created":
           // A new pending proposal appeared (real backend on agent

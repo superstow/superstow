@@ -5,7 +5,6 @@ import type { Node } from "prosemirror-model";
 import { EditorState, TextSelection, type Transaction } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { batch, createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
-import { subscribeToEvents } from "@/lib/api/realtime";
 import type { NoteMetadata } from "@/lib/api/types";
 import { refBreadcrumb } from "@/lib/editor/composer-export";
 import {
@@ -27,6 +26,7 @@ import {
   subscribeResolution,
 } from "@/lib/editor/ref-content-cache";
 import { invalidate, resolve, warmCache } from "@/lib/editor/ref-resolution";
+import { realtime } from "@/lib/realtime";
 import { RefPicker } from "./RefPicker";
 
 type Mention = { query: string; from: number; to: number };
@@ -411,7 +411,7 @@ export function InstructionsEditor(props: Props) {
     editorView.focus();
     props.registerHandle?.({ replaceDoc });
 
-    const unsubWs = subscribeToEvents((event) => {
+    const unsubWs = realtime.subscribeToEvents((event) => {
       if (event.type !== "note.updated" || event.note_id.length === 0) return;
       invalidate(event.note_id);
       invalidateContent(event.note_id);

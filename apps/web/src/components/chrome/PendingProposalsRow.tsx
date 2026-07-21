@@ -1,8 +1,8 @@
 import { A } from "@solidjs/router";
 import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { Badge } from "@/components/primitives/Badge";
-import { subscribeToEvents } from "@/lib/api/realtime";
 import type { Proposal } from "@/lib/api/types";
+import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
 
 /**
@@ -53,7 +53,7 @@ export function PendingProposalsRow() {
   onMount(() => {
     setMounted(true);
     void fetchProposals();
-    const unsubscribe = subscribeToEvents((event) => {
+    const unsubscribe = realtime.subscribeToEvents((event) => {
       if (event.type === "proposal.created" || event.type === "proposal.resolved") {
         void fetchProposals();
       }
