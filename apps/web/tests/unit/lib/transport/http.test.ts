@@ -51,7 +51,7 @@ beforeEach(async () => {
   await install();
   key = await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS);
   transport = createTestTransport();
-  transport.unlock(key);
+  await transport.unlock({ key });
 });
 
 afterEach(() => {
@@ -128,7 +128,7 @@ describe("HttpTransport crypto round-trip", () => {
 
   it("readBody throws under the wrong key (AD/key binding is real)", async () => {
     const meta = await transport.notes.createNote({ type: "capture", body: "secret" });
-    transport.unlock(new Uint8Array(32).fill(0xaa));
+    await transport.unlock({ key: new Uint8Array(32).fill(0xaa) });
     await expect(transport.notes.readBody(meta.note_id)).rejects.toThrow();
   });
 });

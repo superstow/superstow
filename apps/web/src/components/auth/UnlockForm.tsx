@@ -2,7 +2,7 @@ import { createEffect, createResource, createSignal, Show } from "solid-js";
 import { AuthPassphraseRow } from "@/components/auth/AuthPassphraseRow";
 import { EncryptionCue } from "@/components/auth/EncryptionCue";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import { computePassphraseHash, deriveContentKey } from "@/lib/crypto";
+import { computePassphraseHash } from "@/lib/crypto";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 
@@ -72,16 +72,14 @@ export function UnlockForm(props: Props) {
     setErrorCode(null);
     try {
       const params = await transport.auth.loginParams(current.account_id);
-      const [hash, contentKey] = await Promise.all([
-        computePassphraseHash(passphrase(), params.kdf_params),
-        deriveContentKey(passphrase(), params.kdf_params),
-      ]);
+      const hash = await computePassphraseHash(passphrase(), params.kdf_params);
       const response = await transport.auth.login({
         account_id: current.account_id,
         passphrase_hash: hash,
       });
       sessionStore.signIn(response.bearer_token, current.account_id);
-      transport.unlock(contentKey);
+      // The transport derives + holds the content key; no key bytes here.
+      await transport.unlock({ passphrase: passphrase(), kdfParams: params.kdf_params });
       props.onUnlocked();
     } catch (err) {
       setErrorCode(err instanceof ApiErrorResponse ? err.code : "server_error");

@@ -24,6 +24,7 @@ import {
   adForProposal,
   adForSnapshot,
   decryptEnvelope,
+  deriveContentKey,
   EnvelopeError,
   encryptEnvelope,
 } from "@/lib/crypto";
@@ -36,6 +37,7 @@ import type {
   PatchBodyInput,
   ProposalBodyResult,
   Transport,
+  UnlockSecret,
 } from "./types";
 
 const textEncoder = new TextEncoder();
@@ -322,7 +324,11 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     billing: api.billing,
     siteConfig: api.siteConfig,
 
-    unlock(newKey: Uint8Array): void {
+    async unlock(secret: UnlockSecret): Promise<void> {
+      // Derive here (never in a component) so the content key only ever exists
+      // inside this closure. The `key` escape hatch stays raw-bytes for tests.
+      const newKey =
+        "key" in secret ? secret.key : await deriveContentKey(secret.passphrase, secret.kdfParams);
       if (key && key !== newKey) key.fill(0);
       key = newKey;
       setUnlocked(true);

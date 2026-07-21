@@ -2,7 +2,7 @@ import { createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import { computePassphraseHash, defaultKdfParams, deriveContentKey } from "@/lib/crypto";
+import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
 import { sessionStore } from "@/lib/session";
 import type { SignupController, StrengthLevel } from "@/lib/signup/state";
 import { transport } from "@/lib/transport";
@@ -76,13 +76,11 @@ export function StepPassphrase(props: Props) {
     setError(null);
     try {
       const params = defaultKdfParams();
-      const [hash, contentKey] = await Promise.all([
-        computePassphraseHash(state.passphrase, params),
-        deriveContentKey(state.passphrase, params),
-      ]);
+      const hash = await computePassphraseHash(state.passphrase, params);
       const response = await transport.auth.signup({ passphrase_hash: hash, kdf_params: params });
       sessionStore.signIn(response.bearer_token, response.account.account_id);
-      transport.unlock(contentKey);
+      // The transport derives + holds the content key; no key bytes here.
+      await transport.unlock({ passphrase: state.passphrase, kdfParams: params });
       recordMintedAccount(response.account.account_id);
     } catch (err) {
       if (err instanceof ApiErrorResponse) {

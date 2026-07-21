@@ -6,7 +6,7 @@ import { Toggle } from "@/components/primitives/Toggle";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { KdfParams } from "@/lib/api/types";
 import { normalizeAccountNumber } from "@/lib/auth/normalize-account-number";
-import { computePassphraseHash, defaultKdfParams, deriveContentKey } from "@/lib/crypto";
+import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
 import { createLoginState } from "@/lib/login/state";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
@@ -78,17 +78,15 @@ export function LoginForm(props: Props) {
         return;
       }
 
-      const [hash, contentKey] = await Promise.all([
-        computePassphraseHash(state.passphrase, kdfParams),
-        deriveContentKey(state.passphrase, kdfParams),
-      ]);
+      const hash = await computePassphraseHash(state.passphrase, kdfParams);
       const response = await transport.auth.login({
         account_id: accountId,
         passphrase_hash: hash,
         remember: remember(),
       });
       sessionStore.signIn(response.bearer_token, accountId);
-      transport.unlock(contentKey);
+      // The transport derives + holds the content key; no key bytes here.
+      await transport.unlock({ passphrase: state.passphrase, kdfParams });
       props.onSuccess();
     } catch (err) {
       if (err instanceof ApiErrorResponse) {

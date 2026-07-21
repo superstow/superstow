@@ -58,7 +58,7 @@ let transport: Transport;
 beforeEach(() => {
   backend = memoryBackend();
   transport = createTestTransport({ draftBackend: backend });
-  transport.unlock(makeKey());
+  void transport.unlock({ key: makeKey() });
 });
 
 afterEach(() => {
@@ -109,7 +109,7 @@ describe("drafts at-rest encryption", () => {
 
   it("prunes a record it cannot decrypt (e.g. a different account's key)", async () => {
     await transport.drafts.save(sample);
-    transport.unlock(makeKey(99)); // different account
+    await transport.unlock({ key: makeKey(99) }); // different account
     expect(await transport.drafts.load("prop-1")).toBeNull();
     expect(backend.raw.has("prop-1")).toBe(false);
   });
@@ -118,7 +118,7 @@ describe("drafts at-rest encryption", () => {
     // Unlock under the very buffer we seal with: `unlock` zeroes the buffer it
     // replaces, so a forged record must use the key the transport now holds.
     const key = makeKey();
-    transport.unlock(key);
+    await transport.unlock({ key });
     const malformed = JSON.stringify({
       body: "b",
       frontmatter: ["not", "an", "object"],
@@ -132,7 +132,7 @@ describe("drafts at-rest encryption", () => {
 
   it("prunes a record whose plaintext is not valid JSON", async () => {
     const key = makeKey();
-    transport.unlock(key);
+    await transport.unlock({ key });
     // Encrypt junk under the correct key + AD so decryption succeeds but
     // JSON.parse throws.
     backend.raw.set("prop-x", encryptEnvelope("not json {", key, adForWorkingCopy("prop-x")));

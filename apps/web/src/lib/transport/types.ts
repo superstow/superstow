@@ -15,10 +15,23 @@
 
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { createApiClient } from "@/lib/api/client";
-import type { Frontmatter, NoteMetadata, NoteType, Proposal } from "@/lib/api/types";
+import type { Frontmatter, KdfParams, NoteMetadata, NoteType, Proposal } from "@/lib/api/types";
 import type { EnvelopeErrorCode } from "@/lib/crypto";
 
 type ApiClient = ReturnType<typeof createApiClient>;
+
+/**
+ * What `unlock` accepts. A `passphrase` (plus its KDF params) is the production
+ * shape: the transport derives the content key and holds it privately, so the
+ * caller never touches key bytes — the property the desktop `IpcTransport`
+ * needs (it ships the passphrase to Rust, which derives and holds the key; the
+ * webview never sees it). Raw `key` bytes are the test/internal escape hatch,
+ * where deriving via Argon2id per call would be prohibitively slow; a desktop
+ * transport rejects that variant.
+ */
+export type UnlockSecret =
+  | { readonly passphrase: string; readonly kdfParams: KdfParams }
+  | { readonly key: Uint8Array };
 
 /** A decrypted note body plus the snapshot coordinates a caller needs to write
  *  the next revision or diff against it. Replaces the ad-hoc
@@ -157,8 +170,10 @@ export interface Transport {
   readonly billing: ApiClient["billing"];
   readonly siteConfig: ApiClient["siteConfig"];
 
-  /** Custody of the content key (crypto material lives privately in the impl). */
-  unlock(key: Uint8Array): void;
+  /** Custody of the content key (crypto material lives privately in the impl).
+   *  Async: a `passphrase` secret derives the key (Argon2id), and a desktop
+   *  transport unlocks over IPC. */
+  unlock(secret: UnlockSecret): Promise<void>;
   lock(): void;
   /** Reactive presence check for guards / resource sources. */
   isUnlocked(): boolean;
