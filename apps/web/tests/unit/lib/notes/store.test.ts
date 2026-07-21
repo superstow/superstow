@@ -1,6 +1,5 @@
 import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "@/lib/api/client";
 import { install } from "@/lib/api/mock/install";
 import { _resetMockBusForTests, publish as publishWs } from "@/lib/api/mock/ws";
 import { clientIdStore } from "@/lib/client-id";
@@ -14,6 +13,7 @@ import {
   resetNotesStore,
 } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
 
 beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};
@@ -43,7 +43,7 @@ async function loadedStore() {
 describe("notes store — optimistic overlay", () => {
   it("applyNoteMetadata reflects a patch without a network refetch", async () => {
     const { store, dispose } = await loadedStore();
-    const listSpy = vi.spyOn(api.notes, "list");
+    const listSpy = vi.spyOn(transport.notes, "list");
 
     const before = store.allNotes().find((n) => n.note_id === "note-001");
     expect(before?.frontmatter.status).not.toBe("accepted");
@@ -76,7 +76,7 @@ describe("notes store — optimistic overlay", () => {
       "accepted",
     );
 
-    const listSpy = vi.spyOn(api.notes, "list");
+    const listSpy = vi.spyOn(transport.notes, "list");
     refetchNotes();
     await vi.waitFor(() => expect(listSpy).toHaveBeenCalled());
     // The overlay is gone; the note reverts to the server's (unchanged) value.
@@ -127,7 +127,7 @@ describe("notes store — realtime reconcile", () => {
       "accepted",
     );
 
-    const listSpy = vi.spyOn(api.notes, "list");
+    const listSpy = vi.spyOn(transport.notes, "list");
     // Another device's write — origin differs from this tab's client id.
     publishWs({ type: "note.updated", note_id: "note-001" }, "some-other-client");
 
@@ -145,7 +145,7 @@ describe("notes store — realtime reconcile", () => {
     applyNoteMetadata("note-001", { frontmatter: { status: "accepted" } });
     applyNoteMetadata("note-002", { path: "decisions/renamed" });
 
-    const listSpy = vi.spyOn(api.notes, "list");
+    const listSpy = vi.spyOn(transport.notes, "list");
     // Another device changed note-002 only.
     publishWs({ type: "note.updated", note_id: "note-002" }, "some-other-client");
 
@@ -166,7 +166,7 @@ describe("notes store — realtime reconcile", () => {
     const { store, dispose } = await loadedStore();
     applyNoteMetadata("note-001", { frontmatter: { status: "accepted" } });
 
-    const listSpy = vi.spyOn(api.notes, "list");
+    const listSpy = vi.spyOn(transport.notes, "list");
     // Echo of this tab's own write — origin matches clientIdStore.get(), so the mock
     // bus excludes the store's subscriber (mirrors the server's exclusion).
     publishWs({ type: "note.updated", note_id: "note-001" }, clientIdStore.get());

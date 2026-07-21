@@ -1,8 +1,8 @@
 import { createMemo, createResource, createSignal, type Resource } from "solid-js";
 import { isServer } from "solid-js/web";
-import { api } from "@/lib/api/client";
 import { subscribeToEvents } from "@/lib/api/realtime";
 import type { NoteMetadata } from "@/lib/api/types";
+import { transport } from "@/lib/transport";
 
 /**
  * Notes-list state for the explorer.
@@ -79,7 +79,7 @@ export type NotesStore = {
 export function createNotesStore(): NotesStore {
   const [resource] = createResource(
     () => (!isServer && enabled() ? refetchTrigger() : null),
-    () => api.notes.list({ include_deleted: true }),
+    () => transport.notes.list({ include_deleted: true }),
   );
 
   // Short-circuit on SSR — reading an unresolved resource throws via
@@ -130,7 +130,7 @@ export function enableNotesOnClient(): void {
  * Apply an optimistic metadata patch to a single note — instant, local, no
  * network. Use for metadata edits (frontmatter, structure, path) that should
  * persist in the background without re-fetching the whole list or re-rendering
- * the tree. The caller still persists via `api.notes.updateMetadata` and can
+ * the tree. The caller still persists via `transport.notes.updateMetadata` and can
  * `refetchNotes()` to reconcile on failure.
  */
 export function applyNoteMetadata(noteId: string, patch: Partial<NoteMetadata>): void {

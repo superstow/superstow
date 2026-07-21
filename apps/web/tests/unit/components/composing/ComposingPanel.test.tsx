@@ -93,7 +93,7 @@ describe("ComposingPanel", () => {
   it("reflects the frontmatter wrapper format in the toolbar and persists a toggle", async () => {
     const id = await freshComposer();
     await api.notes.updateMetadata(id, { frontmatter: { wrapper_format: "markdown" } });
-    const patchSpy = vi.spyOn(api.notes, "updateMetadata");
+    const patchSpy = vi.spyOn(transport.notes, "updateMetadata");
     renderAt(`/composing/${id}`, () => <ComposingPanel noteId={id} />);
 
     await waitFor(
@@ -116,9 +116,9 @@ describe("ComposingPanel", () => {
     );
 
     // Spy AFTER the initial load so we only capture post-swap traffic.
-    const listSpy = vi.spyOn(api.notes, "list");
+    const listSpy = vi.spyOn(transport.notes, "list");
     const readSpy = vi.spyOn(transport.notes, "readComposerBody");
-    const patchSpy = vi.spyOn(api.notes, "updateMetadata");
+    const patchSpy = vi.spyOn(transport.notes, "updateMetadata");
 
     fireEvent.click(screen.getByTestId("composer-format-json"));
 

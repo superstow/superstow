@@ -2,11 +2,11 @@ import { createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Eyebrow } from "@/components/primitives/Eyebrow";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { NoteMetadata } from "@/lib/api/types";
 import { composerDisplayName } from "@/lib/notes/display-name";
 import { refetchNotes } from "@/lib/notes/store";
+import { transport } from "@/lib/transport";
 
 type Props = {
   meta: NoteMetadata;
@@ -33,7 +33,7 @@ export function TrashedComposerCard(props: Props) {
     setError(null);
     setInFlight(true);
     try {
-      await api.notes.restore(props.meta.note_id);
+      await transport.notes.restore(props.meta.note_id);
       refetchNotes();
     } catch (err) {
       setError(messageFor(err, "Couldn't restore this composer."));

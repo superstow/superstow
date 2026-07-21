@@ -1,9 +1,9 @@
 import { A } from "@solidjs/router";
 import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { Badge } from "@/components/primitives/Badge";
-import { api } from "@/lib/api/client";
 import { subscribeToEvents } from "@/lib/api/realtime";
 import type { Proposal } from "@/lib/api/types";
+import { transport } from "@/lib/transport";
 
 /**
  * Sidebar row that surfaces the pending-review count and a secondary
@@ -44,7 +44,7 @@ export function PendingProposalsRow() {
 
   async function fetchProposals() {
     try {
-      setProposals(await api.proposals.list("pending"));
+      setProposals(await transport.proposals.list("pending"));
     } catch (err) {
       console.warn("[mondview] pending proposals list failed", err);
     }

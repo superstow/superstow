@@ -11,7 +11,6 @@ import {
 } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Frontmatter } from "@/lib/api/types";
 import { diffInline } from "@/lib/diff/inline";
@@ -87,7 +86,7 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
   let items: ReadonlyArray<DecryptedProposal>;
   try {
     const [proposals, pairings] = await Promise.all([
-      api.proposals.list("pending"),
+      transport.proposals.list("pending"),
       transport.pairings.list(),
     ]);
     items = projectProposals(proposals, pairings);
@@ -439,7 +438,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           // don't let a dismiss failure bubble — re-running the merge would fold
           // the content in twice (and 409 on the stale snapshot). On failure the
           // proposal stays pending in the queue for a manual discard.
-          await api.proposals.dismiss(proposalId).catch(() => {});
+          await transport.proposals.dismiss(proposalId).catch(() => {});
           refetchNotes();
         }
       : async () => {
@@ -466,7 +465,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   }
 
   function onDiscard(): void {
-    void resolveWith(() => api.proposals.dismiss(proposalId)).catch((err) => {
+    void resolveWith(() => transport.proposals.dismiss(proposalId)).catch((err) => {
       setError(err instanceof ApiErrorResponse ? err.message : "Couldn't discard the proposal.");
     });
   }

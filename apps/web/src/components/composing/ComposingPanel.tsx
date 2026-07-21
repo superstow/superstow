@@ -13,7 +13,6 @@ import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Card } from "@/components/primitives/Card";
 import { readProfileDefaults } from "@/lib/account/composer-defaults";
-import { api } from "@/lib/api/client";
 import type { Frontmatter, NoteMetadata } from "@/lib/api/types";
 import type { EnvelopeErrorCode } from "@/lib/crypto";
 import { jsonToBody } from "@/lib/editor/composer-serialise";
@@ -179,7 +178,7 @@ export function ComposingPanel(props: Props) {
     const m = readyMeta();
     if (!m) return;
     applyNoteMetadata(m.note_id, { frontmatter: nextFm });
-    void api.notes
+    void transport.notes
       .updateMetadata(m.note_id, { frontmatter: nextFm })
       .catch(() => clearNoteOverlay(m.note_id));
   }
@@ -229,7 +228,7 @@ export function ComposingPanel(props: Props) {
     const nextPath = nextLeaf ? (parent ? `${parent}/${nextLeaf}` : nextLeaf) : null;
     if (validatePath(nextPath).length > 0) return;
     applyNoteMetadata(m.note_id, { path: nextPath });
-    void api.notes
+    void transport.notes
       .updateMetadata(m.note_id, { path: nextPath })
       .catch(() => clearNoteOverlay(m.note_id));
   }

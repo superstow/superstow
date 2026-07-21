@@ -3,7 +3,6 @@ import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Input } from "@/components/primitives/Input";
 import { readDefaultType, writeDefaultType } from "@/lib/account/notes-defaults";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import {
   createTypeRegistry,
@@ -13,8 +12,7 @@ import {
 } from "@/lib/notes/registry";
 import type { FrontmatterFieldKind, FrontmatterSchema } from "@/lib/notes/schemas";
 import { refetchNotes } from "@/lib/notes/store";
-
-const EMPTY_SNAPSHOT = { ciphertext: "", nonce: "", associated_data: "", op_count: 0 } as const;
+import { transport } from "@/lib/transport";
 
 const FIELD_KINDS: ReadonlyArray<{ kind: FrontmatterFieldKind; label: string }> = [
   { kind: "text", label: "string" },
@@ -66,14 +64,14 @@ export function NoteTypesCard() {
     try {
       let noteId = input.existingNoteId;
       if (!noteId) {
-        const created = await api.notes.create({
-          type: "note-type",
-          initial_snapshot: { ...EMPTY_SNAPSHOT },
-          initial_ops: [],
-        });
+        // A `note-type` note carries its payload in frontmatter and keeps an
+        // empty body forever, so it is created as an unsealed keyless
+        // placeholder (`body: null`) — never a sealed empty body, which would
+        // require the vault to be unlocked and change the on-wire shape.
+        const created = await transport.notes.createNote({ type: "note-type", body: null });
         noteId = created.note_id;
       }
-      await api.notes.updateMetadata(noteId, { type: "note-type", frontmatter });
+      await transport.notes.updateMetadata(noteId, { type: "note-type", frontmatter });
       refetchNotes();
       setEditor({ mode: "closed" });
     } catch (err) {
@@ -84,7 +82,7 @@ export function NoteTypesCard() {
   async function deleteType(noteId: string) {
     setError(null);
     try {
-      await api.notes.delete(noteId);
+      await transport.notes.delete(noteId);
       refetchNotes();
     } catch (err) {
       setError(messageFor(err, "Couldn't delete the type."));

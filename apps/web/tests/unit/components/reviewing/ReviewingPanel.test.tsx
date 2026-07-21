@@ -521,8 +521,8 @@ describe("ReviewingPanel — side by side", () => {
   });
 
   it("Supersede accepts, sets supersedes on the new note, and marks the old superseded", async () => {
-    const { api } = await import("@/lib/api/client");
-    const updateSpy = vi.spyOn(api.notes, "updateMetadata");
+    const { transport } = await import("@/lib/transport");
+    const updateSpy = vi.spyOn(transport.notes, "updateMetadata");
     const dialog = await openSideBySide();
     fireEvent.click(within(dialog).getByRole("button", { name: /Supersede the existing note/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: /^Accept$/ }));
@@ -544,9 +544,9 @@ describe("ReviewingPanel — side by side", () => {
   });
 
   it("Supersede that fails after accept reports it honestly and leaves the card resolved", async () => {
-    const { api } = await import("@/lib/api/client");
+    const { transport } = await import("@/lib/transport");
     // Accept succeeds; the follow-up metadata write fails.
-    vi.spyOn(api.notes, "updateMetadata").mockRejectedValue(
+    vi.spyOn(transport.notes, "updateMetadata").mockRejectedValue(
       new ApiErrorResponse(500, { code: "server_error", message: "boom" }),
     );
     const dialog = await openSideBySide();

@@ -16,7 +16,6 @@ import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Frontmatter, NoteType } from "@/lib/api/types";
 import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/crypto";
@@ -156,7 +155,7 @@ export function NoteReadView(props: Props) {
   // the write-through runs in the background, and a failure reconciles.
   function saveMetadata(next: { type: NoteType; frontmatter: Frontmatter }) {
     applyNoteMetadata(props.noteId, { type: next.type, frontmatter: next.frontmatter });
-    void api.notes
+    void transport.notes
       .updateMetadata(props.noteId, { type: next.type, frontmatter: next.frontmatter })
       .catch(() => clearNoteOverlay(props.noteId));
   }
@@ -176,7 +175,7 @@ export function NoteReadView(props: Props) {
     const nextPath = nextLeaf ? (parent ? `${parent}/${nextLeaf}` : nextLeaf) : null;
     if (validatePath(nextPath).length > 0) return;
     applyNoteMetadata(props.noteId, { path: nextPath });
-    void api.notes
+    void transport.notes
       .updateMetadata(props.noteId, { path: nextPath })
       .catch(() => clearNoteOverlay(props.noteId));
   }
@@ -261,7 +260,7 @@ export function NoteReadView(props: Props) {
                     // section structure every time; persisting it must not
                     // refetch the list or re-render the tree on each save.
                     applyNoteMetadata(props.noteId, { structure: next });
-                    void api.notes
+                    void transport.notes
                       .updateMetadata(props.noteId, { structure: next })
                       .catch(() => clearNoteOverlay(props.noteId));
                   }}

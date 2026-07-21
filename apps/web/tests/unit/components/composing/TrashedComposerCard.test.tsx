@@ -1,9 +1,9 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TrashedComposerCard } from "@/components/composing/TrashedComposerCard";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { NoteMetadata } from "@/lib/api/types";
+import { transport } from "@/lib/transport";
 
 function makeMeta(overrides: Partial<NoteMetadata> = {}): NoteMetadata {
   return {
@@ -25,7 +25,9 @@ describe("TrashedComposerCard", () => {
   let restoreSpy: any;
 
   beforeEach(() => {
-    restoreSpy = vi.spyOn(api.notes, "restore").mockResolvedValue(makeMeta({ deleted_at: null }));
+    restoreSpy = vi
+      .spyOn(transport.notes, "restore")
+      .mockResolvedValue(makeMeta({ deleted_at: null }));
   });
 
   afterEach(() => {
@@ -45,7 +47,7 @@ describe("TrashedComposerCard", () => {
     expect(screen.getAllByText("Composer 1234").length).toBeGreaterThan(0);
   });
 
-  it("clicking Restore calls api.notes.restore with the note id", async () => {
+  it("clicking Restore calls transport.notes.restore with the note id", async () => {
     render(() => <TrashedComposerCard meta={makeMeta()} />);
     fireEvent.click(screen.getByTestId("trashed-composer-restore"));
     await waitFor(() => expect(restoreSpy).toHaveBeenCalledWith("composer-trashed"));

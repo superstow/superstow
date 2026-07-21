@@ -14,7 +14,6 @@ import { createStore } from "solid-js/store";
 import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { subscribeToEvents } from "@/lib/api/realtime";
 import type { ConflictDetails, ProposalStatus } from "@/lib/api/types";
@@ -91,7 +90,7 @@ async function loadProposals(args: {
 }): Promise<LoadResult> {
   try {
     const [proposals, pairings] = await Promise.all([
-      api.proposals.list(args.status as "pending" | "resolved"),
+      transport.proposals.list(args.status as "pending" | "resolved"),
       transport.pairings.list(),
     ]);
     return projectProposals(proposals, pairings);
@@ -258,7 +257,7 @@ export function ReviewingPanel(props: Props) {
   async function undoAction(proposalId: string): Promise<void> {
     setBusy(proposalId, true);
     try {
-      await api.proposals.undo(proposalId);
+      await transport.proposals.undo(proposalId);
       await refetch();
       setHidden(proposalId, false);
     } catch (err) {
@@ -289,7 +288,7 @@ export function ReviewingPanel(props: Props) {
   }
 
   function onDiscard(proposalId: string) {
-    void runActionWithUndo(proposalId, "Discarded.", () => api.proposals.dismiss(proposalId));
+    void runActionWithUndo(proposalId, "Discarded.", () => transport.proposals.dismiss(proposalId));
   }
 
   // Edit first opens the proposal in the editor review-mode route, where an
@@ -379,14 +378,14 @@ export function ReviewingPanel(props: Props) {
     // Phase 2: link the supersede. The proposal is accepted; never restore the
     // card from here — let the refetch reconcile.
     try {
-      const all = await api.notes.list();
+      const all = await transport.notes.list();
       const newNote = all.find((n) => n.note_id === newId);
       const existing = all.find((n) => n.note_id === existingId);
-      await api.notes.updateMetadata(newId, {
+      await transport.notes.updateMetadata(newId, {
         frontmatter: { ...(newNote?.frontmatter ?? {}), supersedes: existingId },
       });
       if (existing) {
-        await api.notes.updateMetadata(existingId, {
+        await transport.notes.updateMetadata(existingId, {
           frontmatter: { ...existing.frontmatter, status: "superseded" },
         });
         toasts.push({
@@ -510,7 +509,7 @@ export function ReviewingPanel(props: Props) {
   /**
    * Bulk discard: hide all selected cards optimistically, fire the
    * dismiss calls in parallel, push one combined toast whose Undo
-   * runs api.proposals.undo for each. Errors per-id surface as
+   * runs transport.proposals.undo for each. Errors per-id surface as
    * individual danger toasts after the parallel settles.
    */
   async function bulkDiscard(): Promise<void> {
@@ -522,7 +521,7 @@ export function ReviewingPanel(props: Props) {
       setBusy(id, true);
       setHidden(id, true);
     }
-    const results = await Promise.allSettled(ids.map((id) => api.proposals.dismiss(id)));
+    const results = await Promise.allSettled(ids.map((id) => transport.proposals.dismiss(id)));
     const succeeded: string[] = [];
     results.forEach((r, idx) => {
       const id = ids[idx]!;
@@ -713,7 +712,7 @@ export function ReviewingPanel(props: Props) {
 
   async function bulkUndo(ids: ReadonlyArray<string>): Promise<void> {
     setBulkBusy(true);
-    const results = await Promise.allSettled(ids.map((id) => api.proposals.undo(id)));
+    const results = await Promise.allSettled(ids.map((id) => transport.proposals.undo(id)));
     await refetch();
     // Clear `hidden` regardless of outcome — a failed undo leaves the
     // proposal stuck server-side as discarded, but stranding the card

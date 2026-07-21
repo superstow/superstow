@@ -20,7 +20,6 @@ import { TreeIndent } from "@/components/primitives/TreeIndent";
 import { TypeGroup } from "@/components/primitives/TypeGroup";
 import { Wordmark } from "@/components/primitives/Wordmark";
 import { resolveDefaultType } from "@/lib/account/notes-defaults";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { subscribeToEvents } from "@/lib/api/realtime";
 import type { NoteMetadata, NoteType } from "@/lib/api/types";
@@ -121,7 +120,7 @@ export function Sidebar(props: Props) {
 
   async function fetchPending() {
     try {
-      const list = await api.proposals.list("pending");
+      const list = await transport.proposals.list("pending");
       setPendingCount(list.length);
     } catch {
       // non-fatal; count stays at previous value
@@ -150,7 +149,7 @@ export function Sidebar(props: Props) {
     if (!q.trim()) return;
     setSearching(true);
     const timer = setTimeout(() => {
-      api.notes
+      transport.notes
         .search(q)
         .then((r) => setSearchResults(r))
         .catch(() => setSearchResults([]))
@@ -345,7 +344,7 @@ export function Sidebar(props: Props) {
       const frontmatter = schema
         ? applyTypeChange(note.frontmatter, schema).frontmatter
         : note.frontmatter;
-      await api.notes.updateMetadata(noteId, { type: nextType, frontmatter });
+      await transport.notes.updateMetadata(noteId, { type: nextType, frontmatter });
       refetchNotes();
       navigate(nextType === "composer" ? `/composing/${noteId}` : `/notes/${noteId}`);
     } catch (err) {
@@ -443,7 +442,7 @@ export function Sidebar(props: Props) {
         setMutationError(errors[0]?.reason ?? null);
         return;
       }
-      await api.notes.updateMetadata(target.noteId, { path });
+      await transport.notes.updateMetadata(target.noteId, { path });
       refetchNotes();
     } catch (err) {
       setMutationError(messageFor(err, "Rename failed."));
@@ -467,7 +466,7 @@ export function Sidebar(props: Props) {
     }
     applyNoteMetadata(noteId, { path: next });
     try {
-      await api.notes.updateMetadata(noteId, { path: next });
+      await transport.notes.updateMetadata(noteId, { path: next });
       // No refetchNotes on success — the overlay is authoritative and the
       // realtime reconcile handles other tabs. Keeps the move flash-free.
     } catch (err) {
@@ -616,7 +615,7 @@ export function Sidebar(props: Props) {
   async function commitDelete(noteId: string) {
     setMutationError(null);
     try {
-      await api.notes.delete(noteId);
+      await transport.notes.delete(noteId);
       refetchNotes();
     } catch (err) {
       setMutationError(messageFor(err, "Delete failed."));
@@ -669,9 +668,9 @@ export function Sidebar(props: Props) {
       // still live) restores into that folder unchanged.
       const note = store.allNotes().find((n) => n.note_id === noteId);
       const unfile = note?.path != null && ancestorFolderTrashed(note.path);
-      await api.notes.restore(noteId);
+      await transport.notes.restore(noteId);
       if (unfile && note?.path) {
-        await api.notes.updateMetadata(noteId, { path: leafName(note.path) });
+        await transport.notes.updateMetadata(noteId, { path: leafName(note.path) });
       }
       refetchNotes();
     } catch (err) {
@@ -682,7 +681,7 @@ export function Sidebar(props: Props) {
   async function purgeTrashNote(noteId: string) {
     setMutationError(null);
     try {
-      await api.notes.purge(noteId);
+      await transport.notes.purge(noteId);
       refetchNotes();
     } catch (err) {
       setMutationError(messageFor(err, "Delete permanently failed."));
@@ -716,7 +715,7 @@ export function Sidebar(props: Props) {
       const items = folderTree().trash;
       for (const item of items) {
         if (item.kind === "note") {
-          await api.notes.purge(item.note_id);
+          await transport.notes.purge(item.note_id);
         } else {
           await transport.folders.dirs.purge(item.path);
         }
