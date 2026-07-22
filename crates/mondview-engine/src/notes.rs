@@ -27,6 +27,27 @@ use crate::input::{NoteCreateInput, NoteMetadataPatchInput, NotePatchInput, Note
 use crate::ops::{build_op_rows, OpProvenance};
 use crate::{now_iso, validation, Engine};
 
+/// Frontmatter keys whose value is a single note id. Mirrors the db layer's
+/// reverse-lookup `SCALAR_REF_KEYS`; the `related` array is walked alongside.
+const OUTBOUND_REF_KEYS: [&str; 3] = ["project", "parent", "supersedes"];
+
+/// How a note is related to the one asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelationKind {
+    /// The subject note points at this one via a frontmatter ref.
+    Links,
+    /// This note points at the subject.
+    Backlinks,
+}
+
+/// A related note plus which direction the edge runs. A read model over
+/// `NoteRow` — adapters project their own brief/wire shape.
+#[derive(Debug, Clone)]
+pub struct RelatedNote {
+    pub note: NoteRow,
+    pub relation: RelationKind,
+}
+
 impl Engine {
     /// Create a note with its initial head snapshot and any initial ops, in one
     /// transaction. Emits **no** event (a fresh note has no subscribers to
@@ -406,5 +427,269 @@ impl Engine {
                 .await?
                 .map(|s| s.snapshot_id),
         )
+    }
+
+    /// Notes related to `note_id` through plaintext frontmatter refs: `Links`
+    /// (the subject's own outbound refs, resolved) and `Backlinks` (notes
+    /// pointing at it). There is no body-derived or semantic graph here.
+    ///
+    /// `limit` is taken already resolved — its default and ceiling are transport
+    /// policy, like `search_notes`. It bounds the backlinks query in SQL and
+    /// then caps the combined result.
+    ///
+    /// Ported verbatim, INCLUDING a known wart: links are collected unbounded
+    /// and the cap is applied to the concatenation at the end, so a subject with
+    /// many outbound refs can crowd its backlinks out entirely. Fixing that
+    /// changes results, so it is deliberately left for its own commit.
+    ///
+    /// A subject note that is missing, unparseable, or another account's simply
+    /// contributes no links — never an error.
+    pub async fn related_notes(
+        &self,
+        account_id: &str,
+        note_id: &str,
+        include_links: bool,
+        include_backlinks: bool,
+        limit: i64,
+    ) -> EngineResult<Vec<RelatedNote>> {
+        let mut related: Vec<RelatedNote> = Vec::new();
+
+        if include_links {
+            let subject = notes::get_by_ids_for_account(&self.db, &[note_id], account_id).await?;
+            if let Some(row) = subject.first() {
+                // A malformed frontmatter yields no links rather than failing
+                // the whole read.
+                if let Ok(fm) = serde_json::from_str::<Value>(&row.frontmatter) {
+                    let mut ids: Vec<String> = Vec::new();
+                    for key in OUTBOUND_REF_KEYS {
+                        if let Some(id) = fm.get(key).and_then(|v| v.as_str()) {
+                            ids.push(id.to_string());
+                        }
+                    }
+                    if let Some(arr) = fm.get("related").and_then(|v| v.as_array()) {
+                        ids.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_string)));
+                    }
+                    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+                    if !refs.is_empty() {
+                        for note in
+                            notes::get_by_ids_for_account(&self.db, &refs, account_id).await?
+                        {
+                            related.push(RelatedNote {
+                                note,
+                                relation: RelationKind::Links,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        if include_backlinks {
+            // Bounded in SQL so a heavily-referenced note doesn't load its whole
+            // backlink set just to truncate it.
+            let filter = NoteFilter {
+                referenced_by: Some(note_id),
+                limit: Some(limit),
+                ..Default::default()
+            };
+            for note in notes::list_filtered(&self.db, account_id, &filter).await? {
+                related.push(RelatedNote {
+                    note,
+                    relation: RelationKind::Backlinks,
+                });
+            }
+        }
+
+        related.truncate(limit.max(0) as usize);
+        Ok(related)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mondview_core::new_note_id;
+    use mondview_db::{
+        accounts::{self, AccountRow},
+        pool::test_pool,
+        AccountStatus, NoteType,
+    };
+
+    const ACCOUNT: &str = "ACRN-RELATED-TEST-0001";
+    const NOW: &str = "2026-07-21T10:00:00Z";
+
+    async fn fixture() -> Engine {
+        let engine = Engine::without_sink(test_pool().await);
+        accounts::insert(
+            engine.db(),
+            &AccountRow {
+                account_id: ACCOUNT.into(),
+                passphrase_hash: "h".into(),
+                kdf_params: "{}".into(),
+                status: AccountStatus::Active,
+                paid_through_at: None,
+                last_login_at: None,
+                polar_customer_id: None,
+                created_at: NOW.into(),
+            },
+        )
+        .await
+        .unwrap();
+        engine
+    }
+
+    async fn add_note(engine: &Engine, id: &str, frontmatter: &str) {
+        notes::insert(
+            engine.db(),
+            &NoteRow {
+                note_id: id.into(),
+                account_id: ACCOUNT.into(),
+                note_type: NoteType::capture(),
+                title_ciphertext: String::new(),
+                path: Some("captures/x".into()),
+                frontmatter: frontmatter.into(),
+                structure: None,
+                created_at: NOW.into(),
+                updated_at: NOW.into(),
+                deleted_at: None,
+                origin_pairing_id: None,
+                origin_model: None,
+                origin_prompt_hint: None,
+                origin_session_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn resolves_outbound_refs_and_backlinks() {
+        let engine = fixture().await;
+        let subject = new_note_id();
+        let project = new_note_id();
+        let sibling = new_note_id();
+        add_note(&engine, &project, "{}").await;
+        add_note(&engine, &subject, &format!(r#"{{"project":"{project}"}}"#)).await;
+        // `sibling` points AT the subject -> a backlink.
+        add_note(&engine, &sibling, &format!(r#"{{"parent":"{subject}"}}"#)).await;
+
+        let out = engine
+            .related_notes(ACCOUNT, &subject, true, true, 10)
+            .await
+            .unwrap();
+        let links: Vec<&RelatedNote> = out
+            .iter()
+            .filter(|r| r.relation == RelationKind::Links)
+            .collect();
+        let backlinks: Vec<&RelatedNote> = out
+            .iter()
+            .filter(|r| r.relation == RelationKind::Backlinks)
+            .collect();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].note.note_id, project);
+        assert_eq!(backlinks.len(), 1);
+        assert_eq!(backlinks[0].note.note_id, sibling);
+    }
+
+    #[tokio::test]
+    async fn each_direction_can_be_excluded() {
+        let engine = fixture().await;
+        let subject = new_note_id();
+        let project = new_note_id();
+        add_note(&engine, &project, "{}").await;
+        add_note(&engine, &subject, &format!(r#"{{"project":"{project}"}}"#)).await;
+
+        let links_only = engine
+            .related_notes(ACCOUNT, &subject, true, false, 10)
+            .await
+            .unwrap();
+        assert!(links_only.iter().all(|r| r.relation == RelationKind::Links));
+
+        let backlinks_only = engine
+            .related_notes(ACCOUNT, &subject, false, true, 10)
+            .await
+            .unwrap();
+        assert!(backlinks_only
+            .iter()
+            .all(|r| r.relation == RelationKind::Backlinks));
+    }
+
+    #[tokio::test]
+    async fn a_malformed_frontmatter_yields_no_links_not_an_error() {
+        let engine = fixture().await;
+        let subject = new_note_id();
+        add_note(&engine, &subject, "{not json").await;
+        let out = engine
+            .related_notes(ACCOUNT, &subject, true, true, 10)
+            .await
+            .unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_missing_or_foreign_subject_contributes_no_links() {
+        let engine = fixture().await;
+        let out = engine
+            .related_notes(ACCOUNT, "note_does_not_exist", true, true, 10)
+            .await
+            .unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_limit_caps_the_combined_result() {
+        // Preserved wart: links are collected unbounded and the cap is applied
+        // to the concatenation, so links can crowd backlinks out. Pinning the
+        // current behaviour so the fix commit is a visible, deliberate change.
+        let engine = fixture().await;
+        let subject = new_note_id();
+        let a = new_note_id();
+        let b = new_note_id();
+        let backlinker = new_note_id();
+        add_note(&engine, &a, "{}").await;
+        add_note(&engine, &b, "{}").await;
+        add_note(
+            &engine,
+            &subject,
+            &format!(r#"{{"related":["{a}","{b}"]}}"#),
+        )
+        .await;
+        add_note(
+            &engine,
+            &backlinker,
+            &format!(r#"{{"parent":"{subject}"}}"#),
+        )
+        .await;
+
+        let out = engine
+            .related_notes(ACCOUNT, &subject, true, true, 2)
+            .await
+            .unwrap();
+        assert_eq!(out.len(), 2);
+        // Both survivors are links; the backlink was truncated away.
+        assert!(out.iter().all(|r| r.relation == RelationKind::Links));
+    }
+
+    #[tokio::test]
+    async fn vault_summary_counts_live_notes_and_reports_freshness() {
+        let engine = fixture().await;
+        let empty = engine.vault_summary(ACCOUNT).await.unwrap();
+        assert_eq!(empty.total_notes, 0);
+        assert_eq!(empty.pending_proposals, 0);
+        assert!(empty.last_modified_at.is_none());
+        // No vectors and nothing queued.
+        assert_eq!(empty.embedding_status, crate::EmbeddingStatus::Unavailable);
+        assert_eq!(empty.vault_created_at, NOW);
+
+        add_note(&engine, &new_note_id(), "{}").await;
+        let one = engine.vault_summary(ACCOUNT).await.unwrap();
+        assert_eq!(one.total_notes, 1);
+        assert_eq!(one.last_modified_at.as_deref(), Some(NOW));
+    }
+
+    #[tokio::test]
+    async fn vault_summary_rejects_an_unknown_account() {
+        let engine = fixture().await;
+        assert!(engine.vault_summary("ACRN-NOPE-0000").await.is_err());
     }
 }

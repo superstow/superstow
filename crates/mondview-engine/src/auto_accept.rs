@@ -33,6 +33,23 @@ use crate::Engine;
 /// unset.
 pub const DEFAULT_AUTO_ACCEPT_HOURLY_CAP: i64 = 240;
 
+/// The caller's schema verdict for a proposal.
+///
+/// Validating frontmatter needs the proposal body and the account's type
+/// registry, which live in the adapter — so the verdict arrives as a parameter
+/// rather than being computed here. That split is **deliberate and permanent**,
+/// not a placeholder: the engine owns what needs the database (folder trust,
+/// the rolling budget), the caller owns what needs the body and the registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaVerdict {
+    /// No hard violation — clean, warnings-only, or not schema-validated at all
+    /// (edits are not validated, so they always arrive as `Clean`).
+    Clean,
+    /// A hard violation. Never auto-accepted: the proposal falls back to the
+    /// review queue so the user resolves it in triage.
+    HardIssue,
+}
+
 /// The materialisation an auto-accept commits, sealed by the caller.
 pub enum AutoAcceptCommit {
     /// Edit an existing note: the accepted ops (stamped with the proposal's
@@ -157,9 +174,8 @@ impl Engine {
     ///
     /// `path` is the destination the trust decision anchors to (the target
     /// note's path for an edit, the proposed path for a new note). `None` means
-    /// unfiled, which is never trusted. `has_hard_schema_issue` is the caller's
-    /// schema verdict — validation needs the proposal body, which is the
-    /// adapter's concern, so the verdict arrives as a parameter.
+    /// unfiled, which is never trusted. `schema` is the caller's verdict — see
+    /// [`SchemaVerdict`] for why validation stays with the adapter.
     ///
     /// Preserved from the MCP adapter verbatim: the trust check runs
     /// unconditionally, the budget queries run **only** when the folder is
@@ -176,7 +192,7 @@ impl Engine {
         account_id: &str,
         pairing_id: &str,
         path: Option<&str>,
-        has_hard_schema_issue: bool,
+        schema: SchemaVerdict,
     ) -> EngineResult<bool> {
         let folder_trusted = folder_settings::is_path_trusted(&self.db, account_id, path).await?;
 
@@ -213,7 +229,7 @@ impl Engine {
             false
         };
 
-        Ok(folder_trusted && under_budget && !has_hard_schema_issue)
+        Ok(folder_trusted && under_budget && schema == SchemaVerdict::Clean)
     }
 }
 
@@ -443,7 +459,7 @@ mod tests {
         let (engine, account, pairing) = decision_fixture(None).await;
         // Nothing trusted yet.
         assert!(!engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
             .await
             .unwrap());
         // Unfiled is never trusted, even with trusted folders configured.
@@ -452,12 +468,12 @@ mod tests {
             .await
             .unwrap();
         assert!(!engine
-            .auto_accept_decision(&account, &pairing, None, false)
+            .auto_accept_decision(&account, &pairing, None, SchemaVerdict::Clean)
             .await
             .unwrap());
         // Trusted destination now passes.
         assert!(engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
             .await
             .unwrap());
     }
@@ -470,12 +486,17 @@ mod tests {
             .await
             .unwrap();
         assert!(engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
             .await
             .unwrap());
         // Same inputs, hard issue -> falls back to the review queue.
         assert!(!engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), true)
+            .auto_accept_decision(
+                &account,
+                &pairing,
+                Some("captures"),
+                SchemaVerdict::HardIssue
+            )
             .await
             .unwrap());
     }
@@ -489,7 +510,7 @@ mod tests {
             .await
             .unwrap();
         assert!(engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
             .await
             .unwrap());
 
@@ -525,7 +546,7 @@ mod tests {
         .unwrap();
 
         assert!(!engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
             .await
             .unwrap());
     }
@@ -540,7 +561,7 @@ mod tests {
             .await
             .unwrap();
         assert!(engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
             .await
             .unwrap());
     }
@@ -556,7 +577,12 @@ mod tests {
             .await
             .unwrap();
         assert!(!engine
-            .auto_accept_decision(&account, "pair-not-mine", Some("captures"), false)
+            .auto_accept_decision(
+                &account,
+                "pair-not-mine",
+                Some("captures"),
+                SchemaVerdict::Clean
+            )
             .await
             .unwrap());
     }
@@ -571,7 +597,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
             .await
             .unwrap());
     }
@@ -620,7 +646,7 @@ mod tests {
 
         // Cap is 1 and one auto-accept exists, but it is outside the hour.
         assert!(engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
             .await
             .unwrap());
     }

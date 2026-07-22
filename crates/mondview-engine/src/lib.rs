@@ -29,8 +29,9 @@ pub mod ops;
 pub mod pairings;
 pub mod proposals;
 pub mod validation;
+pub mod vault;
 
-pub use auto_accept::{AutoAcceptCommit, DEFAULT_AUTO_ACCEPT_HOURLY_CAP};
+pub use auto_accept::{AutoAcceptCommit, SchemaVerdict, DEFAULT_AUTO_ACCEPT_HOURLY_CAP};
 pub use error::{EngineError, EngineResult};
 pub use events::{EventSink, FnEventSink, NullEventSink};
 pub use input::{
@@ -38,8 +39,10 @@ pub use input::{
     NoteMetadataPatchInput, NotePatchInput, NoteQuery, PatchSnapshotInput, ProposalAcceptInput,
     SignupInput,
 };
+pub use notes::{RelatedNote, RelationKind};
 pub use ops::{build_op_rows, OpInput, OpProvenance, OwnedOpProvenance};
 pub use proposals::{ProposalStatusFilter, ProposalWithTarget};
+pub use vault::{EmbeddingStatus, VaultSummary};
 
 /// How many events per account the durable ring buffer retains for WS replay.
 pub const EVENT_RING_CAPACITY: i64 = 1000;
