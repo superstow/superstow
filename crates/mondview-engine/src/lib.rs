@@ -36,8 +36,8 @@ pub use error::{EngineError, EngineResult};
 pub use events::{EventSink, FnEventSink, NullEventSink};
 pub use input::{
     InitialSnapshotInput, KdfParams, LoginInput, MaterializedSnapshotInput, NoteCreateInput,
-    NoteMetadataPatchInput, NotePatchInput, NoteQuery, PatchSnapshotInput, ProposalAcceptInput,
-    SignupInput,
+    NoteMetadataPatchInput, NotePatchInput, NoteQuery, PairingCreateInput, PatchSnapshotInput,
+    ProposalAcceptInput, SignupInput,
 };
 pub use notes::{RelatedNote, RelationKind};
 pub use ops::{build_op_rows, OpInput, OpProvenance, OwnedOpProvenance};

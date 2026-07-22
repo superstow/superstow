@@ -136,6 +136,16 @@ pub struct NoteMetadataPatchInput {
     pub structure: Option<Option<Value>>,
 }
 
+/// Create an MCP pairing. The wrapped key and the pairing key are minted by the
+/// client (the browser wraps the content key under a fresh random pairing key);
+/// the engine mints only the pairing id and the bearer token.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PairingCreateInput {
+    pub label: String,
+    pub wrapped_content_key: String,
+    pub pairing_key: String,
+}
+
 /// Composed, AND-ed filters for [`crate::Engine::query_notes`] — the engine's
 /// owned mirror of `mondview_db::notes::NoteFilter`.
 ///
