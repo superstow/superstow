@@ -27,4 +27,24 @@ impl Engine {
     ) -> EngineResult<bool> {
         Ok(folder_settings::delete(&self.db, account_id, folder_path).await?)
     }
+
+    /* ───────────────────────────── reads ───────────────────────────── */
+
+    /// Every folder setting for the account.
+    pub async fn list_folder_settings(
+        &self,
+        account_id: &str,
+    ) -> EngineResult<Vec<mondview_db::folder_settings::FolderSettingRow>> {
+        Ok(folder_settings::list_for_account(&self.db, account_id).await?)
+    }
+
+    /// Whether `path` sits under a trusted (auto-accept) folder. `None` path =
+    /// unfiled, which is never trusted.
+    pub async fn is_path_trusted(
+        &self,
+        account_id: &str,
+        path: Option<&str>,
+    ) -> EngineResult<bool> {
+        Ok(folder_settings::is_path_trusted(&self.db, account_id, path).await?)
+    }
 }

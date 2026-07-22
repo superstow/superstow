@@ -136,6 +136,41 @@ pub struct NoteMetadataPatchInput {
     pub structure: Option<Option<Value>>,
 }
 
+/// Composed, AND-ed filters for [`crate::Engine::query_notes`] — the engine's
+/// owned mirror of `mondview_db::notes::NoteFilter`.
+///
+/// The db filter borrows (`NoteFilter<'a>`), which would drag a lifetime — and a
+/// db type — into the engine's public API. Owning the strings keeps the seam
+/// self-contained: an adapter (today HTTP/MCP, tomorrow desktop IPC) builds one
+/// of these from its own request shape without borrowing from it. The engine
+/// converts to the borrowed db filter internally.
+///
+/// Every field defaults to "no constraint"; construct via
+/// `NoteQuery { project: Some(..), ..Default::default() }`.
+#[derive(Debug, Default, Clone)]
+pub struct NoteQuery {
+    /// Include soft-deleted notes (default false).
+    pub include_deleted: bool,
+    /// Exact match on the `type` column.
+    pub note_type: Option<String>,
+    /// Exact match on the routing-visible `frontmatter.project` value.
+    pub project: Option<String>,
+    /// Note path equals the prefix or sits under it as `prefix/...`.
+    pub path_prefix: Option<String>,
+    /// Exact match on `frontmatter.status`.
+    pub status: Option<String>,
+    /// Notes carrying ANY of these tags in `frontmatter.tags`.
+    pub tags: Vec<String>,
+    /// Reverse lookup: notes whose ref fields point at this note id.
+    pub referenced_by: Option<String>,
+    /// Sort column: `updated_at` (default) or `created_at`.
+    pub order_by: Option<String>,
+    /// `asc` or `desc` (default `desc`).
+    pub order_direction: Option<String>,
+    /// Cap on rows returned (omit for all).
+    pub limit: Option<i64>,
+}
+
 /// Deserializer for `Option<Option<T>>` that distinguishes "field absent" from
 /// "field explicitly null". Used with `#[serde(default)]`:
 ///

@@ -245,6 +245,33 @@ impl Engine {
 
         Ok((refreshed_account, session_row))
     }
+
+    /* ───────────────────────────── reads ───────────────────────────── */
+
+    /// The account row, or `None` if no such account.
+    pub async fn get_account(&self, account_id: &str) -> EngineResult<Option<AccountRow>> {
+        Ok(accounts::get_by_id(&self.db, account_id).await?)
+    }
+
+    /// Live sessions for the account.
+    pub async fn list_sessions(&self, account_id: &str) -> EngineResult<Vec<SessionRow>> {
+        Ok(sessions::list_for_account(&self.db, account_id).await?)
+    }
+
+    /// Resolve a bearer token to its session.
+    ///
+    /// The one read with no `account_id` parameter, deliberately: the bearer is
+    /// what *establishes* the account, so there is no scope to check against.
+    /// Callers must treat the returned `account_id` as the authenticated
+    /// identity for everything that follows.
+    pub async fn resolve_session(&self, bearer: &str) -> EngineResult<Option<SessionRow>> {
+        Ok(sessions::get_by_bearer(&self.db, bearer).await?)
+    }
+
+    /// Revoke one session. Returns `true` if a matching row was removed.
+    pub async fn delete_session(&self, account_id: &str, session_id: &str) -> EngineResult<bool> {
+        Ok(sessions::delete(&self.db, session_id, account_id).await?)
+    }
 }
 
 #[cfg(test)]

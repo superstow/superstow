@@ -18,6 +18,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 pub mod auth;
 pub mod auto_accept;
+pub mod embeddings;
 pub mod error;
 pub mod events;
 pub mod folder_settings;
@@ -25,6 +26,7 @@ pub mod folders;
 pub mod input;
 pub mod notes;
 pub mod ops;
+pub mod pairings;
 pub mod proposals;
 pub mod validation;
 
@@ -33,7 +35,8 @@ pub use error::{EngineError, EngineResult};
 pub use events::{EventSink, FnEventSink, NullEventSink};
 pub use input::{
     InitialSnapshotInput, KdfParams, LoginInput, MaterializedSnapshotInput, NoteCreateInput,
-    NoteMetadataPatchInput, NotePatchInput, PatchSnapshotInput, ProposalAcceptInput, SignupInput,
+    NoteMetadataPatchInput, NotePatchInput, NoteQuery, PatchSnapshotInput, ProposalAcceptInput,
+    SignupInput,
 };
 pub use ops::{build_op_rows, OpInput, OpProvenance, OwnedOpProvenance};
 

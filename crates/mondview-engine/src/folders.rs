@@ -92,4 +92,15 @@ impl Engine {
     pub async fn purge_folder(&self, account_id: &str, folder_path: &str) -> EngineResult<bool> {
         Ok(folders::purge(&self.db, account_id, folder_path).await?)
     }
+
+    /* ───────────────────────────── reads ───────────────────────────── */
+
+    /// Declared folders for the account.
+    pub async fn list_folders(
+        &self,
+        account_id: &str,
+        include_deleted: bool,
+    ) -> EngineResult<Vec<mondview_db::folders::FolderRow>> {
+        Ok(folders::list_for_account(&self.db, account_id, include_deleted).await?)
+    }
 }

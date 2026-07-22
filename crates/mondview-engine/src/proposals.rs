@@ -364,4 +364,36 @@ impl Engine {
         self.emit_committed(account_id, payload_str).await;
         Ok(updated)
     }
+
+    /* ───────────────────────────── reads ───────────────────────────── */
+
+    /// One proposal by id, or `None` when it doesn't exist or belongs to
+    /// another account.
+    pub async fn get_proposal(
+        &self,
+        account_id: &str,
+        proposal_id: &str,
+    ) -> EngineResult<Option<ProposalRow>> {
+        Ok(proposals::get_by_id(&self.db, proposal_id, account_id).await?)
+    }
+
+    /// Proposals for the account, optionally narrowed to one exact status.
+    /// Pass `None` for every status.
+    pub async fn list_proposals(
+        &self,
+        account_id: &str,
+        status: Option<ProposalStatus>,
+    ) -> EngineResult<Vec<ProposalRow>> {
+        Ok(proposals::list_for_account(&self.db, account_id, status).await?)
+    }
+
+    /// How many proposals this pairing has auto-accepted since `since`.
+    /// Pairing-scoped, not account-scoped: the cap is a property of the pairing.
+    pub async fn count_auto_accepted_since(
+        &self,
+        pairing_id: &str,
+        since: &str,
+    ) -> EngineResult<i64> {
+        Ok(proposals::count_auto_accepted_since(&self.db, pairing_id, since).await?)
+    }
 }

@@ -5,21 +5,25 @@
 //! Every write that touches more than one row runs in a single transaction
 //! ([`Engine::begin`]); the durable `events::insert` for an emitted event goes
 //! in that same transaction, and the live fan-out fires only after commit (via
-//! [`Engine::emit_committed`]). Reads (`list`/`search`/`get_snapshot`/
-//! `list_ops`) have no domain logic and stay in the transport adapters.
+//! [`Engine::emit_committed`]).
+//!
+//! Reads live here too. They return `mondview_db` row types verbatim — the
+//! engine defines no wire shapes, so each adapter projects rows into its own
+//! transport format. Reads are always account-scoped by the db layer; a row
+//! belonging to another account reads as absent, never as an error.
 
 use mondview_core::{new_note_id, new_snapshot_id};
 use mondview_db::{
     events,
-    notes::{self, MetadataPatch, NoteRow},
-    ops,
+    notes::{self, MetadataPatch, NoteFilter, NoteRow},
+    ops::{self, OpRow},
     snapshots::{self, SnapshotRow},
     DbError,
 };
 use serde_json::{json, Value};
 
 use crate::error::{EngineError, EngineResult};
-use crate::input::{NoteCreateInput, NoteMetadataPatchInput, NotePatchInput};
+use crate::input::{NoteCreateInput, NoteMetadataPatchInput, NotePatchInput, NoteQuery};
 use crate::ops::{build_op_rows, OpProvenance};
 use crate::{now_iso, validation, Engine};
 
@@ -289,5 +293,118 @@ impl Engine {
     /// Returns `true` if a matching row was removed.
     pub async fn purge_note(&self, account_id: &str, note_id: &str) -> EngineResult<bool> {
         Ok(notes::purge(&self.db, note_id, account_id).await?)
+    }
+
+    /* ───────────────────────────── reads ───────────────────────────── */
+
+    /// One note by id, or `None` when it doesn't exist or belongs to another
+    /// account.
+    ///
+    /// Returns soft-deleted (tombstoned) notes too — callers that need to
+    /// distinguish "missing" from "in the trash" branch on `deleted_at`
+    /// themselves. Collapsing the two here would cost the MCP adapter its
+    /// separate `note_not_found` / `note_deleted` agent-facing codes.
+    pub async fn get_note(&self, account_id: &str, note_id: &str) -> EngineResult<Option<NoteRow>> {
+        Ok(notes::get_by_id(&self.db, note_id, account_id).await?)
+    }
+
+    /// Every note for the account, newest-updated first.
+    pub async fn list_notes(
+        &self,
+        account_id: &str,
+        include_deleted: bool,
+    ) -> EngineResult<Vec<NoteRow>> {
+        Ok(notes::list_for_account(&self.db, account_id, include_deleted).await?)
+    }
+
+    /// Notes matching a composed filter. Takes the engine's owned [`NoteQuery`]
+    /// and converts to the db layer's borrowed filter internally.
+    pub async fn query_notes(
+        &self,
+        account_id: &str,
+        query: &NoteQuery,
+    ) -> EngineResult<Vec<NoteRow>> {
+        let filter = NoteFilter {
+            include_deleted: query.include_deleted,
+            note_type: query.note_type.as_deref(),
+            project: query.project.as_deref(),
+            path_prefix: query.path_prefix.as_deref(),
+            status: query.status.as_deref(),
+            tags: &query.tags,
+            referenced_by: query.referenced_by.as_deref(),
+            order_by: query.order_by.as_deref(),
+            order_direction: query.order_direction.as_deref(),
+            limit: query.limit,
+        };
+        Ok(notes::list_filtered(&self.db, account_id, &filter).await?)
+    }
+
+    /// Batch-fetch notes by id. Ids belonging to another account are silently
+    /// omitted, so the result may be shorter than `note_ids`.
+    pub async fn get_notes_by_ids(
+        &self,
+        account_id: &str,
+        note_ids: &[&str],
+    ) -> EngineResult<Vec<NoteRow>> {
+        Ok(notes::get_by_ids_for_account(&self.db, note_ids, account_id).await?)
+    }
+
+    /// Literal full-text search over routing-visible columns (paths, headings,
+    /// frontmatter) — bodies are ciphertext, so this is metadata search.
+    ///
+    /// `limit` is taken as already resolved: the default and ceiling are
+    /// transport policy, not domain policy, and the adapters genuinely differ
+    /// (the UI pages at 20/max 100; the agent tool defaults to 10/max 50 with
+    /// its own error code). Each adapter keeps its own clamp and query-length
+    /// rule; this method owns only the account-scoped read.
+    pub async fn search_notes(
+        &self,
+        account_id: &str,
+        query: &str,
+        limit: i64,
+    ) -> EngineResult<Vec<NoteRow>> {
+        Ok(notes::search(&self.db, account_id, query, limit).await?)
+    }
+
+    /// The head snapshot for a note, or `None` if it has none (or the note
+    /// belongs to another account).
+    pub async fn get_head_snapshot(
+        &self,
+        account_id: &str,
+        note_id: &str,
+    ) -> EngineResult<Option<SnapshotRow>> {
+        Ok(snapshots::get_latest_for_note(&self.db, note_id, account_id).await?)
+    }
+
+    /// Ops for a note strictly newer than `since`, ascending. Pass `""` for the
+    /// full history.
+    pub async fn list_ops_since(
+        &self,
+        account_id: &str,
+        note_id: &str,
+        since: &str,
+    ) -> EngineResult<Vec<OpRow>> {
+        Ok(ops::list_since(&self.db, note_id, account_id, since).await?)
+    }
+
+    /// The note's current head marker: the id of its most recent op, falling
+    /// back to its head snapshot id, or `None` for a note with neither.
+    ///
+    /// This is the optimistic-concurrency token an agent echoes back to prove
+    /// it read the current state. Both MCP call sites previously loaded the
+    /// entire op history just to take the last entry; this reads one row.
+    pub async fn note_head_marker(
+        &self,
+        account_id: &str,
+        note_id: &str,
+    ) -> EngineResult<Option<String>> {
+        if let Some(op) = ops::get_latest(&self.db, note_id, account_id).await? {
+            return Ok(Some(op.op_id));
+        }
+        Ok(
+            snapshots::get_latest_for_note(&self.db, note_id, account_id)
+                .await?
+                .map(|s| s.snapshot_id),
+        )
     }
 }

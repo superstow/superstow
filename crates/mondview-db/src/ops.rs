@@ -97,6 +97,35 @@ pub async fn list_since(
     Ok(rows)
 }
 
+/// Return the most recent op for `note_id`, or `None` if the note has none.
+/// Account-scoped via the same join as [`list_since`].
+///
+/// Tie-break mirrors [`crate::snapshots::get_latest_for_note`]: ops written in
+/// one batch share a `created_at`, so `rowid DESC` breaks the tie the same way
+/// the previous `list_since(.., "")` + `.last()` idiom did (which took the last
+/// row of the ascending scan) — same answer, one row instead of the whole
+/// history.
+pub async fn get_latest(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    note_id: &str,
+    account_id: &str,
+) -> Result<Option<OpRow>, DbError> {
+    let row = sqlx::query_as::<_, OpRow>(
+        "SELECT o.op_id, o.note_id, o.account_id, o.kind, o.payload_ciphertext, \
+                o.nonce, o.associated_data, o.created_at, \
+                o.pairing_id, o.model, o.prompt_hint, o.session_id \
+         FROM ops o \
+         JOIN notes n ON o.note_id = n.note_id \
+         WHERE o.note_id = ? AND n.account_id = ? \
+         ORDER BY o.created_at DESC, o.rowid DESC LIMIT 1",
+    )
+    .bind(note_id)
+    .bind(account_id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(row)
+}
+
 /// Delete ops for a note where `created_at` equals `at`. Used by proposal
 /// undo to reverse ops that were inserted when the proposal was accepted.
 /// Account-scoped (defence in depth). Returns the number of rows deleted.
@@ -159,6 +188,85 @@ mod tests {
             .unwrap();
         assert_eq!(after_1.len(), 2);
         assert_eq!(after_1[0].op_id, "op_2");
+    }
+
+    /// `get_latest` replaces the `list_since(.., "")` + `.last()` idiom the MCP
+    /// adapter used in two places. It must agree with it exactly — including
+    /// when a batch shares one `created_at`, which is the case the `rowid DESC`
+    /// tie-break exists for.
+    #[tokio::test]
+    async fn get_latest_matches_list_since_last() {
+        let pool = pool_with_two_accounts().await;
+        notes::insert(&pool, &notes::tests::note_sample("note_h", "ACRN-OWN"))
+            .await
+            .unwrap();
+
+        // No ops yet.
+        assert!(get_latest(&pool, "note_h", "ACRN-OWN")
+            .await
+            .unwrap()
+            .is_none());
+
+        // Distinct timestamps.
+        insert_batch(
+            &pool,
+            &[
+                op_sample("op_a", "note_h", "ACRN-OWN", "2026-05-23T01:00:00Z"),
+                op_sample("op_b", "note_h", "ACRN-OWN", "2026-05-23T02:00:00Z"),
+            ],
+        )
+        .await
+        .unwrap();
+        let via_list = list_since(&pool, "note_h", "ACRN-OWN", "").await.unwrap();
+        let latest = get_latest(&pool, "note_h", "ACRN-OWN")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.op_id, via_list.last().unwrap().op_id);
+        assert_eq!(latest.op_id, "op_b");
+
+        // Tie: three ops sharing one `created_at`, as a single accept batch
+        // writes them. Both idioms must pick the same row.
+        insert_batch(
+            &pool,
+            &[
+                op_sample("op_c", "note_h", "ACRN-OWN", "2026-05-23T03:00:00Z"),
+                op_sample("op_d", "note_h", "ACRN-OWN", "2026-05-23T03:00:00Z"),
+                op_sample("op_e", "note_h", "ACRN-OWN", "2026-05-23T03:00:00Z"),
+            ],
+        )
+        .await
+        .unwrap();
+        let via_list = list_since(&pool, "note_h", "ACRN-OWN", "").await.unwrap();
+        let latest = get_latest(&pool, "note_h", "ACRN-OWN")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.op_id, via_list.last().unwrap().op_id);
+    }
+
+    #[tokio::test]
+    async fn get_latest_is_account_scoped() {
+        let pool = pool_with_two_accounts().await;
+        notes::insert(&pool, &notes::tests::note_sample("note_s", "ACRN-OWN"))
+            .await
+            .unwrap();
+        insert_batch(
+            &pool,
+            &[op_sample(
+                "op_1",
+                "note_s",
+                "ACRN-OWN",
+                "2026-05-23T01:00:00Z",
+            )],
+        )
+        .await
+        .unwrap();
+        // The other account cannot read the op by guessing the note id.
+        assert!(get_latest(&pool, "note_s", "ACRN-OTHER")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
