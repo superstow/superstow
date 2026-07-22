@@ -10,7 +10,6 @@ use axum::{
     middleware::Next,
     response::Response,
 };
-use mondview_db::sessions;
 
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -70,7 +69,9 @@ pub async fn middleware(
     let token =
         extract_bearer(&req).ok_or_else(|| ApiError::not_authenticated("missing bearer token"))?;
 
-    let session = sessions::get_by_bearer(&state.db, &token)
+    let session = state
+        .engine
+        .resolve_session(&token)
         .await?
         .ok_or_else(|| ApiError::not_authenticated("invalid session"))?;
 

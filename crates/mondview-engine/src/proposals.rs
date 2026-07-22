@@ -101,7 +101,28 @@ pub struct ProposalWithTarget {
     pub target: Option<NoteRow>,
     /// The target changed after the proposal was created, so the agent's read is
     /// stale. Always `false` for resolved proposals, which carry no hints.
+    ///
+    /// Implies `target.is_some()` — prefer [`Self::stale_target`] over reading
+    /// this alongside `target`, so callers don't re-derive the pairing.
     pub stale_read: bool,
+}
+
+impl ProposalWithTarget {
+    /// The target note **only when it is stale** — the one combination a
+    /// caller building a stale-read hint actually wants.
+    ///
+    /// `stale_read` and `target` encode four states but only three are
+    /// reachable (stale-without-a-target is impossible, since staleness is
+    /// derived from the target). This hands back the reachable pair directly so
+    /// a caller can't accidentally write a guard that silently drops the hint if
+    /// that derivation ever changes.
+    pub fn stale_target(&self) -> Option<&NoteRow> {
+        if self.stale_read {
+            self.target.as_ref()
+        } else {
+            None
+        }
+    }
 }
 
 impl Engine {

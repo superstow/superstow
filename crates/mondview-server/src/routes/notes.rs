@@ -11,7 +11,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use mondview_db::{notes, notes::NoteRow, ops, ops::OpRow, snapshots, snapshots::SnapshotRow};
+use mondview_db::{notes::NoteRow, ops::OpRow, snapshots::SnapshotRow};
 use mondview_engine::{NoteCreateInput, NoteMetadataPatchInput, NotePatchInput};
 use serde_json::Value;
 
@@ -100,8 +100,10 @@ pub async fn list(
     Extension(ctx): Extension<AuthContext>,
     Query(query): Query<NoteListQuery>,
 ) -> ApiResult<Json<Vec<NoteMetadata>>> {
-    let rows =
-        notes::list_for_account(&state.db, &ctx.account_id, query.include_deleted_flag()).await?;
+    let rows = state
+        .engine
+        .list_notes(&ctx.account_id, query.include_deleted_flag())
+        .await?;
     let metadata: ApiResult<Vec<NoteMetadata>> = rows.iter().map(note_metadata_from_row).collect();
     Ok(Json(metadata?))
 }
@@ -118,7 +120,10 @@ pub async fn search(
         ));
     }
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
-    let rows = notes::search(&state.db, &ctx.account_id, &q, limit).await?;
+    let rows = state
+        .engine
+        .search_notes(&ctx.account_id, &q, limit)
+        .await?;
     let metadata: ApiResult<Vec<NoteMetadata>> = rows.iter().map(note_metadata_from_row).collect();
     Ok(Json(metadata?))
 }
@@ -137,7 +142,9 @@ pub async fn get_snapshot(
     Extension(ctx): Extension<AuthContext>,
     Path(note_id): Path<String>,
 ) -> ApiResult<Json<NoteSnapshot>> {
-    let snap = snapshots::get_latest_for_note(&state.db, &note_id, &ctx.account_id)
+    let snap = state
+        .engine
+        .get_head_snapshot(&ctx.account_id, &note_id)
         .await?
         .ok_or_else(|| ApiError::not_found("note not found"))?;
     Ok(Json(snapshot_from_row(&snap)))
@@ -180,7 +187,10 @@ pub async fn list_ops(
     Query(query): Query<NoteOpsQuery>,
 ) -> ApiResult<Json<Vec<Op>>> {
     let since = query.since.as_deref().unwrap_or("");
-    let rows = ops::list_since(&state.db, &note_id, &ctx.account_id, since).await?;
+    let rows = state
+        .engine
+        .list_ops_since(&ctx.account_id, &note_id, since)
+        .await?;
     Ok(Json(rows.iter().map(op_from_row).collect()))
 }
 

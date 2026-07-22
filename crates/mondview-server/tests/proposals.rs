@@ -149,6 +149,21 @@ impl TestApp {
         .await
         .unwrap();
     }
+
+    /// `GET /account/proposals`, returning the parsed JSON array.
+    async fn list_proposals(&self, token: &str, query: &str) -> Value {
+        let res = self
+            .router
+            .clone()
+            .oneshot(authed(
+                req_empty(Method::GET, &format!("/api/v1/account/proposals{query}")),
+                token,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        read_json(res.into_body()).await
+    }
 }
 
 fn req_json(method: Method, uri: &str, body: Value) -> Request<Body> {
@@ -942,6 +957,149 @@ async fn stale_read_hint_when_note_updated() {
     assert!(
         hints.iter().any(|h| h["kind"] == "stale_read"),
         "expected a stale_read hint, got: {hints:?}"
+    );
+}
+
+/// The `hints` field is tri-state on the wire and the distinction is easy to
+/// lose: pending proposals always carry an array (empty if there is nothing to
+/// say), resolved ones omit the field entirely (`skip_serializing_if`). The
+/// handler's early return is what encodes that; without these tests, removing it
+/// would give every resolved proposal an `[]` and the rest of the suite would
+/// stay green.
+#[tokio::test]
+async fn pending_proposals_serialise_an_empty_hints_array() {
+    let app = TestApp::new().await;
+    let (account_id, token) = app.signup().await;
+    app.insert_pairing("pair_h", &account_id).await;
+    // Pending, no target note and no stored hints -> nothing to report.
+    app.insert_proposal(
+        "prop_h",
+        &account_id,
+        "pair_h",
+        None,
+        ProposalStatus::Pending,
+        None,
+    )
+    .await;
+
+    let body = app.list_proposals(&token, "?status=pending").await;
+    let proposals = body.as_array().unwrap();
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(
+        proposals[0]["hints"],
+        json!([]),
+        "a pending proposal with nothing to report still carries an array"
+    );
+}
+
+#[tokio::test]
+async fn resolved_proposals_omit_the_hints_field() {
+    let app = TestApp::new().await;
+    let (account_id, token) = app.signup().await;
+    app.insert_pairing("pair_r", &account_id).await;
+    app.insert_proposal(
+        "prop_r",
+        &account_id,
+        "pair_r",
+        None,
+        ProposalStatus::Accepted,
+        Some("2026-05-23T01:00:00Z"),
+    )
+    .await;
+
+    let body = app.list_proposals(&token, "?status=resolved").await;
+    let proposals = body.as_array().unwrap();
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(
+        proposals[0]["hints"],
+        Value::Null,
+        "a resolved proposal omits hints entirely, rather than sending an empty list"
+    );
+}
+
+/// Stored hints (written by MCP at propose time) are merged, and the derived
+/// stale-read hint is appended AFTER them. Order is part of the contract and
+/// nothing else pins it; nor did anything cover the merge loop, since every
+/// other fixture leaves `hints_json` null.
+#[tokio::test]
+async fn stored_hints_are_merged_and_the_stale_hint_appended_last() {
+    let app = TestApp::new().await;
+    let (account_id, token) = app.signup().await;
+    let note_meta = app.create_note(&token).await;
+    let note_id = note_meta["note_id"].as_str().unwrap();
+    app.insert_pairing("pair_m", &account_id).await;
+
+    let stored = json!([{
+        "kind": "overlap",
+        "similar_notes": [
+            { "note_id": "note_other", "path": "captures/other", "similarity": 0.9 }
+        ]
+    }])
+    .to_string();
+
+    proposals::insert(
+        &app.pool,
+        &ProposalRow {
+            proposal_id: "prop_m".to_string(),
+            account_id: account_id.clone(),
+            target_note_id: Some(note_id.to_string()),
+            pairing_id: "pair_m".to_string(),
+            body_ciphertext: "body".to_string(),
+            nonce: String::new(),
+            associated_data: "ad".to_string(),
+            status: ProposalStatus::Pending,
+            resolution_reason_ciphertext: None,
+            // Older than the note, so the target also reads as stale.
+            created_at: "2020-01-01T00:00:00Z".to_string(),
+            resolved_at: None,
+            // NB set below: `proposals::insert` does not persist hints_json.
+            hints_json: None,
+            auto_accepted: false,
+            note_type: None,
+            frontmatter_json: None,
+            schema_status: None,
+            issues_json: None,
+            model: None,
+            prompt_hint: None,
+            summary: None,
+            session_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    // `proposals::insert` omits hints_json from its column list, so the stored
+    // hints are written the way MCP writes them: a follow-up update.
+    proposals::set_hints(&app.pool, "prop_m", &account_id, &stored)
+        .await
+        .unwrap();
+
+    let body = app.list_proposals(&token, "?status=pending").await;
+    let proposals = body.as_array().unwrap();
+    let hints = proposals[0]["hints"].as_array().unwrap();
+    assert_eq!(
+        hints.len(),
+        2,
+        "stored hint plus the derived one: {hints:?}"
+    );
+    assert_eq!(
+        hints[0]["kind"],
+        json!("overlap"),
+        "stored hints come first"
+    );
+    assert_eq!(
+        hints[1]["kind"],
+        json!("stale_read"),
+        "the derived stale hint is appended last"
+    );
+    // The one field the handler still needs the target row for.
+    assert_eq!(
+        hints[1]["note_id"],
+        json!(note_id),
+        "the stale hint names the target note"
+    );
+    assert!(
+        hints[1]["note_path"].is_string(),
+        "and carries its path, projected from the target row"
     );
 }
 

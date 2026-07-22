@@ -3,7 +3,6 @@ use axum::{
     http::StatusCode,
     Extension, Json,
 };
-use mondview_db::sessions;
 
 use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
@@ -14,7 +13,7 @@ pub async fn list(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> ApiResult<Json<Vec<Session>>> {
-    let rows = sessions::list_for_account(&state.db, &auth.account_id).await?;
+    let rows = state.engine.list_sessions(&auth.account_id).await?;
     let out = rows
         .into_iter()
         .map(|row| Session {
@@ -35,7 +34,10 @@ pub async fn delete(
     Extension(auth): Extension<AuthContext>,
     Path(session_id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    let deleted = sessions::delete(&state.db, &session_id, &auth.account_id).await?;
+    let deleted = state
+        .engine
+        .delete_session(&auth.account_id, &session_id)
+        .await?;
     if !deleted {
         // Match the mock's vague behaviour: a session that doesn't exist
         // and one that belongs to another account look the same.

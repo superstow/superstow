@@ -33,6 +33,11 @@ fn pairing_from_row(row: &PairingRow) -> McpPairing {
 }
 
 /// PATCH a pairing's rate limits (Settings → MCP Clients). Bounded.
+// NB the read-backs in `update_limits`/`create` below still go straight to the
+// db even though `Engine::get_pairing` exists. They are not oversights: each is
+// the second half of a write this engine doesn't own yet, and both disappear
+// when the pairing writes move (the create path returns its own row, and the
+// bearer token can only come back from the mint).
 pub async fn update_limits(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
@@ -117,7 +122,7 @@ pub async fn list(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
 ) -> ApiResult<Json<Vec<McpPairing>>> {
-    let rows = pairings::list_for_account(&state.db, &ctx.account_id).await?;
+    let rows = state.engine.list_pairings(&ctx.account_id).await?;
     Ok(Json(rows.iter().map(pairing_from_row).collect()))
 }
 

@@ -11,7 +11,6 @@ use axum::{
     http::StatusCode,
     Extension, Json,
 };
-use mondview_db::folder_settings;
 
 use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
@@ -22,7 +21,7 @@ pub async fn list(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> ApiResult<Json<Vec<FolderSetting>>> {
-    let rows = folder_settings::list_for_account(&state.db, &auth.account_id).await?;
+    let rows = state.engine.list_folder_settings(&auth.account_id).await?;
     let out = rows
         .into_iter()
         .map(|row| FolderSetting {

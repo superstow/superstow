@@ -1,5 +1,4 @@
 use axum::{extract::State, Extension, Json};
-use mondview_db::accounts;
 
 use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
@@ -10,7 +9,9 @@ pub async fn get(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> ApiResult<Json<Account>> {
-    let row = accounts::get_by_id(&state.db, &auth.account_id)
+    let row = state
+        .engine
+        .get_account(&auth.account_id)
         .await?
         .ok_or_else(|| ApiError::not_found("account not found"))?;
 

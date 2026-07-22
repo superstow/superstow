@@ -4,8 +4,6 @@ use axum::{
 };
 use serde::Serialize;
 
-use mondview_db::embedding_jobs;
-
 use crate::auth::AuthContext;
 use crate::error::ApiResult;
 use crate::state::AppState;
@@ -20,7 +18,10 @@ pub async fn status(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
 ) -> ApiResult<Json<EmbeddingsStatus>> {
-    let pending = embedding_jobs::count_pending(&state.db, &ctx.account_id).await?;
-    let indexed = embedding_jobs::count_indexed(&state.db, &ctx.account_id).await?;
+    // `embeddings_status` wraps the same two `embedding_jobs` counters this
+    // endpoint has always used. Deliberately NOT `vault_summary`, whose
+    // `indexed` counts the embeddings TABLE instead; the two disagree on that
+    // half (they share the pending counter).
+    let (pending, indexed) = state.engine.embeddings_status(&ctx.account_id).await?;
     Ok(Json(EmbeddingsStatus { pending, indexed }))
 }

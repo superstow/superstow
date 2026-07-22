@@ -10,7 +10,6 @@ use axum::{
     http::StatusCode,
     Extension, Json,
 };
-use mondview_db::folders;
 
 use crate::auth::AuthContext;
 use crate::error::ApiResult;
@@ -22,7 +21,9 @@ pub async fn list(
     Extension(auth): Extension<AuthContext>,
     Query(query): Query<FolderListQuery>,
 ) -> ApiResult<Json<Vec<Folder>>> {
-    let rows = folders::list_for_account(&state.db, &auth.account_id, query.include_deleted_flag())
+    let rows = state
+        .engine
+        .list_folders(&auth.account_id, query.include_deleted_flag())
         .await?;
     let out = rows
         .into_iter()

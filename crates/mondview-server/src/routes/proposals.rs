@@ -6,20 +6,13 @@
 //! wire `Proposal` shape stays a transport concern). `list` is a read and stays
 //! here, including its hint computation.
 
-use std::collections::HashMap;
-
 use axum::{
     extract::{Extension, Path, Query, State},
     http::StatusCode,
     Json,
 };
-use mondview_db::{
-    notes,
-    notes::NoteRow,
-    proposals::{self, ProposalRow},
-    ProposalStatus,
-};
-use mondview_engine::ProposalAcceptInput;
+use mondview_db::{proposals::ProposalRow, ProposalStatus};
+use mondview_engine::{ProposalAcceptInput, ProposalStatusFilter, ProposalWithTarget};
 
 use crate::auth::AuthContext;
 use crate::error::ApiResult;
@@ -67,15 +60,20 @@ fn proposal_event(event_type: &str, row: &ProposalRow) -> serde_json::Value {
     })
 }
 
-fn proposal_with_hints(row: &ProposalRow, notes: &HashMap<String, NoteRow>) -> Proposal {
-    // Only compute hints for pending proposals.
+fn proposal_with_hints(item: &ProposalWithTarget) -> Proposal {
+    let row = &item.proposal;
+
+    // Only compute hints for pending proposals. Resolved ones serialise
+    // `hints: null`; pending ones serialise `[]` even when empty, so this early
+    // return is load-bearing for the wire shape.
     if row.status != ProposalStatus::Pending {
         return proposal_from_row(row);
     }
 
     let mut hints: Vec<ProposalHint> = vec![];
 
-    // Merge stored hints (computed during MCP propose_note).
+    // Merge stored hints (computed during MCP propose_note). Unparseable
+    // entries are dropped silently, as before.
     if let Some(ref hj) = row.hints_json {
         if let Ok(stored) = serde_json::from_str::<Vec<serde_json::Value>>(hj) {
             for v in stored {
@@ -86,17 +84,14 @@ fn proposal_with_hints(row: &ProposalRow, notes: &HashMap<String, NoteRow>) -> P
         }
     }
 
-    // stale_read: target note updated since proposal was created.
-    if let Some(ref nid) = row.target_note_id {
-        if let Some(note) = notes.get(nid) {
-            if note.updated_at > row.created_at {
-                hints.push(ProposalHint::StaleRead {
-                    note_id: nid.clone(),
-                    note_path: note.path.clone().unwrap_or_default(),
-                    changed_paragraph_id: String::new(),
-                });
-            }
-        }
+    // stale_read: appended AFTER the stored hints. The engine derived the
+    // verdict; the note_path it carries is still ours to project.
+    if let Some(note) = item.stale_target() {
+        hints.push(ProposalHint::StaleRead {
+            note_id: note.note_id.clone(),
+            note_path: note.path.clone().unwrap_or_default(),
+            changed_paragraph_id: String::new(),
+        });
     }
 
     Proposal {
@@ -112,40 +107,19 @@ pub async fn list(
     Extension(ctx): Extension<AuthContext>,
     Query(query): Query<ProposalListQuery>,
 ) -> ApiResult<Json<Vec<Proposal>>> {
-    // Fetch all, then filter in Rust. "resolved" = any non-pending status.
-    let all = proposals::list_for_account(&state.db, &ctx.account_id, None).await?;
+    // The engine owns the pending-vs-resolved predicate, the deduplicated batch
+    // fetch of target notes, and the staleness rule. What stays here is the wire
+    // projection: the stored-hint merge, the hint order, and the
+    // Some(vec)/None shape.
+    let items = state
+        .engine
+        .list_proposals_with_targets(
+            &ctx.account_id,
+            ProposalStatusFilter::from_query(query.status.as_deref()),
+        )
+        .await?;
 
-    let filtered: Vec<&ProposalRow> = all
-        .iter()
-        .filter(|row| match query.status.as_deref() {
-            Some("pending") => row.status == ProposalStatus::Pending,
-            Some("resolved") => row.status != ProposalStatus::Pending,
-            _ => true,
-        })
-        .collect();
-
-    // Batch-fetch all target notes in a single query to avoid N+1 round-trips.
-    let pending_note_ids: Vec<&str> = filtered
-        .iter()
-        .filter(|r| r.status == ProposalStatus::Pending)
-        .filter_map(|r| r.target_note_id.as_deref())
-        .collect::<std::collections::HashSet<_>>()
-        .into_iter()
-        .collect();
-
-    let target_notes: HashMap<String, NoteRow> =
-        notes::get_by_ids_for_account(&state.db, &pending_note_ids, &ctx.account_id)
-            .await?
-            .into_iter()
-            .map(|n| (n.note_id.clone(), n))
-            .collect();
-
-    let result = filtered
-        .iter()
-        .map(|row| proposal_with_hints(row, &target_notes))
-        .collect();
-
-    Ok(Json(result))
+    Ok(Json(items.iter().map(proposal_with_hints).collect()))
 }
 
 pub async fn accept(
