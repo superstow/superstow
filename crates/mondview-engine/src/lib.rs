@@ -24,6 +24,7 @@ pub mod events;
 pub mod folder_settings;
 pub mod folders;
 pub mod input;
+pub mod maintenance;
 pub mod notes;
 pub mod ops;
 pub mod pairings;

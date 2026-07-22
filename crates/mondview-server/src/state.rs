@@ -41,7 +41,6 @@ fn engine_for(db: DbPool, event_bus: &Arc<EventBus>) -> Engine {
 
 #[derive(Clone)]
 pub struct AppState {
-    pub db: DbPool,
     pub event_bus: Arc<EventBus>,
     /// Transport-agnostic domain layer. Handlers call into it and translate
     /// [`mondview_engine::EngineError`] to [`crate::error::ApiError`] via `?`.
@@ -61,7 +60,6 @@ impl AppState {
         let event_bus = Arc::new(EventBus::new());
         let engine = engine_for(db.clone(), &event_bus);
         Self {
-            db,
             event_bus,
             engine,
             login_params_limiter: Arc::new(IpRateLimiter::new(20, Duration::from_secs(60))),
@@ -78,7 +76,6 @@ impl AppState {
         let event_bus = Arc::new(EventBus::new());
         let engine = engine_for(db.clone(), &event_bus);
         Self {
-            db,
             event_bus,
             engine,
             login_params_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),

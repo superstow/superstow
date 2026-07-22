@@ -42,3 +42,20 @@ where
         (self.0)(account_id, payload)
     }
 }
+
+impl crate::Engine {
+    /// Replay durable events for an account, newer than `since_event_id`.
+    ///
+    /// The read half of the ring the engine writes to: a reconnecting client
+    /// asks for what it missed. Payloads come back exactly as persisted, so a
+    /// replayed event is byte-identical to the one a live subscriber saw.
+    /// Stripping the `origin` echo-suppression tag before delivery stays a
+    /// transport concern.
+    pub async fn replay_events(
+        &self,
+        account_id: &str,
+        since_event_id: i64,
+    ) -> crate::EngineResult<Vec<mondview_db::events::EventRow>> {
+        Ok(mondview_db::events::drain_since(&self.db, account_id, since_event_id).await?)
+    }
+}

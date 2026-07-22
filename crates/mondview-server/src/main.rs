@@ -3,7 +3,6 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use mondview_db::trash;
 use mondview_server::{build_full_router, AppState};
 use time::{format_description::well_known::Rfc3339, Duration as TimeDuration, OffsetDateTime};
 
@@ -25,14 +24,14 @@ fn trash_cutoff(retention_days: u64) -> String {
         .expect("Rfc3339 formatting is infallible")
 }
 
-async fn sweep_task(db: mondview_db::DbPool, retention_days: u64) {
+async fn sweep_task(engine: mondview_engine::Engine, retention_days: u64) {
     let interval_hours = parse_env_u64("TRASH_SWEEP_INTERVAL_HOURS", DEFAULT_SWEEP_INTERVAL_HOURS);
     let mut interval = tokio::time::interval(Duration::from_secs(interval_hours * 3600));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         let cutoff = trash_cutoff(retention_days);
-        match trash::sweep(&db, &cutoff).await {
+        match engine.sweep_trash(&cutoff).await {
             Ok(result) => {
                 println!(
                     "trash sweep complete: {} notes purged, {} folders purged",
@@ -60,18 +59,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = mondview_db::connect(&database_url).await?;
     mondview_db::run_migrations(&db).await?;
 
+    // Build the state first: the engine it owns is now the only path to storage,
+    // including for the maintenance sweep below.
+    let state = AppState::new(db);
+
     // Run one immediate sweep, then start the periodic background task.
     let immediate_cutoff = trash_cutoff(retention_days);
-    match trash::sweep(&db, &immediate_cutoff).await {
+    match state.engine.sweep_trash(&immediate_cutoff).await {
         Ok(result) => println!(
             "initial trash sweep complete: {} notes purged, {} folders purged",
             result.notes_purged, result.folders_purged
         ),
         Err(err) => eprintln!("initial trash sweep failed: {err}"),
     }
-    tokio::task::spawn(sweep_task(db.clone(), retention_days));
+    tokio::task::spawn(sweep_task(state.engine.clone(), retention_days));
 
-    let state = AppState::new(db);
     let app = build_full_router(state, assets_path);
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;

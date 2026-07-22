@@ -47,11 +47,17 @@ async fn handle_socket(mut socket: WebSocket, auth: AuthContext, state: AppState
     // Subscribe before draining so we can't miss events that land in the gap.
     let mut rx = state.event_bus.subscribe(&auth.account_id);
 
-    let replay =
-        match mondview_db::events::drain_since(&state.db, &auth.account_id, since_event_id).await {
-            Ok(rows) => rows,
-            Err(_) => return,
-        };
+    // A replay failure drops the socket rather than serving a partial history:
+    // a client that reconnects and silently missed events is worse than one that
+    // reconnects again.
+    let replay = match state
+        .engine
+        .replay_events(&auth.account_id, since_event_id)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(_) => return,
+    };
     for row in replay {
         if let Some(text) = prepare_for_client(&row.payload, &client_id) {
             if socket.send(Message::Text(text)).await.is_err() {
