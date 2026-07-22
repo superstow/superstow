@@ -30,7 +30,7 @@ pub mod pairings;
 pub mod proposals;
 pub mod validation;
 
-pub use auto_accept::AutoAcceptCommit;
+pub use auto_accept::{AutoAcceptCommit, DEFAULT_AUTO_ACCEPT_HOURLY_CAP};
 pub use error::{EngineError, EngineResult};
 pub use events::{EventSink, FnEventSink, NullEventSink};
 pub use input::{
@@ -39,6 +39,7 @@ pub use input::{
     SignupInput,
 };
 pub use ops::{build_op_rows, OpInput, OpProvenance, OwnedOpProvenance};
+pub use proposals::{ProposalStatusFilter, ProposalWithTarget};
 
 /// How many events per account the durable ring buffer retains for WS replay.
 pub const EVENT_RING_CAPACITY: i64 = 1000;

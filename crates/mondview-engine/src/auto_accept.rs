@@ -11,20 +11,27 @@
 //! while staying ciphertext-shaped.
 
 use mondview_db::{
-    events, notes,
+    events, folder_settings, notes,
     notes::NoteRow,
-    ops,
+    ops, pairings,
     proposals::{self, ProposalRow},
     snapshots,
     snapshots::SnapshotRow,
     DbError,
 };
 use serde_json::{json, Value};
+use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 
 use crate::error::{EngineError, EngineResult};
 use crate::input::MaterializedSnapshotInput;
 use crate::ops::{build_op_rows, OpInput, OwnedOpProvenance};
 use crate::Engine;
+
+/// Fallback ceiling on auto-accepted proposals per pairing per rolling hour,
+/// used when a pairing has no explicit `auto_accept_hourly_cap`. A pairing may
+/// set its own (tunable in Settings); a negative stored value is treated as
+/// unset.
+pub const DEFAULT_AUTO_ACCEPT_HOURLY_CAP: i64 = 240;
 
 /// The materialisation an auto-accept commits, sealed by the caller.
 pub enum AutoAcceptCommit {
@@ -138,6 +145,75 @@ impl Engine {
         self.emit_committed(account_id, resolved_str).await;
         self.emit_committed(account_id, note_str).await;
         Ok(())
+    }
+
+    /// Decide whether an agent proposal may bypass the review queue.
+    ///
+    /// Three independent gates, all of which must hold: the destination folder
+    /// is **trusted**, the pairing is **under its rolling-hour budget**, and the
+    /// proposal carries **no hard schema issue**. Any failure falls the proposal
+    /// back to the normal pending queue — a hard new-note violation is never
+    /// committed unreviewed; the user resolves it in triage.
+    ///
+    /// `path` is the destination the trust decision anchors to (the target
+    /// note's path for an edit, the proposed path for a new note). `None` means
+    /// unfiled, which is never trusted. `has_hard_schema_issue` is the caller's
+    /// schema verdict — validation needs the proposal body, which is the
+    /// adapter's concern, so the verdict arrives as a parameter.
+    ///
+    /// Preserved from the MCP adapter verbatim: the trust check runs
+    /// unconditionally, the budget queries run **only** when the folder is
+    /// trusted (short-circuit), and a failed cap lookup falls back to the
+    /// default rather than failing the request.
+    ///
+    /// Note the budget is checked before the commit rather than inside it, so a
+    /// burst of concurrent proposals can each observe the same count and
+    /// collectively overshoot the cap. That TOCTOU window predates this move and
+    /// is preserved; closing it needs the count and the commit in one
+    /// transaction.
+    pub async fn auto_accept_decision(
+        &self,
+        account_id: &str,
+        pairing_id: &str,
+        path: Option<&str>,
+        has_hard_schema_issue: bool,
+    ) -> EngineResult<bool> {
+        let folder_trusted = folder_settings::is_path_trusted(&self.db, account_id, path).await?;
+
+        let under_budget = if folder_trusted {
+            // `expect`, not `unwrap_or_default`: an empty `since` would make
+            // `resolved_at >= ""` match every row ever, silently turning the
+            // rolling-hour cap into a lifetime one. Rfc3339 formatting of a
+            // valid OffsetDateTime is infallible (same reasoning as `now_iso`).
+            let since = (OffsetDateTime::now_utc() - Duration::hours(1))
+                .format(&Rfc3339)
+                .expect("Rfc3339 formatting is infallible");
+            let used = proposals::count_auto_accepted_since(&self.db, pairing_id, &since).await?;
+            // Account-scoped lookup (the adapter used the unscoped read), which
+            // adds an outcome the adapter could not produce: the pairing is not
+            // this account's. Keep the three cases distinct — collapsing them
+            // the way `.ok().flatten()` does would treat non-ownership as
+            // "no cap configured" and hand back the DEFAULT, letting a caller
+            // that supplied a foreign `pairing_id` both reset the rolling
+            // budget and override a deliberately tightened cap (including the
+            // `0` that means "never auto-accept").
+            let cap = match pairings::get_by_id(&self.db, pairing_id, account_id).await {
+                Ok(Some(p)) => p
+                    .auto_accept_hourly_cap
+                    .filter(|n| *n >= 0)
+                    .unwrap_or(DEFAULT_AUTO_ACCEPT_HOURLY_CAP),
+                // Not this account's pairing: it has no budget here at all.
+                Ok(None) => return Ok(false),
+                // A db failure falls back to the default, as the adapter did —
+                // a flaky read must not block an otherwise-legitimate proposal.
+                Err(_) => DEFAULT_AUTO_ACCEPT_HOURLY_CAP,
+            };
+            used < cap
+        } else {
+            false
+        };
+
+        Ok(folder_trusted && under_budget && !has_hard_schema_issue)
     }
 }
 
@@ -311,5 +387,241 @@ mod tests {
             .unwrap();
         assert_eq!(prop.status, ProposalStatus::Accepted);
         assert!(prop.auto_accepted);
+    }
+
+    /// Set up an account + pairing and return `(engine, account_id, pairing_id)`.
+    async fn decision_fixture(cap: Option<i64>) -> (Engine, String, String) {
+        let engine = Engine::without_sink(test_pool().await);
+        let now = "2026-07-21T00:00:00Z";
+        let account_id = "ACRN-AUTO-DEC-TEST-0001".to_string();
+        accounts::insert(
+            engine.db(),
+            &AccountRow {
+                account_id: account_id.clone(),
+                passphrase_hash: "h".into(),
+                kdf_params: "{}".into(),
+                status: AccountStatus::Active,
+                paid_through_at: None,
+                last_login_at: None,
+                polar_customer_id: None,
+                created_at: now.into(),
+            },
+        )
+        .await
+        .unwrap();
+        let pairing_id = "pair-decision".to_string();
+        pairings::insert(
+            engine.db(),
+            &PairingRow {
+                pairing_id: pairing_id.clone(),
+                account_id: account_id.clone(),
+                label: "t".into(),
+                wrapped_content_key: None,
+                pairing_key: None,
+                bearer_token_hash: None,
+                created_at: now.into(),
+                last_used_at: None,
+                revoked_at: None,
+                rate_limit_per_minute: None,
+                auto_accept_hourly_cap: cap,
+            },
+        )
+        .await
+        .unwrap();
+        // NB `pairings::insert` does not persist the limit columns — they are
+        // only settable via `update_limits`, which is how Settings writes them.
+        if let Some(cap) = cap {
+            pairings::update_limits(engine.db(), &pairing_id, &account_id, 60, cap)
+                .await
+                .unwrap();
+        }
+        (engine, account_id, pairing_id)
+    }
+
+    #[tokio::test]
+    async fn decision_requires_a_trusted_folder() {
+        let (engine, account, pairing) = decision_fixture(None).await;
+        // Nothing trusted yet.
+        assert!(!engine
+            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .await
+            .unwrap());
+        // Unfiled is never trusted, even with trusted folders configured.
+        engine
+            .upsert_folder_setting(&account, "captures", true)
+            .await
+            .unwrap();
+        assert!(!engine
+            .auto_accept_decision(&account, &pairing, None, false)
+            .await
+            .unwrap());
+        // Trusted destination now passes.
+        assert!(engine
+            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_hard_schema_issue_blocks_an_otherwise_trusted_proposal() {
+        let (engine, account, pairing) = decision_fixture(None).await;
+        engine
+            .upsert_folder_setting(&account, "captures", true)
+            .await
+            .unwrap();
+        assert!(engine
+            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .await
+            .unwrap());
+        // Same inputs, hard issue -> falls back to the review queue.
+        assert!(!engine
+            .auto_accept_decision(&account, &pairing, Some("captures"), true)
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_per_pairing_cap_bounds_the_rolling_hour() {
+        // Cap of 1: the first auto-accept is allowed, the second is not.
+        let (engine, account, pairing) = decision_fixture(Some(1)).await;
+        engine
+            .upsert_folder_setting(&account, "captures", true)
+            .await
+            .unwrap();
+        assert!(engine
+            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .await
+            .unwrap());
+
+        // Record one auto-accepted proposal inside the window.
+        let now = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+        proposals::insert(
+            engine.db(),
+            &ProposalRow {
+                proposal_id: new_proposal_id(),
+                account_id: account.clone(),
+                target_note_id: None,
+                pairing_id: pairing.clone(),
+                body_ciphertext: "c".into(),
+                nonce: String::new(),
+                associated_data: String::new(),
+                status: ProposalStatus::Accepted,
+                resolution_reason_ciphertext: None,
+                created_at: now.clone(),
+                resolved_at: Some(now),
+                hints_json: None,
+                auto_accepted: true,
+                note_type: Some("capture".into()),
+                frontmatter_json: None,
+                schema_status: None,
+                issues_json: None,
+                model: None,
+                prompt_hint: None,
+                summary: None,
+                session_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(!engine
+            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_negative_cap_is_treated_as_unset() {
+        // A negative stored cap must fall back to the default, not block
+        // everything (which a naive `used < cap` would do).
+        let (engine, account, pairing) = decision_fixture(Some(-1)).await;
+        engine
+            .upsert_folder_setting(&account, "captures", true)
+            .await
+            .unwrap();
+        assert!(engine
+            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_foreign_pairing_is_denied_rather_than_given_the_default_cap() {
+        // Regression guard: the account-scoped cap lookup adds an outcome the
+        // adapter never had (pairing not owned by this account). Treating that
+        // as "no cap configured" would fall back to the default and fail OPEN.
+        let (engine, account, _pairing) = decision_fixture(None).await;
+        engine
+            .upsert_folder_setting(&account, "captures", true)
+            .await
+            .unwrap();
+        assert!(!engine
+            .auto_accept_decision(&account, "pair-not-mine", Some("captures"), false)
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_zero_cap_never_auto_accepts() {
+        // 0 is the strictest setting the UI allows and must block everything,
+        // even with nothing yet auto-accepted in the window.
+        let (engine, account, pairing) = decision_fixture(Some(0)).await;
+        engine
+            .upsert_folder_setting(&account, "captures", true)
+            .await
+            .unwrap();
+        assert!(!engine
+            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_budget_window_is_rolling_not_lifetime() {
+        // Without this, nothing distinguishes an hourly cap from a lifetime one:
+        // every other test stamps `resolved_at` at "now". An auto-accept from two
+        // hours ago must have aged out of the window and stop counting.
+        let (engine, account, pairing) = decision_fixture(Some(1)).await;
+        engine
+            .upsert_folder_setting(&account, "captures", true)
+            .await
+            .unwrap();
+        let two_hours_ago = (OffsetDateTime::now_utc() - Duration::hours(2))
+            .format(&Rfc3339)
+            .unwrap();
+        proposals::insert(
+            engine.db(),
+            &ProposalRow {
+                proposal_id: new_proposal_id(),
+                account_id: account.clone(),
+                target_note_id: None,
+                pairing_id: pairing.clone(),
+                body_ciphertext: "c".into(),
+                nonce: String::new(),
+                associated_data: String::new(),
+                status: ProposalStatus::Accepted,
+                resolution_reason_ciphertext: None,
+                created_at: two_hours_ago.clone(),
+                resolved_at: Some(two_hours_ago),
+                hints_json: None,
+                auto_accepted: true,
+                note_type: Some("capture".into()),
+                frontmatter_json: None,
+                schema_status: None,
+                issues_json: None,
+                model: None,
+                prompt_hint: None,
+                summary: None,
+                session_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Cap is 1 and one auto-accept exists, but it is outside the hour.
+        assert!(engine
+            .auto_accept_decision(&account, &pairing, Some("captures"), false)
+            .await
+            .unwrap());
     }
 }
