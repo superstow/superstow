@@ -10,8 +10,8 @@ use mondview_db::{
 };
 use mondview_embeddings::EmbeddingWorker;
 use mondview_engine::{
-    AutoAcceptCommit, Engine, MaterializedSnapshotInput, NoteQuery, OpInput, OwnedOpProvenance,
-    SchemaVerdict,
+    AutoAcceptCommit, EmbeddingStatus, Engine, MaterializedSnapshotInput, NoteQuery, OpInput,
+    OwnedOpProvenance, SchemaVerdict,
 };
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -169,40 +169,22 @@ pub async fn account_status(engine: &Engine, account_id: &str) -> Result<Value, 
 /// Basic vault statistics so an agent can adapt (e.g. not propose 100 notes into
 /// a 3-note vault). All routing-visible; no decryption.
 pub async fn vault_info(engine: &Engine, account_id: &str) -> Result<Value, (i32, String)> {
-    let acct = engine
-        .get_account(account_id)
-        .await
-        .map_err(db_err)?
-        .ok_or((-32000, "account not found".to_string()))?;
-    let live = engine.list_notes(account_id, false).await.map_err(db_err)?;
-    let last_modified = live.iter().map(|n| n.updated_at.clone()).max();
-    let pending = engine
-        .list_proposals(account_id, Some(ProposalStatus::Pending))
-        .await
-        .map_err(db_err)?
-        .len();
-    // Embedding freshness: jobs still queued => catching up; none indexed and
-    // none queued => the feature isn't producing vectors for this account. A DB
-    // error propagates (not swallowed to a false "unavailable").
-    let indexed = engine.count_embeddings(account_id).await.map_err(db_err)?;
-    let queued = engine
-        .count_queued_embedding_jobs(account_id)
-        .await
-        .map_err(db_err)?;
-    let embedding_status = if queued > 0 {
-        "catching_up"
-    } else if indexed > 0 {
-        "current"
-    } else {
-        "unavailable"
+    // The whole summary is one engine read model. The adapter's job here is
+    // naming: `VaultSummary`'s fields become this tool's wire keys, and the
+    // status enum becomes the string agents match on.
+    let summary = engine.vault_summary(account_id).await.map_err(db_err)?;
+    let embedding_status = match summary.embedding_status {
+        EmbeddingStatus::CatchingUp => "catching_up",
+        EmbeddingStatus::Current => "current",
+        EmbeddingStatus::Unavailable => "unavailable",
     };
     Ok(text_content(
         json!({
-            "total_notes": live.len(),
-            "total_proposals_pending": pending,
-            "last_modified_at": last_modified,
+            "total_notes": summary.total_notes,
+            "total_proposals_pending": summary.pending_proposals,
+            "last_modified_at": summary.last_modified_at,
             "embedding_status": embedding_status,
-            "vault_created_at": acct.created_at,
+            "vault_created_at": summary.vault_created_at,
         })
         .to_string(),
     ))
@@ -545,11 +527,12 @@ pub async fn read_note(
     // The head marker the agent should echo back on an edit for conflict
     // detection: the latest op id, else the head snapshot id (a note with no ops).
     let head_op_id = engine
-        .list_ops_since(account_id, note_id, "")
+        .note_head_marker(account_id, note_id)
         .await
         .map_err(db_err)?
-        .last()
-        .map(|o| o.op_id.clone())
+        // The note has a head snapshot in hand, so the marker is never `None`
+        // here; the fallback keeps the same value the previous inline read
+        // produced.
         .unwrap_or_else(|| snapshot.snapshot_id.clone());
 
     Ok(json!({
@@ -559,28 +542,6 @@ pub async fn read_note(
         "snapshot_id": snapshot.snapshot_id,
         "head_op_id": head_op_id
     }))
-}
-
-/// The note's current head marker (latest op id, else head snapshot id, else
-/// `None` if the note has no state). Mirrors `read_note`'s `head_op_id`, so an
-/// agent's `head_op_id` from a prior read can be compared at propose time.
-async fn current_head(
-    engine: &Engine,
-    note_id: &str,
-    account_id: &str,
-) -> Result<Option<String>, (i32, String)> {
-    let ops = engine
-        .list_ops_since(account_id, note_id, "")
-        .await
-        .map_err(db_err)?;
-    if let Some(op) = ops.last() {
-        return Ok(Some(op.op_id.clone()));
-    }
-    let snap = engine
-        .get_head_snapshot(account_id, note_id)
-        .await
-        .map_err(db_err)?;
-    Ok(snap.map(|s| s.snapshot_id))
 }
 
 // ── propose_note ─────────────────────────────────────────────────────────────
@@ -965,7 +926,10 @@ pub async fn propose_note_edit(
     // has since moved, refuse — the agent must re-read and re-propose. Absent =>
     // skip the check (the proposal is created and the user resolves any race).
     if let Some(expected) = args.get("head_op_id").and_then(|v| v.as_str()) {
-        let head = current_head(engine, &note_id, account_id).await?;
+        let head = engine
+            .note_head_marker(account_id, &note_id)
+            .await
+            .map_err(db_err)?;
         if head.as_deref() != Some(expected) {
             return Ok(error_content_named(
                 "head_op_mismatch",

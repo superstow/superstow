@@ -347,6 +347,65 @@ async fn vault_info_reports_zero_for_a_fresh_account() {
     assert!(out["vault_created_at"].is_string());
 }
 
+/// `embedding_status` had no assertion anywhere, so any change to how it is
+/// derived would have passed the suite silently. It is the one field of
+/// `vault_info` computed from a rule rather than read straight out of a row.
+///
+/// (`embedding_jobs::count_indexed` sounds like it counts jobs but issues the
+/// same `SELECT COUNT(*) FROM embeddings` as `embeddings::count`, so the two
+/// are interchangeable here. This test cannot tell them apart, and does not
+/// try to.)
+#[tokio::test]
+async fn vault_info_reports_embedding_freshness() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x14u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+
+    // No embeddings, no jobs.
+    let out = call_simple_tool(&ctx, &bearer, "vault_info").await;
+    assert_eq!(out["embedding_status"], "unavailable");
+
+    // An embedding exists but no job was ever queued. Reading "indexed" from
+    // the jobs table would keep this at "unavailable".
+    let note_id = ctx
+        .insert_meta_note(&account_id, "capture", Some("captures/x"), "{}")
+        .await;
+    mondview_db::embeddings::upsert(
+        &ctx.pool,
+        &mondview_db::embeddings::EmbeddingRow {
+            note_id: note_id.clone(),
+            account_id: account_id.clone(),
+            model_version: "test-v1".to_string(),
+            vector_ciphertext: "c".to_string(),
+            associated_data: String::new(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let out = call_simple_tool(&ctx, &bearer, "vault_info").await;
+    assert_eq!(
+        out["embedding_status"], "current",
+        "an indexed vector with nothing queued is current"
+    );
+
+    // A queued job outranks it: the vault is still catching up.
+    mondview_db::embedding_jobs::insert(
+        &ctx.pool,
+        &account_id,
+        &note_id,
+        "job-1",
+        "2026-01-01T00:00:00Z",
+    )
+    .await
+    .unwrap();
+    let out = call_simple_tool(&ctx, &bearer, "vault_info").await;
+    assert_eq!(out["embedding_status"], "catching_up");
+}
+
 #[tokio::test]
 async fn vault_get_types_lists_the_builtins() {
     let ctx = TestCtx::new().await;

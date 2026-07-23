@@ -48,18 +48,6 @@ impl Engine {
         Ok((queued, indexed))
     }
 
-    /// How many embedding jobs are still queued for the account.
-    ///
-    /// Deliberately separate from [`Engine::embeddings_status`]: that pairs the
-    /// queue depth with the *jobs* table's indexed count, while a caller pairing
-    /// it with [`Engine::count_embeddings`] is asking about the *embeddings*
-    /// table. The two "indexed" counts are different measurements and disagree,
-    /// so this exists to let a caller take the queue depth alone rather than
-    /// pick up the wrong companion.
-    pub async fn count_queued_embedding_jobs(&self, account_id: &str) -> EngineResult<i64> {
-        Ok(embedding_jobs::count_pending(&self.db, account_id).await?)
-    }
-
     /// How many embeddings exist for the account.
     pub async fn count_embeddings(&self, account_id: &str) -> EngineResult<i64> {
         Ok(embeddings::count(&self.db, account_id).await?)
