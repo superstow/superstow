@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use mondview_db::DbPool;
+use mondview_engine::Engine;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -694,9 +694,9 @@ pub fn parse_type_note(frontmatter: &Value) -> Option<(String, Schema)> {
 /// Build the validation registry for an account: built-ins plus valid
 /// user-defined `note-type` notes (most-recently-edited wins on a duplicate id;
 /// built-in/system collisions are ignored). Falls back to built-ins on a DB error.
-pub async fn load_registry(db: &DbPool, account_id: &str) -> Registry {
+pub async fn load_registry(engine: &Engine, account_id: &str) -> Registry {
     let mut registry = builtin_registry();
-    let Ok(notes) = mondview_db::notes::list_for_account(db, account_id, false).await else {
+    let Ok(notes) = engine.list_notes(account_id, false).await else {
         return registry;
     };
     // RFC3339 UTC timestamps sort lexicographically == chronologically.
@@ -737,9 +737,12 @@ fn is_system_type(id: &str) -> bool {
 /// notes excluded) for `related`-style any-note refs. A `Ref` field's value must
 /// be a member of the set for its target type. Empty (no instance constraint) on
 /// a DB error.
-pub async fn load_ref_targets(db: &DbPool, account_id: &str) -> HashMap<String, HashSet<String>> {
+pub async fn load_ref_targets(
+    engine: &Engine,
+    account_id: &str,
+) -> HashMap<String, HashSet<String>> {
     let mut map: HashMap<String, HashSet<String>> = HashMap::new();
-    let Ok(notes) = mondview_db::notes::list_for_account(db, account_id, false).await else {
+    let Ok(notes) = engine.list_notes(account_id, false).await else {
         return map;
     };
     for note in &notes {

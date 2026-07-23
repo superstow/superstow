@@ -383,16 +383,18 @@ async fn dispatch(
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
 
             let result = match name {
-                "list_notes" => tools::list_notes(&state.db, &auth.account_id, &args).await,
-                "account_status" => tools::account_status(&state.db, &auth.account_id).await,
-                "vault_info" => tools::vault_info(&state.db, &auth.account_id).await,
-                "vault_get_types" => tools::vault_get_types(&state.db, &auth.account_id).await,
-                "vault_search" => tools::vault_search(&state.db, &auth.account_id, &args).await,
-                "note_backlinks" => tools::note_backlinks(&state.db, &auth.account_id, &args).await,
-                "note_related" => tools::note_related(&state.db, &auth.account_id, &args).await,
+                "list_notes" => tools::list_notes(&state.engine, &auth.account_id, &args).await,
+                "account_status" => tools::account_status(&state.engine, &auth.account_id).await,
+                "vault_info" => tools::vault_info(&state.engine, &auth.account_id).await,
+                "vault_get_types" => tools::vault_get_types(&state.engine, &auth.account_id).await,
+                "vault_search" => tools::vault_search(&state.engine, &auth.account_id, &args).await,
+                "note_backlinks" => {
+                    tools::note_backlinks(&state.engine, &auth.account_id, &args).await
+                }
+                "note_related" => tools::note_related(&state.engine, &auth.account_id, &args).await,
                 "read_note" => {
                     tools::read_note(
-                        &state.db,
+                        &state.engine,
                         &auth.account_id,
                         &auth.content_key,
                         &state.embedding_worker,

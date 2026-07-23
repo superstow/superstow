@@ -6,13 +6,12 @@
 use std::sync::Arc;
 
 use mondview_db::{
-    accounts, embedding_jobs, embeddings, folder_settings, notes, notes::NoteFilter,
-    notes::NoteRow, proposals, proposals::ProposalRow, snapshots, AccountStatus, DbPool, NoteType,
+    folder_settings, notes::NoteRow, proposals, proposals::ProposalRow, AccountStatus, NoteType,
     ProposalStatus,
 };
 use mondview_embeddings::EmbeddingWorker;
 use mondview_engine::{
-    AutoAcceptCommit, Engine, MaterializedSnapshotInput, OpInput, OwnedOpProvenance,
+    AutoAcceptCommit, Engine, MaterializedSnapshotInput, NoteQuery, OpInput, OwnedOpProvenance,
 };
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
@@ -85,7 +84,7 @@ fn error_content_named(code: &str, message: &str, details: Option<Value>) -> Val
 // ── list_notes ───────────────────────────────────────────────────────────────
 
 pub async fn list_notes(
-    db: &DbPool,
+    engine: &Engine,
     account_id: &str,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
@@ -112,27 +111,28 @@ pub async fn list_notes(
         })
         .unwrap_or_default();
 
-    let rows = notes::list_filtered(
-        db,
-        account_id,
-        &NoteFilter {
-            include_deleted,
-            note_type: str_arg("type"),
-            project: str_arg("project"),
-            path_prefix: str_arg("path_prefix"),
-            status: str_arg("status"),
-            tags: &tags,
-            referenced_by: str_arg("referenced_by"),
-            order_by: str_arg("order_by"),
-            order_direction: str_arg("order_direction"),
-            limit: args
-                .get("limit")
-                .and_then(|v| v.as_i64())
-                .filter(|n| *n > 0),
-        },
-    )
-    .await
-    .map_err(db_err)?;
+    let owned = |key: &str| str_arg(key).map(str::to_string);
+    let rows = engine
+        .query_notes(
+            account_id,
+            &NoteQuery {
+                include_deleted,
+                note_type: owned("type"),
+                project: owned("project"),
+                path_prefix: owned("path_prefix"),
+                status: owned("status"),
+                tags,
+                referenced_by: owned("referenced_by"),
+                order_by: owned("order_by"),
+                order_direction: owned("order_direction"),
+                limit: args
+                    .get("limit")
+                    .and_then(|v| v.as_i64())
+                    .filter(|n| *n > 0),
+            },
+        )
+        .await
+        .map_err(db_err)?;
 
     let text =
         serde_json::to_string(&rows).map_err(|_| (-32000, "serialization error".to_string()))?;
@@ -145,8 +145,9 @@ pub async fn list_notes(
 /// The account's state, so an agent can tell whether writes will succeed before
 /// trying. A `closed` account never reaches here (auth fails); the rest map to
 /// `active` (can propose) or `lapsed` (read-only).
-pub async fn account_status(db: &DbPool, account_id: &str) -> Result<Value, (i32, String)> {
-    let acct = accounts::get_by_id(db, account_id)
+pub async fn account_status(engine: &Engine, account_id: &str) -> Result<Value, (i32, String)> {
+    let acct = engine
+        .get_account(account_id)
         .await
         .map_err(db_err)?
         .ok_or((-32000, "account not found".to_string()))?;
@@ -167,24 +168,25 @@ pub async fn account_status(db: &DbPool, account_id: &str) -> Result<Value, (i32
 
 /// Basic vault statistics so an agent can adapt (e.g. not propose 100 notes into
 /// a 3-note vault). All routing-visible; no decryption.
-pub async fn vault_info(db: &DbPool, account_id: &str) -> Result<Value, (i32, String)> {
-    let acct = accounts::get_by_id(db, account_id)
+pub async fn vault_info(engine: &Engine, account_id: &str) -> Result<Value, (i32, String)> {
+    let acct = engine
+        .get_account(account_id)
         .await
         .map_err(db_err)?
         .ok_or((-32000, "account not found".to_string()))?;
-    let live = notes::list_for_account(db, account_id, false)
-        .await
-        .map_err(db_err)?;
+    let live = engine.list_notes(account_id, false).await.map_err(db_err)?;
     let last_modified = live.iter().map(|n| n.updated_at.clone()).max();
-    let pending = proposals::list_for_account(db, account_id, Some(ProposalStatus::Pending))
+    let pending = engine
+        .list_proposals(account_id, Some(ProposalStatus::Pending))
         .await
         .map_err(db_err)?
         .len();
     // Embedding freshness: jobs still queued => catching up; none indexed and
     // none queued => the feature isn't producing vectors for this account. A DB
     // error propagates (not swallowed to a false "unavailable").
-    let indexed = embeddings::count(db, account_id).await.map_err(db_err)?;
-    let queued = embedding_jobs::count_pending(db, account_id)
+    let indexed = engine.count_embeddings(account_id).await.map_err(db_err)?;
+    let queued = engine
+        .count_queued_embedding_jobs(account_id)
         .await
         .map_err(db_err)?;
     let embedding_status = if queued > 0 {
@@ -211,8 +213,8 @@ pub async fn vault_info(db: &DbPool, account_id: &str) -> Result<Value, (i32, St
 /// The note-type catalogue (built-ins + the account's custom `note-type` notes)
 /// with each type's frontmatter field shape, so an agent can see what to fill in
 /// before proposing a typed note.
-pub async fn vault_get_types(db: &DbPool, account_id: &str) -> Result<Value, (i32, String)> {
-    let registry = schema_validate::load_registry(db, account_id).await;
+pub async fn vault_get_types(engine: &Engine, account_id: &str) -> Result<Value, (i32, String)> {
+    let registry = schema_validate::load_registry(engine, account_id).await;
     let builtin = schema_validate::builtin_registry();
     let mut types: Vec<Value> = registry
         .iter()
@@ -284,7 +286,7 @@ fn note_brief(row: &NoteRow) -> Value {
 /// semantic/hybrid modes aren't wired yet, so the mode used is always `literal`
 /// (agents branch on `search_mode_used`). An optional `type` post-filters.
 pub async fn vault_search(
-    db: &DbPool,
+    engine: &Engine,
     account_id: &str,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
@@ -313,7 +315,8 @@ pub async fn vault_search(
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty());
 
-    let mut rows = notes::search(db, account_id, query, limit)
+    let mut rows = engine
+        .search_notes(account_id, query, limit)
         .await
         .map_err(db_err)?;
     if let Some(t) = type_filter {
@@ -335,7 +338,7 @@ pub async fn vault_search(
 /// Notes that reference the target via a frontmatter ref (project, parent,
 /// supersedes, or related) — the Stage-4 reverse lookup over plaintext refs.
 pub async fn note_backlinks(
-    db: &DbPool,
+    engine: &Engine,
     account_id: &str,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
@@ -350,17 +353,17 @@ pub async fn note_backlinks(
         .unwrap_or(20)
         .clamp(1, 100);
 
-    let rows = notes::list_filtered(
-        db,
-        account_id,
-        &NoteFilter {
-            referenced_by: Some(note_id),
-            limit: Some(limit),
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(db_err)?;
+    let rows = engine
+        .query_notes(
+            account_id,
+            &NoteQuery {
+                referenced_by: Some(note_id.to_string()),
+                limit: Some(limit),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(db_err)?;
     let backlinks: Vec<Value> = rows.iter().map(note_brief).collect();
     Ok(text_content(json!({ "backlinks": backlinks }).to_string()))
 }
@@ -376,7 +379,7 @@ const OUTBOUND_REF_KEYS: [&str; 3] = ["project", "parent", "supersedes"];
 /// narrows which to include (default both). No body-derived graph and — for now
 /// — no `similar` (semantic) edges, per the plaintext-refs relationship model.
 pub async fn note_related(
-    db: &DbPool,
+    engine: &Engine,
     account_id: &str,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
@@ -401,7 +404,8 @@ pub async fn note_related(
 
     // links: resolve the target note's own outbound refs to notes.
     if want("links") {
-        let self_rows = notes::get_by_ids_for_account(db, &[note_id], account_id)
+        let self_rows = engine
+            .get_notes_by_ids(account_id, &[note_id])
             .await
             .map_err(db_err)?;
         if let Some(row) = self_rows.first() {
@@ -417,7 +421,8 @@ pub async fn note_related(
                 }
                 let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
                 if !refs.is_empty() {
-                    let targets = notes::get_by_ids_for_account(db, &refs, account_id)
+                    let targets = engine
+                        .get_notes_by_ids(account_id, &refs)
                         .await
                         .map_err(db_err)?;
                     for t in &targets {
@@ -433,17 +438,17 @@ pub async fn note_related(
     // backlinks: notes whose refs point at the target. Bounded in SQL so a
     // heavily-referenced note doesn't load its full backlink set just to truncate.
     if want("backlinks") {
-        let rows = notes::list_filtered(
-            db,
-            account_id,
-            &NoteFilter {
-                referenced_by: Some(note_id),
-                limit: Some(limit),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(db_err)?;
+        let rows = engine
+            .query_notes(
+                account_id,
+                &NoteQuery {
+                    referenced_by: Some(note_id.to_string()),
+                    limit: Some(limit),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(db_err)?;
         for r in &rows {
             let mut b = note_brief(r);
             b["relation"] = json!("backlinks");
@@ -458,7 +463,7 @@ pub async fn note_related(
 // ── read_note ────────────────────────────────────────────────────────────────
 
 pub async fn read_note(
-    db: &DbPool,
+    engine: &Engine,
     account_id: &str,
     content_key: &[u8; 32],
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
@@ -471,7 +476,8 @@ pub async fn read_note(
 
     let section_id = args.get("section_id").and_then(|v| v.as_str());
 
-    let Some(note) = notes::get_by_id(db, note_id, account_id)
+    let Some(note) = engine
+        .get_note(account_id, note_id)
         .await
         .map_err(|_| (-32000, "database error".to_string()))?
     else {
@@ -486,7 +492,8 @@ pub async fn read_note(
         ));
     }
 
-    let snapshot = snapshots::get_latest_for_note(db, note_id, account_id)
+    let snapshot = engine
+        .get_head_snapshot(account_id, note_id)
         .await
         .map_err(|_| (-32000, "database error".to_string()))?
         .ok_or_else(|| (-32000, "note snapshot not found".to_string()))?;
@@ -511,7 +518,10 @@ pub async fn read_note(
     // Compute and store embedding if worker available.
     if let Some(worker) = embedding_worker {
         let worker_clone = Arc::clone(worker);
-        let db_clone = db.clone();
+        // The embedding worker lives in its own crate and writes vectors
+        // directly, so it needs a pool rather than the engine. This is the one
+        // remaining reason `Engine::db()` still exists for MCP.
+        let db_clone = engine.db().clone();
         let account_id_str = account_id.to_string();
         let note_id_str = note_id.to_string();
         let text_for_embedding = content.clone();
@@ -534,7 +544,8 @@ pub async fn read_note(
 
     // The head marker the agent should echo back on an edit for conflict
     // detection: the latest op id, else the head snapshot id (a note with no ops).
-    let head_op_id = mondview_db::ops::list_since(db, note_id, account_id, "")
+    let head_op_id = engine
+        .list_ops_since(account_id, note_id, "")
         .await
         .map_err(db_err)?
         .last()
@@ -554,17 +565,19 @@ pub async fn read_note(
 /// `None` if the note has no state). Mirrors `read_note`'s `head_op_id`, so an
 /// agent's `head_op_id` from a prior read can be compared at propose time.
 async fn current_head(
-    db: &DbPool,
+    engine: &Engine,
     note_id: &str,
     account_id: &str,
 ) -> Result<Option<String>, (i32, String)> {
-    let ops = mondview_db::ops::list_since(db, note_id, account_id, "")
+    let ops = engine
+        .list_ops_since(account_id, note_id, "")
         .await
         .map_err(db_err)?;
     if let Some(op) = ops.last() {
         return Ok(Some(op.op_id.clone()));
     }
-    let snap = snapshots::get_latest_for_note(db, note_id, account_id)
+    let snap = engine
+        .get_head_snapshot(account_id, note_id)
         .await
         .map_err(db_err)?;
     Ok(snap.map(|s| s.snapshot_id))
@@ -593,6 +606,8 @@ pub async fn propose_note(
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
+    // Still needed by the auto-accept gate and the two proposal writes below,
+    // which have not moved onto the engine yet.
     let db = engine.db();
     // The MCP server is the crypto boundary: the agent holds no content key
     // (it already receives plaintext from read_note), so the proposal body
@@ -601,7 +616,8 @@ pub async fn propose_note(
     // committed snapshot/op AD without the body ever resting as plaintext.
     // Propose-* refuse on a non-active (lapsed) account — writes won't succeed,
     // so fail fast with a named error instead of queuing an unservable proposal.
-    let acct = accounts::get_by_id(db, account_id)
+    let acct = engine
+        .get_account(account_id)
         .await
         .map_err(db_err)?
         .ok_or((-32000, "account not found".to_string()))?;
@@ -679,8 +695,8 @@ pub async fn propose_note(
     // proposals only — an edit's type lives on the target). Authoritative: stored
     // on the row and returned to the agent for self-correction.
     let validation = if target_note_id.is_none() {
-        let registry = crate::schema_validate::load_registry(db, account_id).await;
-        let ref_targets = crate::schema_validate::load_ref_targets(db, account_id).await;
+        let registry = crate::schema_validate::load_registry(engine, account_id).await;
+        let ref_targets = crate::schema_validate::load_ref_targets(engine, account_id).await;
         let fm_value: Value = frontmatter_json
             .as_deref()
             .and_then(|s| serde_json::from_str(s).ok())
@@ -709,7 +725,8 @@ pub async fn propose_note(
     // account, and capture its (plaintext) path for the trust check.
     let mut target_path: Option<String> = None;
     if let Some(ref nid) = target_note_id {
-        let note = notes::get_by_id(db, nid, account_id)
+        let note = engine
+            .get_note(account_id, nid)
             .await
             .map_err(|_| (-32000, "database error".to_string()))?
             .ok_or((-32602i32, "target_note_id not found".to_string()))?;
@@ -822,15 +839,13 @@ pub async fn propose_note(
     // Compute overlap hints if embeddings available.
     let mut computed_hints: Vec<serde_json::Value> = vec![];
     if let (Some(worker), Some(ref target_id)) = (embedding_worker, &row.target_note_id) {
-        if let Ok(Some(target_emb)) = mondview_db::embeddings::get_for_note(db, target_id).await {
+        if let Ok(Some(target_emb)) = engine.get_note_embedding(account_id, target_id).await {
             if let Some(target_vec) = EmbeddingWorker::decrypt_vector(
                 &target_emb.vector_ciphertext,
                 content_key,
                 target_id,
             ) {
-                if let Ok(all_embs) =
-                    mondview_db::embeddings::list_for_account(db, account_id).await
-                {
+                if let Ok(all_embs) = engine.list_embeddings(account_id).await {
                     let mut similar = vec![];
                     for emb in &all_embs {
                         if emb.note_id == *target_id {
@@ -844,8 +859,7 @@ pub async fn propose_note(
                             let sim = EmbeddingWorker::cosine_similarity(&target_vec, &vec);
                             if sim > 0.85 {
                                 if let Ok(Some(note)) =
-                                    mondview_db::notes::get_by_id(db, &emb.note_id, account_id)
-                                        .await
+                                    engine.get_note(account_id, &emb.note_id).await
                                 {
                                     similar.push(serde_json::json!({
                                         "note_id": &emb.note_id,
@@ -956,7 +970,6 @@ pub async fn propose_note_edit(
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
-    let db = engine.db();
     let note_id = args
         .get("note_id")
         .and_then(|v| v.as_str())
@@ -968,7 +981,7 @@ pub async fn propose_note_edit(
     // has since moved, refuse — the agent must re-read and re-propose. Absent =>
     // skip the check (the proposal is created and the user resolves any race).
     if let Some(expected) = args.get("head_op_id").and_then(|v| v.as_str()) {
-        let head = current_head(db, &note_id, account_id).await?;
+        let head = current_head(engine, &note_id, account_id).await?;
         if head.as_deref() != Some(expected) {
             return Ok(error_content_named(
                 "head_op_mismatch",
@@ -1009,7 +1022,6 @@ pub async fn propose_note_append(
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
-    let db = engine.db();
     let note_id = args
         .get("note_id")
         .and_then(|v| v.as_str())
@@ -1033,10 +1045,7 @@ pub async fn propose_note_append(
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty());
 
-    let Some(note) = notes::get_by_id(db, note_id, account_id)
-        .await
-        .map_err(db_err)?
-    else {
+    let Some(note) = engine.get_note(account_id, note_id).await.map_err(db_err)? else {
         return Ok(error_content_named("note_not_found", "no such note", None));
     };
     if note.deleted_at.is_some() {
@@ -1046,7 +1055,8 @@ pub async fn propose_note_append(
             None,
         ));
     }
-    let snapshot = snapshots::get_latest_for_note(db, note_id, account_id)
+    let snapshot = engine
+        .get_head_snapshot(account_id, note_id)
         .await
         .map_err(db_err)?
         .ok_or((-32000, "note snapshot not found".to_string()))?;
@@ -1340,7 +1350,7 @@ mod propose_tests {
     /// In-memory engine (no live sink) with one account + pairing and a
     /// throwaway content key — the minimum propose_note needs. Returns the pool
     /// too, for read-back assertions.
-    async fn harness() -> (Engine, DbPool, [u8; 32]) {
+    async fn harness() -> (Engine, mondview_db::DbPool, [u8; 32]) {
         let db = mondview_db::pool::test_pool().await;
         mondview_db::accounts::insert(
             &db,
@@ -1560,7 +1570,7 @@ mod propose_tests {
 
     #[tokio::test]
     async fn list_notes_filters_by_project_and_path() {
-        let (_engine, db, _key) = harness().await;
+        let (engine, db, _key) = harness().await;
         let mk = |id: &str, path: &str, project: &str| mondview_db::notes::NoteRow {
             note_id: id.into(),
             account_id: "ACRN-T".into(),
@@ -1594,12 +1604,12 @@ mod propose_tests {
                 .collect()
         };
 
-        let by_project = list_notes(&db, "ACRN-T", &json!({ "project": "proj-1" }))
+        let by_project = list_notes(&engine, "ACRN-T", &json!({ "project": "proj-1" }))
             .await
             .unwrap();
         assert_eq!(ids(&by_project), vec!["n-a"]);
 
-        let by_path = list_notes(&db, "ACRN-T", &json!({ "path_prefix": "inbox" }))
+        let by_path = list_notes(&engine, "ACRN-T", &json!({ "path_prefix": "inbox" }))
             .await
             .unwrap();
         assert_eq!(ids(&by_path), vec!["n-b"]);
@@ -1607,7 +1617,7 @@ mod propose_tests {
 
     #[tokio::test]
     async fn list_notes_reverse_lookup_by_referenced_by() {
-        let (_engine, db, _key) = harness().await;
+        let (engine, db, _key) = harness().await;
         let mk = |id: &str, fm: Value| mondview_db::notes::NoteRow {
             note_id: id.into(),
             account_id: "ACRN-T".into(),
@@ -1642,7 +1652,7 @@ mod propose_tests {
             .await
             .unwrap();
 
-        let res = list_notes(&db, "ACRN-T", &json!({ "referenced_by": "proj-1" }))
+        let res = list_notes(&engine, "ACRN-T", &json!({ "referenced_by": "proj-1" }))
             .await
             .unwrap();
         let text = res["content"][0]["text"].as_str().unwrap();
