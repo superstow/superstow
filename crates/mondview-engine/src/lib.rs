@@ -36,9 +36,9 @@ pub use auto_accept::{AutoAcceptCommit, SchemaVerdict, DEFAULT_AUTO_ACCEPT_HOURL
 pub use error::{EngineError, EngineResult};
 pub use events::{EventSink, FnEventSink, NullEventSink};
 pub use input::{
-    InitialSnapshotInput, KdfParams, LoginInput, MaterializedSnapshotInput, NoteCreateInput,
-    NoteMetadataPatchInput, NotePatchInput, NoteQuery, PairingCreateInput, PatchSnapshotInput,
-    ProposalAcceptInput, SignupInput,
+    EmbeddingStoreInput, InitialSnapshotInput, KdfParams, LoginInput, MaterializedSnapshotInput,
+    NoteCreateInput, NoteMetadataPatchInput, NotePatchInput, NoteQuery, PairingCreateInput,
+    PatchSnapshotInput, ProposalAcceptInput, SignupInput,
 };
 pub use notes::{RelatedNote, RelationKind};
 pub use ops::{build_op_rows, OpInput, OpProvenance, OwnedOpProvenance};
@@ -114,11 +114,6 @@ impl Engine {
             sink: Arc::new(NullEventSink),
             auth: AuthPolicy::default(),
         }
-    }
-
-    /// The underlying pool, for reads the engine hasn't yet wrapped.
-    pub fn db(&self) -> &DbPool {
-        &self.db
     }
 
     /// Begin a write transaction. Domain writes run on `&mut *tx`; the durable

@@ -11,10 +11,8 @@ use std::sync::Arc;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fastembed::{EmbeddingModel, InitOptions, TextEmbedding};
 use thiserror::Error;
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use mondview_core::{ad_for_embedding, decrypt_envelope, encrypt_envelope};
-use mondview_db::{embedding_jobs, embeddings::EmbeddingRow, DbPool};
 
 const MODEL_VERSION: &str = "bge-small-en-v1.5";
 
@@ -24,10 +22,20 @@ pub enum EmbedError {
     Model(String),
     #[error("crypto error: {0}")]
     Crypto(String),
-    #[error("db error: {0}")]
-    Db(#[from] mondview_db::DbError),
     #[error("encoding error: {0}")]
     Encoding(String),
+}
+
+/// A computed embedding, encrypted and ready to persist.
+///
+/// Carries no timestamps and no account id: the engine stamps the former and
+/// already knows the latter from the caller's scope.
+#[derive(Debug, Clone)]
+pub struct SealedEmbedding {
+    pub note_id: String,
+    pub model_version: String,
+    pub vector_ciphertext: String,
+    pub associated_data: String,
 }
 
 pub struct EmbeddingWorker {
@@ -59,38 +67,30 @@ impl EmbeddingWorker {
             .ok_or_else(|| EmbedError::Model("empty embedding result".into()))
     }
 
-    /// Compute embedding for `text`, encrypt it under `content_key`, and upsert into DB.
-    /// Also marks any pending embedding_job for this note as done.
-    pub async fn embed_and_store(
-        &self,
-        db: &DbPool,
-        account_id: &str,
-        note_id: &str,
-        text: &str,
+    /// Encrypt a computed vector under the account content key, ready to persist.
+    ///
+    /// This crate owns `MODEL_VERSION`, which determines the associated data, so
+    /// it owns the sealing — but not the storing. The caller holds the key and
+    /// hands the result to the engine, the same shape every other write in the
+    /// system takes: the adapter seals, the engine persists pre-sealed material.
+    ///
+    /// Pure in the inputs that matter (no model, no database), so unlike
+    /// [`EmbeddingWorker::embed`] this is directly testable.
+    pub fn seal(
+        vector: &[f32],
         content_key: &[u8; 32],
-    ) -> Result<Vec<f32>, EmbedError> {
-        let vector = self.embed(text).await?;
-        let bytes = encode_f32(&vector);
+        note_id: &str,
+    ) -> Result<SealedEmbedding, EmbedError> {
+        let bytes = encode_f32(vector);
         let ad = ad_for_embedding(note_id, MODEL_VERSION);
-        let ciphertext = encrypt_envelope(&bytes, content_key, &ad)
+        let vector_ciphertext = encrypt_envelope(&bytes, content_key, &ad)
             .map_err(|e| EmbedError::Crypto(format!("{e:?}")))?;
-
-        let now = OffsetDateTime::now_utc()
-            .format(&Rfc3339)
-            .unwrap_or_default();
-
-        let row = EmbeddingRow {
+        Ok(SealedEmbedding {
             note_id: note_id.to_string(),
-            account_id: account_id.to_string(),
             model_version: MODEL_VERSION.to_string(),
-            vector_ciphertext: ciphertext,
+            vector_ciphertext,
             associated_data: STANDARD.encode(&ad),
-            created_at: now.clone(),
-            updated_at: now.clone(),
-        };
-        mondview_db::embeddings::upsert(db, &row).await?;
-        let _ = embedding_jobs::mark_done(db, note_id, &now).await;
-        Ok(vector)
+        })
     }
 
     /// Compute cosine similarity in [−1, 1].
@@ -135,6 +135,42 @@ fn decode_f32(bytes: &[u8]) -> Option<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sealing used to be welded to model inference, so nothing about it could
+    /// be tested without loading BGE. Splitting the storage out made it a pure
+    /// function of `(vector, key, note_id)`.
+    #[test]
+    fn seal_round_trips_through_decrypt_vector() {
+        let vector = vec![0.5f32, -0.25, 1.0, 0.0];
+        let key = [0x42u8; 32];
+        let note_id = "note-abc";
+
+        let sealed = EmbeddingWorker::seal(&vector, &key, note_id).unwrap();
+        assert_eq!(sealed.note_id, note_id);
+        assert_eq!(sealed.model_version, MODEL_VERSION);
+
+        let out = EmbeddingWorker::decrypt_vector(&sealed.vector_ciphertext, &key, note_id)
+            .expect("sealed vector must decrypt under the same key and note id");
+        for (a, b) in vector.iter().zip(&out) {
+            assert!((a - b).abs() < 1e-7);
+        }
+    }
+
+    /// The associated data binds the ciphertext to its note, so a vector sealed
+    /// for one note must not open under another's envelope.
+    #[test]
+    fn a_sealed_vector_is_bound_to_its_note() {
+        let key = [0x42u8; 32];
+        let sealed = EmbeddingWorker::seal(&[1.0f32, 2.0], &key, "note-abc").unwrap();
+        assert!(
+            EmbeddingWorker::decrypt_vector(&sealed.vector_ciphertext, &key, "note-xyz").is_none()
+        );
+        assert!(
+            EmbeddingWorker::decrypt_vector(&sealed.vector_ciphertext, &[0x43u8; 32], "note-abc")
+                .is_none(),
+            "and not under a different content key"
+        );
+    }
 
     #[test]
     fn encode_decode_roundtrip() {

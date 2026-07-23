@@ -521,7 +521,7 @@ mod tests {
     async fn fixture() -> Engine {
         let engine = Engine::without_sink(test_pool().await);
         accounts::insert(
-            engine.db(),
+            &engine.db,
             &AccountRow {
                 account_id: ACCOUNT.into(),
                 passphrase_hash: "h".into(),
@@ -540,7 +540,7 @@ mod tests {
 
     async fn add_note(engine: &Engine, id: &str, frontmatter: &str) {
         notes::insert(
-            engine.db(),
+            &engine.db,
             &NoteRow {
                 note_id: id.into(),
                 account_id: ACCOUNT.into(),

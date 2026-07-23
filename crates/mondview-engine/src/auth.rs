@@ -368,13 +368,13 @@ mod tests {
         // Both paths wrote an auth_failures row against the *submitted* id.
         let since = "1970-01-01T00:00:00Z";
         assert_eq!(
-            auth_failures::count_recent_for_account(e.db(), &acct.account_id, since)
+            auth_failures::count_recent_for_account(&e.db, &acct.account_id, since)
                 .await
                 .unwrap(),
             1
         );
         assert_eq!(
-            auth_failures::count_recent_for_account(e.db(), "ACRN-NONE-NONE-NONE-NONE", since)
+            auth_failures::count_recent_for_account(&e.db, "ACRN-NONE-NONE-NONE-NONE", since)
                 .await
                 .unwrap(),
             1

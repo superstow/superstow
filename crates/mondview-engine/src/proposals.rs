@@ -602,7 +602,7 @@ mod tests {
     async fn queue_fixture() -> Engine {
         let engine = Engine::without_sink(test_pool().await);
         accounts::insert(
-            engine.db(),
+            &engine.db,
             &AccountRow {
                 account_id: ACCOUNT.into(),
                 passphrase_hash: "h".into(),
@@ -618,7 +618,7 @@ mod tests {
         .unwrap();
         // proposals.pairing_id carries an FK onto mcp_pairings.
         pairings::insert(
-            engine.db(),
+            &engine.db,
             &PairingRow {
                 pairing_id: "pair-q".into(),
                 account_id: ACCOUNT.into(),
@@ -640,7 +640,7 @@ mod tests {
 
     async fn insert_note(engine: &Engine, note_id: &str, updated_at: &str) {
         notes::insert(
-            engine.db(),
+            &engine.db,
             &NoteRow {
                 note_id: note_id.into(),
                 account_id: ACCOUNT.into(),
@@ -670,7 +670,7 @@ mod tests {
     ) -> String {
         let id = new_proposal_id();
         proposals::insert(
-            engine.db(),
+            &engine.db,
             &ProposalRow {
                 proposal_id: id.clone(),
                 account_id: ACCOUNT.into(),

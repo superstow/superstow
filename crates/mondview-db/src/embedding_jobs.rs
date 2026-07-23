@@ -1,4 +1,5 @@
 use crate::{DbError, DbPool};
+use sqlx::Executor;
 
 pub async fn insert(
     pool: &DbPool,
@@ -37,11 +38,22 @@ pub async fn count_indexed(pool: &DbPool, account_id: &str) -> Result<i64, DbErr
     Ok(n)
 }
 
-pub async fn mark_done(pool: &DbPool, note_id: &str, processed_at: &str) -> Result<(), DbError> {
-    sqlx::query("UPDATE embedding_jobs SET status = 'done', processed_at = ? WHERE note_id = ?")
-        .bind(processed_at)
-        .bind(note_id)
-        .execute(pool)
-        .await?;
+/// Mark a note's pending embedding job done. Account-scoped: `note_id` alone
+/// would let a job be resolved from outside the account that owns it.
+pub async fn mark_done(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    note_id: &str,
+    account_id: &str,
+    processed_at: &str,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "UPDATE embedding_jobs SET status = 'done', processed_at = ? \
+         WHERE note_id = ? AND account_id = ?",
+    )
+    .bind(processed_at)
+    .bind(note_id)
+    .bind(account_id)
+    .execute(executor)
+    .await?;
     Ok(())
 }

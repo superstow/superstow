@@ -274,7 +274,7 @@ mod tests {
         let now = "2026-07-16T00:00:00Z";
         let account_id = "ACRN-AUTO-ACPT-TEST-0001";
         accounts::insert(
-            engine.db(),
+            &engine.db,
             &AccountRow {
                 account_id: account_id.into(),
                 passphrase_hash: "h".into(),
@@ -290,7 +290,7 @@ mod tests {
         .unwrap();
         let pairing_id = "pair-auto-accept";
         pairings::insert(
-            engine.db(),
+            &engine.db,
             &PairingRow {
                 pairing_id: pairing_id.into(),
                 account_id: account_id.into(),
@@ -374,7 +374,7 @@ mod tests {
             .unwrap();
 
         // Re-read the head snapshot: ids must be verbatim, body must round-trip.
-        let snap = snapshots::get_latest_for_note(engine.db(), &note_id, account_id)
+        let snap = snapshots::get_latest_for_note(&engine.db, &note_id, account_id)
             .await
             .unwrap()
             .expect("snapshot committed");
@@ -391,13 +391,13 @@ mod tests {
         assert_eq!(plaintext, b"streamed capture body");
 
         // The note carries agent origin; the proposal committed Accepted.
-        let note = notes::get_by_id(engine.db(), &note_id, account_id)
+        let note = notes::get_by_id(&engine.db, &note_id, account_id)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(note.origin_pairing_id.as_deref(), Some(pairing_id));
         assert_eq!(note.frontmatter, "{}");
-        let prop = proposals::get_by_id(engine.db(), &proposal_id, account_id)
+        let prop = proposals::get_by_id(&engine.db, &proposal_id, account_id)
             .await
             .unwrap()
             .unwrap();
@@ -411,7 +411,7 @@ mod tests {
         let now = "2026-07-21T00:00:00Z";
         let account_id = "ACRN-AUTO-DEC-TEST-0001".to_string();
         accounts::insert(
-            engine.db(),
+            &engine.db,
             &AccountRow {
                 account_id: account_id.clone(),
                 passphrase_hash: "h".into(),
@@ -427,7 +427,7 @@ mod tests {
         .unwrap();
         let pairing_id = "pair-decision".to_string();
         pairings::insert(
-            engine.db(),
+            &engine.db,
             &PairingRow {
                 pairing_id: pairing_id.clone(),
                 account_id: account_id.clone(),
@@ -447,7 +447,7 @@ mod tests {
         // NB `pairings::insert` does not persist the limit columns — they are
         // only settable via `update_limits`, which is how Settings writes them.
         if let Some(cap) = cap {
-            pairings::update_limits(engine.db(), &pairing_id, &account_id, 60, cap)
+            pairings::update_limits(&engine.db, &pairing_id, &account_id, 60, cap)
                 .await
                 .unwrap();
         }
@@ -517,7 +517,7 @@ mod tests {
         // Record one auto-accepted proposal inside the window.
         let now = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
         proposals::insert(
-            engine.db(),
+            &engine.db,
             &ProposalRow {
                 proposal_id: new_proposal_id(),
                 account_id: account.clone(),
@@ -616,7 +616,7 @@ mod tests {
             .format(&Rfc3339)
             .unwrap();
         proposals::insert(
-            engine.db(),
+            &engine.db,
             &ProposalRow {
                 proposal_id: new_proposal_id(),
                 account_id: account.clone(),

@@ -1960,7 +1960,6 @@ dependencies = [
  "base64 0.22.1",
  "fastembed",
  "mondview-core",
- "mondview-db",
  "serde_json",
  "thiserror 2.0.18",
  "time",

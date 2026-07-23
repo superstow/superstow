@@ -1,5 +1,5 @@
 use crate::{DbError, DbPool};
-use sqlx::FromRow;
+use sqlx::{Executor, FromRow};
 
 #[derive(Debug, Clone, FromRow)]
 pub struct EmbeddingRow {
@@ -12,7 +12,10 @@ pub struct EmbeddingRow {
     pub updated_at: String,
 }
 
-pub async fn upsert(pool: &DbPool, row: &EmbeddingRow) -> Result<(), DbError> {
+pub async fn upsert(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    row: &EmbeddingRow,
+) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO embeddings (note_id, account_id, model_version, vector_ciphertext, associated_data, created_at, updated_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?) \
@@ -29,7 +32,7 @@ pub async fn upsert(pool: &DbPool, row: &EmbeddingRow) -> Result<(), DbError> {
     .bind(&row.associated_data)
     .bind(&row.created_at)
     .bind(&row.updated_at)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }

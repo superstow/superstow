@@ -10,8 +10,8 @@ use mondview_db::{
 };
 use mondview_embeddings::EmbeddingWorker;
 use mondview_engine::{
-    AutoAcceptCommit, EmbeddingStatus, Engine, MaterializedSnapshotInput, NoteQuery, OpInput,
-    OwnedOpProvenance, SchemaVerdict,
+    AutoAcceptCommit, EmbeddingStatus, EmbeddingStoreInput, Engine, MaterializedSnapshotInput,
+    NoteQuery, OpInput, OwnedOpProvenance, SchemaVerdict,
 };
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -497,28 +497,36 @@ pub async fn read_note(
         body
     };
 
-    // Compute and store embedding if worker available.
+    // Compute and store the embedding if a worker is available. Compute and
+    // seal here (this is where the content key is), persist through the engine.
     if let Some(worker) = embedding_worker {
         let worker_clone = Arc::clone(worker);
-        // The embedding worker lives in its own crate and writes vectors
-        // directly, so it needs a pool rather than the engine. This is the one
-        // remaining reason `Engine::db()` still exists for MCP.
-        let db_clone = engine.db().clone();
+        let engine_clone = engine.clone();
         let account_id_str = account_id.to_string();
         let note_id_str = note_id.to_string();
         let text_for_embedding = content.clone();
         let ck = Zeroizing::new(*content_key);
         tokio::spawn(async move {
-            if let Err(e) = worker_clone
-                .embed_and_store(
-                    &db_clone,
-                    &account_id_str,
-                    &note_id_str,
-                    &text_for_embedding,
-                    &ck,
-                )
-                .await
-            {
+            let sealed = match worker_clone.embed(&text_for_embedding).await {
+                Ok(vector) => EmbeddingWorker::seal(&vector, &ck, &note_id_str),
+                Err(e) => Err(e),
+            };
+            let result = match sealed {
+                Ok(s) => engine_clone
+                    .store_embedding(
+                        &account_id_str,
+                        EmbeddingStoreInput {
+                            note_id: s.note_id,
+                            model_version: s.model_version,
+                            vector_ciphertext: s.vector_ciphertext,
+                            associated_data: s.associated_data,
+                        },
+                    )
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            if let Err(e) = result {
                 tracing::warn!(note_id = %note_id_str, error = %e, "embedding computation failed");
             }
         });
