@@ -814,7 +814,7 @@ pub async fn propose_note(
     };
 
     engine
-        .create_proposal(&row)
+        .create_proposal(account_id, &row)
         .await
         .map_err(|_| (-32000, "database error".to_string()))?;
 

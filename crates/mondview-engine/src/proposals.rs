@@ -539,20 +539,31 @@ impl Engine {
             .collect())
     }
 
-    /// Persist a caller-built proposal row.
+    /// Persist a caller-built proposal row into the review queue.
     ///
     /// Unlike the resolve operations above, this takes the row whole: the
     /// adapter has already sealed the body (the engine never encrypts) and
-    /// minted the ids, so there is no domain decision left to make. Scope comes
-    /// from `row.account_id` — the column the row carries and every later read
-    /// filters on.
+    /// minted the ids, so there is no domain decision left to make.
+    ///
+    /// `account_id` is the caller's authenticated scope and is checked against
+    /// the row rather than taken from it. Every other write on this seam derives
+    /// its scope from a parameter (see
+    /// [`Engine::commit_auto_accepted`](crate::Engine::commit_auto_accepted),
+    /// which performs the same check); a row-carried account id would be the one
+    /// write where an adapter's mistake reaches storage unchallenged. The engine
+    /// is meant to be the backstop, not to trust its callers.
     ///
     /// **`proposals::insert` does not persist `hints_json`.** That is not a
     /// problem here, because hints are computed *after* the insert (they depend
     /// on the stored row) and written by [`Engine::set_proposal_hints`]. But a
     /// caller that sets `hints_json` on the row it passes will find the value
     /// silently dropped.
-    pub async fn create_proposal(&self, row: &ProposalRow) -> EngineResult<()> {
+    pub async fn create_proposal(&self, account_id: &str, row: &ProposalRow) -> EngineResult<()> {
+        if row.account_id != account_id {
+            return Err(EngineError::not_authorized(
+                "proposal account does not match the scoped account",
+            ));
+        }
         Ok(proposals::insert(&self.db, row).await?)
     }
 
@@ -705,6 +716,49 @@ mod tests {
 
         let stored = engine.get_proposal(ACCOUNT, &id).await.unwrap().unwrap();
         assert_eq!(stored.hints_json.as_deref(), Some(hints));
+    }
+
+    #[tokio::test]
+    async fn a_proposal_cannot_be_queued_into_another_account() {
+        let engine = queue_fixture().await;
+        let row = ProposalRow {
+            proposal_id: new_proposal_id(),
+            // The row claims a different account than the caller's scope.
+            account_id: "ACRN-SOMEONE-ELSE-0001".into(),
+            target_note_id: None,
+            pairing_id: "pair-q".into(),
+            body_ciphertext: "c".into(),
+            nonce: String::new(),
+            associated_data: String::new(),
+            status: ProposalStatus::Pending,
+            resolution_reason_ciphertext: None,
+            created_at: EARLY.into(),
+            resolved_at: None,
+            hints_json: None,
+            auto_accepted: false,
+            note_type: Some("capture".into()),
+            frontmatter_json: None,
+            schema_status: None,
+            issues_json: None,
+            model: None,
+            prompt_hint: None,
+            summary: None,
+            session_id: None,
+        };
+
+        let err = engine.create_proposal(ACCOUNT, &row).await.unwrap_err();
+        assert!(
+            matches!(err, EngineError::NotAuthorized(_)),
+            "expected NotAuthorized, got {err:?}"
+        );
+        assert!(
+            engine
+                .list_proposals(ACCOUNT, None)
+                .await
+                .unwrap()
+                .is_empty(),
+            "nothing may be written when the scope check fails"
+        );
     }
 
     #[tokio::test]
