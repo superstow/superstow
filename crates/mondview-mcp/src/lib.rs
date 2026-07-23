@@ -23,7 +23,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use dashmap::DashMap;
-use mondview_db::{pairings, DbPool};
+use mondview_db::DbPool;
 use serde_json::{json, Value};
 
 // ── public types ─────────────────────────────────────────────────────────────
@@ -70,7 +70,6 @@ impl McpRateLimiter {
 
 #[derive(Clone)]
 pub struct McpState {
-    pub db: DbPool,
     pub embedding_worker: Option<Arc<mondview_embeddings::EmbeddingWorker>>,
     /// The shared domain engine. MCP seals server-side, then routes its write
     /// primitives through this so op-build / materialisation / event emission
@@ -99,7 +98,6 @@ impl McpState {
         let engine =
             mondview_engine::Engine::new(db.clone(), sink, mondview_engine::AuthPolicy::default());
         Self {
-            db,
             embedding_worker,
             engine,
             rate_limiter: Arc::new(McpRateLimiter::new()),
@@ -177,7 +175,7 @@ pub async fn run_stdio(state: McpState) -> std::io::Result<()> {
     }
     // Authenticate once; the result (Ok or the error code/msg) applies to every
     // auth-gated request for the life of the process.
-    let auth = authenticate(&state.db, &headers).await;
+    let auth = authenticate(&state.engine, &headers).await;
 
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut stdout = tokio::io::stdout();
@@ -239,7 +237,7 @@ struct AuthContext {
 }
 
 async fn authenticate(
-    db: &DbPool,
+    engine: &mondview_engine::Engine,
     headers: &HeaderMap,
 ) -> Result<AuthContext, (i32, &'static str)> {
     let auth_value = headers
@@ -258,7 +256,11 @@ async fn authenticate(
         return Err((-32001, "invalid bearer format"));
     }
 
-    let row = pairings::get_by_id_no_account_check(db, pairing_id)
+    // Unscoped by necessity: the pairing id IS the claimed identity here, so
+    // there is no account to scope to until this read resolves one. Everything
+    // downstream uses `row.account_id`, never a caller-supplied value.
+    let row = engine
+        .resolve_pairing(pairing_id)
         .await
         .map_err(|_| (-32001, "authentication failed"))?
         .ok_or((-32001, "authentication failed"))?;
@@ -305,7 +307,7 @@ async fn authenticate(
     let now = time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_default();
-    let _ = pairings::touch_last_used(db, pairing_id, &now).await;
+    let _ = engine.touch_pairing_used(pairing_id, &now).await;
 
     Ok(AuthContext {
         account_id: row.account_id,
@@ -337,7 +339,7 @@ async fn mcp_handler(
         "initialize" => jrpc_ok(&id, initialize_result()),
         "ping" => jrpc_ok(&id, json!({})),
         // Auth-gated methods: check method is known before hitting the DB for auth.
-        "tools/list" | "tools/call" => match authenticate(&state.db, &headers).await {
+        "tools/list" | "tools/call" => match authenticate(&state.engine, &headers).await {
             Err((code, msg)) => jrpc_err(&id, code, msg),
             Ok(auth) => {
                 if !state
