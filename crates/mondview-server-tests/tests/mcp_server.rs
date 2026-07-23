@@ -1543,6 +1543,126 @@ async fn unfiled_new_note_is_never_auto_accepted() {
     assert_eq!(row.status, ProposalStatus::Pending);
 }
 
+/* ───────────────── the per-pairing auto-accept budget ─────────────────
+ *
+ * Characterisation tests, written before the auto-accept gate moves onto
+ * `Engine::auto_accept_decision`. The trusted/untrusted/unfiled cases above
+ * already cover *whether* the gate opens; nothing covered the **budget** — the
+ * hourly cap that bounds how much an agent can commit unreviewed. That is the
+ * half the migration actually touches, so it gets pinned down first.
+ *
+ * The engine's own unit tests cover the decision in isolation (including a
+ * foreign pairing, which cannot arise over MCP: `authenticate` derives the
+ * account id and the pairing id from the same verified row, so they are
+ * consistent by construction). These assert the behaviour end-to-end through
+ * the JSON-RPC transport, which is what the swap must not change.
+ */
+
+/// Set the pairing's hourly auto-accept cap. Goes through `update_limits`, not
+/// `insert` — `insert` does not carry the limit columns from the row it is
+/// handed, so a fixture that sets them at insert time silently gets the SQL
+/// default instead.
+async fn set_auto_accept_cap(pool: &DbPool, pairing_id: &str, account_id: &str, cap: i64) {
+    let updated = mondview_db::pairings::update_limits(pool, pairing_id, account_id, 60, cap)
+        .await
+        .unwrap();
+    assert!(updated, "pairing should exist");
+}
+
+/// Propose a schema-clean capture into `captures/`, returning the proposal row.
+async fn propose_into_trusted(
+    ctx: &TestCtx,
+    account_id: &str,
+    bearer: &str,
+    id: u64,
+    body_text: &str,
+) -> mondview_db::proposals::ProposalRow {
+    let (_, body) = ctx
+        .send_mcp(
+            jrpc(
+                id,
+                "tools/call",
+                json!({
+                    "name": "propose_note",
+                    "arguments": {
+                        "body": body_text,
+                        "path": "captures/2026-06",
+                        "type": "capture",
+                        "frontmatter": { "date": "2026-06-16" }
+                    }
+                }),
+            ),
+            Some(bearer),
+        )
+        .await;
+    let proposal_id = body["result"]["proposal_id"].as_str().unwrap();
+    mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, account_id)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_zero_cap_never_auto_accepts_over_mcp() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x26u8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+    let pairing_id = mcp_bearer.split('.').next().unwrap();
+    trust_folder(&ctx.pool, &account_id, "captures").await;
+
+    // Zero is a deliberate setting, not "unset": the folder is trusted and the
+    // proposal is schema-clean, and it must still queue for review.
+    set_auto_accept_cap(&ctx.pool, pairing_id, &account_id, 0).await;
+
+    let row = propose_into_trusted(&ctx, &account_id, &mcp_bearer, 40, "capped out").await;
+    assert_eq!(row.status, ProposalStatus::Pending);
+    assert!(!row.auto_accepted);
+    assert!(
+        mondview_db::notes::list_for_account(&ctx.pool, &account_id, false)
+            .await
+            .unwrap()
+            .is_empty(),
+        "nothing may be committed unreviewed under a zero cap"
+    );
+}
+
+#[tokio::test]
+async fn auto_accept_stops_once_the_hourly_cap_is_reached() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x27u8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+    let pairing_id = mcp_bearer.split('.').next().unwrap();
+    trust_folder(&ctx.pool, &account_id, "captures").await;
+    set_auto_accept_cap(&ctx.pool, pairing_id, &account_id, 1).await;
+
+    // First proposal spends the whole budget.
+    let first = propose_into_trusted(&ctx, &account_id, &mcp_bearer, 41, "within budget").await;
+    assert_eq!(first.status, ProposalStatus::Accepted);
+    assert!(first.auto_accepted);
+
+    // Second is identical in every respect the gate looks at — same pairing,
+    // same trusted folder, same clean schema — and falls back to the review
+    // queue purely because the budget is spent.
+    let second = propose_into_trusted(&ctx, &account_id, &mcp_bearer, 42, "over budget").await;
+    assert_eq!(second.status, ProposalStatus::Pending);
+    assert!(!second.auto_accepted);
+
+    // Exactly one note reached the vault.
+    assert_eq!(
+        mondview_db::notes::list_for_account(&ctx.pool, &account_id, false)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn undo_auto_accepted_edit_reverses_op_without_window() {
     let ctx = TestCtx::new().await;
