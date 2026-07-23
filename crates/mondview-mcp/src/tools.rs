@@ -6,15 +6,15 @@
 use std::sync::Arc;
 
 use mondview_db::{
-    folder_settings, notes::NoteRow, proposals, proposals::ProposalRow, AccountStatus, NoteType,
-    ProposalStatus,
+    notes::NoteRow, proposals::ProposalRow, AccountStatus, NoteType, ProposalStatus,
 };
 use mondview_embeddings::EmbeddingWorker;
 use mondview_engine::{
     AutoAcceptCommit, Engine, MaterializedSnapshotInput, NoteQuery, OpInput, OwnedOpProvenance,
+    SchemaVerdict,
 };
 use serde_json::{json, Value};
-use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use zeroize::Zeroizing;
 
 use crate::{schema_validate, sections};
@@ -585,12 +585,6 @@ async fn current_head(
 
 // ── propose_note ─────────────────────────────────────────────────────────────
 
-/// Proposals auto-accepted per pairing per rolling hour. Auto-accept removes
-/// the human backpressure of the review queue, so this caps an unbounded or
-/// misbehaving agent stream. Past the cap, trusted-folder proposals fall back
-/// to the pending queue (never dropped) — the user just reviews the overflow.
-const AUTO_ACCEPT_HOURLY_CAP: i64 = 240;
-
 /// Max plaintext proposal body, mirroring the snapshot/op body posture.
 const MAX_PROPOSAL_BODY_BYTES: usize = 1_048_576; // 1 MiB
 
@@ -606,9 +600,6 @@ pub async fn propose_note(
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
-    // Still needed by the auto-accept gate and the two proposal writes below,
-    // which have not moved onto the engine yet.
-    let db = engine.db();
     // The MCP server is the crypto boundary: the agent holds no content key
     // (it already receives plaintext from read_note), so the proposal body
     // arrives as PLAINTEXT and is sealed here under the proposal AD. This also
@@ -757,34 +748,24 @@ pub async fn propose_note(
     // falls the proposal back to the normal pending review queue — a hard
     // new-note violation is never committed unreviewed (the user resolves it in
     // triage). Edits aren't schema-validated here, so they're unaffected.
-    let has_hard_issue = validation
+    //
+    // The trust lookup and the rolling budget both need the database, so the
+    // engine owns them; the schema verdict needs the body and the account's type
+    // registry, so it stays here and arrives as a parameter. MCP previously kept
+    // its own copy of this decision, which is what the engine's version was
+    // written to replace.
+    let verdict = if validation
         .as_ref()
-        .is_some_and(|v| v.schema_status == crate::schema_validate::SchemaStatus::Hard);
-    let folder_trusted =
-        folder_settings::is_path_trusted(db, account_id, effective_path.as_deref())
-            .await
-            .map_err(|_| (-32000, "database error".to_string()))?;
-    let under_budget = if folder_trusted {
-        let since = (now_dt - Duration::hours(1))
-            .format(&Rfc3339)
-            .unwrap_or_default();
-        let used = proposals::count_auto_accepted_since(db, pairing_id, &since)
-            .await
-            .map_err(|_| (-32000, "database error".to_string()))?;
-        // The hourly cap is per-pairing (tunable in Settings); fall back to the
-        // default when unset/NULL.
-        let cap = mondview_db::pairings::get_by_id_no_account_check(db, pairing_id)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|p| p.auto_accept_hourly_cap)
-            .filter(|n| *n >= 0)
-            .unwrap_or(AUTO_ACCEPT_HOURLY_CAP);
-        used < cap
+        .is_some_and(|v| v.schema_status == crate::schema_validate::SchemaStatus::Hard)
+    {
+        SchemaVerdict::HardIssue
     } else {
-        false
+        SchemaVerdict::Clean
     };
-    let auto_accept = folder_trusted && under_budget && !has_hard_issue;
+    let auto_accept = engine
+        .auto_accept_decision(account_id, pairing_id, effective_path.as_deref(), verdict)
+        .await
+        .map_err(db_err)?;
 
     if auto_accept {
         return auto_accept_proposal(
