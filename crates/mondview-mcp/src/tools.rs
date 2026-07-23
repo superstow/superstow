@@ -832,7 +832,8 @@ pub async fn propose_note(
         session_id: prov.session_id.clone(),
     };
 
-    mondview_db::proposals::insert(db, &row)
+    engine
+        .create_proposal(&row)
         .await
         .map_err(|_| (-32000, "database error".to_string()))?;
 
@@ -884,7 +885,9 @@ pub async fn propose_note(
     // Store hints in proposal row if computed.
     if !computed_hints.is_empty() {
         let hints_json = serde_json::to_string(&computed_hints).unwrap_or_default();
-        let _ = mondview_db::proposals::set_hints(db, &proposal_id, account_id, &hints_json).await;
+        let _ = engine
+            .set_proposal_hints(account_id, &proposal_id, &hints_json)
+            .await;
     }
 
     // Emit a proposal.created event through the engine (durable ring-buffer for

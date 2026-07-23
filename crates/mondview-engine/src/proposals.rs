@@ -538,6 +538,39 @@ impl Engine {
             })
             .collect())
     }
+
+    /// Persist a caller-built proposal row.
+    ///
+    /// Unlike the resolve operations above, this takes the row whole: the
+    /// adapter has already sealed the body (the engine never encrypts) and
+    /// minted the ids, so there is no domain decision left to make. Scope comes
+    /// from `row.account_id` — the column the row carries and every later read
+    /// filters on.
+    ///
+    /// **`proposals::insert` does not persist `hints_json`.** That is not a
+    /// problem here, because hints are computed *after* the insert (they depend
+    /// on the stored row) and written by [`Engine::set_proposal_hints`]. But a
+    /// caller that sets `hints_json` on the row it passes will find the value
+    /// silently dropped.
+    pub async fn create_proposal(&self, row: &ProposalRow) -> EngineResult<()> {
+        Ok(proposals::insert(&self.db, row).await?)
+    }
+
+    /// Attach computed review hints to a pending proposal. Account-scoped in
+    /// SQL, so a mismatched account is a no-op rather than a cross-account
+    /// write.
+    ///
+    /// Callers treat this as best-effort: hints are a review aid, and failing to
+    /// store them must not fail a proposal that is already queued.
+    pub async fn set_proposal_hints(
+        &self,
+        account_id: &str,
+        proposal_id: &str,
+        hints_json: &str,
+    ) -> EngineResult<()> {
+        proposals::set_hints(&self.db, proposal_id, account_id, hints_json).await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -654,6 +687,42 @@ mod tests {
         .await
         .unwrap();
         id
+    }
+
+    /// The MCP overlap-hint path only runs when an embedding worker is present,
+    /// and every MCP test constructs the server without one — so this write has
+    /// no coverage there. Cover it at the engine instead.
+    #[tokio::test]
+    async fn hints_round_trip_onto_a_proposal() {
+        let engine = queue_fixture().await;
+        let id = insert_proposal(&engine, None, ProposalStatus::Pending, EARLY).await;
+
+        let hints = r#"[{"kind":"overlap","similar_notes":[]}]"#;
+        engine
+            .set_proposal_hints(ACCOUNT, &id, hints)
+            .await
+            .unwrap();
+
+        let stored = engine.get_proposal(ACCOUNT, &id).await.unwrap().unwrap();
+        assert_eq!(stored.hints_json.as_deref(), Some(hints));
+    }
+
+    #[tokio::test]
+    async fn hints_cannot_be_written_across_accounts() {
+        let engine = queue_fixture().await;
+        let id = insert_proposal(&engine, None, ProposalStatus::Pending, EARLY).await;
+
+        // A mismatched account is a silent no-op, not a cross-account write.
+        engine
+            .set_proposal_hints("ACRN-SOMEONE-ELSE-0001", &id, r#"[{"kind":"overlap"}]"#)
+            .await
+            .unwrap();
+
+        let stored = engine.get_proposal(ACCOUNT, &id).await.unwrap().unwrap();
+        assert!(
+            stored.hints_json.is_none(),
+            "another account must not be able to attach hints"
+        );
     }
 
     #[tokio::test]
