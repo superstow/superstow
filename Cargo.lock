@@ -2999,13 +2999,16 @@ dependencies = [
 name = "mondview-desktop"
 version = "0.0.0"
 dependencies = [
+ "mondview-core",
  "mondview-db",
  "mondview-engine",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tempfile",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

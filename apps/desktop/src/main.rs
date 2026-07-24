@@ -12,6 +12,8 @@
 
 #![forbid(unsafe_code)]
 
+mod commands;
+mod keyholder;
 mod vault;
 
 use std::sync::Arc;
