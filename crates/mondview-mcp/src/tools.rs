@@ -11,7 +11,7 @@ use mondview_db::{
 use mondview_embeddings::EmbeddingWorker;
 use mondview_engine::{
     AutoAcceptCommit, EmbeddingStatus, EmbeddingStoreInput, Engine, MaterializedSnapshotInput,
-    NoteQuery, OpInput, OwnedOpProvenance, SchemaVerdict,
+    NoteQuery, OpInput, OwnedOpProvenance, RelationKind, SchemaVerdict,
 };
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -349,10 +349,6 @@ pub async fn note_backlinks(
 
 // ── note_related ────────────────────────────────────────────────────────────
 
-/// The frontmatter ref keys that point at another note. Mirrors the reverse
-/// lookup's `SCALAR_REF_KEYS` plus the `related` list.
-const OUTBOUND_REF_KEYS: [&str; 3] = ["project", "parent", "supersedes"];
-
 /// Notes related to the target by frontmatter refs: `links` (the target's own
 /// outbound refs) and `backlinks` (notes pointing at it). `relation_types`
 /// narrows which to include (default both). No body-derived graph and — for now
@@ -379,63 +375,24 @@ pub async fn note_related(
         }
     };
 
-    let mut related: Vec<Value> = Vec::new();
+    // Resolving refs and sharing the limit between the two relation kinds is
+    // domain logic, so it lives in the engine; this tool only names the result.
+    let rows = engine
+        .related_notes(account_id, note_id, want("links"), want("backlinks"), limit)
+        .await
+        .map_err(db_err)?;
 
-    // links: resolve the target note's own outbound refs to notes.
-    if want("links") {
-        let self_rows = engine
-            .get_notes_by_ids(account_id, &[note_id])
-            .await
-            .map_err(db_err)?;
-        if let Some(row) = self_rows.first() {
-            if let Ok(fm) = serde_json::from_str::<Value>(&row.frontmatter) {
-                let mut ids: Vec<String> = Vec::new();
-                for key in OUTBOUND_REF_KEYS {
-                    if let Some(id) = fm.get(key).and_then(|v| v.as_str()) {
-                        ids.push(id.to_string());
-                    }
-                }
-                if let Some(arr) = fm.get("related").and_then(|v| v.as_array()) {
-                    ids.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_string)));
-                }
-                let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-                if !refs.is_empty() {
-                    let targets = engine
-                        .get_notes_by_ids(account_id, &refs)
-                        .await
-                        .map_err(db_err)?;
-                    for t in &targets {
-                        let mut b = note_brief(t);
-                        b["relation"] = json!("links");
-                        related.push(b);
-                    }
-                }
-            }
-        }
-    }
-
-    // backlinks: notes whose refs point at the target. Bounded in SQL so a
-    // heavily-referenced note doesn't load its full backlink set just to truncate.
-    if want("backlinks") {
-        let rows = engine
-            .query_notes(
-                account_id,
-                &NoteQuery {
-                    referenced_by: Some(note_id.to_string()),
-                    limit: Some(limit),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(db_err)?;
-        for r in &rows {
-            let mut b = note_brief(r);
-            b["relation"] = json!("backlinks");
-            related.push(b);
-        }
-    }
-
-    related.truncate(limit as usize);
+    let related: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let mut b = note_brief(&r.note);
+            b["relation"] = json!(match r.relation {
+                RelationKind::Links => "links",
+                RelationKind::Backlinks => "backlinks",
+            });
+            b
+        })
+        .collect();
     Ok(text_content(json!({ "related": related }).to_string()))
 }
 

@@ -453,8 +453,12 @@ impl Engine {
         include_backlinks: bool,
         limit: i64,
     ) -> EngineResult<Vec<RelatedNote>> {
-        let mut related: Vec<RelatedNote> = Vec::new();
+        let cap = limit.max(0) as usize;
+        if cap == 0 {
+            return Ok(Vec::new());
+        }
 
+        let mut links: Vec<NoteRow> = Vec::new();
         if include_links {
             let subject = notes::get_by_ids_for_account(&self.db, &[note_id], account_id).await?;
             if let Some(row) = subject.first() {
@@ -470,21 +474,19 @@ impl Engine {
                     if let Some(arr) = fm.get("related").and_then(|v| v.as_array()) {
                         ids.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_string)));
                     }
+                    // Never fetch more than could be returned: a note listing
+                    // hundreds of refs would otherwise load them all to drop
+                    // most of them.
+                    ids.truncate(cap);
                     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
                     if !refs.is_empty() {
-                        for note in
-                            notes::get_by_ids_for_account(&self.db, &refs, account_id).await?
-                        {
-                            related.push(RelatedNote {
-                                note,
-                                relation: RelationKind::Links,
-                            });
-                        }
+                        links = notes::get_by_ids_for_account(&self.db, &refs, account_id).await?;
                     }
                 }
             }
         }
 
+        let mut backlinks: Vec<NoteRow> = Vec::new();
         if include_backlinks {
             // Bounded in SQL so a heavily-referenced note doesn't load its whole
             // backlink set just to truncate it.
@@ -493,15 +495,31 @@ impl Engine {
                 limit: Some(limit),
                 ..Default::default()
             };
-            for note in notes::list_filtered(&self.db, account_id, &filter).await? {
-                related.push(RelatedNote {
-                    note,
-                    relation: RelationKind::Backlinks,
-                });
-            }
+            backlinks = notes::list_filtered(&self.db, account_id, &filter).await?;
         }
 
-        related.truncate(limit.max(0) as usize);
+        // `limit` bounds the combined result, so the two kinds share it. Each
+        // side is guaranteed half, and whatever the other side does not use is
+        // available to it — so asking for both never returns zero of one kind
+        // just because the other had plenty. Appending then truncating silently
+        // dropped every backlink whenever a note had `limit` outbound refs.
+        let take_links = links.len().min(cap - backlinks.len().min(cap / 2));
+        let take_backlinks = backlinks.len().min(cap - take_links);
+
+        let mut related: Vec<RelatedNote> = Vec::with_capacity(take_links + take_backlinks);
+        related.extend(links.into_iter().take(take_links).map(|note| RelatedNote {
+            note,
+            relation: RelationKind::Links,
+        }));
+        related.extend(
+            backlinks
+                .into_iter()
+                .take(take_backlinks)
+                .map(|note| RelatedNote {
+                    note,
+                    relation: RelationKind::Backlinks,
+                }),
+        );
         Ok(related)
     }
 }
@@ -561,6 +579,56 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    /// `limit` bounds the combined result, so the two relation kinds have to
+    /// share it. Appending all links and then truncating meant a note with more
+    /// outbound refs than `limit` reported **zero** backlinks, silently, however
+    /// many it actually had.
+    #[tokio::test]
+    async fn links_do_not_starve_backlinks_under_a_shared_limit() {
+        let engine = fixture().await;
+        let subject = new_note_id();
+
+        // 8 outbound refs...
+        let mut refs = Vec::new();
+        for _ in 0..8 {
+            let id = new_note_id();
+            add_note(&engine, &id, "{}").await;
+            refs.push(id);
+        }
+        let related_json = serde_json::to_string(&refs).unwrap();
+        add_note(
+            &engine,
+            &subject,
+            &format!(r#"{{"related":{related_json}}}"#),
+        )
+        .await;
+
+        // ...and 8 notes pointing back at it.
+        for _ in 0..8 {
+            let id = new_note_id();
+            add_note(&engine, &id, &format!(r#"{{"project":"{subject}"}}"#)).await;
+        }
+
+        let out = engine
+            .related_notes(ACCOUNT, &subject, true, true, 6)
+            .await
+            .unwrap();
+
+        assert_eq!(out.len(), 6, "the combined limit is still respected");
+        let backlinks = out
+            .iter()
+            .filter(|r| r.relation == RelationKind::Backlinks)
+            .count();
+        assert!(
+            backlinks > 0,
+            "backlinks must not be starved by a note with many outbound refs"
+        );
+        assert!(
+            out.iter().any(|r| r.relation == RelationKind::Links),
+            "and links must still be represented"
+        );
     }
 
     #[tokio::test]
@@ -639,9 +707,11 @@ mod tests {
 
     #[tokio::test]
     async fn the_limit_caps_the_combined_result() {
-        // Preserved wart: links are collected unbounded and the cap is applied
-        // to the concatenation, so links can crowd backlinks out. Pinning the
-        // current behaviour so the fix commit is a visible, deliberate change.
+        // This test was written to pin the pre-fix behaviour (links collected
+        // unbounded, cap applied to the concatenation, backlinks crowded out) so
+        // that fixing it would be a visible, deliberate change. This is that
+        // change: the cap still bounds the combined result, but the two kinds
+        // now share it.
         let engine = fixture().await;
         let subject = new_note_id();
         let a = new_note_id();
@@ -666,9 +736,20 @@ mod tests {
             .related_notes(ACCOUNT, &subject, true, true, 2)
             .await
             .unwrap();
-        assert_eq!(out.len(), 2);
-        // Both survivors are links; the backlink was truncated away.
-        assert!(out.iter().all(|r| r.relation == RelationKind::Links));
+        assert_eq!(out.len(), 2, "the cap still bounds the combined result");
+        // One of each: the two links no longer crowd the backlink out.
+        assert_eq!(
+            out.iter()
+                .filter(|r| r.relation == RelationKind::Links)
+                .count(),
+            1
+        );
+        assert_eq!(
+            out.iter()
+                .filter(|r| r.relation == RelationKind::Backlinks)
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]
