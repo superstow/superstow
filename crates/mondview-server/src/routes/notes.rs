@@ -122,7 +122,8 @@ pub async fn search(
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let rows = state
         .engine
-        .search_notes(&ctx.account_id, &q, limit)
+        // The web search UI has no type facet; MCP's `vault_search` does.
+        .search_notes(&ctx.account_id, &q, None, limit)
         .await?;
     let metadata: ApiResult<Vec<NoteMetadata>> = rows.iter().map(note_metadata_from_row).collect();
     Ok(Json(metadata?))

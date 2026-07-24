@@ -469,6 +469,47 @@ async fn vault_search_finds_by_path_and_errors_on_empty() {
     assert_eq!(tool_json(&err)["error_code"], "search_query_empty");
 }
 
+/// The type filter has to constrain the query, not the page it returns. Filtering
+/// afterwards means `limit` counts rows of *every* type, so an agent asking for
+/// 10 decisions gets however many of the top 10 matches happened to be decisions.
+///
+/// The fixture makes every note's indexed text identical, so rank ties break by
+/// insert order and the interleaving is what decides the outcome — no dependence
+/// on how bm25 scores.
+#[tokio::test]
+async fn vault_search_applies_the_type_filter_before_the_limit() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x2fu8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+
+    // 12 of each, alternating, all matching "alpha" identically.
+    for _ in 0..12 {
+        ctx.insert_meta_note(&account_id, "capture", None, r#"{"topic":"alpha"}"#)
+            .await;
+        ctx.insert_meta_note(&account_id, "decision", None, r#"{"topic":"alpha"}"#)
+            .await;
+    }
+
+    let out = tool_json(
+        &call_tool(
+            &ctx,
+            &bearer,
+            "vault_search",
+            json!({"query": "alpha", "type": "decision", "limit": 10}),
+        )
+        .await,
+    );
+
+    // 12 decisions match, so a limit of 10 must be filled with 10 decisions.
+    assert_eq!(
+        out["total_matched"], 10,
+        "the limit must apply to the filtered set, not to all types"
+    );
+    let results = out["results"].as_array().unwrap();
+    assert_eq!(results.len(), 10);
+}
+
 #[tokio::test]
 async fn note_backlinks_finds_referencing_notes() {
     let ctx = TestCtx::new().await;

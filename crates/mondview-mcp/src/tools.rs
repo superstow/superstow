@@ -297,13 +297,10 @@ pub async fn vault_search(
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty());
 
-    let mut rows = engine
-        .search_notes(account_id, query, limit)
+    let rows = engine
+        .search_notes(account_id, query, type_filter, limit)
         .await
         .map_err(db_err)?;
-    if let Some(t) = type_filter {
-        rows.retain(|r| r.note_type.0 == t);
-    }
     let results: Vec<Value> = rows.iter().map(note_brief).collect();
     Ok(text_content(
         json!({

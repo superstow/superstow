@@ -382,9 +382,10 @@ impl Engine {
         &self,
         account_id: &str,
         query: &str,
+        note_type: Option<&str>,
         limit: i64,
     ) -> EngineResult<Vec<NoteRow>> {
-        Ok(notes::search(&self.db, account_id, query, limit).await?)
+        Ok(notes::search(&self.db, account_id, query, note_type, limit).await?)
     }
 
     /// The head snapshot for a note, or `None` if it has none (or the note

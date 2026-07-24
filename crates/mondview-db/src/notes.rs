@@ -540,10 +540,17 @@ pub async fn touch_updated_at(
 /// that partial words ("auth" matches "authentication"). Returns at most
 /// `limit` live (non-deleted) notes owned by `account_id`, ordered by
 /// FTS5 rank (best match first).
+/// Full-text search over routing-visible fields, optionally constrained to one
+/// note type.
+///
+/// `note_type` is part of the query rather than a post-filter: `limit` has to
+/// bound the rows the caller actually wants, or a filtered search silently
+/// returns fewer than asked for whenever other types outrank the matches.
 pub async fn search(
     pool: &DbPool,
     account_id: &str,
     query: &str,
+    note_type: Option<&str>,
     limit: i64,
 ) -> Result<Vec<NoteRow>, DbError> {
     let trimmed = query.trim();
@@ -553,6 +560,7 @@ pub async fn search(
     let fts_query = fts_prefix_query(trimmed);
     // CTE captures the ranked FTS results first; the outer query applies
     // the ownership + deletion gate so the FTS index never leaks cross-account.
+    // The type predicate is NULL-guarded so one statement serves both shapes.
     let rows = sqlx::query_as::<_, NoteRow>(
         "WITH fts AS (
              SELECT note_id, rank
@@ -564,11 +572,13 @@ pub async fn search(
          JOIN fts f ON n.note_id = f.note_id
          WHERE n.account_id = ?
            AND n.deleted_at IS NULL
+           AND (?3 IS NULL OR n.type = ?3)
          ORDER BY f.rank
-         LIMIT ?",
+         LIMIT ?4",
     )
     .bind(&fts_query)
     .bind(account_id)
+    .bind(note_type)
     .bind(limit)
     .fetch_all(pool)
     .await?;
