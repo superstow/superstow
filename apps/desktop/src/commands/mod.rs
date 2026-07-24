@@ -16,6 +16,7 @@
 //! depends on — which is what makes swapping the transport a one-line change.
 
 pub mod notes;
+pub mod vault;
 
 use mondview_engine::EngineError;
 use serde::Serialize;
