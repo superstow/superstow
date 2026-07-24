@@ -1,0 +1,26 @@
+[package]
+name = "mondview-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "mondview desktop shell: a local-first vault over the shared domain engine."
+
+[[bin]]
+name = "mondview-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+mondview-db = { version = "0.0.0", path = "../../crates/mondview-db" }
+mondview-engine = { version = "0.0.0", path = "../../crates/mondview-engine" }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"

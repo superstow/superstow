@@ -76,6 +76,12 @@ pre-commit:
       glob: "*.rs"
       run: cargo clippy --workspace --all-targets -- -D warnings
 
+    # Keeps the desktop shell (and any GUI dependency) out of the default
+    # workspace build, so headless builds never need GTK/webkit.
+    headless-build-guard:
+      glob: "{Cargo.toml,**/Cargo.toml}"
+      run: scripts/headless-build-guard.sh
+
     js-biome:
       glob: "*.{ts,tsx,js,jsx,json}"
       run: bun run biome check --no-errors-on-unmatched {staged_files}

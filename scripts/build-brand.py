@@ -379,6 +379,21 @@ def rasterise(svg: Path, png: Path, *, w: int, h: int | None = None) -> None:
     subprocess.run(args, check=True)
 
 
+def rasterise_rgba(svg: Path, png: Path, *, w: int, h: int) -> None:
+    """Rasterise, then force a true-colour-with-alpha PNG.
+
+    `rsvg-convert` drops the alpha channel when the SVG canvas is fully opaque,
+    which ours is. Tauri's icon loader rejects anything that is not RGBA, so the
+    channel is added back explicitly rather than by making the canvas
+    translucent (which would change how the mark renders everywhere else).
+    """
+    rasterise(svg, png, w=w, h=h)
+    subprocess.run(
+        ["magick", str(png), "-define", "png:color-type=6", str(png)],
+        check=True,
+    )
+
+
 def main() -> int:
     if not FONT_PATH.exists():
         print(f"missing font: {FONT_PATH}", file=sys.stderr)
@@ -445,6 +460,18 @@ def main() -> int:
     rasterise(pwa_standard, OUT_DIR / "android-chrome-192.png", w=192, h=192)
     rasterise(pwa_standard, OUT_DIR / "android-chrome-512.png", w=512, h=512)
     rasterise(pwa_maskable, OUT_DIR / "maskable-icon-512.png", w=512, h=512)
+
+    # Desktop app icons. The Tauri bundler reads these at build time, so they
+    # are generated here rather than copied out of the PWA set by hand — the
+    # rule for every other asset in this directory applies to them too.
+    # Reuses the standard (non-maskable) PWA mark: a desktop launcher applies no
+    # mask of its own, so the safe-zone shrink would just render the mark small.
+    desktop_dir = REPO_ROOT / "apps" / "desktop" / "icons"
+    desktop_dir.mkdir(parents=True, exist_ok=True)
+    for px in (32, 128, 256, 512):
+        rasterise_rgba(pwa_standard, desktop_dir / f"{px}x{px}.png", w=px, h=px)
+    # The bundler's default lookup, and what the AppImage ships as its icon.
+    rasterise_rgba(pwa_standard, desktop_dir / "icon.png", w=512, h=512)
 
     # High-resolution wordmark rasters for press use, README headers, etc.
     rasterise(OUT_DIR / "wordmark-dark.svg", OUT_DIR / "wordmark-dark@2x.png", w=2400)
