@@ -233,7 +233,7 @@ describe("Sidebar", () => {
   it("renders a composer inline in the tree and navigates it to /composing/[id]", async () => {
     const created = await api.notes.create({
       type: "composer",
-      initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+      initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
       initial_ops: [],
     });
     await api.notes.updateMetadata(created.note_id, { path: "composers/my-prompt" });
@@ -248,7 +248,7 @@ describe("Sidebar", () => {
   it("active-row highlighting works for a composer on the composing route", async () => {
     const created = await api.notes.create({
       type: "composer",
-      initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+      initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
       initial_ops: [],
     });
     await api.notes.updateMetadata(created.note_id, { path: "composers/active-one" });
@@ -508,7 +508,7 @@ describe("Sidebar", () => {
     // Seed a second note inside decisions so the move has descendants.
     const extra = await api.notes.create({
       type: "decision",
-      initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+      initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
       initial_ops: [],
     });
     await api.notes.updateMetadata(extra.note_id, { path: "decisions/child-note" });

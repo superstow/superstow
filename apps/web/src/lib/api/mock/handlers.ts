@@ -350,8 +350,16 @@ const handleNoteCreate = withAuth(async (_session, req) => {
   };
   store.notes.set(noteId, metadata);
 
+  // Mirror the server: an omitted ciphertext is a placeholder and is stored as
+  // empty, while an explicitly-empty one is rejected. The mock previously
+  // accepted `""` for both, which is how a placeholder the server refuses went
+  // unnoticed in dev and in the whole frontend suite.
+  if (body.initial_snapshot.ciphertext === "") {
+    return error(400, "invalid_input", "initial_snapshot.ciphertext must not be empty");
+  }
   const snapshot: NoteSnapshot = {
     ...body.initial_snapshot,
+    ciphertext: body.initial_snapshot.ciphertext ?? "",
     note_id: noteId,
     snapshot_id: snapshotId,
     created_at: createdAt,

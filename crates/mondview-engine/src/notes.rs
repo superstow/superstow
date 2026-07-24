@@ -57,9 +57,16 @@ impl Engine {
         account_id: &str,
         input: NoteCreateInput,
     ) -> EngineResult<NoteRow> {
-        if input.initial_snapshot.ciphertext.is_empty() {
+        // An explicitly-absent ciphertext is a placeholder and is allowed; an
+        // empty string is a caller that tried to seal and produced nothing.
+        if input
+            .initial_snapshot
+            .ciphertext
+            .as_ref()
+            .is_some_and(String::is_empty)
+        {
             return Err(EngineError::invalid_input(
-                "initial_snapshot.ciphertext is required",
+                "initial_snapshot.ciphertext must not be empty (omit it for a placeholder)",
             ));
         }
 
@@ -107,7 +114,11 @@ impl Engine {
         let snapshot_row = SnapshotRow {
             snapshot_id,
             note_id: note_id.clone(),
-            ciphertext: input.initial_snapshot.ciphertext.clone(),
+            ciphertext: input
+                .initial_snapshot
+                .ciphertext
+                .clone()
+                .unwrap_or_default(),
             nonce: input.initial_snapshot.nonce.clone(),
             associated_data: input.initial_snapshot.associated_data.clone(),
             op_count: input.initial_snapshot.op_count,

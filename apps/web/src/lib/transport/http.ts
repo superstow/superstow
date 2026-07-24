@@ -149,9 +149,11 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       const noteId = input.noteId ?? mintNoteId();
       let initialSnapshot: NoteCreateRequest["initial_snapshot"];
       if (input.body === null) {
-        // Keyless placeholder: post an unsealed empty snapshot with no client
-        // snapshot id (the server mints one) — no content key needed.
-        initialSnapshot = { ciphertext: "", nonce: "", associated_data: "", op_count: 0 };
+        // Keyless placeholder: no ciphertext at all, and no client snapshot id
+        // (the server mints one) — no content key needed. The field is OMITTED
+        // rather than sent as "": an empty string means "a seal was attempted
+        // and produced nothing", which the server rejects, and rightly.
+        initialSnapshot = { nonce: "", associated_data: "", op_count: 0 };
       } else {
         // Sealed: the client mints the snapshot id its AD binds.
         const snapshotId = crypto.randomUUID();

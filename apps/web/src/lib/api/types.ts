@@ -213,8 +213,15 @@ export type NoteCreateRequest = {
   /** Client-supplied; server validates uniqueness and mints one when absent. */
   readonly note_id?: string;
   readonly type: NoteType;
-  readonly initial_snapshot: Omit<NoteSnapshot, "snapshot_id" | "created_at" | "note_id"> & {
+  /** `ciphertext` is omitted for a placeholder — a note with no body yet. An
+   *  empty string is rejected by the server: it means a seal was attempted and
+   *  produced nothing, which would create a permanently unreadable note. */
+  readonly initial_snapshot: Omit<
+    NoteSnapshot,
+    "snapshot_id" | "created_at" | "note_id" | "ciphertext"
+  > & {
     readonly snapshot_id?: string;
+    readonly ciphertext?: string;
   };
   readonly initial_ops: ReadonlyArray<Omit<Op, "op_id" | "created_at" | "note_id">>;
 };

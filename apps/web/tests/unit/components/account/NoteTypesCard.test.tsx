@@ -34,7 +34,7 @@ afterEach(() => {
 async function seedMeetingType() {
   const created = await api.notes.create({
     type: "note-type",
-    initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+    initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
     initial_ops: [],
   });
   await api.notes.updateMetadata(created.note_id, {

@@ -45,7 +45,7 @@ afterEach(() => {
 async function seedMeetingType() {
   const created = await api.notes.create({
     type: "note-type",
-    initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+    initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
     initial_ops: [],
   });
   const frontmatter = serializeTypeDefinition({
@@ -123,7 +123,7 @@ describe("NoteRightPane (user-defined types)", () => {
 async function seedProjectWithReferrer(): Promise<string> {
   const project = await api.notes.create({
     type: "project",
-    initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+    initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
     initial_ops: [],
   });
   await api.notes.updateMetadata(project.note_id, {
@@ -133,7 +133,7 @@ async function seedProjectWithReferrer(): Promise<string> {
   });
   const cap = await api.notes.create({
     type: "capture",
-    initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+    initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
     initial_ops: [],
   });
   await api.notes.updateMetadata(cap.note_id, {

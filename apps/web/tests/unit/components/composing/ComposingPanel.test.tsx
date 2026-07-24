@@ -48,7 +48,7 @@ function renderAt(path: string, component: () => JSX.Element) {
 async function freshComposer(): Promise<string> {
   const created = await api.notes.create({
     type: "composer",
-    initial_snapshot: { ciphertext: "", nonce: "", associated_data: "", op_count: 0 },
+    initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
     initial_ops: [],
   });
   return created.note_id;

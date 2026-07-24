@@ -60,10 +60,25 @@ fn default_true() -> bool {
 /// A snapshot the client supplies on note create. `snapshot_id` is optional —
 /// the client may mint it so the AD envelope can be built before the request is
 /// sent; when absent the engine mints one. `created_at` is always engine-minted.
+///
+/// `ciphertext` is deliberately tri-state, mirroring the client's own
+/// `body: string | null`:
+///
+/// - absent / `null` — a **placeholder**: the note exists but has no body yet
+///   (a composer before its first save). Nothing was sealed because there was
+///   nothing to seal.
+/// - `""` — **rejected**. A caller that meant to seal a body and produced an
+///   empty string has failed silently, and the resulting note would be
+///   permanently unreadable. Failing loudly here matches the strict read path.
+/// - a value — a sealed body, stored verbatim.
+///
+/// Collapsing the first two into one empty string is what previously let the
+/// client and the engine disagree about whether a placeholder was legal.
 #[derive(Debug, Clone, Deserialize)]
 pub struct InitialSnapshotInput {
     pub snapshot_id: Option<String>,
-    pub ciphertext: String,
+    #[serde(default)]
+    pub ciphertext: Option<String>,
     pub nonce: String,
     pub associated_data: String,
     pub op_count: i64,

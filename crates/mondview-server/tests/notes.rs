@@ -147,6 +147,37 @@ async fn create_note_rejects_empty_ciphertext() {
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
 
+/// A note with no body yet — what a fresh composer creates before its first
+/// save. It is NOT the same as a seal that produced nothing, which the test
+/// above still rejects.
+///
+/// This is the case the client was actually sending as `ciphertext: ""`, so it
+/// failed against the real server while passing against the dev mock. The mock
+/// now enforces the same rule, but this asserts it through the real stack.
+#[tokio::test]
+async fn create_note_accepts_a_placeholder_with_no_ciphertext() {
+    let app = build_app().await;
+    let token = signup_and_token(&app).await;
+    let req = authed(
+        req_json(
+            Method::POST,
+            "/api/v1/notes",
+            json!({
+                "type": "capture",
+                "initial_snapshot": {
+                    "nonce": "",
+                    "associated_data": "",
+                    "op_count": 0
+                },
+                "initial_ops": []
+            }),
+        ),
+        &token,
+    );
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+}
+
 #[tokio::test]
 async fn list_notes_excludes_deleted_by_default() {
     let app = build_app().await;

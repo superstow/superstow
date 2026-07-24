@@ -128,11 +128,13 @@ pub async fn create_note(
 
     // `None` is the keyless placeholder: nothing is sealed, so this path works
     // while the vault is locked (the composer creates one before first save).
+    // It stays `None` all the way to the engine rather than collapsing to an
+    // empty string, which the engine reads as a failed seal.
     let ciphertext = match input.body.as_deref() {
-        None => String::new(),
+        None => None,
         Some(body) => {
             let ad = ad_for_snapshot(&note_id, &snapshot_id);
-            keys.with_key(|key| encrypt_envelope(body.as_bytes(), key, &ad))??
+            Some(keys.with_key(|key| encrypt_envelope(body.as_bytes(), key, &ad))??)
         }
     };
 
@@ -333,32 +335,33 @@ mod tests {
         ));
     }
 
-    /// PINS A KNOWN DEFECT, deliberately.
+    /// The placeholder a fresh composer creates seals nothing, so it must be
+    /// creatable while locked — and must NOT be readable through the strict
+    /// reader, which would hide a genuine decrypt failure behind an empty body.
     ///
-    /// The frontend's keyless placeholder (`body: null`) posts an empty
-    /// ciphertext, but `Engine::create_note` rejects exactly that — and the
-    /// rejection is itself covered by a server test, so it is intentional. The
-    /// two contracts disagree, and the web app has two production callers that
-    /// take this path (creating a composer, creating a note type).
-    ///
-    /// It has stayed hidden because dev runs against a fetch mock and the
-    /// frontend suite uses the same mock; neither reaches the engine that
-    /// refuses it.
-    ///
-    /// This test asserts the CURRENT behaviour so that fixing it — whichever way
-    /// the contract is settled — is a visible, deliberate change rather than a
-    /// silent one. It is not an endorsement of the rejection.
+    /// This previously failed: the client collapsed "no body" and "a seal that
+    /// produced nothing" into the same empty string, and the engine rejected
+    /// both. The two are now distinct.
     #[tokio::test]
-    async fn the_keyless_placeholder_is_currently_rejected_by_the_engine() {
+    async fn the_keyless_placeholder_works_locked_and_reads_back_empty() {
         let (engine, keys, account) = fixture().await;
         keys.lock();
 
-        let err = create_note(&engine, &keys, &account, input(None))
+        let note_id = create_note(&engine, &keys, &account, input(None))
             .await
-            .expect_err("the engine requires a non-empty ciphertext");
+            .expect("a placeholder seals nothing, so a locked vault can create one");
+
+        let composer = read_composer_body(&engine, &keys, &account, &note_id)
+            .await
+            .unwrap();
+        assert_eq!(composer.body, "");
+
         assert!(
-            matches!(err, CommandError::InvalidInput(_)),
-            "expected InvalidInput, got {err:?}"
+            matches!(
+                read_body(&engine, &keys, &account, &note_id).await,
+                Err(CommandError::Decrypt(_))
+            ),
+            "the strict reader must not silently return an empty body"
         );
     }
 
