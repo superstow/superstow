@@ -6,7 +6,8 @@
 use std::sync::Arc;
 
 use mondview_db::{
-    notes::NoteRow, proposals::ProposalRow, AccountStatus, NoteType, ProposalStatus,
+    embeddings::EmbeddingRow, notes::NoteRow, proposals::ProposalRow, AccountStatus, NoteType,
+    ProposalStatus,
 };
 use mondview_embeddings::EmbeddingWorker;
 use mondview_engine::{
@@ -506,6 +507,34 @@ pub async fn read_note(
     }))
 }
 
+/// Cosine similarity above which two notes are flagged as overlapping.
+const OVERLAP_THRESHOLD: f32 = 0.85;
+
+/// Score every stored embedding against the target's vector and keep the close
+/// ones, in the order supplied.
+///
+/// Pure: no database, no model. The similarity rule is the part worth testing,
+/// and keeping it out of the async fetch path is what makes that possible.
+/// Vectors that fail to decrypt are skipped rather than failing the propose —
+/// a hint is an aid, not a precondition.
+fn score_overlaps(
+    embeddings: &[EmbeddingRow],
+    target_id: &str,
+    target_vec: &[f32],
+    content_key: &[u8; 32],
+) -> Vec<(String, f32)> {
+    embeddings
+        .iter()
+        .filter(|emb| emb.note_id != target_id)
+        .filter_map(|emb| {
+            let vec =
+                EmbeddingWorker::decrypt_vector(&emb.vector_ciphertext, content_key, &emb.note_id)?;
+            let sim = EmbeddingWorker::cosine_similarity(target_vec, &vec);
+            (sim > OVERLAP_THRESHOLD).then(|| (emb.note_id.clone(), sim))
+        })
+        .collect()
+}
+
 // ── propose_note ─────────────────────────────────────────────────────────────
 
 /// Max plaintext proposal body, mirroring the snapshot/op body posture.
@@ -743,7 +772,7 @@ pub async fn propose_note(
 
     // Compute overlap hints if embeddings available.
     let mut computed_hints: Vec<serde_json::Value> = vec![];
-    if let (Some(worker), Some(ref target_id)) = (embedding_worker, &row.target_note_id) {
+    if let (Some(_worker), Some(ref target_id)) = (embedding_worker, &row.target_note_id) {
         if let Ok(Some(target_emb)) = engine.get_note_embedding(account_id, target_id).await {
             if let Some(target_vec) = EmbeddingWorker::decrypt_vector(
                 &target_emb.vector_ciphertext,
@@ -751,30 +780,31 @@ pub async fn propose_note(
                 target_id,
             ) {
                 if let Ok(all_embs) = engine.list_embeddings(account_id).await {
-                    let mut similar = vec![];
-                    for emb in &all_embs {
-                        if emb.note_id == *target_id {
-                            continue;
-                        }
-                        if let Some(vec) = EmbeddingWorker::decrypt_vector(
-                            &emb.vector_ciphertext,
-                            content_key,
-                            &emb.note_id,
-                        ) {
-                            let sim = EmbeddingWorker::cosine_similarity(&target_vec, &vec);
-                            if sim > 0.85 {
-                                if let Ok(Some(note)) =
-                                    engine.get_note(account_id, &emb.note_id).await
-                                {
-                                    similar.push(serde_json::json!({
-                                        "note_id": &emb.note_id,
-                                        "path": note.path.unwrap_or_default(),
-                                        "similarity": sim
-                                    }));
-                                }
-                            }
-                        }
-                    }
+                    let scored = score_overlaps(&all_embs, target_id, &target_vec, content_key);
+                    // One fetch for every match, rather than one per match: this
+                    // runs on the propose path, so its cost tracked vault size.
+                    let ids: Vec<&str> = scored.iter().map(|(id, _)| id.as_str()).collect();
+                    let paths: std::collections::HashMap<String, String> = engine
+                        .get_notes_by_ids(account_id, &ids)
+                        .await
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|n| (n.note_id, n.path.unwrap_or_default()))
+                        .collect();
+                    // A scored id with no row (deleted since indexing) is
+                    // dropped, as it was when each was fetched individually.
+                    let similar: Vec<Value> = scored
+                        .iter()
+                        .filter_map(|(id, sim)| {
+                            paths.get(id).map(|path| {
+                                serde_json::json!({
+                                    "note_id": id,
+                                    "path": path,
+                                    "similarity": sim
+                                })
+                            })
+                        })
+                        .collect();
                     if !similar.is_empty() {
                         computed_hints.push(serde_json::json!({
                             "kind": "overlap",
@@ -784,7 +814,6 @@ pub async fn propose_note(
                 }
             }
         }
-        let _ = worker; // suppress unused warning when hints path not taken
     }
     // Store hints in proposal row if computed.
     if !computed_hints.is_empty() {
@@ -1256,6 +1285,54 @@ mod propose_tests {
     use super::*;
     use mondview_db::{accounts::AccountRow, pairings::PairingRow, AccountStatus};
     use serde_json::json;
+
+    /// Build a stored embedding row the way the worker would, so the scan is
+    /// exercised against real ciphertext rather than a stub.
+    fn sealed_row(note_id: &str, vector: &[f32], key: &[u8; 32]) -> EmbeddingRow {
+        let sealed = EmbeddingWorker::seal(vector, key, note_id).unwrap();
+        EmbeddingRow {
+            note_id: sealed.note_id,
+            account_id: "ACRN-T".into(),
+            model_version: sealed.model_version,
+            vector_ciphertext: sealed.vector_ciphertext,
+            associated_data: sealed.associated_data,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn score_overlaps_keeps_only_close_vectors_and_skips_the_target() {
+        let key = [0x77u8; 32];
+        let target = vec![1.0f32, 0.0, 0.0];
+
+        let rows = vec![
+            // Identical direction: similarity 1.0, well over the threshold.
+            sealed_row("note-same", &[2.0, 0.0, 0.0], &key),
+            // Orthogonal: similarity 0.0, nowhere near it.
+            sealed_row("note-far", &[0.0, 1.0, 0.0], &key),
+            // The target itself must never appear in its own overlap hint.
+            sealed_row("note-target", &target, &key),
+        ];
+
+        let scored = score_overlaps(&rows, "note-target", &target, &key);
+        let ids: Vec<&str> = scored.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, vec!["note-same"]);
+        assert!(scored[0].1 > OVERLAP_THRESHOLD);
+    }
+
+    /// A row sealed for a different note (or under another key) cannot be
+    /// decrypted here; it must be skipped, not treated as a match.
+    #[test]
+    fn score_overlaps_skips_vectors_it_cannot_decrypt() {
+        let key = [0x77u8; 32];
+        let target = vec![1.0f32, 0.0, 0.0];
+
+        let mut row = sealed_row("note-a", &[1.0, 0.0, 0.0], &key);
+        row.note_id = "note-relabelled".into(); // AD no longer matches
+
+        assert!(score_overlaps(&[row], "note-target", &target, &key).is_empty());
+    }
 
     /// In-memory engine (no live sink) with one account + pairing and a
     /// throwaway content key — the minimum propose_note needs. Returns the pool
