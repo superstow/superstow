@@ -16,6 +16,8 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = "0.22"
+getrandom = "0.3"
 mondview-core = { version = "0.0.0", path = "../../crates/mondview-core" }
 mondview-db = { version = "0.0.0", path = "../../crates/mondview-db" }
 mondview-engine = { version = "0.0.0", path = "../../crates/mondview-engine" }

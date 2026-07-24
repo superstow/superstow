@@ -8,13 +8,6 @@
 //!
 //! The holder is the only place the key exists. Commands borrow it for the
 //! duration of one operation and never copy it out.
-//!
-//! Not yet held in app state: it is placed there when local identity lands, at
-//! which point unlock has an account to unlock *for*. See `commands`.
-#![allow(
-    dead_code,
-    reason = "placed in app state once local identity supplies the account scope"
-)]
 
 use std::sync::RwLock;
 

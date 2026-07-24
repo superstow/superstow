@@ -1,15 +1,7 @@
 //! The Tauri command surface.
 //!
-//! NOT YET REGISTERED with Tauri. Every command needs an account scope, and on
-//! a local-first vault that scope comes from the local identity — which is the
-//! next spec. Registering these now would mean either taking the account id
-//! from the webview (the one thing an adapter must never do) or inventing a
-//! resolution that identity will immediately replace. The logic is complete and
-//! tested; only the wiring waits.
-#![allow(
-    dead_code,
-    reason = "registered with Tauri once local identity supplies the account scope"
-)]
+//! The account scope every command needs is resolved from the session, never
+//! from the caller — see `AppState::account`.
 //!
 //! Commands mirror the frontend's plaintext `Transport` interface rather than
 //! the HTTP routes, because that interface is the contract the webview already

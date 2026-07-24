@@ -10,7 +10,7 @@
 //! the domain rules; this layer only names things the way the frontend does.
 
 use mondview_db::notes::NoteRow;
-use mondview_engine::{Engine, NoteMetadataPatchInput, NoteQuery};
+use mondview_engine::{Engine, NoteMetadataPatchInput};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::CommandError;
@@ -94,15 +94,6 @@ pub async fn search_notes(
     limit: i64,
 ) -> Result<Vec<NoteMetadata>, CommandError> {
     let rows = engine.search_notes(account_id, query, None, limit).await?;
-    Ok(rows.iter().map(NoteMetadata::from).collect())
-}
-
-pub async fn query_notes(
-    engine: &Engine,
-    account_id: &str,
-    query: NoteQuery,
-) -> Result<Vec<NoteMetadata>, CommandError> {
-    let rows = engine.query_notes(account_id, &query).await?;
     Ok(rows.iter().map(NoteMetadata::from).collect())
 }
 
