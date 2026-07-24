@@ -45,6 +45,23 @@ and a headless machine can still build and test the whole server.
 find yourself wanting to add this crate to a default member's dependencies, that
 guard is the thing that will stop you, and it is right to.
 
+## Building a release
+
+```sh
+scripts/build-appimage.sh
+```
+
+Builds the frontend, bundles the AppImage, and writes a `.sha256` beside it. The
+artefact lands in `target/release/bundle/appimage/`.
+
+The script sets `NO_STRIP=true`, which is required rather than optional:
+`linuxdeploy` bundles its own `strip`, and that copy cannot parse the
+`.relr.dyn` sections a current glibc emits — it fails on nearly every bundled
+library. The cost is a larger artefact.
+
+The vault lives in the user's data directory, never inside the AppImage, so
+updating is a file replacement and notes survive it.
+
 ## Where the vault lives
 
 The platform application-data directory, with a fixed database filename inside
