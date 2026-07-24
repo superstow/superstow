@@ -25,6 +25,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use dashmap::DashMap;
 use mondview_db::DbPool;
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
 // ── public types ─────────────────────────────────────────────────────────────
 
@@ -231,7 +232,11 @@ async fn respond(
 struct AuthContext {
     account_id: String,
     pairing_id: String,
-    content_key: [u8; 32],
+    /// Zeroized on drop. Over HTTP this context lives for one request, so it
+    /// mattered little; the desktop build reuses this crate as a local MCP
+    /// adapter in a process that stays up for the whole session, and a key
+    /// left in freed memory there is a much longer-lived exposure.
+    content_key: Zeroizing<[u8; 32]>,
     /// Per-pairing request ceiling (requests/minute); falls back to the default.
     rate_limit_per_minute: usize,
 }
@@ -286,22 +291,29 @@ async fn authenticate(
         return Err((-32001, "authentication failed"));
     }
 
-    let pairing_key_bytes = STANDARD
-        .decode(pairing_key_b64)
-        .map_err(|_| (-32001, "authentication failed"))?;
+    // The pairing key and the unwrapped content key are both secrets, and both
+    // exist here only to produce the third. Wrapping each means none of them
+    // outlives this function in freed memory.
+    let pairing_key_bytes = Zeroizing::new(
+        STANDARD
+            .decode(pairing_key_b64)
+            .map_err(|_| (-32001, "authentication failed"))?,
+    );
     if pairing_key_bytes.len() != 32 {
         return Err((-32001, "authentication failed"));
     }
-    let mut pairing_key = [0u8; 32];
+    let mut pairing_key = Zeroizing::new([0u8; 32]);
     pairing_key.copy_from_slice(&pairing_key_bytes);
 
     let ad = mondview_core::ad_for_mcp_wrapped_key(&row.account_id);
-    let ck_bytes = mondview_core::decrypt_envelope(wrapped_ck, &pairing_key, &ad)
-        .map_err(|_| (-32001, "authentication failed"))?;
+    let ck_bytes = Zeroizing::new(
+        mondview_core::decrypt_envelope(wrapped_ck, &pairing_key, &ad)
+            .map_err(|_| (-32001, "authentication failed"))?,
+    );
     if ck_bytes.len() != 32 {
         return Err((-32001, "authentication failed"));
     }
-    let mut content_key = [0u8; 32];
+    let mut content_key = Zeroizing::new([0u8; 32]);
     content_key.copy_from_slice(&ck_bytes);
 
     let now = time::OffsetDateTime::now_utc()
@@ -693,6 +705,26 @@ mod stdio_tests {
     async fn test_state() -> McpState {
         let db = mondview_db::pool::test_pool().await;
         McpState::new(db, Arc::new(|_, _| {}), None)
+    }
+
+    /// Zeroization on drop is not observable from safe Rust — reading freed
+    /// memory is undefined behaviour, so no runtime assertion can prove the
+    /// bytes were cleared. What this pins is the *type*: unwrapping the field
+    /// back to a bare `[u8; 32]` stops compiling here rather than quietly
+    /// regressing the guarantee.
+    #[test]
+    fn the_content_key_stays_behind_zeroizing() {
+        fn require_zeroizing(_: &Zeroizing<[u8; 32]>) {}
+
+        let ctx = AuthContext {
+            account_id: "ACRN-T".into(),
+            pairing_id: "pair-t".into(),
+            content_key: Zeroizing::new([0x11u8; 32]),
+            rate_limit_per_minute: 60,
+        };
+        require_zeroizing(&ctx.content_key);
+        // And it still behaves as the array the crypto calls expect.
+        assert_eq!(ctx.content_key[0], 0x11);
     }
 
     #[tokio::test]
