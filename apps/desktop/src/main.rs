@@ -13,6 +13,7 @@
 
 mod commands;
 mod identity;
+mod keychain;
 mod keyholder;
 mod vault;
 
@@ -24,16 +25,25 @@ use tauri::{Emitter, Manager, State};
 
 use commands::{notes as note_cmds, vault as vault_cmds, CommandError};
 use identity::Session;
+use keychain::{IdleLock, SecretStore, SystemKeychain, UnlockRoute};
 use keyholder::KeyHolder;
 
 /// Everything the app holds for its lifetime. The engine is the only path to
 /// storage — `Engine::db()` no longer exists, so no part of this crate can
 /// reach around it.
+/// How long without interaction before the vault locks itself. Forgetting to
+/// lock should not be catastrophic.
+const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
 struct AppState {
     engine: Engine,
     keys: KeyHolder,
     session: Session,
     vault_dir: PathBuf,
+    idle: IdleLock,
+    /// Monotonic reference for the idle timer. Read against a fixed start rather
+    /// than wall-clock time, so a clock change cannot lock or un-lock the vault.
+    started: std::time::Instant,
 }
 
 impl AppState {
@@ -45,6 +55,17 @@ impl AppState {
     /// allow — the same rule the MCP adapter follows with its bearer.
     fn account(&self) -> Result<String, CommandError> {
         self.session.account_id().ok_or(CommandError::Locked)
+    }
+
+    fn elapsed(&self) -> std::time::Duration {
+        self.started.elapsed()
+    }
+
+    /// The keyring entry for this vault's account, if it has one yet.
+    fn keychain(&self) -> Option<SystemKeychain> {
+        identity::stored_account_id(&self.vault_dir)
+            .as_deref()
+            .map(SystemKeychain::new)
     }
 }
 
@@ -97,6 +118,71 @@ fn lock(state: State<'_, AppState>) {
 
 #[tauri::command]
 fn is_unlocked(state: State<'_, AppState>) -> bool {
+    state.keys.is_unlocked()
+}
+
+/// Store the current key so the next launch opens without a prompt. Called
+/// after a successful manual unlock when the setting is on.
+#[tauri::command]
+fn remember_key(state: State<'_, AppState>) -> Result<(), CommandError> {
+    let Some(kc) = state.keychain() else {
+        return Err(CommandError::InvalidInput(
+            "this vault has no account".into(),
+        ));
+    };
+    // A keychain failure must not fail the unlock that already succeeded, so
+    // this reports rather than propagates.
+    state
+        .keys
+        .with_key(|key| kc.store(key))?
+        .map_err(|e| CommandError::Internal(e.to_string()))
+}
+
+/// Try the keyring. Returns why a prompt is needed, so the UI can explain
+/// itself instead of looking broken on a system with no backend.
+#[tauri::command]
+fn try_keychain_unlock(state: State<'_, AppState>, enabled: bool) -> String {
+    let Some(kc) = state.keychain() else {
+        return "prompt_nothing_stored".into();
+    };
+    let (route, key) = keychain::route(&kc, enabled);
+    if let Some(key) = key {
+        state.keys.adopt(key);
+        state.idle.touch(state.elapsed());
+    }
+    match route {
+        UnlockRoute::Automatic => "automatic",
+        UnlockRoute::PromptDisabled => "prompt_disabled",
+        UnlockRoute::PromptNoBackend => "prompt_no_backend",
+        UnlockRoute::PromptNothingStored => "prompt_nothing_stored",
+        UnlockRoute::PromptBackendError => "prompt_backend_error",
+    }
+    .to_string()
+}
+
+/// Turning the setting off removes the stored key rather than merely ignoring
+/// it — otherwise the guarantee the user just switched off is not real.
+#[tauri::command]
+fn forget_key(state: State<'_, AppState>) -> Result<(), CommandError> {
+    match state.keychain() {
+        Some(kc) => keychain::disable(&kc).map_err(|e| CommandError::Internal(e.to_string())),
+        None => Ok(()),
+    }
+}
+
+/// Record interaction, and lock if the vault has been idle too long.
+///
+/// Driven by the frontend rather than a background timer: the webview is where
+/// interaction actually happens, and a timer that cannot see it would lock a
+/// user mid-sentence.
+#[tauri::command]
+fn heartbeat(state: State<'_, AppState>, active: bool) -> bool {
+    let now = state.elapsed();
+    if active {
+        state.idle.touch(now);
+    } else if state.idle.expired(now) {
+        state.keys.lock();
+    }
     state.keys.is_unlocked()
 }
 
@@ -220,6 +306,10 @@ fn main() {
             unlock,
             lock,
             is_unlocked,
+            remember_key,
+            try_keychain_unlock,
+            forget_key,
+            heartbeat,
             read_body,
             read_composer_body,
             create_note,
@@ -255,11 +345,14 @@ fn main() {
             // Startup is synchronous by design: a window must not appear before
             // the vault is known to be usable.
             let engine = tauri::async_runtime::block_on(vault::open_vault(&dir, emit))?;
+            let started = std::time::Instant::now();
             app.manage(AppState {
                 engine,
                 keys: KeyHolder::new(),
                 session: Session::new(),
                 vault_dir: dir.clone(),
+                idle: IdleLock::new(IDLE_TIMEOUT, started.elapsed()),
+                started,
             });
 
             println!("mondview vault ready at {}", dir.display());

@@ -73,6 +73,15 @@ impl KeyHolder {
         Ok(())
     }
 
+    /// Take a key recovered from the OS keyring.
+    ///
+    /// The only way in besides deriving from a passphrase, and it is reachable
+    /// solely from the keychain path — the webview has no command that reaches
+    /// it, which is what keeps "the webview cannot inject a key" true.
+    pub fn adopt(&self, key: Zeroizing<[u8; 32]>) {
+        *self.key.write().unwrap_or_else(|e| e.into_inner()) = Some(key);
+    }
+
     /// Drop the key. Erased on drop by its wrapper, so this is a real state
     /// change rather than a flag.
     pub fn lock(&self) {
