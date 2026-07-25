@@ -23,7 +23,7 @@ use std::sync::Arc;
 use mondview_engine::Engine;
 use tauri::{Emitter, Manager, State};
 
-use commands::{notes as note_cmds, vault as vault_cmds, CommandError};
+use commands::{notes as note_cmds, proposals as proposal_cmds, vault as vault_cmds, CommandError};
 use identity::Session;
 use keychain::{IdleLock, SecretStore, SystemKeychain, UnlockRoute};
 use keyholder::KeyHolder;
@@ -298,6 +298,65 @@ async fn delete_folder(
     vault_cmds::delete_folder(&state.engine, &state.account()?, &folder_path).await
 }
 
+/* ──────────────────────────── reviewing ──────────────────────────── */
+
+#[tauri::command]
+async fn list_proposals(
+    state: State<'_, AppState>,
+    status: Option<String>,
+) -> Result<Vec<proposal_cmds::ProposalWire>, CommandError> {
+    proposal_cmds::list_proposals(&state.engine, &state.account()?, status.as_deref()).await
+}
+
+#[tauri::command]
+async fn read_proposal_body(
+    state: State<'_, AppState>,
+    proposal_id: String,
+) -> Result<proposal_cmds::ProposalBody, CommandError> {
+    proposal_cmds::read_proposal_body(&state.engine, &state.keys, &state.account()?, &proposal_id)
+        .await
+}
+
+#[tauri::command]
+async fn accept_proposal(
+    state: State<'_, AppState>,
+    proposal_id: String,
+    input: proposal_cmds::AcceptInput,
+) -> Result<String, CommandError> {
+    proposal_cmds::accept_proposal(
+        &state.engine,
+        &state.keys,
+        &state.account()?,
+        &proposal_id,
+        input,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn reject_proposal(
+    state: State<'_, AppState>,
+    proposal_id: String,
+) -> Result<(), CommandError> {
+    proposal_cmds::reject_proposal(&state.engine, &state.account()?, &proposal_id).await
+}
+
+#[tauri::command]
+async fn dismiss_proposal(
+    state: State<'_, AppState>,
+    proposal_id: String,
+) -> Result<(), CommandError> {
+    proposal_cmds::dismiss_proposal(&state.engine, &state.account()?, &proposal_id).await
+}
+
+#[tauri::command]
+async fn undo_proposal(
+    state: State<'_, AppState>,
+    proposal_id: String,
+) -> Result<(), CommandError> {
+    proposal_cmds::undo_proposal(&state.engine, &state.account()?, &proposal_id).await
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -323,6 +382,12 @@ fn main() {
             list_folders,
             create_folder,
             delete_folder,
+            list_proposals,
+            read_proposal_body,
+            accept_proposal,
+            reject_proposal,
+            dismiss_proposal,
+            undo_proposal,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
