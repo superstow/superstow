@@ -13,7 +13,9 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 echo "==> building the frontend"
-(cd "$repo_root/apps/web" && bun run build)
+# VITE_DESKTOP folds the transport + realtime singletons to their IPC/Tauri
+# branches, so the bundle this AppImage ships talks to the local engine.
+(cd "$repo_root/apps/web" && VITE_DESKTOP=true bun run build)
 
 echo "==> bundling the AppImage"
 (cd "$repo_root/apps/desktop" && NO_STRIP=true cargo tauri build)

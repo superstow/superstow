@@ -10,6 +10,7 @@
 
 import { subscribe as mockSubscribe } from "@/lib/api/mock/ws";
 import { clientIdStore } from "@/lib/client-id";
+import { tauriBackend } from "./tauri";
 import type { Realtime, RealtimeBackend } from "./types";
 import { wsBackend } from "./websocket";
 
@@ -31,7 +32,15 @@ const mockBackend: RealtimeBackend = (handler) => mockSubscribe(handler, clientI
  */
 const USE_MOCK_REALTIME = import.meta.env.DEV || import.meta.env.MODE === "test";
 
-/** Production singleton. */
+/** Desktop selects the Tauri-events backend at build time, same fold as the
+ *  transport singleton — so `websocket.ts` shakes out of the desktop build and
+ *  `tauri.ts` out of the web one. */
+const USE_TAURI_REALTIME = import.meta.env.VITE_DESKTOP === "true";
+
+/** Production singleton — Tauri events on desktop, WebSocket on web, mock in
+ *  dev/test. */
 export const realtime: Realtime = USE_MOCK_REALTIME
   ? createRealtime(mockBackend)
-  : createRealtime(wsBackend);
+  : USE_TAURI_REALTIME
+    ? createRealtime(tauriBackend)
+    : createRealtime(wsBackend);

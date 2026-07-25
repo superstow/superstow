@@ -12,6 +12,7 @@
 import { api, type createApiClient } from "@/lib/api/client";
 import type { DraftBackend } from "./drafts-store";
 import { createHttpTransport } from "./http";
+import { createIpcTransport } from "./ipc";
 import type { Transport } from "./types";
 
 export type { ApiError, ApiErrorCode } from "@/lib/api/errors";
@@ -37,8 +38,19 @@ export type {
   WrappedContentKey,
 } from "./types";
 
-/** Production singleton. */
-export const transport: Transport = createHttpTransport({ api });
+/**
+ * Selects the desktop transport at build time. Hoisted to a module const so
+ * Vite folds it to a literal and Rollup eliminates the branch not taken: the
+ * web build tree-shakes `./ipc` (and the Tauri API) out entirely, and the
+ * desktop build tree-shakes the HTTP transport's server assumptions in. The
+ * desktop frontend build sets `VITE_DESKTOP=true` (see scripts/build-appimage.sh).
+ */
+const USE_IPC_TRANSPORT = import.meta.env.VITE_DESKTOP === "true";
+
+/** Production singleton — HTTP on the web, IPC on desktop, chosen at build time. */
+export const transport: Transport = USE_IPC_TRANSPORT
+  ? createIpcTransport()
+  : createHttpTransport({ api });
 
 /** Test factory: an isolated transport over an injected api client (defaults to
  *  the prod one, which the fetch mock patches). Its lock state is its own, and

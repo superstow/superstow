@@ -12,19 +12,28 @@
  *
  * PRODUCTION BUNDLE: this module must never reach the web build. It is imported
  * only from the branch of the singleton that a build-time constant folds away,
- * so Rollup eliminates it — the same arrangement `lib/realtime` uses to keep the
- * WebSocket out of dev and the mock bus out of production.
+ * so Rollup eliminates it — the same arrangement `lib/realtime` uses.
  */
 
 import { invoke } from "@tauri-apps/api/core";
-import type { Frontmatter, KdfParams, NoteMetadata, NoteType } from "@/lib/api/types";
+import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
+import type { Proposal } from "@/lib/api/types";
 import { TransportLockedError } from "./errors";
-import type { CreateNoteInput, DecryptedSnapshot, PatchBodyInput, UnlockSecret } from "./types";
+import type {
+  CreateNoteInput,
+  DecryptedSnapshot,
+  Draft,
+  DraftsGateway,
+  NotesGateway,
+  PairingsGateway,
+  PatchBodyInput,
+  ProposalBodyResult,
+  ProposalsGateway,
+  Transport,
+} from "./types";
 
-/**
- * The error shape the Rust command layer serialises. `code` is what callers
- * branch on; the message is for humans.
- */
+/** The error shape the Rust command layer serialises. `code` is what callers
+ *  branch on; the message is for humans. */
 interface IpcError {
   readonly code: string;
   readonly message?: string;
@@ -36,9 +45,8 @@ function isIpcError(value: unknown): value is IpcError {
 
 /**
  * Normalise a rejected command into the errors the rest of the app already
- * handles. A locked vault is the one that matters: it must surface as the same
- * `TransportLockedError` the HTTP transport throws, or the unlock routing would
- * differ between platforms.
+ * handles. A locked vault must surface as the same `TransportLockedError` the
+ * HTTP transport throws, or unlock routing would differ between platforms.
  */
 function toTransportError(raw: unknown): Error {
   if (isIpcError(raw)) {
@@ -57,78 +65,161 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 }
 
 /**
- * Hosted-only surfaces. A local-first vault has no subscription and no
- * server-side configuration, so these reject rather than returning an empty
- * value that would let a hosted-only screen render with nothing behind it.
+ * A stand-in for a domain the desktop app does not serve: hosted-only surfaces
+ * (billing, site config), and the ones deferred to a later phase (pairings is
+ * Phase 5 MCP; server sessions do not exist locally). Every method access throws
+ * a clear error rather than returning empty data that would let a hosted-only
+ * screen render with nothing behind it.
+ *
+ * Cast to the required shape: the interface demands these members exist, and
+ * this satisfies that while making any actual call fail loudly.
  */
-function notOnDesktop(domain: string): never {
-  throw new Error(`${domain} is not available on the desktop app`);
+function notOnDesktop<T>(domain: string): T {
+  return new Proxy(
+    {},
+    {
+      get: () => () => {
+        throw new Error(`${domain} is not available on the desktop app`);
+      },
+    },
+  ) as T;
 }
 
-export function createIpcTransport() {
-  const notes = {
-    list: (includeDeleted?: boolean) =>
-      call<ReadonlyArray<NoteMetadata>>("list_notes", {
-        input: { includeDeleted: !!includeDeleted },
-      }),
-    search: (query: string, limit?: number) =>
-      call<ReadonlyArray<NoteMetadata>>("search_notes", { query, limit: limit ?? 20 }),
-    updateMetadata: (noteId: string, patch: Record<string, unknown>) =>
-      call<NoteMetadata>("update_metadata", { noteId, input: patch }),
-    restore: (noteId: string) => call<NoteMetadata>("restore_note", { noteId }),
-    delete: (noteId: string) => call<boolean>("delete_note", { noteId }),
-    purge: (noteId: string) => call<boolean>("purge_note", { noteId }),
+/**
+ * Review drafts, in memory for the session.
+ *
+ * Sealed-at-rest persistence is deferred to Phase 3B: the native crypto crate
+ * has no working-copy AD builder yet, and adding one is a frozen-contract change
+ * that should not ride in mid-phase. Until then a draft lives only in this
+ * session — nothing unsealed ever touches disk, which is a safe posture, at the
+ * cost that in-progress review edits do not survive a relaunch.
+ */
+function createMemoryDrafts(): DraftsGateway {
+  const store = new Map<string, Draft>();
+  return {
+    async save(draft: Draft): Promise<void> {
+      store.set(draft.proposalId, draft);
+    },
+    async load(proposalId: string): Promise<Draft | null> {
+      return store.get(proposalId) ?? null;
+    },
+    async delete(proposalId: string): Promise<void> {
+      store.delete(proposalId);
+    },
+  };
+}
+
+export function createIpcTransport(): Transport {
+  const notes: NotesGateway = {
+    list: ((includeDeleted?: boolean) =>
+      call("list_notes", { input: { includeDeleted: !!includeDeleted } })) as NotesGateway["list"],
+    search: ((query: string, limit?: number) =>
+      call("search_notes", { query, limit: limit ?? 20 })) as NotesGateway["search"],
+    updateMetadata: ((noteId: string, patch: Record<string, unknown>) =>
+      call("update_metadata", { noteId, input: patch })) as NotesGateway["updateMetadata"],
+    restore: ((noteId: string) => call("restore_note", { noteId })) as NotesGateway["restore"],
+    delete: ((noteId: string) => call("delete_note", { noteId })) as NotesGateway["delete"],
+    purge: ((noteId: string) => call("purge_note", { noteId })) as NotesGateway["purge"],
+    // Op history is not exposed over IPC: the desktop editor reads whole bodies,
+    // like the web one does. Deferred with the rest of the ops surface.
+    opsSince: notOnDesktop<NotesGateway["opsSince"]>("op history"),
 
     readBody: (noteId: string) => call<DecryptedSnapshot>("read_body", { noteId }),
     readComposerBody: (noteId: string) => call<DecryptedSnapshot>("read_composer_body", { noteId }),
     createNote: (input: CreateNoteInput) =>
-      call<NoteMetadata>("create_note", {
+      call("create_note", {
         input: { type: input.type, body: input.body, path: input.path ?? null },
       }),
     patchBody: (noteId: string, input: PatchBodyInput) =>
       call<DecryptedSnapshot>("patch_body", { noteId, input }),
   };
 
-  const folders = {
-    list: (includeDeleted?: boolean) =>
-      call<ReadonlyArray<{ folder_path: string; deleted_at: string | null }>>("list_folders", {
-        includeDeleted: !!includeDeleted,
-      }),
-    create: (folderPath: string) => call<void>("create_folder", { folderPath }),
-    delete: (folderPath: string) => call<void>("delete_folder", { folderPath }),
+  const proposals: ProposalsGateway = {
+    list: ((status?: string) =>
+      call("list_proposals", { status: status ?? null })) as ProposalsGateway["list"],
+    reject: ((proposalId: string) =>
+      call("reject_proposal", { proposalId })) as ProposalsGateway["reject"],
+    dismiss: ((proposalId: string) =>
+      call("dismiss_proposal", { proposalId })) as ProposalsGateway["dismiss"],
+    undo: ((proposalId: string) =>
+      call("undo_proposal", { proposalId })) as ProposalsGateway["undo"],
+
+    async readBody(proposal: Proposal): Promise<ProposalBodyResult> {
+      // The Rust side returns a tagged union: { body } or { decryptError }.
+      const res = await call<{ body?: string; decryptError?: string }>("read_proposal_body", {
+        proposalId: proposal.proposal_id,
+      });
+      if (typeof res.body === "string") return { body: res.body };
+      return { decryptError: (res.decryptError ?? "decryption_failed") as never };
+    },
+
+    async accept(item: DecryptedProposal): Promise<string> {
+      if (item.body === null) {
+        throw new Error("Proposal body could not be decrypted — cannot accept.");
+      }
+      return call<string>("accept_proposal", {
+        proposalId: item.proposal.proposal_id,
+        input: { body: item.body },
+      });
+    },
   };
+
+  // The folders surface is nested (`dirs` + `settings`). The core `dirs`
+  // operations the explorer needs to show and edit a tree are real; folder
+  // move, trash-restore/purge, and trust settings are deferred to Phase 3B and
+  // throw rather than silently no-op.
+  const folders = {
+    dirs: {
+      list: (opts?: { include_deleted?: boolean }) =>
+        call("list_folders", { includeDeleted: !!opts?.include_deleted }),
+      create: (folderPath: string) => call<void>("create_folder", { folderPath }),
+      delete: (folderPath: string) => call<void>("delete_folder", { folderPath }),
+      restore: (_folderPath: string) => notOnDesktop<() => never>("folder restore")(),
+      move: (_from: string, _to: string) => notOnDesktop<() => never>("folder move")(),
+      purge: (_folderPath: string) => notOnDesktop<() => never>("folder purge")(),
+    },
+    settings: notOnDesktop<Transport["folders"]["settings"]>("folder trust settings"),
+  } as unknown as Transport["folders"];
 
   return {
     notes,
+    proposals,
+    drafts: createMemoryDrafts(),
     folders,
 
-    // Hosted-only: see `notOnDesktop`.
-    billing: new Proxy({}, { get: () => () => notOnDesktop("billing") }),
-    siteConfig: new Proxy({}, { get: () => () => notOnDesktop("site configuration") }),
+    // Deferred / hosted-only. See `notOnDesktop`.
+    sessions: notOnDesktop<Transport["sessions"]>("session management"),
+    pairings: notOnDesktop<PairingsGateway>("MCP pairings"),
+    account: notOnDesktop<Transport["account"]>("hosted account"),
+    auth: notOnDesktop<Transport["auth"]>("hosted auth"),
+    billing: notOnDesktop<Transport["billing"]>("billing"),
+    siteConfig: notOnDesktop<Transport["siteConfig"]>("site configuration"),
 
-    /**
-     * Ship the passphrase to Rust, which derives and holds the key.
-     *
-     * Raw `{ key }` bytes are refused. The web transport accepts them as a
-     * test-only escape hatch; here the whole point is that the webview cannot
-     * put a key into the holder, so the hatch must not exist.
-     */
-    async unlock(secret: UnlockSecret): Promise<void> {
+    async unlock(secret): Promise<void> {
       if ("key" in secret) {
         throw new Error(
           "the desktop transport does not accept raw key bytes: the key is derived and held in Rust",
         );
       }
-      await call<void>("unlock", {
-        passphrase: secret.passphrase,
-        kdfParams: secret.kdfParams,
-      });
+      await call<void>("unlock", { passphrase: secret.passphrase, kdfParams: secret.kdfParams });
     },
     lock(): void {
       void call<void>("lock");
     },
+    isUnlocked(): boolean {
+      // The reactive source is the session-store mirror; this synchronous
+      // reader exists for guards. On desktop the authoritative answer lives in
+      // Rust, so a guard that needs certainty should await a command; this
+      // returns the last-known state, which the heartbeat keeps fresh.
+      return lastUnlocked;
+    },
   };
 }
 
-export type IpcTransportShape = ReturnType<typeof createIpcTransport>;
-export type { Frontmatter, KdfParams, NoteType };
+/** Last-known unlock state, refreshed by the heartbeat. `isUnlocked()` is a
+ *  synchronous guard, but the truth lives in Rust; the desktop bootstrap keeps
+ *  this current. */
+let lastUnlocked = false;
+export function setLastUnlocked(value: boolean): void {
+  lastUnlocked = value;
+}
