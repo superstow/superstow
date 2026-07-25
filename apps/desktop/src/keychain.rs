@@ -19,6 +19,10 @@ use std::time::Duration;
 
 use zeroize::Zeroizing;
 
+use crate::identity::Session;
+use crate::keyholder::KeyHolder;
+use crate::sync::RwLockExt;
+
 /// Where the content key is kept between launches.
 ///
 /// A trait because the alternative is testing none of the decision logic: the
@@ -38,19 +42,11 @@ pub trait SecretStore: Send + Sync {
 /// There is deliberately no "unavailable" variant: absence of a backend is a
 /// supported state answered by `SecretStore::available`, not an error anyone
 /// has to handle.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum KeychainError {
+    #[error("the system keychain failed: {0}")]
     Backend(String),
 }
-
-impl std::fmt::Display for KeychainError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self::Backend(e) = self;
-        write!(f, "the system keychain failed: {e}")
-    }
-}
-
-impl std::error::Error for KeychainError {}
 
 /// The real backend, over the Secret Service / portal.
 pub struct SystemKeychain {
@@ -141,6 +137,28 @@ pub fn route(store: &dyn SecretStore, enabled: bool) -> (UnlockRoute, Option<Zer
     }
 }
 
+/// Apply keychain auto-unlock. Recovers the key if one is stored AND, crucially,
+/// records the account in the session — a key with no session is an unlocked but
+/// unusable vault, because every scoped command resolves its account from the
+/// session. `account_id` is the vault's stored account (already known to the
+/// caller). Returns why a prompt is needed, so the UI can explain itself.
+pub fn apply_auto_unlock(
+    store: &dyn SecretStore,
+    enabled: bool,
+    keys: &KeyHolder,
+    session: &Session,
+    account_id: Option<String>,
+) -> UnlockRoute {
+    let (route, key) = route(store, enabled);
+    if let Some(key) = key {
+        keys.adopt(key);
+        if let Some(id) = account_id {
+            session.set(id);
+        }
+    }
+    route
+}
+
 /// Turning the setting off deletes the stored key immediately.
 ///
 /// Not merely "stop reading it": a setting that leaves the key on disk is not
@@ -154,28 +172,31 @@ pub fn disable(store: &dyn SecretStore) -> Result<(), KeychainError> {
 /// Time is supplied by the caller rather than read here, so the expiry rule can
 /// be tested without sleeping.
 pub struct IdleLock {
-    timeout: Duration,
+    timeout: std::sync::RwLock<Duration>,
     last_activity: std::sync::RwLock<Duration>,
 }
 
 impl IdleLock {
     pub fn new(timeout: Duration, now: Duration) -> Self {
         Self {
-            timeout,
+            timeout: std::sync::RwLock::new(timeout),
             last_activity: std::sync::RwLock::new(now),
         }
     }
 
     pub fn touch(&self, now: Duration) {
-        *self
-            .last_activity
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = now;
+        *self.last_activity.write_or_recover() = now;
+    }
+
+    /// Change the idle period at runtime (the settings control).
+    pub fn set_timeout(&self, timeout: Duration) {
+        *self.timeout.write_or_recover() = timeout;
     }
 
     pub fn expired(&self, now: Duration) -> bool {
-        let last = *self.last_activity.read().unwrap_or_else(|e| e.into_inner());
-        now.saturating_sub(last) >= self.timeout
+        let last = *self.last_activity.read_or_recover();
+        let timeout = *self.timeout.read_or_recover();
+        now.saturating_sub(last) >= timeout
     }
 }
 
@@ -217,6 +238,47 @@ mod tests {
             *self.stored.lock().unwrap() = None;
             Ok(())
         }
+    }
+
+    /// The regression guard for the bug the review caught: auto-unlock recovered
+    /// the key but never set the session, leaving an unlocked-but-unusable vault
+    /// (every scoped command resolves its account from the session). Both must be
+    /// set together.
+    #[test]
+    fn auto_unlock_sets_both_the_key_and_the_session() {
+        let store = FakeStore {
+            available: true,
+            stored: Mutex::new(Some([9u8; 32])),
+            ..Default::default()
+        };
+        let keys = KeyHolder::new();
+        let session = Session::new();
+
+        let route = apply_auto_unlock(&store, true, &keys, &session, Some("ACRN-T".into()));
+
+        assert_eq!(route, UnlockRoute::Automatic);
+        assert!(keys.is_unlocked(), "the key must be adopted");
+        assert_eq!(
+            session.account_id().as_deref(),
+            Some("ACRN-T"),
+            "and the session set, or the vault is unlocked but unusable"
+        );
+    }
+
+    /// When no key is stored, neither the key nor the session is touched.
+    #[test]
+    fn auto_unlock_with_nothing_stored_leaves_the_vault_closed() {
+        let store = FakeStore {
+            available: true,
+            ..Default::default()
+        };
+        let keys = KeyHolder::new();
+        let session = Session::new();
+
+        let route = apply_auto_unlock(&store, true, &keys, &session, Some("ACRN-T".into()));
+        assert_eq!(route, UnlockRoute::PromptNothingStored);
+        assert!(!keys.is_unlocked());
+        assert!(session.account_id().is_none());
     }
 
     #[test]

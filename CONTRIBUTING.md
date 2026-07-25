@@ -50,31 +50,19 @@ Allowed types: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`, `per
 
 Rules: lowercase type and description, imperative mood, no period at end, keep description under 72 characters.
 
-## DCO sign-off
+## Signing commits
 
-All commits must carry a Developer Certificate of Origin sign-off. Add `-s` to every commit:
-
-```sh
-git commit -s -m "feat: add foo"
-```
-
-This appends `Signed-off-by: Your Name <your.email@example.com>` to the commit message, signalling that you are the author of the work and have the right to contribute it under the AGPL-3.0 licence the project ships under.
-
-If you forget on a commit you haven't pushed yet:
+Commits are SSH-signed, not DCO sign-off'd. Sign with `-S` (the repo is
+configured with a signing key); do **not** use `git commit -s` — the
+`Signed-off-by` trailer is noise on a single-maintainer repo and Codeberg
+verifies authorship through the SSH signature instead.
 
 ```sh
-git commit --amend -s --no-edit
+git commit -S -m "feat: add foo"
 ```
 
-For older commits in a branch, rebase and re-sign as needed.
-
-## Code style
-
-- Rust: `cargo fmt` and `cargo clippy -- -D warnings`. Both run on commit via lefthook.
-- TS/JS/JSX/JSON: Biome (`bun run biome check`).
-- TOML: `taplo format`.
-- Markdown: not auto-formatted; mind line length informally.
+Codeberg's branch protection enforces the signature.
 
 ## Licence
 
-By contributing, you agree that your contributions are licensed under the [AGPL-3.0-or-later](./LICENSE) (the licence the rest of the project ships under). The DCO sign-off certifies that you have the right to make that agreement.
+By contributing, you agree that your contributions are licensed under the [AGPL-3.0-or-later](./LICENSE) (the licence the rest of the project ships under).

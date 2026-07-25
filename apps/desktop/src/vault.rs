@@ -20,27 +20,18 @@ const DB_FILENAME: &str = "mondview.db";
 /// Why the vault could not be opened. Startup treats every variant as fatal:
 /// a vault that silently appears empty is worse than one that refuses to open,
 /// because the user cannot tell the difference between "not loaded" and "gone".
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum VaultError {
     /// The vault directory could not be determined or created.
+    #[error("could not prepare the vault directory: {0}")]
     Directory(String),
     /// The database could not be opened.
+    #[error("could not open the vault: {0}")]
     Open(String),
     /// Migrations failed. The vault is left untouched.
+    #[error("could not migrate the vault: {0}")]
     Migrate(String),
 }
-
-impl std::fmt::Display for VaultError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Directory(e) => write!(f, "could not prepare the vault directory: {e}"),
-            Self::Open(e) => write!(f, "could not open the vault: {e}"),
-            Self::Migrate(e) => write!(f, "could not migrate the vault: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for VaultError {}
 
 /// The vault directory: the environment override if set, else the platform data
 /// directory for this application.

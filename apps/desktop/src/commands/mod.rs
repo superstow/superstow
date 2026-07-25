@@ -22,43 +22,35 @@ use crate::keyholder::KeyError;
 /// `Locked` is deliberately its own variant rather than a generic failure: the
 /// frontend routes it to the unlock screen, exactly as the web transport routes
 /// its own locked error.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, thiserror::Error)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum CommandError {
     /// The vault is locked; no key is held.
+    #[error("the vault is locked")]
     Locked,
     /// The requested thing does not exist, or is not this account's.
+    #[error("{0}")]
     NotFound(String),
     /// The caller's input was rejected before anything was written.
+    #[error("{0}")]
     InvalidInput(String),
     /// A write lost an optimistic-concurrency check. `details` carries the
     /// engine's structured conflict payload (the current head, typically), which
     /// the review UI needs to offer a reload — dropping it would leave the user
     /// with a dead end.
+    #[error("{message}")]
     Conflict {
         message: String,
         details: serde_json::Value,
     },
     /// Sealing or unsealing failed. Never carries key material or ciphertext.
+    #[error("{0}")]
     Decrypt(String),
     /// Anything else. The detail is deliberately coarse — internal errors do not
     /// travel to the webview in a form that describes the storage layer.
+    #[error("{0}")]
     Internal(String),
 }
-
-impl std::fmt::Display for CommandError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Locked => write!(f, "the vault is locked"),
-            Self::Conflict { message, .. } => write!(f, "{message}"),
-            Self::NotFound(m) | Self::InvalidInput(m) | Self::Decrypt(m) | Self::Internal(m) => {
-                write!(f, "{m}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for CommandError {}
 
 impl From<KeyError> for CommandError {
     fn from(e: KeyError) -> Self {

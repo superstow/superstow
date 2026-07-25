@@ -172,8 +172,14 @@ pub async fn create_folder(
     engine: &Engine,
     account_id: &str,
     folder_path: &str,
-) -> Result<(), CommandError> {
-    Ok(engine.upsert_folder(account_id, folder_path).await?)
+) -> Result<Folder, CommandError> {
+    engine.upsert_folder(account_id, folder_path).await?;
+    // Echo the created folder so the caller can update its tree without a
+    // refetch — the shape the web client's `dirs.create` returns.
+    Ok(Folder {
+        folder_path: folder_path.to_string(),
+        deleted_at: None,
+    })
 }
 
 pub async fn delete_folder(
@@ -191,24 +197,8 @@ mod tests {
 
     async fn fixture() -> (Engine, String) {
         let engine = Engine::without_sink(test_pool().await);
-        let (account, _) = engine
-            .signup(
-                mondview_engine::SignupInput {
-                    passphrase_hash: "a".repeat(64),
-                    kdf_params: mondview_engine::KdfParams {
-                        algorithm: "argon2id".into(),
-                        v: 19,
-                        t: 2,
-                        m: 19456,
-                        p: 1,
-                        salt: "AAAAAAAAAAAAAAAAAAAAAA==".into(),
-                    },
-                },
-                None,
-            )
-            .await
-            .expect("signup");
-        (engine, account.account_id)
+        let account = crate::test_support::new_account(&engine).await;
+        (engine, account)
     }
 
     /// A placeholder needs no key, which is what lets these run locked.

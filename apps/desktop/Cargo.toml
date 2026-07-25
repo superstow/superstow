@@ -23,6 +23,7 @@ mondview-core = { version = "0.0.0", path = "../../crates/mondview-core" }
 mondview-db = { version = "0.0.0", path = "../../crates/mondview-db" }
 mondview-engine = { version = "0.0.0", path = "../../crates/mondview-engine" }
 serde = { version = "1", features = ["derive"] }
+thiserror = "2"
 serde_json = "1"
 zeroize = "1"
 tauri = { version = "2", features = [] }

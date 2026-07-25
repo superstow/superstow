@@ -11,30 +11,22 @@
 
 use std::sync::RwLock;
 
+use crate::sync::RwLockExt;
 use mondview_core::kdf::derive_content_key;
 use zeroize::Zeroizing;
 
 /// Why an operation needing the key could not proceed.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum KeyError {
     /// No key is held: the vault is locked. Distinct from a wrong passphrase —
     /// the frontend routes this to the unlock screen rather than showing an
     /// error, matching how the web transport's locked error behaves.
+    #[error("the vault is locked")]
     Locked,
     /// The passphrase could not be turned into a key (bad KDF parameters).
+    #[error("could not derive the content key: {0}")]
     Derivation(String),
 }
-
-impl std::fmt::Display for KeyError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Locked => write!(f, "the vault is locked"),
-            Self::Derivation(e) => write!(f, "could not derive the content key: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for KeyError {}
 
 /// Holds the content key for the life of an unlocked session.
 ///
@@ -68,7 +60,7 @@ impl KeyHolder {
     ) -> Result<(), KeyError> {
         let derived = derive_content_key(passphrase.as_bytes(), salt, t, m_kib, p)
             .map_err(|e| KeyError::Derivation(format!("{e:?}")))?;
-        let mut guard = self.key.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.key.write_or_recover();
         *guard = Some(Zeroizing::new(*derived));
         Ok(())
     }
@@ -79,18 +71,18 @@ impl KeyHolder {
     /// solely from the keychain path — the webview has no command that reaches
     /// it, which is what keeps "the webview cannot inject a key" true.
     pub fn adopt(&self, key: Zeroizing<[u8; 32]>) {
-        *self.key.write().unwrap_or_else(|e| e.into_inner()) = Some(key);
+        *self.key.write_or_recover() = Some(key);
     }
 
     /// Drop the key. Erased on drop by its wrapper, so this is a real state
     /// change rather than a flag.
     pub fn lock(&self) {
-        let mut guard = self.key.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.key.write_or_recover();
         *guard = None;
     }
 
     pub fn is_unlocked(&self) -> bool {
-        self.key.read().unwrap_or_else(|e| e.into_inner()).is_some()
+        self.key.read_or_recover().is_some()
     }
 
     /// Run `f` with a borrow of the key, or fail if locked.
@@ -99,7 +91,7 @@ impl KeyHolder {
     /// accidentally hold it past the operation. Every command that seals or
     /// unseals goes through here.
     pub fn with_key<T>(&self, f: impl FnOnce(&[u8; 32]) -> T) -> Result<T, KeyError> {
-        let guard = self.key.read().unwrap_or_else(|e| e.into_inner());
+        let guard = self.key.read_or_recover();
         match guard.as_ref() {
             Some(key) => Ok(f(key)),
             None => Err(KeyError::Locked),

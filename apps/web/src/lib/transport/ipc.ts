@@ -17,6 +17,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
+import type { ApiErrorCode } from "@/lib/api/errors";
+import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Proposal } from "@/lib/api/types";
 import { TransportLockedError } from "./errors";
 import type {
@@ -32,11 +34,12 @@ import type {
   Transport,
 } from "./types";
 
-/** The error shape the Rust command layer serialises. `code` is what callers
- *  branch on; the message is for humans. */
+/** The error shape the Rust command layer serialises (its `CommandError` tag).
+ *  `code` is what callers branch on; the message is for humans. */
 interface IpcError {
   readonly code: string;
   readonly message?: string;
+  readonly details?: Record<string, unknown>;
 }
 
 function isIpcError(value: unknown): value is IpcError {
@@ -44,16 +47,38 @@ function isIpcError(value: unknown): value is IpcError {
 }
 
 /**
+ * Map a Rust `CommandError` code to the `ApiErrorCode` + HTTP-ish status the
+ * frontend's error machinery already classifies on. Without this, a caller that
+ * branches on `err.code === "conflict"` (the review-conflict reload, say) would
+ * silently stop working on desktop, because the IPC error would arrive as a bare
+ * `Error`. The status is synthetic — desktop has no HTTP — but it keeps
+ * `ApiErrorResponse`'s shape intact so nothing downstream forks.
+ */
+const CODE_MAP: Record<string, { code: ApiErrorCode; status: number }> = {
+  not_found: { code: "not_found", status: 404 },
+  invalid_input: { code: "invalid_input", status: 400 },
+  conflict: { code: "conflict", status: 409 },
+  decrypt: { code: "decryption_failed", status: 400 },
+  internal: { code: "server_error", status: 500 },
+};
+
+/**
  * Normalise a rejected command into the errors the rest of the app already
- * handles. A locked vault must surface as the same `TransportLockedError` the
- * HTTP transport throws, or unlock routing would differ between platforms.
+ * handles. A locked vault surfaces as the same `TransportLockedError` the HTTP
+ * transport throws; everything else becomes an `ApiErrorResponse` carrying the
+ * mapped code, so callers branch identically on both platforms.
  */
 function toTransportError(raw: unknown): Error {
-  if (isIpcError(raw)) {
-    if (raw.code === "locked") return new TransportLockedError();
-    return new Error(raw.message ?? raw.code);
+  if (!isIpcError(raw)) {
+    return raw instanceof Error ? raw : new Error(String(raw));
   }
-  return raw instanceof Error ? raw : new Error(String(raw));
+  if (raw.code === "locked") return new TransportLockedError();
+  const mapped = CODE_MAP[raw.code] ?? { code: "server_error" as const, status: 500 };
+  return new ApiErrorResponse(mapped.status, {
+    code: mapped.code,
+    message: raw.message ?? raw.code,
+    details: raw.details,
+  });
 }
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
@@ -150,7 +175,10 @@ export function createIpcTransport(): Transport {
         proposalId: proposal.proposal_id,
       });
       if (typeof res.body === "string") return { body: res.body };
-      return { decryptError: (res.decryptError ?? "decryption_failed") as never };
+      // The review UI only needs *a* decrypt-failure code to render the
+      // unreadable state; the Rust side does not distinguish envelope error
+      // kinds, so map any failure to the generic one.
+      return { decryptError: "decrypt_failed" };
     },
 
     async accept(item: DecryptedProposal): Promise<string> {
@@ -167,19 +195,24 @@ export function createIpcTransport(): Transport {
   // The folders surface is nested (`dirs` + `settings`). The core `dirs`
   // operations the explorer needs to show and edit a tree are real; folder
   // move, trash-restore/purge, and trust settings are deferred to Phase 3B and
-  // throw rather than silently no-op.
-  const folders = {
+  // throw rather than silently no-op. Annotated as `Transport["folders"]` so
+  // tsc checks the shape — drift between these methods and the interface is a
+  // compile error, not a silent cast-away.
+  const folders: Transport["folders"] = {
     dirs: {
-      list: (opts?: { include_deleted?: boolean }) =>
-        call("list_folders", { includeDeleted: !!opts?.include_deleted }),
-      create: (folderPath: string) => call<void>("create_folder", { folderPath }),
+      list: ((opts?: { include_deleted?: boolean }) =>
+        call("list_folders", {
+          includeDeleted: !!opts?.include_deleted,
+        })) as Transport["folders"]["dirs"]["list"],
+      create: ((folderPath: string) =>
+        call("create_folder", { folderPath })) as Transport["folders"]["dirs"]["create"],
       delete: (folderPath: string) => call<void>("delete_folder", { folderPath }),
-      restore: (_folderPath: string) => notOnDesktop<() => never>("folder restore")(),
-      move: (_from: string, _to: string) => notOnDesktop<() => never>("folder move")(),
-      purge: (_folderPath: string) => notOnDesktop<() => never>("folder purge")(),
+      restore: notOnDesktop<Transport["folders"]["dirs"]["restore"]>("folder restore"),
+      move: notOnDesktop<Transport["folders"]["dirs"]["move"]>("folder move"),
+      purge: notOnDesktop<Transport["folders"]["dirs"]["purge"]>("folder purge"),
     },
     settings: notOnDesktop<Transport["folders"]["settings"]>("folder trust settings"),
-  } as unknown as Transport["folders"];
+  };
 
   return {
     notes,

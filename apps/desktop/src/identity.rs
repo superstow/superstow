@@ -19,6 +19,7 @@ use mondview_engine::{Engine, KdfParams, LoginInput, SignupInput};
 use serde::{Deserialize, Serialize};
 
 use crate::keyholder::KeyHolder;
+use crate::sync::RwLockExt;
 
 /// Names the account this vault belongs to. Not secret: it identifies a row in
 /// a database the holder already possesses.
@@ -36,27 +37,18 @@ struct AccountPointer {
     account_id: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum IdentityError {
     /// No account yet: this is a fresh vault and needs a passphrase set.
+    #[error("this vault has no account yet")]
     NoAccount,
     /// The passphrase did not match the stored verifier.
+    #[error("that passphrase does not open this vault")]
     WrongPassphrase,
     /// Storage, or a pointer file that cannot be read or written.
+    #[error("{0}")]
     Storage(String),
 }
-
-impl std::fmt::Display for IdentityError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NoAccount => write!(f, "this vault has no account yet"),
-            Self::WrongPassphrase => write!(f, "that passphrase does not open this vault"),
-            Self::Storage(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-impl std::error::Error for IdentityError {}
 
 /// The account this process is operating as, once known.
 #[derive(Default)]
@@ -70,14 +62,15 @@ impl Session {
     }
 
     pub fn account_id(&self) -> Option<String> {
-        self.account_id
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.account_id.read_or_recover().clone()
     }
 
-    fn set(&self, id: String) {
-        *self.account_id.write().unwrap_or_else(|e| e.into_inner()) = Some(id);
+    /// Record the authenticated account. Called by signup/unlock, and by the
+    /// keychain auto-unlock path — which recovers the key but must also set the
+    /// session, or every scoped command would see an unlocked-but-account-less
+    /// vault and refuse.
+    pub fn set(&self, id: String) {
+        *self.account_id.write_or_recover() = Some(id);
     }
 }
 

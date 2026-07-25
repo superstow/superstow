@@ -49,7 +49,7 @@ impl From<&ProposalRow> for ProposalWire {
             target_note_id: row.target_note_id.clone(),
             pairing_id: row.pairing_id.clone(),
             body_ciphertext: row.body_ciphertext.clone(),
-            status: format!("{:?}", row.status).to_lowercase(),
+            status: status_to_wire(&row.status).to_string(),
             note_type: row.note_type.clone(),
             frontmatter: row
                 .frontmatter_json
@@ -80,12 +80,25 @@ pub struct AcceptInput {
     pub body: String,
 }
 
+/// The single source of truth for the proposal-status wire string. Used both
+/// ways so the two directions cannot drift, and so renaming an enum variant is a
+/// compile error here rather than a silent change to what crosses the wire (the
+/// hazard of stringifying via `Debug`).
+fn status_to_wire(status: &ProposalStatus) -> &'static str {
+    match status {
+        ProposalStatus::Pending => "pending",
+        ProposalStatus::Accepted => "accepted",
+        ProposalStatus::Rejected => "rejected",
+        ProposalStatus::Dismissed => "dismissed",
+    }
+}
+
 fn status_from_str(s: Option<&str>) -> Option<ProposalStatus> {
-    match s {
-        Some("pending") => Some(ProposalStatus::Pending),
-        Some("accepted") => Some(ProposalStatus::Accepted),
-        Some("rejected") => Some(ProposalStatus::Rejected),
-        Some("dismissed") => Some(ProposalStatus::Dismissed),
+    match s? {
+        "pending" => Some(ProposalStatus::Pending),
+        "accepted" => Some(ProposalStatus::Accepted),
+        "rejected" => Some(ProposalStatus::Rejected),
+        "dismissed" => Some(ProposalStatus::Dismissed),
         _ => None,
     }
 }
@@ -140,7 +153,7 @@ fn resolved_event(row: &ProposalRow) -> serde_json::Value {
     json!({
         "type": "proposal.resolved",
         "proposal_id": row.proposal_id,
-        "status": format!("{:?}", row.status).to_lowercase(),
+        "status": status_to_wire(&row.status),
         "target_note_id": row.target_note_id,
     })
 }
@@ -314,26 +327,10 @@ mod tests {
     /// `pairing_id` is an FK, so the pairing has to exist to seed one).
     async fn fixture() -> (Engine, KeyHolder, String, String) {
         let engine = Engine::without_sink(test_pool().await);
-        let (account, _) = engine
-            .signup(
-                mondview_engine::SignupInput {
-                    passphrase_hash: "a".repeat(64),
-                    kdf_params: mondview_engine::KdfParams {
-                        algorithm: "argon2id".into(),
-                        v: 19,
-                        t: 2,
-                        m: 19456,
-                        p: 1,
-                        salt: "AAAAAAAAAAAAAAAAAAAAAA==".into(),
-                    },
-                },
-                None,
-            )
-            .await
-            .expect("signup");
+        let account = crate::test_support::new_account(&engine).await;
         let (pairing, _bearer) = engine
             .create_pairing(
-                &account.account_id,
+                &account,
                 mondview_engine::PairingCreateInput {
                     label: "test".into(),
                     wrapped_content_key: "x".into(),
@@ -345,7 +342,7 @@ mod tests {
 
         let keys = KeyHolder::new();
         keys.unlock("a passphrase", SALT, T, M, P).unwrap();
-        (engine, keys, account.account_id, pairing.pairing_id)
+        (engine, keys, account, pairing.pairing_id)
     }
 
     /// Seal a body under the proposal AD and queue it, the way an agent would.

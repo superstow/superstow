@@ -15,6 +15,8 @@ mod commands;
 mod identity;
 mod keychain;
 mod keyholder;
+mod sync;
+mod test_support;
 mod vault;
 
 use std::path::PathBuf;
@@ -28,13 +30,25 @@ use identity::Session;
 use keychain::{IdleLock, SecretStore, SystemKeychain, UnlockRoute};
 use keyholder::KeyHolder;
 
+/// Default minutes without interaction before the vault locks itself. Forgetting
+/// to lock should not be catastrophic. Overridable at startup by
+/// `MONDVIEW_IDLE_MINUTES` and at runtime by the `set_idle_timeout` command.
+const DEFAULT_IDLE_MINUTES: u64 = 15;
+
+/// Read the configured idle timeout: the env override if valid, else the
+/// default. Zero or unparseable falls back rather than disabling the lock.
+fn configured_idle_timeout() -> std::time::Duration {
+    let minutes = std::env::var("MONDVIEW_IDLE_MINUTES")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|m| *m > 0)
+        .unwrap_or(DEFAULT_IDLE_MINUTES);
+    std::time::Duration::from_secs(minutes * 60)
+}
+
 /// Everything the app holds for its lifetime. The engine is the only path to
 /// storage — `Engine::db()` no longer exists, so no part of this crate can
 /// reach around it.
-/// How long without interaction before the vault locks itself. Forgetting to
-/// lock should not be catastrophic.
-const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
-
 struct AppState {
     engine: Engine,
     keys: KeyHolder,
@@ -145,9 +159,9 @@ fn try_keychain_unlock(state: State<'_, AppState>, enabled: bool) -> String {
     let Some(kc) = state.keychain() else {
         return "prompt_nothing_stored".into();
     };
-    let (route, key) = keychain::route(&kc, enabled);
-    if let Some(key) = key {
-        state.keys.adopt(key);
+    let account_id = identity::stored_account_id(&state.vault_dir);
+    let route = keychain::apply_auto_unlock(&kc, enabled, &state.keys, &state.session, account_id);
+    if state.keys.is_unlocked() {
         state.idle.touch(state.elapsed());
     }
     match route {
@@ -168,6 +182,22 @@ fn forget_key(state: State<'_, AppState>) -> Result<(), CommandError> {
         Some(kc) => keychain::disable(&kc).map_err(|e| CommandError::Internal(e.to_string())),
         None => Ok(()),
     }
+}
+
+/// Set the idle-lock period, in minutes. A configurable timeout is the other
+/// half of the "configurable period and a sensible default" the setting needs;
+/// zero is rejected rather than disabling the lock.
+#[tauri::command]
+fn set_idle_timeout(state: State<'_, AppState>, minutes: u64) -> Result<(), CommandError> {
+    if minutes == 0 {
+        return Err(CommandError::InvalidInput(
+            "the idle timeout must be at least one minute".into(),
+        ));
+    }
+    state
+        .idle
+        .set_timeout(std::time::Duration::from_secs(minutes * 60));
+    Ok(())
 }
 
 /// Record interaction, and lock if the vault has been idle too long.
@@ -286,7 +316,7 @@ async fn list_folders(
 async fn create_folder(
     state: State<'_, AppState>,
     folder_path: String,
-) -> Result<(), CommandError> {
+) -> Result<vault_cmds::Folder, CommandError> {
     vault_cmds::create_folder(&state.engine, &state.account()?, &folder_path).await
 }
 
@@ -369,6 +399,7 @@ fn main() {
             try_keychain_unlock,
             forget_key,
             heartbeat,
+            set_idle_timeout,
             read_body,
             read_composer_body,
             create_note,
@@ -416,7 +447,7 @@ fn main() {
                 keys: KeyHolder::new(),
                 session: Session::new(),
                 vault_dir: dir.clone(),
-                idle: IdleLock::new(IDLE_TIMEOUT, started.elapsed()),
+                idle: IdleLock::new(configured_idle_timeout(), started.elapsed()),
                 started,
             });
 
