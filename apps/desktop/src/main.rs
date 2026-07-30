@@ -99,6 +99,8 @@ fn identity_error(e: identity::IdentityError) -> CommandError {
         IdentityError::WrongPassphrase => CommandError::invalid_input(e.to_string()),
         IdentityError::NoAccount => CommandError::not_found(e.to_string()),
         IdentityError::Storage(_) => CommandError::internal(e.to_string()),
+        // The frontend branches on this to fall back to asking for a passphrase.
+        IdentityError::NoKeychain => CommandError::invalid_input(e.to_string()),
     }
 }
 
@@ -106,9 +108,14 @@ fn identity_error(e: identity::IdentityError) -> CommandError {
 /// or unlock without guessing.
 #[tauri::command]
 fn vault_status(state: State<'_, AppState>) -> serde_json::Value {
+    let stored = identity::stored_account_id(&state.vault_dir);
     serde_json::json!({
-        "hasAccount": identity::stored_account_id(&state.vault_dir).is_some(),
+        "hasAccount": stored.is_some(),
         "isUnlocked": state.keys.is_unlocked(),
+        // The session the frontend should adopt after a webview reload. Identity
+        // truth lives in Rust, so the frontend restores from here rather than
+        // from browser storage.
+        "accountId": state.session.account_id().or(stored),
     })
 }
 
@@ -125,6 +132,31 @@ async fn signup(state: State<'_, AppState>, passphrase: String) -> Result<String
     .map_err(identity_error)?;
     // Start the idle clock from the moment the vault opened, not from launch:
     // a slow first unlock would otherwise be instantly expired.
+    state.idle.touch(state.elapsed());
+    Ok(account_id)
+}
+
+/// Create a vault with no passphrase, protected by the OS keyring.
+///
+/// The default first run: the app should open like a local app, not interrogate
+/// the user. Fails with `invalid_input` when this system has no keyring, which
+/// is the frontend's signal to ask for a passphrase instead — a prompt is far
+/// better than a vault nothing can reopen.
+#[tauri::command]
+async fn create_local_vault(state: State<'_, AppState>) -> Result<String, CommandError> {
+    // The keyring entry is scoped per account and the account does not exist
+    // yet, so availability is probed under a placeholder name; the real entry is
+    // written under the minted account id inside `create_keychain_vault`.
+    let account_id = identity::create_keychain_vault(
+        &state.engine,
+        &state.keys,
+        &state.session,
+        &state.vault_dir,
+        SystemKeychain::new,
+    )
+    .await
+    .map_err(identity_error)?;
+
     state.idle.touch(state.elapsed());
     Ok(account_id)
 }
@@ -408,6 +440,7 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             vault_status,
+            create_local_vault,
             signup,
             unlock,
             lock,
