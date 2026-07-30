@@ -13,6 +13,7 @@
 
 mod commands;
 mod identity;
+mod journey;
 mod keychain;
 mod keyholder;
 mod sync;

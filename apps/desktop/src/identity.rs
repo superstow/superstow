@@ -274,6 +274,7 @@ pub async fn unlock(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::FakeStore;
     use mondview_db::pool::test_pool;
 
     async fn fixture() -> (Engine, KeyHolder, Session, tempfile::TempDir) {
@@ -283,41 +284,6 @@ mod tests {
             Session::new(),
             tempfile::tempdir().expect("temp dir"),
         )
-    }
-
-    /// What a fake keyring recorded: which account entry, and the key written.
-    type StoredEntry = std::sync::Arc<std::sync::Mutex<Option<(String, [u8; 32])>>>;
-
-    /// Stands in for the OS keyring, and records what was written.
-    #[derive(Clone, Default)]
-    struct FakeStore {
-        available: bool,
-        stored: StoredEntry,
-        account: String,
-    }
-
-    impl crate::keychain::SecretStore for FakeStore {
-        fn available(&self) -> bool {
-            self.available
-        }
-        fn store(&self, key: &[u8; 32]) -> Result<(), crate::keychain::KeychainError> {
-            *self.stored.lock().unwrap() = Some((self.account.clone(), *key));
-            Ok(())
-        }
-        fn load(
-            &self,
-        ) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, crate::keychain::KeychainError> {
-            Ok(self
-                .stored
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map(|(_, k)| zeroize::Zeroizing::new(*k)))
-        }
-        fn delete(&self) -> Result<(), crate::keychain::KeychainError> {
-            *self.stored.lock().unwrap() = None;
-            Ok(())
-        }
     }
 
     /// The default first run: no passphrase is asked for, and the vault still
