@@ -109,7 +109,7 @@ async fn signup(state: State<'_, AppState>, passphrase: String) -> Result<String
         &passphrase,
     )
     .await
-    .map_err(|e| CommandError::InvalidInput(e.to_string()))
+    .map_err(|e| CommandError::invalid_input(e.to_string()))
 }
 
 #[tauri::command]
@@ -122,7 +122,7 @@ async fn unlock(state: State<'_, AppState>, passphrase: String) -> Result<String
         &passphrase,
     )
     .await
-    .map_err(|e| CommandError::InvalidInput(e.to_string()))
+    .map_err(|e| CommandError::invalid_input(e.to_string()))
 }
 
 #[tauri::command]
@@ -140,16 +140,14 @@ fn is_unlocked(state: State<'_, AppState>) -> bool {
 #[tauri::command]
 fn remember_key(state: State<'_, AppState>) -> Result<(), CommandError> {
     let Some(kc) = state.keychain() else {
-        return Err(CommandError::InvalidInput(
-            "this vault has no account".into(),
-        ));
+        return Err(CommandError::invalid_input("this vault has no account"));
     };
     // A keychain failure must not fail the unlock that already succeeded, so
     // this reports rather than propagates.
     state
         .keys
         .with_key(|key| kc.store(key))?
-        .map_err(|e| CommandError::Internal(e.to_string()))
+        .map_err(|e| CommandError::internal(e.to_string()))
 }
 
 /// Try the keyring. Returns why a prompt is needed, so the UI can explain
@@ -179,7 +177,7 @@ fn try_keychain_unlock(state: State<'_, AppState>, enabled: bool) -> String {
 #[tauri::command]
 fn forget_key(state: State<'_, AppState>) -> Result<(), CommandError> {
     match state.keychain() {
-        Some(kc) => keychain::disable(&kc).map_err(|e| CommandError::Internal(e.to_string())),
+        Some(kc) => keychain::disable(&kc).map_err(|e| CommandError::internal(e.to_string())),
         None => Ok(()),
     }
 }
@@ -190,8 +188,8 @@ fn forget_key(state: State<'_, AppState>) -> Result<(), CommandError> {
 #[tauri::command]
 fn set_idle_timeout(state: State<'_, AppState>, minutes: u64) -> Result<(), CommandError> {
     if minutes == 0 {
-        return Err(CommandError::InvalidInput(
-            "the idle timeout must be at least one minute".into(),
+        return Err(CommandError::invalid_input(
+            "the idle timeout must be at least one minute",
         ));
     }
     state

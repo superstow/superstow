@@ -68,16 +68,16 @@ pub async fn read_body(
     let snapshot = engine
         .get_head_snapshot(account_id, note_id)
         .await?
-        .ok_or_else(|| CommandError::NotFound("note has no snapshot".into()))?;
+        .ok_or_else(|| CommandError::not_found("note has no snapshot"))?;
 
     if snapshot.ciphertext.is_empty() {
-        return Err(CommandError::Decrypt("note has no sealed body".to_string()));
+        return Err(CommandError::decrypt("note has no sealed body"));
     }
 
     let ad = ad_for_snapshot(note_id, &snapshot.snapshot_id);
     let plaintext = keys.with_key(|key| decrypt_envelope(&snapshot.ciphertext, key, &ad))??;
     let body = String::from_utf8(plaintext)
-        .map_err(|_| CommandError::Decrypt("note body is not valid UTF-8".into()))?;
+        .map_err(|_| CommandError::decrypt("note body is not valid UTF-8"))?;
 
     Ok(DecryptedSnapshot {
         note_id: note_id.to_string(),
@@ -99,7 +99,7 @@ pub async fn read_composer_body(
     let snapshot = engine
         .get_head_snapshot(account_id, note_id)
         .await?
-        .ok_or_else(|| CommandError::NotFound("note has no snapshot".into()))?;
+        .ok_or_else(|| CommandError::not_found("note has no snapshot"))?;
 
     if snapshot.ciphertext.is_empty() && snapshot.op_count == 0 {
         return Ok(DecryptedSnapshot {
@@ -359,7 +359,7 @@ mod tests {
         assert!(
             matches!(
                 read_body(&engine, &keys, &account, &note_id).await,
-                Err(CommandError::Decrypt(_))
+                Err(CommandError::Decrypt { .. })
             ),
             "the strict reader must not silently return an empty body"
         );

@@ -17,14 +17,23 @@ use crate::commands::CommandError;
 
 /// A note's routing-visible metadata. Plaintext by design — paths, types and
 /// frontmatter are what the explorer, search and filters run on.
+///
+/// **Field names are the wire contract, and the contract is
+/// `crates/mondview-server/src/wire.rs`.** The frontend types in
+/// `apps/web/src/lib/api/types.ts` are snake_case because the HTTP server is, so
+/// a `rename_all = "camelCase"` here would hand the explorer notes whose
+/// `note_id` is `undefined`. Do not add one; the test below pins the key set.
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct NoteMetadata {
     pub note_id: String,
     #[serde(rename = "type")]
     pub note_type: String,
+    pub title_ciphertext: String,
     pub path: Option<String>,
     pub frontmatter: serde_json::Value,
+    /// Section structure, as the editor writes it back. Absent here meant the
+    /// `@`-reference picker saw no sections on desktop.
+    pub structure: Option<serde_json::Value>,
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: Option<String>,
@@ -32,15 +41,20 @@ pub struct NoteMetadata {
 
 impl From<&NoteRow> for NoteMetadata {
     fn from(row: &NoteRow) -> Self {
+        // A row that somehow holds unparseable JSON yields an empty object (or
+        // null structure) rather than failing the whole list: one bad note must
+        // not make the explorer unusable.
         Self {
             note_id: row.note_id.clone(),
             note_type: row.note_type.0.clone(),
+            title_ciphertext: row.title_ciphertext.clone(),
             path: row.path.clone(),
-            // A row that somehow holds unparseable frontmatter yields an empty
-            // object rather than failing the whole list: one bad note must not
-            // make the explorer unusable.
             frontmatter: serde_json::from_str(&row.frontmatter)
                 .unwrap_or_else(|_| serde_json::json!({})),
+            structure: row
+                .structure
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok()),
             created_at: row.created_at.clone(),
             updated_at: row.updated_at.clone(),
             deleted_at: row.deleted_at.clone(),
@@ -64,6 +78,10 @@ pub struct UpdateMetadataInput {
     pub path: Option<Option<String>>,
     #[serde(default)]
     pub frontmatter: Option<serde_json::Value>,
+    /// Section structure. The editor patches this after every edit; dropping it
+    /// meant structure never persisted on desktop.
+    #[serde(default)]
+    pub structure: Option<serde_json::Value>,
     #[serde(default, rename = "type")]
     pub note_type: Option<String>,
 }
@@ -111,7 +129,7 @@ pub async fn update_metadata(
                 note_type: input.note_type.map(mondview_db::NoteType),
                 path: input.path,
                 frontmatter: input.frontmatter,
-                structure: None,
+                structure: input.structure.map(Some),
             },
             None,
         )
@@ -146,8 +164,9 @@ pub async fn purge_note(
     Ok(engine.purge_note(account_id, note_id).await?)
 }
 
+/// A declared folder. snake_case for the same reason as `NoteMetadata` — see
+/// its doc comment.
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Folder {
     pub folder_path: String,
     pub deleted_at: Option<String>,
@@ -201,6 +220,72 @@ mod tests {
         (engine, account)
     }
 
+    /// Pins the wire shape against `crates/mondview-server/src/wire.rs`.
+    ///
+    /// The desktop adapter and the HTTP server are two independent definitions
+    /// of one contract, and the frontend types match the server. A
+    /// `rename_all = "camelCase"` on these structs shipped notes and folders
+    /// whose ids were `undefined` in the UI — the whole explorer, silently. Key
+    /// sets are asserted rather than eyeballed so the drift cannot recur.
+    #[test]
+    fn note_metadata_keys_match_the_server_wire() {
+        let row = NoteRow {
+            note_id: "n1".into(),
+            account_id: "a".into(),
+            note_type: mondview_db::NoteType("capture".into()),
+            title_ciphertext: "t".into(),
+            path: Some("captures/x".into()),
+            frontmatter: "{}".into(),
+            structure: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            deleted_at: None,
+            origin_pairing_id: None,
+            origin_model: None,
+            origin_prompt_hint: None,
+            origin_session_id: None,
+        };
+        let value = serde_json::to_value(NoteMetadata::from(&row)).unwrap();
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "created_at",
+                "deleted_at",
+                "frontmatter",
+                "note_id",
+                "path",
+                "structure",
+                "title_ciphertext",
+                "type",
+                "updated_at",
+            ]
+        );
+    }
+
+    #[test]
+    fn folder_keys_match_the_server_wire() {
+        let value = serde_json::to_value(Folder {
+            folder_path: "projects".into(),
+            deleted_at: None,
+        })
+        .unwrap();
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["deleted_at", "folder_path"]);
+    }
+
     /// A placeholder needs no key, which is what lets these run locked.
     async fn seed_note(engine: &Engine, account: &str) -> String {
         let row = engine
@@ -236,6 +321,7 @@ mod tests {
             UpdateMetadataInput {
                 path: Some(Some("captures/today".into())),
                 frontmatter: None,
+                structure: None,
                 note_type: None,
             },
         )
@@ -251,6 +337,7 @@ mod tests {
             UpdateMetadataInput {
                 path: Some(None),
                 frontmatter: None,
+                structure: None,
                 note_type: None,
             },
         )

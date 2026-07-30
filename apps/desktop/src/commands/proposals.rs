@@ -16,7 +16,7 @@ use mondview_db::proposals::ProposalRow;
 use mondview_db::{NoteType, ProposalStatus};
 use mondview_engine::{
     Engine, InitialSnapshotInput, MaterializedSnapshotInput, NoteCreateInput,
-    NoteMetadataPatchInput, OpInput, ProposalAcceptInput,
+    NoteMetadataPatchInput, OpInput, ProposalAcceptInput, ProposalStatusFilter,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -27,19 +27,37 @@ use crate::keyholder::KeyHolder;
 /// A proposal as the review UI needs it: routing metadata plus the still-sealed
 /// body (the frontend asks for the plaintext separately, so a list does not
 /// decrypt N bodies it may never show).
+///
+/// **Field names are the wire contract** — `crates/mondview-server/src/wire.rs`'s
+/// `Proposal`. snake_case, and `note_type` serialises as `type`, exactly as the
+/// server does; the frontend reads `proposal_id`/`target_note_id`/`auto_accepted`
+/// directly. A `rename_all = "camelCase"` here made every one of those
+/// `undefined`. The test below pins the key set.
+///
+/// `hints` is deliberately absent rather than empty: on the server `None` means
+/// "not yet computed", which is the honest desktop answer until hint computation
+/// lands.
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ProposalWire {
     pub proposal_id: String,
     pub target_note_id: Option<String>,
     pub pairing_id: String,
     pub body_ciphertext: String,
+    pub nonce: String,
+    pub associated_data: String,
     pub status: String,
-    pub note_type: Option<String>,
-    pub frontmatter: Option<serde_json::Value>,
-    pub auto_accepted: bool,
     pub created_at: String,
     pub resolved_at: Option<String>,
+    pub resolution_reason_ciphertext: Option<String>,
+    pub auto_accepted: bool,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub note_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frontmatter: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issues: Option<serde_json::Value>,
 }
 
 impl From<&ProposalRow> for ProposalWire {
@@ -49,23 +67,38 @@ impl From<&ProposalRow> for ProposalWire {
             target_note_id: row.target_note_id.clone(),
             pairing_id: row.pairing_id.clone(),
             body_ciphertext: row.body_ciphertext.clone(),
+            nonce: row.nonce.clone(),
+            associated_data: row.associated_data.clone(),
             status: status_to_wire(&row.status).to_string(),
+            created_at: row.created_at.clone(),
+            resolved_at: row.resolved_at.clone(),
+            resolution_reason_ciphertext: row.resolution_reason_ciphertext.clone(),
+            auto_accepted: row.auto_accepted,
             note_type: row.note_type.clone(),
             frontmatter: row
                 .frontmatter_json
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok()),
-            auto_accepted: row.auto_accepted,
-            created_at: row.created_at.clone(),
-            resolved_at: row.resolved_at.clone(),
+            schema_status: row.schema_status.clone(),
+            issues: row
+                .issues_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok()),
         }
     }
 }
 
 /// The plaintext of a proposal body, or the fact that it would not decrypt so
 /// the review UI can show an unreadable state rather than a blank one.
+///
+/// **Untagged, so the JSON is flat**: `{"body":"…"}` or `{"decryptError":"…"}`.
+/// An externally tagged enum nests the payload under the variant name
+/// (`{"body":{"body":"…"}}`), and `rename_all` renames the *variants*, not their
+/// fields — that combination made the frontend's `typeof res.body === "string"`
+/// check always false, so every proposal rendered as a decrypt failure. The
+/// tests below pin the flat shape.
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(untagged, rename_all_fields = "camelCase")]
 pub enum ProposalBody {
     Body { body: String },
     DecryptError { decrypt_error: String },
@@ -93,25 +126,21 @@ fn status_to_wire(status: &ProposalStatus) -> &'static str {
     }
 }
 
-fn status_from_str(s: Option<&str>) -> Option<ProposalStatus> {
-    match s? {
-        "pending" => Some(ProposalStatus::Pending),
-        "accepted" => Some(ProposalStatus::Accepted),
-        "rejected" => Some(ProposalStatus::Rejected),
-        "dismissed" => Some(ProposalStatus::Dismissed),
-        _ => None,
-    }
-}
-
 pub async fn list_proposals(
     engine: &Engine,
     account_id: &str,
     status: Option<&str>,
 ) -> Result<Vec<ProposalWire>, CommandError> {
+    // `ProposalStatusFilter::from_query` owns the mapping — including that the
+    // review UI's own "resolved" value means accepted-or-rejected-or-dismissed,
+    // which a hand-rolled match here got wrong (it fell through to "all").
     let rows = engine
-        .list_proposals(account_id, status_from_str(status))
+        .list_proposals_with_targets(account_id, ProposalStatusFilter::from_query(status))
         .await?;
-    Ok(rows.iter().map(ProposalWire::from).collect())
+    Ok(rows
+        .iter()
+        .map(|item| ProposalWire::from(&item.proposal))
+        .collect())
 }
 
 /// Decrypt one proposal's body under the proposal AD.
@@ -128,7 +157,7 @@ pub async fn read_proposal_body(
     let row = engine
         .get_proposal(account_id, proposal_id)
         .await?
-        .ok_or_else(|| CommandError::NotFound("proposal not found".into()))?;
+        .ok_or_else(|| CommandError::not_found("proposal not found"))?;
 
     let ad = ad_for_proposal(proposal_id, &row.pairing_id);
     let decrypted = keys.with_key(|key| decrypt_envelope(&row.body_ciphertext, key, &ad))?;
@@ -181,7 +210,7 @@ pub async fn accept_proposal(
     let row = engine
         .get_proposal(account_id, proposal_id)
         .await?
-        .ok_or_else(|| CommandError::NotFound("proposal not found".into()))?;
+        .ok_or_else(|| CommandError::not_found("proposal not found"))?;
     let body = input.body;
 
     if let Some(note_id) = row.target_note_id.clone() {
@@ -384,6 +413,119 @@ mod tests {
         };
         engine.create_proposal(account, &row).await.unwrap();
         proposal_id
+    }
+
+    /// The flat shape the frontend actually checks for.
+    ///
+    /// Before this was untagged the JSON was `{"body":{"body":"…"}}`, so
+    /// `typeof res.body === "string"` was always false and every proposal in the
+    /// queue rendered as unreadable.
+    #[test]
+    fn proposal_body_serialises_flat() {
+        let ok = serde_json::to_value(ProposalBody::Body {
+            body: "review me".into(),
+        })
+        .unwrap();
+        assert_eq!(ok["body"], "review me");
+        assert!(ok["body"].is_string(), "must be flat, not nested");
+
+        let bad = serde_json::to_value(ProposalBody::DecryptError {
+            decrypt_error: "wrong key".into(),
+        })
+        .unwrap();
+        assert_eq!(bad["decryptError"], "wrong key");
+        assert!(bad.get("body").is_none());
+    }
+
+    /// Pins the wire shape against `crates/mondview-server/src/wire.rs`'s
+    /// `Proposal`. See the note on `NoteMetadata` in `commands/vault.rs`: these
+    /// are two definitions of one contract, and camelCase here made every
+    /// `proposal_id` in the review queue `undefined`.
+    #[test]
+    fn proposal_wire_keys_match_the_server_wire() {
+        let row = ProposalRow {
+            proposal_id: "p1".into(),
+            account_id: "a".into(),
+            target_note_id: None,
+            pairing_id: "pair".into(),
+            body_ciphertext: "c".into(),
+            nonce: String::new(),
+            associated_data: String::new(),
+            status: ProposalStatus::Pending,
+            resolution_reason_ciphertext: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            resolved_at: None,
+            hints_json: None,
+            auto_accepted: false,
+            note_type: Some("capture".into()),
+            frontmatter_json: None,
+            schema_status: None,
+            issues_json: None,
+            model: None,
+            prompt_hint: None,
+            summary: None,
+            session_id: None,
+        };
+        let value = serde_json::to_value(ProposalWire::from(&row)).unwrap();
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        // Optional fields that are `None` are skipped, exactly as the server
+        // skips them: absent means "not supplied", not "empty".
+        assert_eq!(
+            keys,
+            [
+                "associated_data",
+                "auto_accepted",
+                "body_ciphertext",
+                "created_at",
+                "nonce",
+                "pairing_id",
+                "proposal_id",
+                "resolution_reason_ciphertext",
+                "resolved_at",
+                "status",
+                "target_note_id",
+                "type",
+            ]
+        );
+    }
+
+    /// The review UI asks for `"pending"` or `"resolved"`. A hand-rolled match
+    /// on the four row statuses did not know `"resolved"` and fell through to
+    /// "all", so the History tab listed pending proposals too.
+    #[tokio::test]
+    async fn the_resolved_filter_excludes_pending_proposals() {
+        let (engine, keys, account, pairing) = fixture().await;
+        let pending =
+            queue_new_note_proposal(&engine, &keys, &account, &pairing, "still waiting").await;
+        let done = queue_new_note_proposal(&engine, &keys, &account, &pairing, "decided").await;
+        reject_proposal(&engine, &account, &done).await.unwrap();
+
+        let resolved = list_proposals(&engine, &account, Some("resolved"))
+            .await
+            .unwrap();
+        let ids: Vec<&str> = resolved.iter().map(|p| p.proposal_id.as_str()).collect();
+        assert_eq!(ids, vec![done.as_str()], "resolved must exclude pending");
+
+        let still_pending = list_proposals(&engine, &account, Some("pending"))
+            .await
+            .unwrap();
+        let ids: Vec<&str> = still_pending
+            .iter()
+            .map(|p| p.proposal_id.as_str())
+            .collect();
+        assert_eq!(ids, vec![pending.as_str()]);
+
+        // No filter still means everything.
+        assert_eq!(
+            list_proposals(&engine, &account, None).await.unwrap().len(),
+            2
+        );
     }
 
     #[tokio::test]
