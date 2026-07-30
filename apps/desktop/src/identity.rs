@@ -245,6 +245,27 @@ mod tests {
         assert!(keys.is_unlocked());
     }
 
+    /// The kind of failure has to survive the trip to the webview.
+    ///
+    /// Every identity error used to collapse to `invalid_input`, which told a
+    /// user whose disk had failed that their passphrase was wrong. These are the
+    /// three cases the command layer maps.
+    #[test]
+    fn identity_errors_keep_their_kind() {
+        assert!(matches!(
+            crate::identity_error(IdentityError::WrongPassphrase),
+            crate::commands::CommandError::InvalidInput { .. }
+        ));
+        assert!(matches!(
+            crate::identity_error(IdentityError::NoAccount),
+            crate::commands::CommandError::NotFound { .. }
+        ));
+        assert!(matches!(
+            crate::identity_error(IdentityError::Storage("disk on fire".into())),
+            crate::commands::CommandError::Internal { .. }
+        ));
+    }
+
     #[tokio::test]
     async fn a_wrong_passphrase_is_refused_and_leaves_the_vault_locked() {
         let (engine, keys, session, dir) = fixture().await;

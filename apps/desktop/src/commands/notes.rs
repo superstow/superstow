@@ -44,6 +44,9 @@ pub struct CreateNoteInput {
     /// creates before its first save.
     pub body: Option<String>,
     pub path: Option<String>,
+    /// The note type's default frontmatter, which the explorer supplies on
+    /// create. Dropping it meant a new typed note came back with none.
+    pub frontmatter: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,7 +125,7 @@ pub async fn create_note(
     keys: &KeyHolder,
     account_id: &str,
     input: CreateNoteInput,
-) -> Result<String, CommandError> {
+) -> Result<crate::commands::vault::NoteMetadata, CommandError> {
     let note_id = new_note_id();
     let snapshot_id = new_snapshot_id();
 
@@ -139,7 +142,7 @@ pub async fn create_note(
     };
 
     let note_type = NoteType(input.note_type);
-    engine
+    let row = engine
         .create_note(
             account_id,
             NoteCreateInput {
@@ -157,21 +160,34 @@ pub async fn create_note(
         )
         .await?;
 
-    if let Some(path) = input.path {
+    // Routing metadata is plaintext, so it lands in one follow-up patch — the
+    // same shape the web transport uses. One call, not two, when both are set.
+    let has_frontmatter = input
+        .frontmatter
+        .as_ref()
+        .is_some_and(|f| f.as_object().is_some_and(|o| !o.is_empty()));
+    let row = if input.path.is_some() || has_frontmatter {
         engine
             .patch_note_metadata(
                 account_id,
                 &note_id,
                 mondview_engine::NoteMetadataPatchInput {
-                    path: Some(Some(path)),
+                    path: input.path.map(Some),
+                    frontmatter: if has_frontmatter {
+                        input.frontmatter
+                    } else {
+                        None
+                    },
                     ..Default::default()
                 },
                 None,
             )
-            .await?;
-    }
+            .await?
+    } else {
+        row
+    };
 
-    Ok(note_id)
+    Ok(crate::commands::vault::NoteMetadata::from(&row))
 }
 
 /// Seal a plaintext body as the note's new head snapshot.
@@ -259,6 +275,7 @@ mod tests {
             note_type: "capture".into(),
             body: body.map(str::to_string),
             path: None,
+            frontmatter: None,
         }
     }
 
@@ -267,7 +284,8 @@ mod tests {
         let (engine, keys, account) = fixture().await;
         let note_id = create_note(&engine, &keys, &account, input(Some("hello vault")))
             .await
-            .unwrap();
+            .unwrap()
+            .note_id;
 
         let read = read_body(&engine, &keys, &account, &note_id).await.unwrap();
         assert_eq!(read.body, "hello vault");
@@ -281,7 +299,8 @@ mod tests {
         let (engine, keys, account) = fixture().await;
         let note_id = create_note(&engine, &keys, &account, input(Some("secret body")))
             .await
-            .unwrap();
+            .unwrap()
+            .note_id;
 
         let stored = engine
             .get_head_snapshot(&account, &note_id)
@@ -300,7 +319,8 @@ mod tests {
         let (engine, keys, account) = fixture().await;
         let note_id = create_note(&engine, &keys, &account, input(Some("portable")))
             .await
-            .unwrap();
+            .unwrap()
+            .note_id;
         let stored = engine
             .get_head_snapshot(&account, &note_id)
             .await
@@ -321,7 +341,8 @@ mod tests {
         let (engine, keys, account) = fixture().await;
         let note_id = create_note(&engine, &keys, &account, input(Some("body")))
             .await
-            .unwrap();
+            .unwrap()
+            .note_id;
 
         keys.lock();
 
@@ -333,6 +354,34 @@ mod tests {
             read_body(&engine, &keys, &account, &note_id).await,
             Err(CommandError::Locked)
         ));
+    }
+
+    /// The explorer navigates by `created.note_id` and shows the note's type and
+    /// frontmatter straight away, so create must answer with metadata rather
+    /// than a bare id — returning a `String` left every new note undefined in
+    /// the UI.
+    #[tokio::test]
+    async fn creating_a_note_returns_its_metadata_including_applied_frontmatter() {
+        let (engine, keys, account) = fixture().await;
+
+        let created = create_note(
+            &engine,
+            &keys,
+            &account,
+            CreateNoteInput {
+                note_type: "capture".into(),
+                body: Some("hello".into()),
+                path: Some("captures/today".into()),
+                frontmatter: Some(serde_json::json!({ "date": "2026-07-25" })),
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(!created.note_id.is_empty());
+        assert_eq!(created.note_type, "capture");
+        assert_eq!(created.path.as_deref(), Some("captures/today"));
+        assert_eq!(created.frontmatter["date"], "2026-07-25");
     }
 
     /// The placeholder a fresh composer creates seals nothing, so it must be
@@ -349,7 +398,8 @@ mod tests {
 
         let note_id = create_note(&engine, &keys, &account, input(None))
             .await
-            .expect("a placeholder seals nothing, so a locked vault can create one");
+            .expect("a placeholder seals nothing, so a locked vault can create one")
+            .note_id;
 
         let composer = read_composer_body(&engine, &keys, &account, &note_id)
             .await
@@ -370,7 +420,8 @@ mod tests {
         let (engine, keys, account) = fixture().await;
         let note_id = create_note(&engine, &keys, &account, input(Some("first")))
             .await
-            .unwrap();
+            .unwrap()
+            .note_id;
         let head = read_body(&engine, &keys, &account, &note_id).await.unwrap();
 
         let patched = patch_body(

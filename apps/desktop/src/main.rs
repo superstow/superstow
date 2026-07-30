@@ -89,6 +89,19 @@ const DOMAIN_EVENT: &str = "mondview://event";
 
 /* ─────────────────────────── identity ─────────────────────────── */
 
+/// Preserve what actually went wrong.
+///
+/// Collapsing every identity failure to `invalid_input` told a user whose disk
+/// failed that their passphrase was wrong.
+fn identity_error(e: identity::IdentityError) -> CommandError {
+    use identity::IdentityError;
+    match e {
+        IdentityError::WrongPassphrase => CommandError::invalid_input(e.to_string()),
+        IdentityError::NoAccount => CommandError::not_found(e.to_string()),
+        IdentityError::Storage(_) => CommandError::internal(e.to_string()),
+    }
+}
+
 /// Whether this vault has an account yet, so the frontend can route to sign-up
 /// or unlock without guessing.
 #[tauri::command]
@@ -101,7 +114,7 @@ fn vault_status(state: State<'_, AppState>) -> serde_json::Value {
 
 #[tauri::command]
 async fn signup(state: State<'_, AppState>, passphrase: String) -> Result<String, CommandError> {
-    identity::signup(
+    let account_id = identity::signup(
         &state.engine,
         &state.keys,
         &state.session,
@@ -109,12 +122,16 @@ async fn signup(state: State<'_, AppState>, passphrase: String) -> Result<String
         &passphrase,
     )
     .await
-    .map_err(|e| CommandError::invalid_input(e.to_string()))
+    .map_err(identity_error)?;
+    // Start the idle clock from the moment the vault opened, not from launch:
+    // a slow first unlock would otherwise be instantly expired.
+    state.idle.touch(state.elapsed());
+    Ok(account_id)
 }
 
 #[tauri::command]
 async fn unlock(state: State<'_, AppState>, passphrase: String) -> Result<String, CommandError> {
-    identity::unlock(
+    let account_id = identity::unlock(
         &state.engine,
         &state.keys,
         &state.session,
@@ -122,7 +139,9 @@ async fn unlock(state: State<'_, AppState>, passphrase: String) -> Result<String
         &passphrase,
     )
     .await
-    .map_err(|e| CommandError::invalid_input(e.to_string()))
+    .map_err(identity_error)?;
+    state.idle.touch(state.elapsed());
+    Ok(account_id)
 }
 
 #[tauri::command]
@@ -236,7 +255,7 @@ async fn read_composer_body(
 async fn create_note(
     state: State<'_, AppState>,
     input: note_cmds::CreateNoteInput,
-) -> Result<String, CommandError> {
+) -> Result<vault_cmds::NoteMetadata, CommandError> {
     note_cmds::create_note(&state.engine, &state.keys, &state.account()?, input).await
 }
 
@@ -261,9 +280,9 @@ async fn patch_body(
 #[tauri::command]
 async fn list_notes(
     state: State<'_, AppState>,
-    input: vault_cmds::ListNotesInput,
+    include_deleted: bool,
 ) -> Result<Vec<vault_cmds::NoteMetadata>, CommandError> {
-    vault_cmds::list_notes(&state.engine, &state.account()?, input).await
+    vault_cmds::list_notes(&state.engine, &state.account()?, include_deleted).await
 }
 
 #[tauri::command]

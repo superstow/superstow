@@ -62,13 +62,6 @@ impl From<&NoteRow> for NoteMetadata {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ListNotesInput {
-    #[serde(default)]
-    pub include_deleted: bool,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateMetadataInput {
@@ -99,9 +92,9 @@ where
 pub async fn list_notes(
     engine: &Engine,
     account_id: &str,
-    input: ListNotesInput,
+    include_deleted: bool,
 ) -> Result<Vec<NoteMetadata>, CommandError> {
-    let rows = engine.list_notes(account_id, input.include_deleted).await?;
+    let rows = engine.list_notes(account_id, include_deleted).await?;
     Ok(rows.iter().map(NoteMetadata::from).collect())
 }
 
@@ -346,37 +339,63 @@ mod tests {
         assert_eq!(unfiled.path, None);
     }
 
+    /// The editor patches `structure` after every edit; dropping the field meant
+    /// section structure never persisted and the `@`-reference picker saw none.
+    #[tokio::test]
+    async fn patching_structure_persists_it() {
+        let (engine, account) = fixture().await;
+        let note_id = seed_note(&engine, &account).await;
+
+        let updated = update_metadata(
+            &engine,
+            &account,
+            &note_id,
+            UpdateMetadataInput {
+                path: None,
+                frontmatter: None,
+                // The engine validates this shape: a section needs an id, a
+                // heading and a paragraphs array.
+                structure: Some(serde_json::json!({
+                    "sections": [{
+                        "id": "s1",
+                        "heading": "Findings",
+                        "paragraphs": []
+                    }]
+                })),
+                note_type: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            updated.structure.as_ref().unwrap()["sections"][0]["heading"],
+            "Findings"
+        );
+
+        // And it survives a re-read, not just the echo.
+        let listed = list_notes(&engine, &account, false).await.unwrap();
+        assert_eq!(
+            listed[0].structure.as_ref().unwrap()["sections"][0]["heading"],
+            "Findings"
+        );
+    }
+
     #[tokio::test]
     async fn trashing_hides_a_note_from_the_default_list_and_restoring_brings_it_back() {
         let (engine, account) = fixture().await;
         let note_id = seed_note(&engine, &account).await;
 
         assert!(delete_note(&engine, &account, &note_id).await.unwrap());
-        let live = list_notes(&engine, &account, ListNotesInput::default())
-            .await
-            .unwrap();
+        let live = list_notes(&engine, &account, false).await.unwrap();
         assert!(live.is_empty(), "a trashed note is not live");
 
-        let with_trash = list_notes(
-            &engine,
-            &account,
-            ListNotesInput {
-                include_deleted: true,
-            },
-        )
-        .await
-        .unwrap();
+        let with_trash = list_notes(&engine, &account, true).await.unwrap();
         assert_eq!(with_trash.len(), 1);
         assert!(with_trash[0].deleted_at.is_some());
 
         restore_note(&engine, &account, &note_id).await.unwrap();
-        assert_eq!(
-            list_notes(&engine, &account, ListNotesInput::default())
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(list_notes(&engine, &account, false).await.unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -386,15 +405,7 @@ mod tests {
         delete_note(&engine, &account, &note_id).await.unwrap();
 
         assert!(purge_note(&engine, &account, &note_id).await.unwrap());
-        let all = list_notes(
-            &engine,
-            &account,
-            ListNotesInput {
-                include_deleted: true,
-            },
-        )
-        .await
-        .unwrap();
+        let all = list_notes(&engine, &account, true).await.unwrap();
         assert!(all.is_empty(), "a purged note is gone from the trash too");
     }
 
