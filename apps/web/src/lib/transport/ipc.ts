@@ -15,12 +15,9 @@
  * so Rollup eliminates it — the same arrangement `lib/realtime` uses.
  */
 
-import { invoke } from "@tauri-apps/api/core";
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
-import type { ApiErrorCode } from "@/lib/api/errors";
-import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Proposal } from "@/lib/api/types";
-import { TransportLockedError } from "./errors";
+import { call, isUnlockedNow, setUnlocked } from "./ipc-call";
 import type {
   CreateNoteInput,
   DecryptedSnapshot,
@@ -33,61 +30,6 @@ import type {
   ProposalsGateway,
   Transport,
 } from "./types";
-
-/** The error shape the Rust command layer serialises (its `CommandError` tag).
- *  `code` is what callers branch on; the message is for humans. */
-interface IpcError {
-  readonly code: string;
-  readonly message?: string;
-  readonly details?: Record<string, unknown>;
-}
-
-function isIpcError(value: unknown): value is IpcError {
-  return typeof value === "object" && value !== null && "code" in value;
-}
-
-/**
- * Map a Rust `CommandError` code to the `ApiErrorCode` + HTTP-ish status the
- * frontend's error machinery already classifies on. Without this, a caller that
- * branches on `err.code === "conflict"` (the review-conflict reload, say) would
- * silently stop working on desktop, because the IPC error would arrive as a bare
- * `Error`. The status is synthetic — desktop has no HTTP — but it keeps
- * `ApiErrorResponse`'s shape intact so nothing downstream forks.
- */
-const CODE_MAP: Record<string, { code: ApiErrorCode; status: number }> = {
-  not_found: { code: "not_found", status: 404 },
-  invalid_input: { code: "invalid_input", status: 400 },
-  conflict: { code: "conflict", status: 409 },
-  decrypt: { code: "decryption_failed", status: 400 },
-  internal: { code: "server_error", status: 500 },
-};
-
-/**
- * Normalise a rejected command into the errors the rest of the app already
- * handles. A locked vault surfaces as the same `TransportLockedError` the HTTP
- * transport throws; everything else becomes an `ApiErrorResponse` carrying the
- * mapped code, so callers branch identically on both platforms.
- */
-function toTransportError(raw: unknown): Error {
-  if (!isIpcError(raw)) {
-    return raw instanceof Error ? raw : new Error(String(raw));
-  }
-  if (raw.code === "locked") return new TransportLockedError();
-  const mapped = CODE_MAP[raw.code] ?? { code: "server_error" as const, status: 500 };
-  return new ApiErrorResponse(mapped.status, {
-    code: mapped.code,
-    message: raw.message ?? raw.code,
-    details: raw.details,
-  });
-}
-
-async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  try {
-    return await invoke<T>(command, args);
-  } catch (raw) {
-    throw toTransportError(raw);
-  }
-}
 
 /**
  * A stand-in for a domain the desktop app does not serve: hosted-only surfaces
@@ -136,8 +78,8 @@ function createMemoryDrafts(): DraftsGateway {
 
 export function createIpcTransport(): Transport {
   const notes: NotesGateway = {
-    list: ((includeDeleted?: boolean) =>
-      call("list_notes", { input: { includeDeleted: !!includeDeleted } })) as NotesGateway["list"],
+    list: ((opts?: { include_deleted?: boolean }) =>
+      call("list_notes", { includeDeleted: !!opts?.include_deleted })) as NotesGateway["list"],
     search: ((query: string, limit?: number) =>
       call("search_notes", { query, limit: limit ?? 20 })) as NotesGateway["search"],
     updateMetadata: ((noteId: string, patch: Record<string, unknown>) =>
@@ -153,7 +95,12 @@ export function createIpcTransport(): Transport {
     readComposerBody: (noteId: string) => call<DecryptedSnapshot>("read_composer_body", { noteId }),
     createNote: (input: CreateNoteInput) =>
       call("create_note", {
-        input: { type: input.type, body: input.body, path: input.path ?? null },
+        input: {
+          type: input.type,
+          body: input.body,
+          path: input.path ?? null,
+          frontmatter: input.frontmatter ?? null,
+        },
       }),
     patchBody: (noteId: string, input: PatchBodyInput) =>
       call<DecryptedSnapshot>("patch_body", { noteId, input }),
@@ -234,25 +181,21 @@ export function createIpcTransport(): Transport {
           "the desktop transport does not accept raw key bytes: the key is derived and held in Rust",
         );
       }
-      await call<void>("unlock", { passphrase: secret.passphrase, kdfParams: secret.kdfParams });
+      // Rust reads the KDF parameters from the stored account row, so the
+      // passphrase is the whole payload. It answers with the account id.
+      await call<string>("unlock", { passphrase: secret.passphrase });
+      setUnlocked(true);
     },
     lock(): void {
+      // Cleared first, so `isUnlocked()` is honest the instant this returns
+      // rather than after the command round-trips.
+      setUnlocked(false);
       void call<void>("lock");
     },
     isUnlocked(): boolean {
-      // The reactive source is the session-store mirror; this synchronous
-      // reader exists for guards. On desktop the authoritative answer lives in
-      // Rust, so a guard that needs certainty should await a command; this
-      // returns the last-known state, which the heartbeat keeps fresh.
-      return lastUnlocked;
+      // Synchronous because the route guard reads it during render. The truth
+      // lives in Rust; this is the mirror every state-changing path writes to.
+      return isUnlockedNow();
     },
   };
-}
-
-/** Last-known unlock state, refreshed by the heartbeat. `isUnlocked()` is a
- *  synchronous guard, but the truth lives in Rust; the desktop bootstrap keeps
- *  this current. */
-let lastUnlocked = false;
-export function setLastUnlocked(value: boolean): void {
-  lastUnlocked = value;
 }

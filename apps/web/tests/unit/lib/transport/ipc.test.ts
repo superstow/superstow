@@ -89,6 +89,78 @@ describe("IpcTransport", () => {
     expect(JSON.stringify(args)).not.toMatch(/\bkey\b/i);
   });
 
+  it("reports the vault open after unlock and closed after lock", async () => {
+    const t = createIpcTransport();
+    // The unlock bit mirrors Rust and is deliberately process-wide — there is
+    // one vault per app — so start from a known state rather than assuming one.
+    t.lock();
+    expect(t.isUnlocked()).toBe(false);
+
+    invoke.mockResolvedValueOnce("ACRN-LOCAL");
+    await t.unlock({
+      passphrase: "correct horse",
+      kdfParams: { algorithm: "argon2id", v: 19, t: 2, m: 19456, p: 1, salt: "AAAA" } as const,
+    });
+    // The route guard reads this synchronously; with no writer it stayed false
+    // and every app route bounced to the unlock screen forever.
+    expect(t.isUnlocked()).toBe(true);
+
+    t.lock();
+    expect(t.isUnlocked()).toBe(false);
+  });
+
+  it("sends only the passphrase to unlock", async () => {
+    invoke.mockResolvedValue("ACRN-LOCAL");
+    const t = createIpcTransport();
+    await t.unlock({
+      passphrase: "correct horse",
+      kdfParams: { algorithm: "argon2id", v: 19, t: 2, m: 19456, p: 1, salt: "AAAA" } as const,
+    });
+
+    const [command, args] = invoke.mock.calls[0] as [string, Record<string, unknown>];
+    expect(command).toBe("unlock");
+    // Rust reads the KDF parameters from the stored account row; sending them
+    // implied a contract the command never had.
+    expect(args).toEqual({ passphrase: "correct horse" });
+  });
+
+  it("asks for notes with the options object the gateway is typed for", async () => {
+    invoke.mockResolvedValue([]);
+    const t = createIpcTransport();
+
+    await t.notes.list();
+    const [, first] = invoke.mock.calls[0] as [string, Record<string, unknown>];
+    expect(first).toEqual({ includeDeleted: false });
+
+    await t.notes.list({ include_deleted: true });
+    const [, second] = invoke.mock.calls[1] as [string, Record<string, unknown>];
+    expect(second).toEqual({ includeDeleted: true });
+  });
+
+  it("carries frontmatter through create so a typed note keeps its defaults", async () => {
+    invoke.mockResolvedValue({ note_id: "n1" });
+    const t = createIpcTransport();
+
+    await t.notes.createNote({
+      type: "capture",
+      body: "hi",
+      frontmatter: { date: "2026-07-25" },
+    });
+
+    const [, args] = invoke.mock.calls[0] as [string, { input: { frontmatter: unknown } }];
+    expect(args.input.frontmatter).toEqual({ date: "2026-07-25" });
+  });
+
+  it("maps a rust error code onto the shape the app already branches on", async () => {
+    invoke.mockRejectedValue({ code: "conflict", message: "moved on", details: { head: "op-9" } });
+    const t = createIpcTransport();
+
+    await expect(t.notes.readBody("n1")).rejects.toMatchObject({
+      code: "conflict",
+      message: "moved on",
+    });
+  });
+
   it("rejects hosted-only and deferred domains instead of returning empty data", async () => {
     const t = createIpcTransport();
     expect(() => (t.billing as unknown as { checkout: () => unknown }).checkout()).toThrow(
