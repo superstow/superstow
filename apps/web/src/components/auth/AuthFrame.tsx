@@ -1,5 +1,5 @@
 import { A } from "@solidjs/router";
-import type { JSX } from "solid-js";
+import { type JSX, Show } from "solid-js";
 import { Wordmark } from "@/components/primitives/Wordmark";
 
 /**
@@ -11,19 +11,39 @@ import { Wordmark } from "@/components/primitives/Wordmark";
  * decorative (aria-hidden) and drops on narrow viewports so the credentials
  * always have room.
  */
-export function AuthFrame(props: { children: JSX.Element }) {
+export function AuthFrame(props: {
+  children: JSX.Element;
+  /**
+   * Where the wordmark links. `null` renders it as plain text — the desktop
+   * build has no landing page, so a link home would loop back through the
+   * router to this same screen.
+   */
+  homeHref?: string | null;
+}) {
+  const homeHref = () => (props.homeHref === undefined ? "/" : props.homeHref);
   return (
     <main class="min-h-screen bg-page text-fg flex">
       {/* Left half: a larger wordmark above the centred credential block. */}
       <div class="flex-1 flex flex-col items-center justify-center min-h-screen px-8 py-12">
         <div class="w-full max-w-[380px]">
-          <A
-            href="/"
-            class="inline-block no-underline focus-ring rounded-sm mb-9"
-            aria-label="mondview home"
+          <Show
+            when={homeHref()}
+            fallback={
+              <div class="mb-9">
+                <Wordmark size="lg" />
+              </div>
+            }
           >
-            <Wordmark size="lg" />
-          </A>
+            {(href) => (
+              <A
+                href={href()}
+                class="inline-block no-underline focus-ring rounded-sm mb-9"
+                aria-label="mondview home"
+              >
+                <Wordmark size="lg" />
+              </A>
+            )}
+          </Show>
           {props.children}
         </div>
       </div>
