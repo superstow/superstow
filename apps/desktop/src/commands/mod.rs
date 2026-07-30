@@ -13,6 +13,8 @@ pub mod vault;
 
 use mondview_engine::EngineError;
 use serde::Serialize;
+#[cfg(debug_assertions)]
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use crate::keyholder::KeyError;
 
@@ -57,6 +59,17 @@ pub enum CommandError {
     /// travel to the webview in a form that describes the storage layer.
     #[error("{message}")]
     Internal { message: String },
+}
+
+/// Current UTC time, RFC 3339 — the format every row in this vault stores.
+///
+/// Only the debug-only proposal seeder builds rows by hand; every real write
+/// goes through the engine, which stamps its own timestamps.
+#[cfg(debug_assertions)]
+pub fn now_iso() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .expect("Rfc3339 formatting is infallible")
 }
 
 impl CommandError {

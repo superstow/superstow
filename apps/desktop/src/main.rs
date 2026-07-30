@@ -307,6 +307,14 @@ async fn patch_body(
     .await
 }
 
+/// Queue a proposal for local review testing. Debug builds only — see
+/// `commands::proposals::seed_proposal`.
+#[cfg(debug_assertions)]
+#[tauri::command]
+async fn seed_proposal(state: State<'_, AppState>, body: String) -> Result<String, CommandError> {
+    proposal_cmds::seed_proposal(&state.engine, &state.keys, &state.account()?, &body).await
+}
+
 /* ────────────────────── pass-through vault reads ────────────────────── */
 
 #[tauri::command]
@@ -437,39 +445,77 @@ async fn undo_proposal(
 }
 
 fn main() {
-    tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![
-            vault_status,
-            create_local_vault,
-            signup,
-            unlock,
-            lock,
-            is_unlocked,
-            remember_key,
-            try_keychain_unlock,
-            forget_key,
-            heartbeat,
-            set_idle_timeout,
-            read_body,
-            read_composer_body,
-            create_note,
-            patch_body,
-            list_notes,
-            search_notes,
-            update_metadata,
-            delete_note,
-            restore_note,
-            purge_note,
-            list_folders,
-            create_folder,
-            delete_folder,
-            list_proposals,
-            read_proposal_body,
-            accept_proposal,
-            reject_proposal,
-            dismiss_proposal,
-            undo_proposal,
-        ])
+    // `generate_handler!` cannot take a cfg-gated entry, so the debug build
+    // registers a superset. The release binary genuinely has no seed command.
+    #[cfg(debug_assertions)]
+    let builder = tauri::Builder::default().invoke_handler(tauri::generate_handler![
+        vault_status,
+        create_local_vault,
+        signup,
+        unlock,
+        lock,
+        is_unlocked,
+        remember_key,
+        try_keychain_unlock,
+        forget_key,
+        heartbeat,
+        set_idle_timeout,
+        read_body,
+        read_composer_body,
+        create_note,
+        patch_body,
+        list_notes,
+        search_notes,
+        update_metadata,
+        delete_note,
+        restore_note,
+        purge_note,
+        list_folders,
+        create_folder,
+        delete_folder,
+        list_proposals,
+        read_proposal_body,
+        accept_proposal,
+        reject_proposal,
+        dismiss_proposal,
+        undo_proposal,
+        seed_proposal,
+    ]);
+    #[cfg(not(debug_assertions))]
+    let builder = tauri::Builder::default().invoke_handler(tauri::generate_handler![
+        vault_status,
+        create_local_vault,
+        signup,
+        unlock,
+        lock,
+        is_unlocked,
+        remember_key,
+        try_keychain_unlock,
+        forget_key,
+        heartbeat,
+        set_idle_timeout,
+        read_body,
+        read_composer_body,
+        create_note,
+        patch_body,
+        list_notes,
+        search_notes,
+        update_metadata,
+        delete_note,
+        restore_note,
+        purge_note,
+        list_folders,
+        create_folder,
+        delete_folder,
+        list_proposals,
+        read_proposal_body,
+        accept_proposal,
+        reject_proposal,
+        dismiss_proposal,
+        undo_proposal,
+    ]);
+
+    builder
         .setup(|app| {
             let handle = app.handle().clone();
 

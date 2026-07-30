@@ -342,6 +342,78 @@ pub async fn undo_proposal(
     Ok(())
 }
 
+/// Queue a proposal the way an agent would, for local development.
+///
+/// Reviewing is the product's central loop, and on a local vault there is no way
+/// to exercise it: minting an MCP pairing is Phase 5 work, so nothing can put a
+/// proposal in the queue. Without this, the review surface cannot be tried at
+/// all before then.
+///
+/// Debug builds only — `#[cfg(debug_assertions)]` keeps it out of the release
+/// binary and therefore out of the AppImage, so it is a development affordance
+/// rather than a way into a shipped vault.
+#[cfg(debug_assertions)]
+pub async fn seed_proposal(
+    engine: &Engine,
+    keys: &KeyHolder,
+    account_id: &str,
+    body: &str,
+) -> Result<String, CommandError> {
+    // A proposal's pairing_id is a foreign key, so a pairing has to exist.
+    let pairing_id = match engine.list_pairings(account_id).await?.first() {
+        Some(existing) => existing.pairing_id.clone(),
+        None => {
+            engine
+                .create_pairing(
+                    account_id,
+                    mondview_engine::PairingCreateInput {
+                        label: "local development".into(),
+                        wrapped_content_key: "dev".into(),
+                        pairing_key: "dev".into(),
+                    },
+                )
+                .await?
+                .0
+                .pairing_id
+        }
+    };
+
+    let proposal_id = mondview_core::new_proposal_id();
+    let ad = ad_for_proposal(&proposal_id, &pairing_id);
+    let body_ciphertext = keys.with_key(|k| encrypt_envelope(body.as_bytes(), k, &ad))??;
+
+    engine
+        .create_proposal(
+            account_id,
+            &ProposalRow {
+                proposal_id: proposal_id.clone(),
+                account_id: account_id.to_string(),
+                target_note_id: None,
+                pairing_id,
+                body_ciphertext,
+                nonce: String::new(),
+                associated_data: String::new(),
+                status: ProposalStatus::Pending,
+                resolution_reason_ciphertext: None,
+                created_at: crate::commands::now_iso(),
+                resolved_at: None,
+                hints_json: None,
+                auto_accepted: false,
+                note_type: Some("capture".into()),
+                frontmatter_json: None,
+                schema_status: None,
+                issues_json: None,
+                model: Some("local-dev".into()),
+                prompt_hint: Some("seeded for local review testing".into()),
+                summary: None,
+                session_id: None,
+            },
+        )
+        .await?;
+
+    Ok(proposal_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
