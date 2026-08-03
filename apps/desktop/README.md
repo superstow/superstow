@@ -48,11 +48,14 @@ guard is the thing that will stop you, and it is right to.
 ## Building a release
 
 ```sh
-scripts/build-appimage.sh
+scripts/build-desktop.sh
 ```
 
-Builds the frontend, bundles the AppImage, and writes a `.sha256` beside it. The
-artefact lands in `target/release/bundle/appimage/`.
+Builds the frontend, bundles the AppImage and the `.deb`, and writes a `.sha256`
+beside each. They land in `target/release/bundle/appimage/` and
+`target/release/bundle/deb/`. The script fails if a configured target produced
+nothing, so a bundler that silently skips one cannot ship a release quietly
+missing an artefact.
 
 The script sets `NO_STRIP=true`, which is required rather than optional:
 `linuxdeploy` bundles its own `strip`, and that copy cannot parse the

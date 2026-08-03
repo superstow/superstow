@@ -22,7 +22,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["appimage"],
+    "targets": ["appimage", "deb"],
     "category": "Productivity",
     "shortDescription": "A calm, encrypted memory layer for working with AI.",
     "linux": {
@@ -30,6 +30,7 @@
         "bundleMediaFramework": false
       }
     },
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/256x256.png", "icons/512x512.png"]
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/256x256.png", "icons/512x512.png"],
+    "longDescription": "mondview is a local-first notes vault for people who work with AI agents. Notes are encrypted on your own machine and stay there: there is no account to create and no server involved. Agents connect over a local MCP endpoint and can only propose changes, which land in a review queue for you to accept, edit or discard before anything is written."
   }
 }
