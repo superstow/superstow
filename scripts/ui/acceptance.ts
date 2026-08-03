@@ -189,6 +189,56 @@ check(
   reviewing.slice(0, 200),
 );
 
+/* ── an agent reaches the vault ─────────────────────────────────────────── */
+console.log("\nagents");
+
+const mcpUrl = await invoke<string | null>("mcp_endpoint");
+check("the local MCP endpoint is listening", !!mcpUrl, String(mcpUrl));
+check("and only on loopback", !!mcpUrl && /^http:\/\/127\.0\.0\.1:/.test(mcpUrl), String(mcpUrl));
+
+const paired = await invoke<{ bearer_token: string }>("create_pairing", { label: "acceptance" });
+
+// From this process, which is what an agent is: a separate program on the same
+// machine, holding a bearer.
+const rpc = async (body: unknown, bearer?: string) => {
+  const res = await fetch(mcpUrl as string, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  return (await res.json()) as { result?: unknown; error?: { message: string } };
+};
+
+const anon = await rpc({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+check("an unpaired caller is refused", !!anon.error, JSON.stringify(anon).slice(0, 120));
+
+const before = (await invoke<unknown[]>("list_proposals", { status: "pending" })).length;
+await rpc(
+  {
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: {
+      name: "propose_note_create",
+      arguments: {
+        type: "capture",
+        path: "inbox/from-an-agent.md",
+        body: "proposed by an agent over local MCP",
+      },
+    },
+  },
+  paired.bearer_token,
+);
+const after = await invoke<unknown[]>("list_proposals", { status: "pending" });
+check(
+  "an agent's proposal lands in the review queue",
+  after.length === before + 1,
+  `${before} -> ${after.length}`,
+);
+
 /* ── drafts survive at rest ─────────────────────────────────────────────── */
 console.log("\ndrafts");
 

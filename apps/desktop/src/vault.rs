@@ -13,6 +13,10 @@ use std::sync::Arc;
 /// vault on removable media or a synced folder.
 pub const VAULT_DIR_ENV: &str = "MONDVIEW_VAULT_DIR";
 
+/// Must match `identifier` in `tauri.conf.json`, or the stdio proxy and the app
+/// would resolve different vaults.
+const APP_IDENTIFIER: &str = "com.mondview.desktop";
+
 /// The database filename inside the vault directory. Fixed, so that pointing a
 /// backup tool at the directory is sufficient.
 const DB_FILENAME: &str = "mondview.db";
@@ -44,6 +48,32 @@ pub fn vault_dir(platform_data_dir: &Path) -> PathBuf {
         Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
         _ => platform_data_dir.to_path_buf(),
     }
+}
+
+/// The vault directory when there is no Tauri handle to ask.
+///
+/// The stdio proxy is launched by an agent client, not by Tauri, so it has no
+/// app handle and must resolve the same path itself. This mirrors what Tauri's
+/// `app_data_dir()` produces on Linux — `$XDG_DATA_HOME/<identifier>`, falling
+/// back to `~/.local/share/<identifier>` — and honours the same override, so
+/// both entry points always agree on which vault they mean.
+pub fn vault_dir_without_handle() -> Result<PathBuf, VaultError> {
+    if let Ok(dir) = std::env::var(VAULT_DIR_ENV) {
+        if !dir.trim().is_empty() {
+            return Ok(PathBuf::from(dir));
+        }
+    }
+    let base = std::env::var("XDG_DATA_HOME")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| PathBuf::from(h).join(".local/share"))
+        })
+        .ok_or_else(|| VaultError::Directory("neither XDG_DATA_HOME nor HOME is set".into()))?;
+    Ok(base.join(APP_IDENTIFIER))
 }
 
 /// Open (creating if absent) the vault at `dir`, run migrations, and build the
@@ -149,5 +179,25 @@ mod tests {
         assert_eq!(vault_dir(&platform), platform);
         std::env::remove_var(VAULT_DIR_ENV);
         assert_eq!(vault_dir(&platform), platform);
+    }
+    /// The stdio proxy resolves the vault without a Tauri handle, so its idea of
+    /// the identifier must match the app's. If these drift, an agent writes into
+    /// a different vault than the window shows — silently.
+    #[test]
+    fn the_identifier_matches_the_tauri_config() {
+        let conf = include_str!("../tauri.conf.json");
+        let parsed: serde_json::Value = serde_json::from_str(conf).expect("tauri.conf.json");
+        assert_eq!(parsed["identifier"].as_str(), Some(APP_IDENTIFIER));
+    }
+
+    #[test]
+    fn the_override_wins_without_a_handle_too() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var(VAULT_DIR_ENV, "/tmp/an-override");
+        assert_eq!(
+            vault_dir_without_handle().unwrap(),
+            PathBuf::from("/tmp/an-override")
+        );
+        std::env::remove_var(VAULT_DIR_ENV);
     }
 }

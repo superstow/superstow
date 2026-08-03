@@ -576,7 +576,43 @@ async fn undo_proposal(
     proposal_cmds::undo_proposal(&state.engine, &state.account()?, &proposal_id).await
 }
 
+/// The flag an agent client's config uses to launch this binary as an MCP
+/// server rather than as the app.
+const MCP_STDIO_FLAG: &str = "--mcp-stdio";
+
 fn main() {
+    // Launched by an agent, not by the user: bridge stdio to the running app and
+    // never build a window. Checked before anything Tauri does, because a second
+    // window appearing when an agent starts would be alarming and wrong.
+    // Skips the program name: the flag is an argument, never argv[0].
+    //
+    // The suppression below is deliberate. This selects a mode; it authorises
+    // nothing. Whoever controls this process's argv can already run the binary
+    // however they like, and the proxy mode is the *less* capable one — it opens
+    // no window, and every call it forwards must still present a pairing bearer.
+    // nosemgrep: rust.lang.security.args.args
+    if std::env::args().skip(1).any(|a| a == MCP_STDIO_FLAG) {
+        let dir = match vault::vault_dir_without_handle() {
+            Ok(dir) => dir,
+            Err(e) => {
+                eprintln!("[mondview] could not locate the vault: {e}");
+                std::process::exit(1);
+            }
+        };
+        let runtime = match tokio::runtime::Runtime::new() {
+            Ok(rt) => rt,
+            Err(e) => {
+                eprintln!("[mondview] could not start a runtime: {e}");
+                std::process::exit(1);
+            }
+        };
+        if let Err(e) = runtime.block_on(mcp::run_stdio_proxy(&dir)) {
+            eprintln!("[mondview] mcp stdio proxy: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     // `generate_handler!` cannot take a cfg-gated entry, so the debug build
     // registers a superset. The release binary genuinely has no seed command.
     #[cfg(debug_assertions)]
@@ -709,6 +745,8 @@ fn main() {
             )) {
                 Ok(endpoint) => {
                     println!("mondview MCP endpoint at {}", endpoint.url());
+                    // So a stdio proxy launched later can find the ephemeral port.
+                    mcp::publish(&dir, &endpoint);
                     Some(endpoint)
                 }
                 Err(e) => {

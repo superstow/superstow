@@ -24,13 +24,15 @@ mondview-db = { version = "0.0.0", path = "../../crates/mondview-db" }
 mondview-engine = { version = "0.0.0", path = "../../crates/mondview-engine" }
 mondview-mcp = { version = "0.0.0", path = "../../crates/mondview-mcp" }
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio"] }
+# Loopback only, so no TLS stack: the stdio proxy talks to 127.0.0.1.
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 time = { version = "0.3", features = ["formatting"] }
 serde_json = "1"
 zeroize = "1"
 tauri = { version = "2", features = [] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-std", "io-util"] }
 
 [dev-dependencies]
 mondview-db = { version = "0.0.0", path = "../../crates/mondview-db", features = ["test-support"] }

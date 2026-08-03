@@ -18,8 +18,20 @@
 //! actually bound so the UI can show it.
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 
 use mondview_engine::Engine;
+
+/// The file the running app leaves its endpoint URL in, beside the vault.
+///
+/// The port is ephemeral, so a subprocess launched by an agent client has no
+/// way to guess it. A URL is not a secret — the bearer is — so writing it plainly
+/// costs nothing and saves inventing a discovery protocol.
+pub const ENDPOINT_FILE: &str = "mcp-endpoint";
+
+pub fn endpoint_file(vault_dir: &Path) -> PathBuf {
+    vault_dir.join(ENDPOINT_FILE)
+}
 
 /// Where the MCP endpoint ended up listening.
 #[derive(Debug, Clone)]
@@ -56,6 +68,73 @@ pub async fn serve(engine: Engine, port: u16) -> std::io::Result<McpEndpoint> {
     });
 
     Ok(McpEndpoint { addr })
+}
+
+/// Publish the endpoint so a stdio proxy launched later can find it.
+pub fn publish(vault_dir: &Path, endpoint: &McpEndpoint) {
+    // Best-effort: an unwritable vault directory is already fatal elsewhere, and
+    // failing here should not stop the app opening the user's notes.
+    let _ = std::fs::write(endpoint_file(vault_dir), endpoint.url());
+}
+
+/// Bridge stdin/stdout to the running app's loopback endpoint.
+///
+/// Agent clients launch an MCP server as a subprocess and speak line-delimited
+/// JSON-RPC to it. This forwards each line to the app that already has the vault
+/// open, rather than opening a second engine over the same database — which
+/// would work, but its writes would never reach the window the user is watching.
+///
+/// The bearer comes from `MONDVIEW_MCP_TOKEN`, the same variable the crate's own
+/// stdio transport uses, so an agent config written for one works for the other.
+pub async fn run_stdio_proxy(vault_dir: &Path) -> std::io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let url = std::fs::read_to_string(endpoint_file(vault_dir)).map_err(|_| {
+        std::io::Error::other(
+            "mondview does not appear to be running: no MCP endpoint was published",
+        )
+    })?;
+    let token = std::env::var("MONDVIEW_MCP_TOKEN").unwrap_or_default();
+    let client = reqwest::Client::new();
+
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut stdout = tokio::io::stdout();
+
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match client
+            .post(url.trim())
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {token}"))
+            .body(line)
+            .send()
+            .await
+        {
+            Ok(res) => res
+                .text()
+                .await
+                .unwrap_or_else(|e| rpc_error(&e.to_string())),
+            Err(e) => rpc_error(&e.to_string()),
+        };
+        // One response per line, as the protocol expects.
+        stdout.write_all(reply.trim_end().as_bytes()).await?;
+        stdout.write_all(b"\n").await?;
+        stdout.flush().await?;
+    }
+    Ok(())
+}
+
+/// A transport failure still has to be a JSON-RPC reply, or the client hangs
+/// waiting for one.
+fn rpc_error(message: &str) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": serde_json::Value::Null,
+        "error": { "code": -32000, "message": format!("mondview proxy: {message}") }
+    })
+    .to_string()
 }
 
 #[cfg(test)]
