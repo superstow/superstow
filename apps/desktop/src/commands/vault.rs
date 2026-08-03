@@ -98,16 +98,6 @@ pub async fn list_notes(
     Ok(rows.iter().map(NoteMetadata::from).collect())
 }
 
-pub async fn search_notes(
-    engine: &Engine,
-    account_id: &str,
-    query: &str,
-    limit: i64,
-) -> Result<Vec<NoteMetadata>, CommandError> {
-    let rows = engine.search_notes(account_id, query, None, limit).await?;
-    Ok(rows.iter().map(NoteMetadata::from).collect())
-}
-
 pub async fn update_metadata(
     engine: &Engine,
     account_id: &str,

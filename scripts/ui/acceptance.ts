@@ -115,6 +115,31 @@ await invoke("delete_folder", { folderPath: "archive" });
 await invoke("purge_folder", { folderPath: "archive" });
 check("a purged folder is gone for good", !(await folderPaths(true)).includes("archive"));
 
+/* ── search reaches inside encrypted bodies ─────────────────────────────── */
+console.log("\nsearch");
+
+// The word appears only in the body. The shared FTS index covers path, headings
+// and frontmatter, so on the hosted app this note is unfindable by this term —
+// the body is ciphertext there. Locally the key is present, which is the whole
+// point of the local-first client.
+await invoke("create_note", {
+  input: {
+    type: "note",
+    body: "a lone kingfisher over the weir",
+    path: "inbox/river.md",
+    frontmatter: null,
+  },
+});
+const bodyHits = await invoke<Array<{ path: string | null }>>("search_notes", {
+  query: "kingfisher",
+  limit: 20,
+});
+check(
+  "a word only in an encrypted body is findable",
+  bodyHits.some((n) => n.path === "inbox/river.md"),
+  JSON.stringify(bodyHits),
+);
+
 /* ── settings, which used to die on a hosted-only stub ──────────────────── */
 console.log("\nsettings");
 

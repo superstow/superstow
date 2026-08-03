@@ -27,8 +27,8 @@ use mondview_engine::Engine;
 use tauri::{Emitter, Manager, State};
 
 use commands::{
-    drafts as draft_cmds, notes as note_cmds, proposals as proposal_cmds, trust as trust_cmds,
-    vault as vault_cmds, CommandError,
+    drafts as draft_cmds, notes as note_cmds, proposals as proposal_cmds, search as search_cmds,
+    trust as trust_cmds, vault as vault_cmds, CommandError,
 };
 use identity::Session;
 use keychain::{IdleLock, SecretStore, SystemKeychain, UnlockRoute};
@@ -335,7 +335,11 @@ async fn search_notes(
     query: String,
     limit: i64,
 ) -> Result<Vec<vault_cmds::NoteMetadata>, CommandError> {
-    vault_cmds::search_notes(&state.engine, &state.account()?, &query, limit).await
+    // Searches bodies as well as metadata. The frontend calls this exactly as
+    // the web client calls its own search; the difference is that a local vault
+    // holds the key, so the same box reaches inside notes here and cannot there.
+    search_cmds::search_everything(&state.engine, &state.keys, &state.account()?, &query, limit)
+        .await
 }
 
 #[tauri::command]

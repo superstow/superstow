@@ -10,6 +10,7 @@
 pub mod drafts;
 pub mod notes;
 pub mod proposals;
+pub mod search;
 pub mod trust;
 pub mod vault;
 
