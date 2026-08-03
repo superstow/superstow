@@ -23,7 +23,7 @@ mod crockford;
 
 pub use ad::{
     ad_for_embedding, ad_for_mcp_wrapped_key, ad_for_op_under_proposal, ad_for_proposal,
-    ad_for_snapshot,
+    ad_for_snapshot, ad_for_working_copy,
 };
 pub use envelope::{decrypt_envelope, encrypt_envelope, EnvelopeError};
 pub use ids::{

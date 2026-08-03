@@ -146,4 +146,40 @@ check(
   reviewing.slice(0, 200),
 );
 
+/* ── drafts survive at rest ─────────────────────────────────────────────── */
+console.log("\ndrafts");
+
+const draft = {
+  proposalId: "prop_acceptance",
+  body: "a half-written review",
+  frontmatter: { title: "wip" },
+  path: null,
+  updatedAt: 1_700_000_000_000,
+};
+await invoke("save_draft", { draft });
+
+// A reload is the honest test of persistence: an in-memory gateway satisfies
+// every type and every unit test, and loses the work exactly here.
+await evaluate<unknown>("(location.reload(), true)");
+await new Promise((r) => setTimeout(r, 7_000));
+
+const reloaded = await invoke<typeof draft | null>("load_draft", {
+  proposalId: "prop_acceptance",
+});
+check(
+  "a draft survives a reload",
+  reloaded?.body === "a half-written review",
+  JSON.stringify(reloaded),
+);
+
+// That the file is sealed rather than merely stored is asserted in Rust
+// (`what_lands_on_disk_is_not_plaintext`), which can read the vault directory
+// directly. Reaching it from here would need a command that exists only to
+// expose plaintext, which is not a thing to ship.
+await invoke("delete_draft", { proposalId: "prop_acceptance" });
+check(
+  "a deleted draft is gone",
+  (await invoke<unknown>("load_draft", { proposalId: "prop_acceptance" })) === null,
+);
+
 report();

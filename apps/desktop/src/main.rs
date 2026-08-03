@@ -27,8 +27,8 @@ use mondview_engine::Engine;
 use tauri::{Emitter, Manager, State};
 
 use commands::{
-    notes as note_cmds, proposals as proposal_cmds, trust as trust_cmds, vault as vault_cmds,
-    CommandError,
+    drafts as draft_cmds, notes as note_cmds, proposals as proposal_cmds, trust as trust_cmds,
+    vault as vault_cmds, CommandError,
 };
 use identity::Session;
 use keychain::{IdleLock, SecretStore, SystemKeychain, UnlockRoute};
@@ -414,6 +414,30 @@ async fn purge_folder(
     vault_cmds::purge_folder(&state.engine, &state.account()?, &folder_path).await
 }
 
+/* ──────────────────────────── review drafts ──────────────────────────── */
+
+#[tauri::command]
+fn save_draft(state: State<'_, AppState>, draft: draft_cmds::Draft) -> Result<(), CommandError> {
+    // Scoped to the open account: a draft written while signed out has no owner.
+    state.account()?;
+    draft_cmds::save_draft(&state.keys, &state.vault_dir, &draft)
+}
+
+#[tauri::command]
+fn load_draft(
+    state: State<'_, AppState>,
+    proposal_id: String,
+) -> Result<Option<draft_cmds::Draft>, CommandError> {
+    state.account()?;
+    draft_cmds::load_draft(&state.keys, &state.vault_dir, &proposal_id)
+}
+
+#[tauri::command]
+fn delete_draft(state: State<'_, AppState>, proposal_id: String) -> Result<(), CommandError> {
+    state.account()?;
+    draft_cmds::delete_draft(&state.vault_dir, &proposal_id)
+}
+
 /* ─────────────────────── folder trust + pairings ─────────────────────── */
 
 #[tauri::command]
@@ -549,6 +573,9 @@ fn main() {
         delete_folder_setting,
         list_pairings,
         get_account,
+        save_draft,
+        load_draft,
+        delete_draft,
         list_proposals,
         read_proposal_body,
         accept_proposal,
@@ -591,6 +618,9 @@ fn main() {
         delete_folder_setting,
         list_pairings,
         get_account,
+        save_draft,
+        load_draft,
+        delete_draft,
         list_proposals,
         read_proposal_body,
         accept_proposal,

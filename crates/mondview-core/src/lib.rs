@@ -8,9 +8,10 @@
 
 pub use mondview_crypto::{
     ad_for_embedding, ad_for_mcp_wrapped_key, ad_for_op_under_proposal, ad_for_proposal,
-    ad_for_snapshot, decrypt_envelope, encrypt_envelope, generate_pairing_bearer, new_account_id,
-    new_note_id, new_op_id, new_pairing_id, new_proposal_id, new_session_id, new_snapshot_id,
-    verify_pairing_bearer, verify_passphrase_hash, EnvelopeError,
+    ad_for_snapshot, ad_for_working_copy, decrypt_envelope, encrypt_envelope,
+    generate_pairing_bearer, new_account_id, new_note_id, new_op_id, new_pairing_id,
+    new_proposal_id, new_session_id, new_snapshot_id, verify_pairing_bearer,
+    verify_passphrase_hash, EnvelopeError,
 };
 
 // Module paths preserved for any caller reaching in by submodule.

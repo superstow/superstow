@@ -245,6 +245,43 @@ describe("IpcTransport", () => {
     expect(() => t.pairings.create({} as never)).toThrow(/not available on the desktop app/);
   });
 
+  /**
+   * Drafts moved from an in-memory map to sealed files in Rust. The gateway
+   * contract did not change, so what is worth asserting is that it now leaves
+   * the webview at all — an in-memory gateway would satisfy every type while
+   * silently losing work on relaunch.
+   */
+  it("persists drafts through Rust rather than holding them in memory", async () => {
+    invoke.mockResolvedValue(null);
+    const t = createIpcTransport();
+    const draft = {
+      proposalId: "prop_1",
+      body: "half-written",
+      frontmatter: {},
+      path: null,
+      updatedAt: 1,
+    };
+
+    await t.drafts.save(draft);
+    expect(invoke).toHaveBeenLastCalledWith("save_draft", { draft });
+
+    await t.drafts.load("prop_1");
+    expect(invoke).toHaveBeenLastCalledWith("load_draft", { proposalId: "prop_1" });
+
+    await t.drafts.delete("prop_1");
+    expect(invoke).toHaveBeenLastCalledWith("delete_draft", { proposalId: "prop_1" });
+  });
+
+  it("surfaces a locked vault when saving a draft, rather than dropping it", async () => {
+    invoke.mockRejectedValue({ code: "locked" });
+    const t = createIpcTransport();
+
+    // The web gateway throws here too: a silent failure would look like a save.
+    await expect(
+      t.drafts.save({ proposalId: "p", body: "x", frontmatter: {}, path: null, updatedAt: 1 }),
+    ).rejects.toBeInstanceOf(TransportLockedError);
+  });
+
   it("routes the whole folder lifecycle to the local engine", async () => {
     invoke.mockResolvedValue({ folder_path: "archive", deleted_at: null });
     const t = createIpcTransport();

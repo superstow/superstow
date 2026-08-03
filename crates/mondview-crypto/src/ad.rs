@@ -5,6 +5,7 @@ const TAG_OP: u8 = 0x02;
 const TAG_PROPOSAL: u8 = 0x04;
 const TAG_MCP_WRAPPED: u8 = 0x05;
 const TAG_EMBEDDING: u8 = 0x06;
+const TAG_WORKING_COPY: u8 = 0x07;
 
 /// AD for a note snapshot.
 ///
@@ -45,6 +46,28 @@ pub fn ad_for_op_under_proposal(proposal_id: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(proposal_id.len() + 1);
     out.extend_from_slice(proposal_id.as_bytes());
     out.push(TAG_OP);
+    out
+}
+
+/// AD for a review working copy held on the client.
+///
+/// Binds the sealed draft to `(proposal_id, type_tag=0x07)`, so a record cannot
+/// be read under a different proposal's slot and a blob of another type cannot
+/// be replayed into the working-copy store.
+///
+/// Encoding: `UTF-8(proposal_id) ‖ 0x07`
+///
+/// Single-field encoding — no collision risk.
+///
+/// This mirrors `adForWorkingCopy` in `apps/web/src/lib/crypto/envelope.ts`
+/// byte for byte. The two never read each other's drafts — the browser keeps
+/// them in IndexedDB, the desktop in its vault directory — but the domain
+/// separation is one contract, and a drifted tag would be a silent difference
+/// in what a sealed record is bound to. The test below pins the bytes.
+pub fn ad_for_working_copy(proposal_id: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(proposal_id.len() + 1);
+    out.extend_from_slice(proposal_id.as_bytes());
+    out.push(TAG_WORKING_COPY);
     out
 }
 
@@ -104,6 +127,33 @@ mod tests {
     fn snapshot_ad_layout() {
         let ad = ad_for_snapshot("note-001", "snap-001");
         assert_eq!(ad, b"note-001snap-001\x01".as_ref());
+    }
+
+    /// Pins the bytes against `adForWorkingCopy` in the web client. The two
+    /// stores never read each other, so nothing would fail loudly if these
+    /// drifted — which is exactly why the vector is written down.
+    #[test]
+    fn working_copy_ad_layout() {
+        let ad = ad_for_working_copy("prop-001");
+        assert_eq!(ad, b"prop-001\x07".as_ref());
+    }
+
+    /// Every tag must be distinct, or two record types could be replayed into
+    /// each other's slots.
+    #[test]
+    fn every_domain_tag_is_distinct() {
+        let tags = [
+            TAG_SNAPSHOT,
+            TAG_OP,
+            TAG_PROPOSAL,
+            TAG_MCP_WRAPPED,
+            TAG_EMBEDDING,
+            TAG_WORKING_COPY,
+        ];
+        let mut seen = tags.to_vec();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), tags.len(), "domain tags must be unique");
     }
 
     #[test]

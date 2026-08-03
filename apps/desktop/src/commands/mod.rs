@@ -7,6 +7,7 @@
 //! the HTTP routes, because that interface is the contract the webview already
 //! depends on — which is what makes swapping the transport a one-line change.
 
+pub mod drafts;
 pub mod notes;
 pub mod proposals;
 pub mod trust;

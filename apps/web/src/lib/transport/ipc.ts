@@ -67,26 +67,23 @@ function methodNotOnDesktop<T>(capability: string): T {
 }
 
 /**
- * Review drafts, in memory for the session.
+ * Review drafts, sealed in Rust and persisted in the vault directory.
  *
- * Sealed-at-rest persistence is deferred to Phase 3B: the native crypto crate
- * has no working-copy AD builder yet, and adding one is a frozen-contract change
- * that should not ride in mid-phase. Until then a draft lives only in this
- * session — nothing unsealed ever touches disk, which is a safe posture, at the
- * cost that in-progress review edits do not survive a relaunch.
+ * A draft is not vault content — no note, no op, no history — so it never
+ * reaches the engine. It is client state that happens to be sensitive, which is
+ * the same posture the web gateway takes: sealed under the working-copy AD
+ * before it touches storage.
+ *
+ * The lock asymmetry is deliberate and matches the web gateway: `save` on a
+ * locked vault throws rather than degrading to an unsealed write, while `load`
+ * returns null, because "cannot read it right now" must not be mistaken for
+ * "this record is bad" and delete the user's work.
  */
-function createMemoryDrafts(): DraftsGateway {
-  const store = new Map<string, Draft>();
+function createIpcDrafts(): DraftsGateway {
   return {
-    async save(draft: Draft): Promise<void> {
-      store.set(draft.proposalId, draft);
-    },
-    async load(proposalId: string): Promise<Draft | null> {
-      return store.get(proposalId) ?? null;
-    },
-    async delete(proposalId: string): Promise<void> {
-      store.delete(proposalId);
-    },
+    save: (draft: Draft) => call<void>("save_draft", { draft }),
+    load: (proposalId: string) => call<Draft | null>("load_draft", { proposalId }),
+    delete: (proposalId: string) => call<void>("delete_draft", { proposalId }),
   };
 }
 
@@ -193,7 +190,7 @@ export function createIpcTransport(): Transport {
   return {
     notes,
     proposals,
-    drafts: createMemoryDrafts(),
+    drafts: createIpcDrafts(),
     folders,
 
     // Deferred / hosted-only. See `notOnDesktop`.
