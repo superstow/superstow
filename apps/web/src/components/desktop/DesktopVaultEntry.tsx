@@ -194,6 +194,16 @@ export function DesktopVaultEntry(props: Props) {
             <p class="text-fg-tertiary text-sm mb-6">
               Locking cleared the key from memory. Your notes stayed on this machine, encrypted.
             </p>
+            {/*
+              Said plainly because the word "locked" invites the opposite
+              reading. An agent's access comes from the pairing you granted, not
+              from your session, so locking your key was never what governed it —
+              and a user who believes otherwise is wrong about who can read their
+              notes. Revoking is the control that actually applies.
+            */}
+            <p class="text-fg-tertiary text-sm mb-6" data-testid="agents-keep-access">
+              Agents you have paired keep their own access. Revoke them in Settings to cut it.
+            </p>
             <Button onClick={() => void resume()} disabled={busy()}>
               {busy() ? "Unlocking…" : "Unlock"}
             </Button>

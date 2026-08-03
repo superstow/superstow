@@ -48,6 +48,23 @@ describe("a locked keychain vault", () => {
     expect(queryByLabelText("Passphrase")).not.toBeInTheDocument();
   });
 
+  /**
+   * Locking clears the user's key; it does not touch a paired agent, which
+   * holds its own. The word invites the opposite reading, so the screen has to
+   * say otherwise — a user wrong about who can read their notes is the failure
+   * this project can least afford.
+   */
+  it("says that paired agents keep their access", async () => {
+    invoke.mockImplementation((command: string) =>
+      command === "vault_status" ? Promise.resolve(LOCKED) : Promise.resolve("automatic"),
+    );
+
+    const { findByTestId } = render(() => <DesktopVaultEntry onEntered={vi.fn()} />);
+    const note = await findByTestId("agents-keep-access");
+    expect(note.textContent).toMatch(/agents.*keep their own access/i);
+    expect(note.textContent).toMatch(/revoke/i);
+  });
+
   it("does not re-open until asked, so the lock is visible", async () => {
     invoke.mockImplementation((command: string) =>
       command === "vault_status" ? Promise.resolve(LOCKED) : Promise.resolve("automatic"),
