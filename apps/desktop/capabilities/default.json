@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Domain events from the local engine to the webview. The app's own commands need no permission here (Tauri only gates core and plugin commands), so this grants exactly one thing: the ability to listen for the event the engine emits when the vault changes. Without it the realtime backend's listen() is denied and the UI never updates until it is reloaded.",
+  "windows": ["main"],
+  "permissions": ["core:event:default"]
+}

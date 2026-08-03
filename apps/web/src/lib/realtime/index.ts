@@ -37,10 +37,20 @@ const USE_MOCK_REALTIME = import.meta.env.DEV || import.meta.env.MODE === "test"
  *  `tauri.ts` out of the web one. */
 const USE_TAURI_REALTIME = import.meta.env.VITE_DESKTOP === "true";
 
-/** Production singleton — Tauri events on desktop, WebSocket on web, mock in
- *  dev/test. */
-export const realtime: Realtime = USE_MOCK_REALTIME
-  ? createRealtime(mockBackend)
-  : USE_TAURI_REALTIME
-    ? createRealtime(tauriBackend)
+/**
+ * Production singleton — Tauri events on desktop, WebSocket on web, mock in
+ * dev/test.
+ *
+ * Desktop is checked **before** the dev mock, matching the precedence the
+ * transport singleton already uses. The mock exists because web dev has no
+ * server to talk to; desktop dev has a real local engine, so preferring the
+ * mock there gave a real transport and a mock event bus that can never agree —
+ * every write landed in SQLite while the UI sat on a bus that would never hear
+ * about it. Live updates simply did not work in desktop dev, and the natural
+ * reading of that is a broken app rather than a mocked-out seam.
+ */
+export const realtime: Realtime = USE_TAURI_REALTIME
+  ? createRealtime(tauriBackend)
+  : USE_MOCK_REALTIME
+    ? createRealtime(mockBackend)
     : createRealtime(wsBackend);

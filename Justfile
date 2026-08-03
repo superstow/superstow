@@ -52,6 +52,17 @@ dev-desktop vault_dir="/tmp/mondview-dev-vault" idle_minutes="1":
         MONDVIEW_IDLE_MINUTES={{idle_minutes}} \
         cargo tauri dev
 
+# Drive the real desktop app through WebDriver and assert the acceptance.
+#
+# Tauri on Linux is WebKitGTK, so browser devtools tooling cannot see it. This
+# closes the one gate no unit test reaches: whether the app actually renders and
+# responds. Needs `cargo install tauri-driver --locked` and the webkitgtk-6.0
+# package; see the header of scripts/ui/drive.sh.
+[doc("Drive the real desktop app through WebDriver and assert the acceptance")]
+ui-acceptance:
+    cargo build -p mondview-desktop
+    scripts/ui/drive.sh
+
 # Run only the Rust API server (API-only, no frontend bundle).
 serve-api:
     cargo run -p mondview-cli -- serve

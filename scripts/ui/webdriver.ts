@@ -1,0 +1,125 @@
+/**
+ * A minimal W3C WebDriver client.
+ *
+ * Deliberately dependency-free: the protocol is JSON over HTTP, the surface we
+ * need is small, and a driver library would be a build dependency carried for
+ * a handful of calls. `scripts/ui/drive.sh` owns the session lifecycle and
+ * passes the session URL in, so this only speaks to an already-open session.
+ */
+
+const base = process.env.MONDVIEW_UI_SESSION;
+if (!base) throw new Error("MONDVIEW_UI_SESSION is not set — run via scripts/ui/drive.sh");
+
+async function send(method: string, path: string, body?: unknown): Promise<unknown> {
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const json = (await res.json()) as { value?: unknown };
+  const value = json.value;
+  // WebDriver reports failures in the body, not the status line.
+  if (value && typeof value === "object" && "error" in value) {
+    const err = value as { error: string; message?: string };
+    throw new Error(`webdriver ${err.error}: ${err.message ?? ""}`);
+  }
+  return value;
+}
+
+/** Run JS inside the app and return its value. The script body is `return`ed. */
+export async function evaluate<T>(script: string): Promise<T> {
+  return (await send("POST", "/execute/sync", { script: `return ${script}`, args: [] })) as T;
+}
+
+/** Element handle, or null when nothing matches. Does not wait. */
+async function findNow(xpath: string): Promise<string | null> {
+  try {
+    const value = (await send("POST", "/element", { using: "xpath", value: xpath })) as Record<
+      string,
+      string
+    >;
+    return Object.values(value)[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Wait for an element and return its handle.
+ *
+ * Polls rather than using an implicit timeout: the app is a reactive SPA whose
+ * DOM settles asynchronously after IPC calls, and a poll makes the failure
+ * message say what was being waited for.
+ */
+export async function waitFor(xpath: string, timeoutMs = 15_000): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const handle = await findNow(xpath);
+    if (handle) return handle;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for: ${xpath}`);
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+export async function click(xpath: string): Promise<void> {
+  await send("POST", `/element/${await waitFor(xpath)}/click`, {});
+}
+
+export async function type(xpath: string, text: string): Promise<void> {
+  await send("POST", `/element/${await waitFor(xpath)}/value`, { text });
+}
+
+/** The visible text of the whole app, whitespace-collapsed. */
+export async function visibleText(): Promise<string> {
+  return evaluate<string>('document.body.innerText.replace(/\\s+/g," ").trim()');
+}
+
+/** Wait until the app's visible text contains `needle`. */
+export async function waitForText(needle: string, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if ((await visibleText()).includes(needle)) return;
+    if (Date.now() > deadline) {
+      throw new Error(`timed out waiting for text: ${needle}\nsaw: ${await visibleText()}`);
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+/** Wait until the SPA router has landed on `path`. */
+export async function waitForRoute(path: string, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const at = await evaluate<string>("location.pathname");
+    if (at === path) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for route ${path}, at ${at}`);
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+/** Call a Tauri command directly, for setting up state the UI cannot yet create. */
+export async function invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+  return evaluate<T>(
+    `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`,
+  );
+}
+
+/* ── assertions ─────────────────────────────────────────────────────────── */
+
+let failures = 0;
+let checks = 0;
+
+export function check(what: string, condition: boolean, detail = ""): void {
+  checks += 1;
+  if (condition) {
+    console.log(`  ok    ${what}`);
+  } else {
+    failures += 1;
+    console.log(`  FAIL  ${what}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+
+export function report(): never {
+  console.log(`\n${checks - failures}/${checks} checks passed`);
+  process.exit(failures === 0 ? 0 : 1);
+}
