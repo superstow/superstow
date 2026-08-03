@@ -21,14 +21,16 @@ import {
   invoke,
   report,
   visibleText,
+  waitForBoot,
   waitForRoute,
   waitForText,
 } from "./webdriver";
 
 const VAULT = process.env.MONDVIEW_UI_VAULT_DIR ?? "(unknown)";
 
-/** Give the boot probe and the first render time to settle. */
-await new Promise((r) => setTimeout(r, 5_000));
+// Wait for the condition, not the clock: a fixed sleep passes on an idle
+// machine and fails under load, and the failure reads as a broken app.
+await waitForBoot();
 
 console.log(`\nvault: ${VAULT}\n`);
 

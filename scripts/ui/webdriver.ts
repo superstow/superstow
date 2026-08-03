@@ -125,6 +125,35 @@ export async function waitForText(needle: string, timeoutMs = 15_000): Promise<v
   }
 }
 
+/**
+ * Wait until the app has finished booting.
+ *
+ * A fixed sleep was here, and it was wrong in the way fixed sleeps always are:
+ * long enough on an idle machine, too short under load, and the failure looks
+ * like the app is broken rather than like the harness was impatient. That
+ * misread cost a real debugging session. This waits for the condition instead —
+ * the boot probe resolved and the shell painted something.
+ */
+export async function waitForBoot(timeoutMs = 45_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const crash = await crashText();
+    if (crash) throw new Error(`the app crashed while booting:\n${crash}`);
+    // The real condition is an *open* vault, not merely painted pixels: the
+    // entry screen shows "preparing your vault…" while the key is still being
+    // derived, and Argon2id is deliberately slow. Treating any text as "booted"
+    // measured the harness's patience rather than the app's readiness.
+    const status = await evaluateAsync<{ isUnlocked?: boolean } | null>(
+      'window.__TAURI_INTERNALS__ ? window.__TAURI_INTERNALS__.invoke("vault_status") : null',
+    ).catch(() => null);
+    if (status?.isUnlocked) return;
+    if (Date.now() > deadline) {
+      throw new Error(`the app never finished booting\nsaw: ${await visibleText()}`);
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
 /** Wait until the SPA router has landed on `path`. */
 export async function waitForRoute(path: string, timeoutMs = 15_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
