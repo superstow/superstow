@@ -14,12 +14,15 @@
 //! Field names are the wire contract, and the contract is
 //! `crates/mondview-server/src/wire.rs`. See the note on `NoteMetadata`.
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use mondview_core::{ad_for_mcp_wrapped_key, encrypt_envelope};
 use mondview_db::accounts::AccountRow;
 use mondview_db::pairings::PairingRow;
 use mondview_engine::Engine;
 use serde::Serialize;
 
 use crate::commands::CommandError;
+use crate::keyholder::KeyHolder;
 
 /// The DB defaults a NULL limit reads back as. Mirrors the server's mapping so
 /// a pairing displays identically on both clients.
@@ -142,6 +145,74 @@ pub async fn delete_folder_setting(
     Ok(engine
         .delete_folder_setting(account_id, folder_path)
         .await?)
+}
+
+/// What a freshly minted pairing hands back. The bearer is returned exactly
+/// once: only its hash is stored.
+#[derive(Debug, Serialize)]
+pub struct PairingCreated {
+    pub pairing: McpPairing,
+    pub bearer_token: String,
+}
+
+/// Mint a pairing so an agent can reach this vault.
+///
+/// The content key is wrapped **here**, in Rust, under a freshly generated
+/// pairing key. That is the whole reason this is a command rather than a
+/// frontend call: on the web the browser holds the key and can wrap it itself,
+/// but the desktop's entire point is that key bytes never reach the webview.
+/// The wrapped key and the pairing key are wire-bound material; the content key
+/// itself never leaves this function.
+pub fn mint_pairing_material(
+    keys: &KeyHolder,
+    account_id: &str,
+) -> Result<(String, String), CommandError> {
+    let mut pairing_key = [0u8; 32];
+    getrandom::fill(&mut pairing_key)
+        .map_err(|e| CommandError::internal(format!("could not generate a pairing key: {e}")))?;
+
+    let ad = ad_for_mcp_wrapped_key(account_id);
+    let wrapped = keys.with_key(|key: &[u8; 32]| encrypt_envelope(key, &pairing_key, &ad))??;
+
+    let pairing_key_b64 = STANDARD.encode(pairing_key);
+    // The base64 copy crosses the wire by design (a paired agent unwraps with
+    // it); the raw buffer does not outlive this call.
+    pairing_key.fill(0);
+    Ok((wrapped, pairing_key_b64))
+}
+
+/// Create a pairing: wrap the key, store the row, return the bearer once.
+pub async fn create_pairing(
+    engine: &Engine,
+    keys: &KeyHolder,
+    account_id: &str,
+    label: &str,
+) -> Result<PairingCreated, CommandError> {
+    let (wrapped_content_key, pairing_key) = mint_pairing_material(keys, account_id)?;
+    let (row, bearer_token) = engine
+        .create_pairing(
+            account_id,
+            mondview_engine::PairingCreateInput {
+                label: label.to_string(),
+                wrapped_content_key,
+                pairing_key,
+            },
+        )
+        .await?;
+    Ok(PairingCreated {
+        pairing: McpPairing::from(&row),
+        bearer_token,
+    })
+}
+
+/// Revoke a pairing, so a bearer that has leaked stops working.
+pub async fn revoke_pairing(
+    engine: &Engine,
+    account_id: &str,
+    pairing_id: &str,
+) -> Result<(), CommandError> {
+    engine.revoke_pairing(account_id, pairing_id).await?;
+    Ok(())
 }
 
 /// Every pairing for the account. Read by the note pane and both reviewing
@@ -368,5 +439,77 @@ mod tests {
             ]
         );
         assert_eq!(value["status"], "closed_pending");
+    }
+    /// The desktop's reason for existing: the content key is wrapped in Rust,
+    /// and neither it nor anything derived from it is legible in what comes
+    /// back for the webview.
+    #[test]
+    fn minting_a_pairing_never_exposes_the_content_key() {
+        let keys = KeyHolder::new();
+        keys.unlock("a passphrase", b"0123456789abcdef", 2, 19456, 1)
+            .unwrap();
+        let raw = keys.with_key(|k| *k).unwrap();
+
+        let (wrapped, pairing_key) = mint_pairing_material(&keys, "ACRN-1").unwrap();
+
+        let key_b64 = STANDARD.encode(raw);
+        assert!(
+            !wrapped.contains(&key_b64),
+            "the content key must not appear wrapped"
+        );
+        assert_ne!(
+            pairing_key, key_b64,
+            "the pairing key is not the content key"
+        );
+        assert!(
+            !STANDARD
+                .decode(&wrapped)
+                .unwrap()
+                .windows(32)
+                .any(|w| w == raw),
+            "the raw key bytes must not appear in the envelope"
+        );
+    }
+
+    /// Two pairings must not share a key, or revoking one would not contain the
+    /// other.
+    #[test]
+    fn each_pairing_gets_its_own_key() {
+        let keys = KeyHolder::new();
+        keys.unlock("a passphrase", b"0123456789abcdef", 2, 19456, 1)
+            .unwrap();
+
+        let (w1, k1) = mint_pairing_material(&keys, "ACRN-1").unwrap();
+        let (w2, k2) = mint_pairing_material(&keys, "ACRN-1").unwrap();
+        assert_ne!(k1, k2);
+        assert_ne!(w1, w2, "a fresh key means a fresh envelope");
+    }
+
+    #[test]
+    fn a_locked_vault_cannot_mint_a_pairing() {
+        let keys = KeyHolder::new();
+        assert!(matches!(
+            mint_pairing_material(&keys, "ACRN-1"),
+            Err(CommandError::Locked)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_created_pairing_is_listed_and_returns_its_bearer_once() {
+        let (engine, account) = fixture().await;
+        let keys = KeyHolder::new();
+        keys.unlock("a passphrase", b"0123456789abcdef", 2, 19456, 1)
+            .unwrap();
+
+        let created = create_pairing(&engine, &keys, &account, "a local agent")
+            .await
+            .unwrap();
+        assert!(created.bearer_token.contains('.'), "bearer is id.secret");
+        assert_eq!(created.pairing.label, "a local agent");
+
+        let listed = list_pairings(&engine, &account).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        // Only the hash is kept, so the bearer cannot be read back out.
+        assert!(!format!("{listed:?}").contains(&created.bearer_token));
     }
 }

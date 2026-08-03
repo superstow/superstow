@@ -31,6 +31,25 @@ export async function evaluate<T>(script: string): Promise<T> {
   return (await send("POST", "/execute/sync", { script: `return ${script}`, args: [] })) as T;
 }
 
+/**
+ * Run JS that returns a promise, and get what it resolves to.
+ *
+ * WebKit's synchronous execute does not await: a promise serialises as `null`,
+ * so an async expression appears to succeed and yields nothing. Marshalling
+ * through JSON makes the resolution explicit and carries rejections back as
+ * errors instead of silence.
+ */
+export async function evaluateAsync<T>(expression: string): Promise<T> {
+  const raw = await evaluate<string>(
+    `Promise.resolve(${expression})
+       .then((v) => JSON.stringify({ ok: v === undefined ? null : v }))
+       .catch((e) => JSON.stringify({ err: String((e && e.message) || e) }))`,
+  );
+  const parsed = JSON.parse(raw) as { ok?: T; err?: string };
+  if (parsed.err !== undefined) throw new Error(`async evaluate failed: ${parsed.err}`);
+  return parsed.ok as T;
+}
+
 /** Element handle, or null when nothing matches. Does not wait. */
 async function findNow(xpath: string): Promise<string | null> {
   try {
@@ -127,16 +146,9 @@ export async function waitForRoute(path: string, timeoutMs = 15_000): Promise<vo
  * is the thing most likely to drift.
  */
 export async function invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
-  const raw = await evaluate<string>(
-    `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})
-       .then((v) => JSON.stringify(v ?? null))
-       .catch((e) => JSON.stringify({ __invokeError: String(e?.message ?? e) }))`,
+  return evaluateAsync<T>(
+    `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`,
   );
-  const value = JSON.parse(raw) as T & { __invokeError?: string };
-  if (value && typeof value === "object" && value.__invokeError) {
-    throw new Error(`invoke ${command} failed: ${value.__invokeError}`);
-  }
-  return value as T;
 }
 
 /* ── assertions ─────────────────────────────────────────────────────────── */

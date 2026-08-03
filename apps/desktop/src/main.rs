@@ -16,6 +16,7 @@ mod identity;
 mod journey;
 mod keychain;
 mod keyholder;
+mod mcp;
 mod sync;
 mod test_support;
 mod vault;
@@ -41,6 +42,14 @@ const DEFAULT_IDLE_MINUTES: u64 = 15;
 
 /// Read the configured idle timeout: the env override if valid, else the
 /// default. Zero or unparseable falls back rather than disabling the lock.
+/// The port the local MCP endpoint binds. `0` (the default) takes any free one.
+fn configured_mcp_port() -> u16 {
+    std::env::var("MONDVIEW_MCP_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 fn configured_idle_timeout() -> std::time::Duration {
     let minutes = std::env::var("MONDVIEW_IDLE_MINUTES")
         .ok()
@@ -59,6 +68,10 @@ struct AppState {
     session: Session,
     vault_dir: PathBuf,
     idle: IdleLock,
+    /// Where the local MCP endpoint bound, or `None` if it could not start.
+    /// A vault the user can read is worth more than one an agent can reach, so
+    /// a failure here is reported rather than fatal.
+    mcp: Option<mcp::McpEndpoint>,
     /// Monotonic reference for the idle timer. Read against a fixed start rather
     /// than wall-clock time, so a clock change cannot lock or un-lock the vault.
     started: std::time::Instant,
@@ -418,6 +431,29 @@ async fn purge_folder(
     vault_cmds::purge_folder(&state.engine, &state.account()?, &folder_path).await
 }
 
+#[tauri::command]
+async fn create_pairing(
+    state: State<'_, AppState>,
+    label: String,
+) -> Result<trust_cmds::PairingCreated, CommandError> {
+    trust_cmds::create_pairing(&state.engine, &state.keys, &state.account()?, &label).await
+}
+
+#[tauri::command]
+async fn revoke_pairing(
+    state: State<'_, AppState>,
+    pairing_id: String,
+) -> Result<(), CommandError> {
+    trust_cmds::revoke_pairing(&state.engine, &state.account()?, &pairing_id).await
+}
+
+/// Where an agent should point its MCP client, or `None` if the endpoint did
+/// not come up.
+#[tauri::command]
+fn mcp_endpoint(state: State<'_, AppState>) -> Option<String> {
+    state.mcp.as_ref().map(|e| e.url())
+}
+
 /* ──────────────────────────── review drafts ──────────────────────────── */
 
 #[tauri::command]
@@ -580,6 +616,9 @@ fn main() {
         save_draft,
         load_draft,
         delete_draft,
+        create_pairing,
+        revoke_pairing,
+        mcp_endpoint,
         list_proposals,
         read_proposal_body,
         accept_proposal,
@@ -625,6 +664,9 @@ fn main() {
         save_draft,
         load_draft,
         delete_draft,
+        create_pairing,
+        revoke_pairing,
+        mcp_endpoint,
         list_proposals,
         read_proposal_body,
         accept_proposal,
@@ -655,9 +697,30 @@ fn main() {
             // Startup is synchronous by design: a window must not appear before
             // the vault is known to be usable.
             let engine = tauri::async_runtime::block_on(vault::open_vault(&dir, emit))?;
+
+            // The same router the hosted server exposes, over the same engine
+            // this window uses, on loopback. An agent's write therefore lands in
+            // the review queue already on screen. Port 0 asks the OS for a free
+            // one: a fixed port is a thing to squat on, and nothing discovers it
+            // yet.
+            let mcp = match tauri::async_runtime::block_on(mcp::serve(
+                engine.clone(),
+                configured_mcp_port(),
+            )) {
+                Ok(endpoint) => {
+                    println!("mondview MCP endpoint at {}", endpoint.url());
+                    Some(endpoint)
+                }
+                Err(e) => {
+                    eprintln!("[mondview] the local MCP endpoint could not start: {e}");
+                    None
+                }
+            };
+
             let started = std::time::Instant::now();
             app.manage(AppState {
                 engine,
+                mcp,
                 keys: KeyHolder::new(),
                 session: Session::new(),
                 vault_dir: dir.clone(),

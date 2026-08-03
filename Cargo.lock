@@ -3020,12 +3020,14 @@ dependencies = [
 name = "mondview-desktop"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "base64 0.22.1",
  "getrandom 0.3.4",
  "keyring",
  "mondview-core",
  "mondview-db",
  "mondview-engine",
+ "mondview-mcp",
  "serde",
  "serde_json",
  "tauri",

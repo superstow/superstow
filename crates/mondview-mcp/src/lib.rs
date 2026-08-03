@@ -104,6 +104,25 @@ impl McpState {
             rate_limiter: Arc::new(McpRateLimiter::new()),
         }
     }
+
+    /// Adopt an engine that already exists, rather than building a second one
+    /// over the same database.
+    ///
+    /// The server owns a pool and constructs its engine here; a local client
+    /// does not. The desktop app opens the vault once, keeps one `Engine` with
+    /// one event sink, and hands it here — so MCP writes fan out to the same
+    /// subscribers as the user's own edits, and there is exactly one engine per
+    /// process, which is what the extraction was for.
+    pub fn from_engine(
+        engine: mondview_engine::Engine,
+        embedding_worker: Option<Arc<mondview_embeddings::EmbeddingWorker>>,
+    ) -> Self {
+        Self {
+            embedding_worker,
+            engine,
+            rate_limiter: Arc::new(McpRateLimiter::new()),
+        }
+    }
 }
 
 // ── router ─────────────────────────────────────────────────────────────────────
