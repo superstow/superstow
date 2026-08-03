@@ -14,6 +14,7 @@
 //! Field names are the wire contract, and the contract is
 //! `crates/mondview-server/src/wire.rs`. See the note on `NoteMetadata`.
 
+use mondview_db::accounts::AccountRow;
 use mondview_db::pairings::PairingRow;
 use mondview_engine::Engine;
 use serde::Serialize;
@@ -58,6 +59,43 @@ impl From<&PairingRow> for McpPairing {
                 .unwrap_or(DEFAULT_AUTO_ACCEPT_HOURLY_CAP),
         }
     }
+}
+
+/// The local account, as the settings page reads it.
+///
+/// `status` and `paid_through_at` are hosted-billing concepts that a local
+/// vault has no opinion on; they are carried because the shared type declares
+/// them, and the UI hides the optional ones when absent.
+#[derive(Debug, Serialize)]
+pub struct Account {
+    pub account_id: String,
+    pub status: mondview_db::types::AccountStatus,
+    pub paid_through_at: Option<String>,
+    pub last_login_at: Option<String>,
+    pub created_at: String,
+}
+
+impl From<&AccountRow> for Account {
+    fn from(row: &AccountRow) -> Self {
+        Self {
+            account_id: row.account_id.clone(),
+            status: row.status,
+            paid_through_at: row.paid_through_at.clone(),
+            last_login_at: row.last_login_at.clone(),
+            created_at: row.created_at.clone(),
+        }
+    }
+}
+
+/// Read the open vault's account. The settings page reads this eagerly, so a
+/// throwing stub took the whole page down when the nav reached it.
+pub async fn get_account(engine: &Engine, account_id: &str) -> Result<Account, CommandError> {
+    engine
+        .get_account(account_id)
+        .await?
+        .as_ref()
+        .map(Account::from)
+        .ok_or_else(|| CommandError::not_found("this vault has no account"))
 }
 
 /// Every trusted-folder setting for the account.
@@ -277,5 +315,58 @@ mod tests {
 
         assert!(list_pairings(&engine, &account).await.unwrap().is_empty());
         assert_eq!(list_pairings(&engine, &other).await.unwrap().len(), 1);
+    }
+    /// The settings page reads this on mount; it must answer for the vault that
+    /// is actually open.
+    #[tokio::test]
+    async fn the_open_vault_reports_its_own_account() {
+        let (engine, account) = fixture().await;
+        let read = get_account(&engine, &account).await.unwrap();
+        assert_eq!(read.account_id, account);
+        assert!(!read.created_at.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_account_is_not_found_rather_than_a_panic() {
+        let (engine, _account) = fixture().await;
+        assert!(matches!(
+            get_account(&engine, "ACRN-NOPE").await,
+            Err(CommandError::NotFound { .. })
+        ));
+    }
+
+    /// The status enum has to reach the webview as the snake_case string the
+    /// badge switches on, not a Rust variant name.
+    #[test]
+    fn account_keys_and_status_match_the_server_wire() {
+        let row = AccountRow {
+            account_id: "ACRN-1".into(),
+            passphrase_hash: "h".into(),
+            kdf_params: "{}".into(),
+            status: mondview_db::types::AccountStatus::ClosedPending,
+            paid_through_at: None,
+            last_login_at: None,
+            polar_customer_id: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let value = serde_json::to_value(Account::from(&row)).unwrap();
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "account_id",
+                "created_at",
+                "last_login_at",
+                "paid_through_at",
+                "status",
+            ]
+        );
+        assert_eq!(value["status"], "closed_pending");
     }
 }

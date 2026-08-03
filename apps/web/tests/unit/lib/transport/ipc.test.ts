@@ -223,6 +223,14 @@ describe("IpcTransport", () => {
     expect(invoke).toHaveBeenLastCalledWith("delete_folder_setting", { folderPath: "projects" });
   });
 
+  it("reads the local account so the settings page can render", async () => {
+    invoke.mockResolvedValue({ account_id: "ACRN-1", status: "active", created_at: "2026-01-01" });
+    const t = createIpcTransport();
+
+    await expect(t.account.get()).resolves.toMatchObject({ account_id: "ACRN-1" });
+    expect(invoke).toHaveBeenCalledWith("get_account", {});
+  });
+
   it("lists pairings locally so a proposal can name where it came from", async () => {
     invoke.mockResolvedValue([{ pairing_id: "prg_1", label: "local development" }]);
     const t = createIpcTransport();

@@ -207,7 +207,9 @@ export function createIpcTransport(): Transport {
       setLimits: methodNotOnDesktop<PairingsGateway["setLimits"]>("MCP pairing limits"),
       wrapContentKey: methodNotOnDesktop<PairingsGateway["wrapContentKey"]>("MCP key escrow"),
     },
-    account: notOnDesktop<Transport["account"]>("hosted account"),
+    // `get` is local: the vault has an account row, and the settings page reads
+    // it eagerly on mount. The rest of the domain is hosted billing/lifecycle.
+    account: { get: (() => call("get_account")) as Transport["account"]["get"] },
     auth: notOnDesktop<Transport["auth"]>("hosted auth"),
     billing: notOnDesktop<Transport["billing"]>("billing"),
     siteConfig: notOnDesktop<Transport["siteConfig"]>("site configuration"),

@@ -10,7 +10,13 @@ import { SessionsList } from "./SessionsList";
  * paired MCP clients. Composed into the merged Settings page under its
  * "Account" heading; rendered without its own page header/padding so it slots
  * into a section. Sign out lives on the rail, not here.
+ *
+ * Server sessions do not exist on a local vault — there is one process holding
+ * one key — so the sessions card is folded out of the desktop build rather than
+ * shown empty. A build-time constant, so the branch is eliminated entirely
+ * rather than merely skipped.
  */
+const SHOW_SERVER_SESSIONS = import.meta.env.VITE_DESKTOP !== "true";
 export function AccountPanel() {
   const [account] = createResource(() => transport.account.get());
 
@@ -24,7 +30,9 @@ export function AccountPanel() {
           <>
             <AccountInfoCard account={acc()} />
             <ComposerDefaultsCard />
-            <SessionsList />
+            <Show when={SHOW_SERVER_SESSIONS}>
+              <SessionsList />
+            </Show>
             <McpClientsList accountId={acc().account_id} />
           </>
         )}

@@ -417,6 +417,11 @@ async fn delete_folder_setting(
 }
 
 #[tauri::command]
+async fn get_account(state: State<'_, AppState>) -> Result<trust_cmds::Account, CommandError> {
+    trust_cmds::get_account(&state.engine, &state.account()?).await
+}
+
+#[tauri::command]
 async fn list_pairings(
     state: State<'_, AppState>,
 ) -> Result<Vec<trust_cmds::McpPairing>, CommandError> {
@@ -515,6 +520,7 @@ fn main() {
         upsert_folder_setting,
         delete_folder_setting,
         list_pairings,
+        get_account,
         list_proposals,
         read_proposal_body,
         accept_proposal,
@@ -553,6 +559,7 @@ fn main() {
         upsert_folder_setting,
         delete_folder_setting,
         list_pairings,
+        get_account,
         list_proposals,
         read_proposal_body,
         accept_proposal,
