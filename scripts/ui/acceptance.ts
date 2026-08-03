@@ -156,6 +156,23 @@ check(
 await waitForText("ACRN");
 check("it shows the local account", (await visibleText()).includes("ACRN"));
 
+/* ── backup ─────────────────────────────────────────────────────────────── */
+console.log("\nbackup");
+
+// Exercises the whole local backup path: decrypt every note, build the zip in
+// the page, hand it to the webview to save. Silent failure here loses the user's
+// only escape route from the app, so it is worth a live check.
+//
+// NB this writes ~/Downloads/mondview-export.zip, the same file the app itself
+// would write. The status line is what is asserted; the file is a side effect.
+await click("//button[contains(., 'Download my notes')]");
+await waitForText("Exported", 20_000);
+check(
+  "the vault exports without the server",
+  /Exported \d+ note/.test(await visibleText()),
+  (await visibleText()).slice(0, 160),
+);
+
 /* ── the review loop ────────────────────────────────────────────────────── */
 console.log("\nreviewing");
 
