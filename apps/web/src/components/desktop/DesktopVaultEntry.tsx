@@ -81,9 +81,17 @@ export function DesktopVaultEntry(props: Props) {
     return confirmation() === passphrase() && isAcceptable(strength());
   };
 
+  // Scoring is async (the dictionary loads on demand), so replies can land out
+  // of order while typing — and the last one to arrive would win, not the last
+  // one typed. On a control that gates submission, a stale verdict is the wrong
+  // kind of wrong, so a reply is discarded unless it still describes the
+  // current value.
   const onPassphrase = (value: string): void => {
     setPassphrase(value);
-    if (settingPassphrase()) void ratePassphrase(value).then(setStrength);
+    if (!settingPassphrase()) return;
+    void ratePassphrase(value).then((level) => {
+      if (passphrase() === value) setStrength(level);
+    });
   };
 
   const mode = (): Mode => {

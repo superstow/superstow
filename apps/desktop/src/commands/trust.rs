@@ -167,17 +167,19 @@ pub fn mint_pairing_material(
     keys: &KeyHolder,
     account_id: &str,
 ) -> Result<(String, String), CommandError> {
-    let mut pairing_key = [0u8; 32];
-    getrandom::fill(&mut pairing_key)
+    // `Zeroizing` rather than a manual `fill(0)`: a plain overwrite of a buffer
+    // that is never read again is dead code, and a compiler is entitled to
+    // remove it. This is the same wrapper the key holder uses.
+    let mut pairing_key = zeroize::Zeroizing::new([0u8; 32]);
+    getrandom::fill(pairing_key.as_mut_slice())
         .map_err(|e| CommandError::internal(format!("could not generate a pairing key: {e}")))?;
 
     let ad = ad_for_mcp_wrapped_key(account_id);
     let wrapped = keys.with_key(|key: &[u8; 32]| encrypt_envelope(key, &pairing_key, &ad))??;
 
-    let pairing_key_b64 = STANDARD.encode(pairing_key);
-    // The base64 copy crosses the wire by design (a paired agent unwraps with
-    // it); the raw buffer does not outlive this call.
-    pairing_key.fill(0);
+    // The base64 copy crosses the wire by design — a paired agent unwraps the
+    // content key with it. The raw bytes are zeroed when `pairing_key` drops.
+    let pairing_key_b64 = STANDARD.encode(pairing_key.as_slice());
     Ok((wrapped, pairing_key_b64))
 }
 

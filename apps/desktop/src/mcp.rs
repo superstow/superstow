@@ -89,9 +89,22 @@ pub fn publish(vault_dir: &Path, endpoint: &McpEndpoint) {
 pub async fn run_stdio_proxy(vault_dir: &Path) -> std::io::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    let url = std::fs::read_to_string(endpoint_file(vault_dir)).map_err(|_| {
+    let published = std::fs::read_to_string(endpoint_file(vault_dir)).map_err(|_| {
         std::io::Error::other(
             "mondview does not appear to be running: no MCP endpoint was published",
+        )
+    })?;
+    // Refuse anything that is not loopback before the bearer is attached.
+    //
+    // The bearer grants full vault access, and this file is ordinary state in a
+    // user-writable directory. Anything that could write it — a stale entry, a
+    // careless sync tool, a hostile local process — would otherwise redirect the
+    // credential to a host of its choosing on the next agent launch. Reading a
+    // URL from a file and posting a secret to it is a handoff worth checking,
+    // and the check costs nothing.
+    let url = validate_loopback(published.trim()).ok_or_else(|| {
+        std::io::Error::other(
+            "the published MCP endpoint is not a loopback address; refusing to send credentials",
         )
     })?;
     let token = std::env::var("MONDVIEW_MCP_TOKEN").unwrap_or_default();
@@ -105,7 +118,7 @@ pub async fn run_stdio_proxy(vault_dir: &Path) -> std::io::Result<()> {
             continue;
         }
         let reply = match client
-            .post(url.trim())
+            .post(&url)
             .header("Content-Type", "application/json")
             .header("Authorization", format!("Bearer {token}"))
             .body(line)
@@ -124,6 +137,24 @@ pub async fn run_stdio_proxy(vault_dir: &Path) -> std::io::Result<()> {
         stdout.flush().await?;
     }
     Ok(())
+}
+
+/// Accept only `http://127.0.0.1:<port>` (or the IPv6 loopback), returning the
+/// URL when it passes.
+///
+/// Deliberately strict: hostnames are rejected outright rather than resolved,
+/// because "localhost" is whatever the resolver says it is, and a resolver is
+/// one more thing an attacker can influence.
+fn validate_loopback(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("http://")?;
+    let (authority, _) = rest.split_once('/')?;
+    let host = match authority.rsplit_once(':') {
+        Some((h, port)) if port.chars().all(|c| c.is_ascii_digit()) && !port.is_empty() => h,
+        _ => return None,
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let ip: std::net::IpAddr = host.parse().ok()?;
+    ip.is_loopback().then(|| url.to_string())
 }
 
 /// A transport failure still has to be a JSON-RPC reply, or the client hangs
@@ -160,5 +191,39 @@ mod tests {
             listener.local_addr().unwrap().ip().is_loopback(),
             "the MCP endpoint must never leave the machine"
         );
+    }
+    /// The bearer grants full vault access, so the endpoint file is a handoff
+    /// worth checking. Anything that could write it would otherwise redirect
+    /// the credential on the next agent launch.
+    #[test]
+    fn only_loopback_endpoints_receive_the_bearer() {
+        for good in [
+            "http://127.0.0.1:4319/mcp",
+            "http://127.0.0.1:1/mcp",
+            "http://[::1]:4319/mcp",
+        ] {
+            assert_eq!(validate_loopback(good).as_deref(), Some(good), "{good}");
+        }
+
+        for bad in [
+            // The case that matters: exfiltration to another host.
+            "http://evil.example.com:80/mcp",
+            "http://10.0.0.5:4319/mcp",
+            "http://192.168.1.9:4319/mcp",
+            "http://0.0.0.0:4319/mcp",
+            // A name is whatever the resolver says, so it is not accepted even
+            // though it usually resolves to loopback.
+            "http://localhost:4319/mcp",
+            // Credentials-in-URL trick: the real host is after the '@'.
+            "http://127.0.0.1@evil.example.com:80/mcp",
+            // Wrong scheme, or no port, or no path.
+            "https://127.0.0.1:4319/mcp",
+            "file:///etc/passwd",
+            "http://127.0.0.1/mcp",
+            "http://127.0.0.1:4319",
+            "",
+        ] {
+            assert_eq!(validate_loopback(bad), None, "{bad} must be refused");
+        }
     }
 }
