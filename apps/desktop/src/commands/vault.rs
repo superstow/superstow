@@ -202,6 +202,49 @@ pub async fn delete_folder(
     Ok(engine.delete_folder(account_id, folder_path).await?)
 }
 
+/// Move a folder, carrying every note under it.
+///
+/// The engine owns the atomicity and the conflict guard — the rename of every
+/// note path and the marker move happen in one transaction, and an occupied
+/// destination is refused rather than merged. This is a pass-through so that
+/// guarantee cannot drift between the desktop and the server.
+pub async fn move_folder(
+    engine: &Engine,
+    account_id: &str,
+    from: &str,
+    to: &str,
+) -> Result<Folder, CommandError> {
+    engine.move_folder(account_id, from, to).await?;
+    // Echo the destination, the shape the web client's `dirs.move` returns.
+    Ok(Folder {
+        folder_path: to.to_string(),
+        deleted_at: None,
+    })
+}
+
+/// Restore a trashed folder and every trashed note under it.
+pub async fn restore_folder(
+    engine: &Engine,
+    account_id: &str,
+    folder_path: &str,
+) -> Result<Folder, CommandError> {
+    let row = engine.restore_folder(account_id, folder_path).await?;
+    Ok(Folder {
+        folder_path: row.folder_path,
+        deleted_at: row.deleted_at,
+    })
+}
+
+/// Permanently remove a trashed folder marker. Notes inside stay in the trash,
+/// to be purged individually or by the retention sweep.
+pub async fn purge_folder(
+    engine: &Engine,
+    account_id: &str,
+    folder_path: &str,
+) -> Result<bool, CommandError> {
+    Ok(engine.purge_folder(account_id, folder_path).await?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,6 +323,23 @@ mod tests {
     }
 
     /// A placeholder needs no key, which is what lets these run locked.
+    /// Put a note at `path`, so a folder move has something to carry.
+    async fn file_note(engine: &Engine, account: &str, note_id: &str, path: &str) {
+        update_metadata(
+            engine,
+            account,
+            note_id,
+            UpdateMetadataInput {
+                path: Some(Some(path.to_string())),
+                frontmatter: None,
+                structure: None,
+                note_type: None,
+            },
+        )
+        .await
+        .expect("file the note");
+    }
+
     async fn seed_note(engine: &Engine, account: &str) -> String {
         let row = engine
             .create_note(
@@ -420,6 +480,85 @@ mod tests {
 
         delete_folder(&engine, &account, "projects").await.unwrap();
         assert!(list_folders(&engine, &account, false)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+    /// A move carries the notes with it. The engine does this in one
+    /// transaction; the point of asserting it here is that the pass-through
+    /// does not quietly lose the cascade.
+    #[tokio::test]
+    async fn moving_a_folder_carries_its_notes() {
+        let (engine, account) = fixture().await;
+        create_folder(&engine, &account, "projects").await.unwrap();
+        let note_id = seed_note(&engine, &account).await;
+        file_note(&engine, &account, &note_id, "projects/one.md").await;
+
+        let moved = move_folder(&engine, &account, "projects", "archive")
+            .await
+            .unwrap();
+        assert_eq!(moved.folder_path, "archive");
+
+        let notes = list_notes(&engine, &account, false).await.unwrap();
+        assert_eq!(notes[0].path.as_deref(), Some("archive/one.md"));
+    }
+
+    /// The conflict guard is a correctness property, not a nicety: merging into
+    /// an occupied path would silently interleave two trees.
+    #[tokio::test]
+    async fn moving_onto_an_occupied_path_is_refused() {
+        let (engine, account) = fixture().await;
+        create_folder(&engine, &account, "a").await.unwrap();
+        create_folder(&engine, &account, "b").await.unwrap();
+
+        assert!(
+            matches!(
+                move_folder(&engine, &account, "a", "b").await,
+                Err(CommandError::Conflict { .. })
+            ),
+            "an occupied destination must conflict, not merge"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_folder_cannot_be_moved_into_its_own_subtree() {
+        let (engine, account) = fixture().await;
+        create_folder(&engine, &account, "a").await.unwrap();
+        assert!(move_folder(&engine, &account, "a", "a/b").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn restoring_a_folder_brings_back_its_notes() {
+        let (engine, account) = fixture().await;
+        create_folder(&engine, &account, "projects").await.unwrap();
+        let note_id = seed_note(&engine, &account).await;
+        file_note(&engine, &account, &note_id, "projects/one.md").await;
+        delete_folder(&engine, &account, "projects").await.unwrap();
+        assert!(list_notes(&engine, &account, false)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let restored = restore_folder(&engine, &account, "projects").await.unwrap();
+        assert_eq!(restored.folder_path, "projects");
+        assert!(restored.deleted_at.is_none(), "a restored folder is live");
+        assert_eq!(
+            list_notes(&engine, &account, false).await.unwrap().len(),
+            1,
+            "the cascade must bring the notes back too"
+        );
+    }
+
+    #[tokio::test]
+    async fn purging_a_folder_removes_the_marker_and_is_idempotent() {
+        let (engine, account) = fixture().await;
+        create_folder(&engine, &account, "projects").await.unwrap();
+        delete_folder(&engine, &account, "projects").await.unwrap();
+
+        assert!(purge_folder(&engine, &account, "projects").await.unwrap());
+        // Nothing left to purge reads as false, not an error.
+        assert!(!purge_folder(&engine, &account, "projects").await.unwrap());
+        assert!(list_folders(&engine, &account, true)
             .await
             .unwrap()
             .is_empty());

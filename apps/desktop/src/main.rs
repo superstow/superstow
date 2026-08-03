@@ -389,6 +389,31 @@ async fn delete_folder(
     vault_cmds::delete_folder(&state.engine, &state.account()?, &folder_path).await
 }
 
+#[tauri::command]
+async fn move_folder(
+    state: State<'_, AppState>,
+    from: String,
+    to: String,
+) -> Result<vault_cmds::Folder, CommandError> {
+    vault_cmds::move_folder(&state.engine, &state.account()?, &from, &to).await
+}
+
+#[tauri::command]
+async fn restore_folder(
+    state: State<'_, AppState>,
+    folder_path: String,
+) -> Result<vault_cmds::Folder, CommandError> {
+    vault_cmds::restore_folder(&state.engine, &state.account()?, &folder_path).await
+}
+
+#[tauri::command]
+async fn purge_folder(
+    state: State<'_, AppState>,
+    folder_path: String,
+) -> Result<bool, CommandError> {
+    vault_cmds::purge_folder(&state.engine, &state.account()?, &folder_path).await
+}
+
 /* ─────────────────────── folder trust + pairings ─────────────────────── */
 
 #[tauri::command]
@@ -516,6 +541,9 @@ fn main() {
         list_folders,
         create_folder,
         delete_folder,
+        move_folder,
+        restore_folder,
+        purge_folder,
         list_folder_settings,
         upsert_folder_setting,
         delete_folder_setting,
@@ -555,6 +583,9 @@ fn main() {
         list_folders,
         create_folder,
         delete_folder,
+        move_folder,
+        restore_folder,
+        purge_folder,
         list_folder_settings,
         upsert_folder_setting,
         delete_folder_setting,

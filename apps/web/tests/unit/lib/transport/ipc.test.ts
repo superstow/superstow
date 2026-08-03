@@ -245,6 +245,20 @@ describe("IpcTransport", () => {
     expect(() => t.pairings.create({} as never)).toThrow(/not available on the desktop app/);
   });
 
+  it("routes the whole folder lifecycle to the local engine", async () => {
+    invoke.mockResolvedValue({ folder_path: "archive", deleted_at: null });
+    const t = createIpcTransport();
+
+    await t.folders.dirs.move("projects", "archive");
+    expect(invoke).toHaveBeenLastCalledWith("move_folder", { from: "projects", to: "archive" });
+
+    await t.folders.dirs.restore("projects");
+    expect(invoke).toHaveBeenLastCalledWith("restore_folder", { folderPath: "projects" });
+
+    await t.folders.dirs.purge("projects");
+    expect(invoke).toHaveBeenLastCalledWith("purge_folder", { folderPath: "projects" });
+  });
+
   /**
    * A single absent method needs a throwing *function*, not the domain Proxy:
    * that Proxy sits over `{}`, which serves property access but is not callable,
@@ -254,10 +268,9 @@ describe("IpcTransport", () => {
   it("names the missing capability for a part-local gateway, not 'is not a function'", async () => {
     const t = createIpcTransport();
     for (const [what, invokeIt] of [
+      // Op history has no caller on either client: the editor reads whole
+      // bodies. It stays absent rather than being built speculatively.
       ["op history", () => t.notes.opsSince("n1", "op-0")],
-      ["folder restore", () => t.folders.dirs.restore("p")],
-      ["folder move", () => t.folders.dirs.move("a", "b")],
-      ["folder purge", () => t.folders.dirs.purge("p")],
     ] as const) {
       expect(invokeIt, what).toThrow(new RegExp(`${what} is not available on the desktop app`));
     }

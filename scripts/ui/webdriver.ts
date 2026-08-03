@@ -97,11 +97,26 @@ export async function waitForRoute(path: string, timeoutMs = 15_000): Promise<vo
   }
 }
 
-/** Call a Tauri command directly, for setting up state the UI cannot yet create. */
+/**
+ * Call a Tauri command directly, for setting up state the UI cannot yet create.
+ *
+ * Marshalled as a JSON string rather than returned raw: a command that resolves
+ * to `undefined` (any `-> ()` command) makes WebKit's serialiser fail the whole
+ * script with "Could not parse script result", which reads as a driver fault
+ * rather than a void return. Stringifying also pins the exact wire shape, which
+ * is the thing most likely to drift.
+ */
 export async function invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
-  return evaluate<T>(
-    `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`,
+  const raw = await evaluate<string>(
+    `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})
+       .then((v) => JSON.stringify(v ?? null))
+       .catch((e) => JSON.stringify({ __invokeError: String(e?.message ?? e) }))`,
   );
+  const value = JSON.parse(raw) as T & { __invokeError?: string };
+  if (value && typeof value === "object" && value.__invokeError) {
+    throw new Error(`invoke ${command} failed: ${value.__invokeError}`);
+  }
+  return value as T;
 }
 
 /* ── assertions ─────────────────────────────────────────────────────────── */

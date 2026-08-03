@@ -153,11 +153,11 @@ export function createIpcTransport(): Transport {
     },
   };
 
-  // The folders surface is nested (`dirs` + `settings`). The core `dirs`
-  // operations the explorer needs to show and edit a tree are real, as is
-  // `settings` (trust is a local table); folder move and trash-restore/purge
-  // are deferred to Phase 3B and throw rather than silently no-op. Annotated as
-  // `Transport["folders"]` so
+  // The folders surface is nested (`dirs` + `settings`), and all of it is local:
+  // the tree, the moves, the trash lifecycle and trust all live in the same
+  // SQLite file. The atomic cascading move and its conflict guard are the
+  // engine's, so these stay thin pass-throughs and cannot drift from the server.
+  // Annotated as `Transport["folders"]` so
   // tsc checks the shape — drift between these methods and the interface is a
   // compile error, not a silent cast-away.
   const folders: Transport["folders"] = {
@@ -169,9 +169,12 @@ export function createIpcTransport(): Transport {
       create: ((folderPath: string) =>
         call("create_folder", { folderPath })) as Transport["folders"]["dirs"]["create"],
       delete: (folderPath: string) => call<void>("delete_folder", { folderPath }),
-      restore: methodNotOnDesktop<Transport["folders"]["dirs"]["restore"]>("folder restore"),
-      move: methodNotOnDesktop<Transport["folders"]["dirs"]["move"]>("folder move"),
-      purge: methodNotOnDesktop<Transport["folders"]["dirs"]["purge"]>("folder purge"),
+      restore: ((folderPath: string) =>
+        call("restore_folder", { folderPath })) as Transport["folders"]["dirs"]["restore"],
+      move: ((from: string, to: string) =>
+        call("move_folder", { from, to })) as Transport["folders"]["dirs"]["move"],
+      purge: ((folderPath: string) =>
+        call<void>("purge_folder", { folderPath })) as Transport["folders"]["dirs"]["purge"],
     },
     // Local, not hosted: trust lives in the same SQLite file as the notes. It
     // was stubbed by oversight, and because the sidebar reads it eagerly on
