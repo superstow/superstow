@@ -1,0 +1,281 @@
+//! Folder trust and MCP pairings — local reads three surfaces need to render.
+//!
+//! These were stubbed as hosted-only when the IPC transport was built, which
+//! was wrong: both are ordinary local tables the engine already owns, and
+//! nothing about them needs a server. The cost of the mistake was that the
+//! sidebar, the note pane and both reviewing panels *eagerly* read them on
+//! mount, so the throwing stubs took the whole app down at boot rather than
+//! degrading. Three of the four Phase 3 surfaces could not render.
+//!
+//! Scope: the reads, plus the trust writes the explorer's own menu performs.
+//! Pairing *creation* stays absent — minting one is the MCP work in a later
+//! phase, and there is nothing local to create yet.
+//!
+//! Field names are the wire contract, and the contract is
+//! `crates/mondview-server/src/wire.rs`. See the note on `NoteMetadata`.
+
+use mondview_db::pairings::PairingRow;
+use mondview_engine::Engine;
+use serde::Serialize;
+
+use crate::commands::CommandError;
+
+/// The DB defaults a NULL limit reads back as. Mirrors the server's mapping so
+/// a pairing displays identically on both clients.
+const DEFAULT_RATE_LIMIT_PER_MINUTE: i64 = 60;
+const DEFAULT_AUTO_ACCEPT_HOURLY_CAP: i64 = 240;
+
+#[derive(Debug, Serialize)]
+pub struct FolderSetting {
+    pub folder_path: String,
+    pub auto_accept: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct McpPairing {
+    pub pairing_id: String,
+    pub label: String,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+    pub revoked_at: Option<String>,
+    pub rate_limit_per_minute: i64,
+    pub auto_accept_hourly_cap: i64,
+}
+
+impl From<&PairingRow> for McpPairing {
+    fn from(row: &PairingRow) -> Self {
+        Self {
+            pairing_id: row.pairing_id.clone(),
+            label: row.label.clone(),
+            created_at: row.created_at.clone(),
+            last_used_at: row.last_used_at.clone(),
+            revoked_at: row.revoked_at.clone(),
+            rate_limit_per_minute: row
+                .rate_limit_per_minute
+                .unwrap_or(DEFAULT_RATE_LIMIT_PER_MINUTE),
+            auto_accept_hourly_cap: row
+                .auto_accept_hourly_cap
+                .unwrap_or(DEFAULT_AUTO_ACCEPT_HOURLY_CAP),
+        }
+    }
+}
+
+/// Every trusted-folder setting for the account.
+pub async fn list_folder_settings(
+    engine: &Engine,
+    account_id: &str,
+) -> Result<Vec<FolderSetting>, CommandError> {
+    Ok(engine
+        .list_folder_settings(account_id)
+        .await?
+        .iter()
+        .map(|row| FolderSetting {
+            folder_path: row.folder_path.clone(),
+            auto_accept: row.auto_accept,
+        })
+        .collect())
+}
+
+/// Trust or untrust a folder. The engine validates the path.
+///
+/// Returns the resulting setting because the HTTP route does, and the shared
+/// gateway type is written against that.
+pub async fn upsert_folder_setting(
+    engine: &Engine,
+    account_id: &str,
+    folder_path: &str,
+    auto_accept: bool,
+) -> Result<FolderSetting, CommandError> {
+    engine
+        .upsert_folder_setting(account_id, folder_path, auto_accept)
+        .await?;
+    Ok(FolderSetting {
+        folder_path: folder_path.to_string(),
+        auto_accept,
+    })
+}
+
+/// Clear a folder's setting. `false` when there was nothing to clear.
+pub async fn delete_folder_setting(
+    engine: &Engine,
+    account_id: &str,
+    folder_path: &str,
+) -> Result<bool, CommandError> {
+    Ok(engine
+        .delete_folder_setting(account_id, folder_path)
+        .await?)
+}
+
+/// Every pairing for the account. Read by the note pane and both reviewing
+/// panels to label where a proposal came from.
+pub async fn list_pairings(
+    engine: &Engine,
+    account_id: &str,
+) -> Result<Vec<McpPairing>, CommandError> {
+    Ok(engine
+        .list_pairings(account_id)
+        .await?
+        .iter()
+        .map(McpPairing::from)
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mondview_db::pool::test_pool;
+
+    async fn fixture() -> (Engine, String) {
+        let engine = Engine::without_sink(test_pool().await);
+        let account = crate::test_support::new_account(&engine).await;
+        (engine, account)
+    }
+
+    /// The key set is the contract. A rename here hands the sidebar settings
+    /// whose `folder_path` is `undefined`, and every folder reads as untrusted.
+    #[test]
+    fn folder_setting_keys_match_the_server_wire() {
+        let value = serde_json::to_value(FolderSetting {
+            folder_path: "projects".into(),
+            auto_accept: true,
+        })
+        .unwrap();
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["auto_accept", "folder_path"]);
+    }
+
+    #[test]
+    fn pairing_keys_match_the_server_wire() {
+        let row = PairingRow {
+            pairing_id: "prg_1".into(),
+            account_id: "acc".into(),
+            label: "laptop".into(),
+            wrapped_content_key: None,
+            pairing_key: None,
+            bearer_token_hash: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            last_used_at: None,
+            revoked_at: None,
+            rate_limit_per_minute: None,
+            auto_accept_hourly_cap: None,
+        };
+        let value = serde_json::to_value(McpPairing::from(&row)).unwrap();
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "auto_accept_hourly_cap",
+                "created_at",
+                "label",
+                "last_used_at",
+                "pairing_id",
+                "rate_limit_per_minute",
+                "revoked_at",
+            ]
+        );
+    }
+
+    /// A NULL limit must read back as the DB default, not zero — zero would
+    /// display as "no requests allowed" and, if ever written back, throttle the
+    /// pairing to nothing.
+    #[test]
+    fn absent_limits_resolve_to_the_defaults() {
+        let row = PairingRow {
+            pairing_id: "prg_1".into(),
+            account_id: "acc".into(),
+            label: "laptop".into(),
+            wrapped_content_key: None,
+            pairing_key: None,
+            bearer_token_hash: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            last_used_at: None,
+            revoked_at: None,
+            rate_limit_per_minute: None,
+            auto_accept_hourly_cap: None,
+        };
+        let pairing = McpPairing::from(&row);
+        assert_eq!(pairing.rate_limit_per_minute, 60);
+        assert_eq!(pairing.auto_accept_hourly_cap, 240);
+    }
+
+    /// The state the sidebar boots into: a fresh local vault trusts nothing.
+    /// This must be an empty list, not an error — the throwing stub is what
+    /// took the explorer down.
+    #[tokio::test]
+    async fn a_fresh_vault_lists_no_trusted_folders_and_no_pairings() {
+        let (engine, account) = fixture().await;
+        assert!(list_folder_settings(&engine, &account)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(list_pairings(&engine, &account).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn trusting_a_folder_round_trips_and_can_be_cleared() {
+        let (engine, account) = fixture().await;
+        upsert_folder_setting(&engine, &account, "projects", true)
+            .await
+            .unwrap();
+
+        let settings = list_folder_settings(&engine, &account).await.unwrap();
+        assert_eq!(settings.len(), 1);
+        assert_eq!(settings[0].folder_path, "projects");
+        assert!(settings[0].auto_accept);
+
+        assert!(delete_folder_setting(&engine, &account, "projects")
+            .await
+            .unwrap());
+        assert!(list_folder_settings(&engine, &account)
+            .await
+            .unwrap()
+            .is_empty());
+        // Clearing what is not there is a false, not an error.
+        assert!(!delete_folder_setting(&engine, &account, "projects")
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_invalid_folder_path_is_refused() {
+        let (engine, account) = fixture().await;
+        assert!(
+            upsert_folder_setting(&engine, &account, "../escape", true)
+                .await
+                .is_err(),
+            "the engine's path validation must still apply over IPC"
+        );
+    }
+
+    #[tokio::test]
+    async fn pairings_are_scoped_to_their_account() {
+        let (engine, account) = fixture().await;
+        let other = crate::test_support::new_account(&engine).await;
+        engine
+            .create_pairing(
+                &other,
+                mondview_engine::PairingCreateInput {
+                    label: "someone else".into(),
+                    wrapped_content_key: "x".into(),
+                    pairing_key: "y".into(),
+                },
+            )
+            .await
+            .expect("pairing");
+
+        assert!(list_pairings(&engine, &account).await.unwrap().is_empty());
+        assert_eq!(list_pairings(&engine, &other).await.unwrap().len(), 1);
+    }
+}

@@ -9,6 +9,7 @@
 
 pub mod notes;
 pub mod proposals;
+pub mod trust;
 pub mod vault;
 
 use mondview_engine::EngineError;

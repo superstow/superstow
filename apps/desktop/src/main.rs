@@ -26,7 +26,10 @@ use std::sync::Arc;
 use mondview_engine::Engine;
 use tauri::{Emitter, Manager, State};
 
-use commands::{notes as note_cmds, proposals as proposal_cmds, vault as vault_cmds, CommandError};
+use commands::{
+    notes as note_cmds, proposals as proposal_cmds, trust as trust_cmds, vault as vault_cmds,
+    CommandError,
+};
 use identity::Session;
 use keychain::{IdleLock, SecretStore, SystemKeychain, UnlockRoute};
 use keyholder::KeyHolder;
@@ -386,6 +389,40 @@ async fn delete_folder(
     vault_cmds::delete_folder(&state.engine, &state.account()?, &folder_path).await
 }
 
+/* ─────────────────────── folder trust + pairings ─────────────────────── */
+
+#[tauri::command]
+async fn list_folder_settings(
+    state: State<'_, AppState>,
+) -> Result<Vec<trust_cmds::FolderSetting>, CommandError> {
+    trust_cmds::list_folder_settings(&state.engine, &state.account()?).await
+}
+
+#[tauri::command]
+async fn upsert_folder_setting(
+    state: State<'_, AppState>,
+    folder_path: String,
+    auto_accept: bool,
+) -> Result<trust_cmds::FolderSetting, CommandError> {
+    trust_cmds::upsert_folder_setting(&state.engine, &state.account()?, &folder_path, auto_accept)
+        .await
+}
+
+#[tauri::command]
+async fn delete_folder_setting(
+    state: State<'_, AppState>,
+    folder_path: String,
+) -> Result<bool, CommandError> {
+    trust_cmds::delete_folder_setting(&state.engine, &state.account()?, &folder_path).await
+}
+
+#[tauri::command]
+async fn list_pairings(
+    state: State<'_, AppState>,
+) -> Result<Vec<trust_cmds::McpPairing>, CommandError> {
+    trust_cmds::list_pairings(&state.engine, &state.account()?).await
+}
+
 /* ──────────────────────────── reviewing ──────────────────────────── */
 
 #[tauri::command]
@@ -474,6 +511,10 @@ fn main() {
         list_folders,
         create_folder,
         delete_folder,
+        list_folder_settings,
+        upsert_folder_setting,
+        delete_folder_setting,
+        list_pairings,
         list_proposals,
         read_proposal_body,
         accept_proposal,
@@ -508,6 +549,10 @@ fn main() {
         list_folders,
         create_folder,
         delete_folder,
+        list_folder_settings,
+        upsert_folder_setting,
+        delete_folder_setting,
+        list_pairings,
         list_proposals,
         read_proposal_body,
         accept_proposal,

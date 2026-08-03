@@ -166,9 +166,8 @@ describe("IpcTransport", () => {
     expect(() => (t.billing as unknown as { checkout: () => unknown }).checkout()).toThrow(
       /not available on the desktop/,
     );
-    expect(() => (t.pairings as unknown as { list: () => unknown }).list()).toThrow(
-      /not available on the desktop/,
-    );
+    // NB `pairings.list` is deliberately absent here: it is a local read, and
+    // its own test below asserts it answers rather than throws.
     expect(() => (t.sessions as unknown as { list: () => unknown }).list()).toThrow(
       /not available on the desktop/,
     );
@@ -193,5 +192,66 @@ describe("IpcTransport", () => {
     const [command, args] = invoke.mock.calls[0] as [string, { input: { body: string } }];
     expect(command).toBe("accept_proposal");
     expect(args.input.body).toBe("edited");
+  });
+  /**
+   * Folder trust and pairings are LOCAL tables, not hosted features. They were
+   * stubbed as hosted-only, and because the sidebar, the note pane and both
+   * reviewing panels read them eagerly on mount, the stubs took three of the
+   * four surfaces down at boot rather than degrading.
+   */
+  it("answers folder trust locally instead of throwing", async () => {
+    invoke.mockResolvedValue([{ folder_path: "projects", auto_accept: true }]);
+    const t = createIpcTransport();
+
+    await expect(t.folders.settings.list()).resolves.toEqual([
+      { folder_path: "projects", auto_accept: true },
+    ]);
+    expect(invoke).toHaveBeenCalledWith("list_folder_settings", {});
+  });
+
+  it("sends the camelCase argument names the trust commands deserialise", async () => {
+    invoke.mockResolvedValue({ folder_path: "projects", auto_accept: true });
+    const t = createIpcTransport();
+
+    await t.folders.settings.upsert("projects", true);
+    expect(invoke).toHaveBeenCalledWith("upsert_folder_setting", {
+      folderPath: "projects",
+      autoAccept: true,
+    });
+
+    await t.folders.settings.delete("projects");
+    expect(invoke).toHaveBeenLastCalledWith("delete_folder_setting", { folderPath: "projects" });
+  });
+
+  it("lists pairings locally so a proposal can name where it came from", async () => {
+    invoke.mockResolvedValue([{ pairing_id: "prg_1", label: "local development" }]);
+    const t = createIpcTransport();
+
+    const pairings = await t.pairings.list();
+    expect(pairings).toHaveLength(1);
+    expect(invoke).toHaveBeenCalledWith("list_pairings", {});
+  });
+
+  it("still refuses to mint a pairing, which is later-phase work", async () => {
+    const t = createIpcTransport();
+    expect(() => t.pairings.create({} as never)).toThrow(/not available on the desktop app/);
+  });
+
+  /**
+   * A single absent method needs a throwing *function*, not the domain Proxy:
+   * that Proxy sits over `{}`, which serves property access but is not callable,
+   * so in a method slot it failed with "is not a function" and buried the real
+   * reason. These are the four slots where part of a gateway is local.
+   */
+  it("names the missing capability for a part-local gateway, not 'is not a function'", async () => {
+    const t = createIpcTransport();
+    for (const [what, invokeIt] of [
+      ["op history", () => t.notes.opsSince("n1", "op-0")],
+      ["folder restore", () => t.folders.dirs.restore("p")],
+      ["folder move", () => t.folders.dirs.move("a", "b")],
+      ["folder purge", () => t.folders.dirs.purge("p")],
+    ] as const) {
+      expect(invokeIt, what).toThrow(new RegExp(`${what} is not available on the desktop app`));
+    }
   });
 });

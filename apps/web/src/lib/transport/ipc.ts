@@ -33,8 +33,8 @@ import type {
 
 /**
  * A stand-in for a domain the desktop app does not serve: hosted-only surfaces
- * (billing, site config), and the ones deferred to a later phase (pairings is
- * Phase 5 MCP; server sessions do not exist locally). Every method access throws
+ * (billing, site config, hosted auth and account), and server sessions, which
+ * do not exist locally. Every method access throws
  * a clear error rather than returning empty data that would let a hosted-only
  * screen render with nothing behind it.
  *
@@ -50,6 +50,20 @@ function notOnDesktop<T>(domain: string): T {
       },
     },
   ) as T;
+}
+
+/**
+ * The same refusal for a single method rather than a whole domain — used where
+ * part of a gateway is local and part is not.
+ *
+ * Not `notOnDesktop`: that returns a Proxy over `{}`, which serves property
+ * access but is not itself callable, so using it in a method slot fails with
+ * "is not a function" instead of the intended message.
+ */
+function methodNotOnDesktop<T>(capability: string): T {
+  return (() => {
+    throw new Error(`${capability} is not available on the desktop app`);
+  }) as T;
 }
 
 /**
@@ -89,7 +103,7 @@ export function createIpcTransport(): Transport {
     purge: ((noteId: string) => call("purge_note", { noteId })) as NotesGateway["purge"],
     // Op history is not exposed over IPC: the desktop editor reads whole bodies,
     // like the web one does. Deferred with the rest of the ops surface.
-    opsSince: notOnDesktop<NotesGateway["opsSince"]>("op history"),
+    opsSince: methodNotOnDesktop<NotesGateway["opsSince"]>("op history"),
 
     readBody: (noteId: string) => call<DecryptedSnapshot>("read_body", { noteId }),
     readComposerBody: (noteId: string) => call<DecryptedSnapshot>("read_composer_body", { noteId }),
@@ -140,9 +154,10 @@ export function createIpcTransport(): Transport {
   };
 
   // The folders surface is nested (`dirs` + `settings`). The core `dirs`
-  // operations the explorer needs to show and edit a tree are real; folder
-  // move, trash-restore/purge, and trust settings are deferred to Phase 3B and
-  // throw rather than silently no-op. Annotated as `Transport["folders"]` so
+  // operations the explorer needs to show and edit a tree are real, as is
+  // `settings` (trust is a local table); folder move and trash-restore/purge
+  // are deferred to Phase 3B and throw rather than silently no-op. Annotated as
+  // `Transport["folders"]` so
   // tsc checks the shape — drift between these methods and the interface is a
   // compile error, not a silent cast-away.
   const folders: Transport["folders"] = {
@@ -154,11 +169,22 @@ export function createIpcTransport(): Transport {
       create: ((folderPath: string) =>
         call("create_folder", { folderPath })) as Transport["folders"]["dirs"]["create"],
       delete: (folderPath: string) => call<void>("delete_folder", { folderPath }),
-      restore: notOnDesktop<Transport["folders"]["dirs"]["restore"]>("folder restore"),
-      move: notOnDesktop<Transport["folders"]["dirs"]["move"]>("folder move"),
-      purge: notOnDesktop<Transport["folders"]["dirs"]["purge"]>("folder purge"),
+      restore: methodNotOnDesktop<Transport["folders"]["dirs"]["restore"]>("folder restore"),
+      move: methodNotOnDesktop<Transport["folders"]["dirs"]["move"]>("folder move"),
+      purge: methodNotOnDesktop<Transport["folders"]["dirs"]["purge"]>("folder purge"),
     },
-    settings: notOnDesktop<Transport["folders"]["settings"]>("folder trust settings"),
+    // Local, not hosted: trust lives in the same SQLite file as the notes. It
+    // was stubbed by oversight, and because the sidebar reads it eagerly on
+    // mount the stub took the whole explorer down rather than degrading.
+    settings: {
+      list: (() => call("list_folder_settings")) as Transport["folders"]["settings"]["list"],
+      upsert: ((folderPath: string, autoAccept: boolean) =>
+        call("upsert_folder_setting", {
+          folderPath,
+          autoAccept,
+        })) as Transport["folders"]["settings"]["upsert"],
+      delete: (folderPath: string) => call<void>("delete_folder_setting", { folderPath }),
+    },
   };
 
   return {
@@ -169,7 +195,18 @@ export function createIpcTransport(): Transport {
 
     // Deferred / hosted-only. See `notOnDesktop`.
     sessions: notOnDesktop<Transport["sessions"]>("session management"),
-    pairings: notOnDesktop<PairingsGateway>("MCP pairings"),
+
+    // `list` is local and read eagerly by the note pane and both reviewing
+    // panels to label a proposal's origin, so it must answer rather than throw.
+    // Minting a pairing is the MCP work of a later phase; there is nothing
+    // local to create yet, so those stay absent.
+    pairings: {
+      list: (() => call("list_pairings")) as PairingsGateway["list"],
+      create: methodNotOnDesktop<PairingsGateway["create"]>("MCP pairing creation"),
+      revoke: methodNotOnDesktop<PairingsGateway["revoke"]>("MCP pairing revocation"),
+      setLimits: methodNotOnDesktop<PairingsGateway["setLimits"]>("MCP pairing limits"),
+      wrapContentKey: methodNotOnDesktop<PairingsGateway["wrapContentKey"]>("MCP key escrow"),
+    },
     account: notOnDesktop<Transport["account"]>("hosted account"),
     auth: notOnDesktop<Transport["auth"]>("hosted auth"),
     billing: notOnDesktop<Transport["billing"]>("billing"),
