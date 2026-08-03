@@ -1,59 +1,15 @@
 import { createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
+import { ratePassphrase, STRENGTH_BAR_COUNT, STRENGTH_LABEL } from "@/lib/auth/passphrase-strength";
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
 import { sessionStore } from "@/lib/session";
-import type { SignupController, StrengthLevel } from "@/lib/signup/state";
+import type { SignupController } from "@/lib/signup/state";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 
 type Props = {
   controller: SignupController;
 };
-
-const STRENGTH_LABEL: Record<StrengthLevel, string> = {
-  "too-short": "Too short",
-  weak: "Weak",
-  fair: "Fair",
-  good: "Good",
-  strong: "Strong",
-};
-
-const STRENGTH_BAR_COUNT: Record<StrengthLevel, number> = {
-  "too-short": 0,
-  weak: 1,
-  fair: 2,
-  good: 3,
-  strong: 4,
-};
-
-/** Lazy-loaded zxcvbn so it doesn't weigh down the homepage bundle. */
-async function loadZxcvbn() {
-  const [{ zxcvbn, zxcvbnOptions }, common, en] = await Promise.all([
-    import("@zxcvbn-ts/core"),
-    import("@zxcvbn-ts/language-common"),
-    import("@zxcvbn-ts/language-en"),
-  ]);
-  zxcvbnOptions.setOptions({
-    dictionary: { ...common.dictionary, ...en.dictionary },
-    translations: en.translations,
-    graphs: common.adjacencyGraphs,
-  });
-  return zxcvbn;
-}
-
-let zxcvbnPromise: ReturnType<typeof loadZxcvbn> | null = null;
-function zxcvbn() {
-  if (!zxcvbnPromise) zxcvbnPromise = loadZxcvbn();
-  return zxcvbnPromise;
-}
-
-function scoreToLevel(passphrase: string, score: number): StrengthLevel {
-  if (passphrase.length < 12) return "too-short";
-  if (score <= 1) return "weak";
-  if (score === 2) return "fair";
-  if (score === 3) return "good";
-  return "strong";
-}
 
 export function StepPassphrase(props: Props) {
   const { state, setState, passphraseValid, recordMintedAccount } = props.controller;
@@ -64,9 +20,7 @@ export function StepPassphrase(props: Props) {
   async function onPassphraseInput(e: Event) {
     const value = (e.currentTarget as HTMLInputElement).value;
     setState("passphrase", value);
-    const fn = await zxcvbn();
-    const { score } = fn(value);
-    setState("strength", scoreToLevel(value, score));
+    setState("strength", await ratePassphrase(value));
   }
 
   async function onContinue() {

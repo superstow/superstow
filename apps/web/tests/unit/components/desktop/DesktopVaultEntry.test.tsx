@@ -107,6 +107,85 @@ describe("a locked keychain vault", () => {
   });
 });
 
+/**
+ * Setting a passphrase is the only irreversible step in the app: no reset, no
+ * recovery, and on desktop it guards the only copy of the key. A typo here does
+ * not lock you out for five minutes, it destroys the vault — so the form has to
+ * refuse to submit until it cannot be a typo.
+ */
+describe("setting a passphrase on a machine with no keyring", () => {
+  const NO_KEYRING = { hasAccount: false, isUnlocked: false, accountId: null };
+
+  /** Reach the set-passphrase form: creation is refused for want of a keyring. */
+  async function reachTheForm() {
+    invoke.mockImplementation((command: string) =>
+      command === "vault_status"
+        ? Promise.resolve(NO_KEYRING)
+        : Promise.reject({ code: "invalid_input", message: "no keyring" }),
+    );
+    const view = render(() => <DesktopVaultEntry onEntered={vi.fn()} />);
+    await view.findByLabelText("Passphrase");
+    return view;
+  }
+
+  it("states plainly that there is no recovery", async () => {
+    const { findByTestId } = await reachTheForm();
+    const warning = await findByTestId("no-reset-warning");
+    expect(warning.textContent).toMatch(/no reset and no recovery/i);
+  });
+
+  it("asks for the passphrase twice", async () => {
+    const { findByLabelText } = await reachTheForm();
+    expect(await findByLabelText("Confirm passphrase")).toBeInTheDocument();
+  });
+
+  it("says so when the two do not match", async () => {
+    const { findByLabelText, findByRole } = await reachTheForm();
+    await userEvent.type(await findByLabelText("Passphrase"), "correct horse battery");
+    await userEvent.type(await findByLabelText("Confirm passphrase"), "correct horse bttery");
+
+    expect(await findByRole("alert")).toHaveTextContent(/do not match/i);
+  });
+
+  it("refuses to create the vault while the two differ", async () => {
+    const { findByLabelText } = await reachTheForm();
+    await userEvent.type(await findByLabelText("Passphrase"), "correct horse battery");
+    await userEvent.type(await findByLabelText("Confirm passphrase"), "typo");
+    invoke.mockClear();
+
+    await userEvent.type(await findByLabelText("Confirm passphrase"), "{Enter}");
+
+    // The whole point: a mismatched pair must never reach signup, because the
+    // vault it creates could only be opened by the typo.
+    expect(invoke).not.toHaveBeenCalledWith("signup", expect.anything());
+  });
+
+  it("refuses a passphrase too weak to be the only key", async () => {
+    const { findByLabelText } = await reachTheForm();
+    await userEvent.type(await findByLabelText("Passphrase"), "password1234");
+    await userEvent.type(await findByLabelText("Confirm passphrase"), "password1234");
+    invoke.mockClear();
+
+    await userEvent.type(await findByLabelText("Confirm passphrase"), "{Enter}");
+
+    expect(invoke).not.toHaveBeenCalledWith("signup", expect.anything());
+  });
+
+  it("creates the vault once the pair matches and is strong enough", async () => {
+    const { findByLabelText } = await reachTheForm();
+    const strong = "trombone haddock village 41";
+    await userEvent.type(await findByLabelText("Passphrase"), strong);
+    await userEvent.type(await findByLabelText("Confirm passphrase"), strong);
+
+    invoke.mockImplementation((command: string) =>
+      command === "vault_status" ? Promise.resolve(NO_KEYRING) : Promise.resolve("ACRN-NEW"),
+    );
+    await userEvent.type(await findByLabelText("Confirm passphrase"), "{Enter}");
+
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("signup", { passphrase: strong }));
+  });
+});
+
 describe("a first run", () => {
   it("creates the vault with nothing asked of the user", async () => {
     invoke.mockImplementation((command: string) =>

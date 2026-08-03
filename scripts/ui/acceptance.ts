@@ -16,6 +16,7 @@
 import {
   check,
   click,
+  crashText,
   evaluate,
   invoke,
   report,
@@ -181,5 +182,10 @@ check(
   "a deleted draft is gone",
   (await invoke<unknown>("load_draft", { proposalId: "prop_acceptance" })) === null,
 );
+
+// A crash anywhere along the way can leave earlier checks looking green, so
+// the last word is whether the app is still standing.
+const crash = await crashText();
+check("the app did not crash during the run", crash === null, crash ?? "");
 
 report();

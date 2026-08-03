@@ -26,6 +26,13 @@ import { AuthPassphraseRow } from "@/components/auth/AuthPassphraseRow";
 import { Button } from "@/components/primitives/Button";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import {
+  isAcceptable,
+  ratePassphrase,
+  STRENGTH_BAR_COUNT,
+  STRENGTH_LABEL,
+  type StrengthLevel,
+} from "@/lib/auth/passphrase-strength";
+import {
   createLocalVault,
   createVaultWithPassphrase,
   openVaultWithPassphrase,
@@ -60,6 +67,24 @@ export function DesktopVaultEntry(props: Props) {
   // distinguishes a passphrase vault from a locked keychain one. Until we have
   // tried, we do not know which this is.
   const [keyringRefused, setKeyringRefused] = createSignal(false);
+  // Setting a passphrase is the one irreversible step in the app: there is no
+  // reset, so a typo is a destroyed vault. Confirmation and strength apply only
+  // to that path — unlocking an existing vault needs neither.
+  const [confirmation, setConfirmation] = createSignal("");
+  const [strength, setStrength] = createSignal<StrengthLevel>("too-short");
+
+  const settingPassphrase = (): boolean => mode() === "set-passphrase";
+  const mismatch = (): boolean => confirmation().length > 0 && confirmation() !== passphrase();
+  const canSubmit = (): boolean => {
+    if (busy() || passphrase().length === 0) return false;
+    if (!settingPassphrase()) return true;
+    return confirmation() === passphrase() && isAcceptable(strength());
+  };
+
+  const onPassphrase = (value: string): void => {
+    setPassphrase(value);
+    if (settingPassphrase()) void ratePassphrase(value).then(setStrength);
+  };
 
   const mode = (): Mode => {
     if (status()?.hasAccount) return keyringRefused() ? "unlock" : "resume";
@@ -125,7 +150,7 @@ export function DesktopVaultEntry(props: Props) {
 
   const submit = async (event: Event): Promise<void> => {
     event.preventDefault();
-    if (busy() || passphrase().length === 0) return;
+    if (!canSubmit()) return;
     setBusy(true);
     setError(null);
     try {
@@ -180,16 +205,69 @@ export function DesktopVaultEntry(props: Props) {
               <p class="text-fg-tertiary text-sm mb-6">
                 {mode() === "unlock"
                   ? "Your notes are on this machine, encrypted."
-                  : "This machine has no keychain, so your vault needs a passphrase. It cannot be reset — if you lose it, the vault cannot be opened."}
+                  : "This machine has no keychain, so your vault needs a passphrase."}
               </p>
+
+              {/*
+                The moment the user takes sole custody. Stated as its own block
+                rather than a subtitle because it is the only irreversible step
+                in the app, and a line the eye skips is a vault lost to a typo.
+              */}
+              <Show when={settingPassphrase()}>
+                <p
+                  class="text-fg text-sm mb-6 border-l-2 border-warning pl-3"
+                  data-testid="no-reset-warning"
+                >
+                  There is no reset and no recovery. If you lose this passphrase, your notes cannot
+                  be opened by anyone, including us.
+                </p>
+              </Show>
+
               <AuthPassphraseRow
                 id="desktop-passphrase"
                 value={passphrase()}
-                onValue={setPassphrase}
+                onValue={onPassphrase}
                 invalid={!!error()}
                 disabled={busy()}
                 submitLabel={mode() === "unlock" ? "Unlock" : "Create vault"}
               />
+
+              <Show when={settingPassphrase()}>
+                <div class="mt-3" aria-live="polite">
+                  <div class="flex gap-1" aria-hidden="true">
+                    {[0, 1, 2, 3].map((i) => (
+                      <span
+                        class={`h-0.5 flex-1 ${
+                          i < STRENGTH_BAR_COUNT[strength()] ? "bg-fg" : "bg-hairline-1"
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <p class="text-fg-tertiary text-caption mt-1">
+                    {STRENGTH_LABEL[strength()]}
+                    {isAcceptable(strength()) ? "" : " — choose something longer or less guessable"}
+                  </p>
+                </div>
+
+                <label class="block mt-6">
+                  <span class="text-fg-tertiary text-sm">Type it again</span>
+                  <input
+                    type="password"
+                    aria-label="Confirm passphrase"
+                    autocomplete="new-password"
+                    spellcheck={false}
+                    value={confirmation()}
+                    disabled={busy()}
+                    onInput={(e) => setConfirmation(e.currentTarget.value)}
+                    class="w-full mt-2 bg-transparent border-0 border-b border-hairline-1 pb-2 text-fg font-sans text-[15px] outline-none focus:border-fg-tertiary disabled:opacity-40"
+                  />
+                </label>
+                <Show when={mismatch()}>
+                  <p role="alert" class="text-warning text-sm mt-2">
+                    These do not match.
+                  </p>
+                </Show>
+              </Show>
               <Show when={error()}>
                 {(message) => (
                   <p role="alert" class="text-warning text-sm mt-3">

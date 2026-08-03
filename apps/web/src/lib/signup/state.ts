@@ -1,3 +1,4 @@
+import type { StrengthLevel } from "@/lib/auth/passphrase-strength";
 /**
  * Signup state machine. Pure state — no DOM, no async work.
  *
@@ -26,7 +27,9 @@ export const STEP_ORDER: ReadonlyArray<SignupStep> = [
   "acknowledge",
 ];
 
-export type StrengthLevel = "too-short" | "weak" | "fair" | "good" | "strong";
+// One definition, in the module that owns the scoring. Re-exported here so the
+// signup controller's existing importers do not all have to move.
+export type { StrengthLevel };
 
 export type SignupState = {
   step: SignupStep;

@@ -74,12 +74,32 @@ export async function visibleText(): Promise<string> {
   return evaluate<string>('document.body.innerText.replace(/\\s+/g," ").trim()');
 }
 
+/**
+ * Whatever the app has crashed with, or null.
+ *
+ * The dev overlay renders a stack into the page, so a crash otherwise surfaces
+ * as "timed out waiting for text" — a symptom that points at the wrong thing.
+ * A run that fails should say the app died, not that a word never appeared.
+ */
+export async function crashText(): Promise<string | null> {
+  const text = await visibleText();
+  const looksLikeACrash =
+    /\b(TypeError|ReferenceError|SyntaxError|RangeError)\b/.test(text) || text.includes("Uncaught");
+  if (!looksLikeACrash) return null;
+  const match = text.match(
+    /(TypeError|ReferenceError|SyntaxError|RangeError|Uncaught)[\s\S]{0,220}/,
+  );
+  return match ? match[0] : text.slice(0, 240);
+}
+
 /** Wait until the app's visible text contains `needle`. */
 export async function waitForText(needle: string, timeoutMs = 15_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     if ((await visibleText()).includes(needle)) return;
     if (Date.now() > deadline) {
+      const crash = await crashText();
+      if (crash) throw new Error(`the app crashed while waiting for "${needle}":\n${crash}`);
       throw new Error(`timed out waiting for text: ${needle}\nsaw: ${await visibleText()}`);
     }
     await new Promise((r) => setTimeout(r, 250));
