@@ -17,6 +17,41 @@ dev:
     sleep 1  # let the DB open before the first proxied request
     (cd apps/web && bun run dev)
 
+# Run the desktop app against a desktop-flavoured dev server.
+#
+# Use this rather than `just dev` + `cargo tauri dev`. VITE_DESKTOP is what
+# folds the frontend onto the IPC transport; without it the app loads the web
+# bundle, talks to the HTTP API, and *appears to work* while testing nothing
+# about the desktop stack. A false pass is worse than no test, so the two halves
+# are started together here.
+#
+# Unlike the AppImage this is a debug build, which is the point: the proposal
+# seeding command is `#[cfg(debug_assertions)]` and is genuinely absent from a
+# release binary, so the review loop can only be exercised here.
+#
+# MONDVIEW_VAULT_DIR keeps this off your real vault. MONDVIEW_IDLE_MINUTES makes
+# the idle lock testable without waiting the default quarter of an hour.
+[doc("Run the desktop app (debug) against a desktop-flavoured dev server")]
+dev-desktop vault_dir="/tmp/mondview-dev-vault" idle_minutes="1":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # A web dev server already on this port is the trap: the readiness check
+    # below would pass against it, and the app would silently run the web bundle.
+    if curl -sf -o /dev/null http://localhost:3006; then
+        echo "Port 3006 is already serving something." >&2
+        echo "Stop it first: this recipe needs its own VITE_DESKTOP=true server," >&2
+        echo "and reusing a web one would test the web app in a desktop window." >&2
+        exit 1
+    fi
+    (cd apps/web && VITE_DESKTOP=true PORT=3006 bun run dev) &
+    WEB_PID=$!
+    trap "kill $WEB_PID 2>/dev/null || true; wait $WEB_PID 2>/dev/null || true" EXIT INT TERM
+    until curl -sf -o /dev/null http://localhost:3006; do sleep 0.5; done
+    cd apps/desktop && \
+        MONDVIEW_VAULT_DIR={{vault_dir}} \
+        MONDVIEW_IDLE_MINUTES={{idle_minutes}} \
+        cargo tauri dev
+
 # Run only the Rust API server (API-only, no frontend bundle).
 serve-api:
     cargo run -p mondview-cli -- serve
