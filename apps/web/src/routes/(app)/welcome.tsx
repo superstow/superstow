@@ -1,4 +1,4 @@
-import { For } from "solid-js";
+import { For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Divider } from "@/components/primitives/Divider";
@@ -9,6 +9,17 @@ type SurfaceCard = {
   title: string;
   desc: string;
 };
+
+/**
+ * The billing block is hosted-only, and folded out of the desktop build.
+ *
+ * A local vault is the free default: there is no account, no server and nothing
+ * to top up, so telling a desktop user that "writing is paused until you top up"
+ * is both false and the worst possible first impression for the audience this
+ * app is for. A build-time constant, so the branch is eliminated rather than
+ * merely skipped.
+ */
+const SHOW_BILLING = import.meta.env.VITE_DESKTOP !== "true";
 
 const SURFACES: ReadonlyArray<SurfaceCard> = [
   {
@@ -49,23 +60,25 @@ export default function WelcomeRoute() {
         </For>
       </div>
 
-      <Divider weight="default" />
+      <Show when={SHOW_BILLING}>
+        <Divider weight="default" />
 
-      <section class="flex flex-col items-center gap-4 text-center">
-        <p class="font-sans text-body text-fg-secondary max-w-md">
-          mondview is in preview mode. Writing is paused until you top up.
-        </p>
-        <Button
-          variant="primary"
-          size="lg"
-          onClick={() => console.info("[top-up] stub — checkout wiring is deferred")}
-        >
-          Top up to start writing
-        </Button>
-        <Button variant="link" onClick={() => console.info("[welcome] dismissed")}>
-          I'll explore first — dismiss this screen
-        </Button>
-      </section>
+        <section class="flex flex-col items-center gap-4 text-center">
+          <p class="font-sans text-body text-fg-secondary max-w-md">
+            mondview is in preview mode. Writing is paused until you top up.
+          </p>
+          <Button
+            variant="primary"
+            size="lg"
+            onClick={() => console.info("[top-up] stub — checkout wiring is deferred")}
+          >
+            Top up to start writing
+          </Button>
+          <Button variant="link" onClick={() => console.info("[welcome] dismissed")}>
+            I'll explore first — dismiss this screen
+          </Button>
+        </section>
+      </Show>
     </div>
   );
 }

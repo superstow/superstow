@@ -57,6 +57,13 @@ check(
   text.slice(0, 160),
 );
 check("the review queue rendered", /To review \d/.test(text));
+// A local vault is the free default: there is nothing to top up, and telling
+// this audience otherwise is the worst possible first impression.
+check(
+  "no billing prompt greets a local vault",
+  !/top up|preview mode/i.test(text),
+  text.slice(0, 200),
+);
 
 /* ── the explorer shows real data ───────────────────────────────────────── */
 console.log("\nexplorer");
