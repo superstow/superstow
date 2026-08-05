@@ -14,6 +14,18 @@ type Props = {
 
 type Step = "name" | "passphrase" | "reveal";
 
+/**
+ * Desktop mints the pairing entirely in Rust, so there is nothing to ask for.
+ *
+ * The web flow needs the passphrase to derive the content key and wrap it in the
+ * browser. On desktop the vault is already open and Rust holds the key — and
+ * since the content key became random and wrapped, deriving one from a
+ * passphrase would produce the KEK, not the key. A keyring vault has no
+ * passphrase to type at all, so the step is not merely redundant there, it is
+ * unanswerable.
+ */
+const NEEDS_PASSPHRASE_TO_PAIR = import.meta.env.VITE_DESKTOP !== "true";
+
 export function AddPairingModal(props: Props) {
   const [step, setStep] = createSignal<Step>("name");
   const [label, setLabel] = createSignal("");
@@ -63,11 +75,15 @@ export function AddPairingModal(props: Props) {
   function goPassphrase() {
     if (!trimmedLabel()) return;
     setError(null);
+    if (!NEEDS_PASSPHRASE_TO_PAIR) {
+      void submitPairing();
+      return;
+    }
     setStep("passphrase");
   }
 
   async function submitPairing() {
-    if (!passphrase()) return;
+    if (NEEDS_PASSPHRASE_TO_PAIR && !passphrase()) return;
     setBusy(true);
     setError(null);
     try {
@@ -77,14 +93,18 @@ export function AddPairingModal(props: Props) {
       // base64-encoded pairing key crosses the wire by design (the server
       // unwraps for a paired agent); JS strings are immutable, so that copy
       // lingers until GC — an accepted best-effort limit of in-browser hygiene.
-      const { wrappedContentKey, pairingKey } = await transport.pairings.wrapContentKey({
-        accountId: props.accountId,
-        passphrase: passphrase(),
-      });
+      // Desktop wraps in Rust and ignores anything supplied here, so the escrow
+      // material is only computed where a browser has to do it.
+      const escrow = NEEDS_PASSPHRASE_TO_PAIR
+        ? await transport.pairings.wrapContentKey({
+            accountId: props.accountId,
+            passphrase: passphrase(),
+          })
+        : { wrappedContentKey: "", pairingKey: "" };
       const { bearer_token } = await transport.pairings.create({
         label: trimmedLabel(),
-        wrapped_content_key: wrappedContentKey,
-        pairing_key: pairingKey,
+        wrapped_content_key: escrow.wrappedContentKey,
+        pairing_key: escrow.pairingKey,
       });
       // setPassphrase("") swaps the signal value but cannot zero the
       // original UTF-16 string buffer in the V8 heap. Same caveat as

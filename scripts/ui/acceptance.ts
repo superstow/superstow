@@ -20,6 +20,7 @@ import {
   evaluate,
   invoke,
   report,
+  type as typeInto,
   visibleText,
   waitForBoot,
   waitForRoute,
@@ -205,7 +206,34 @@ const mcpUrl = await invoke<string | null>("mcp_endpoint");
 check("the local MCP endpoint is listening", !!mcpUrl, String(mcpUrl));
 check("and only on loopback", !!mcpUrl && /^http:\/\/127\.0\.0\.1:/.test(mcpUrl), String(mcpUrl));
 
-const paired = await invoke<{ bearer_token: string }>("create_pairing", { label: "acceptance" });
+// Driven through the UI, not the command: pairing from the app is the path a
+// user actually takes, and the Rust command being right says nothing about
+// whether the button reaches it. The review queue is on screen by now, so go
+// back to where the control lives.
+await click("//button[contains(., 'Settings')]");
+await waitForRoute("/settings");
+await waitForText("MCP CLIENTS", 15_000);
+await click("//button[contains(., 'Add MCP client')]");
+await waitForText("NAME THIS CLIENT", 10_000);
+await typeInto("//input[@id='add-pairing-label']", "acceptance agent");
+await click("//button[contains(., 'Continue')]");
+await waitForText("shown once", 20_000);
+// The token lives in a readonly input's *value*, which never appears in
+// innerText — reading the page text finds nothing even when it is on screen.
+const bearerFromUi = await evaluate<string>(
+  '(document.querySelector("[data-testid=bearer-token-field]") || {}).value || ""',
+);
+check(
+  "a pairing can be minted from the app, and shows its token once",
+  /^pair_[A-Za-z0-9]+\.[A-Za-z0-9_-]+$/.test(bearerFromUi),
+  bearerFromUi ? "(token present)" : "(no token in the field)",
+);
+// Dismissing it is a checkbox then Done, not one button: the token is shown
+// once, so the UI makes you confirm you have it before letting go.
+await click("//input[@type='checkbox']");
+await click("//button[contains(., 'Done')]");
+
+const paired = { bearer_token: bearerFromUi ?? "" };
 
 // From this process, which is what an agent is: a separate program on the same
 // machine, holding a bearer.

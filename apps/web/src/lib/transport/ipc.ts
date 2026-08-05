@@ -202,9 +202,22 @@ export function createIpcTransport(): Transport {
     // local to create yet, so those stay absent.
     pairings: {
       list: (() => call("list_pairings")) as PairingsGateway["list"],
-      create: methodNotOnDesktop<PairingsGateway["create"]>("MCP pairing creation"),
-      revoke: methodNotOnDesktop<PairingsGateway["revoke"]>("MCP pairing revocation"),
+      // Only the label crosses: Rust already holds the content key and mints the
+      // pairing key itself, so the escrow material the web caller would compute
+      // is ignored here. That is the desktop invariant — key bytes never reach
+      // the webview — and it is why `wrapContentKey` below has nothing to do.
+      create: ((input: { label: string }) =>
+        call("create_pairing", { label: input.label }).then(
+          (created: unknown) => created as { bearer_token: string },
+        )) as unknown as PairingsGateway["create"],
+      revoke: ((pairingId: string) =>
+        call<void>("revoke_pairing", { pairingId })) as PairingsGateway["revoke"],
       setLimits: methodNotOnDesktop<PairingsGateway["setLimits"]>("MCP pairing limits"),
+      // Deliberately absent rather than stubbed to no-op material: on desktop the
+      // caller never wraps anything, and since the content key became random and
+      // wrapped, deriving one from a passphrase would produce the KEK — the wrong
+      // key entirely. A surface that quietly returns the wrong thing is worse
+      // than one that refuses.
       wrapContentKey: methodNotOnDesktop<PairingsGateway["wrapContentKey"]>("MCP key escrow"),
     },
     // `get` is local: the vault has an account row, and the settings page reads

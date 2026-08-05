@@ -240,9 +240,43 @@ describe("IpcTransport", () => {
     expect(invoke).toHaveBeenCalledWith("list_pairings", {});
   });
 
-  it("still refuses to mint a pairing, which is later-phase work", async () => {
+  /**
+   * Pairing is minted in Rust, so only the label crosses. The escrow material a
+   * browser would compute is ignored here — the content key never reaches the
+   * webview, which is the desktop's whole point.
+   */
+  it("mints a pairing from the label alone, wrapping in Rust", async () => {
+    invoke.mockResolvedValue({ pairing: { pairing_id: "prg_1" }, bearer_token: "prg_1.secret" });
     const t = createIpcTransport();
-    expect(() => t.pairings.create({} as never)).toThrow(/not available on the desktop app/);
+
+    const created = await t.pairings.create({
+      label: "my laptop",
+      wrapped_content_key: "ignored",
+      pairing_key: "ignored",
+    } as never);
+
+    expect(invoke).toHaveBeenCalledWith("create_pairing", { label: "my laptop" });
+    expect(created.bearer_token).toBe("prg_1.secret");
+  });
+
+  it("revokes a pairing so a leaked bearer stops working", async () => {
+    invoke.mockResolvedValue(null);
+    const t = createIpcTransport();
+    await t.pairings.revoke("prg_1");
+    expect(invoke).toHaveBeenCalledWith("revoke_pairing", { pairingId: "prg_1" });
+  });
+
+  /**
+   * Refused rather than stubbed with placeholder material: since the content key
+   * became random and wrapped, deriving one from a passphrase yields the KEK —
+   * the wrong key. A surface that quietly returns the wrong thing is worse than
+   * one that refuses.
+   */
+  it("refuses to wrap a content key in the webview", async () => {
+    const t = createIpcTransport();
+    expect(() => t.pairings.wrapContentKey({} as never)).toThrow(
+      /not available on the desktop app/,
+    );
   });
 
   /**
