@@ -12,7 +12,7 @@
 use std::sync::RwLock;
 
 use crate::sync::RwLockExt;
-use mondview_core::kdf::derive_content_key;
+use mondview_core::kdf::derive_kek;
 use zeroize::Zeroizing;
 
 /// Why an operation needing the key could not proceed.
@@ -58,7 +58,7 @@ impl KeyHolder {
         m_kib: u32,
         p: u32,
     ) -> Result<(), KeyError> {
-        let derived = derive_content_key(passphrase.as_bytes(), salt, t, m_kib, p)
+        let derived = derive_kek(passphrase.as_bytes(), salt, t, m_kib, p)
             .map_err(|e| KeyError::Derivation(format!("{e:?}")))?;
         let mut guard = self.key.write_or_recover();
         *guard = Some(Zeroizing::new(*derived));

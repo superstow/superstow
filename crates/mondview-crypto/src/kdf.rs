@@ -19,6 +19,17 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 /// Domain-separation secret for the content key. Must match `kdf.ts` exactly.
+/// Argon2id domain separator for the key-encryption key.
+///
+/// The bytes still read `content-key` and **must not be changed**. They are a
+/// frozen part of the contract: the parity vectors below were generated from the
+/// web app's own `hash-wasm` Argon2id, so they prove two independent
+/// implementations agree. Regenerating them from this crate to match a prettier
+/// separator would replace that proof with a tautology.
+///
+/// What the derivation *produces* changed — it is now the KEK, and the content
+/// key is random and stored wrapped under it — but a domain separator's job is
+/// to be distinct and stable, not descriptive.
 pub const SECRET_CONTENT_KEY: &[u8] = b"mondview:content-key:v1";
 /// Domain-separation secret for the passphrase hash. Must match `kdf.ts`.
 pub const SECRET_PASSPHRASE_HASH: &[u8] = b"mondview:passphrase-hash:v1";
@@ -61,9 +72,16 @@ pub fn argon2id_raw(
 }
 
 /// Derive the 32 byte content key from a passphrase + KDF params.
-/// Equivalent to `deriveContentKey` in `kdf.ts`. The returned bytes are
+/// Derives the **key-encryption key**, not the content key.
+///
+/// The content key is random and lives wrapped under this; see
+/// `ad_for_key_wrap`. The name matters: while this returned the key that
+/// encrypted notes directly, changing a passphrase meant re-encrypting the whole
+/// vault, and nothing could.
+///
+/// Equivalent to `deriveKek` in `kdf.ts`. The returned bytes are
 /// zeroized when dropped.
-pub fn derive_content_key(
+pub fn derive_kek(
     passphrase: &[u8],
     salt: &[u8],
     t: u32,
@@ -130,7 +148,7 @@ mod tests {
     fn argon2id_parity_with_hash_wasm() {
         let salt = salt16();
 
-        let content = derive_content_key(b"correcthorsebatterystaple", &salt, 2, 19456, 1).unwrap();
+        let content = derive_kek(b"correcthorsebatterystaple", &salt, 2, 19456, 1).unwrap();
         assert_eq!(
             hex::encode(&content[..]),
             "c4f2a5f80cbc09dad6d985c1e2920d9725abfc9f93a53feee7e1961344d1c7b0"
@@ -143,7 +161,7 @@ mod tests {
             "468d783b71a717dc47fb100f74a2cf23f1c17cb80c7f41ae222f25d0aad83b42"
         );
 
-        let unicode = derive_content_key("hunter2-æ-🔒".as_bytes(), &salt, 2, 19456, 1).unwrap();
+        let unicode = derive_kek("hunter2-æ-🔒".as_bytes(), &salt, 2, 19456, 1).unwrap();
         assert_eq!(
             hex::encode(&unicode[..]),
             "ce5f3b2c69f8f23809cf4b2e0cd0370b0d782774fb0b0de38fd23299fb5d697f"
@@ -156,7 +174,7 @@ mod tests {
     #[test]
     fn content_key_and_passphrase_hash_are_domain_separated() {
         let salt = salt16();
-        let content = derive_content_key(b"same-pass", &salt, 2, 19456, 1).unwrap();
+        let content = derive_kek(b"same-pass", &salt, 2, 19456, 1).unwrap();
         let passhash = compute_passphrase_hash(b"same-pass", &salt, 2, 19456, 1).unwrap();
         assert_ne!(hex::encode(&content[..]), passhash);
     }

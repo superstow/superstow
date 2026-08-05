@@ -35,7 +35,7 @@ fn decode_salt(salt_b64: &str) -> Result<Vec<u8>, JsError> {
 
 /// Derive the 32 byte content key. Mirrors `deriveContentKey` in `kdf.ts`.
 #[wasm_bindgen(js_name = deriveContentKey)]
-pub fn derive_content_key(
+pub fn derive_kek(
     passphrase: &str,
     salt_b64: &str,
     t: u32,
@@ -43,7 +43,7 @@ pub fn derive_content_key(
     p: u32,
 ) -> Result<Vec<u8>, JsError> {
     let salt = decode_salt(salt_b64)?;
-    let key = kdf::derive_content_key(passphrase.as_bytes(), &salt, t, m, p)
+    let key = kdf::derive_kek(passphrase.as_bytes(), &salt, t, m, p)
         .map_err(|e| JsError::new(&e.to_string()))?;
     // Crossing the wasm boundary requires an owned copy; wasm-bindgen frees the
     // wasm-side buffer without zeroizing it. This is unavoidable here and the

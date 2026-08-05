@@ -30,5 +30,5 @@ pub use ids::{
     new_account_id, new_note_id, new_op_id, new_pairing_id, new_proposal_id, new_session_id,
     new_snapshot_id,
 };
-pub use kdf::{compute_passphrase_hash, derive_content_key, verify_passphrase_hash};
+pub use kdf::{compute_passphrase_hash, derive_kek, verify_passphrase_hash};
 pub use token::{generate_pairing_bearer, verify_pairing_bearer};

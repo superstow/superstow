@@ -2,6 +2,7 @@
 /// One byte per blob type; prevents cross-type replay attacks.
 const TAG_SNAPSHOT: u8 = 0x01;
 const TAG_OP: u8 = 0x02;
+const TAG_KEY_WRAP: u8 = 0x03;
 const TAG_PROPOSAL: u8 = 0x04;
 const TAG_MCP_WRAPPED: u8 = 0x05;
 const TAG_EMBEDDING: u8 = 0x06;
@@ -46,6 +47,26 @@ pub fn ad_for_op_under_proposal(proposal_id: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(proposal_id.len() + 1);
     out.extend_from_slice(proposal_id.as_bytes());
     out.push(TAG_OP);
+    out
+}
+
+/// AD for the account's wrapped content key.
+///
+/// Binds the wrap to `(account_id, type_tag=0x03)`, so a wrap cannot be replayed
+/// into another account's slot — the same protection `ad_for_mcp_wrapped_key`
+/// gives a pairing's copy of the key.
+///
+/// Encoding: `UTF-8(account_id) ‖ 0x03`
+///
+/// Single-field encoding — no collision risk.
+///
+/// `0x03` was left unassigned deliberately: it was considered for a title AD and
+/// rejected when titles stayed path-derived, so this claims a value that a
+/// decision had already freed rather than one nobody had thought about.
+pub fn ad_for_key_wrap(account_id: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(account_id.len() + 1);
+    out.extend_from_slice(account_id.as_bytes());
+    out.push(TAG_KEY_WRAP);
     out
 }
 
@@ -133,6 +154,12 @@ mod tests {
     /// stores never read each other, so nothing would fail loudly if these
     /// drifted — which is exactly why the vector is written down.
     #[test]
+    fn key_wrap_ad_layout() {
+        let ad = ad_for_key_wrap("ACRN-0001");
+        assert_eq!(ad, b"ACRN-0001\x03".as_ref());
+    }
+
+    #[test]
     fn working_copy_ad_layout() {
         let ad = ad_for_working_copy("prop-001");
         assert_eq!(ad, b"prop-001\x07".as_ref());
@@ -145,6 +172,7 @@ mod tests {
         let tags = [
             TAG_SNAPSHOT,
             TAG_OP,
+            TAG_KEY_WRAP,
             TAG_PROPOSAL,
             TAG_MCP_WRAPPED,
             TAG_EMBEDDING,
