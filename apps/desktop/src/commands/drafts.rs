@@ -136,14 +136,9 @@ pub fn delete_draft(vault_dir: &Path, proposal_id: &str) -> Result<(), CommandEr
 mod tests {
     use super::*;
 
-    const SALT: &[u8] = b"0123456789abcdef";
-    const T: u32 = 2;
-    const M: u32 = 19456;
-    const P: u32 = 1;
-
     fn fixture() -> (KeyHolder, tempfile::TempDir) {
         let keys = KeyHolder::new();
-        keys.unlock("a passphrase", SALT, T, M, P).unwrap();
+        keys.adopt(zeroize::Zeroizing::new([1u8; 32]));
         (keys, tempfile::tempdir().expect("temp dir"))
     }
 
@@ -221,9 +216,7 @@ mod tests {
         save_draft(&keys, dir.path(), &draft("prop_1", "sealed")).unwrap();
 
         let other = KeyHolder::new();
-        other
-            .unlock("a different passphrase", SALT, T, M, P)
-            .unwrap();
+        other.adopt(zeroize::Zeroizing::new([2u8; 32]));
 
         assert_eq!(load_draft(&other, dir.path(), "prop_1").unwrap(), None);
         assert!(

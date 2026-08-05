@@ -91,13 +91,11 @@ mod tests {
     use crate::commands::notes::{create_note, CreateNoteInput};
     use mondview_db::pool::test_pool;
 
-    const SALT: &[u8] = b"0123456789abcdef";
-
     async fn fixture() -> (Engine, KeyHolder, String) {
         let engine = Engine::without_sink(test_pool().await);
         let account = crate::test_support::new_account(&engine).await;
         let keys = KeyHolder::new();
-        keys.unlock("a passphrase", SALT, 2, 19456, 1).unwrap();
+        keys.adopt(zeroize::Zeroizing::new([1u8; 32]));
         (engine, keys, account)
     }
 

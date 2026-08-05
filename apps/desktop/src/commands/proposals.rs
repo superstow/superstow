@@ -419,11 +419,6 @@ mod tests {
     use super::*;
     use mondview_db::pool::test_pool;
 
-    const SALT: &[u8] = b"0123456789abcdef";
-    const T: u32 = 1;
-    const M: u32 = 8;
-    const P: u32 = 1;
-
     /// An unlocked vault with one account and one MCP pairing (a proposal's
     /// `pairing_id` is an FK, so the pairing has to exist to seed one).
     async fn fixture() -> (Engine, KeyHolder, String, String) {
@@ -442,7 +437,7 @@ mod tests {
             .expect("pairing");
 
         let keys = KeyHolder::new();
-        keys.unlock("a passphrase", SALT, T, M, P).unwrap();
+        keys.adopt(zeroize::Zeroizing::new([1u8; 32]));
         (engine, keys, account, pairing.pairing_id)
     }
 
@@ -621,9 +616,7 @@ mod tests {
 
         // A different key: the body cannot open, and that must render, not throw.
         let other = KeyHolder::new();
-        other
-            .unlock("a different passphrase", SALT, T, M, P)
-            .unwrap();
+        other.adopt(zeroize::Zeroizing::new([2u8; 32]));
         match read_proposal_body(&engine, &other, &account, &pid)
             .await
             .unwrap()

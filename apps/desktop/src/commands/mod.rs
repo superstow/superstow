@@ -106,7 +106,6 @@ impl From<KeyError> for CommandError {
     fn from(e: KeyError) -> Self {
         match e {
             KeyError::Locked => Self::Locked,
-            KeyError::Derivation(m) => Self::invalid_input(m),
         }
     }
 }

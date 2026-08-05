@@ -448,8 +448,7 @@ mod tests {
     #[test]
     fn minting_a_pairing_never_exposes_the_content_key() {
         let keys = KeyHolder::new();
-        keys.unlock("a passphrase", b"0123456789abcdef", 2, 19456, 1)
-            .unwrap();
+        keys.adopt(zeroize::Zeroizing::new([1u8; 32]));
         let raw = keys.with_key(|k| *k).unwrap();
 
         let (wrapped, pairing_key) = mint_pairing_material(&keys, "ACRN-1").unwrap();
@@ -478,8 +477,7 @@ mod tests {
     #[test]
     fn each_pairing_gets_its_own_key() {
         let keys = KeyHolder::new();
-        keys.unlock("a passphrase", b"0123456789abcdef", 2, 19456, 1)
-            .unwrap();
+        keys.adopt(zeroize::Zeroizing::new([1u8; 32]));
 
         let (w1, k1) = mint_pairing_material(&keys, "ACRN-1").unwrap();
         let (w2, k2) = mint_pairing_material(&keys, "ACRN-1").unwrap();
@@ -500,8 +498,7 @@ mod tests {
     async fn a_created_pairing_is_listed_and_returns_its_bearer_once() {
         let (engine, account) = fixture().await;
         let keys = KeyHolder::new();
-        keys.unlock("a passphrase", b"0123456789abcdef", 2, 19456, 1)
-            .unwrap();
+        keys.adopt(zeroize::Zeroizing::new([1u8; 32]));
 
         let created = create_pairing(&engine, &keys, &account, "a local agent")
             .await

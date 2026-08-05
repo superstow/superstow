@@ -12,7 +12,6 @@
 use std::sync::RwLock;
 
 use crate::sync::RwLockExt;
-use mondview_core::kdf::derive_kek;
 use zeroize::Zeroizing;
 
 /// Why an operation needing the key could not proceed.
@@ -23,9 +22,6 @@ pub enum KeyError {
     /// error, matching how the web transport's locked error behaves.
     #[error("the vault is locked")]
     Locked,
-    /// The passphrase could not be turned into a key (bad KDF parameters).
-    #[error("could not derive the content key: {0}")]
-    Derivation(String),
 }
 
 /// Holds the content key for the life of an unlocked session.
@@ -43,33 +39,12 @@ impl KeyHolder {
         Self::default()
     }
 
-    /// Derive the content key from a passphrase and hold it.
+    /// Take the content key, having unwrapped it.
     ///
-    /// Deriving here rather than accepting raw bytes is the invariant that makes
-    /// the boundary meaningful: there is no path by which the webview can inject
-    /// a key, only one by which it can supply a passphrase that this side turns
-    /// into one. The web transport accepts raw bytes as a test escape hatch; the
-    /// desktop one deliberately offers no equivalent.
-    pub fn unlock(
-        &self,
-        passphrase: &str,
-        salt: &[u8],
-        t: u32,
-        m_kib: u32,
-        p: u32,
-    ) -> Result<(), KeyError> {
-        let derived = derive_kek(passphrase.as_bytes(), salt, t, m_kib, p)
-            .map_err(|e| KeyError::Derivation(format!("{e:?}")))?;
-        let mut guard = self.key.write_or_recover();
-        *guard = Some(Zeroizing::new(*derived));
-        Ok(())
-    }
-
-    /// Take a key recovered from the OS keyring.
-    ///
-    /// The only way in besides deriving from a passphrase, and it is reachable
-    /// solely from the keychain path — the webview has no command that reaches
-    /// it, which is what keeps "the webview cannot inject a key" true.
+    /// The **only** way a key gets in. Nothing derives one any more: the content
+    /// key is random and lives wrapped, so both doors — passphrase and keyring —
+    /// end here after opening their wrap. The webview has no command that
+    /// reaches this, which is what keeps "the webview cannot inject a key" true.
     pub fn adopt(&self, key: Zeroizing<[u8; 32]>) {
         *self.key.write_or_recover() = Some(key);
     }
@@ -103,13 +78,9 @@ impl KeyHolder {
 mod tests {
     use super::*;
 
-    const SALT: &[u8] = b"0123456789abcdef";
     // Argon2id at production cost would make these tests slow; the derivation
     // itself is covered in the crypto crate, so the cheapest valid parameters
     // are used here.
-    const T: u32 = 1;
-    const M: u32 = 8;
-    const P: u32 = 1;
 
     #[test]
     fn a_new_holder_is_locked_and_refuses_the_key() {
@@ -121,7 +92,7 @@ mod tests {
     #[test]
     fn unlocking_makes_the_key_borrowable_and_locking_takes_it_back() {
         let holder = KeyHolder::new();
-        holder.unlock("correct horse", SALT, T, M, P).unwrap();
+        holder.adopt(zeroize::Zeroizing::new([3u8; 32]));
         assert!(holder.is_unlocked());
 
         let first_byte = holder.with_key(|k| k[0]).expect("unlocked");
@@ -136,7 +107,7 @@ mod tests {
 
         // Unlocking again with the same passphrase yields the same key, which is
         // what makes a lock/unlock cycle non-destructive.
-        holder.unlock("correct horse", SALT, T, M, P).unwrap();
+        holder.adopt(zeroize::Zeroizing::new([3u8; 32]));
         assert_eq!(holder.with_key(|k| k[0]).unwrap(), first_byte);
     }
 
@@ -144,8 +115,8 @@ mod tests {
     fn a_different_passphrase_derives_a_different_key() {
         let a = KeyHolder::new();
         let b = KeyHolder::new();
-        a.unlock("passphrase one", SALT, T, M, P).unwrap();
-        b.unlock("passphrase two", SALT, T, M, P).unwrap();
+        a.adopt(zeroize::Zeroizing::new([4u8; 32]));
+        b.adopt(zeroize::Zeroizing::new([5u8; 32]));
 
         let ka = a.with_key(|k| *k).unwrap();
         let kb = b.with_key(|k| *k).unwrap();

@@ -118,6 +118,11 @@ fn identity_error(e: identity::IdentityError) -> CommandError {
         IdentityError::Storage(_) => CommandError::internal(e.to_string()),
         // The frontend branches on this to fall back to asking for a passphrase.
         IdentityError::NoKeychain => CommandError::invalid_input(e.to_string()),
+        // Not a wrong passphrase: this vault only has a keyring door. Kept
+        // distinct because it is recoverable — a passphrase can be added to the
+        // same content key — and telling the user their passphrase was wrong
+        // would send them hunting for one that never existed.
+        IdentityError::NoPassphraseDoor => CommandError::not_found(e.to_string()),
     }
 }
 
@@ -221,23 +226,39 @@ fn remember_key(state: State<'_, AppState>) -> Result<(), CommandError> {
 /// Try the keyring. Returns why a prompt is needed, so the UI can explain
 /// itself instead of looking broken on a system with no backend.
 #[tauri::command]
-fn try_keychain_unlock(state: State<'_, AppState>, enabled: bool) -> String {
+async fn try_keychain_unlock(state: State<'_, AppState>, enabled: bool) -> Result<String, ()> {
     let Some(kc) = state.keychain() else {
-        return "prompt_nothing_stored".into();
+        return Ok("prompt_nothing_stored".into());
     };
     let account_id = identity::stored_account_id(&state.vault_dir);
-    let route = keychain::apply_auto_unlock(&kc, enabled, &state.keys, &state.session, account_id);
+    // The keyring holds a KEK; the content key comes from opening the vault's
+    // keyring wrap with it.
+    let engine = &state.engine;
+    let wrap_account = account_id.clone();
+    let route = keychain::apply_auto_unlock(
+        &kc,
+        enabled,
+        &state.keys,
+        &state.session,
+        account_id,
+        |kek| async move {
+            let id = wrap_account?;
+            identity::open_keyring_wrap(engine, &id, kek).await
+        },
+    )
+    .await;
     if state.keys.is_unlocked() {
         state.idle.touch(state.elapsed());
     }
-    match route {
+    let route = match route {
         UnlockRoute::Automatic => "automatic",
         UnlockRoute::PromptDisabled => "prompt_disabled",
         UnlockRoute::PromptNoBackend => "prompt_no_backend",
         UnlockRoute::PromptNothingStored => "prompt_nothing_stored",
         UnlockRoute::PromptBackendError => "prompt_backend_error",
     }
-    .to_string()
+    .to_string();
+    Ok(route)
 }
 
 /// Turning the setting off removes the stored key rather than merely ignoring

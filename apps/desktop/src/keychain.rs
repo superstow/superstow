@@ -137,24 +137,43 @@ pub fn route(store: &dyn SecretStore, enabled: bool) -> (UnlockRoute, Option<Zer
     }
 }
 
-/// Apply keychain auto-unlock. Recovers the key if one is stored AND, crucially,
-/// records the account in the session — a key with no session is an unlocked but
-/// unusable vault, because every scoped command resolves its account from the
-/// session. `account_id` is the vault's stored account (already known to the
-/// caller). Returns why a prompt is needed, so the UI can explain itself.
-pub fn apply_auto_unlock(
+/// Apply keychain auto-unlock: recover the KEK, open the vault's keyring wrap
+/// with it, and record the account in the session.
+///
+/// The session matters as much as the key — a key with no session is an unlocked
+/// but unusable vault, because every scoped command resolves its account there.
+///
+/// The keyring holds a **key-encryption key**, not the content key, so this has
+/// to reach the stored wrap to finish the job. That indirection is deliberate: a
+/// leaked keyring entry alone opens nothing without the vault file. It costs one
+/// XChaCha20 unwrap, not another Argon2id, so the launch stays instant.
+///
+/// `unwrap_with` is injected rather than calling the engine here, which keeps
+/// this module free of storage and lets the routing be tested without one.
+pub async fn apply_auto_unlock<F, Fut>(
     store: &dyn SecretStore,
     enabled: bool,
     keys: &KeyHolder,
     session: &Session,
     account_id: Option<String>,
-) -> UnlockRoute {
-    let (route, key) = route(store, enabled);
-    if let Some(key) = key {
-        keys.adopt(key);
-        if let Some(id) = account_id {
-            session.set(id);
-        }
+    unwrap_with: F,
+) -> UnlockRoute
+where
+    F: FnOnce(Zeroizing<[u8; 32]>) -> Fut,
+    Fut: std::future::Future<Output = Option<Zeroizing<[u8; 32]>>>,
+{
+    let (route, kek) = route(store, enabled);
+    let Some(kek) = kek else { return route };
+
+    // A stored KEK whose wrap is missing or will not open is a prompt, not an
+    // error: the vault is still reachable by its other door.
+    let Some(content_key) = unwrap_with(kek).await else {
+        return UnlockRoute::PromptBackendError;
+    };
+
+    keys.adopt(content_key);
+    if let Some(id) = account_id {
+        session.set(id);
     }
     route
 }
@@ -244,8 +263,14 @@ mod tests {
     /// the key but never set the session, leaving an unlocked-but-unusable vault
     /// (every scoped command resolves its account from the session). Both must be
     /// set together.
-    #[test]
-    fn auto_unlock_sets_both_the_key_and_the_session() {
+    /// The injected unwrap stands in for opening the stored wrap: it returns a
+    /// content key distinct from the KEK, which is the point of the indirection.
+    async fn unwraps_to(key: [u8; 32]) -> Option<Zeroizing<[u8; 32]>> {
+        Some(Zeroizing::new(key))
+    }
+
+    #[tokio::test]
+    async fn auto_unlock_sets_both_the_key_and_the_session() {
         let store = FakeStore {
             available: true,
             stored: Mutex::new(Some([9u8; 32])),
@@ -254,7 +279,10 @@ mod tests {
         let keys = KeyHolder::new();
         let session = Session::new();
 
-        let route = apply_auto_unlock(&store, true, &keys, &session, Some("ACRN-T".into()));
+        let route = apply_auto_unlock(&store, true, &keys, &session, Some("ACRN-T".into()), |_| {
+            unwraps_to([7u8; 32])
+        })
+        .await;
 
         assert_eq!(route, UnlockRoute::Automatic);
         assert!(keys.is_unlocked(), "the key must be adopted");
@@ -266,8 +294,8 @@ mod tests {
     }
 
     /// When no key is stored, neither the key nor the session is touched.
-    #[test]
-    fn auto_unlock_with_nothing_stored_leaves_the_vault_closed() {
+    #[tokio::test]
+    async fn auto_unlock_with_nothing_stored_leaves_the_vault_closed() {
         let store = FakeStore {
             available: true,
             ..Default::default()
@@ -275,7 +303,10 @@ mod tests {
         let keys = KeyHolder::new();
         let session = Session::new();
 
-        let route = apply_auto_unlock(&store, true, &keys, &session, Some("ACRN-T".into()));
+        let route = apply_auto_unlock(&store, true, &keys, &session, Some("ACRN-T".into()), |_| {
+            unwraps_to([7u8; 32])
+        })
+        .await;
         assert_eq!(route, UnlockRoute::PromptNothingStored);
         assert!(!keys.is_unlocked());
         assert!(session.account_id().is_none());

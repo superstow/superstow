@@ -146,7 +146,12 @@ export async function waitForBoot(timeoutMs = 45_000): Promise<void> {
     const status = await evaluateAsync<{ isUnlocked?: boolean } | null>(
       'window.__TAURI_INTERNALS__ ? window.__TAURI_INTERNALS__.invoke("vault_status") : null',
     ).catch(() => null);
-    if (status?.isUnlocked) return;
+    // Both halves: the vault is open *and* the entry screen has handed over.
+    // An open vault behind "preparing your vault…" is a real intermediate state,
+    // and checking only the first raced it as soon as opening got slower.
+    if (status?.isUnlocked && !(await visibleText()).includes("preparing your vault")) {
+      return;
+    }
     if (Date.now() > deadline) {
       throw new Error(`the app never finished booting\nsaw: ${await visibleText()}`);
     }

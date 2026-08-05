@@ -234,11 +234,6 @@ mod tests {
     use super::*;
     use mondview_db::pool::test_pool;
 
-    const SALT: &[u8] = b"0123456789abcdef";
-    const T: u32 = 1;
-    const M: u32 = 8;
-    const P: u32 = 1;
-
     /// Builds an unlocked vault with one account.
     ///
     /// The account is created through the engine's own `signup` rather than by
@@ -266,7 +261,7 @@ mod tests {
             .expect("signup");
 
         let keys = KeyHolder::new();
-        keys.unlock("a passphrase", SALT, T, M, P).unwrap();
+        keys.adopt(zeroize::Zeroizing::new([1u8; 32]));
         (engine, keys, account.account_id)
     }
 
