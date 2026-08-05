@@ -140,7 +140,6 @@ mod tests {
                 note_id: NOTE.into(),
                 account_id: ACCOUNT.into(),
                 note_type: NoteType::capture(),
-                title_ciphertext: String::new(),
                 path: Some("captures/x".into()),
                 frontmatter: "{}".into(),
                 structure: None,

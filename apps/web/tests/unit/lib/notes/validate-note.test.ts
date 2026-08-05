@@ -46,7 +46,6 @@ const refTargetsByType = new Map<string, ReadonlySet<string>>(
 const typeNotes: NoteMetadata[] = (corpus.types ?? []).map((t, i) => ({
   note_id: `note-type-${i}`,
   type: "note-type",
-  title_ciphertext: "",
   path: null,
   frontmatter: { type: "note-type", type_id: t.type_id, fields: JSON.stringify(t.fields) },
   structure: null,

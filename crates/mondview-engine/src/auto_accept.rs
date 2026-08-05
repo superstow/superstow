@@ -320,7 +320,6 @@ mod tests {
             note_id: note_id.clone(),
             account_id: account_id.into(),
             note_type: NoteType::capture(),
-            title_ciphertext: String::new(),
             path: Some("captures/2026-07".into()),
             frontmatter: "{}".into(), // deferral: proposed frontmatter not materialised
             structure: None,

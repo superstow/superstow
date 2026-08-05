@@ -61,7 +61,6 @@ CREATE TABLE notes (
     note_id             TEXT PRIMARY KEY NOT NULL,
     account_id          TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
     type                TEXT NOT NULL,
-    title_ciphertext    TEXT NOT NULL,
     path                TEXT,
     frontmatter         TEXT NOT NULL DEFAULT '{}',
     structure           TEXT,

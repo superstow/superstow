@@ -336,16 +336,12 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
         let ciphertext = mondview_core::encrypt_envelope(body.as_bytes(), &content_key, &ad)
             .map_err(|e| format!("encrypt {note_id}: {e}"))?;
         let ad_b64 = STANDARD.encode(&ad);
-        // Title placeholder — real envelope shape lands with the editor surface.
-        let title_placeholder = STANDARD.encode(format!("encrypted:{title}"));
-
         mondview_db::notes::insert(
             &db,
             &NoteRow {
                 note_id: note_id.to_string(),
                 account_id: account_id.to_string(),
                 note_type: note_type.clone(),
-                title_ciphertext: title_placeholder,
                 path: Some(path.to_string()),
                 frontmatter: frontmatter.to_string(),
                 structure: None,

@@ -102,7 +102,6 @@ pub struct NoteMetadata {
     pub note_id: String,
     #[serde(rename = "type")]
     pub note_type: NoteType,
-    pub title_ciphertext: String,
     pub path: Option<String>,
     /// Parsed from the DB JSON TEXT column; serialised as an object on the wire.
     pub frontmatter: serde_json::Value,

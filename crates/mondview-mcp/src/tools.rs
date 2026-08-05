@@ -1147,7 +1147,6 @@ async fn auto_accept_proposal(
             note_id: note_id.clone(),
             account_id: account_id.to_string(),
             note_type: new_note_type.clone(),
-            title_ciphertext: String::new(),
             path: effective_path.map(str::to_string),
             // Deferred: auto-accept does not yet materialise the proposed
             // frontmatter onto the note (that lands with the schema-validation
@@ -1513,7 +1512,6 @@ mod propose_tests {
                 note_id: "nt-event".into(),
                 account_id: "ACRN-T".into(),
                 note_type: NoteType::new("note-type"),
-                title_ciphertext: String::new(),
                 path: None,
                 frontmatter: json!({
                     "type_id": "event",
@@ -1562,7 +1560,6 @@ mod propose_tests {
             note_id: id.into(),
             account_id: "ACRN-T".into(),
             note_type: NoteType::new("capture"),
-            title_ciphertext: String::new(),
             path: Some(path.into()),
             frontmatter: json!({ "project": project }).to_string(),
             structure: None,
@@ -1609,7 +1606,6 @@ mod propose_tests {
             note_id: id.into(),
             account_id: "ACRN-T".into(),
             note_type: NoteType::new("capture"),
-            title_ciphertext: String::new(),
             path: Some(id.into()),
             frontmatter: fm.to_string(),
             structure: None,
@@ -1664,7 +1660,6 @@ mod propose_tests {
                 note_id: "proj-real".into(),
                 account_id: "ACRN-T".into(),
                 note_type: NoteType::new("project"),
-                title_ciphertext: String::new(),
                 path: Some("projects/real".into()),
                 frontmatter: "{}".into(),
                 structure: None,
@@ -1720,7 +1715,6 @@ mod propose_tests {
                 note_id: note_id.into(),
                 account_id: "ACRN-T".into(),
                 note_type: NoteType::new("capture"),
-                title_ciphertext: String::new(),
                 path: None,
                 frontmatter: "{}".into(),
                 structure: None,

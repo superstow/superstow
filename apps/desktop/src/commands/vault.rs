@@ -28,7 +28,6 @@ pub struct NoteMetadata {
     pub note_id: String,
     #[serde(rename = "type")]
     pub note_type: String,
-    pub title_ciphertext: String,
     pub path: Option<String>,
     pub frontmatter: serde_json::Value,
     /// Section structure, as the editor writes it back. Absent here meant the
@@ -47,7 +46,6 @@ impl From<&NoteRow> for NoteMetadata {
         Self {
             note_id: row.note_id.clone(),
             note_type: row.note_type.0.clone(),
-            title_ciphertext: row.title_ciphertext.clone(),
             path: row.path.clone(),
             frontmatter: serde_json::from_str(&row.frontmatter)
                 .unwrap_or_else(|_| serde_json::json!({})),
@@ -259,7 +257,6 @@ mod tests {
             note_id: "n1".into(),
             account_id: "a".into(),
             note_type: mondview_db::NoteType("capture".into()),
-            title_ciphertext: "t".into(),
             path: Some("captures/x".into()),
             frontmatter: "{}".into(),
             structure: None,
@@ -288,7 +285,6 @@ mod tests {
                 "note_id",
                 "path",
                 "structure",
-                "title_ciphertext",
                 "type",
                 "updated_at",
             ]

@@ -13,7 +13,6 @@ function makeNote(
   return {
     note_id: id,
     type: "capture",
-    title_ciphertext: "",
     path,
     frontmatter: {},
     structure:

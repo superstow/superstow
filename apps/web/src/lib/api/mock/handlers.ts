@@ -340,7 +340,6 @@ const handleNoteCreate = withAuth(async (_session, req) => {
   const metadata: NoteMetadata = {
     note_id: noteId,
     type: body.type,
-    title_ciphertext: "",
     path: null,
     frontmatter: {},
     structure: null,

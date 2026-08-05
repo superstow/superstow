@@ -47,7 +47,6 @@ mod tests {
             note_id: note_id.into(),
             account_id: account_id.into(),
             note_type: NoteType::capture(),
-            title_ciphertext: "encrypted_title".into(),
             path: Some(path.into()),
             frontmatter: r#"{}"#.into(),
             structure: None,

@@ -12,7 +12,6 @@ function note(
   return {
     note_id: id,
     type,
-    title_ciphertext: "",
     path: null,
     frontmatter,
     structure: null,

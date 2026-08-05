@@ -175,7 +175,6 @@ export type AgentProvenance = {
 export type NoteMetadata = {
   readonly note_id: string;
   readonly type: NoteType;
-  readonly title_ciphertext: string; // titles are encrypted too
   readonly path: string | null; // virtual path from frontmatter
   readonly frontmatter: Frontmatter; // type-specific structured fields
   /** Stable section + paragraph identity for the op-log (Slice E). */

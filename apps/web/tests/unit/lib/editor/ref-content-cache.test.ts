@@ -21,7 +21,6 @@ function makeMeta(overrides: Partial<NoteMetadata> = {}): NoteMetadata {
   return {
     note_id: "note-target",
     type: "reference",
-    title_ciphertext: "",
     path: "folder/target",
     frontmatter: {},
     structure: null,

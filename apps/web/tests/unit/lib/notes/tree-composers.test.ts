@@ -6,7 +6,6 @@ function note(partial: Partial<NoteMetadata> & { note_id: string }): NoteMetadat
   return {
     note_id: partial.note_id,
     type: partial.type ?? "capture",
-    title_ciphertext: "x",
     path: partial.path ?? null,
     frontmatter: partial.frontmatter ?? {},
     structure: partial.structure ?? null,

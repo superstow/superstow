@@ -9,7 +9,6 @@ function note(id: string, type: string, frontmatter: Frontmatter): NoteMetadata 
   return {
     note_id: id,
     type,
-    title_ciphertext: "",
     path: `${id}.md`,
     frontmatter: { type, ...frontmatter },
     structure: null,

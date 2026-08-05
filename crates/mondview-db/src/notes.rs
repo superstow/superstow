@@ -16,7 +16,6 @@ pub struct NoteRow {
     pub account_id: String,
     #[sqlx(rename = "type")]
     pub note_type: NoteType,
-    pub title_ciphertext: String,
     pub path: Option<String>,
     /// JSON `Frontmatter` map.
     pub frontmatter: String,
@@ -42,15 +41,14 @@ pub async fn insert(
 ) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO notes \
-         (note_id, account_id, type, title_ciphertext, path, frontmatter, structure, \
+         (note_id, account_id, type, path, frontmatter, structure, \
           created_at, updated_at, deleted_at, \
           origin_pairing_id, origin_model, origin_prompt_hint, origin_session_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.note_id)
     .bind(&row.account_id)
     .bind(row.note_type.as_str())
-    .bind(&row.title_ciphertext)
     .bind(&row.path)
     .bind(&row.frontmatter)
     .bind(&row.structure)
@@ -627,7 +625,6 @@ pub(crate) mod tests {
             note_id: note_id.into(),
             account_id: account_id.into(),
             note_type: NoteType::capture(),
-            title_ciphertext: "encrypted_title".into(),
             path: Some("captures/2026-05-23".into()),
             frontmatter: r#"{"captured_at":"2026-05-23"}"#.into(),
             structure: None,

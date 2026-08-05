@@ -9,7 +9,6 @@ function makeMeta(overrides: Partial<NoteMetadata> = {}): NoteMetadata {
   return {
     note_id: "composer-trashed",
     type: "composer",
-    title_ciphertext: "",
     path: null,
     frontmatter: {},
     structure: null,

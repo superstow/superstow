@@ -6,7 +6,6 @@ function makeNote(id: string, path: string | null = null): NoteMetadata {
   return {
     note_id: id,
     type: "capture",
-    title_ciphertext: "",
     path,
     frontmatter: {},
     structure: null,

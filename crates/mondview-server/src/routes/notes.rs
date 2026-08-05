@@ -44,7 +44,6 @@ fn note_metadata_from_row(row: &NoteRow) -> ApiResult<NoteMetadata> {
     Ok(NoteMetadata {
         note_id: row.note_id.clone(),
         note_type: row.note_type.clone(),
-        title_ciphertext: row.title_ciphertext.clone(),
         path: row.path.clone(),
         frontmatter,
         structure,

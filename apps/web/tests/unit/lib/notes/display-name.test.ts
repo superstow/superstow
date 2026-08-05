@@ -10,7 +10,6 @@ function makeMeta(overrides: Partial<NoteMetadata> = {}): NoteMetadata {
   return {
     note_id: "note-abcd1234",
     type: "reference",
-    title_ciphertext: "",
     path: null,
     frontmatter: {},
     structure: null,

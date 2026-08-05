@@ -8,7 +8,6 @@ function note(over: Partial<NoteMetadata>): NoteMetadata {
   return {
     note_id: "n1",
     type: "project",
-    title_ciphertext: "",
     path: "projects/alpha",
     frontmatter: {},
     structure: null,

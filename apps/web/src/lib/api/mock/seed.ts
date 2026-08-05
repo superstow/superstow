@@ -159,7 +159,6 @@ export async function seed(): Promise<void> {
       type: spec.type,
       // Title ciphertext placeholder — real envelope shape lands with the
       // editor that produces titles.
-      title_ciphertext: placeholderCiphertext(spec.title),
       path: spec.path,
       frontmatter: spec.frontmatter ?? {},
       structure: null,

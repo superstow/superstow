@@ -7,7 +7,6 @@ function note(id: string, path: string): NoteMetadata {
   return {
     note_id: id,
     type: "reference",
-    title_ciphertext: "",
     path,
     frontmatter: {},
     structure: null,
