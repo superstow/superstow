@@ -129,7 +129,14 @@ pre-commit:
       run: semgrep --jobs 1 --config p/secrets --config p/golang --error --quiet --metrics=off {staged_files}
 
 pre-push:
-  parallel: true
+  # Sequential, for the same reason pre-commit is. Run together, the Rust test
+  # binary build and the vitest workers oversubscribe every core, and the web
+  # suite slows by more than an order of magnitude (about 15 seconds alone
+  # against five and a half minutes contended). Its crypto tests do real
+  # argon2id work, so the slowdown pushes them past their per-test timeout and
+  # the push fails on tests that pass every time in isolation. One at a time is
+  # also faster in wall-clock here, because nothing is fighting for a core.
+  parallel: false
   commands:
     rust-test:
       run: cargo nextest run --workspace --no-tests=pass

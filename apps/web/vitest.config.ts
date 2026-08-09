@@ -17,5 +17,11 @@ export default defineConfig({
     globals: true,
     setupFiles: ["./tests/setup.ts"],
     include: ["tests/**/*.{test,spec}.{ts,tsx}"],
+    // The default of five seconds is a tripwire for this suite: several tests
+    // derive a content key with argon2id, which is deliberately slow, and a
+    // component test may do it more than once. On a loaded machine or a
+    // smaller CI runner those tests time out while remaining perfectly
+    // correct. The timeout is here to catch a hang, not to measure argon2id.
+    testTimeout: 20_000,
   },
 });
