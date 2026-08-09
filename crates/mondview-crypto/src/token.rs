@@ -13,7 +13,7 @@ use subtle::ConstantTimeEq;
 /// add latency with no security benefit.
 pub fn generate_pairing_bearer(pairing_id: &str) -> (String, String) {
     let secret_str = encode_bytes(32);
-    let token = format!("{}.{}", pairing_id, secret_str);
+    let token = format!("{pairing_id}.{secret_str}");
     // Hash the base32 string. The raw bytes that produced the base32 chars
     // cannot be recovered (b and b+32 map to the same character), so hashing
     // the canonical string form is the only stable representation.

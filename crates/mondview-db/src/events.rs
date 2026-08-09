@@ -151,7 +151,7 @@ mod tests {
                 "ACRN-PR",
                 "t",
                 "{}",
-                &format!("2026-05-23T00:00:{:02}Z", i),
+                &format!("2026-05-23T00:00:{i:02}Z"),
             )
             .await
             .unwrap();
@@ -173,7 +173,7 @@ mod tests {
                 "ACRN-NO",
                 "t",
                 "{}",
-                &format!("2026-05-23T00:00:{:02}Z", i),
+                &format!("2026-05-23T00:00:{i:02}Z"),
             )
             .await
             .unwrap();

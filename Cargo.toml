@@ -12,4 +12,7 @@ edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/mondview/mondview"
 authors = ["mondview contributors"]
-rust-version = "1.85"
+# Verified, not aspirational: CI builds and tests at exactly this version, so a
+# dependency that raises the floor fails there rather than silently making this
+# a false claim. Today the binding constraints are image and time, both 1.88.
+rust-version = "1.88"
