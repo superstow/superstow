@@ -3,8 +3,11 @@
 # An earlier version of this file ran every job inside a code.forgejo.org
 # container image. Two of those image tags did not exist (that registry
 # publishes oci/ci:1, :2 and :latest only), so those jobs could never start.
-# Toolchain versions now come from the repo instead: the Rust version is read
-# from rust-version in Cargo.toml, and Bun from packageManager in package.json.
+# Bun is pinned to packageManager in package.json. Rust is pinned to an explicit
+# version here rather than to rust-version in Cargo.toml: that field is the
+# minimum this workspace claims to support, and the dependency tree has since
+# moved past it (built needs 1.87, image and time need 1.88), so cargo refuses
+# to build at the claimed minimum. The pin tracks the version used day to day.
 name: ci
 
 on:
@@ -31,7 +34,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: rust toolchain
-        uses: dtolnay/rust-toolchain@1.85
+        uses: dtolnay/rust-toolchain@1.93
         with:
           components: rustfmt, clippy
 
@@ -85,7 +88,7 @@ jobs:
             dbus
 
       - name: rust toolchain
-        uses: dtolnay/rust-toolchain@1.85
+        uses: dtolnay/rust-toolchain@1.93
         with:
           targets: wasm32-unknown-unknown
           components: clippy
@@ -138,7 +141,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: rust toolchain
-        uses: dtolnay/rust-toolchain@1.85
+        uses: dtolnay/rust-toolchain@1.93
         with:
           targets: wasm32-unknown-unknown
 

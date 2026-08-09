@@ -75,7 +75,15 @@ const error = (
   return json(body, { status });
 };
 
-const ok = <T>(body: T): Response => json(body);
+// A declaration rather than an arrow like its neighbours, deliberately. The
+// Solid plugin runs this file through a babel parser with JSX enabled, and
+// there `const ok = <T>(...)` opens a JSX element, so the build dies on the
+// `>` and the whole app fails to compile on a clean checkout. Disambiguating
+// with `<T,>` does not survive, because the formatter deletes the comma. A
+// function declaration is read the same way by both.
+function ok<T>(body: T): Response {
+  return json(body);
+}
 const noContent = (): Response => new Response(null, { status: 204 });
 
 const newId = (prefix: string): string => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
