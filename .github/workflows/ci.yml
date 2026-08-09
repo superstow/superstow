@@ -1,3 +1,10 @@
+# Ported from .forgejo/workflows/ci.yml when the canonical repo moved to
+# GitHub (2026-08-09). Three deliberate differences from the Forgejo original:
+#   runs-on: docker        -> ubuntu-latest   (Forgejo label vs GitHub hosted runner)
+#   code.forgejo.org/...   -> actions/checkout@v4  (GitHub resolves bare refs)
+# The container images are left pointing at code.forgejo.org: that registry is
+# public and pullable from GitHub runners, and keeping them preserves the exact
+# toolchain versions CI was already green against.
 name: ci
 
 on:
@@ -9,12 +16,12 @@ on:
 jobs:
   rust:
     name: rust (fmt, clippy, nextest, deny)
-    runs-on: docker
+    runs-on: ubuntu-latest
     container:
       image: code.forgejo.org/oci/ci:rust-1.85
     steps:
       - name: checkout
-        uses: https://code.forgejo.org/actions/checkout@v4
+        uses: actions/checkout@v4
 
       - name: rustup components
         run: rustup component add rustfmt clippy
@@ -36,12 +43,12 @@ jobs:
 
   frontend:
     name: frontend (biome, tsc, test)
-    runs-on: docker
+    runs-on: ubuntu-latest
     container:
       image: code.forgejo.org/oci/node:20-bookworm
     steps:
       - name: checkout
-        uses: https://code.forgejo.org/actions/checkout@v4
+        uses: actions/checkout@v4
 
       # The crypto is one Rust crate compiled to wasm; the generated
       # packages/crypto-wasm/pkg is not committed, so CI builds it from source
@@ -91,12 +98,12 @@ jobs:
 
   security:
     name: security (trufflehog, semgrep)
-    runs-on: docker
+    runs-on: ubuntu-latest
     container:
       image: code.forgejo.org/oci/ci:python-3.12
     steps:
       - name: checkout
-        uses: https://code.forgejo.org/actions/checkout@v4
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 

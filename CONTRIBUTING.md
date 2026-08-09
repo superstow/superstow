@@ -2,7 +2,7 @@
 
 Thanks for considering a contribution. mondview is solo-founder maintained today, so the workflow is small and explicit.
 
-Canonical repository: [codeberg.org/mondview/mondview](https://codeberg.org/mondview/mondview).
+Canonical repository: [github.com/mondview/mondview](https://github.com/mondview/mondview).
 
 ## Before you start
 
@@ -24,7 +24,7 @@ committed, so the shipped binary is always verifiable from source — run
 and `wasm-pack`) before building or testing the web app. CI builds it the same
 way.
 
-`just check` and `just test` mirror what CI runs. If they pass locally, the Codeberg CI run will pass too.
+`just check` and `just test` mirror what CI runs. If they pass locally, the CI run will pass too.
 
 Git hooks are managed by [lefthook](https://lefthook.dev). Install once after cloning:
 
@@ -54,14 +54,14 @@ Rules: lowercase type and description, imperative mood, no period at end, keep d
 
 Commits are SSH-signed, not DCO sign-off'd. Sign with `-S` (the repo is
 configured with a signing key); do **not** use `git commit -s` — the
-`Signed-off-by` trailer is noise on a single-maintainer repo and Codeberg
+`Signed-off-by` trailer is noise on a single-maintainer repo and GitHub
 verifies authorship through the SSH signature instead.
 
 ```sh
 git commit -S -m "feat: add foo"
 ```
 
-Codeberg's branch protection enforces the signature.
+GitHub's branch protection enforces the signature.
 
 ## Licence
 

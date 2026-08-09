@@ -8,9 +8,9 @@
 #     (e.g. an encoding name that happens to end in digits before a hyphen).
 #   - vault tool name and internal project codename
 #   - personal absolute paths under the home directory
-#   - personal email-anonymiser domains (other than the published Codeberg
+#   - personal email-anonymiser domains (other than the published GitHub
 #     alias used as the commit author address — that one is canonical)
-#   - upstream account handle (the Codeberg org page is the right place for
+#   - upstream account handle (the GitHub org page is the right place for
 #     this signal; the literal string stays out of code)
 # Extend the list if a new leak class is discovered.
 #
