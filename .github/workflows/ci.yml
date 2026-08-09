@@ -1,10 +1,10 @@
-# Ported from .forgejo/workflows/ci.yml when the canonical repo moved to
-# GitHub (2026-08-09). Three deliberate differences from the Forgejo original:
-#   runs-on: docker        -> ubuntu-latest   (Forgejo label vs GitHub hosted runner)
-#   code.forgejo.org/...   -> actions/checkout@v4  (GitHub resolves bare refs)
-# The container images are left pointing at code.forgejo.org: that registry is
-# public and pullable from GitHub runners, and keeping them preserves the exact
-# toolchain versions CI was already green against.
+# Runs on GitHub's hosted runners with the standard setup actions.
+#
+# An earlier version of this file ran every job inside a code.forgejo.org
+# container image. Two of those image tags did not exist (that registry
+# publishes oci/ci:1, :2 and :latest only), so those jobs could never start.
+# Toolchain versions now come from the repo instead: the Rust version is read
+# from rust-version in Cargo.toml, and Bun from packageManager in package.json.
 name: ci
 
 on:
@@ -13,109 +13,206 @@ on:
   pull_request:
     branches: [main]
 
+# Superseded PR runs are cancelled; main is not. Cancelling on main would leave
+# the skipped commit with no verdict of its own.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   rust:
     name: rust (fmt, clippy, nextest, deny)
     runs-on: ubuntu-latest
-    container:
-      image: code.forgejo.org/oci/ci:rust-1.85
     steps:
       - name: checkout
         uses: actions/checkout@v4
 
-      - name: rustup components
-        run: rustup component add rustfmt clippy
+      - name: rust toolchain
+        uses: dtolnay/rust-toolchain@1.85
+        with:
+          components: rustfmt, clippy
 
-      - name: cargo fmt --check
-        run: cargo fmt --check
+      - name: cargo cache
+        uses: Swatinem/rust-cache@v2
 
-      - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
+      # Prebuilt binaries. Building these from source with `cargo install` cost
+      # several minutes per run and is not cached by rust-cache.
       - name: install cargo subcommands
-        run: cargo install --locked cargo-nextest cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny
+
+      # --all covers every workspace member including the desktop shell:
+      # rustfmt parses, it does not compile, so this needs no system libraries.
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+
+      # Deliberately NOT --workspace. That flag selects every member, which
+      # pulls the desktop shell and with it GTK and webkit. Default members
+      # (crates/*) keep this job headless; see scripts/headless-build-guard.sh.
+      # The desktop crate is covered by the `desktop` job below.
+      - name: cargo clippy
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: cargo nextest
-        run: cargo nextest run --workspace
+        run: cargo nextest run --no-tests=pass
 
       - name: cargo deny check
         run: cargo deny check
 
-  frontend:
-    name: frontend (biome, tsc, test)
+  desktop:
+    name: desktop (clippy, test)
     runs-on: ubuntu-latest
-    container:
-      image: code.forgejo.org/oci/node:20-bookworm
     steps:
       - name: checkout
         uses: actions/checkout@v4
 
-      # The crypto is one Rust crate compiled to wasm; the generated
-      # packages/crypto-wasm/pkg is not committed, so CI builds it from source
-      # (this also proves the wasm the app ships is exactly what the source
-      # produces). Pinned wasm-bindgen via wasm-pack keeps the output stable.
-      - name: install rust + wasm-pack
+      # The one job that is allowed to need a GUI stack. Tauri v2 links against
+      # webkit2gtk 4.1; the rest come with it.
+      - name: gui system libraries
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --target wasm32-unknown-unknown  # leak-guard: allow
-          curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            dbus
 
+      - name: rust toolchain
+        uses: dtolnay/rust-toolchain@1.85
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+
+      - name: cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: install wasm-pack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack,cargo-nextest
+
+      - name: install bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
+
+      # tauri.conf.json points frontendDist at apps/web/.output/public, and
+      # tauri's codegen embeds that directory at compile time. It must exist
+      # before the desktop crate will build at all, so the web app is built
+      # here first — and the web app needs the crypto wasm.
       - name: build crypto wasm
         run: |
-          . "$HOME/.cargo/env"
           wasm-pack build crates/mondview-crypto-wasm \
             --target bundler \
             --out-dir "$(pwd)/packages/crypto-wasm/pkg" \
             --out-name mondview_crypto \
             --no-pack
 
+      - name: bun install
+        run: bun install --frozen-lockfile
+
+      - name: build web dist
+        run: bun run --cwd apps/web build
+
+      - name: cargo clippy (desktop)
+        run: cargo clippy -p mondview-desktop --all-targets -- -D warnings
+
+      # dbus-run-session gives the keyring crate a session bus to talk to.
+      # Without one, anything touching the OS keychain fails on a headless
+      # runner for reasons unrelated to the code under test.
+      - name: cargo nextest (desktop)
+        run: dbus-run-session -- cargo nextest run -p mondview-desktop --no-tests=pass
+
+  frontend:
+    name: frontend (biome, tsc, test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: rust toolchain
+        uses: dtolnay/rust-toolchain@1.85
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: install wasm-pack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+
       - name: install bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
+
+      # The crypto is one Rust crate compiled to wasm; the generated
+      # packages/crypto-wasm/pkg is not committed, so CI builds it from source
+      # (this also proves the wasm the app ships is exactly what the source
+      # produces). Pinned wasm-bindgen via wasm-pack keeps the output stable.
+      - name: build crypto wasm
         run: |
-          curl -fsSL https://bun.com/install | bash
-          echo "$HOME/.bun/bin" >> $GITHUB_PATH
+          wasm-pack build crates/mondview-crypto-wasm \
+            --target bundler \
+            --out-dir "$(pwd)/packages/crypto-wasm/pkg" \
+            --out-name mondview_crypto \
+            --no-pack
 
       - name: bun install
-        run: $HOME/.bun/bin/bun install --frozen-lockfile
+        run: bun install --frozen-lockfile
 
       - name: biome ci
-        run: $HOME/.bun/bin/bun run biome ci .
+        run: bun run biome ci .
 
       - name: tsc
-        run: |
-          if [ -f apps/web/tsconfig.json ]; then
-            $HOME/.bun/bin/bun run tsc --noEmit -p apps/web
-          else
-            echo "apps/web/tsconfig.json absent — skipping tsc"
-          fi
+        run: bun run --cwd apps/web typecheck
 
-      - name: bun test
-        run: |
-          if [ -f apps/web/package.json ]; then
-            $HOME/.bun/bin/bun test
-          else
-            echo "apps/web not scaffolded — skipping bun test"
-          fi
+      # `bun run test` (vitest), not bare `bun test`. Bun's built-in runner
+      # does not know Solid's JSX transform and tries to load
+      # react/jsx-dev-runtime.
+      - name: vitest
+        run: bun run --cwd apps/web test
 
   security:
     name: security (trufflehog, semgrep)
     runs-on: ubuntu-latest
-    container:
-      image: code.forgejo.org/oci/ci:python-3.12
     steps:
       - name: checkout
         uses: actions/checkout@v4
         with:
+          # trufflehog scans history, not just the checked-out tree.
           fetch-depth: 0
 
       - name: install trufflehog
         run: |
-          curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh | sh -s -- -b /usr/local/bin
+          curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh \
+            | sh -s -- -b /usr/local/bin
 
       - name: trufflehog scan
         run: trufflehog git file://. --only-verified --fail
 
       - name: install semgrep
-        run: python3 -m pip install --quiet semgrep
+        run: pipx install semgrep
 
-      - name: semgrep scan
-        run: semgrep --config auto --error --quiet .
+      # Pinned rule packs, not `--config auto`. auto resolves a ruleset from
+      # semgrep.dev at run time, so an upstream rule change turns main red with
+      # no commit from us. The packs mirror lefthook.yml and are split by
+      # language for the same reason: loading every pack at once made
+      # semgrep-core's rule prefilter OOM (a make_prefilter crash, exit 2).
+      - name: semgrep (js/ts)
+        run: semgrep --jobs 1 --config p/secrets --config p/javascript --config p/typescript --error --quiet --metrics=off .
+
+      - name: semgrep (rust)
+        run: semgrep --jobs 1 --config p/secrets --config p/rust --error --quiet --metrics=off .
+
+      - name: semgrep (python)
+        run: semgrep --jobs 1 --config p/secrets --config p/python --error --quiet --metrics=off .

@@ -7,7 +7,7 @@
   "license": "AGPL-3.0-or-later",
   "repository": {
     "type": "git",
-    "url": "https://codeberg.org/mondview/mondview"
+    "url": "https://github.com/mondview/mondview"
   },
   "main": "pkg/mondview_crypto.js",
   "types": "pkg/mondview_crypto.d.ts",
