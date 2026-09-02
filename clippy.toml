@@ -1,1 +1,6 @@
-msrv = "1.85"
+# No `msrv` here on purpose. Clippy falls back to `rust-version` in the
+# workspace manifest, which is the single place the minimum is declared and the
+# version CI builds at. Repeating it here means one of the two is wrong the
+# moment the other moves, and the copy that wins is the silent one: clippy
+# prefers this file, so it would keep linting against a version nothing else
+# uses while warning about the mismatch on every run.
