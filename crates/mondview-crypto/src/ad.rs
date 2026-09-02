@@ -7,6 +7,7 @@ const TAG_PROPOSAL: u8 = 0x04;
 const TAG_MCP_WRAPPED: u8 = 0x05;
 const TAG_EMBEDDING: u8 = 0x06;
 const TAG_WORKING_COPY: u8 = 0x07;
+const TAG_SHARED_KEY_WRAP: u8 = 0x08;
 
 /// AD for a note snapshot.
 ///
@@ -138,6 +139,39 @@ pub fn ad_for_mcp_wrapped_key(account_id: &str) -> Vec<u8> {
     out
 }
 
+/// AD for a pairing's wrapped **shared** key.
+///
+/// Encoding: `UTF-8(account_id) ‖ 0x08`
+///
+/// Single-field encoding — no collision risk.
+///
+/// # Why this is not `ad_for_mcp_wrapped_key`
+///
+/// Both wrap a key for a pairing, and until this existed both used the same AD.
+/// That made them substitutable: a blob wrapping the content key and a blob
+/// wrapping the shared key authenticated under identical associated data, so
+/// nothing in the ciphertext said *which key was inside*, and a confusion
+/// between them — a provisioning mistake, a swapped row — was invisible to the
+/// crypto. A relay pairing could have been handed the vault key and the
+/// Poly1305 check would have passed.
+///
+/// The separation is a distinct tag rather than a purpose string appended to the
+/// existing one. The constructors in this module are delimiter-free (see
+/// [`ad_for_snapshot`]), so adding a variable-length field is precisely what
+/// must not happen here; a tag costs one byte, needs no reasoning about where
+/// one field ends, and is covered by `every_domain_tag_is_distinct` for free.
+///
+/// > **Not yet bound: the shared key's version.** Rotation is a label bump
+/// > (`mondview:shared-key:v1` to `:v2`), and this AD does not record which one
+/// > a wrap was made under. That binding belongs with the storage that records
+/// > it, so it is deliberately absent rather than guessed at now.
+pub fn ad_for_shared_key_wrap(account_id: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(account_id.len() + 1);
+    out.extend_from_slice(account_id.as_bytes());
+    out.push(TAG_SHARED_KEY_WRAP);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +211,7 @@ mod tests {
             TAG_MCP_WRAPPED,
             TAG_EMBEDDING,
             TAG_WORKING_COPY,
+            TAG_SHARED_KEY_WRAP,
         ];
         let mut seen = tags.to_vec();
         seen.sort_unstable();
@@ -207,6 +242,84 @@ mod tests {
         let a = ad_for_embedding("note_Abge-small", "en-v1.5");
         let b = ad_for_embedding("note_A", "bge-small-en-v1.5");
         assert_ne!(a, b, "null separator prevents delimiter-free collision");
+    }
+
+    #[test]
+    fn shared_key_wrap_ad_layout() {
+        let ad = ad_for_shared_key_wrap("ACRN-0001");
+        assert_eq!(ad, b"ACRN-0001\x08".as_ref());
+    }
+
+    /// The substitution the tag exists to stop.
+    ///
+    /// A pairing is handed one wrapped key. Before the shared-key tag, a wrap of
+    /// the *content* key and a wrap of the *shared* key were sealed under
+    /// identical associated data for the same account, so swapping one for the
+    /// other authenticated cleanly and a relay pairing could be handed the vault
+    /// key. Both directions are asserted: neither blob may open in the other's
+    /// context.
+    ///
+    /// Deleting `TAG_SHARED_KEY_WRAP`'s distinctness — making
+    /// `ad_for_shared_key_wrap` return the same bytes as
+    /// `ad_for_mcp_wrapped_key` — must fail this test.
+    #[test]
+    fn a_content_key_wrap_cannot_be_opened_as_a_shared_key_wrap() {
+        use crate::envelope::{decrypt_envelope, encrypt_envelope, EnvelopeError};
+
+        let account = "ACRN-A3F2-7B7C-4D6E-2F2C";
+        let pairing_key = [0x11u8; 32];
+        let vault_key = b"the content key, wrapped for MCP";
+
+        let wrapped_content =
+            encrypt_envelope(vault_key, &pairing_key, &ad_for_mcp_wrapped_key(account)).unwrap();
+        let wrapped_shared = encrypt_envelope(
+            b"the derived shared key",
+            &pairing_key,
+            &ad_for_shared_key_wrap(account),
+        )
+        .unwrap();
+
+        // Each opens in its own context, so the test cannot pass by both simply
+        // being undecryptable.
+        assert_eq!(
+            decrypt_envelope(
+                &wrapped_content,
+                &pairing_key,
+                &ad_for_mcp_wrapped_key(account)
+            )
+            .unwrap(),
+            vault_key
+        );
+        assert!(decrypt_envelope(
+            &wrapped_shared,
+            &pairing_key,
+            &ad_for_shared_key_wrap(account)
+        )
+        .is_ok());
+
+        // The substitution itself.
+        assert!(
+            matches!(
+                decrypt_envelope(
+                    &wrapped_content,
+                    &pairing_key,
+                    &ad_for_shared_key_wrap(account)
+                ),
+                Err(EnvelopeError::AdMismatch | EnvelopeError::DecryptionFailed)
+            ),
+            "a content-key wrap must not open as a shared-key wrap"
+        );
+        assert!(
+            matches!(
+                decrypt_envelope(
+                    &wrapped_shared,
+                    &pairing_key,
+                    &ad_for_mcp_wrapped_key(account)
+                ),
+                Err(EnvelopeError::AdMismatch | EnvelopeError::DecryptionFailed)
+            ),
+            "a shared-key wrap must not open as a content-key wrap"
+        );
     }
 
     #[test]

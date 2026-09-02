@@ -159,11 +159,12 @@ function isEnvelopeErrorCode(value: string): value is EnvelopeErrorCode {
  */
 const TAG_SNAPSHOT = 0x01;
 export const TAG_OP = 0x02;
-// TAG_EMBEDDING     = 0x03;  wired with the embeddings surface
+// TAG_KEY_WRAP      = 0x03;  the account's wrapped content key; sealed in Rust
 export const TAG_PROPOSAL = 0x04;
 export const TAG_MCP_WRAPPED = 0x05;
-// TAG_ACCOUNT       = 0x06;  wired when account-level secrets land
+// TAG_EMBEDDING     = 0x06;  embedding vectors; sealed server-side
 export const TAG_WORKING_COPY = 0x07;
+// TAG_SHARED_KEY_WRAP = 0x08;  a pairing's wrapped shared key; sealed in Rust
 
 /**
  * AD for a note snapshot. Binds the ciphertext to (note_id, head_op_id)
