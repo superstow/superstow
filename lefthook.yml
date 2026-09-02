@@ -72,9 +72,23 @@ pre-commit:
       glob: "*.rs"
       run: cargo fmt --check -- {staged_files}
 
+    # Default members only, matching the headless CI job. `--workspace` would
+    # pull in the desktop shell and, through it, GTK and webkit -- which is the
+    # very thing headless-build-guard below exists to keep out of a plain
+    # build, and which made a missing system library able to block a commit
+    # touching nothing but a crate.
     rust-clippy:
       glob: "*.rs"
-      run: cargo clippy --workspace --all-targets -- -D warnings
+      run: cargo clippy --all-targets -- -D warnings
+
+    # The desktop shell is not a default member, so it needs its own
+    # invocation. Scoped to its own sources deliberately: a contributor without
+    # GTK can still work on the crates. The gap that leaves -- a crate change
+    # that breaks desktop clippy without touching apps/desktop -- is caught by
+    # the desktop CI job on push rather than here.
+    rust-clippy-desktop:
+      glob: "apps/desktop/**/*.rs"
+      run: cargo clippy -p mondview-desktop --all-targets -- -D warnings
 
     # Keeps the desktop shell (and any GUI dependency) out of the default
     # workspace build, so headless builds never need GTK/webkit.
