@@ -61,7 +61,7 @@ verifies authorship through the SSH signature instead.
 git commit -S -m "feat: add foo"
 ```
 
-GitHub's branch protection enforces the signature.
+Unsigned commits are rejected on review, so set `commit.gpgsign` locally and let every commit sign itself rather than remembering the flag each time.
 
 ## Licence
 
