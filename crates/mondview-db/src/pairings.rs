@@ -18,6 +18,8 @@ pub struct PairingRow {
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
+    /// When the bearer stops being accepted. `None` never expires.
+    pub expires_at: Option<String>,
     /// Per-pairing rate limits (tunable in Settings). `None` reads back as the
     /// DB default (60/min, 240/hr); the limiter/budget apply that fallback.
     pub rate_limit_per_minute: Option<i64>,
@@ -50,8 +52,8 @@ pub async fn insert(pool: &DbPool, row: &PairingRow) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO mcp_pairings \
          (pairing_id, account_id, label, wrapped_content_key, pairing_key, \
-          bearer_token_hash, created_at, last_used_at, revoked_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          bearer_token_hash, created_at, last_used_at, revoked_at, expires_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.pairing_id)
     .bind(&row.account_id)
@@ -62,9 +64,40 @@ pub async fn insert(pool: &DbPool, row: &PairingRow) -> Result<(), DbError> {
     .bind(&row.created_at)
     .bind(&row.last_used_at)
     .bind(&row.revoked_at)
+    .bind(&row.expires_at)
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Replace a pairing's bearer hash and expiry, keeping everything else.
+///
+/// This is a rotation, not a new pairing. The row keeps its id, its label, its
+/// limits and — the part that matters — its wrapped key material, so an agent's
+/// configuration needs one field changed rather than a fresh pairing set up
+/// from scratch. A rotation that forced a new pairing would be a rotation
+/// nobody performs.
+///
+/// Refuses a revoked pairing: re-minting one would quietly resurrect access the
+/// user had deliberately ended.
+pub async fn remint(
+    pool: &DbPool,
+    pairing_id: &str,
+    account_id: &str,
+    bearer_token_hash: &str,
+    expires_at: Option<&str>,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE mcp_pairings SET bearer_token_hash = ?, expires_at = ? \
+         WHERE pairing_id = ? AND account_id = ? AND revoked_at IS NULL",
+    )
+    .bind(bearer_token_hash)
+    .bind(expires_at)
+    .bind(pairing_id)
+    .bind(account_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
 }
 
 pub async fn get_by_id(
@@ -161,6 +194,7 @@ pub(crate) mod tests {
             created_at: "2026-05-23T00:00:00Z".into(),
             last_used_at: None,
             revoked_at: None,
+            expires_at: None,
             rate_limit_per_minute: None,
             auto_accept_hourly_cap: None,
         }

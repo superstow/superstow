@@ -3121,6 +3121,7 @@ dependencies = [
  "mondview-mcp",
  "mondview-server",
  "serde_json",
+ "sqlx",
  "tokio",
  "tower",
 ]

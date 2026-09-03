@@ -1,0 +1,18 @@
+-- When a pairing's bearer stops working.
+--
+-- A pairing bearer is a long-lived credential that lives in an agent client's
+-- config file in plaintext, because that is how those clients are configured.
+-- While the endpoint was loopback-only that was bounded by the machine: a
+-- leaked bearer was useful only to something already running on it. An
+-- always-on relay removes that bound, and a credential with no expiry is then
+-- one that works forever from anywhere.
+--
+-- NULL means it never expires, which is what every existing pairing gets. The
+-- column adds a ceiling; it does not impose one retroactively.
+--
+-- The failure mode is the recoverable one, which is why an expiry is worth
+-- having at all: an expired pairing means an agent stops working, which is
+-- noticed immediately and fixed by re-minting from the app. The alternative --
+-- a credential that never stops working -- fails silently and in the direction
+-- nobody notices.
+ALTER TABLE mcp_pairings ADD COLUMN expires_at TEXT;

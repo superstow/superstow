@@ -346,6 +346,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
         contentKey.fill(0);
       }
     },
+    remint: api.pairings.remint,
   } satisfies Transport["pairings"];
 
   return {

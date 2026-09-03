@@ -174,6 +174,11 @@ pub struct PairingCreateInput {
     pub label: String,
     pub wrapped_content_key: String,
     pub pairing_key: String,
+    /// How long the bearer stays valid. `None` never expires, which is what a
+    /// caller written before expiry existed sends, so the old behaviour is what
+    /// omitting the field gets.
+    #[serde(default)]
+    pub ttl_days: Option<i64>,
 }
 
 /// Composed, AND-ed filters for [`crate::Engine::query_notes`] — the engine's

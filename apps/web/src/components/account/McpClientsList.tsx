@@ -5,6 +5,8 @@ import type { McpPairing } from "@/lib/api/types";
 import { relativeTime } from "@/lib/format/datetime";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { AddPairingModal } from "./AddPairingModal";
+import { describeExpiry, hasExpired } from "./pairing-ttl";
+import { RemintPairingModal } from "./RemintPairingModal";
 
 type Props = {
   accountId: string;
@@ -18,6 +20,7 @@ export function McpClientsList(props: Props) {
   const [pendingId, setPendingId] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [addOpen, setAddOpen] = createSignal(false);
+  const [remint, setRemint] = createSignal<McpPairing | null>(null);
   let disarmTimer: ReturnType<typeof setTimeout> | null = null;
 
   function arm(pairingId: string) {
@@ -88,7 +91,7 @@ export function McpClientsList(props: Props) {
               <ul class="flex flex-col list-none pl-0">
                 <For each={activePairings()}>
                   {(pairing) => (
-                    <li class="flex items-center justify-between gap-4 py-3 border-b border-hairline-3 last:border-b-0">
+                    <li class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-3 border-b border-hairline-3 last:border-b-0">
                       <div class="flex flex-col gap-1 min-w-0">
                         <span class="font-sans text-ui text-fg truncate">{pairing.label}</span>
                         <span class="font-sans text-caption text-fg-tertiary">
@@ -99,8 +102,26 @@ export function McpClientsList(props: Props) {
                             Last used {relativeTime(pairing.last_used_at as string)}
                           </Show>
                         </span>
+                        <span
+                          class="font-sans text-caption"
+                          classList={{
+                            "text-warning": hasExpired(pairing.expires_at),
+                            "text-fg-tertiary": !hasExpired(pairing.expires_at),
+                          }}
+                        >
+                          {describeExpiry(pairing.expires_at)}
+                          {hasExpired(pairing.expires_at) ? " — re-mint to restore access" : ""}
+                        </span>
                         <PairingLimits pairing={pairing} onSaved={() => void refetch()} />
                       </div>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={pendingId() === pairing.pairing_id}
+                        onClick={() => setRemint(pairing)}
+                      >
+                        Re-mint
+                      </Button>
                       <Button
                         variant={armedId() === pairing.pairing_id ? "danger" : "secondary"}
                         size="sm"
@@ -133,6 +154,11 @@ export function McpClientsList(props: Props) {
         accountId={props.accountId}
         onClose={() => setAddOpen(false)}
         onCreated={() => void refetch()}
+      />
+      <RemintPairingModal
+        pairing={remint()}
+        onClose={() => setRemint(null)}
+        onReminted={() => void refetch()}
       />
     </>
   );

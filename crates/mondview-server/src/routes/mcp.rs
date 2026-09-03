@@ -11,7 +11,7 @@ use mondview_engine::PairingCreateInput;
 use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
-use crate::wire::{McpPairing, PairingCreateRequest, PairingCreateResponse};
+use crate::wire::{McpPairing, PairingCreateRequest, PairingCreateResponse, PairingRemintRequest};
 
 fn pairing_from_row(row: &PairingRow) -> McpPairing {
     McpPairing {
@@ -20,6 +20,7 @@ fn pairing_from_row(row: &PairingRow) -> McpPairing {
         created_at: row.created_at.clone(),
         last_used_at: row.last_used_at.clone(),
         revoked_at: row.revoked_at.clone(),
+        expires_at: row.expires_at.clone(),
         rate_limit_per_minute: row.rate_limit_per_minute.unwrap_or(60),
         auto_accept_hourly_cap: row.auto_accept_hourly_cap.unwrap_or(240),
     }
@@ -57,10 +58,28 @@ pub async fn create(
                 label: req.label,
                 wrapped_content_key: req.wrapped_content_key,
                 pairing_key: req.pairing_key,
+                ttl_days: req.ttl_days,
             },
         )
         .await?;
 
+    Ok(Json(PairingCreateResponse {
+        pairing: pairing_from_row(&row),
+        bearer_token,
+    }))
+}
+
+/// Rotate a pairing's bearer, returning the new one exactly once.
+pub async fn remint(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(pairing_id): Path<String>,
+    Json(req): Json<PairingRemintRequest>,
+) -> ApiResult<Json<PairingCreateResponse>> {
+    let (row, bearer_token) = state
+        .engine
+        .remint_pairing(&ctx.account_id, &pairing_id, req.ttl_days)
+        .await?;
     Ok(Json(PairingCreateResponse {
         pairing: pairing_from_row(&row),
         bearer_token,

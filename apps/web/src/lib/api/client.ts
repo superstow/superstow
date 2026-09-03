@@ -248,6 +248,16 @@ export function createApiClient(config: ApiClientConfig) {
       create: (body: PairingCreateRequest) =>
         request<PairingCreateResponse>("POST", "/mcp/pairings", body),
       revoke: (pairingId: string) => request<void>("DELETE", `/mcp/pairings/${pairingId}`),
+      /**
+       * Rotate a pairing's bearer. The pairing keeps its id, label, limits and
+       * key material, so an agent's configuration needs one field changed —
+       * which is the point: a rotation expensive enough to put off is one
+       * nobody performs.
+       */
+      remint: (pairingId: string, ttlDays: number | null) =>
+        request<PairingCreateResponse>("POST", `/mcp/pairings/${pairingId}/remint`, {
+          ttl_days: ttlDays,
+        }),
       setLimits: (pairingId: string, body: PairingLimitsRequest) =>
         request<McpPairing>("PATCH", `/mcp/pairings/${pairingId}`, body),
     },

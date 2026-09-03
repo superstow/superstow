@@ -456,8 +456,26 @@ async fn purge_folder(
 async fn create_pairing(
     state: State<'_, AppState>,
     label: String,
+    ttl_days: Option<i64>,
 ) -> Result<trust_cmds::PairingCreated, CommandError> {
-    trust_cmds::create_pairing(&state.engine, &state.keys, &state.account()?, &label).await
+    trust_cmds::create_pairing(
+        &state.engine,
+        &state.keys,
+        &state.account()?,
+        &label,
+        ttl_days,
+    )
+    .await
+}
+
+/// Rotate a pairing's bearer without disturbing the pairing.
+#[tauri::command]
+async fn remint_pairing(
+    state: State<'_, AppState>,
+    pairing_id: String,
+    ttl_days: Option<i64>,
+) -> Result<trust_cmds::PairingCreated, CommandError> {
+    trust_cmds::remint_pairing(&state.engine, &state.account()?, &pairing_id, ttl_days).await
 }
 
 #[tauri::command]
@@ -690,6 +708,7 @@ fn main() {
         load_draft,
         delete_draft,
         create_pairing,
+        remint_pairing,
         revoke_pairing,
         mcp_endpoint,
         list_proposals,
@@ -739,6 +758,7 @@ fn main() {
         load_draft,
         delete_draft,
         create_pairing,
+        remint_pairing,
         revoke_pairing,
         mcp_endpoint,
         list_proposals,

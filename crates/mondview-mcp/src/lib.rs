@@ -310,6 +310,24 @@ async fn authenticate(
         return Err((-32001, "authentication failed"));
     }
 
+    // Checked *after* the bearer verifies, and answered plainly rather than with
+    // the uniform failure used above.
+    //
+    // Both halves of that are deliberate. Only a caller who already holds the
+    // correct secret reaches this line, so naming the reason tells them nothing
+    // they could not already establish. And an agent that reports "this
+    // credential expired" sends its user to the one action that fixes it, where
+    // a generic refusal sends them looking for a bug. A rotation nobody can
+    // diagnose is a rotation nobody performs.
+    if let Some(expires_at) = row.expires_at.as_deref() {
+        if is_expired(expires_at) {
+            return Err((
+                -32001,
+                "this pairing has expired; re-mint it from the mondview app",
+            ));
+        }
+    }
+
     // The pairing key and the unwrapped content key are both secrets, and both
     // exist here only to produce the third. Wrapping each means none of them
     // outlives this function in freed memory.
@@ -400,6 +418,19 @@ async fn mcp_handler(
         }
     }
     (StatusCode::OK, out, Json(response))
+}
+
+/// Whether an RFC3339 expiry has passed.
+///
+/// An unparseable timestamp counts as expired. The column is written only by
+/// the engine, so a value that cannot be read is a corrupted row rather than an
+/// old format, and the safe reading of "I cannot tell when this stops working"
+/// is that it already has.
+fn is_expired(expires_at: &str) -> bool {
+    match time::OffsetDateTime::parse(expires_at, &time::format_description::well_known::Rfc3339) {
+        Ok(at) => at <= time::OffsetDateTime::now_utc(),
+        Err(_) => true,
+    }
 }
 
 async fn dispatch(

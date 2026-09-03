@@ -318,6 +318,49 @@ check(
   `${before} -> ${after.length}`,
 );
 
+// A bearer lives in the client's config file in plaintext, so it needs a way to
+// stop working and a way to be replaced. Both are driven here because the unit
+// tests either assert Rust values or stub the command: only this reaches the
+// real engine through the real command and then tries the real endpoint.
+const listed =
+  await invoke<Array<{ pairing_id: string; expires_at: string | null }>>("list_pairings");
+const minted = listed.find((p) => paired.bearer_token.startsWith(`${p.pairing_id}.`));
+check(
+  "a minted pairing carries an expiry by default",
+  !!minted && typeof minted.expires_at === "string",
+  JSON.stringify(minted?.expires_at),
+);
+
+const rotated = await invoke<{ bearer_token: string }>("remint_pairing", {
+  pairingId: minted?.pairing_id,
+  ttlDays: 30,
+});
+check(
+  "re-minting returns a different bearer",
+  !!rotated.bearer_token && rotated.bearer_token !== paired.bearer_token,
+  "(rotated)",
+);
+
+const withOld = await rpc(
+  { jsonrpc: "2.0", id: 5, method: "tools/list", params: {} },
+  paired.bearer_token,
+);
+check(
+  "the old bearer stops working the moment it is rotated",
+  !!withOld.error,
+  JSON.stringify(withOld).slice(0, 120),
+);
+
+const withNew = await rpc(
+  { jsonrpc: "2.0", id: 6, method: "tools/list", params: {} },
+  rotated.bearer_token,
+);
+check(
+  "the new bearer reaches the same vault",
+  !withNew.error && !!withNew.result,
+  JSON.stringify(withNew).slice(0, 120),
+);
+
 /* ── drafts survive at rest ─────────────────────────────────────────────── */
 console.log("\ndrafts");
 

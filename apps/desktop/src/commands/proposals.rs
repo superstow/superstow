@@ -370,6 +370,7 @@ pub async fn seed_proposal(
                         label: "local development".into(),
                         wrapped_content_key: "dev".into(),
                         pairing_key: "dev".into(),
+                        ttl_days: None,
                     },
                 )
                 .await?
@@ -431,6 +432,7 @@ mod tests {
                     label: "test".into(),
                     wrapped_content_key: "x".into(),
                     pairing_key: "y".into(),
+                    ttl_days: None,
                 },
             )
             .await

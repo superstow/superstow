@@ -102,6 +102,7 @@ impl TestApp {
                 created_at: "2026-05-23T00:00:00Z".to_string(),
                 last_used_at: None,
                 revoked_at: None,
+                expires_at: None,
                 rate_limit_per_minute: None,
                 auto_accept_hourly_cap: None,
             },

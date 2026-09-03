@@ -658,6 +658,7 @@ const handlePairingCreate = withAuth(async (_session, req) => {
     created_at: createdAt,
     last_used_at: null,
     revoked_at: null,
+    expires_at: expiryFromTtl(body.ttl_days ?? null),
     rate_limit_per_minute: 60,
     auto_accept_hourly_cap: 240,
     bearer_token: token,
@@ -668,6 +669,38 @@ const handlePairingCreate = withAuth(async (_session, req) => {
 
   const { bearer_token: _t, wrapped_content_key: _w, pairing_key: _p, ...pairing } = pairingRecord;
   const response: PairingCreateResponse = { pairing, bearer_token: token };
+  return ok(response);
+});
+
+/**
+ * `now + ttl` in RFC3339, mirroring the engine. `null` never expires.
+ *
+ * The mock computes this rather than echoing a server value because there is no
+ * server: an interface that shows the expiry it will actually get has to get it
+ * from somewhere in dev too.
+ */
+const expiryFromTtl = (ttlDays: number | null): string | null =>
+  ttlDays === null ? null : new Date(Date.now() + ttlDays * 86_400_000).toISOString();
+
+/**
+ * Rotate a pairing's bearer, keeping the pairing. Refuses a revoked one: a
+ * re-mint there would resurrect access the user deliberately ended.
+ */
+const handlePairingRemint = withAuth(async (_session, req, pairingId: string) => {
+  const pairing = store.pairings.get(pairingId);
+  if (!pairing || pairing.revoked_at !== null) {
+    return error(404, "not_found", "pairing not found");
+  }
+  const body = (await req.json()) as { ttl_days?: number | null };
+  const token = `mcp-tok-${pairingId}-${Math.random().toString(36).slice(2, 10)}`;
+  const updated = {
+    ...pairing,
+    bearer_token: token,
+    expires_at: expiryFromTtl(body.ttl_days ?? null),
+  };
+  store.pairings.set(pairingId, updated);
+  const { bearer_token: _t, wrapped_content_key: _w, pairing_key: _p, ...view } = updated;
+  const response: PairingCreateResponse = { pairing: view, bearer_token: token };
   return ok(response);
 });
 
@@ -1104,6 +1137,11 @@ const routes: Route[] = [
     method: "PATCH",
     pattern: /^\/api\/v1\/mcp\/pairings\/([^/]+)$/,
     handle: (req, m) => handlePairingSetLimits(req, m[1] ?? ""),
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/mcp\/pairings\/([^/]+)\/remint$/,
+    handle: (req, m) => handlePairingRemint(req, m[1] ?? ""),
   },
   {
     method: "GET",

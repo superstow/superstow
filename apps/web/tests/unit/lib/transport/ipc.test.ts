@@ -253,10 +253,35 @@ describe("IpcTransport", () => {
       label: "my laptop",
       wrapped_content_key: "ignored",
       pairing_key: "ignored",
+      ttl_days: 90,
     } as never);
 
-    expect(invoke).toHaveBeenCalledWith("create_pairing", { label: "my laptop" });
+    // The label and the expiry cross; the escrow material does not.
+    expect(invoke).toHaveBeenCalledWith("create_pairing", { label: "my laptop", ttlDays: 90 });
     expect(created.bearer_token).toBe("prg_1.secret");
+  });
+
+  /**
+   * A caller that says nothing about expiry gets a bearer that never expires,
+   * which is what every caller written before expiry existed sends.
+   */
+  it("mints a never-expiring pairing when no ttl is given", async () => {
+    invoke.mockResolvedValue({ pairing: { pairing_id: "prg_2" }, bearer_token: "prg_2.secret" });
+    const t = createIpcTransport();
+
+    await t.pairings.create({ label: "no ttl" } as never);
+
+    expect(invoke).toHaveBeenCalledWith("create_pairing", { label: "no ttl", ttlDays: null });
+  });
+
+  it("re-mints a pairing without disturbing it", async () => {
+    invoke.mockResolvedValue({ pairing: { pairing_id: "prg_1" }, bearer_token: "prg_1.rotated" });
+    const t = createIpcTransport();
+
+    const rotated = await t.pairings.remint("prg_1", 30);
+
+    expect(invoke).toHaveBeenCalledWith("remint_pairing", { pairingId: "prg_1", ttlDays: 30 });
+    expect(rotated.bearer_token).toBe("prg_1.rotated");
   });
 
   it("revokes a pairing so a leaked bearer stops working", async () => {

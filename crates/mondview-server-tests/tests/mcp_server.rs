@@ -2317,3 +2317,142 @@ async fn ref_validation_does_not_reveal_notes_the_agent_cannot_see() {
         .iter()
         .any(|i| i["key"] == "project" && i["kind"] == "unknown_ref"));
 }
+
+// ─── pairing expiry and rotation ─────────────────────────────────────────────
+//
+// A pairing bearer lives in an agent client's config file in plaintext, because
+// that is how those clients are configured. While the endpoint was loopback
+// only, a leak was bounded by the machine. A relay removes that bound, so the
+// credential needs a way to stop working and a way to be replaced.
+
+/// The bearer is refused once its expiry has passed, and the refusal says so.
+///
+/// Naming the reason is deliberate. Only a caller holding the correct secret
+/// reaches that branch, so it discloses nothing, and an agent that can report
+/// "this credential expired" sends its user to the one action that fixes it.
+#[tokio::test]
+async fn an_expired_pairing_is_refused_and_says_why() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x81u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+
+    // Works before it expires.
+    let (_, ok) = ctx
+        .send_mcp(jrpc(60, "tools/list", json!({})), Some(&bearer))
+        .await;
+    assert!(ok["error"].is_null());
+
+    let pairing_id = bearer.split('.').next().unwrap().to_string();
+    sqlx::query("UPDATE mcp_pairings SET expires_at = ? WHERE pairing_id = ?")
+        .bind("2020-01-01T00:00:00Z")
+        .bind(&pairing_id)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+
+    let (_, body) = ctx
+        .send_mcp(jrpc(61, "tools/list", json!({})), Some(&bearer))
+        .await;
+    assert_eq!(body["error"]["code"], -32001);
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("expired"),
+        "an agent has to be able to tell its user what to do: {}",
+        body["error"]["message"]
+    );
+}
+
+/// An unparseable expiry counts as expired. The column is written only by the
+/// engine, so a value that cannot be read is a corrupted row, and the safe
+/// reading of "I cannot tell when this stops working" is that it already has.
+#[tokio::test]
+async fn an_unreadable_expiry_is_treated_as_expired() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x82u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let pairing_id = bearer.split('.').next().unwrap().to_string();
+
+    sqlx::query("UPDATE mcp_pairings SET expires_at = ? WHERE pairing_id = ?")
+        .bind("not a timestamp")
+        .bind(&pairing_id)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+
+    let (_, body) = ctx
+        .send_mcp(jrpc(62, "tools/list", json!({})), Some(&bearer))
+        .await;
+    assert_eq!(body["error"]["code"], -32001);
+}
+
+/// Rotation, end to end: the old bearer stops working the instant the new one
+/// exists, and the pairing itself survives so the agent needs one field changed.
+#[tokio::test]
+async fn re_minting_replaces_the_bearer_without_disturbing_the_pairing() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x83u8; 32];
+    let old = ctx.create_pairing(&account_id, &session, &key).await;
+    let pairing_id = old.split('.').next().unwrap().to_string();
+
+    let (status, body) = ctx
+        .send_http(
+            Method::POST,
+            &format!("/api/v1/mcp/pairings/{pairing_id}/remint"),
+            json!({ "ttl_days": 90 }),
+            &session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let new = body["bearer_token"].as_str().unwrap().to_string();
+    assert_ne!(new, old);
+    assert_eq!(body["pairing"]["pairing_id"], pairing_id);
+    assert!(body["pairing"]["expires_at"].is_string());
+
+    // The old one is dead.
+    let (_, refused) = ctx
+        .send_mcp(jrpc(63, "tools/list", json!({})), Some(&old))
+        .await;
+    assert_eq!(refused["error"]["code"], -32001);
+
+    // The new one works, and reaches the same vault: the wrapped key material
+    // was not disturbed, so the content key still unwraps.
+    let (_, accepted) = ctx
+        .send_mcp(jrpc(64, "tools/list", json!({})), Some(&new))
+        .await;
+    assert!(accepted["error"].is_null(), "{accepted}");
+}
+
+/// Re-minting a revoked pairing would resurrect access the user ended.
+#[tokio::test]
+async fn a_revoked_pairing_cannot_be_re_minted_over_http() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x84u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let pairing_id = bearer.split('.').next().unwrap().to_string();
+
+    let (status, _) = ctx
+        .send_http(
+            Method::DELETE,
+            &format!("/api/v1/mcp/pairings/{pairing_id}"),
+            json!({}),
+            &session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, _) = ctx
+        .send_http(
+            Method::POST,
+            &format!("/api/v1/mcp/pairings/{pairing_id}/remint"),
+            json!({}),
+            &session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

@@ -428,6 +428,15 @@ export type McpPairing = {
   readonly created_at: string;
   readonly last_used_at: string | null;
   readonly revoked_at: string | null;
+  /**
+   * When the bearer stops being accepted. `null` never expires.
+   *
+   * A bearer lives in an agent client's config file in plaintext, because that
+   * is how those clients are configured. An expiry bounds what a leaked one is
+   * worth, and the failure mode is the recoverable one: the agent stops working,
+   * which is noticed, and re-minting fixes it in a click.
+   */
+  readonly expires_at: string | null;
   /** Per-pairing rate limits, resolved to their effective values. */
   readonly rate_limit_per_minute: number;
   readonly auto_accept_hourly_cap: number;
@@ -456,6 +465,11 @@ export type PairingCreateRequest = {
    * accepted trust escalation of the hosted-pairing flow.
    */
   readonly pairing_key: string;
+  /**
+   * How long the bearer stays valid, in days. Omitted or `null` never expires,
+   * which is what a client written before expiry existed sends.
+   */
+  readonly ttl_days?: number | null;
 };
 
 export type PairingCreateResponse = {

@@ -629,6 +629,7 @@ mod tests {
                 created_at: EARLY.into(),
                 last_used_at: None,
                 revoked_at: None,
+                expires_at: None,
                 rate_limit_per_minute: None,
                 auto_accept_hourly_cap: None,
             },

@@ -1406,6 +1406,7 @@ mod propose_tests {
                 wrapped_content_key: Some("w".into()),
                 pairing_key: Some("k".into()),
                 bearer_token_hash: Some("b".into()),
+                expires_at: None,
                 created_at: "2026-01-01T00:00:00Z".into(),
                 last_used_at: None,
                 revoked_at: None,

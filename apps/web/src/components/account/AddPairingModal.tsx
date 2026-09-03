@@ -1,11 +1,13 @@
-import { createEffect, createResource, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 import { PassphraseInput } from "@/components/primitives/PassphraseInput";
 import { rulesFrom } from "@/lib/folders/sharing";
 import { ApiErrorResponse, transport } from "@/lib/transport";
+import { BearerReveal } from "./BearerReveal";
 import { PairingSharingStep } from "./PairingSharingStep";
+import { DEFAULT_TTL_DAYS, TTL_CHOICES } from "./pairing-ttl";
 
 type Props = {
   open: boolean;
@@ -51,27 +53,20 @@ export function AddPairingModal(props: Props) {
   // model is ever explained.
   const decidingNextStep = () => sharingSettings.latest === undefined;
   const [label, setLabel] = createSignal("");
+  const [ttlDays, setTtlDays] = createSignal<number | null>(DEFAULT_TTL_DAYS);
   const [passphrase, setPassphrase] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [bearerToken, setBearerToken] = createSignal<string | null>(null);
-  const [copied, setCopied] = createSignal(false);
-  const [saved, setSaved] = createSignal(false);
-  let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
   function reset() {
     setStep("name");
     setLabel("");
+    setTtlDays(DEFAULT_TTL_DAYS);
     setPassphrase("");
     setBusy(false);
     setError(null);
     setBearerToken(null);
-    setCopied(false);
-    setSaved(false);
-    if (copyTimer) {
-      clearTimeout(copyTimer);
-      copyTimer = null;
-    }
   }
 
   // Reset when an external caller flips `open` to false without going
@@ -79,10 +74,6 @@ export function AddPairingModal(props: Props) {
   // would persist across remounts of the same component instance.
   createEffect(() => {
     if (!props.open) reset();
-  });
-
-  onCleanup(() => {
-    if (copyTimer) clearTimeout(copyTimer);
   });
 
   function onCloseAttempt() {
@@ -136,6 +127,7 @@ export function AddPairingModal(props: Props) {
         label: trimmedLabel(),
         wrapped_content_key: escrow.wrappedContentKey,
         pairing_key: escrow.pairingKey,
+        ttl_days: ttlDays(),
       });
       // setPassphrase("") swaps the signal value but cannot zero the
       // original UTF-16 string buffer in the V8 heap. Same caveat as
@@ -154,22 +146,6 @@ export function AddPairingModal(props: Props) {
       );
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function onCopy() {
-    const token = bearerToken();
-    if (!token) return;
-    try {
-      await navigator.clipboard.writeText(token);
-      setCopied(true);
-      if (copyTimer) clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => {
-        setCopied(false);
-        copyTimer = null;
-      }, 1500);
-    } catch {
-      // best-effort — value is visible in the field for manual copy.
     }
   }
 
@@ -196,6 +172,28 @@ export function AddPairingModal(props: Props) {
               onInput={(e) => setLabel((e.currentTarget as HTMLInputElement).value)}
               autocomplete="off"
             />
+          </div>
+          <div class="flex flex-col gap-2">
+            <label for="add-pairing-ttl" class="eyebrow-label">
+              Token expires after
+            </label>
+            <select
+              id="add-pairing-ttl"
+              class="font-sans text-ui bg-surface-2 text-fg-secondary border border-hairline-2 rounded-sm px-2 py-1.5 focus-ring outline-none"
+              value={String(ttlDays())}
+              onChange={(e) => {
+                const raw = e.currentTarget.value;
+                setTtlDays(raw === "null" ? null : Number(raw));
+              }}
+            >
+              <For each={TTL_CHOICES}>
+                {(choice) => <option value={String(choice.days)}>{choice.label}</option>}
+              </For>
+            </select>
+            <p class="font-sans text-caption text-fg-tertiary">
+              The token goes in the client's config file in plain text. An expiry limits what a copy
+              of that file is worth later; you can re-mint from this list at any time.
+            </p>
           </div>
           <p>
             A paired client can propose changes on your behalf, which land in your review queue. It
@@ -262,43 +260,7 @@ export function AddPairingModal(props: Props) {
       </Show>
 
       <Show when={step() === "reveal"}>
-        <ModalBody>
-          <p>
-            This token is shown <strong>once</strong>. Copy it into the client now — mondview cannot
-            display it again.
-          </p>
-          <div class="flex items-center gap-3">
-            <Input
-              type="text"
-              readonly
-              value={bearerToken() ?? ""}
-              class="font-mono text-caption"
-              data-testid="bearer-token-field"
-            />
-            <button
-              type="button"
-              class="font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer underline decoration-hairline-1 underline-offset-2 shrink-0"
-              onClick={() => void onCopy()}
-            >
-              {copied() ? "copied ✓" : "copy"}
-            </button>
-          </div>
-          <label for="add-pairing-saved" class="flex items-start gap-3 cursor-pointer pt-2">
-            <input
-              id="add-pairing-saved"
-              type="checkbox"
-              checked={saved()}
-              onChange={(e) => setSaved((e.currentTarget as HTMLInputElement).checked)}
-              class="mt-1"
-            />
-            <span class="font-sans text-body text-fg">I've saved this token.</span>
-          </label>
-        </ModalBody>
-        <ModalFooter>
-          <Button variant="primary" size="sm" disabled={!saved()} onClick={onCloseAttempt}>
-            Done
-          </Button>
-        </ModalFooter>
+        <BearerReveal token={bearerToken() ?? ""} onDone={onCloseAttempt} />
       </Show>
     </Modal>
   );

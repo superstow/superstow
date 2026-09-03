@@ -45,6 +45,8 @@ pub struct McpPairing {
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
+    /// When the bearer stops being accepted. `null` never expires.
+    pub expires_at: Option<String>,
     pub rate_limit_per_minute: i64,
     pub auto_accept_hourly_cap: i64,
 }
@@ -57,6 +59,7 @@ impl From<&PairingRow> for McpPairing {
             created_at: row.created_at.clone(),
             last_used_at: row.last_used_at.clone(),
             revoked_at: row.revoked_at.clone(),
+            expires_at: row.expires_at.clone(),
             rate_limit_per_minute: row
                 .rate_limit_per_minute
                 .unwrap_or(DEFAULT_RATE_LIMIT_PER_MINUTE),
@@ -175,6 +178,27 @@ async fn read_back(
         .ok_or_else(|| CommandError::not_found("folder setting not found"))
 }
 
+/// Rotate a pairing's bearer, keeping its id, label, limits and key material.
+///
+/// No key work: the bearer authenticates, the wrapped key material decrypts,
+/// and they are separate columns. That is why rotation is cheap enough to be
+/// worth offering, and why it does not need the vault open in the way minting
+/// does.
+pub async fn remint_pairing(
+    engine: &Engine,
+    account_id: &str,
+    pairing_id: &str,
+    ttl_days: Option<i64>,
+) -> Result<PairingCreated, CommandError> {
+    let (row, bearer_token) = engine
+        .remint_pairing(account_id, pairing_id, ttl_days)
+        .await?;
+    Ok(PairingCreated {
+        pairing: McpPairing::from(&row),
+        bearer_token,
+    })
+}
+
 /// Clear a folder's setting. `false` when there was nothing to clear.
 pub async fn delete_folder_setting(
     engine: &Engine,
@@ -228,6 +252,7 @@ pub async fn create_pairing(
     keys: &KeyHolder,
     account_id: &str,
     label: &str,
+    ttl_days: Option<i64>,
 ) -> Result<PairingCreated, CommandError> {
     let (wrapped_content_key, pairing_key) = mint_pairing_material(keys, account_id)?;
     let (row, bearer_token) = engine
@@ -237,6 +262,7 @@ pub async fn create_pairing(
                 label: label.to_string(),
                 wrapped_content_key,
                 pairing_key,
+                ttl_days,
             },
         )
         .await?;
@@ -313,6 +339,7 @@ mod tests {
             created_at: "2026-01-01T00:00:00Z".into(),
             last_used_at: None,
             revoked_at: None,
+            expires_at: None,
             rate_limit_per_minute: None,
             auto_accept_hourly_cap: None,
         };
@@ -329,6 +356,7 @@ mod tests {
             [
                 "auto_accept_hourly_cap",
                 "created_at",
+                "expires_at",
                 "label",
                 "last_used_at",
                 "pairing_id",
@@ -353,6 +381,7 @@ mod tests {
             created_at: "2026-01-01T00:00:00Z".into(),
             last_used_at: None,
             revoked_at: None,
+            expires_at: None,
             rate_limit_per_minute: None,
             auto_accept_hourly_cap: None,
         };
@@ -475,6 +504,7 @@ mod tests {
                     label: "someone else".into(),
                     wrapped_content_key: "x".into(),
                     pairing_key: "y".into(),
+                    ttl_days: None,
                 },
             )
             .await
@@ -594,7 +624,7 @@ mod tests {
         let keys = KeyHolder::new();
         keys.adopt(zeroize::Zeroizing::new([1u8; 32]));
 
-        let created = create_pairing(&engine, &keys, &account, "a local agent")
+        let created = create_pairing(&engine, &keys, &account, "a local agent", None)
             .await
             .unwrap();
         assert!(created.bearer_token.contains('.'), "bearer is id.secret");

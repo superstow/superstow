@@ -418,6 +418,8 @@ pub struct McpPairing {
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
+    /// When the bearer stops being accepted. `null` never expires.
+    pub expires_at: Option<String>,
     /// Per-pairing rate limits, resolved (NULL → defaults) for display + editing.
     pub rate_limit_per_minute: i64,
     pub auto_accept_hourly_cap: i64,
@@ -434,6 +436,18 @@ pub struct PairingCreateRequest {
     pub label: String,
     pub wrapped_content_key: String,
     pub pairing_key: String,
+    /// How long the bearer stays valid. Absent means it never expires, which is
+    /// what a client written before expiry existed sends.
+    #[serde(default)]
+    pub ttl_days: Option<i64>,
+}
+
+/// Rotate a pairing's bearer. The pairing keeps its id, label, limits and key
+/// material; only the credential changes.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PairingRemintRequest {
+    #[serde(default)]
+    pub ttl_days: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]

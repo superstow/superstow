@@ -132,6 +132,7 @@ export interface PairingsGateway {
   readonly list: ApiClient["pairings"]["list"];
   readonly create: ApiClient["pairings"]["create"];
   readonly revoke: ApiClient["pairings"]["revoke"];
+  readonly remint: ApiClient["pairings"]["remint"];
   readonly setLimits: ApiClient["pairings"]["setLimits"];
 
   // Plaintext-domain (crypto inside the transport).

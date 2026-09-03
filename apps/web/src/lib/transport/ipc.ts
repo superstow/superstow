@@ -211,12 +211,14 @@ export function createIpcTransport(): Transport {
       // pairing key itself, so the escrow material the web caller would compute
       // is ignored here. That is the desktop invariant — key bytes never reach
       // the webview — and it is why `wrapContentKey` below has nothing to do.
-      create: ((input: { label: string }) =>
-        call("create_pairing", { label: input.label }).then(
+      create: ((input: { label: string; ttl_days?: number | null }) =>
+        call("create_pairing", { label: input.label, ttlDays: input.ttl_days ?? null }).then(
           (created: unknown) => created as { bearer_token: string },
         )) as unknown as PairingsGateway["create"],
       revoke: ((pairingId: string) =>
         call<void>("revoke_pairing", { pairingId })) as PairingsGateway["revoke"],
+      remint: ((pairingId: string, ttlDays: number | null) =>
+        call("remint_pairing", { pairingId, ttlDays })) as PairingsGateway["remint"],
       setLimits: methodNotOnDesktop<PairingsGateway["setLimits"]>("MCP pairing limits"),
       // Deliberately absent rather than stubbed to no-op material: on desktop the
       // caller never wraps anything, and since the content key became random and
