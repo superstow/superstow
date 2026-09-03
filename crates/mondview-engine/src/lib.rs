@@ -16,6 +16,7 @@ use std::sync::Arc;
 use mondview_db::DbPool;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
+pub mod agent;
 pub mod auth;
 pub mod auto_accept;
 pub mod embeddings;

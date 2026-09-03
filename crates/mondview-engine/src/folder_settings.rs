@@ -1,5 +1,8 @@
-//! Folder-settings operations — set/clear the trusted-folder (auto-accept)
-//! flag. Single-write, no events.
+//! Folder-settings operations — the trusted-folder (auto-accept) flag and the
+//! agent-readable (sharing) opinion. Single-write, no events.
+//!
+//! Reading the sharing rules to decide what an agent may see is not here: that
+//! is [`crate::agent::AgentView`], so the boundary has one home.
 
 use mondview_db::folder_settings;
 
@@ -26,6 +29,33 @@ impl Engine {
         folder_path: &str,
     ) -> EngineResult<bool> {
         Ok(folder_settings::delete(&self.db, account_id, folder_path).await?)
+    }
+
+    /// Set, clear or invert a folder's agent-readable opinion.
+    ///
+    /// `None` clears the opinion so the folder inherits again; `Some(false)`
+    /// withholds it even inside a shared parent. Keeping those distinct is the
+    /// whole reason the column is a tri-state, so this signature does not
+    /// collapse them into a bool.
+    ///
+    /// Independent of `auto_accept`: a folder can be shared and reviewed,
+    /// shared and trusted, or unshared.
+    pub async fn set_folder_agent_readable(
+        &self,
+        account_id: &str,
+        folder_path: &str,
+        agent_readable: Option<bool>,
+    ) -> EngineResult<()> {
+        validation::validate_folder_path(folder_path)?;
+        folder_settings::set_agent_readable(
+            &self.db,
+            account_id,
+            folder_path,
+            agent_readable,
+            &now_iso(),
+        )
+        .await?;
+        Ok(())
     }
 
     /* ───────────────────────────── reads ───────────────────────────── */
