@@ -217,6 +217,20 @@ await click("//button[contains(., 'Add MCP client')]");
 await waitForText("NAME THIS CLIENT", 10_000);
 await typeInto("//input[@id='add-pairing-label']", "acceptance agent");
 await click("//button[contains(., 'Continue')]");
+
+// Enabling agents is where opt-in sharing gets explained. Nothing is shared on
+// a fresh vault, so this step must appear, and it must be possible to finish
+// without sharing: someone trying the app before deciding still has to be able
+// to pair, and an agent that reads nothing can still write to the queue.
+await waitForText("Agents can read the folders you share", 15_000);
+const onboarding = await visibleText();
+check(
+  "enabling agents explains what they can and cannot see",
+  onboarding.includes("lands in your review queue") && onboarding.includes("Nothing shared"),
+  onboarding.slice(0, 160),
+);
+await click("//button[contains(., 'Continue without sharing')]");
+
 await waitForText("shown once", 20_000);
 // The token lives in a readonly input's *value*, which never appears in
 // innerText — reading the page text finds nothing even when it is on screen.

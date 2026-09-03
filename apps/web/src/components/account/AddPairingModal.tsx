@@ -1,9 +1,11 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createResource, createSignal, onCleanup, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 import { PassphraseInput } from "@/components/primitives/PassphraseInput";
+import { rulesFrom } from "@/lib/folders/sharing";
 import { ApiErrorResponse, transport } from "@/lib/transport";
+import { PairingSharingStep } from "./PairingSharingStep";
 
 type Props = {
   open: boolean;
@@ -12,7 +14,7 @@ type Props = {
   onCreated: () => void;
 };
 
-type Step = "name" | "passphrase" | "reveal";
+type Step = "name" | "sharing" | "passphrase" | "reveal";
 
 /**
  * Desktop mints the pairing entirely in Rust, so there is nothing to ask for.
@@ -28,6 +30,26 @@ const NEEDS_PASSPHRASE_TO_PAIR = import.meta.env.VITE_DESKTOP !== "true";
 
 export function AddPairingModal(props: Props) {
   const [step, setStep] = createSignal<Step>("name");
+  // Whether the vault already shares anything. The sharing step is the moment
+  // opt-in gets explained, and it is worth interrupting for exactly once: a
+  // user who has already chosen does not need to be walked through it again to
+  // pair a second agent, and per-agent grants are deliberately out of scope, so
+  // the answer would be the same either way. Settings is where it is managed
+  // afterwards.
+  //
+  // Read from the rules rather than from which folders currently resolve as
+  // readable. A user who shared an empty folder has made the decision just as
+  // much as one who shared a full one, and asking them again because the folder
+  // happens to hold no notes would be the interface forgetting what it was
+  // told.
+  const [sharingSettings] = createResource(() => transport.folders.settings.list());
+  const nothingShared = () => !rulesFrom(sharingSettings.latest ?? []).some((r) => r.agentReadable);
+  // Until that answer is in, the next step is unknown, so Continue waits rather
+  // than guessing. Guessing either way is worse than a moment's delay: guessing
+  // "nothing shared" walks a returning user through an explanation they have
+  // already had, and guessing the other way skips the one moment the opt-in
+  // model is ever explained.
+  const decidingNextStep = () => sharingSettings.latest === undefined;
   const [label, setLabel] = createSignal("");
   const [passphrase, setPassphrase] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -72,8 +94,17 @@ export function AddPairingModal(props: Props) {
     return label().trim();
   }
 
-  function goPassphrase() {
+  function goAfterName() {
     if (!trimmedLabel()) return;
+    setError(null);
+    if (nothingShared()) {
+      setStep("sharing");
+      return;
+    }
+    goMint();
+  }
+
+  function goMint() {
     setError(null);
     if (!NEEDS_PASSPHRASE_TO_PAIR) {
       void submitPairing();
@@ -167,18 +198,28 @@ export function AddPairingModal(props: Props) {
             />
           </div>
           <p>
-            By pairing this client, you give mondview the ability to read and propose on your behalf
-            while this pairing is active. Revoke at any time from the account panel.
+            A paired client can propose changes on your behalf, which land in your review queue. It
+            can read only the folders you share with it, and nothing is shared until you say so.
+            Revoke at any time from the account panel.
           </p>
         </ModalBody>
         <ModalFooter>
           <Button variant="ghost" size="sm" onClick={onCloseAttempt}>
             Cancel
           </Button>
-          <Button variant="primary" size="sm" disabled={!trimmedLabel()} onClick={goPassphrase}>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!trimmedLabel() || decidingNextStep()}
+            onClick={goAfterName}
+          >
             Continue
           </Button>
         </ModalFooter>
+      </Show>
+
+      <Show when={step() === "sharing"}>
+        <PairingSharingStep onContinue={goMint} onCancel={onCloseAttempt} />
       </Show>
 
       <Show when={step() === "passphrase"}>
