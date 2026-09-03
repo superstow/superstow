@@ -10,6 +10,8 @@ use mondview_db::{
     ProposalStatus,
 };
 use mondview_embeddings::EmbeddingWorker;
+use mondview_engine::agent::AgentView;
+use mondview_engine::error::EngineError;
 use mondview_engine::{
     AutoAcceptCommit, EmbeddingStatus, EmbeddingStoreInput, Engine, MaterializedSnapshotInput,
     NoteQuery, OpInput, OwnedOpProvenance, RelationKind, SchemaVerdict,
@@ -84,11 +86,7 @@ fn error_content_named(code: &str, message: &str, details: Option<Value>) -> Val
 
 // ── list_notes ───────────────────────────────────────────────────────────────
 
-pub async fn list_notes(
-    engine: &Engine,
-    account_id: &str,
-    args: &Value,
-) -> Result<Value, (i32, String)> {
+pub async fn list_notes(agent: &AgentView<'_>, args: &Value) -> Result<Value, (i32, String)> {
     // Composed server-side filters over routing-visible columns (no decryption),
     // all AND-ed: `type`, `project` (frontmatter.project), `path_prefix` (folder),
     // `status` (frontmatter.status), `tags` (any-of), and `referenced_by` (the
@@ -113,32 +111,33 @@ pub async fn list_notes(
         .unwrap_or_default();
 
     let owned = |key: &str| str_arg(key).map(str::to_string);
-    let rows = engine
-        .query_notes(
-            account_id,
-            &NoteQuery {
-                include_deleted,
-                note_type: owned("type"),
-                project: owned("project"),
-                path_prefix: owned("path_prefix"),
-                status: owned("status"),
-                tags,
-                referenced_by: owned("referenced_by"),
-                order_by: owned("order_by"),
-                order_direction: owned("order_direction"),
-                limit: args
-                    .get("limit")
-                    .and_then(|v| v.as_i64())
-                    .filter(|n| *n > 0),
-            },
-        )
+    let scoped = agent
+        .query_notes(&NoteQuery {
+            include_deleted,
+            note_type: owned("type"),
+            project: owned("project"),
+            path_prefix: owned("path_prefix"),
+            status: owned("status"),
+            tags,
+            referenced_by: owned("referenced_by"),
+            order_by: owned("order_by"),
+            order_direction: owned("order_direction"),
+            limit: args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .filter(|n| *n > 0),
+        })
         .await
         .map_err(db_err)?;
 
-    let text =
-        serde_json::to_string(&rows).map_err(|_| (-32000, "serialization error".to_string()))?;
-
-    Ok(text_content(text))
+    // The count of what the sharing rules removed rides along with the rows.
+    // An agent handed a silently-filtered list will report that the vault has
+    // nothing on a subject, when the truth is that it was not shown.
+    let notes = serde_json::to_value(&scoped.rows)
+        .map_err(|_| (-32000, "serialization error".to_string()))?;
+    Ok(text_content(
+        json!({ "notes": notes, "withheld_unshared": scoped.withheld }).to_string(),
+    ))
 }
 
 // ── account_status ────────────────────────────────────────────────────────────
@@ -146,18 +145,25 @@ pub async fn list_notes(
 /// The account's state, so an agent can tell whether writes will succeed before
 /// trying. A `closed` account never reaches here (auth fails); the rest map to
 /// `active` (can propose) or `lapsed` (read-only).
-pub async fn account_status(engine: &Engine, account_id: &str) -> Result<Value, (i32, String)> {
-    let acct = engine
-        .get_account(account_id)
+pub async fn account_status(agent: &AgentView<'_>) -> Result<Value, (i32, String)> {
+    let acct = agent
+        .engine_unscoped()
+        .get_account(agent.account_id())
         .await
         .map_err(db_err)?
         .ok_or((-32000, "account not found".to_string()))?;
     let active = acct.status == AccountStatus::Active;
     let status = if active { "active" } else { "lapsed" };
+    // `can_read` used to be hardcoded true, which was a plain falsehood once a
+    // folder could be withheld. It now answers the question an agent is really
+    // asking: is there anything here for me at all.
+    let sharing = agent.sharing_summary().await.map_err(db_err)?;
     Ok(text_content(
         json!({
             "status": status,
-            "can_read": true,
+            "can_read": !sharing.readable_folders.is_empty(),
+            "readable_folders": sharing.readable_folders,
+            "excluded_folder_count": sharing.excluded_folders,
             "can_propose": active,
             "paid_through_at": acct.paid_through_at,
         })
@@ -169,11 +175,21 @@ pub async fn account_status(engine: &Engine, account_id: &str) -> Result<Value, 
 
 /// Basic vault statistics so an agent can adapt (e.g. not propose 100 notes into
 /// a 3-note vault). All routing-visible; no decryption.
-pub async fn vault_info(engine: &Engine, account_id: &str) -> Result<Value, (i32, String)> {
+pub async fn vault_info(agent: &AgentView<'_>) -> Result<Value, (i32, String)> {
     // The whole summary is one engine read model. The adapter's job here is
     // naming: `VaultSummary`'s fields become this tool's wire keys, and the
     // status enum becomes the string agents match on.
-    let summary = engine.vault_summary(account_id).await.map_err(db_err)?;
+    let summary = agent
+        .engine_unscoped()
+        .vault_summary(agent.account_id())
+        .await
+        .map_err(db_err)?;
+    // The note statistics are recomputed over the shared set. The summary's own
+    // totals span the whole vault, and reporting those to an agent would let it
+    // infer the size and recent activity of folders it was never given.
+    let scoped = agent.list_notes(false).await.map_err(db_err)?;
+    let total_notes = scoped.rows.len();
+    let last_modified_at = scoped.rows.iter().map(|n| n.updated_at.clone()).max();
     let embedding_status = match summary.embedding_status {
         EmbeddingStatus::CatchingUp => "catching_up",
         EmbeddingStatus::Current => "current",
@@ -181,9 +197,10 @@ pub async fn vault_info(engine: &Engine, account_id: &str) -> Result<Value, (i32
     };
     Ok(text_content(
         json!({
-            "total_notes": summary.total_notes,
+            "total_notes": total_notes,
+            "notes_withheld_unshared": scoped.withheld,
             "total_proposals_pending": summary.pending_proposals,
-            "last_modified_at": summary.last_modified_at,
+            "last_modified_at": last_modified_at,
             "embedding_status": embedding_status,
             "vault_created_at": summary.vault_created_at,
         })
@@ -196,8 +213,8 @@ pub async fn vault_info(engine: &Engine, account_id: &str) -> Result<Value, (i32
 /// The note-type catalogue (built-ins + the account's custom `note-type` notes)
 /// with each type's frontmatter field shape, so an agent can see what to fill in
 /// before proposing a typed note.
-pub async fn vault_get_types(engine: &Engine, account_id: &str) -> Result<Value, (i32, String)> {
-    let registry = schema_validate::load_registry(engine, account_id).await;
+pub async fn vault_get_types(agent: &AgentView<'_>) -> Result<Value, (i32, String)> {
+    let registry = schema_validate::load_registry(agent).await;
     let builtin = schema_validate::builtin_registry();
     let mut types: Vec<Value> = registry
         .iter()
@@ -268,11 +285,7 @@ fn note_brief(row: &NoteRow) -> Value {
 /// FTS5. Bodies are encrypted, so this is metadata search, not full-text — and
 /// semantic/hybrid modes aren't wired yet, so the mode used is always `literal`
 /// (agents branch on `search_mode_used`). An optional `type` post-filters.
-pub async fn vault_search(
-    engine: &Engine,
-    account_id: &str,
-    args: &Value,
-) -> Result<Value, (i32, String)> {
+pub async fn vault_search(agent: &AgentView<'_>, args: &Value) -> Result<Value, (i32, String)> {
     let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
     if query.trim().is_empty() {
         return Ok(error_content_named(
@@ -298,15 +311,16 @@ pub async fn vault_search(
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty());
 
-    let rows = engine
-        .search_notes(account_id, query, type_filter, limit)
+    let scoped = agent
+        .search_notes(query, type_filter, limit)
         .await
         .map_err(db_err)?;
-    let results: Vec<Value> = rows.iter().map(note_brief).collect();
+    let results: Vec<Value> = scoped.rows.iter().map(note_brief).collect();
     Ok(text_content(
         json!({
             "results": results,
             "total_matched": results.len(),
+            "withheld_unshared": scoped.withheld,
             "search_mode_used": "literal",
         })
         .to_string(),
@@ -317,11 +331,7 @@ pub async fn vault_search(
 
 /// Notes that reference the target via a frontmatter ref (project, parent,
 /// supersedes, or related) — the Stage-4 reverse lookup over plaintext refs.
-pub async fn note_backlinks(
-    engine: &Engine,
-    account_id: &str,
-    args: &Value,
-) -> Result<Value, (i32, String)> {
+pub async fn note_backlinks(agent: &AgentView<'_>, args: &Value) -> Result<Value, (i32, String)> {
     let note_id = args
         .get("note_id")
         .and_then(|v| v.as_str())
@@ -333,19 +343,18 @@ pub async fn note_backlinks(
         .unwrap_or(20)
         .clamp(1, 100);
 
-    let rows = engine
-        .query_notes(
-            account_id,
-            &NoteQuery {
-                referenced_by: Some(note_id.to_string()),
-                limit: Some(limit),
-                ..Default::default()
-            },
-        )
+    let scoped = agent
+        .query_notes(&NoteQuery {
+            referenced_by: Some(note_id.to_string()),
+            limit: Some(limit),
+            ..Default::default()
+        })
         .await
         .map_err(db_err)?;
-    let backlinks: Vec<Value> = rows.iter().map(note_brief).collect();
-    Ok(text_content(json!({ "backlinks": backlinks }).to_string()))
+    let backlinks: Vec<Value> = scoped.rows.iter().map(note_brief).collect();
+    Ok(text_content(
+        json!({ "backlinks": backlinks, "withheld_unshared": scoped.withheld }).to_string(),
+    ))
 }
 
 // ── note_related ────────────────────────────────────────────────────────────
@@ -354,11 +363,7 @@ pub async fn note_backlinks(
 /// outbound refs) and `backlinks` (notes pointing at it). `relation_types`
 /// narrows which to include (default both). No body-derived graph and — for now
 /// — no `similar` (semantic) edges, per the plaintext-refs relationship model.
-pub async fn note_related(
-    engine: &Engine,
-    account_id: &str,
-    args: &Value,
-) -> Result<Value, (i32, String)> {
+pub async fn note_related(agent: &AgentView<'_>, args: &Value) -> Result<Value, (i32, String)> {
     let note_id = args
         .get("note_id")
         .and_then(|v| v.as_str())
@@ -378,8 +383,8 @@ pub async fn note_related(
 
     // Resolving refs and sharing the limit between the two relation kinds is
     // domain logic, so it lives in the engine; this tool only names the result.
-    let rows = engine
-        .related_notes(account_id, note_id, want("links"), want("backlinks"), limit)
+    let rows = agent
+        .related_notes(note_id, want("links"), want("backlinks"), limit)
         .await
         .map_err(db_err)?;
 
@@ -400,8 +405,7 @@ pub async fn note_related(
 // ── read_note ────────────────────────────────────────────────────────────────
 
 pub async fn read_note(
-    engine: &Engine,
-    account_id: &str,
+    agent: &AgentView<'_>,
     content_key: &[u8; 32],
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
     args: &Value,
@@ -413,12 +417,16 @@ pub async fn read_note(
 
     let section_id = args.get("section_id").and_then(|v| v.as_str());
 
-    let Some(note) = engine
-        .get_note(account_id, note_id)
-        .await
-        .map_err(|_| (-32000, "database error".to_string()))?
-    else {
-        return Ok(error_content_named("note_not_found", "no such note", None));
+    // Refusal and absence are answered differently on purpose. An explicit id
+    // proves the caller already knew the note existed, so "no such note" would
+    // be a lie about a note that is merely withheld.
+    let note = match agent.get_note(note_id).await {
+        Ok(Some(note)) => note,
+        Ok(None) => return Ok(error_content_named("note_not_found", "no such note", None)),
+        Err(EngineError::NotAuthorized(msg)) => {
+            return Ok(error_content_named("note_not_permitted", &msg, None))
+        }
+        Err(_) => return Err((-32000, "database error".to_string())),
     };
 
     if note.deleted_at.is_some() {
@@ -429,8 +437,8 @@ pub async fn read_note(
         ));
     }
 
-    let snapshot = engine
-        .get_head_snapshot(account_id, note_id)
+    let snapshot = agent
+        .get_head_snapshot(note_id)
         .await
         .map_err(|_| (-32000, "database error".to_string()))?
         .ok_or_else(|| (-32000, "note snapshot not found".to_string()))?;
@@ -456,8 +464,10 @@ pub async fn read_note(
     // seal here (this is where the content key is), persist through the engine.
     if let Some(worker) = embedding_worker {
         let worker_clone = Arc::clone(worker);
-        let engine_clone = engine.clone();
-        let account_id_str = account_id.to_string();
+        // Writing an embedding for a note the agent has already been permitted
+        // to read; the scope check happened above.
+        let engine_clone = agent.engine_unscoped().clone();
+        let account_id_str = agent.account_id().to_string();
         let note_id_str = note_id.to_string();
         let text_for_embedding = content.clone();
         let ck = Zeroizing::new(*content_key);
@@ -489,8 +499,9 @@ pub async fn read_note(
 
     // The head marker the agent should echo back on an edit for conflict
     // detection: the latest op id, else the head snapshot id (a note with no ops).
-    let head_op_id = engine
-        .note_head_marker(account_id, note_id)
+    let head_op_id = agent
+        .engine_unscoped()
+        .note_head_marker(agent.account_id(), note_id)
         .await
         .map_err(db_err)?
         // The note has a head snapshot in hand, so the marker is never `None`
@@ -545,13 +556,18 @@ const MAX_PROPOSAL_BODY_BYTES: usize = 1_048_576; // 1 MiB
 const MAX_FRONTMATTER_BYTES: usize = 16_384; // 16 KiB
 
 pub async fn propose_note(
-    engine: &Engine,
-    account_id: &str,
+    agent: &AgentView<'_>,
     pairing_id: &str,
     content_key: &[u8; 32],
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
+    // Writes are not scoped by the agent view: an agent proposes *into* the
+    // vault, and what it may write is decided explicitly below rather than by a
+    // filter. Both come from the same view, so they cannot drift apart.
+    let engine = agent.engine_unscoped();
+    let account_id = agent.account_id();
+
     // The MCP server is the crypto boundary: the agent holds no content key
     // (it already receives plaintext from read_note), so the proposal body
     // arrives as PLAINTEXT and is sealed here under the proposal AD. This also
@@ -605,6 +621,38 @@ pub async fn propose_note(
         .map(NoteType::new)
         .unwrap_or_else(NoteType::capture);
 
+    // An agent may only propose where it can see. Proposing into a folder it was
+    // not given would create a note it could never read back, and would let it
+    // write into an area the user deliberately withheld.
+    match &target_note_id {
+        // An edit: the target decides, and asking for it through the view
+        // refuses an unshared one on exactly the terms a read would.
+        Some(target) => match agent.get_note(target).await {
+            Ok(_) => {}
+            Err(EngineError::NotAuthorized(msg)) => {
+                return Ok(error_content_named("propose_not_permitted", &msg, None))
+            }
+            Err(_) => return Err((-32000, "database error".to_string())),
+        },
+        // A new note: the destination decides. Validate the path *first*, so a
+        // traversal segment is rejected outright rather than being matched
+        // against a shared ancestor it does not actually resolve inside.
+        None => {
+            if let Some(path) = proposed_path.as_deref() {
+                if let Err(e) = mondview_engine::validation::validate_path(Some(path)) {
+                    return Ok(error_content_named("invalid_path", &e.to_string(), None));
+                }
+                if !agent.may_read_path(Some(path)).await.map_err(db_err)? {
+                    return Ok(error_content_named(
+                        "propose_not_permitted",
+                        "that folder has not been shared with agents",
+                        None,
+                    ));
+                }
+            }
+        }
+    }
+
     // The agent's proposed frontmatter, stored plaintext so the triage gate can
     // validate it and accept can materialise it. Must be a JSON object (the
     // wire/FE contract is a map) and bounded — reject a non-object or oversized
@@ -638,8 +686,8 @@ pub async fn propose_note(
     // proposals only — an edit's type lives on the target). Authoritative: stored
     // on the row and returned to the agent for self-correction.
     let validation = if target_note_id.is_none() {
-        let registry = crate::schema_validate::load_registry(engine, account_id).await;
-        let ref_targets = crate::schema_validate::load_ref_targets(engine, account_id).await;
+        let registry = crate::schema_validate::load_registry(agent).await;
+        let ref_targets = crate::schema_validate::load_ref_targets(agent).await;
         let fm_value: Value = frontmatter_json
             .as_deref()
             .and_then(|s| serde_json::from_str(s).ok())
@@ -784,8 +832,14 @@ pub async fn propose_note(
                     // One fetch for every match, rather than one per match: this
                     // runs on the propose path, so its cost tracked vault size.
                     let ids: Vec<&str> = scored.iter().map(|(id, _)| id.as_str()).collect();
-                    let paths: std::collections::HashMap<String, String> = engine
-                        .get_notes_by_ids(account_id, &ids)
+                    // Through the agent view, not the engine. This block reports
+                    // which existing notes resemble what is being proposed, and
+                    // it reports their PATHS -- so unscoped it hands over the
+                    // shape of the unshared vault without any read tool being
+                    // called. A scored id with no readable row simply drops out
+                    // below, exactly as a deleted one does.
+                    let paths: std::collections::HashMap<String, String> = agent
+                        .get_notes_by_ids(&ids)
                         .await
                         .unwrap_or_default()
                         .into_iter()
@@ -874,8 +928,7 @@ pub async fn propose_note(
 /// Propose a NEW note. Ignores any `target_note_id`; carries type/frontmatter/
 /// body/path/summary/provenance straight through.
 pub async fn propose_note_create(
-    engine: &Engine,
-    account_id: &str,
+    agent: &AgentView<'_>,
     pairing_id: &str,
     content_key: &[u8; 32],
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
@@ -885,22 +938,13 @@ pub async fn propose_note_create(
     if let Some(o) = a.as_object_mut() {
         o.remove("target_note_id");
     }
-    propose_note(
-        engine,
-        account_id,
-        pairing_id,
-        content_key,
-        embedding_worker,
-        &a,
-    )
-    .await
+    propose_note(agent, pairing_id, content_key, embedding_worker, &a).await
 }
 
 /// Propose an EDIT (whole-body) to an existing note. `note_id` becomes the
 /// target; an edit's type/frontmatter/path come from the target, not the agent.
 pub async fn propose_note_edit(
-    engine: &Engine,
-    account_id: &str,
+    agent: &AgentView<'_>,
     pairing_id: &str,
     content_key: &[u8; 32],
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
@@ -917,8 +961,18 @@ pub async fn propose_note_edit(
     // has since moved, refuse — the agent must re-read and re-propose. Absent =>
     // skip the check (the proposal is created and the user resolves any race).
     if let Some(expected) = args.get("head_op_id").and_then(|v| v.as_str()) {
-        let head = engine
-            .note_head_marker(account_id, &note_id)
+        // Refuse first. Answering "the head moved" for an unshared note would
+        // report a fact about it, which is disclosure by another route.
+        match agent.get_note(&note_id).await {
+            Ok(_) => {}
+            Err(EngineError::NotAuthorized(msg)) => {
+                return Ok(error_content_named("propose_not_permitted", &msg, None))
+            }
+            Err(_) => return Err((-32000, "database error".to_string())),
+        }
+        let head = agent
+            .engine_unscoped()
+            .note_head_marker(agent.account_id(), &note_id)
             .await
             .map_err(db_err)?;
         if head.as_deref() != Some(expected) {
@@ -939,23 +993,14 @@ pub async fn propose_note_edit(
         o.remove("frontmatter");
         o.remove("path");
     }
-    propose_note(
-        engine,
-        account_id,
-        pairing_id,
-        content_key,
-        embedding_worker,
-        &a,
-    )
-    .await
+    propose_note(agent, pairing_id, content_key, embedding_worker, &a).await
 }
 
 /// Propose appending `content` to a note — the common "add to the end" pattern.
 /// Reads the current body (the MCP layer holds the content key), produces the
 /// appended whole body, and routes it through the edit path.
 pub async fn propose_note_append(
-    engine: &Engine,
-    account_id: &str,
+    agent: &AgentView<'_>,
     pairing_id: &str,
     content_key: &[u8; 32],
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
@@ -984,8 +1029,15 @@ pub async fn propose_note_append(
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty());
 
-    let Some(note) = engine.get_note(account_id, note_id).await.map_err(db_err)? else {
-        return Ok(error_content_named("note_not_found", "no such note", None));
+    // Appending decrypts the note's current body, so this is a read as much as
+    // a write and is scoped as one.
+    let note = match agent.get_note(note_id).await {
+        Ok(Some(note)) => note,
+        Ok(None) => return Ok(error_content_named("note_not_found", "no such note", None)),
+        Err(EngineError::NotAuthorized(msg)) => {
+            return Ok(error_content_named("propose_not_permitted", &msg, None))
+        }
+        Err(_) => return Err((-32000, "database error".to_string())),
     };
     if note.deleted_at.is_some() {
         return Ok(error_content_named(
@@ -994,8 +1046,8 @@ pub async fn propose_note_append(
             None,
         ));
     }
-    let snapshot = engine
-        .get_head_snapshot(account_id, note_id)
+    let snapshot = agent
+        .get_head_snapshot(note_id)
         .await
         .map_err(db_err)?
         .ok_or((-32000, "note snapshot not found".to_string()))?;
@@ -1013,15 +1065,7 @@ pub async fn propose_note_append(
     if let Some(p) = args.get("provenance") {
         a["provenance"] = p.clone();
     }
-    propose_note(
-        engine,
-        account_id,
-        pairing_id,
-        content_key,
-        embedding_worker,
-        &a,
-    )
-    .await
+    propose_note(agent, pairing_id, content_key, embedding_worker, &a).await
 }
 
 /// Append `content` to a markdown body. With no `section_heading`, it goes at
@@ -1380,6 +1424,20 @@ mod propose_tests {
         serde_json::from_str(text).unwrap()
     }
 
+    /// Share a folder with agents. Tests that expect an agent to see or write
+    /// anything have to say so now: the default is that it sees nothing.
+    async fn share(db: &mondview_db::DbPool, folder: &str) {
+        mondview_db::folder_settings::set_agent_readable(
+            db,
+            "ACRN-T",
+            folder,
+            Some(true),
+            "2026-01-01T00:00:00Z",
+        )
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn returns_and_stores_schema_status_for_a_flagged_proposal() {
         let (engine, db, key) = harness().await;
@@ -1389,7 +1447,7 @@ mod propose_tests {
             "body": "the body",
             "frontmatter": { "date": "2026-01-01" }
         });
-        let res = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &args)
+        let res = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &args)
             .await
             .unwrap();
 
@@ -1420,7 +1478,7 @@ mod propose_tests {
             "body": "b",
             "frontmatter": { "date": "2026-01-01" }
         });
-        let res = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &args)
+        let res = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &args)
             .await
             .unwrap();
         assert_eq!(response_text(&res)["schema_status"], "clean");
@@ -1438,6 +1496,10 @@ mod propose_tests {
         )
         .await
         .unwrap();
+        // Trusted is not the same as shared, and an agent may only propose
+        // where it can see. A folder that is trusted but unshared cannot be
+        // proposed into at all, which is why the two are set together here.
+        share(&db, "captures").await;
         // A decision missing its required `status` is hard → must not auto-accept.
         let args = json!({
             "type": "decision",
@@ -1445,7 +1507,7 @@ mod propose_tests {
             "body": "b",
             "frontmatter": { "date": "2026-01-01" }
         });
-        let res = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &args)
+        let res = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &args)
             .await
             .unwrap();
 
@@ -1472,13 +1534,17 @@ mod propose_tests {
         )
         .await
         .unwrap();
+        // Trusted is not the same as shared, and an agent may only propose
+        // where it can see. A folder that is trusted but unshared cannot be
+        // proposed into at all, which is why the two are set together here.
+        share(&db, "captures").await;
         let args = json!({
             "type": "capture",
             "path": "captures/x.md",
             "body": "b",
             "frontmatter": { "date": "2026-01-01" }
         });
-        let res = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &args)
+        let res = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &args)
             .await
             .unwrap();
         assert_eq!(res["auto_accepted"], json!(true));
@@ -1512,7 +1578,10 @@ mod propose_tests {
                 note_id: "nt-event".into(),
                 account_id: "ACRN-T".into(),
                 note_type: NoteType::new("note-type"),
-                path: None,
+                // Filed and shared on purpose. The type catalogue is scoped like
+                // everything else, so a type definition the agent cannot read is
+                // a type it cannot propose against.
+                path: Some("types/event".into()),
                 frontmatter: json!({
                     "type_id": "event",
                     "fields": [{ "name": "when", "type": "datetime", "required": true }]
@@ -1531,9 +1600,11 @@ mod propose_tests {
         .await
         .unwrap();
 
+        share(&db, "types").await;
+
         // Missing the required `when` → hard (proves the custom schema is enforced).
         let bad = json!({ "type": "event", "body": "b", "frontmatter": {} });
-        let res = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &bad)
+        let res = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &bad)
             .await
             .unwrap();
         let parsed = response_text(&res);
@@ -1547,7 +1618,7 @@ mod propose_tests {
         // A conformant event is clean — proves the type loaded (not unknown_type).
         let good =
             json!({ "type": "event", "body": "b", "frontmatter": { "when": "2026-01-01T10:00" } });
-        let res2 = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &good)
+        let res2 = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &good)
             .await
             .unwrap();
         assert_eq!(response_text(&res2)["schema_status"], "clean");
@@ -1577,25 +1648,31 @@ mod propose_tests {
         mondview_db::notes::insert(&db, &mk("n-b", "inbox/y", "proj-2"))
             .await
             .unwrap();
+        share(&db, "projects").await;
+        share(&db, "inbox").await;
 
         let ids = |res: &Value| -> Vec<String> {
             let text = res["content"][0]["text"].as_str().unwrap();
-            let arr: Value = serde_json::from_str(text).unwrap();
-            arr.as_array()
+            let payload: Value = serde_json::from_str(text).unwrap();
+            payload["notes"]
+                .as_array()
                 .unwrap()
                 .iter()
                 .map(|n| n["note_id"].as_str().unwrap().to_string())
                 .collect()
         };
 
-        let by_project = list_notes(&engine, "ACRN-T", &json!({ "project": "proj-1" }))
+        let by_project = list_notes(&engine.as_agent("ACRN-T"), &json!({ "project": "proj-1" }))
             .await
             .unwrap();
         assert_eq!(ids(&by_project), vec!["n-a"]);
 
-        let by_path = list_notes(&engine, "ACRN-T", &json!({ "path_prefix": "inbox" }))
-            .await
-            .unwrap();
+        let by_path = list_notes(
+            &engine.as_agent("ACRN-T"),
+            &json!({ "path_prefix": "inbox" }),
+        )
+        .await
+        .unwrap();
         assert_eq!(ids(&by_path), vec!["n-b"]);
     }
 
@@ -1606,7 +1683,9 @@ mod propose_tests {
             note_id: id.into(),
             account_id: "ACRN-T".into(),
             note_type: NoteType::new("capture"),
-            path: Some(id.into()),
+            // Under a folder the agent is given, since it can only list what it
+            // may read.
+            path: Some(format!("shared/{id}")),
             frontmatter: fm.to_string(),
             structure: None,
             created_at: "2026-01-01T00:00:00Z".into(),
@@ -1634,13 +1713,17 @@ mod propose_tests {
         mondview_db::notes::insert(&db, &mk("unrelated", json!({ "project": "proj-2" })))
             .await
             .unwrap();
+        share(&db, "shared").await;
 
-        let res = list_notes(&engine, "ACRN-T", &json!({ "referenced_by": "proj-1" }))
-            .await
-            .unwrap();
+        let res = list_notes(
+            &engine.as_agent("ACRN-T"),
+            &json!({ "referenced_by": "proj-1" }),
+        )
+        .await
+        .unwrap();
         let text = res["content"][0]["text"].as_str().unwrap();
-        let arr: Value = serde_json::from_str(text).unwrap();
-        let mut ids: Vec<String> = arr
+        let payload: Value = serde_json::from_str(text).unwrap();
+        let mut ids: Vec<String> = payload["notes"]
             .as_array()
             .unwrap()
             .iter()
@@ -1675,13 +1758,15 @@ mod propose_tests {
         .await
         .unwrap();
 
+        share(&db, "projects").await;
+
         // A decision referencing the real project → clean.
         let good = json!({
             "type": "decision",
             "body": "b",
             "frontmatter": { "status": "accepted", "date": "2026-01-01", "project": "proj-real" }
         });
-        let r1 = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &good)
+        let r1 = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &good)
             .await
             .unwrap();
         assert_eq!(response_text(&r1)["schema_status"], "clean");
@@ -1692,7 +1777,7 @@ mod propose_tests {
             "body": "b",
             "frontmatter": { "status": "accepted", "date": "2026-01-01", "project": "ghost" }
         });
-        let r2 = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &bad)
+        let r2 = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &bad)
             .await
             .unwrap();
         let parsed = response_text(&r2);
@@ -1730,7 +1815,7 @@ mod propose_tests {
         .await
         .unwrap();
         let args = json!({ "target_note_id": note_id, "body": "edited" });
-        let res = propose_note(&engine, "ACRN-T", "pair-t", &key, &None, &args)
+        let res = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &args)
             .await
             .unwrap();
         // No type proposed for an edit → no server verdict.

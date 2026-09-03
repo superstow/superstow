@@ -415,30 +415,27 @@ async fn dispatch(
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
 
+            // Every tool is handed an agent-scoped view rather than the engine,
+            // so a tool cannot read outside the folders the user shared without
+            // asking for the engine by name. Built once, here, so no dispatch
+            // arm can forget it.
+            let agent = state.engine.as_agent(&auth.account_id);
+
             let result = match name {
-                "list_notes" => tools::list_notes(&state.engine, &auth.account_id, &args).await,
-                "account_status" => tools::account_status(&state.engine, &auth.account_id).await,
-                "vault_info" => tools::vault_info(&state.engine, &auth.account_id).await,
-                "vault_get_types" => tools::vault_get_types(&state.engine, &auth.account_id).await,
-                "vault_search" => tools::vault_search(&state.engine, &auth.account_id, &args).await,
-                "note_backlinks" => {
-                    tools::note_backlinks(&state.engine, &auth.account_id, &args).await
-                }
-                "note_related" => tools::note_related(&state.engine, &auth.account_id, &args).await,
+                "list_notes" => tools::list_notes(&agent, &args).await,
+                "account_status" => tools::account_status(&agent).await,
+                "vault_info" => tools::vault_info(&agent).await,
+                "vault_get_types" => tools::vault_get_types(&agent).await,
+                "vault_search" => tools::vault_search(&agent, &args).await,
+                "note_backlinks" => tools::note_backlinks(&agent, &args).await,
+                "note_related" => tools::note_related(&agent, &args).await,
                 "read_note" => {
-                    tools::read_note(
-                        &state.engine,
-                        &auth.account_id,
-                        &auth.content_key,
-                        &state.embedding_worker,
-                        &args,
-                    )
-                    .await
+                    tools::read_note(&agent, &auth.content_key, &state.embedding_worker, &args)
+                        .await
                 }
                 "propose_note" => {
                     tools::propose_note(
-                        &state.engine,
-                        &auth.account_id,
+                        &agent,
                         &auth.pairing_id,
                         &auth.content_key,
                         &state.embedding_worker,
@@ -448,8 +445,7 @@ async fn dispatch(
                 }
                 "propose_note_create" => {
                     tools::propose_note_create(
-                        &state.engine,
-                        &auth.account_id,
+                        &agent,
                         &auth.pairing_id,
                         &auth.content_key,
                         &state.embedding_worker,
@@ -459,8 +455,7 @@ async fn dispatch(
                 }
                 "propose_note_edit" => {
                     tools::propose_note_edit(
-                        &state.engine,
-                        &auth.account_id,
+                        &agent,
                         &auth.pairing_id,
                         &auth.content_key,
                         &state.embedding_worker,
@@ -470,8 +465,7 @@ async fn dispatch(
                 }
                 "propose_note_append" => {
                     tools::propose_note_append(
-                        &state.engine,
-                        &auth.account_id,
+                        &agent,
                         &auth.pairing_id,
                         &auth.content_key,
                         &state.embedding_worker,
@@ -497,7 +491,7 @@ fn tools_schema() -> Value {
     json!([
         {
             "name": "list_notes",
-            "description": "List notes for the authenticated account under composed (AND-ed) filters: type, project, path prefix, status, tags, and/or which note they reference.",
+            "description": "List notes the user has shared with agents, under composed (AND-ed) filters: type, project, path prefix, status, tags, and/or which note they reference. Returns { notes, withheld_unshared }; a non-zero withheld_unshared means the vault holds more than you were shown, so do not report an absence as a fact.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -565,12 +559,12 @@ fn tools_schema() -> Value {
         },
         {
             "name": "account_status",
-            "description": "The account's state (active or lapsed), whether reads and proposals will succeed, and the paid-through date. Call on connect to degrade gracefully.",
+            "description": "The account's state (active or lapsed), whether reads and proposals will succeed, which folders have been shared with you, and the paid-through date. Call on connect: if can_read is false nothing has been shared yet, and you may only propose unfiled notes.",
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
             "name": "vault_info",
-            "description": "Basic vault statistics: total notes, pending proposals, last-modified time, embedding status, and when the vault was created.",
+            "description": "Vault statistics for the folders shared with you: total notes, last-modified time, plus pending proposals, embedding status and when the vault was created. notes_withheld_unshared counts what you were not shown, so totals here are not the size of the vault.",
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
@@ -580,7 +574,7 @@ fn tools_schema() -> Value {
         },
         {
             "name": "vault_search",
-            "description": "Literal search over routing-visible text (note paths, headings, frontmatter) via the full-text index. Bodies are encrypted, so this is metadata search, not full-text.",
+            "description": "Literal search over routing-visible text (note paths, headings, frontmatter) via the full-text index, restricted to the folders shared with you. Bodies are encrypted, so this is metadata search, not full-text. withheld_unshared counts matches you were not shown.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

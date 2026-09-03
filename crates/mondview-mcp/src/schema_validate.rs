@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use mondview_engine::Engine;
+use mondview_engine::agent::AgentView;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -694,11 +694,17 @@ pub fn parse_type_note(frontmatter: &Value) -> Option<(String, Schema)> {
 /// Build the validation registry for an account: built-ins plus valid
 /// user-defined `note-type` notes (most-recently-edited wins on a duplicate id;
 /// built-in/system collisions are ignored). Falls back to built-ins on a DB error.
-pub async fn load_registry(engine: &Engine, account_id: &str) -> Registry {
+///
+/// Scoped to what the agent may read. A custom type defined in a folder the
+/// agent was not given is therefore absent from its catalogue and cannot be
+/// proposed against, which is the opt-in model applied consistently: if you want
+/// agents using your type definitions, share the folder holding them.
+pub async fn load_registry(agent: &AgentView<'_>) -> Registry {
     let mut registry = builtin_registry();
-    let Ok(notes) = engine.list_notes(account_id, false).await else {
+    let Ok(scoped) = agent.list_notes(false).await else {
         return registry;
     };
+    let notes = scoped.rows;
     // RFC3339 UTC timestamps sort lexicographically == chronologically.
     let mut owner_mtime: HashMap<String, String> = HashMap::new();
     for note in &notes {
@@ -737,14 +743,17 @@ fn is_system_type(id: &str) -> bool {
 /// notes excluded) for `related`-style any-note refs. A `Ref` field's value must
 /// be a member of the set for its target type. Empty (no instance constraint) on
 /// a DB error.
-pub async fn load_ref_targets(
-    engine: &Engine,
-    account_id: &str,
-) -> HashMap<String, HashSet<String>> {
+///
+/// Scoped to the shared set, and that is a security property rather than a
+/// nicety. Unscoped, this is an existence oracle: an agent could propose a ref
+/// to a guessed note id and learn from the validation verdict whether a note it
+/// may not read exists. Scoped, an agent can only reference notes it can see.
+pub async fn load_ref_targets(agent: &AgentView<'_>) -> HashMap<String, HashSet<String>> {
     let mut map: HashMap<String, HashSet<String>> = HashMap::new();
-    let Ok(notes) = engine.list_notes(account_id, false).await else {
+    let Ok(scoped) = agent.list_notes(false).await else {
         return map;
     };
+    let notes = scoped.rows;
     for note in &notes {
         map.entry(note.note_type.0.clone())
             .or_default()

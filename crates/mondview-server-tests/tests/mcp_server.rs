@@ -168,7 +168,12 @@ impl TestCtx {
             note_id: note_id.clone(),
             account_id: account_id.to_string(),
             note_type: NoteType::capture(),
-            path: None,
+            // Filed, and the folder is shared below. An unfiled note sits in no
+            // folder, so no folder can have shared it and an agent can never
+            // read one. These tests are about what the tools do, not about the
+            // boundary; the boundary has its own tests, in the engine and at the
+            // bottom of this file.
+            path: Some(format!("vault/{note_id}")),
             frontmatter: "{}".to_string(),
             structure: None,
             created_at: now.to_string(),
@@ -180,6 +185,7 @@ impl TestCtx {
             origin_session_id: None,
         };
         mondview_db::notes::insert(&self.pool, &note).await.unwrap();
+        share_folder(&self.pool, account_id, "vault").await;
 
         let ad = mondview_core::ad_for_snapshot(&note_id, &snapshot_id);
         let ciphertext =
@@ -327,10 +333,18 @@ async fn account_status_reports_active_and_can_propose() {
     let (account_id, session) = ctx.signup().await;
     let key = [0x11u8; 32];
     let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    // `can_read` was hardcoded true. It now answers the real question, so a
+    // fresh vault with nothing shared reports that there is nothing to read.
     let out = call_simple_tool(&ctx, &bearer, "account_status").await;
     assert_eq!(out["status"], "active");
-    assert_eq!(out["can_read"], true);
+    assert_eq!(out["can_read"], false, "nothing is shared by default");
     assert_eq!(out["can_propose"], true);
+
+    share_folder(&ctx.pool, &account_id, "work").await;
+    let out = call_simple_tool(&ctx, &bearer, "account_status").await;
+    assert_eq!(out["can_read"], true);
+    assert_eq!(out["readable_folders"], json!(["work"]));
+    assert_eq!(out["excluded_folder_count"], 0);
 }
 
 #[tokio::test]
@@ -455,6 +469,7 @@ async fn vault_search_finds_by_path_and_errors_on_empty() {
     let bearer = ctx.create_pairing(&account_id, &session, &key).await;
     ctx.insert_meta_note(&account_id, "capture", Some("specs/auth-design"), "{}")
         .await;
+    share_folder(&ctx.pool, &account_id, "specs").await;
 
     let out = tool_json(&call_tool(&ctx, &bearer, "vault_search", json!({"query": "auth"})).await);
     assert_eq!(out["total_matched"], 1);
@@ -481,13 +496,26 @@ async fn vault_search_applies_the_type_filter_before_the_limit() {
     let key = [0x2fu8; 32];
     let bearer = ctx.create_pairing(&account_id, &session, &key).await;
 
-    // 12 of each, alternating, all matching "alpha" identically.
-    for _ in 0..12 {
-        ctx.insert_meta_note(&account_id, "capture", None, r#"{"topic":"alpha"}"#)
-            .await;
-        ctx.insert_meta_note(&account_id, "decision", None, r#"{"topic":"alpha"}"#)
-            .await;
+    // 12 of each, alternating, all matching "alpha" identically. Filed under a
+    // shared folder because an unfiled note is in no folder and so can never be
+    // shared; this test is about the limit, not about the boundary.
+    for i in 0..12 {
+        ctx.insert_meta_note(
+            &account_id,
+            "capture",
+            Some(&format!("alpha/c{i}")),
+            r#"{"topic":"alpha"}"#,
+        )
+        .await;
+        ctx.insert_meta_note(
+            &account_id,
+            "decision",
+            Some(&format!("alpha/d{i}")),
+            r#"{"topic":"alpha"}"#,
+        )
+        .await;
     }
+    share_folder(&ctx.pool, &account_id, "alpha").await;
 
     let out = tool_json(
         &call_tool(
@@ -526,6 +554,8 @@ async fn note_backlinks_finds_referencing_notes() {
         )
         .await;
 
+    share_folder(&ctx.pool, &account_id, "work").await;
+
     let out =
         tool_json(&call_tool(&ctx, &bearer, "note_backlinks", json!({"note_id": project})).await);
     let ids: Vec<&str> = out["backlinks"]
@@ -563,6 +593,8 @@ async fn note_related_includes_links_and_backlinks() {
             &format!(r#"{{"related":["{target}"]}}"#),
         )
         .await;
+
+    share_folder(&ctx.pool, &account_id, "r").await;
 
     let out =
         tool_json(&call_tool(&ctx, &bearer, "note_related", json!({"note_id": target})).await);
@@ -619,6 +651,8 @@ async fn list_notes_composed_filter_narrows_by_type_status_tags() {
     .await;
     ctx.insert_meta_note(&account_id, "capture", Some("c/1"), r#"{"tags":["mcp"]}"#)
         .await;
+    share_folder(&ctx.pool, &account_id, "d").await;
+    share_folder(&ctx.pool, &account_id, "c").await;
 
     // type AND status → only the accepted decision.
     let narrow = tool_json(
@@ -630,13 +664,13 @@ async fn list_notes_composed_filter_narrows_by_type_status_tags() {
         )
         .await,
     );
-    let narrow = narrow.as_array().unwrap();
+    let narrow = narrow["notes"].as_array().unwrap();
     assert_eq!(narrow.len(), 1);
     assert_eq!(narrow[0]["note_id"], d1);
 
     // tag any-of → the decision and the capture both carry "mcp".
     let tagged = tool_json(&call_tool(&ctx, &bearer, "list_notes", json!({"tags": ["mcp"]})).await);
-    assert_eq!(tagged.as_array().unwrap().len(), 2);
+    assert_eq!(tagged["notes"].as_array().unwrap().len(), 2);
 }
 
 // ─── tools/call → list_notes ─────────────────────────────────────────────────
@@ -663,10 +697,12 @@ async fn list_notes_empty_account() {
     assert_eq!(status, StatusCode::OK);
     assert!(body["error"].is_null());
     assert_eq!(body["result"]["isError"], false);
-    // Content is a JSON array serialized as text.
+    // Content is a JSON object serialized as text: the notes plus the count of
+    // what the sharing rules held back.
     let text = body["result"]["content"][0]["text"].as_str().unwrap();
-    let list: Value = serde_json::from_str(text).unwrap();
-    assert!(list.as_array().unwrap().is_empty());
+    let payload: Value = serde_json::from_str(text).unwrap();
+    assert!(payload["notes"].as_array().unwrap().is_empty());
+    assert_eq!(payload["withheld_unshared"], 0);
 }
 
 #[tokio::test]
@@ -692,8 +728,8 @@ async fn list_notes_returns_inserted_note() {
         )
         .await;
     let text = body["result"]["content"][0]["text"].as_str().unwrap();
-    let list: Value = serde_json::from_str(text).unwrap();
-    let arr = list.as_array().unwrap();
+    let payload: Value = serde_json::from_str(text).unwrap();
+    let arr = payload["notes"].as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["note_id"], note_id);
 }
@@ -1257,6 +1293,7 @@ async fn list_notes_orders_and_limits() {
             origin_session_id: None,
         };
         mondview_db::notes::insert(&ctx.pool, &note).await.unwrap();
+        share_folder(&ctx.pool, &account_id, ts.0).await;
     }
 
     // updated_at asc, limit 2 → the two oldest, oldest first.
@@ -1267,8 +1304,8 @@ async fn list_notes_orders_and_limits() {
         json!({"order_by": "updated_at", "order_direction": "asc", "limit": 2}),
     )
     .await;
-    let rows: Vec<Value> =
-        serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap();
+    let payload: Value = serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap();
+    let rows = payload["notes"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["note_id"], "n-0");
     assert_eq!(rows[1]["note_id"], "n-1");
@@ -1345,10 +1382,30 @@ async fn propose_note_invalid_target_returns_error() {
 /// Mark a folder trusted by inserting a folder_settings row directly (the
 /// HTTP route is covered separately); auto-accept is decided server-side in
 /// propose_note.
+///
+/// Shares the folder with agents at the same time. The two settings are
+/// independent in the schema, but an agent can only propose where it can see,
+/// so a folder that is trusted and unshared cannot receive a proposal at all
+/// and could never auto-accept one.
 async fn trust_folder(pool: &DbPool, account_id: &str, folder: &str) {
     mondview_db::folder_settings::upsert(pool, account_id, folder, true, "2026-06-13T00:00:00Z")
         .await
         .unwrap();
+    share_folder(pool, account_id, folder).await;
+}
+
+/// Share a folder with agents. Tests that expect an agent to read or write
+/// anything have to say so: the default is that it sees nothing.
+async fn share_folder(pool: &DbPool, account_id: &str, folder: &str) {
+    mondview_db::folder_settings::set_agent_readable(
+        pool,
+        account_id,
+        folder,
+        Some(true),
+        "2026-06-13T00:00:00Z",
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -1573,6 +1630,10 @@ async fn propose_in_untrusted_folder_stays_pending() {
         .create_pairing(&account_id, &session, &content_key)
         .await;
     trust_folder(&ctx.pool, &account_id, "captures").await;
+    // Shared but NOT trusted: the combination this test is about. An agent may
+    // propose here, and what it proposes lands in the queue rather than being
+    // committed.
+    share_folder(&ctx.pool, &account_id, "archive").await;
 
     // Proposed into a DIFFERENT folder → not trusted → pending.
     let (_, body) = ctx
@@ -1979,4 +2040,237 @@ async fn rate_limit_enforced_after_60_calls() {
         .send_mcp(jrpc(61, "tools/list", json!({})), Some(&mcp_bearer))
         .await;
     assert_eq!(body["error"]["code"], -32002, "expected rate limit error");
+}
+
+// ─── agent-readable folders, over the real MCP surface ───────────────────────
+//
+// The engine has its own tests for the rule itself. These assert the wiring:
+// that every tool an agent can actually call goes through the scoped view, and
+// that a tool added later cannot quietly bypass it.
+
+/// Withhold a folder from agents, even inside a shared parent.
+async fn withhold_folder(pool: &DbPool, account_id: &str, folder: &str) {
+    mondview_db::folder_settings::set_agent_readable(
+        pool,
+        account_id,
+        folder,
+        Some(false),
+        "2026-06-13T00:00:00Z",
+    )
+    .await
+    .unwrap();
+}
+
+/// Refusal and absence are different answers, and the difference survives the
+/// trip through JSON-RPC. An explicit id proves the caller already knew the note
+/// existed, so "no such note" would be a lie about a note that is merely
+/// withheld.
+#[tokio::test]
+async fn reading_a_withheld_note_is_refused_rather_than_reported_missing() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x71u8; 32];
+    let bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+    let (note_id, _) = ctx
+        .insert_encrypted_note(&account_id, &content_key, "# Secret\nsalaries")
+        .await;
+
+    // Readable while its folder is shared, so the refusal below is the rule
+    // biting rather than the note being unreadable for some other reason.
+    let out = call_tool(&ctx, &bearer, "read_note", json!({"note_id": note_id})).await;
+    assert_eq!(out["isError"], false);
+
+    withhold_folder(&ctx.pool, &account_id, "vault").await;
+
+    let out = call_tool(&ctx, &bearer, "read_note", json!({"note_id": note_id})).await;
+    assert_eq!(out["isError"], true);
+    assert_eq!(
+        tool_json(&out)["error_code"],
+        "note_not_permitted",
+        "a withheld note must not be reported as missing"
+    );
+
+    // A note that genuinely does not exist still reads as absent.
+    let out = call_tool(
+        &ctx,
+        &bearer,
+        "read_note",
+        json!({"note_id": "note_0000000000000"}),
+    )
+    .await;
+    assert_eq!(tool_json(&out)["error_code"], "note_not_found");
+}
+
+/// An agent told nothing about what it cannot see will report that the vault has
+/// nothing on a subject. The count is the smallest honest answer: it discloses
+/// only that an unshared area exists, which the user already knows.
+#[tokio::test]
+async fn a_listing_says_how_much_it_withheld() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x72u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    ctx.insert_meta_note(&account_id, "capture", Some("work/open"), "{}")
+        .await;
+    ctx.insert_meta_note(&account_id, "capture", Some("work/salaries/pay"), "{}")
+        .await;
+    ctx.insert_meta_note(&account_id, "capture", Some("personal/diary"), "{}")
+        .await;
+    share_folder(&ctx.pool, &account_id, "work").await;
+    withhold_folder(&ctx.pool, &account_id, "work/salaries").await;
+
+    let out = tool_json(&call_tool(&ctx, &bearer, "list_notes", json!({})).await);
+    let rows = out["notes"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "only the shared note");
+    assert_eq!(rows[0]["path"], "work/open");
+    assert_eq!(out["withheld_unshared"], 2);
+
+    // Nothing names the withheld paths.
+    let text = serde_json::to_string(&out).unwrap();
+    assert!(
+        !text.contains("salaries"),
+        "a withheld path must not appear"
+    );
+    assert!(
+        !text.contains("personal"),
+        "a withheld path must not appear"
+    );
+}
+
+/// Search must not become the way around the rule.
+#[tokio::test]
+async fn search_does_not_surface_a_withheld_folder() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x73u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    ctx.insert_meta_note(&account_id, "capture", Some("work/salaries/bands"), "{}")
+        .await;
+    share_folder(&ctx.pool, &account_id, "work").await;
+    withhold_folder(&ctx.pool, &account_id, "work/salaries").await;
+
+    let out = tool_json(&call_tool(&ctx, &bearer, "vault_search", json!({"query": "bands"})).await);
+    assert_eq!(out["total_matched"], 0);
+    assert!(!serde_json::to_string(&out).unwrap().contains("salaries"));
+}
+
+/// Proposing into a folder an agent cannot see would create a note it could
+/// never read back, and would write into an area deliberately withheld.
+#[tokio::test]
+async fn proposing_into_an_unshared_folder_is_refused() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x74u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    share_folder(&ctx.pool, &account_id, "work").await;
+
+    let out = call_tool(
+        &ctx,
+        &bearer,
+        "propose_note",
+        json!({"body": "b", "path": "personal/diary"}),
+    )
+    .await;
+    assert_eq!(out["isError"], true);
+    assert_eq!(tool_json(&out)["error_code"], "propose_not_permitted");
+
+    // Into the shared folder it succeeds, so the refusal is the rule and not a
+    // broken propose path.
+    let out = call_tool(
+        &ctx,
+        &bearer,
+        "propose_note",
+        json!({"body": "b", "path": "work/notes"}),
+    )
+    .await;
+    assert_eq!(out["isError"], false);
+}
+
+/// A path is checked for shape before it is matched against the sharing rules,
+/// so a traversal segment cannot borrow a shared ancestor's permission on its
+/// way somewhere else.
+#[tokio::test]
+async fn a_traversal_segment_cannot_reach_an_unshared_folder() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x75u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    share_folder(&ctx.pool, &account_id, "work").await;
+
+    let out = call_tool(
+        &ctx,
+        &bearer,
+        "propose_note",
+        json!({"body": "b", "path": "work/../personal/diary"}),
+    )
+    .await;
+    assert_eq!(out["isError"], true);
+    assert_eq!(
+        tool_json(&out)["error_code"],
+        "invalid_path",
+        "a traversal must be rejected on shape, before any prefix match"
+    );
+}
+
+/// An unfiled proposal stays possible with nothing shared at all. It is the
+/// headline flow — capture a thought from a phone, find it in the queue — and it
+/// discloses nothing, because a proposal is not a read.
+#[tokio::test]
+async fn an_agent_can_still_capture_into_the_queue_with_nothing_shared() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x76u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+
+    let out = call_tool(&ctx, &bearer, "propose_note", json!({"body": "a thought"})).await;
+    assert_eq!(out["isError"], false);
+    assert!(out["proposal_id"].is_string());
+}
+
+/// The oracle. Unscoped, ref validation reports whether a guessed note id exists,
+/// which is a read of the unshared set by another name.
+#[tokio::test]
+async fn ref_validation_does_not_reveal_notes_the_agent_cannot_see() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x77u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    let hidden = ctx
+        .insert_meta_note(
+            &account_id,
+            "project",
+            Some("personal/secret-project"),
+            "{}",
+        )
+        .await;
+    share_folder(&ctx.pool, &account_id, "work").await;
+
+    let out = tool_json(
+        &call_tool(
+            &ctx,
+            &bearer,
+            "propose_note",
+            json!({
+                "type": "decision",
+                "body": "b",
+                "path": "work/d",
+                "frontmatter": {
+                    "status": "accepted",
+                    "date": "2026-01-01",
+                    "project": hidden,
+                },
+            }),
+        )
+        .await,
+    );
+    // The same verdict a wholly invented id would get: the agent learns nothing
+    // about whether the note exists.
+    assert_eq!(out["schema_status"], "hard");
+    assert!(out["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["key"] == "project" && i["kind"] == "unknown_ref"));
 }

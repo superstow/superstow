@@ -31,6 +31,35 @@ use crate::input::NoteQuery;
 use crate::notes::RelatedNote;
 use crate::Engine;
 
+/// Notes an agent may read, plus how many were held back.
+///
+/// The count exists because of what an agent does with a listing: it reasons
+/// over it and reports conclusions. Handed a silently-filtered list, it will say
+/// the vault has nothing on a subject when the truth is that it was not shown.
+/// A number is enough to keep it honest, and a number discloses only that an
+/// unshared area exists, which the user already knows.
+#[derive(Debug, Clone)]
+pub struct ScopedNotes {
+    pub rows: Vec<NoteRow>,
+    /// How many rows the sharing rules removed. Never a path, title or body.
+    pub withheld: usize,
+}
+
+/// What an agent is allowed to see, described to the agent itself.
+///
+/// Shared folder paths are safe to name: they are shared by definition, and an
+/// agent that knows where it may write will not offer to write somewhere it
+/// cannot. Withheld folders are counted and never named — the user knows they
+/// exist, so the count tells the agent nothing new, while a path would be the
+/// disclosure the whole feature is for.
+#[derive(Debug, Clone)]
+pub struct SharingSummary {
+    /// Folders explicitly shared with agents, shallowest first.
+    pub readable_folders: Vec<String>,
+    /// How many folders are explicitly held back. Paths deliberately absent.
+    pub excluded_folders: usize,
+}
+
 /// An engine handle scoped to one account **and** to what a paired agent may
 /// read. Construct with [`Engine::as_agent`].
 ///
@@ -82,11 +111,36 @@ impl<'a> AgentView<'a> {
         ))
     }
 
+    /// What this agent may see, in the terms it should report to the user.
+    pub async fn sharing_summary(&self) -> EngineResult<SharingSummary> {
+        let rules = self.rules().await?;
+        let mut readable_folders: Vec<String> = rules
+            .iter()
+            .filter(|rule| rule.agent_readable)
+            .map(|rule| rule.folder_path.clone())
+            .collect();
+        readable_folders.sort();
+        Ok(SharingSummary {
+            excluded_folders: rules.iter().filter(|rule| !rule.agent_readable).count(),
+            readable_folders,
+        })
+    }
+
     /// Drop every row the agent may not read.
     fn retain_readable(rows: Vec<NoteRow>, rules: &[AgentReadableRule]) -> Vec<NoteRow> {
         rows.into_iter()
             .filter(|row| folder_settings::resolve_agent_readable(row.path.as_deref(), rules))
             .collect()
+    }
+
+    /// As [`Self::retain_readable`], keeping the count of what was removed.
+    fn scope(rows: Vec<NoteRow>, rules: &[AgentReadableRule]) -> ScopedNotes {
+        let before = rows.len();
+        let rows = Self::retain_readable(rows, rules);
+        ScopedNotes {
+            withheld: before - rows.len(),
+            rows,
+        }
     }
 
     /* ───────────────────────── reads by id: refuse ───────────────────── */
@@ -125,20 +179,20 @@ impl<'a> AgentView<'a> {
     /* ──────────────────────── reads in bulk: filter ──────────────────── */
 
     /// Every live note the agent may read.
-    pub async fn list_notes(&self, include_deleted: bool) -> EngineResult<Vec<NoteRow>> {
+    pub async fn list_notes(&self, include_deleted: bool) -> EngineResult<ScopedNotes> {
         let rules = self.rules().await?;
         let rows = self
             .engine
             .list_notes(self.account_id, include_deleted)
             .await?;
-        Ok(Self::retain_readable(rows, &rules))
+        Ok(Self::scope(rows, &rules))
     }
 
     /// Notes matching a composed filter, then narrowed to the shared set.
-    pub async fn query_notes(&self, query: &NoteQuery) -> EngineResult<Vec<NoteRow>> {
+    pub async fn query_notes(&self, query: &NoteQuery) -> EngineResult<ScopedNotes> {
         let rules = self.rules().await?;
         let rows = self.engine.query_notes(self.account_id, query).await?;
-        Ok(Self::retain_readable(rows, &rules))
+        Ok(Self::scope(rows, &rules))
     }
 
     /// Batch-fetch by id. Unreadable ids are omitted rather than refused: a
@@ -164,13 +218,13 @@ impl<'a> AgentView<'a> {
         query: &str,
         note_type: Option<&str>,
         limit: i64,
-    ) -> EngineResult<Vec<NoteRow>> {
+    ) -> EngineResult<ScopedNotes> {
         let rules = self.rules().await?;
         let rows = self
             .engine
             .search_notes(self.account_id, query, note_type, limit)
             .await?;
-        Ok(Self::retain_readable(rows, &rules))
+        Ok(Self::scope(rows, &rules))
     }
 
     /// Links and backlinks, narrowed to the shared set on both sides.
@@ -323,11 +377,12 @@ mod tests {
         .unwrap();
 
         let agent = engine.as_agent(ACCOUNT);
-        assert!(agent.list_notes(false).await.unwrap().is_empty());
+        assert!(agent.list_notes(false).await.unwrap().rows.is_empty());
         assert!(agent
             .search_notes("anywhere", None, 50)
             .await
             .unwrap()
+            .rows
             .is_empty());
         // And the note is genuinely there for its owner.
         assert_eq!(engine.list_notes(ACCOUNT, false).await.unwrap().len(), 1);
@@ -336,20 +391,21 @@ mod tests {
     #[tokio::test]
     async fn listing_omits_everything_not_shared() {
         let engine = vault().await;
-        let rows = engine.as_agent(ACCOUNT).list_notes(false).await.unwrap();
-        assert_eq!(ids(&rows), ["note_shared_0000", "note_shared_0001"]);
+        let scoped = engine.as_agent(ACCOUNT).list_notes(false).await.unwrap();
+        assert_eq!(ids(&scoped.rows), ["note_shared_0000", "note_shared_0001"]);
+        assert_eq!(scoped.withheld, 3, "an agent must know it was shown a part");
     }
 
     #[tokio::test]
     async fn search_omits_everything_not_shared() {
         let engine = vault().await;
-        let rows = engine
+        let scoped = engine
             .as_agent(ACCOUNT)
             .search_notes("salaries", None, 50)
             .await
             .unwrap();
         assert!(
-            rows.is_empty(),
+            scoped.rows.is_empty(),
             "a withheld folder must not surface through search"
         );
     }
@@ -458,13 +514,13 @@ mod tests {
     async fn unsharing_takes_effect_on_the_next_read() {
         let engine = vault().await;
         let agent = engine.as_agent(ACCOUNT);
-        assert_eq!(agent.list_notes(false).await.unwrap().len(), 2);
+        assert_eq!(agent.list_notes(false).await.unwrap().rows.len(), 2);
 
         folder_settings::set_agent_readable(&engine.db, ACCOUNT, "work", Some(false), NOW)
             .await
             .unwrap();
 
-        assert!(agent.list_notes(false).await.unwrap().is_empty());
+        assert!(agent.list_notes(false).await.unwrap().rows.is_empty());
         assert!(agent.get_note("note_shared_0001").await.is_err());
     }
 }
