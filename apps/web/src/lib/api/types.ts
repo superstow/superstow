@@ -381,14 +381,25 @@ export type Folder = {
 /* ─────────────────────── Folder settings ─────────────────────── */
 
 /**
- * Per-folder settings. `auto_accept` opts a folder into the trusted-folder
- * review-queue bypass: an MCP proposal targeting it is committed without
- * landing in the pending queue. Off by default; explicit per
- * folder; folder paths are routing-visible, same posture as `path`.
+ * Per-folder settings. Two independent flags on one row.
+ *
+ * `auto_accept` opts a folder into the trusted-folder review-queue bypass: an
+ * MCP proposal targeting it is committed without landing in the pending queue.
+ *
+ * `agent_readable` decides whether a paired agent may read the folder at all,
+ * and it is a tri-state rather than a boolean because sharing needs both
+ * directions: `null` is no opinion and inherits from the nearest ancestor that
+ * has one, `false` withholds the folder even inside a shared parent, `true`
+ * shares it and everything beneath. Trust needs only one direction, which is
+ * why it stays a plain boolean.
+ *
+ * Both off by default; explicit per folder; folder paths are routing-visible,
+ * same posture as `path`.
  */
 export type FolderSetting = {
   readonly folder_path: string;
   readonly auto_accept: boolean;
+  readonly agent_readable: boolean | null;
 };
 
 export type FolderSettingUpsertRequest = {

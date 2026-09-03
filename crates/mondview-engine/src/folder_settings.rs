@@ -6,11 +6,23 @@
 
 use mondview_db::folder_settings;
 
-use crate::error::EngineResult;
+use crate::error::{EngineError, EngineResult};
 use crate::{now_iso, validation, Engine};
 
 impl Engine {
     /// Create or update a folder's auto-accept setting.
+    ///
+    /// Trusting a folder no agent can see is refused. Auto-accept means "commit
+    /// an agent's proposal here without review", and an agent that cannot read
+    /// the folder cannot propose into it either, so the setting would describe
+    /// something that can never happen. Worse, it reads as a grant: a user
+    /// looking at a trusted folder reasonably believes agents are working in it.
+    ///
+    /// Turning trust *off* is always allowed, and un-sharing a folder leaves any
+    /// existing trust in place rather than silently clearing it. Inert either
+    /// way, since nothing can be proposed into a folder an agent cannot see, and
+    /// re-sharing then restores what the user last chose instead of having
+    /// quietly discarded it.
     pub async fn upsert_folder_setting(
         &self,
         account_id: &str,
@@ -18,6 +30,18 @@ impl Engine {
         auto_accept: bool,
     ) -> EngineResult<()> {
         validation::validate_folder_path(folder_path)?;
+        if auto_accept
+            && !folder_settings::resolve_agent_readable(
+                Some(folder_path),
+                &folder_settings::list_agent_readable_rules(&self.db, account_id).await?,
+            )
+        {
+            return Err(EngineError::invalid_input(
+                "share this folder with agents before trusting it: \
+                 auto-accept applies to proposals, and an agent cannot propose \
+                 into a folder it cannot see",
+            ));
+        }
         folder_settings::upsert(&self.db, account_id, folder_path, auto_accept, &now_iso()).await?;
         Ok(())
     }
@@ -76,5 +100,120 @@ impl Engine {
         path: Option<&str>,
     ) -> EngineResult<bool> {
         Ok(folder_settings::is_path_trusted(&self.db, account_id, path).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mondview_db::{
+        accounts::{self, AccountRow},
+        pool::test_pool,
+        AccountStatus,
+    };
+
+    use crate::error::EngineError;
+    use crate::Engine;
+
+    const ACCOUNT: &str = "ACRN-TRUST-COHERENCE-1";
+
+    async fn engine() -> Engine {
+        let engine = Engine::without_sink(test_pool().await);
+        accounts::insert(
+            &engine.db,
+            &AccountRow {
+                account_id: ACCOUNT.into(),
+                passphrase_hash: "h".into(),
+                kdf_params: "{}".into(),
+                status: AccountStatus::Active,
+                paid_through_at: None,
+                last_login_at: None,
+                polar_customer_id: None,
+                created_at: "2026-09-03T00:00:00Z".into(),
+            },
+        )
+        .await
+        .unwrap();
+        engine
+    }
+
+    /// Auto-accept describes what happens to an agent's proposal. An agent that
+    /// cannot see the folder cannot propose into it, so the setting would
+    /// describe something that can never happen while reading, to the user, like
+    /// a grant.
+    #[tokio::test]
+    async fn a_folder_cannot_be_trusted_before_it_is_shared() {
+        let engine = engine().await;
+        assert!(matches!(
+            engine
+                .upsert_folder_setting(ACCOUNT, "captures", true)
+                .await,
+            Err(EngineError::InvalidInput(_))
+        ));
+
+        engine
+            .set_folder_agent_readable(ACCOUNT, "captures", Some(true))
+            .await
+            .unwrap();
+        engine
+            .upsert_folder_setting(ACCOUNT, "captures", true)
+            .await
+            .unwrap();
+    }
+
+    /// Inherited sharing counts: a child of a shared folder is readable, so it
+    /// is trustable without a rule of its own.
+    #[tokio::test]
+    async fn a_child_of_a_shared_folder_can_be_trusted() {
+        let engine = engine().await;
+        engine
+            .set_folder_agent_readable(ACCOUNT, "work", Some(true))
+            .await
+            .unwrap();
+        engine
+            .upsert_folder_setting(ACCOUNT, "work/inbox", true)
+            .await
+            .unwrap();
+    }
+
+    /// A withheld child is not readable however shared its parent is.
+    #[tokio::test]
+    async fn a_withheld_child_cannot_be_trusted() {
+        let engine = engine().await;
+        engine
+            .set_folder_agent_readable(ACCOUNT, "work", Some(true))
+            .await
+            .unwrap();
+        engine
+            .set_folder_agent_readable(ACCOUNT, "work/salaries", Some(false))
+            .await
+            .unwrap();
+        assert!(engine
+            .upsert_folder_setting(ACCOUNT, "work/salaries", true)
+            .await
+            .is_err());
+    }
+
+    /// Turning trust off is always allowed. Refusing it would strand a folder
+    /// that was trusted and then un-shared.
+    #[tokio::test]
+    async fn trust_can_always_be_turned_off() {
+        let engine = engine().await;
+        engine
+            .set_folder_agent_readable(ACCOUNT, "captures", Some(true))
+            .await
+            .unwrap();
+        engine
+            .upsert_folder_setting(ACCOUNT, "captures", true)
+            .await
+            .unwrap();
+        engine
+            .set_folder_agent_readable(ACCOUNT, "captures", None)
+            .await
+            .unwrap();
+
+        engine
+            .upsert_folder_setting(ACCOUNT, "captures", false)
+            .await
+            .unwrap();
     }
 }

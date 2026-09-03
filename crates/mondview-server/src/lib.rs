@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use axum::{
     middleware as axum_middleware,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
     Router,
 };
 use tower_http::services::ServeDir;
@@ -42,6 +42,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/folders/settings",
             get(routes::folder_settings::list).put(routes::folder_settings::upsert),
+        )
+        .route(
+            "/api/v1/folders/settings/sharing",
+            put(routes::folder_settings::set_sharing),
         )
         .route(
             "/api/v1/folders/settings/*folder_path",

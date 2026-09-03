@@ -314,12 +314,24 @@ pub struct Proposal {
 pub struct FolderSetting {
     pub folder_path: String,
     pub auto_accept: bool,
+    /// Tri-state, and the three values mean different things. `null` is no
+    /// opinion, so the folder inherits from its nearest ancestor that has one;
+    /// `false` withholds it from agents even inside a shared parent.
+    pub agent_readable: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct FolderSettingUpsertRequest {
     pub folder_path: String,
     pub auto_accept: bool,
+}
+
+/// Set, clear or invert a folder's agent-readable opinion. `null` clears it,
+/// which is not the same as withholding: a cleared folder inherits again.
+#[derive(Debug, Clone, Deserialize)]
+pub struct FolderSharingRequest {
+    pub folder_path: String,
+    pub agent_readable: Option<bool>,
 }
 
 /* ─────────────────────── Folders (declared/empty) ─────────────────────── */

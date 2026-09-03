@@ -173,6 +173,22 @@ export function createApiClient(config: ApiClientConfig) {
             folder_path: folderPath,
             auto_accept: autoAccept,
           }),
+        /**
+         * Share a folder with agents, withhold it, or clear the opinion.
+         *
+         * Its own endpoint rather than a field on `upsert`. The two settings are
+         * independent, and folding them together would mean every trust change
+         * had to restate the sharing decision, with a stale client silently
+         * reverting the other one.
+         *
+         * `null` clears rather than withholds: a cleared folder inherits again,
+         * a withheld one stays closed inside a shared parent.
+         */
+        setAgentReadable: (folderPath: string, agentReadable: boolean | null) =>
+          request<FolderSetting>("PUT", "/folders/settings/sharing", {
+            folder_path: folderPath,
+            agent_readable: agentReadable,
+          }),
         // The path rides in the URL; encode each segment but keep the slashes so
         // it matches the server's wildcard route (`/folders/settings/*path`).
         delete: (folderPath: string) => {

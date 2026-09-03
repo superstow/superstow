@@ -1,5 +1,5 @@
 //! Folder-settings endpoints: list folders' settings, set/clear the
-//! trusted-folder (auto-accept) flag.
+//! trusted-folder (auto-accept) flag, and share a folder with agents.
 //!
 //! A trusted folder opts its contents into review-queue bypass: an MCP
 //! proposal targeting it is auto-accepted server-side instead of landing in
@@ -15,7 +15,7 @@ use axum::{
 use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
-use crate::wire::{FolderSetting, FolderSettingUpsertRequest};
+use crate::wire::{FolderSetting, FolderSettingUpsertRequest, FolderSharingRequest};
 
 pub async fn list(
     State(state): State<AppState>,
@@ -27,6 +27,7 @@ pub async fn list(
         .map(|row| FolderSetting {
             folder_path: row.folder_path,
             auto_accept: row.auto_accept,
+            agent_readable: row.agent_readable,
         })
         .collect();
     Ok(Json(out))
@@ -41,9 +42,45 @@ pub async fn upsert(
         .engine
         .upsert_folder_setting(&auth.account_id, &req.folder_path, req.auto_accept)
         .await?;
+    read_back(&state, &auth.account_id, req.folder_path).await
+}
+
+/// Share a folder with agents, withhold it, or clear the opinion.
+///
+/// Separate from `upsert` rather than a field on it. The two settings are
+/// independent, and folding them into one request would mean every trust change
+/// had to restate the sharing decision and vice versa, with a stale client
+/// silently reverting the other one.
+pub async fn set_sharing(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(req): Json<FolderSharingRequest>,
+) -> ApiResult<Json<FolderSetting>> {
+    state
+        .engine
+        .set_folder_agent_readable(&auth.account_id, &req.folder_path, req.agent_readable)
+        .await?;
+    read_back(&state, &auth.account_id, req.folder_path).await
+}
+
+/// Return the row as it now stands, rather than echoing the request.
+///
+/// The two flags share a row, so echoing back only what was sent would report a
+/// stale value for the other one to a client that then renders it.
+async fn read_back(
+    state: &AppState,
+    account_id: &str,
+    folder_path: String,
+) -> ApiResult<Json<FolderSetting>> {
+    let rows = state.engine.list_folder_settings(account_id).await?;
+    let row = rows
+        .into_iter()
+        .find(|r| r.folder_path == folder_path)
+        .ok_or_else(|| ApiError::not_found("folder setting not found"))?;
     Ok(Json(FolderSetting {
-        folder_path: req.folder_path,
-        auto_accept: req.auto_accept,
+        folder_path: row.folder_path,
+        auto_accept: row.auto_accept,
+        agent_readable: row.agent_readable,
     }))
 }
 

@@ -741,7 +741,11 @@ const handleFolderSettingsList = withAuth(async (session) => {
   const out: FolderSetting[] = [];
   for (const s of store.folderSettings.values()) {
     if (s.account_id !== session.account_id) continue;
-    out.push({ folder_path: s.folder_path, auto_accept: s.auto_accept });
+    out.push({
+      folder_path: s.folder_path,
+      auto_accept: s.auto_accept,
+      agent_readable: s.agent_readable,
+    });
   }
   out.sort((a, b) => a.folder_path.localeCompare(b.folder_path));
   return ok(out);
@@ -756,13 +760,78 @@ const handleFolderSettingsUpsert = withAuth(async (session, req) => {
   if (errors.length > 0) {
     return error(400, "invalid_input", errors[0]?.reason ?? "invalid folder_path", { errors });
   }
+  const key = fsKey(session.account_id, body.folder_path);
+  const existing = store.folderSettings.get(key);
+  // Trusting a folder no agent can see is refused server-side, because
+  // auto-accept applies to proposals and an agent cannot propose into a folder
+  // it cannot read. Mirrored here so the mock cannot disagree with the server.
+  if (body.auto_accept && !resolveAgentReadable(session.account_id, body.folder_path)) {
+    return error(
+      400,
+      "invalid_input",
+      "share this folder with agents before trusting it: auto-accept applies to proposals, and an agent cannot propose into a folder it cannot see",
+    );
+  }
   const setting: MockFolderSetting = {
     account_id: session.account_id,
     folder_path: body.folder_path,
     auto_accept: body.auto_accept,
+    // The two flags share a row: writing one must not reset the other.
+    agent_readable: existing?.agent_readable ?? null,
   };
-  store.folderSettings.set(fsKey(session.account_id, body.folder_path), setting);
-  return ok({ folder_path: setting.folder_path, auto_accept: setting.auto_accept });
+  store.folderSettings.set(key, setting);
+  return ok({
+    folder_path: setting.folder_path,
+    auto_accept: setting.auto_accept,
+    agent_readable: setting.agent_readable,
+  });
+});
+
+/**
+ * Nearest-ancestor-wins, mirroring `resolve_agent_readable` in the engine. A
+ * second implementation is a drift risk, so it is deliberately tiny and reads
+ * the same way: among the rules covering the path, the longest decides, and no
+ * rule at all means unshared.
+ */
+const resolveAgentReadable = (accountId: string, path: string | null): boolean => {
+  if (path === null) return false;
+  let best: { length: number; readable: boolean } | null = null;
+  for (const s of store.folderSettings.values()) {
+    if (s.account_id !== accountId || s.agent_readable === null) continue;
+    const covers = path === s.folder_path || path.startsWith(`${s.folder_path}/`);
+    if (!covers) continue;
+    if (best === null || s.folder_path.length > best.length) {
+      best = { length: s.folder_path.length, readable: s.agent_readable };
+    }
+  }
+  return best?.readable ?? false;
+};
+
+const handleFolderSharingSet = withAuth(async (session, req) => {
+  const body = (await req.json()) as {
+    folder_path: string;
+    agent_readable: boolean | null;
+  };
+  if (!body.folder_path || body.folder_path.length === 0) {
+    return error(400, "invalid_input", "folder_path: must not be empty");
+  }
+  const errors = validatePath(body.folder_path);
+  if (errors.length > 0) {
+    return error(400, "invalid_input", errors[0]?.reason ?? "invalid folder_path", { errors });
+  }
+  const key = fsKey(session.account_id, body.folder_path);
+  const setting: MockFolderSetting = {
+    account_id: session.account_id,
+    folder_path: body.folder_path,
+    auto_accept: store.folderSettings.get(key)?.auto_accept ?? false,
+    agent_readable: body.agent_readable,
+  };
+  store.folderSettings.set(key, setting);
+  return ok({
+    folder_path: setting.folder_path,
+    auto_accept: setting.auto_accept,
+    agent_readable: setting.agent_readable,
+  });
 });
 
 const handleFolderSettingsDelete = withAuth(async (session, _req, folderPath: string) => {
@@ -1045,6 +1114,12 @@ const routes: Route[] = [
     method: "PUT",
     pattern: /^\/api\/v1\/folders\/settings$/,
     handle: (req) => handleFolderSettingsUpsert(req),
+  },
+  {
+    // Before the wildcard tail below, which would otherwise swallow it.
+    method: "PUT",
+    pattern: /^\/api\/v1\/folders\/settings\/sharing$/,
+    handle: (req) => handleFolderSharingSet(req),
   },
   {
     // Wildcard tail: folder paths contain slashes, matching the server's

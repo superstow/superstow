@@ -183,6 +183,11 @@ export function createIpcTransport(): Transport {
           folderPath,
           autoAccept,
         })) as Transport["folders"]["settings"]["upsert"],
+      setAgentReadable: ((folderPath: string, agentReadable: boolean | null) =>
+        call("set_folder_agent_readable", {
+          folderPath,
+          agentReadable,
+        })) as Transport["folders"]["settings"]["setAgentReadable"],
       delete: (folderPath: string) => call<void>("delete_folder_setting", { folderPath }),
     },
   };

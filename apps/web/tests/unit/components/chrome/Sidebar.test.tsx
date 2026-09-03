@@ -337,6 +337,9 @@ describe("Sidebar", () => {
   });
 
   it("'Trust this folder' from the folder menu persists via the settings API", async () => {
+    // Trust has a prerequisite now: an agent that cannot read a folder cannot
+    // propose into it, so auto-accept there could never fire.
+    await api.folders.settings.setAgentReadable("decisions", true);
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
       timeout: 3000,
@@ -348,7 +351,7 @@ describe("Sidebar", () => {
 
     await waitFor(async () =>
       expect(await api.folders.settings.list()).toEqual([
-        { folder_path: "decisions", auto_accept: true },
+        { folder_path: "decisions", auto_accept: true, agent_readable: true },
       ]),
     );
 
@@ -357,6 +360,62 @@ describe("Sidebar", () => {
     await waitFor(() =>
       expect(screen.getByRole("menuitem", { name: "Untrust folder" })).toBeInTheDocument(),
     );
+  });
+
+  it("refuses to offer Trust on a folder agents cannot read", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+
+    // Disabled rather than absent: the action still needs to be findable, so a
+    // user can see that trust exists and why it is not available yet.
+    expect(screen.getByRole("menuitem", { name: "Trust this folder" })).toBeDisabled();
+  });
+
+  it("'Share with agents' persists, and the row is then marked", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Share with agents" }));
+
+    await waitFor(async () =>
+      expect(await api.folders.settings.list()).toEqual([
+        { folder_path: "decisions", auto_accept: false, agent_readable: true },
+      ]),
+    );
+
+    // Visible in the tree, so the state is something the user can see rather
+    // than remember.
+    await waitFor(() =>
+      expect(screen.getByRole("img", { name: "Shared with agents" })).toBeInTheDocument(),
+    );
+  });
+
+  it("stops sharing a folder that no ancestor shares by clearing its opinion", async () => {
+    await api.folders.settings.setAgentReadable("decisions", true);
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Stop sharing with agents" }));
+
+    // Cleared, not withheld: nothing above it shares the folder, so a withhold
+    // rule would sit there doing nothing.
+    await waitFor(async () => {
+      const listed = await api.folders.settings.list();
+      expect(listed[0]?.agent_readable).toBeNull();
+    });
   });
 
   it("right-clicking a note offers create items that create as a sibling", async () => {

@@ -1,0 +1,87 @@
+/**
+ * Which folders agents may read, resolved the same way the engine resolves it.
+ *
+ * The rule lives in `resolve_agent_readable` in the Rust engine, which is the
+ * one that actually guards the data. This is the client's copy, and it exists
+ * only so the interface can show the user what is shared without a round trip
+ * per row. It decides nothing: a wrong answer here is a wrong label, never a
+ * disclosure.
+ *
+ * Kept deliberately small and written to read the same way as the Rust, because
+ * two implementations of one rule is a drift risk and the mitigation is that
+ * both are short enough to compare by eye.
+ */
+
+import type { FolderSetting } from "@/lib/api/types";
+
+/** A folder that holds an opinion. Settings with a null flag are not rules. */
+export type SharingRule = {
+  readonly folderPath: string;
+  readonly agentReadable: boolean;
+};
+
+/** The effective sharing state of one folder, for labelling a row. */
+export type SharingState =
+  /** No ancestor shares it. Agents cannot see it. */
+  | "private"
+  /** Shared by a rule on this folder itself. */
+  | "shared"
+  /** Shared because an ancestor is, with no rule of its own. */
+  | "inherited"
+  /** Held back by a rule on this folder, inside a shared parent. */
+  | "withheld";
+
+export function rulesFrom(settings: ReadonlyArray<FolderSetting>): ReadonlyArray<SharingRule> {
+  return settings
+    .filter((s): s is FolderSetting & { agent_readable: boolean } => s.agent_readable !== null)
+    .map((s) => ({ folderPath: s.folder_path, agentReadable: s.agent_readable }));
+}
+
+/** Whether `folder` is `path` itself or one of its ancestors. */
+function covers(folder: string, path: string): boolean {
+  return path === folder || path.startsWith(`${folder}/`);
+}
+
+/**
+ * Whether agents may read `path`. **Nearest ancestor wins**, so an explicitly
+ * withheld child overrides a shared parent and a shared grandchild overrides a
+ * withheld child. No rule above it at all means unshared: the absence of a
+ * decision is a refusal, never a permission.
+ */
+export function isAgentReadable(path: string | null, rules: ReadonlyArray<SharingRule>): boolean {
+  if (path === null) return false;
+  let best: SharingRule | null = null;
+  for (const rule of rules) {
+    if (!covers(rule.folderPath, path)) continue;
+    if (best === null || rule.folderPath.length > best.folderPath.length) best = rule;
+  }
+  return best?.agentReadable ?? false;
+}
+
+/** The state to label a folder row with. */
+export function sharingStateOf(
+  folderPath: string,
+  rules: ReadonlyArray<SharingRule>,
+): SharingState {
+  const own = rules.find((r) => r.folderPath === folderPath);
+  const readable = isAgentReadable(folderPath, rules);
+  if (own !== undefined) return own.agentReadable ? "shared" : "withheld";
+  return readable ? "inherited" : "private";
+}
+
+/**
+ * The write that makes `folderPath` stop being readable.
+ *
+ * Two different writes achieve it, and picking the wrong one is the difference
+ * between "this folder is no longer shared" and "nothing happened". Clearing an
+ * opinion falls back to the ancestor, so a folder inside a shared parent has to
+ * be explicitly withheld; one with no shared ancestor only needs its own rule
+ * removed, and withholding it there would leave a rule behind that does nothing.
+ */
+export function writeToStopSharing(
+  folderPath: string,
+  rules: ReadonlyArray<SharingRule>,
+): boolean | null {
+  const withoutOwn = rules.filter((r) => r.folderPath !== folderPath);
+  return isAgentReadable(folderPath, withoutOwn) ? false : null;
+}

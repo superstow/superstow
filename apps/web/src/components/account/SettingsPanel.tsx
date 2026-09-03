@@ -4,6 +4,7 @@ import { AppearanceCard } from "./AppearanceCard";
 import { ExportCard } from "./ExportCard";
 import { ImportCard } from "./ImportCard";
 import { NoteTypesCard } from "./NoteTypesCard";
+import { SharedFoldersCard } from "./SharedFoldersCard";
 import { TrustedFoldersCard } from "./TrustedFoldersCard";
 
 /**
@@ -25,6 +26,18 @@ export function SettingsPanel() {
         <div class="flex flex-col gap-6">
           <AppearanceCard />
           <NoteTypesCard />
+        </div>
+      </section>
+
+      {/* Sharing before trust, and in its own section: one decides whether
+          agents can see a folder at all, the other only what happens to what
+          they propose into it, and the second is refused until the first is
+          set. Reading them in the other order invites the assumption that a
+          trusted folder is one agents are already working in. */}
+      <section class="flex flex-col gap-4">
+        <span class="eyebrow-label">Agents</span>
+        <div class="flex flex-col gap-6">
+          <SharedFoldersCard />
           <TrustedFoldersCard />
         </div>
       </section>

@@ -253,26 +253,54 @@ const anon = await rpc({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {}
 check("an unpaired caller is refused", !!anon.error, JSON.stringify(anon).slice(0, 120));
 
 const before = (await invoke<unknown[]>("list_proposals", { status: "pending" })).length;
-await rpc(
-  {
-    jsonrpc: "2.0",
-    id: 2,
-    method: "tools/call",
-    params: {
-      name: "propose_note_create",
-      arguments: {
-        type: "capture",
-        path: "inbox/from-an-agent.md",
-        body: "proposed by an agent over local MCP",
+
+const proposeInto = (path: string | null) =>
+  rpc(
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "propose_note_create",
+        arguments: {
+          type: "capture",
+          ...(path === null ? {} : { path }),
+          body: "proposed by an agent over local MCP",
+        },
       },
     },
-  },
-  paired.bearer_token,
+    paired.bearer_token,
+  );
+
+// Nothing is shared on a fresh vault, so proposing into a named folder is
+// refused. This is the whole opt-in model reaching the real app, and it is the
+// check that caught the tool layer being wired past the boundary.
+await proposeInto("inbox/from-an-agent.md");
+const afterRefused = await invoke<unknown[]>("list_proposals", { status: "pending" });
+check(
+  "an agent cannot propose into a folder it was not given",
+  afterRefused.length === before,
+  `${before} -> ${afterRefused.length}`,
 );
+
+// An unfiled proposal is always allowed: it sits in no folder, and a proposal
+// is not a read. This is the capture-from-a-phone flow, and it has to work on a
+// vault where nothing has been shared.
+await proposeInto(null);
+const afterUnfiled = await invoke<unknown[]>("list_proposals", { status: "pending" });
+check(
+  "an agent can still capture into the review queue with nothing shared",
+  afterUnfiled.length === before + 1,
+  `${before} -> ${afterUnfiled.length}`,
+);
+
+// And once the folder is shared, the filed proposal lands.
+await invoke("set_folder_agent_readable", { folderPath: "inbox", agentReadable: true });
+await proposeInto("inbox/from-an-agent.md");
 const after = await invoke<unknown[]>("list_proposals", { status: "pending" });
 check(
-  "an agent's proposal lands in the review queue",
-  after.length === before + 1,
+  "an agent's proposal lands in the review queue once the folder is shared",
+  after.length === before + 2,
   `${before} -> ${after.length}`,
 );
 

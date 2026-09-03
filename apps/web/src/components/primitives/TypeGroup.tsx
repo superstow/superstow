@@ -19,6 +19,12 @@ type TypeGroupProps = {
   onDragLeave?: () => void;
   onDrop?: (e: DragEvent) => void;
   dropActive?: boolean;
+  /**
+   * Marker shown after the folder name. Used for the agent-sharing state, which
+   * has to be something the user can see rather than remember: a folder that
+   * agents can read looks otherwise identical to one they cannot.
+   */
+  badge?: { icon: string; title: string };
 };
 
 /**
@@ -54,6 +60,16 @@ export function TypeGroup(props: TypeGroupProps) {
           />
           <span class="i-iconoir-folder icon-xs text-fg-tertiary" aria-hidden="true" />
           <span class="text-[13px] leading-none">{props.name}</span>
+          <Show when={props.badge}>
+            {(b) => (
+              <span
+                class={`${b().icon} icon-xs text-fg-tertiary shrink-0`}
+                role="img"
+                aria-label={b().title}
+                title={b().title}
+              />
+            )}
+          </Show>
         </button>
         <Show when={props.onAdd}>
           <button

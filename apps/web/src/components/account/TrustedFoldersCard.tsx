@@ -1,6 +1,7 @@
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
+import { isAgentReadable, rulesFrom } from "@/lib/folders/sharing";
 import { createNotesStore } from "@/lib/notes/store";
 import { folderPaths } from "@/lib/notes/tree";
 import { ApiErrorResponse, transport } from "@/lib/transport";
@@ -36,9 +37,15 @@ export function TrustedFoldersCard() {
   // Existing folders not yet trusted — the options for the add control.
   const untrusted = createMemo<ReadonlyArray<string>>(() => {
     const trustedSet = new Set(trusted());
-    return [...new Set(folderPaths(store.liveNotes()))]
-      .filter((p) => !trustedSet.has(p))
-      .sort((a, b) => a.localeCompare(b));
+    const rules = rulesFrom(settings() ?? []);
+    return (
+      [...new Set(folderPaths(store.liveNotes()))]
+        .filter((p) => !trustedSet.has(p))
+        // Offering an unshared folder here would put a refusal behind the only
+        // control on the card.
+        .filter((p) => isAgentReadable(p, rules))
+        .sort((a, b) => a.localeCompare(b))
+    );
   });
 
   async function setTrust(folderPath: string, next: boolean) {
@@ -73,7 +80,8 @@ export function TrustedFoldersCard() {
         landing in your review queue — useful for a folder you want an agent to write into freely.
         Every other folder still routes through review. Auto-accepted writes appear in{" "}
         <span class="text-fg-secondary">History</span>, where you can undo them. Deletes are never
-        auto-accepted.
+        auto-accepted. A folder has to be shared with agents before it can be trusted: an agent that
+        cannot read a folder cannot propose into it either.
       </p>
 
       <Show

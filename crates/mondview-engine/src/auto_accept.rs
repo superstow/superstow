@@ -462,6 +462,12 @@ mod tests {
             .await
             .unwrap());
         // Unfiled is never trusted, even with trusted folders configured.
+        // Shared first: trusting a folder no agent can see is refused, since
+        // auto-accept applies to proposals and none can arrive.
+        engine
+            .set_folder_agent_readable(&account, "captures", Some(true))
+            .await
+            .unwrap();
         engine
             .upsert_folder_setting(&account, "captures", true)
             .await
@@ -480,6 +486,12 @@ mod tests {
     #[tokio::test]
     async fn a_hard_schema_issue_blocks_an_otherwise_trusted_proposal() {
         let (engine, account, pairing) = decision_fixture(None).await;
+        // Shared first: trusting a folder no agent can see is refused, since
+        // auto-accept applies to proposals and none can arrive.
+        engine
+            .set_folder_agent_readable(&account, "captures", Some(true))
+            .await
+            .unwrap();
         engine
             .upsert_folder_setting(&account, "captures", true)
             .await
@@ -504,6 +516,12 @@ mod tests {
     async fn the_per_pairing_cap_bounds_the_rolling_hour() {
         // Cap of 1: the first auto-accept is allowed, the second is not.
         let (engine, account, pairing) = decision_fixture(Some(1)).await;
+        // Shared first: trusting a folder no agent can see is refused, since
+        // auto-accept applies to proposals and none can arrive.
+        engine
+            .set_folder_agent_readable(&account, "captures", Some(true))
+            .await
+            .unwrap();
         engine
             .upsert_folder_setting(&account, "captures", true)
             .await
@@ -555,6 +573,12 @@ mod tests {
         // A negative stored cap must fall back to the default, not block
         // everything (which a naive `used < cap` would do).
         let (engine, account, pairing) = decision_fixture(Some(-1)).await;
+        // Shared first: trusting a folder no agent can see is refused, since
+        // auto-accept applies to proposals and none can arrive.
+        engine
+            .set_folder_agent_readable(&account, "captures", Some(true))
+            .await
+            .unwrap();
         engine
             .upsert_folder_setting(&account, "captures", true)
             .await
@@ -571,6 +595,12 @@ mod tests {
         // adapter never had (pairing not owned by this account). Treating that
         // as "no cap configured" would fall back to the default and fail OPEN.
         let (engine, account, _pairing) = decision_fixture(None).await;
+        // Shared first: trusting a folder no agent can see is refused, since
+        // auto-accept applies to proposals and none can arrive.
+        engine
+            .set_folder_agent_readable(&account, "captures", Some(true))
+            .await
+            .unwrap();
         engine
             .upsert_folder_setting(&account, "captures", true)
             .await
@@ -591,6 +621,12 @@ mod tests {
         // 0 is the strictest setting the UI allows and must block everything,
         // even with nothing yet auto-accepted in the window.
         let (engine, account, pairing) = decision_fixture(Some(0)).await;
+        // Shared first: trusting a folder no agent can see is refused, since
+        // auto-accept applies to proposals and none can arrive.
+        engine
+            .set_folder_agent_readable(&account, "captures", Some(true))
+            .await
+            .unwrap();
         engine
             .upsert_folder_setting(&account, "captures", true)
             .await
@@ -607,6 +643,12 @@ mod tests {
         // every other test stamps `resolved_at` at "now". An auto-accept from two
         // hours ago must have aged out of the window and stop counting.
         let (engine, account, pairing) = decision_fixture(Some(1)).await;
+        // Shared first: trusting a folder no agent can see is refused, since
+        // auto-accept applies to proposals and none can arrive.
+        engine
+            .set_folder_agent_readable(&account, "captures", Some(true))
+            .await
+            .unwrap();
         engine
             .upsert_folder_setting(&account, "captures", true)
             .await

@@ -519,6 +519,21 @@ async fn upsert_folder_setting(
 }
 
 #[tauri::command]
+async fn set_folder_agent_readable(
+    state: State<'_, AppState>,
+    folder_path: String,
+    agent_readable: Option<bool>,
+) -> Result<trust_cmds::FolderSetting, CommandError> {
+    trust_cmds::set_folder_agent_readable(
+        &state.engine,
+        &state.account()?,
+        &folder_path,
+        agent_readable,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn delete_folder_setting(
     state: State<'_, AppState>,
     folder_path: String,
@@ -667,6 +682,7 @@ fn main() {
         purge_folder,
         list_folder_settings,
         upsert_folder_setting,
+        set_folder_agent_readable,
         delete_folder_setting,
         list_pairings,
         get_account,
@@ -715,6 +731,7 @@ fn main() {
         purge_folder,
         list_folder_settings,
         upsert_folder_setting,
+        set_folder_agent_readable,
         delete_folder_setting,
         list_pairings,
         get_account,

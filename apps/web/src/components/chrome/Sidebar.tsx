@@ -21,6 +21,12 @@ import { TypeGroup } from "@/components/primitives/TypeGroup";
 import { Wordmark } from "@/components/primitives/Wordmark";
 import { resolveDefaultType } from "@/lib/account/notes-defaults";
 import type { NoteMetadata, NoteType } from "@/lib/api/types";
+import {
+  isAgentReadable,
+  rulesFrom,
+  sharingStateOf,
+  writeToStopSharing,
+} from "@/lib/folders/sharing";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
 import {
@@ -55,12 +61,22 @@ import { sessionStore } from "@/lib/session";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
+import { ShareFolderDialog } from "./ShareFolderDialog";
 
 // Stable per-row key for the tree. `buildNoteTree` returns fresh node objects on
 // every refetch, so a reference-keyed `<For>` would recreate every row's DOM (a
 // visible flash on create/delete). Keying by the node's stable identity (folder
 // path / note id) lets unchanged rows keep their DOM across rebuilds.
 const nodeKey = (n: TreeNode): string => (n.kind === "folder" ? `d:${n.path}` : `n:${n.note_id}`);
+
+/**
+ * Above this many notes, sharing a folder asks first.
+ *
+ * A number rather than a proportion: what matters is how much leaves at once,
+ * not how much of the vault it represents. Low enough that the first big share
+ * is deliberate, high enough that an ordinary working folder does not nag.
+ */
+const LARGE_SHARE_THRESHOLD = 25;
 
 /** Shift+F10 or the ContextMenu key opens a row's menu. */
 function isMenuKey(e: KeyboardEvent): boolean {
@@ -199,6 +215,29 @@ export function Sidebar(props: Props) {
     () =>
       new Set((folderSettings.latest ?? []).filter((s) => s.auto_accept).map((s) => s.folder_path)),
   );
+  // The folders the user has shared with agents, as rules the client resolves
+  // for labelling. The engine resolves its own copy for anything that guards
+  // data; a wrong answer here is a wrong label, never a disclosure.
+  const sharingRules = createMemo(() => rulesFrom(folderSettings.latest ?? []));
+
+  /**
+   * The marker a folder row carries, so sharing is visible rather than
+   * remembered. Only the two states a user acts on are marked: a folder that is
+   * shared, and one deliberately held back inside a shared parent. An inherited
+   * share is left unmarked so the badge means "a decision was made here", and a
+   * private folder is unmarked because private is the default and marking every
+   * one of them would be noise on the common case.
+   */
+  const sharingBadge = (folderPath: string): { icon: string; title: string } | undefined => {
+    switch (sharingStateOf(folderPath, sharingRules())) {
+      case "shared":
+        return { icon: "i-iconoir-eye", title: "Shared with agents" };
+      case "withheld":
+        return { icon: "i-iconoir-eye-closed", title: "Held back from agents" };
+      default:
+        return undefined;
+    }
+  };
   // Feed the builder live (type-filtered) notes AND trashed notes: it routes
   // deleted_at rows into `.trash` and the rest into the live tree, so the bin
   // surfaces trashed notes (not just trashed folders). Trash stays unfiltered
@@ -380,6 +419,10 @@ export function Sidebar(props: Props) {
     folderPath: string;
     noteCount: number;
     referrers: ReadonlyArray<TreeLeaf>;
+  } | null>(null);
+  const [shareConfirm, setShareConfirm] = createSignal<{
+    folderPath: string;
+    noteCount: number;
   } | null>(null);
   const [mutationError, setMutationError] = createSignal<string | null>(null);
 
@@ -648,6 +691,29 @@ export function Sidebar(props: Props) {
     }
   }
 
+  /**
+   * Share a folder with agents, or stop sharing it.
+   *
+   * Two different writes stop sharing and the interface must pick the right
+   * one: a folder inside a shared parent has to be explicitly withheld, while
+   * one with no shared ancestor only needs its own opinion cleared. Withholding
+   * where clearing would do leaves a rule behind that does nothing; clearing
+   * where withholding is needed leaves the folder shared and the button looking
+   * broken.
+   */
+  async function setSharing(folderPath: string, share: boolean) {
+    setMutationError(null);
+    try {
+      await transport.folders.settings.setAgentReadable(
+        folderPath,
+        share ? true : writeToStopSharing(folderPath, sharingRules()),
+      );
+      void refetchFolderSettings();
+    } catch (err) {
+      setMutationError(messageFor(err, "Couldn't update what agents can read."));
+    }
+  }
+
   // True when any ancestor folder of `path` currently has a trashed marker —
   // i.e. the note was deleted as part of a folder delete, not on its own.
   function ancestorFolderTrashed(path: string | null): boolean {
@@ -752,6 +818,32 @@ export function Sidebar(props: Props) {
         icon: "i-iconoir-cut",
         onSelect: () => setClipboard({ kind: "folder", folderPath }),
       });
+      // Sharing sits directly above trust: one decides whether agents can see
+      // the folder, the other what happens to what they propose into it, and
+      // the second is refused until the first is set.
+      const shared = isAgentReadable(folderPath, sharingRules());
+      items.push(
+        shared
+          ? {
+              label: "Stop sharing with agents",
+              icon: "i-iconoir-eye-closed",
+              onSelect: () => void setSharing(folderPath, false),
+            }
+          : {
+              label: "Share with agents",
+              icon: "i-iconoir-eye",
+              onSelect: () => {
+                // A large first push is a choice, not a side effect of a
+                // right-click.
+                if (noteCount >= LARGE_SHARE_THRESHOLD) {
+                  setShareConfirm({ folderPath, noteCount });
+                  closeMenu();
+                } else {
+                  void setSharing(folderPath, true);
+                }
+              },
+            },
+      );
       items.push(
         trustedPaths().has(folderPath)
           ? {
@@ -762,6 +854,9 @@ export function Sidebar(props: Props) {
           : {
               label: "Trust this folder",
               icon: "i-iconoir-shield-check",
+              // Trusting an unshared folder is refused by the engine, since
+              // auto-accept applies to proposals and none can arrive.
+              disabled: !shared,
               onSelect: () => void toggleTrust(folderPath),
             },
       );
@@ -851,6 +946,7 @@ export function Sidebar(props: Props) {
           onCommitNewFolder={(v) => void commitCreateFolder(v)}
           onCancelNewFolder={() => setNewFolder(null)}
           dropTarget={dropTarget()}
+          sharingBadge={sharingBadge}
           onNoteDragStart={onNoteDragStart}
           onFolderDragStart={onFolderDragStart}
           onFolderDragOver={onFolderDragOver}
@@ -1172,6 +1268,22 @@ export function Sidebar(props: Props) {
         )}
       </Show>
 
+      <Show when={shareConfirm()}>
+        {(p) => (
+          <ShareFolderDialog
+            open
+            folderPath={p().folderPath}
+            noteCount={p().noteCount}
+            onCancel={() => setShareConfirm(null)}
+            onConfirm={() => {
+              const path = p().folderPath;
+              setShareConfirm(null);
+              void setSharing(path, true);
+            }}
+          />
+        )}
+      </Show>
+
       <Show when={deleteFolderPrompt()}>
         {(p) => (
           <DeleteFolderDialog
@@ -1218,6 +1330,8 @@ type ProjectTreeNodeProps = {
   onFolderDragOver: (e: DragEvent, folderPath: string) => void;
   onFolderDragLeave: (folderPath: string) => void;
   onFolderDrop: (e: DragEvent, folderPath: string) => void;
+  /** Agent-sharing marker for a folder row, or undefined when private. */
+  sharingBadge: (folderPath: string) => { icon: string; title: string } | undefined;
 };
 
 function ProjectTreeNode(props: ProjectTreeNodeProps) {
@@ -1262,6 +1376,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
             onDragLeave={() => props.onFolderDragLeave(f().path)}
             onDrop={(e) => props.onFolderDrop(e, f().path)}
             dropActive={isDropActive()}
+            badge={props.sharingBadge(f().path)}
           >
             <Show when={showNewFolderRow()}>
               <NewFolderRow

@@ -33,6 +33,9 @@ const DEFAULT_AUTO_ACCEPT_HOURLY_CAP: i64 = 240;
 pub struct FolderSetting {
     pub folder_path: String,
     pub auto_accept: bool,
+    /// Tri-state: `null` is no opinion and inherits, `false` withholds the
+    /// folder from agents even inside a shared parent.
+    pub agent_readable: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -113,6 +116,7 @@ pub async fn list_folder_settings(
         .map(|row| FolderSetting {
             folder_path: row.folder_path.clone(),
             auto_accept: row.auto_accept,
+            agent_readable: row.agent_readable,
         })
         .collect())
 }
@@ -130,10 +134,45 @@ pub async fn upsert_folder_setting(
     engine
         .upsert_folder_setting(account_id, folder_path, auto_accept)
         .await?;
-    Ok(FolderSetting {
-        folder_path: folder_path.to_string(),
-        auto_accept,
-    })
+    read_back(engine, account_id, folder_path).await
+}
+
+/// Share a folder with agents, withhold it, or clear the opinion.
+///
+/// `None` clears rather than withholds, and the difference matters: a cleared
+/// folder inherits from its nearest ancestor with an opinion, while a withheld
+/// one stays closed inside a shared parent.
+pub async fn set_folder_agent_readable(
+    engine: &Engine,
+    account_id: &str,
+    folder_path: &str,
+    agent_readable: Option<bool>,
+) -> Result<FolderSetting, CommandError> {
+    engine
+        .set_folder_agent_readable(account_id, folder_path, agent_readable)
+        .await?;
+    read_back(engine, account_id, folder_path).await
+}
+
+/// Return the row as it now stands rather than echoing the request: the two
+/// flags share a row, and echoing back only what was sent would report a stale
+/// value for the other one.
+async fn read_back(
+    engine: &Engine,
+    account_id: &str,
+    folder_path: &str,
+) -> Result<FolderSetting, CommandError> {
+    engine
+        .list_folder_settings(account_id)
+        .await?
+        .into_iter()
+        .find(|row| row.folder_path == folder_path)
+        .map(|row| FolderSetting {
+            folder_path: row.folder_path,
+            auto_accept: row.auto_accept,
+            agent_readable: row.agent_readable,
+        })
+        .ok_or_else(|| CommandError::not_found("folder setting not found"))
 }
 
 /// Clear a folder's setting. `false` when there was nothing to clear.
@@ -249,6 +288,7 @@ mod tests {
         let value = serde_json::to_value(FolderSetting {
             folder_path: "projects".into(),
             auto_accept: true,
+            agent_readable: Some(true),
         })
         .unwrap();
         let mut keys: Vec<&str> = value
@@ -258,7 +298,7 @@ mod tests {
             .map(String::as_str)
             .collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["auto_accept", "folder_path"]);
+        assert_eq!(keys, ["agent_readable", "auto_accept", "folder_path"]);
     }
 
     #[test]
@@ -337,6 +377,11 @@ mod tests {
     #[tokio::test]
     async fn trusting_a_folder_round_trips_and_can_be_cleared() {
         let (engine, account) = fixture().await;
+        // Shared first: trusting a folder no agent can see is refused, because
+        // auto-accept applies to proposals and none can arrive.
+        set_folder_agent_readable(&engine, &account, "projects", Some(true))
+            .await
+            .unwrap();
         upsert_folder_setting(&engine, &account, "projects", true)
             .await
             .unwrap();
@@ -345,6 +390,7 @@ mod tests {
         assert_eq!(settings.len(), 1);
         assert_eq!(settings[0].folder_path, "projects");
         assert!(settings[0].auto_accept);
+        assert_eq!(settings[0].agent_readable, Some(true));
 
         assert!(delete_folder_setting(&engine, &account, "projects")
             .await
@@ -357,6 +403,54 @@ mod tests {
         assert!(!delete_folder_setting(&engine, &account, "projects")
             .await
             .unwrap());
+    }
+
+    /// The two flags share a row and are written by separate commands, so each
+    /// has to leave the other alone.
+    #[tokio::test]
+    async fn sharing_and_trust_do_not_overwrite_each_other() {
+        let (engine, account) = fixture().await;
+        set_folder_agent_readable(&engine, &account, "work", Some(true))
+            .await
+            .unwrap();
+        let trusted = upsert_folder_setting(&engine, &account, "work", true)
+            .await
+            .unwrap();
+        assert_eq!(
+            trusted.agent_readable,
+            Some(true),
+            "the response reports the row, not just what was sent"
+        );
+
+        let cleared = set_folder_agent_readable(&engine, &account, "work", None)
+            .await
+            .unwrap();
+        assert_eq!(cleared.agent_readable, None);
+        assert!(
+            cleared.auto_accept,
+            "un-sharing leaves trust alone rather than silently clearing it"
+        );
+    }
+
+    /// Withholding is not the same as clearing, and the command has to carry
+    /// the difference.
+    #[tokio::test]
+    async fn a_folder_can_be_withheld_inside_a_shared_parent() {
+        let (engine, account) = fixture().await;
+        set_folder_agent_readable(&engine, &account, "work", Some(true))
+            .await
+            .unwrap();
+        let withheld = set_folder_agent_readable(&engine, &account, "work/salaries", Some(false))
+            .await
+            .unwrap();
+        assert_eq!(withheld.agent_readable, Some(false));
+
+        assert!(
+            upsert_folder_setting(&engine, &account, "work/salaries", true)
+                .await
+                .is_err(),
+            "a withheld folder cannot be trusted however shared its parent is"
+        );
     }
 
     #[tokio::test]

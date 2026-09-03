@@ -1917,7 +1917,31 @@ async fn folder_settings_crud_roundtrip() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list.as_array().unwrap().len(), 0);
 
-    // Upsert a trusted folder.
+    // Trusting an unshared folder is refused: auto-accept applies to
+    // proposals, and an agent cannot propose into a folder it cannot see.
+    let (status, _) = ctx
+        .send_http(
+            Method::PUT,
+            "/api/v1/folders/settings",
+            json!({ "folder_path": "captures/inbox", "auto_accept": true }),
+            &session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Share it, then trust it.
+    let (status, shared) = ctx
+        .send_http(
+            Method::PUT,
+            "/api/v1/folders/settings/sharing",
+            json!({ "folder_path": "captures/inbox", "agent_readable": true }),
+            &session,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(shared["agent_readable"], true);
+    assert_eq!(shared["auto_accept"], false, "sharing must not trust");
+
     let (status, created) = ctx
         .send_http(
             Method::PUT,
@@ -1929,6 +1953,25 @@ async fn folder_settings_crud_roundtrip() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(created["folder_path"], "captures/inbox");
     assert_eq!(created["auto_accept"], true);
+    assert_eq!(
+        created["agent_readable"], true,
+        "the response reports the row, not just what was sent"
+    );
+
+    // Clearing the opinion is not the same as withholding it.
+    let (_, cleared) = ctx
+        .send_http(
+            Method::PUT,
+            "/api/v1/folders/settings/sharing",
+            json!({ "folder_path": "captures/inbox", "agent_readable": null }),
+            &session,
+        )
+        .await;
+    assert!(cleared["agent_readable"].is_null());
+    assert_eq!(
+        cleared["auto_accept"], true,
+        "un-sharing leaves trust alone rather than silently clearing it"
+    );
 
     let (_, list) = ctx
         .send_http(Method::GET, "/api/v1/folders/settings", json!({}), &session)
