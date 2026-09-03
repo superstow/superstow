@@ -1,0 +1,425 @@
+//! What leaves the machine, and the guarantee that nothing else does.
+//!
+//! A relay serves agents while the user's computer is shut, so the folders they
+//! were given have to live somewhere they can reach. This module builds exactly
+//! what goes up, and it is the seam the privacy promise rests on: unshared notes
+//! are **absent** from the artifact rather than filtered out of a query later.
+//! Absence is a guarantee; a filter is one bug from a leak.
+//!
+//! Two steps, deliberately separate.
+//!
+//! [`AgentView::push_set`] decides *what*. It resolves the sharing rules through
+//! the same code the read tools use, so the set that leaves and the set an agent
+//! can read cannot disagree — there is no second implementation of the rule to
+//! drift.
+//!
+//! [`reseal_for_relay`] decides *under which key*. Shared notes are re-sealed
+//! under a key derived one-way from the content key, so the relay holds
+//! something that opens the shared set and nothing else. Compromising it, its
+//! database, its backups or its host yields that derived key alone.
+//!
+//! # Why the keys are parameters
+//!
+//! The engine is ciphertext-shaped: it stores what it is handed and never holds
+//! a key. That still holds here. `reseal_for_relay` is a pure function taking
+//! both keys as arguments, called by the adapter that already has them, and
+//! nothing it produces is written back through the engine.
+
+use mondview_core::{ad_for_shared_key_wrap, ad_for_snapshot, decrypt_envelope, encrypt_envelope};
+use mondview_db::notes::NoteRow;
+use mondview_db::snapshots;
+
+use crate::agent::AgentView;
+use crate::error::{EngineError, EngineResult};
+
+/// One note as the relay will hold it: routing metadata in the clear, body
+/// sealed.
+///
+/// The plaintext fields are the ones the product has always kept in the clear so
+/// that paths, headings and frontmatter can be searched at all. Nothing is added
+/// to that set here.
+#[derive(Debug, Clone)]
+pub struct PushNote {
+    pub note_id: String,
+    pub path: Option<String>,
+    pub note_type: String,
+    pub frontmatter: String,
+    pub structure: Option<String>,
+    pub updated_at: String,
+    pub snapshot_id: String,
+    /// Sealed under the **content key** in a [`PushSet`], and under the
+    /// **shared key** once it has been through [`reseal_for_relay`].
+    pub ciphertext: String,
+}
+
+/// The shared set as it stands on this machine, still under the content key.
+#[derive(Debug, Clone)]
+pub struct PushSet {
+    pub notes: Vec<PushNote>,
+    /// How many live notes the sharing rules kept back. Local bookkeeping so a
+    /// user can be told what a push does and does not include; never sent.
+    pub withheld: usize,
+}
+
+/// The same set as it will exist on the relay: every body under the shared key.
+#[derive(Debug, Clone)]
+pub struct RelayPayload {
+    pub notes: Vec<PushNote>,
+}
+
+impl AgentView<'_> {
+    /// Everything the relay would be sent, and nothing else.
+    ///
+    /// A note whose head snapshot is missing is skipped rather than failing the
+    /// push: a note with no body is not a reason to stop sending the rest, and
+    /// silently sending an empty body would be worse than omitting it.
+    pub async fn push_set(&self) -> EngineResult<PushSet> {
+        let scoped = self.list_notes(false).await?;
+        let mut notes = Vec::with_capacity(scoped.rows.len());
+        for row in scoped.rows {
+            let Some(snapshot) =
+                snapshots::get_latest_for_note(self.db(), &row.note_id, self.account_id()).await?
+            else {
+                continue;
+            };
+            notes.push(to_push_note(row, snapshot.snapshot_id, snapshot.ciphertext));
+        }
+        Ok(PushSet {
+            notes,
+            withheld: scoped.withheld,
+        })
+    }
+}
+
+fn to_push_note(row: NoteRow, snapshot_id: String, ciphertext: String) -> PushNote {
+    PushNote {
+        note_id: row.note_id,
+        path: row.path,
+        note_type: row.note_type.0,
+        frontmatter: row.frontmatter,
+        structure: row.structure,
+        updated_at: row.updated_at,
+        snapshot_id,
+        ciphertext,
+    }
+}
+
+/// Re-seal a push set from the content key to the shared key.
+///
+/// Decrypt-then-encrypt **under the same associated data**. Every AD builder in
+/// this project binds ids, never keys, so `ad_for_snapshot(note_id,
+/// snapshot_id)` is as true of the relay's copy as of the local one, and the
+/// re-seal is a change of key rather than a change of meaning. That is what
+/// makes a shared copy a projection of the note instead of a fork of it.
+///
+/// Fails rather than skipping if a body will not open: a note the relay holds
+/// but cannot serve is a silent hole in what an agent sees, and the caller
+/// should learn about it here rather than from an agent's confusion later.
+pub fn reseal_for_relay(
+    set: &PushSet,
+    content_key: &[u8; 32],
+    shared_key: &[u8; 32],
+) -> EngineResult<RelayPayload> {
+    let mut notes = Vec::with_capacity(set.notes.len());
+    for note in &set.notes {
+        let ad = ad_for_snapshot(&note.note_id, &note.snapshot_id);
+        let plaintext = decrypt_envelope(&note.ciphertext, content_key, &ad).map_err(|_| {
+            EngineError::invalid_input(format!(
+                "note {} could not be opened for sharing",
+                note.note_id
+            ))
+        })?;
+        let ciphertext = encrypt_envelope(&plaintext, shared_key, &ad)
+            .map_err(|e| EngineError::invalid_input(e.to_string()))?;
+        notes.push(PushNote {
+            ciphertext,
+            ..note.clone()
+        });
+    }
+    Ok(RelayPayload { notes })
+}
+
+/// Wrap the shared key for one relay pairing.
+///
+/// Bound to `ad_for_shared_key_wrap`, which is a different tag from the wrap
+/// that carries the content key. Without that separation the two authenticate
+/// identically and nothing in the ciphertext says which key is inside, so a
+/// provisioning mistake could hand a relay pairing the key to the whole vault
+/// with the authentication check passing.
+pub fn wrap_shared_key_for_pairing(
+    shared_key: &[u8; 32],
+    pairing_key: &[u8; 32],
+    account_id: &str,
+) -> EngineResult<String> {
+    encrypt_envelope(shared_key, pairing_key, &ad_for_shared_key_wrap(account_id))
+        .map_err(|e| EngineError::invalid_input(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mondview_core::{decrypt_envelope, derive_shared_key};
+    use mondview_db::{
+        accounts::{self, AccountRow},
+        folder_settings, notes,
+        pool::test_pool,
+        snapshots::SnapshotRow,
+        AccountStatus, NoteType,
+    };
+
+    use crate::Engine;
+
+    const ACCOUNT: &str = "ACRN-PUSH-SEAM-TEST-01";
+    const NOW: &str = "2026-09-03T00:00:00Z";
+    const CONTENT_KEY: [u8; 32] = [0x5au8; 32];
+
+    /// A vault with a shared folder, a withheld child inside it, and a folder
+    /// nobody mentioned. Bodies are really sealed, so the artifact under test is
+    /// the artifact that would really be sent.
+    async fn vault() -> Engine {
+        let engine = Engine::without_sink(test_pool().await);
+        accounts::insert(
+            &engine.db,
+            &AccountRow {
+                account_id: ACCOUNT.into(),
+                passphrase_hash: "h".into(),
+                kdf_params: "{}".into(),
+                status: AccountStatus::Active,
+                paid_through_at: None,
+                last_login_at: None,
+                polar_customer_id: None,
+                created_at: NOW.into(),
+            },
+        )
+        .await
+        .unwrap();
+
+        for (id, path, body) in [
+            ("note_shared_0000", "work/plan", "the shared plan"),
+            ("note_withheld_00", "work/salaries/bands", "PAY BANDS"),
+            ("note_private_000", "personal/diary", "DEAR DIARY"),
+        ] {
+            notes::insert(
+                &engine.db,
+                &NoteRow {
+                    note_id: id.into(),
+                    account_id: ACCOUNT.into(),
+                    note_type: NoteType::new(NoteType::CAPTURE),
+                    path: Some(path.into()),
+                    frontmatter: "{}".into(),
+                    structure: None,
+                    created_at: NOW.into(),
+                    updated_at: NOW.into(),
+                    deleted_at: None,
+                    origin_pairing_id: None,
+                    origin_model: None,
+                    origin_prompt_hint: None,
+                    origin_session_id: None,
+                },
+            )
+            .await
+            .unwrap();
+
+            let snapshot_id = format!("snap_{id}");
+            let ad = ad_for_snapshot(id, &snapshot_id);
+            snapshots::insert(
+                &engine.db,
+                &SnapshotRow {
+                    snapshot_id,
+                    note_id: id.into(),
+                    ciphertext: encrypt_envelope(body.as_bytes(), &CONTENT_KEY, &ad).unwrap(),
+                    nonce: String::new(),
+                    associated_data: String::new(),
+                    op_count: 0,
+                    created_at: NOW.into(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        folder_settings::set_agent_readable(&engine.db, ACCOUNT, "work", Some(true), NOW)
+            .await
+            .unwrap();
+        folder_settings::set_agent_readable(&engine.db, ACCOUNT, "work/salaries", Some(false), NOW)
+            .await
+            .unwrap();
+        engine
+    }
+
+    fn shared_key() -> [u8; 32] {
+        *derive_shared_key(&CONTENT_KEY)
+    }
+
+    /// **The load-bearing test.** Asserted against what actually leaves, not
+    /// against what a query would return: the artifact is built, re-sealed, and
+    /// then opened with the relay's own key, and what comes out is read.
+    ///
+    /// A privacy guarantee that cannot be watched failing is not a guarantee, so
+    /// this must fail if the filter is removed.
+    #[tokio::test]
+    async fn nothing_from_an_unshared_folder_leaves_the_machine() {
+        let engine = vault().await;
+        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        let payload = reseal_for_relay(&set, &CONTENT_KEY, &shared_key()).unwrap();
+
+        let paths: Vec<&str> = payload
+            .notes
+            .iter()
+            .map(|n| n.path.as_deref().unwrap_or(""))
+            .collect();
+        assert_eq!(paths, ["work/plan"]);
+
+        // Read the bodies the relay would actually be able to serve.
+        let bodies: Vec<String> = payload
+            .notes
+            .iter()
+            .map(|n| {
+                let ad = ad_for_snapshot(&n.note_id, &n.snapshot_id);
+                String::from_utf8(decrypt_envelope(&n.ciphertext, &shared_key(), &ad).unwrap())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(bodies, ["the shared plan"]);
+
+        // And nothing withheld appears anywhere in the artifact, by any field.
+        let rendered = format!("{payload:?}");
+        for secret in ["salaries", "PAY BANDS", "personal", "DEAR DIARY"] {
+            assert!(!rendered.contains(secret), "the artifact leaked {secret:?}");
+        }
+    }
+
+    /// The count of what was kept back is local bookkeeping. It tells the user
+    /// what a push did not include; it is not part of what goes up.
+    #[tokio::test]
+    async fn the_withheld_count_stays_on_this_machine() {
+        let engine = vault().await;
+        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        assert_eq!(set.withheld, 2);
+
+        let payload = reseal_for_relay(&set, &CONTENT_KEY, &shared_key()).unwrap();
+        assert!(!format!("{payload:?}").contains("withheld"));
+    }
+
+    /// A vault with nothing shared pushes nothing, so enabling the service moves
+    /// no data on its own.
+    #[tokio::test]
+    async fn a_vault_with_nothing_shared_pushes_nothing() {
+        let engine = vault().await;
+        folder_settings::set_agent_readable(&engine.db, ACCOUNT, "work", None, NOW)
+            .await
+            .unwrap();
+
+        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        assert!(set.notes.is_empty());
+        let payload = reseal_for_relay(&set, &CONTENT_KEY, &shared_key()).unwrap();
+        assert!(payload.notes.is_empty());
+    }
+
+    /// The point of deriving a second key: what the relay holds does not open
+    /// the vault, and the vault's own ciphertext does not open with what the
+    /// relay holds.
+    #[tokio::test]
+    async fn the_two_keys_do_not_open_each_other() {
+        let engine = vault().await;
+        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        let payload = reseal_for_relay(&set, &CONTENT_KEY, &shared_key()).unwrap();
+
+        let local = &set.notes[0];
+        let remote = &payload.notes[0];
+        let ad = ad_for_snapshot(&local.note_id, &local.snapshot_id);
+
+        assert!(
+            decrypt_envelope(&remote.ciphertext, &CONTENT_KEY, &ad).is_err(),
+            "the relay copy must not open under the vault key"
+        );
+        assert!(
+            decrypt_envelope(&local.ciphertext, &shared_key(), &ad).is_err(),
+            "the vault copy must not open under the shared key"
+        );
+    }
+
+    /// The re-seal is a change of key, not of meaning: the associated data is
+    /// the same on both sides, so the shared copy is a projection of the note
+    /// rather than a fork of it.
+    #[tokio::test]
+    async fn the_re_seal_keeps_the_same_associated_data() {
+        let engine = vault().await;
+        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        let payload = reseal_for_relay(&set, &CONTENT_KEY, &shared_key()).unwrap();
+
+        let remote = &payload.notes[0];
+        let wrong_ad = ad_for_snapshot(&remote.note_id, "snap_somethingelse");
+        assert!(decrypt_envelope(&remote.ciphertext, &shared_key(), &wrong_ad).is_err());
+        assert_eq!(remote.snapshot_id, set.notes[0].snapshot_id);
+        assert_eq!(remote.note_id, set.notes[0].note_id);
+    }
+
+    /// A body that will not open stops the push rather than travelling as a hole
+    /// the relay would serve as an empty note.
+    #[tokio::test]
+    async fn a_body_that_will_not_open_fails_the_push() {
+        let engine = vault().await;
+        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        let wrong_key = [0x01u8; 32];
+        assert!(matches!(
+            reseal_for_relay(&set, &wrong_key, &shared_key()),
+            Err(EngineError::InvalidInput(_))
+        ));
+    }
+
+    /// A note with no head snapshot is skipped: no body is not a reason to stop
+    /// sending the rest, and sending an empty one would be worse.
+    #[tokio::test]
+    async fn a_note_with_no_body_is_skipped_not_sent_empty() {
+        let engine = vault().await;
+        notes::insert(
+            &engine.db,
+            &NoteRow {
+                note_id: "note_bodyless_00".into(),
+                account_id: ACCOUNT.into(),
+                note_type: NoteType::new(NoteType::CAPTURE),
+                path: Some("work/bodyless".into()),
+                frontmatter: "{}".into(),
+                structure: None,
+                created_at: NOW.into(),
+                updated_at: NOW.into(),
+                deleted_at: None,
+                origin_pairing_id: None,
+                origin_model: None,
+                origin_prompt_hint: None,
+                origin_session_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        assert_eq!(set.notes.len(), 1);
+        assert_eq!(set.notes[0].note_id, "note_shared_0000");
+    }
+
+    /// The wrap a relay pairing is given carries the derived key, under its own
+    /// tag, so it cannot be confused with the wrap that carries the vault key.
+    #[test]
+    fn the_pairing_wrap_carries_the_shared_key_under_its_own_tag() {
+        let pairing_key = [0x11u8; 32];
+        let wrapped = wrap_shared_key_for_pairing(&shared_key(), &pairing_key, ACCOUNT).unwrap();
+
+        let opened = decrypt_envelope(
+            &wrapped,
+            &pairing_key,
+            &mondview_core::ad_for_shared_key_wrap(ACCOUNT),
+        )
+        .unwrap();
+        assert_eq!(opened, shared_key());
+
+        // The vault key's own wrap context must not open it.
+        assert!(decrypt_envelope(
+            &wrapped,
+            &pairing_key,
+            &mondview_core::ad_for_mcp_wrapped_key(ACCOUNT)
+        )
+        .is_err());
+    }
+}

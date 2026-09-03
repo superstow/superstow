@@ -31,6 +31,7 @@ pub mod notes;
 pub mod ops;
 pub mod pairings;
 pub mod proposals;
+pub mod push;
 pub mod validation;
 pub mod vault;
 

@@ -97,6 +97,13 @@ impl<'a> AgentView<'a> {
         self.engine
     }
 
+    /// The pool behind the engine. Crate-internal: the scoped reads in this
+    /// module and the push seam beside it both need it, and neither is a place
+    /// an adapter should be reaching.
+    pub(crate) fn db(&self) -> &mondview_db::DbPool {
+        &self.engine.db
+    }
+
     async fn rules(&self) -> EngineResult<Vec<AgentReadableRule>> {
         Ok(folder_settings::list_agent_readable_rules(&self.engine.db, self.account_id).await?)
     }
