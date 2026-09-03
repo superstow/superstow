@@ -12,7 +12,7 @@ import {
  * preferences decision, v1 keeps these in localStorage; the encrypted-
  * profile home is a v2 commitment. This module is the v1 store.
  *
- * Scope note: the ADR's `composerDefaults` schema also lists
+ * Scope note: the design record's `composerDefaults` schema also lists
  * `targetModel`, `autoResolveRefsOnType`, and `showResolvedContextPanel`.
  * Those have no consumer yet (target-model display reads frontmatter
  * directly; the auto-resolve toggle needs a manual-refresh affordance

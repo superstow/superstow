@@ -29,6 +29,18 @@ export const DEFAULT_TTL_DAYS = 90;
 const DAY_MS = 86_400_000;
 
 /**
+ * Read an expiry, treating an unreadable one as already passed.
+ *
+ * One place, because the server does the same and the interface must not
+ * disagree with the thing enforcing it: a row shown as valid but refused on use
+ * sends the user hunting for a bug instead of pressing Re-mint.
+ */
+function expiryMillis(expiresAt: string): number {
+  const at = Date.parse(expiresAt);
+  return Number.isNaN(at) ? Number.NEGATIVE_INFINITY : at;
+}
+
+/**
  * How an expiry should read in the interface.
  *
  * Deliberately blunt near the end and past it. "Expires in 2 days" is a prompt
@@ -37,10 +49,7 @@ const DAY_MS = 86_400_000;
  */
 export function describeExpiry(expiresAt: string | null, now: number = Date.now()): string {
   if (expiresAt === null) return "Never expires";
-  const at = Date.parse(expiresAt);
-  // An unreadable value is treated as expired everywhere else, including at the
-  // point that actually refuses the request, so the label must not disagree.
-  if (Number.isNaN(at)) return "Expired";
+  const at = expiryMillis(expiresAt);
   const days = Math.ceil((at - now) / DAY_MS);
   if (days <= 0) return "Expired";
   if (days === 1) return "Expires tomorrow";
@@ -51,6 +60,5 @@ export function describeExpiry(expiresAt: string | null, now: number = Date.now(
 /** Whether the expiry has passed, for styling the row as needing attention. */
 export function hasExpired(expiresAt: string | null, now: number = Date.now()): boolean {
   if (expiresAt === null) return false;
-  const at = Date.parse(expiresAt);
-  return Number.isNaN(at) || at <= now;
+  return expiryMillis(expiresAt) <= now;
 }

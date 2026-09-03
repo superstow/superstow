@@ -27,6 +27,50 @@ fn db_err<E>(_: E) -> (i32, String) {
     (-32000, "database error".to_string())
 }
 
+/// What a propose call needs, travelling together.
+///
+/// The four fields were four parameters repeated verbatim across the propose
+/// tools and their dispatch arms, which made any change to what a propose call
+/// needs an edit in eight places. They are one thing: the authenticated agent,
+/// the pairing it is acting as, the key it seals under, and the optional worker
+/// that indexes what it writes.
+pub struct ProposeCtx<'a> {
+    pub agent: &'a AgentView<'a>,
+    pub pairing_id: &'a str,
+    pub content_key: &'a [u8; 32],
+    pub embedding_worker: &'a Option<Arc<EmbeddingWorker>>,
+}
+
+/// What asking whether an agent may read a note came back with.
+enum ScopeCheck {
+    /// Permitted. Carries the row, since the caller usually wants it and the
+    /// read has already happened; `None` means the note genuinely does not
+    /// exist for this account. Boxed because a note row dwarfs the refusal,
+    /// and every caller that does not want the row would otherwise pay for it.
+    Allowed(Option<Box<NoteRow>>),
+    /// Refused, as a named tool error ready to return unchanged.
+    Refused(Value),
+}
+
+/// Ask whether this agent may read `note_id`, in the terms the tools answer in.
+///
+/// Three tools need this and were answering differently: one named the refusal,
+/// one let it fall through the generic database-error mapping, and one did not
+/// check at all. The generic mapping is the worst of the three, because an agent
+/// told the database broke sends its user looking for a bug rather than at the
+/// folder they did not share.
+async fn check_scope(agent: &AgentView<'_>, note_id: &str) -> Result<ScopeCheck, (i32, String)> {
+    match agent.get_note(note_id).await {
+        Ok(row) => Ok(ScopeCheck::Allowed(row.map(Box::new))),
+        Err(EngineError::NotAuthorized(msg)) => Ok(ScopeCheck::Refused(error_content_named(
+            "note_not_permitted",
+            &msg,
+            None,
+        ))),
+        Err(_) => Err((-32000, "database error".to_string())),
+    }
+}
+
 /// Optional agent provenance carried by every propose-* tool: the model, a
 /// one-line `prompt_hint`, an opaque `session_id` identifying the agent run,
 /// and a short `summary` for the queue card. All plaintext, bounded, and
@@ -343,6 +387,15 @@ pub async fn note_backlinks(agent: &AgentView<'_>, args: &Value) -> Result<Value
         .unwrap_or(20)
         .clamp(1, 100);
 
+    // Refuse a subject the agent may not read, on the same terms as reading it.
+    // Filtering the referrers is not enough: answering at all confirms the note
+    // exists and enumerates which readable notes point at it, which is the shape
+    // of the unshared area seen through its edges. `note_related` already
+    // refuses here, and the two must not disagree about the same boundary.
+    if let ScopeCheck::Refused(refusal) = check_scope(agent, note_id).await? {
+        return Ok(refusal);
+    }
+
     let scoped = agent
         .query_notes(&NoteQuery {
             referenced_by: Some(note_id.to_string()),
@@ -382,6 +435,12 @@ pub async fn note_related(agent: &AgentView<'_>, args: &Value) -> Result<Value, 
     };
 
     // Resolving refs and sharing the limit between the two relation kinds is
+    // Named refusal before the read, so a withheld subject is not reported as a
+    // database error by the generic mapping below.
+    if let ScopeCheck::Refused(refusal) = check_scope(agent, note_id).await? {
+        return Ok(refusal);
+    }
+
     // domain logic, so it lives in the engine; this tool only names the result.
     let rows = agent
         .related_notes(note_id, want("links"), want("backlinks"), limit)
@@ -420,13 +479,12 @@ pub async fn read_note(
     // Refusal and absence are answered differently on purpose. An explicit id
     // proves the caller already knew the note existed, so "no such note" would
     // be a lie about a note that is merely withheld.
-    let note = match agent.get_note(note_id).await {
-        Ok(Some(note)) => note,
-        Ok(None) => return Ok(error_content_named("note_not_found", "no such note", None)),
-        Err(EngineError::NotAuthorized(msg)) => {
-            return Ok(error_content_named("note_not_permitted", &msg, None))
+    let note = match check_scope(agent, note_id).await? {
+        ScopeCheck::Allowed(Some(note)) => *note,
+        ScopeCheck::Allowed(None) => {
+            return Ok(error_content_named("note_not_found", "no such note", None))
         }
-        Err(_) => return Err((-32000, "database error".to_string())),
+        ScopeCheck::Refused(refusal) => return Ok(refusal),
     };
 
     if note.deleted_at.is_some() {
@@ -555,13 +613,13 @@ const MAX_PROPOSAL_BODY_BYTES: usize = 1_048_576; // 1 MiB
 /// guarding the plaintext proposal row against an oversized blob.
 const MAX_FRONTMATTER_BYTES: usize = 16_384; // 16 KiB
 
-pub async fn propose_note(
-    agent: &AgentView<'_>,
-    pairing_id: &str,
-    content_key: &[u8; 32],
-    embedding_worker: &Option<Arc<EmbeddingWorker>>,
-    args: &Value,
-) -> Result<Value, (i32, String)> {
+pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (i32, String)> {
+    let ProposeCtx {
+        agent,
+        pairing_id,
+        content_key,
+        embedding_worker,
+    } = ctx;
     // Writes are not scoped by the agent view: an agent proposes *into* the
     // vault, and what it may write is decided explicitly below rather than by a
     // filter. Both come from the same view, so they cannot drift apart.
@@ -928,28 +986,20 @@ pub async fn propose_note(
 /// Propose a NEW note. Ignores any `target_note_id`; carries type/frontmatter/
 /// body/path/summary/provenance straight through.
 pub async fn propose_note_create(
-    agent: &AgentView<'_>,
-    pairing_id: &str,
-    content_key: &[u8; 32],
-    embedding_worker: &Option<Arc<EmbeddingWorker>>,
+    ctx: &ProposeCtx<'_>,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
     let mut a = args.clone();
     if let Some(o) = a.as_object_mut() {
         o.remove("target_note_id");
     }
-    propose_note(agent, pairing_id, content_key, embedding_worker, &a).await
+    propose_note(ctx, &a).await
 }
 
 /// Propose an EDIT (whole-body) to an existing note. `note_id` becomes the
 /// target; an edit's type/frontmatter/path come from the target, not the agent.
-pub async fn propose_note_edit(
-    agent: &AgentView<'_>,
-    pairing_id: &str,
-    content_key: &[u8; 32],
-    embedding_worker: &Option<Arc<EmbeddingWorker>>,
-    args: &Value,
-) -> Result<Value, (i32, String)> {
+pub async fn propose_note_edit(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (i32, String)> {
+    let agent = ctx.agent;
     let note_id = args
         .get("note_id")
         .and_then(|v| v.as_str())
@@ -993,19 +1043,17 @@ pub async fn propose_note_edit(
         o.remove("frontmatter");
         o.remove("path");
     }
-    propose_note(agent, pairing_id, content_key, embedding_worker, &a).await
+    propose_note(ctx, &a).await
 }
 
 /// Propose appending `content` to a note — the common "add to the end" pattern.
 /// Reads the current body (the MCP layer holds the content key), produces the
 /// appended whole body, and routes it through the edit path.
 pub async fn propose_note_append(
-    agent: &AgentView<'_>,
-    pairing_id: &str,
-    content_key: &[u8; 32],
-    embedding_worker: &Option<Arc<EmbeddingWorker>>,
+    ctx: &ProposeCtx<'_>,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
+    let (agent, content_key) = (ctx.agent, ctx.content_key);
     let note_id = args
         .get("note_id")
         .and_then(|v| v.as_str())
@@ -1065,7 +1113,7 @@ pub async fn propose_note_append(
     if let Some(p) = args.get("provenance") {
         a["provenance"] = p.clone();
     }
-    propose_note(agent, pairing_id, content_key, embedding_worker, &a).await
+    propose_note(ctx, &a).await
 }
 
 /// Append `content` to a markdown body. With no `section_heading`, it goes at
@@ -1425,6 +1473,20 @@ mod propose_tests {
         serde_json::from_str(text).unwrap()
     }
 
+    /// The four things a propose call needs, for a test that only varies args.
+    ///
+    /// Takes the view by reference rather than making one: it borrows the
+    /// engine, so it has to outlive the context and therefore has to live in
+    /// the test's own scope.
+    fn ctx<'a>(agent: &'a AgentView<'a>, key: &'a [u8; 32]) -> ProposeCtx<'a> {
+        ProposeCtx {
+            agent,
+            pairing_id: "pair-t",
+            content_key: key,
+            embedding_worker: &None,
+        }
+    }
+
     /// Share a folder with agents. Tests that expect an agent to see or write
     /// anything have to say so now: the default is that it sees nothing.
     async fn share(db: &mondview_db::DbPool, folder: &str) {
@@ -1442,15 +1504,14 @@ mod propose_tests {
     #[tokio::test]
     async fn returns_and_stores_schema_status_for_a_flagged_proposal() {
         let (engine, db, key) = harness().await;
+        let agent = engine.as_agent("ACRN-T");
         // A new decision note missing its required `status` → hard.
         let args = json!({
             "type": "decision",
             "body": "the body",
             "frontmatter": { "date": "2026-01-01" }
         });
-        let res = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &args)
-            .await
-            .unwrap();
+        let res = propose_note(&ctx(&agent, &key), &args).await.unwrap();
 
         // Returned to the agent for self-correction.
         let parsed = response_text(&res);
@@ -1474,20 +1535,20 @@ mod propose_tests {
     #[tokio::test]
     async fn clean_proposal_has_clean_status() {
         let (engine, _db, key) = harness().await;
+        let agent = engine.as_agent("ACRN-T");
         let args = json!({
             "type": "capture",
             "body": "b",
             "frontmatter": { "date": "2026-01-01" }
         });
-        let res = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &args)
-            .await
-            .unwrap();
+        let res = propose_note(&ctx(&agent, &key), &args).await.unwrap();
         assert_eq!(response_text(&res)["schema_status"], "clean");
     }
 
     #[tokio::test]
     async fn hard_invalid_into_trusted_folder_falls_back_to_pending() {
         let (engine, db, key) = harness().await;
+        let agent = engine.as_agent("ACRN-T");
         mondview_db::folder_settings::upsert(
             &db,
             "ACRN-T",
@@ -1508,9 +1569,7 @@ mod propose_tests {
             "body": "b",
             "frontmatter": { "date": "2026-01-01" }
         });
-        let res = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &args)
-            .await
-            .unwrap();
+        let res = propose_note(&ctx(&agent, &key), &args).await.unwrap();
 
         assert_eq!(response_text(&res)["status"], "pending");
         assert!(res.get("auto_accepted").and_then(Value::as_bool) != Some(true));
@@ -1526,6 +1585,7 @@ mod propose_tests {
     #[tokio::test]
     async fn clean_into_trusted_folder_auto_accepts() {
         let (engine, db, key) = harness().await;
+        let agent = engine.as_agent("ACRN-T");
         mondview_db::folder_settings::upsert(
             &db,
             "ACRN-T",
@@ -1545,9 +1605,7 @@ mod propose_tests {
             "body": "b",
             "frontmatter": { "date": "2026-01-01" }
         });
-        let res = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &args)
-            .await
-            .unwrap();
+        let res = propose_note(&ctx(&agent, &key), &args).await.unwrap();
         assert_eq!(res["auto_accepted"], json!(true));
         assert_eq!(response_text(&res)["status"], "accepted");
 
@@ -1572,6 +1630,7 @@ mod propose_tests {
     #[tokio::test]
     async fn validates_against_a_user_defined_type() {
         let (engine, db, key) = harness().await;
+        let agent = engine.as_agent("ACRN-T");
         // Seed a custom "event" type whose `when` (datetime) is required.
         mondview_db::notes::insert(
             &db,
@@ -1605,9 +1664,7 @@ mod propose_tests {
 
         // Missing the required `when` → hard (proves the custom schema is enforced).
         let bad = json!({ "type": "event", "body": "b", "frontmatter": {} });
-        let res = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &bad)
-            .await
-            .unwrap();
+        let res = propose_note(&ctx(&agent, &key), &bad).await.unwrap();
         let parsed = response_text(&res);
         assert_eq!(parsed["schema_status"], "hard");
         assert!(parsed["issues"]
@@ -1619,9 +1676,7 @@ mod propose_tests {
         // A conformant event is clean — proves the type loaded (not unknown_type).
         let good =
             json!({ "type": "event", "body": "b", "frontmatter": { "when": "2026-01-01T10:00" } });
-        let res2 = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &good)
-            .await
-            .unwrap();
+        let res2 = propose_note(&ctx(&agent, &key), &good).await.unwrap();
         assert_eq!(response_text(&res2)["schema_status"], "clean");
     }
 
@@ -1737,6 +1792,7 @@ mod propose_tests {
     #[tokio::test]
     async fn validates_a_project_ref_against_existing_projects() {
         let (engine, db, key) = harness().await;
+        let agent = engine.as_agent("ACRN-T");
         // Seed a real project note to reference.
         mondview_db::notes::insert(
             &db,
@@ -1767,9 +1823,7 @@ mod propose_tests {
             "body": "b",
             "frontmatter": { "status": "accepted", "date": "2026-01-01", "project": "proj-real" }
         });
-        let r1 = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &good)
-            .await
-            .unwrap();
+        let r1 = propose_note(&ctx(&agent, &key), &good).await.unwrap();
         assert_eq!(response_text(&r1)["schema_status"], "clean");
 
         // Referencing a non-existent project → hard unknown_ref.
@@ -1778,9 +1832,7 @@ mod propose_tests {
             "body": "b",
             "frontmatter": { "status": "accepted", "date": "2026-01-01", "project": "ghost" }
         });
-        let r2 = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &bad)
-            .await
-            .unwrap();
+        let r2 = propose_note(&ctx(&agent, &key), &bad).await.unwrap();
         let parsed = response_text(&r2);
         assert_eq!(parsed["schema_status"], "hard");
         assert!(parsed["issues"]
@@ -1793,6 +1845,7 @@ mod propose_tests {
     #[tokio::test]
     async fn edit_proposal_is_not_schema_validated() {
         let (engine, db, key) = harness().await;
+        let agent = engine.as_agent("ACRN-T");
         // Seed a target note to edit.
         let note_id = "note-edit";
         mondview_db::notes::insert(
@@ -1816,9 +1869,7 @@ mod propose_tests {
         .await
         .unwrap();
         let args = json!({ "target_note_id": note_id, "body": "edited" });
-        let res = propose_note(&engine.as_agent("ACRN-T"), "pair-t", &key, &None, &args)
-            .await
-            .unwrap();
+        let res = propose_note(&ctx(&agent, &key), &args).await.unwrap();
         // No type proposed for an edit → no server verdict.
         assert!(response_text(&res)["schema_status"].is_null());
     }

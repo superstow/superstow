@@ -23,6 +23,7 @@ import { resolveDefaultType } from "@/lib/account/notes-defaults";
 import type { NoteMetadata, NoteType } from "@/lib/api/types";
 import {
   isAgentReadable,
+  needsShareConfirmation,
   rulesFrom,
   sharingStateOf,
   writeToStopSharing,
@@ -68,15 +69,6 @@ import { ShareFolderDialog } from "./ShareFolderDialog";
 // visible flash on create/delete). Keying by the node's stable identity (folder
 // path / note id) lets unchanged rows keep their DOM across rebuilds.
 const nodeKey = (n: TreeNode): string => (n.kind === "folder" ? `d:${n.path}` : `n:${n.note_id}`);
-
-/**
- * Above this many notes, sharing a folder asks first.
- *
- * A number rather than a proportion: what matters is how much leaves at once,
- * not how much of the vault it represents. Low enough that the first big share
- * is deliberate, high enough that an ordinary working folder does not nag.
- */
-const LARGE_SHARE_THRESHOLD = 25;
 
 /** Shift+F10 or the ContextMenu key opens a row's menu. */
 function isMenuKey(e: KeyboardEvent): boolean {
@@ -835,7 +827,7 @@ export function Sidebar(props: Props) {
               onSelect: () => {
                 // A large first push is a choice, not a side effect of a
                 // right-click.
-                if (noteCount >= LARGE_SHARE_THRESHOLD) {
+                if (needsShareConfirmation(noteCount)) {
                   setShareConfirm({ folderPath, noteCount });
                   closeMenu();
                 } else {

@@ -332,14 +332,20 @@ mod tests {
 
     // ── Cross-type isolation ──────────────────────────────────────────────
 
-    /// All four constructors must produce distinct bytes even when fed the
-    /// same raw string, because their type tags differ.
+    /// The constructors must produce distinct bytes even when fed the same raw
+    /// string, because their type tags differ.
     #[test]
     fn cross_type_tags_are_distinct() {
         let snap = ad_for_snapshot("x", "y");
         let op = ad_for_op_under_proposal("xy");
         let prop = ad_for_proposal("x", "y");
         let mcp = ad_for_mcp_wrapped_key("xy");
+        let shared = ad_for_shared_key_wrap("xy");
+
+        // The pair this exists to keep apart: two wraps for the same pairing,
+        // carrying different keys.
+        assert_ne!(mcp, shared);
+        assert_ne!(shared, ad_for_key_wrap("xy"));
 
         // Type tags make snapshot vs proposal distinct despite equal payload.
         assert_ne!(snap, prop);

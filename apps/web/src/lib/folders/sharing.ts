@@ -85,3 +85,21 @@ export function writeToStopSharing(
   const withoutOwn = rules.filter((r) => r.folderPath !== folderPath);
   return isAgentReadable(folderPath, withoutOwn) ? false : null;
 }
+
+/**
+ * Above this many notes, sharing a folder asks first.
+ *
+ * A number rather than a proportion: what matters is how much leaves at once,
+ * not how much of the vault it represents. Low enough that the first big share
+ * is deliberate, high enough that an ordinary working folder does not nag.
+ *
+ * Lives here rather than beside one control because there are three ways to
+ * share a folder -- the explorer, the settings list, and the pairing flow -- and
+ * a threshold that applied to only one of them would be a warning a user could
+ * walk around without knowing they had.
+ */
+export const LARGE_SHARE_THRESHOLD = 25;
+
+export function needsShareConfirmation(noteCount: number): boolean {
+  return noteCount >= LARGE_SHARE_THRESHOLD;
+}

@@ -2199,6 +2199,84 @@ async fn search_does_not_surface_a_withheld_folder() {
     assert!(!serde_json::to_string(&out).unwrap().contains("salaries"));
 }
 
+/// Backlinks must refuse a withheld subject, like related does. Filtering the
+/// referrers is not enough: answering confirms the note exists and enumerates
+/// which readable notes point at it.
+#[tokio::test]
+async fn backlinks_refuse_a_withheld_subject() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x78u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+
+    let hidden = ctx
+        .insert_meta_note(&account_id, "project", Some("work/salaries/plan"), "{}")
+        .await;
+    ctx.insert_meta_note(
+        &account_id,
+        "capture",
+        Some("work/open"),
+        &format!(r#"{{"project":"{hidden}"}}"#),
+    )
+    .await;
+    share_folder(&ctx.pool, &account_id, "work").await;
+    withhold_folder(&ctx.pool, &account_id, "work/salaries").await;
+
+    let out = call_tool(&ctx, &bearer, "note_backlinks", json!({"note_id": hidden})).await;
+    assert_eq!(out["isError"], true);
+    assert_eq!(tool_json(&out)["error_code"], "note_not_permitted");
+
+    // The sibling tool has always refused; the two must agree.
+    let out = call_tool(&ctx, &bearer, "note_related", json!({"note_id": hidden})).await;
+    assert_eq!(out["isError"], true);
+}
+
+/// Moving a note across the boundary changes its visibility, in both
+/// directions. The rule follows the note, not the note's history.
+#[tokio::test]
+async fn moving_a_note_across_the_boundary_changes_its_visibility_both_ways() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x79u8; 32];
+    let bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+
+    // `insert_encrypted_note` files under `vault/` and shares it.
+    let (note_id, _) = ctx
+        .insert_encrypted_note(&account_id, &content_key, "# Moves\naround")
+        .await;
+    let readable = |body: &Value| body["isError"] == false;
+
+    assert!(
+        readable(&call_tool(&ctx, &bearer, "read_note", json!({"note_id": note_id})).await),
+        "readable where it starts"
+    );
+
+    // Out of the shared folder: unreadable, without touching any rule.
+    sqlx::query("UPDATE notes SET path = ? WHERE note_id = ?")
+        .bind("personal/moved")
+        .bind(&note_id)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+    let out = call_tool(&ctx, &bearer, "read_note", json!({"note_id": note_id})).await;
+    assert_eq!(out["isError"], true);
+    assert_eq!(tool_json(&out)["error_code"], "note_not_permitted");
+
+    // And back in again: readable, still without touching any rule.
+    sqlx::query("UPDATE notes SET path = ? WHERE note_id = ?")
+        .bind("vault/moved-back")
+        .bind(&note_id)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+    assert!(
+        readable(&call_tool(&ctx, &bearer, "read_note", json!({"note_id": note_id})).await),
+        "readable again once it is back inside"
+    );
+}
+
 /// Proposing into a folder an agent cannot see would create a note it could
 /// never read back, and would write into an area deliberately withheld.
 #[tokio::test]

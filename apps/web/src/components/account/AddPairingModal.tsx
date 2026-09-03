@@ -1,4 +1,4 @@
-import { createEffect, createResource, createSignal, For, Show } from "solid-js";
+import { createEffect, createResource, createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
@@ -7,7 +7,8 @@ import { rulesFrom } from "@/lib/folders/sharing";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { BearerReveal } from "./BearerReveal";
 import { PairingSharingStep } from "./PairingSharingStep";
-import { DEFAULT_TTL_DAYS, TTL_CHOICES } from "./pairing-ttl";
+import { DEFAULT_TTL_DAYS } from "./pairing-ttl";
+import { TtlSelect } from "./TtlSelect";
 
 type Props = {
   open: boolean;
@@ -173,28 +174,16 @@ export function AddPairingModal(props: Props) {
               autocomplete="off"
             />
           </div>
-          <div class="flex flex-col gap-2">
-            <label for="add-pairing-ttl" class="eyebrow-label">
-              Token expires after
-            </label>
-            <select
-              id="add-pairing-ttl"
-              class="font-sans text-ui bg-surface-2 text-fg-secondary border border-hairline-2 rounded-sm px-2 py-1.5 focus-ring outline-none"
-              value={String(ttlDays())}
-              onChange={(e) => {
-                const raw = e.currentTarget.value;
-                setTtlDays(raw === "null" ? null : Number(raw));
-              }}
-            >
-              <For each={TTL_CHOICES}>
-                {(choice) => <option value={String(choice.days)}>{choice.label}</option>}
-              </For>
-            </select>
-            <p class="font-sans text-caption text-fg-tertiary">
-              The token goes in the client's config file in plain text. An expiry limits what a copy
-              of that file is worth later; you can re-mint from this list at any time.
-            </p>
-          </div>
+          <TtlSelect
+            id="add-pairing-ttl"
+            label="Token expires after"
+            value={ttlDays()}
+            onChange={setTtlDays}
+          />
+          <p class="font-sans text-caption text-fg-tertiary">
+            The token goes in the client's config file in plain text. An expiry limits what a copy
+            of that file is worth later; you can re-mint from this list at any time.
+          </p>
           <p>
             A paired client can propose changes on your behalf, which land in your review queue. It
             can read only the folders you share with it, and nothing is shared until you say so.

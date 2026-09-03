@@ -1,7 +1,14 @@
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
+import { ShareFolderDialog } from "@/components/chrome/ShareFolderDialog";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { isAgentReadable, rulesFrom, writeToStopSharing } from "@/lib/folders/sharing";
+import {
+  isAgentReadable,
+  needsShareConfirmation,
+  rulesFrom,
+  writeToStopSharing,
+} from "@/lib/folders/sharing";
+import { isUnderPath } from "@/lib/notes/paths";
 import { createNotesStore } from "@/lib/notes/store";
 import { folderPaths } from "@/lib/notes/tree";
 import { ApiErrorResponse, transport } from "@/lib/transport";
@@ -25,6 +32,13 @@ export function SharedFoldersCard() {
   const [error, setError] = createSignal<string | null>(null);
   const [pending, setPending] = createSignal<string | null>(null);
   const [toAdd, setToAdd] = createSignal("");
+  const [confirm, setConfirm] = createSignal<{ folderPath: string; noteCount: number } | null>(
+    null,
+  );
+
+  /** Live notes that sit under a folder prefix, for the large-share warning. */
+  const countUnder = (folderPath: string) =>
+    store.liveNotes().filter((n) => isUnderPath(n.path, folderPath)).length;
 
   const rules = createMemo(() => rulesFrom(settings() ?? []));
 
@@ -70,6 +84,14 @@ export function SharedFoldersCard() {
     // affordance; this is the guard against a tampered value.
     if (!path || !shareable().includes(path)) return;
     setToAdd("");
+    // A large first push is a choice wherever it is made, not only in the
+    // explorer. A warning on one of three paths is one a user can walk around
+    // without knowing it existed.
+    const noteCount = countUnder(path);
+    if (needsShareConfirmation(noteCount)) {
+      setConfirm({ folderPath: path, noteCount });
+      return;
+    }
     await write(path, true);
   }
 
@@ -156,7 +178,8 @@ export function SharedFoldersCard() {
       </Show>
 
       <p class="font-sans text-caption text-fg-tertiary mt-5 max-w-prose">
-        Stopping sharing withdraws the copy. It cannot undo what an agent has already read.
+        Stopping sharing takes a folder back out of what agents can read. It cannot undo what an
+        agent has already read.
       </p>
 
       <Show when={error()}>
@@ -164,6 +187,22 @@ export function SharedFoldersCard() {
           <p role="alert" class="font-sans text-caption text-danger pt-3">
             {msg()}
           </p>
+        )}
+      </Show>
+
+      <Show when={confirm()}>
+        {(c) => (
+          <ShareFolderDialog
+            open
+            folderPath={c().folderPath}
+            noteCount={c().noteCount}
+            onCancel={() => setConfirm(null)}
+            onConfirm={() => {
+              const path = c().folderPath;
+              setConfirm(null);
+              void write(path, true);
+            }}
+          />
         )}
       </Show>
     </Card>

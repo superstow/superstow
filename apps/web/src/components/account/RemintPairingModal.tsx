@@ -1,10 +1,11 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 import type { McpPairing } from "@/lib/api/types";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { BearerReveal } from "./BearerReveal";
-import { DEFAULT_TTL_DAYS, TTL_CHOICES } from "./pairing-ttl";
+import { DEFAULT_TTL_DAYS } from "./pairing-ttl";
+import { TtlSelect } from "./TtlSelect";
 
 type Props = {
   /** The pairing to rotate, or null when closed. */
@@ -90,24 +91,12 @@ export function RemintPairingModal(props: Props) {
             Everything else about the pairing stays as it is — its name, its limits, and the folders
             it can read. Only the credential changes.
           </p>
-          <div class="flex flex-col gap-2">
-            <label for="remint-ttl" class="eyebrow-label">
-              New token expires after
-            </label>
-            <select
-              id="remint-ttl"
-              class="font-sans text-ui bg-surface-2 text-fg-secondary border border-hairline-2 rounded-sm px-2 py-1.5 focus-ring outline-none"
-              value={String(ttlDays())}
-              onChange={(e) => {
-                const raw = e.currentTarget.value;
-                setTtlDays(raw === "null" ? null : Number(raw));
-              }}
-            >
-              <For each={TTL_CHOICES}>
-                {(choice) => <option value={String(choice.days)}>{choice.label}</option>}
-              </For>
-            </select>
-          </div>
+          <TtlSelect
+            id="remint-ttl"
+            label="New token expires after"
+            value={ttlDays()}
+            onChange={setTtlDays}
+          />
           <Show when={error()}>
             {(msg) => (
               <p role="alert" class="font-sans text-caption text-danger">

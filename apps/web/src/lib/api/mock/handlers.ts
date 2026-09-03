@@ -17,6 +17,7 @@
  * Rust backend validates with serde.
  */
 
+import { isAgentReadable, rulesFrom } from "@/lib/folders/sharing";
 import { isUnderPath, rewriteDescendantPath } from "@/lib/notes/paths";
 import {
   joinErrors,
@@ -821,24 +822,26 @@ const handleFolderSettingsUpsert = withAuth(async (session, req) => {
 });
 
 /**
- * Nearest-ancestor-wins, mirroring `resolve_agent_readable` in the engine. A
- * second implementation is a drift risk, so it is deliberately tiny and reads
- * the same way: among the rules covering the path, the longest decides, and no
- * rule at all means unshared.
+ * Nearest-ancestor-wins, over this account's rows.
+ *
+ * Calls the client's own resolver rather than carrying a third copy of the
+ * rule. There are already two, in Rust and in TypeScript, and the TypeScript
+ * one is right here — a third would be the one that drifts, and it would drift
+ * in the mock, where nothing real would notice.
  */
-const resolveAgentReadable = (accountId: string, path: string | null): boolean => {
-  if (path === null) return false;
-  let best: { length: number; readable: boolean } | null = null;
-  for (const s of store.folderSettings.values()) {
-    if (s.account_id !== accountId || s.agent_readable === null) continue;
-    const covers = path === s.folder_path || path.startsWith(`${s.folder_path}/`);
-    if (!covers) continue;
-    if (best === null || s.folder_path.length > best.length) {
-      best = { length: s.folder_path.length, readable: s.agent_readable };
-    }
-  }
-  return best?.readable ?? false;
-};
+const resolveAgentReadable = (accountId: string, path: string | null): boolean =>
+  isAgentReadable(
+    path,
+    rulesFrom(
+      [...store.folderSettings.values()]
+        .filter((s) => s.account_id === accountId)
+        .map(({ folder_path, auto_accept, agent_readable }) => ({
+          folder_path,
+          auto_accept,
+          agent_readable,
+        })),
+    ),
+  );
 
 const handleFolderSharingSet = withAuth(async (session, req) => {
   const body = (await req.json()) as {

@@ -99,9 +99,9 @@ describe("SharedFoldersCard", () => {
   });
 
   /**
-   * The promise the product must not make. Withdrawing a folder deletes the
-   * copy; it cannot reach into what an agent has already read, and a user who
-   * believes otherwise has been misled by us.
+   * The promise the product must not make. Un-sharing stops future reads; it
+   * cannot reach into what an agent has already read, and a user who believes
+   * otherwise has been misled by us.
    */
   it("does not promise that un-sharing is an unsend", async () => {
     render(() => <SharedFoldersCard />);

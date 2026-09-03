@@ -1,8 +1,15 @@
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
+import { ShareFolderDialog } from "@/components/chrome/ShareFolderDialog";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { ModalBody, ModalFooter } from "@/components/primitives/Modal";
-import { isAgentReadable, rulesFrom } from "@/lib/folders/sharing";
+import {
+  isAgentReadable,
+  needsShareConfirmation,
+  rulesFrom,
+  writeToStopSharing,
+} from "@/lib/folders/sharing";
+import { isUnderPath } from "@/lib/notes/paths";
 import { createNotesStore } from "@/lib/notes/store";
 import { folderPaths } from "@/lib/notes/tree";
 import { validatePath } from "@/lib/notes/validate";
@@ -39,6 +46,13 @@ export function PairingSharingStep(props: Props) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [newFolder, setNewFolder] = createSignal("");
+  const [confirm, setConfirm] = createSignal<{ folderPath: string; noteCount: number } | null>(
+    null,
+  );
+
+  /** Live notes under a folder prefix, for the large-share warning. */
+  const countUnder = (folderPath: string) =>
+    store.liveNotes().filter((n) => isUnderPath(n.path, folderPath)).length;
 
   const rules = createMemo(() => rulesFrom(settings() ?? []));
 
@@ -60,7 +74,14 @@ export function PairingSharingStep(props: Props) {
     setBusy(true);
     setError(null);
     try {
-      await transport.folders.settings.setAgentReadable(folderPath, share ? true : null);
+      // Clearing an opinion is not the same as withholding, and only one of
+      // them actually stops sharing. A folder readable through an ancestor needs
+      // an explicit withhold; clearing there leaves it shared and the checkbox
+      // silently re-checks itself. Same rule the explorer uses, same helper.
+      await transport.folders.settings.setAgentReadable(
+        folderPath,
+        share ? true : writeToStopSharing(folderPath, rules()),
+      );
       await refetchSettings();
     } catch (err) {
       setError(
@@ -136,7 +157,22 @@ export function PairingSharingStep(props: Props) {
                       id={`share-${path}`}
                       checked={shared()}
                       disabled={busy()}
-                      onChange={(e) => void toggle(path, e.currentTarget.checked)}
+                      onChange={(e) => {
+                        if (!e.currentTarget.checked) {
+                          void toggle(path, false);
+                          return;
+                        }
+                        const noteCount = countUnder(path);
+                        if (needsShareConfirmation(noteCount)) {
+                          // Put the box back until the choice is actually made,
+                          // so the interface never shows a folder as shared
+                          // before it is.
+                          e.currentTarget.checked = false;
+                          setConfirm({ folderPath: path, noteCount });
+                          return;
+                        }
+                        void toggle(path, true);
+                      }}
                     />
                     <label
                       for={`share-${path}`}
@@ -191,6 +227,23 @@ export function PairingSharingStep(props: Props) {
               : `${sharedCount()} folders shared. You can change this any time in Settings.`}
         </p>
       </ModalBody>
+
+      <Show when={confirm()}>
+        {(c) => (
+          <ShareFolderDialog
+            open
+            folderPath={c().folderPath}
+            noteCount={c().noteCount}
+            onCancel={() => setConfirm(null)}
+            onConfirm={() => {
+              const path = c().folderPath;
+              setConfirm(null);
+              void toggle(path, true);
+            }}
+          />
+        )}
+      </Show>
+
       <ModalFooter>
         <Button variant="ghost" size="sm" disabled={busy()} onClick={props.onCancel}>
           Cancel

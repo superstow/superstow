@@ -38,6 +38,16 @@ pub struct FolderSetting {
     pub agent_readable: Option<bool>,
 }
 
+impl From<&mondview_db::folder_settings::FolderSettingRow> for FolderSetting {
+    fn from(row: &mondview_db::folder_settings::FolderSettingRow) -> Self {
+        Self {
+            folder_path: row.folder_path.clone(),
+            auto_accept: row.auto_accept,
+            agent_readable: row.agent_readable,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct McpPairing {
     pub pairing_id: String,
@@ -116,11 +126,7 @@ pub async fn list_folder_settings(
         .list_folder_settings(account_id)
         .await?
         .iter()
-        .map(|row| FolderSetting {
-            folder_path: row.folder_path.clone(),
-            auto_accept: row.auto_accept,
-            agent_readable: row.agent_readable,
-        })
+        .map(FolderSetting::from)
         .collect())
 }
 
@@ -168,13 +174,9 @@ async fn read_back(
     engine
         .list_folder_settings(account_id)
         .await?
-        .into_iter()
+        .iter()
         .find(|row| row.folder_path == folder_path)
-        .map(|row| FolderSetting {
-            folder_path: row.folder_path,
-            auto_accept: row.auto_accept,
-            agent_readable: row.agent_readable,
-        })
+        .map(FolderSetting::from)
         .ok_or_else(|| CommandError::not_found("folder setting not found"))
 }
 

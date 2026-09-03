@@ -451,6 +451,12 @@ async fn dispatch(
             // asking for the engine by name. Built once, here, so no dispatch
             // arm can forget it.
             let agent = state.engine.as_agent(&auth.account_id);
+            let propose = tools::ProposeCtx {
+                agent: &agent,
+                pairing_id: &auth.pairing_id,
+                content_key: &auth.content_key,
+                embedding_worker: &state.embedding_worker,
+            };
 
             let result = match name {
                 "list_notes" => tools::list_notes(&agent, &args).await,
@@ -464,46 +470,15 @@ async fn dispatch(
                     tools::read_note(&agent, &auth.content_key, &state.embedding_worker, &args)
                         .await
                 }
-                "propose_note" => {
-                    tools::propose_note(
-                        &agent,
-                        &auth.pairing_id,
-                        &auth.content_key,
-                        &state.embedding_worker,
-                        &args,
-                    )
-                    .await
-                }
-                "propose_note_create" => {
-                    tools::propose_note_create(
-                        &agent,
-                        &auth.pairing_id,
-                        &auth.content_key,
-                        &state.embedding_worker,
-                        &args,
-                    )
-                    .await
-                }
-                "propose_note_edit" => {
-                    tools::propose_note_edit(
-                        &agent,
-                        &auth.pairing_id,
-                        &auth.content_key,
-                        &state.embedding_worker,
-                        &args,
-                    )
-                    .await
-                }
-                "propose_note_append" => {
-                    tools::propose_note_append(
-                        &agent,
-                        &auth.pairing_id,
-                        &auth.content_key,
-                        &state.embedding_worker,
-                        &args,
-                    )
-                    .await
-                }
+                // Every propose tool takes the same four things, so they
+                // travel as one. Passed separately they were a clump that had
+                // to be edited in four places for any change to what a propose
+                // call needs -- which is exactly what happened when the engine
+                // handle became an agent-scoped view.
+                "propose_note" => tools::propose_note(&propose, &args).await,
+                "propose_note_create" => tools::propose_note_create(&propose, &args).await,
+                "propose_note_edit" => tools::propose_note_edit(&propose, &args).await,
+                "propose_note_append" => tools::propose_note_append(&propose, &args).await,
                 _ => Err((-32601i32, format!("unknown tool: {name}"))),
             };
 

@@ -20,10 +20,12 @@ type Props = {
  * That should be a decision rather than a side effect of a menu, which is the
  * only reason this interrupts.
  *
- * The copy is deliberately plain about the limit of un-sharing. Withdrawing a
- * folder deletes the copy, but it cannot reach into what an agent has already
- * read, and a user who believes otherwise has been misled by us rather than by
- * their own assumption.
+ * The copy is deliberately plain about the limit of un-sharing, and deliberately
+ * describes only what un-sharing does *today*. Agents stop being able to read
+ * the folder; nothing reaches into what one has already read. It does not
+ * promise to withdraw a copy from anywhere, because nothing yet holds one --
+ * and a promise kept only by the absence of the feature it describes is one
+ * that quietly becomes false the day that feature ships.
  */
 export function ShareFolderDialog(props: Props) {
   const folderName = () => props.folderPath.split("/").pop() ?? props.folderPath;

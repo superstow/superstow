@@ -78,8 +78,8 @@ mod tests {
     /// Not a self-echo. The expected bytes were computed independently from
     /// RFC 5869 — `HMAC-SHA256(prk, info ‖ 0x01)` truncated to 32 bytes, with
     /// `prk` = 32 copies of `0x2a` — rather than recorded from this function's
-    /// own output, so the vector checks the `hkdf` crate is doing what the ADR
-    /// says as well as checking for drift.
+    /// own output, so the vector checks the `hkdf` crate is doing what the
+    /// derivation contract above says, as well as checking for drift.
     #[test]
     fn shared_key_derivation_is_pinned() {
         let derived = derive_shared_key(&key(0x2a));
