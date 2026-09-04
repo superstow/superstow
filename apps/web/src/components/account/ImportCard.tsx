@@ -179,28 +179,59 @@ export function ImportCard() {
   );
 }
 
+/**
+ * Whether the webview can select a directory at all.
+ *
+ * Folder picking is `webkitdirectory`, which is a Chrome and Safari feature.
+ * WebKitGTK -- what the desktop app renders with -- does not implement it: the
+ * attribute is accepted, ignored, and the platform opens an ordinary file
+ * chooser. Clicking a folder there navigates into it, so the button leads
+ * somewhere with no way to finish, which is worse than not offering it.
+ *
+ * A build-time constant used through a plain ternary, not `<Show>`. `<Show>` is
+ * a runtime component: its children are built whatever the condition, so the
+ * markup stays in the bundle and the control is merely hidden. A ternary on a
+ * literal constant is what Rollup can actually eliminate, which is the same
+ * arrangement the transport and realtime singletons use. The bundle guard
+ * asserts the difference, and caught this exact mistake.
+ */
+const CAN_PICK_A_FOLDER = import.meta.env.VITE_DESKTOP !== "true";
+
 function RestingState(props: { onPickFolder: () => void; onPickZip: () => void }) {
   return (
     <div class="flex flex-col">
       <p class="font-sans text-caption text-fg-secondary mb-2 max-w-prose">
-        Bring a folder or <span class="font-mono text-[12.5px]">.zip</span> of markdown notes, from
-        any tool that exports markdown. Frontmatter, links and folder structure come across as they
-        are.
+        Bring {CAN_PICK_A_FOLDER ? "a folder or " : ""}
+        <span class="font-mono text-[12.5px]">.zip</span> of markdown notes, from any tool that
+        exports markdown. Frontmatter, links and folder structure come across as they are.
       </p>
       <p class="font-sans text-[12.5px] text-fg-tertiary mb-4 max-w-prose">
         Vaults from rich-markdown apps get the deepest treatment: wikilink refs, callouts and plugin
         frontmatter are kept intact.
       </p>
       <div class="border border-dashed border-hairline-1 rounded-md bg-surface-2 px-5 py-7 text-center">
-        <div class="font-sans text-[13px] text-fg mb-3">Choose a folder or .zip of markdown</div>
+        <div class="font-sans text-[13px] text-fg mb-3">
+          Choose {CAN_PICK_A_FOLDER ? "a folder or " : ""}.zip of markdown
+        </div>
         <div class="flex gap-2 justify-center">
-          <Button variant="secondary" size="sm" onClick={props.onPickFolder}>
-            Choose folder
-          </Button>
+          {CAN_PICK_A_FOLDER ? (
+            <Button variant="secondary" size="sm" onClick={props.onPickFolder}>
+              Choose folder
+            </Button>
+          ) : null}
           <Button variant="secondary" size="sm" onClick={props.onPickZip}>
             Choose .zip
           </Button>
         </div>
+        {/* Say why, rather than leaving a capability quietly missing. A user
+            who exported a folder from another app will look for the button this
+            app has on the web. */}
+        {CAN_PICK_A_FOLDER ? null : (
+          <p class="font-sans text-caption text-fg-tertiary mt-3 max-w-prose mx-auto">
+            This app cannot open a folder picker, so zip the vault first:{" "}
+            <span class="font-mono text-[12px]">zip -r notes.zip your-vault</span>
+          </p>
+        )}
       </div>
       <p class="font-sans text-caption text-fg-tertiary mt-3">
         Notes are encrypted in your browser before upload. The server only ever holds ciphertext.

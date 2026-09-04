@@ -31,6 +31,18 @@ DESKTOP_MARKERS=(
   "mondview://event"
 )
 
+# Strings that must appear in the WEB bundle and NOT in the desktop one: a
+# capability the desktop webview does not have, folded out at build time.
+#
+# Folder picking is `webkitdirectory`, a Chrome and Safari feature. WebKitGTK
+# accepts the attribute, ignores it, and opens an ordinary file chooser, where
+# clicking a folder navigates into it and there is no way to finish. The button
+# therefore has to be absent from the desktop build rather than merely
+# non-functional in it, and a fold that silently stops folding is invisible.
+WEB_ONLY_MARKERS=(
+  "Choose folder"
+)
+
 fail=0
 
 present() { grep -rqF "$1" "$out" 2>/dev/null; }
@@ -48,6 +60,13 @@ if present "@tauri-apps"; then
   echo "ERROR: the web bundle contains the Tauri API." >&2
   fail=1
 fi
+for marker in "${WEB_ONLY_MARKERS[@]}"; do
+  if ! present "$marker"; then
+    echo "ERROR: the web bundle is missing '$marker' — the fold is inverted or" >&2
+    echo "       the string moved, so the web build lost a capability it has." >&2
+    fail=1
+  fi
+done
 [ "$fail" -eq 0 ] && echo "    web bundle is clean"
 
 echo "==> building the desktop bundle"
@@ -57,6 +76,14 @@ for marker in "${DESKTOP_MARKERS[@]}"; do
   if ! present "$marker"; then
     echo "ERROR: the desktop bundle is missing '$marker' — it would fall back" >&2
     echo "       to the HTTP transport and talk to a server that is not there." >&2
+    fail=1
+  fi
+done
+for marker in "${WEB_ONLY_MARKERS[@]}"; do
+  if present "$marker"; then
+    echo "ERROR: the desktop bundle contains web-only capability '$marker'." >&2
+    echo "       The webview cannot open a folder picker, so the control would" >&2
+    echo "       lead somewhere with no way to finish." >&2
     fail=1
   fi
 done
