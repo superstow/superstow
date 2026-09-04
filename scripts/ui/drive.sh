@@ -12,6 +12,18 @@
 #
 #   Usage: scripts/ui/drive.sh [scenario.ts]   (default: scripts/ui/acceptance.ts)
 #
+# DEBUG ONLY, and not by choice. WebKit only accepts an automation session from
+# a debug build: measured 2026-09-04, same driver and same request, the debug
+# binary returns a session id and the release binary fails the connection.
+# Enabling tauri's `devtools` feature on the release build does not change it.
+#
+# So the shipped artifact cannot be driven through its interface, and what it
+# CAN be checked for lives in scripts/ui/production-smoke.sh: that it boots,
+# stays up, serves its endpoint, and opens a vault it created earlier. That
+# last one is the fault this pair exists for -- the app once refused to open a
+# vault it had made, and every layer was green because none of them ran the
+# built binary against a vault from a previous run.
+#
 # Prerequisites, both dev-only and neither vendored:
 #   - tauri-driver:      cargo install tauri-driver --locked
 #   - WebKitWebDriver:   the webkitgtk-6.0 package on Arch
@@ -40,7 +52,9 @@ cleanup() {
     "http://localhost:$driver_port/session/$session" > /dev/null 2>&1
   pkill -x tauri-driver 2>/dev/null
   pkill -x WebKitWebDriver 2>/dev/null
-  pkill -x mondview-desktop 2>/dev/null
+  # -f, not -x: "mondview-desktop" is 16 characters and pkill -x silently
+  # matches nothing past 15, so this cleanup was leaving the app running.
+  pkill -f "$app" 2>/dev/null
   # Kill the dev server by port: the recorded pid is the subshell, not the
   # vinxi process it spawns, so killing it leaves the port held.
   for p in $(port_pids "$web_port"); do kill "$p" 2>/dev/null; done

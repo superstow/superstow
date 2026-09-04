@@ -112,6 +112,33 @@ export async function crashText(): Promise<string | null> {
 }
 
 /** Wait until the app's visible text contains `needle`. */
+/**
+ * Wait until an element is the thing a click at its centre would actually hit.
+ *
+ * Being present and visible is not the same as being clickable: the shell peels
+ * its panes open with a transition, and a click during it lands on whatever is
+ * still sliding over the target. WebDriver reports that as "element click
+ * intercepted", which reads like a broken selector rather than a race.
+ */
+export async function waitHittable(selector: string, timeoutMs = 8_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const hittable = await evaluate<boolean>(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return false;
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return !!top && (top === el || el.contains(top));
+    })()`);
+    if (hittable) return;
+    if (Date.now() > deadline) {
+      throw new Error(`never became clickable within ${timeoutMs}ms: ${selector}`);
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+}
+
 export async function waitForText(needle: string, timeoutMs = 15_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {

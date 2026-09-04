@@ -24,6 +24,13 @@ echo "==> building the frontend"
 echo "==> bundling"
 (cd "$repo_root/apps/desktop" && NO_STRIP=true cargo tauri build)
 
+# A built artifact that has never been started is an artifact nobody has
+# checked. The bundler verifies the files exist; this verifies the thing runs,
+# and runs twice against one vault, which is the check that was missing when a
+# release shipped unable to open a vault it had made.
+echo "==> production smoke"
+"$repo_root/scripts/ui/production-smoke.sh"
+
 # Every configured target must actually appear. A bundler that silently skips
 # one would otherwise ship a release missing an artifact nobody noticed.
 missing=0

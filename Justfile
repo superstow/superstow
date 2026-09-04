@@ -63,6 +63,20 @@ ui-acceptance:
     cargo build -p mondview-desktop
     scripts/ui/drive.sh
 
+# Boot the shipped binary for real, twice, against one vault.
+#
+# `ui-acceptance` drives a DEBUG binary against a dev server and cannot be
+# pointed at the release build: WebKit only accepts an automation session from a
+# debug build. So the artifact users actually run had never been started by any
+# gate, and the fault that proved it -- an app that would not open a vault it
+# had made earlier -- was invisible to 502 Rust tests, 1033 frontend tests and
+# an acceptance at 33/33.
+#
+# Needs a release binary: scripts/build-desktop.sh, which now runs this itself.
+[doc("Boot the shipped binary twice against one vault")]
+ui-production:
+    scripts/ui/production-smoke.sh
+
 # Run only the Rust API server (API-only, no frontend bundle).
 serve-api:
     cargo run -p mondview-cli -- serve

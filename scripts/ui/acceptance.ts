@@ -25,6 +25,7 @@ import {
   waitForBoot,
   waitForRoute,
   waitForText,
+  waitHittable,
 } from "./webdriver";
 
 const VAULT = process.env.MONDVIEW_UI_VAULT_DIR ?? "(unknown)";
@@ -152,6 +153,33 @@ check(
 
 /* ── settings, which used to die on a hosted-only stub ──────────────────── */
 console.log("\nsettings");
+
+// Open the explorer before reaching for anything inside it.
+//
+// It defaults to tucked, and only un-tucks from a stored preference. The peel
+// skin covers the whole window while it is tucked, so the sidebar renders and
+// is findable but nothing in it can be clicked -- which is a confusing way to
+// fail, because the element is right there.
+//
+// This used to pass without the step, on a preference left in the developer's
+// own profile by using the app. A fresh vault has no such preference, so the
+// suite was quietly depending on ambient state outside the vault it creates.
+// Discovered when that profile was cleared for unrelated reasons and eight
+// checks that had never been exercised on a clean machine started failing.
+const explorerWasTucked = await evaluate<boolean>(
+  `!!document.querySelector("[aria-label='Show explorer']")`,
+);
+if (explorerWasTucked) await click("//button[@aria-label='Show explorer']");
+// The peel is a transition, so the sidebar is still sliding out from under the
+// skin for a moment after the toggle.
+await waitHittable(
+  "[data-testid=sidebar] [data-testid=nav-settings], [data-testid=sidebar] button",
+);
+check(
+  "the explorer opens from the peel spine",
+  await evaluate<boolean>(`!!document.querySelector("[aria-label='Hide explorer']")`),
+  explorerWasTucked ? "(was tucked)" : "(already open)",
+);
 
 await click("//button[contains(., 'Settings')]");
 await waitForRoute("/settings");
