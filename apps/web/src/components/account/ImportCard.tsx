@@ -39,6 +39,11 @@ type Stage =
 export function ImportCard() {
   const [stage, setStage] = createSignal<Stage>({ kind: "resting" });
   const [busy, setBusy] = createSignal(false);
+  // How far the serial apply has got. A real vault is around a thousand notes
+  // and a minute of wall clock, and an import is the one operation where a user
+  // is already uneasy about what is happening to their notes -- silence there
+  // reads as a hang rather than as work.
+  const [progress, setProgress] = createSignal<{ done: number; total: number } | null>(null);
   let folderInput: HTMLInputElement | undefined;
   let zipInput: HTMLInputElement | undefined;
 
@@ -98,12 +103,17 @@ export function ImportCard() {
       updateMetadata: (noteId, patch) =>
         transport.notes.updateMetadata(noteId, patch).then(() => {}),
     };
+    setProgress({ done: 0, total: plan.notes.length });
     try {
-      const result = await applyImport(plan, deps);
+      const result = await applyImport(plan, {
+        ...deps,
+        onProgress: (done, total) => setProgress({ done, total }),
+      });
       refetchNotes();
       setStage({ kind: "result", result });
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   }
 
@@ -124,6 +134,7 @@ export function ImportCard() {
             plan={s().plan}
             sourceName={s().sourceName}
             busy={busy()}
+            progress={progress()}
             onCancel={() => setStage({ kind: "resting" })}
             onImport={() => void runImport(s().plan, s().manifest)}
           />
@@ -216,6 +227,8 @@ function PreviewState(props: {
   plan: ImportPlan;
   sourceName: string;
   busy: boolean;
+  /** How far the serial apply has got, or null when it is not running. */
+  progress: { done: number; total: number } | null;
   onCancel: () => void;
   onImport: () => void;
 }) {
@@ -323,6 +336,32 @@ function PreviewState(props: {
       </div>
 
       <div class="flex items-center gap-2">
+        <Show when={props.progress}>
+          {(p) => (
+            <div class="flex flex-1 items-center gap-3 min-w-0" data-testid="import-progress">
+              <div
+                class="h-[3px] flex-1 bg-hairline-3 rounded-sm overflow-hidden"
+                role="progressbar"
+                aria-valuenow={p().done}
+                aria-valuemin={0}
+                aria-valuemax={p().total}
+                aria-label="Importing notes"
+              >
+                <div
+                  class="h-full bg-fg-tertiary transition-[width] duration-fast ease-mondview"
+                  style={{ width: `${p().total === 0 ? 0 : (p().done / p().total) * 100}%` }}
+                />
+              </div>
+              {/* A count, not just a bar. A thousand notes at a steady rate is
+                  the case that matters, and "412 of 981" answers both "is it
+                  moving" and "how long is left" where a bar only answers the
+                  first. */}
+              <span class="font-mono text-[11px] text-fg-tertiary shrink-0 tabular-nums">
+                {p().done} of {p().total}
+              </span>
+            </div>
+          )}
+        </Show>
         <Button variant="ghost" size="sm" disabled={props.busy} onClick={props.onCancel}>
           Cancel
         </Button>

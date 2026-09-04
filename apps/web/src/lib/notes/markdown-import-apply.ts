@@ -24,6 +24,17 @@ export type ImportApplyDeps = {
   readonly mintNoteId: () => string;
   /** sourcePath -> existing note id, from a prior export manifest. */
   readonly manifest?: ReadonlyMap<string, string>;
+  /**
+   * Called after each note is dealt with, whether it was written, skipped or
+   * failed.
+   *
+   * The apply loop is serial by necessity -- each note is a create and a patch,
+   * awaited -- so a real vault takes about a minute of wall clock. Without this
+   * the interface has nothing to say for that minute and reads as a hang, which
+   * is the worst possible first impression of an import: the one operation
+   * where a user is already nervous about what is happening to their notes.
+   */
+  readonly onProgress?: (done: number, total: number) => void;
 };
 
 export type ImportResult = {
@@ -76,11 +87,14 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
   let refsResolved = 0;
   const failures: Array<{ path: string; message: string }> = [];
 
+  const total = plan.notes.length;
+  let done = 0;
   for (const note of plan.notes) {
     const noteId = idBySource.get(note.sourcePath) as string;
     // Already imported (manifest hit) → skip, don't duplicate.
     if (deps.manifest?.has(note.sourcePath)) {
       skipped++;
+      deps.onProgress?.(++done, total);
       continue;
     }
     const { fields, resolved } = resolveRefs(note, idByName);
@@ -94,6 +108,9 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
       failed++;
       failures.push({ path: note.sourcePath, message: errorMessage(err) });
     }
+    // Reported for every note, including a failed one: progress that stalls on
+    // the first failure would be a worse lie than no progress at all.
+    deps.onProgress?.(++done, total);
   }
 
   return { created, skipped, failed, refsResolved, failures };

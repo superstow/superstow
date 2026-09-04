@@ -116,3 +116,76 @@ describe("applyImport", () => {
     expect(patched.map((p) => p.patch.path).sort()).toEqual(["docs/notes/a", "work/c"]);
   });
 });
+
+/**
+ * A real vault is around a thousand notes and the apply is serial, so it takes
+ * about a minute. Without progress the interface says nothing for that minute,
+ * and an import is the one operation where a user is already uneasy about what
+ * is happening to their notes: silence reads as a hang.
+ */
+describe("progress reporting", () => {
+  const threeFiles = [
+    { path: "a.md", text: "one" },
+    { path: "b.md", text: "two" },
+    { path: "c.md", text: "three" },
+  ];
+
+  it("reports after every note, counting up to the total", async () => {
+    const plan = buildImportPlan(threeFiles);
+    const seen: Array<[number, number]> = [];
+    const { deps: d } = deps({ onProgress: (done, total) => seen.push([done, total]) });
+
+    await applyImport(plan, d);
+
+    expect(seen).toEqual([
+      [1, 3],
+      [2, 3],
+      [3, 3],
+    ]);
+  });
+
+  /**
+   * Progress that stalls on the first failure is a worse lie than none: the bar
+   * stops, the run continues, and the user concludes it hung at the very moment
+   * something did go wrong.
+   */
+  it("keeps counting through a note that fails", async () => {
+    const plan = buildImportPlan(threeFiles);
+    const seen: number[] = [];
+    let n = 0;
+    const { deps: d } = deps({
+      createNote: async () => {
+        if (++n === 2) throw new Error("nope");
+      },
+      onProgress: (done) => seen.push(done),
+    });
+
+    const result = await applyImport(plan, d);
+
+    expect(result.failed).toBe(1);
+    expect(result.created).toBe(2);
+    expect(seen).toEqual([1, 2, 3]);
+  });
+
+  /** A skipped note is progress too, or a re-import appears to stall. */
+  it("counts notes skipped as already imported", async () => {
+    const plan = buildImportPlan(threeFiles);
+    const seen: number[] = [];
+    const { deps: d } = deps({
+      manifest: new Map([["a.md", "existing-1"]]),
+      onProgress: (done) => seen.push(done),
+    });
+
+    const result = await applyImport(plan, d);
+
+    expect(result.skipped).toBe(1);
+    expect(seen).toEqual([1, 2, 3]);
+  });
+
+  /** Absent callback stays valid: every existing caller passes no such dep. */
+  it("works without a progress callback", async () => {
+    const plan = buildImportPlan(threeFiles);
+    const { deps: d } = deps();
+    await expect(applyImport(plan, d)).resolves.toMatchObject({ created: 3 });
+  });
+});

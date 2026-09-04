@@ -1,0 +1,110 @@
+/**
+ * Settings → Import, specifically that it says something while it works.
+ *
+ * A real vault is around a thousand notes and the apply is serial -- a create
+ * and a patch per note, awaited -- so it takes about a minute of wall clock.
+ * Measured on this machine at roughly 63ms a note. For that minute the card
+ * previously showed a disabled button and nothing else, which reads as a hang
+ * during the one operation where a user is already uneasy about what is
+ * happening to their notes.
+ *
+ * The logic is covered in markdown-import-apply.test.ts. What is covered here
+ * is the wiring: that the card actually passes a progress callback down and
+ * renders what comes back. Wiring that type-checks and does nothing is the
+ * failure this file exists to catch.
+ */
+
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ImportCard } from "@/components/account/ImportCard";
+import { install } from "@/lib/api/mock/install";
+import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
+import { lockForTest, unlockForTest } from "../../../support/unlock";
+
+const originalFetch = globalThis.fetch;
+
+beforeEach(async () => {
+  (globalThis as { window?: object }).window ??= {};
+  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
+  sessionStore.signOut();
+  await install();
+  // The card refuses to import into a locked vault, and says so instead of
+  // showing a preview. Without this the assertions below pass vacuously
+  // against a "your notes are locked" screen.
+  unlockForTest(new Uint8Array(32).fill(7));
+});
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  lockForTest();
+  sessionStore.signOut();
+  vi.restoreAllMocks();
+});
+
+/**
+ * A markdown file as the folder picker hands it over.
+ *
+ * `webkitRelativePath` is non-standard and jsdom's File implements neither it
+ * nor `text()`, so both are supplied here. That is a gap in the environment
+ * rather than in the code under test: a real folder picker provides both.
+ */
+function mdFile(relativePath: string, text: string): File {
+  const file = new File([text], relativePath.split("/").pop() ?? relativePath, {
+    type: "text/markdown",
+  });
+  Object.defineProperty(file, "webkitRelativePath", { value: relativePath });
+  Object.defineProperty(file, "text", { value: async () => text });
+  return file;
+}
+
+/** Drive the folder input to the preview stage. */
+async function toPreview(container: HTMLElement, count: number) {
+  const input = container.querySelector("input[type=file]") as HTMLInputElement;
+  const files = Array.from({ length: count }, (_, i) =>
+    mdFile(`vault/note-${i}.md`, `# Note ${i}\n\nbody`),
+  );
+  Object.defineProperty(input, "files", { value: files, configurable: true });
+  fireEvent.change(input);
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: /^Import \d+ notes$/ })).toBeInTheDocument(),
+  );
+}
+
+describe("ImportCard progress", () => {
+  it("shows nothing until an import is running", async () => {
+    const { container } = render(() => <ImportCard />);
+    // toPreview asserts the Import button exists, so this cannot pass against
+    // the locked screen the way an unqualified absence check would.
+    await toPreview(container, 3);
+    expect(screen.queryByTestId("import-progress")).not.toBeInTheDocument();
+  });
+
+  it("counts up while the apply runs, and clears when it finishes", async () => {
+    // Slow each write so there is a run to observe. Against the mock the apply
+    // finishes before an assertion can look at it, which says nothing about the
+    // real case: a thousand notes at roughly 63ms each is the case this exists
+    // for, and it is a minute long.
+    const realCreate = transport.notes.createNote.bind(transport.notes);
+    vi.spyOn(transport.notes, "createNote").mockImplementation(async (input) => {
+      await new Promise((r) => setTimeout(r, 30));
+      return realCreate(input);
+    });
+
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 8);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Import 8 notes$/ }));
+
+    // Mid-run the bar reports a real count against a real total, so a user can
+    // see both that it is moving and how much is left.
+    const bar = await waitFor(() => screen.getByTestId("import-progress"));
+    expect(bar.textContent).toMatch(/of 8/);
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuemax", "8");
+
+    // And it goes away rather than sitting at 100% for ever.
+    await waitFor(() => expect(screen.queryByTestId("import-progress")).not.toBeInTheDocument(), {
+      timeout: 8000,
+    });
+  }, 15000);
+});
