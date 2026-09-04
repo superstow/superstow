@@ -102,3 +102,160 @@ mod tests {
         assert_eq!(fk, 1, "foreign_keys should be enabled");
     }
 }
+
+#[cfg(test)]
+mod migration_immutability {
+    use std::collections::BTreeMap;
+
+    use sha2::{Digest, Sha256};
+
+    /// Every migration, by filename, with the hash of its contents.
+    ///
+    /// A migration that has already run somewhere is a historical fact, not a
+    /// file. Editing one in place changes the checksum sqlx recorded when it
+    /// ran, and every database that applied the old text then refuses to open:
+    /// `migration N was previously applied but has been modified`. There is no
+    /// recovery inside the app, because by the time it can tell, it cannot
+    /// read the database to fix it.
+    ///
+    /// This has already happened once. `001_initial_schema.sql` was edited to
+    /// drop a column, and every vault created before that day became
+    /// unopenable by every build after it -- found by launching the app, months
+    /// later, against a real vault. Nothing else catches it: the tests all run
+    /// against fresh in-memory databases, where a rewritten migration is
+    /// indistinguishable from an honest one.
+    ///
+    /// So: adding a migration adds a line here. Changing one fails this test,
+    /// which is the point. If a change is genuinely intended -- pre-launch,
+    /// with no database anywhere that ran the old text -- update the hash
+    /// deliberately and say so in the commit.
+    fn expected() -> BTreeMap<&'static str, &'static str> {
+        BTreeMap::from([
+            (
+                "001_initial_schema.sql",
+                "109b0daacef603a5d7d4795d3f9108d19d878897629885a440cdc5bc904078be",
+            ),
+            (
+                "002_fts5_search.sql",
+                "dede3a9809d8c20cf0796add096e090dca5778abd61f6df6b91c1777a8365f5c",
+            ),
+            (
+                "003_embeddings.sql",
+                "91789e2c08528759fce3dc58127930d50923010d881b533471063a94ca861f4f",
+            ),
+            (
+                "004_folder_settings.sql",
+                "5015493ed06c0ca7103bd47959fe4351124ce4d7525072ec37372d0338c4533a",
+            ),
+            (
+                "005_proposal_schema.sql",
+                "f793920bb3d9bd0a30af4ce3ea7149b164708da91c4f075d93f2fc35796875db",
+            ),
+            (
+                "006_proposal_schema_status.sql",
+                "e9395c28bebb6bd6fc73eb2b6cf99ebca231e87258c5e99d4443f6bcff8b4995",
+            ),
+            (
+                "007_folder_projects.sql",
+                "f4787f20e93bb075aef598406e26c51a51ad4210bce6b7a4e5ba61fb7a68da6e",
+            ),
+            (
+                "008_proposal_provenance.sql",
+                "0f4256b306095a5856a6b25632f1ba72a13319b80bc411a288fad8b77fac2380",
+            ),
+            (
+                "009_pairing_rate_limits.sql",
+                "4331dc6a019a2b14e07d1590e7854852d9a79386ef641a9433c505f525e44dc1",
+            ),
+            (
+                "010_folders.sql",
+                "7744dd59267d54e7823c05437ca72760a2688e203b09ef4020b967c976b8f74f",
+            ),
+            (
+                "011_folders_deleted_at.sql",
+                "46b96d1d3f840eb93a20a3c0bca64ceeea7033ca3e2ab95fe5db9a7b41ed11a9",
+            ),
+            (
+                "012_drop_folder_projects.sql",
+                "3a7d45d9ca5c36cf193d8f814c6c56a9bf4ab2157f7da8ed3e37072b7b767cf1",
+            ),
+            (
+                "013_op_provenance.sql",
+                "ff4fc9239a4c64d6db83df6799f937590ce614a696ef6820e7fde6f76a39e124",
+            ),
+            (
+                "014_provenance_session_id.sql",
+                "c6c355a7f7ade9147295bcb777d5016d40cad7cd1d9c2cb896ee5c53458b7925",
+            ),
+            (
+                "015_key_wraps.sql",
+                "67d42aff0701e5beed80b78c865eb39561760bf3c161f3ff614092a602ad70c1",
+            ),
+            (
+                "016_agent_readable_folders.sql",
+                "af7eb7be824a500c579fd0910cb0ea2fa74f55afe37f95758f0e9df6a8a33e8b",
+            ),
+            (
+                "017_pairing_expiry.sql",
+                "cc2af956f78328edc827b855cf4d9c80b97f6c9364ffe0aa975b0c2730f7b78a",
+            ),
+        ])
+    }
+
+    fn actual() -> BTreeMap<String, String> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        std::fs::read_dir(&dir)
+            .expect("migrations directory")
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "sql"))
+            .map(|e| {
+                let bytes = std::fs::read(e.path()).expect("read migration");
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    hex::encode(Sha256::digest(&bytes)),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn migrations_are_append_only() {
+        let actual = actual();
+        let expected = expected();
+
+        let missing: Vec<_> = expected
+            .keys()
+            .filter(|k| !actual.contains_key(**k))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "a migration that has run somewhere was deleted: {missing:?}"
+        );
+
+        let unpinned: Vec<_> = actual
+            .keys()
+            .filter(|k| !expected.contains_key(k.as_str()))
+            .collect();
+        assert!(
+            unpinned.is_empty(),
+            "new migration(s) not pinned: {unpinned:?}\nadd them to `expected()` with the hash printed below:\n{}",
+            actual
+                .iter()
+                .map(|(k, v)| format!("            (\"{k}\", \"{v}\"),"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+
+        let changed: Vec<String> = expected
+            .iter()
+            .filter(|(name, hash)| **hash != "PIN" && actual.get(**name) != Some(&hash.to_string()))
+            .map(|(name, _)| (*name).to_string())
+            .collect();
+        assert!(
+            changed.is_empty(),
+            "migration(s) edited in place: {changed:?}\n\
+             Every database that already ran the old text will refuse to open. \
+             If this is intended, update the pinned hash and say so in the commit."
+        );
+    }
+}

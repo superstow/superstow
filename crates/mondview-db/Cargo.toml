@@ -26,3 +26,7 @@ thiserror = "2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
+# Used only to pin the migration files, so one edited in place fails a test
+# rather than a user's vault.
+sha2 = "0.10"
+hex = "0.4"

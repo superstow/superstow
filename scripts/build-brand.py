@@ -299,6 +299,58 @@ def pwa_icon_svg(font: TTFont, *, maskable: bool) -> str:
     )
 
 
+def desktop_icon_svg(font: TTFont) -> str:
+    """The desktop app icon: a rounded, inset tile on a transparent canvas.
+
+    Deliberately departs from the sharp full-bleed square the favicon and PWA
+    marks use. A favicon sits in a tab strip where a square edge reads as
+    deliberate; a desktop icon sits in a dock or task bar beside a row of app
+    icons that are all authored as rounded, inset tiles. A launcher applies no
+    mask of its own, so a full-bleed square there does not read as an identity
+    choice -- it reads as an icon that failed to load.
+
+    The proportions are the macOS convention, because that is what the row it
+    sits in follows: the tile occupies 80% of the canvas with the rest
+    transparent, and its corner radius is 22.37% of the tile -- Apple's squircle
+    ratio, approximated with a plain rounded rect, which is indistinguishable at
+    launcher sizes.
+
+    The identity is unchanged inside the tile: achromatic surface, struck 'm' as
+    the encrypted register, plain 'v' as the legible surface.
+    """
+    canvas = 512.0
+    tile = canvas * 0.80
+    origin = (canvas - tile) / 2
+    radius = tile * 0.2237
+    size = tile * 0.42
+
+    run = layout(font, "mv")
+    text_w = run.width_at_size(size)
+    ink_h = run.ink_height_at_size(size)
+    ink_top = run.ink_top_above_baseline_at_size(size)
+    x_height = font["OS/2"].sxHeight * size / font["head"].unitsPerEm
+    m_width = run.prefix_width_at_size(1, size)
+
+    # Centred on the tile, not the canvas, and on ink bounds rather than font
+    # metrics so the v's apex overshoot does not push the mark visually high.
+    text_x = origin + (tile - text_w) / 2
+    baseline_y = origin + (tile + ink_h) / 2 - (ink_h - ink_top)
+    strike_y = baseline_y - x_height / 2
+    strike_h = max(2.0, size * STRIKE_THICKNESS_EM * 1.4)
+
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<svg xmlns="http://www.w3.org/2000/svg" '
+        f'width="{canvas}" height="{canvas}" viewBox="0 0 {canvas} {canvas}">'
+        f'<rect x="{origin:.3f}" y="{origin:.3f}" width="{tile:.3f}" height="{tile:.3f}" '
+        f'rx="{radius:.3f}" ry="{radius:.3f}" fill="{SURFACE_DARK}"/>'
+        f"{render_text(run, size, TEXT_DARK, text_x, baseline_y)}"
+        f'<rect x="{text_x:.3f}" y="{strike_y - strike_h / 2:.3f}" '
+        f'width="{m_width:.3f}" height="{strike_h:.3f}" fill="{ACCENT_DARK}"/>'
+        "</svg>\n"
+    )
+
+
 def social_svg(
     font: TTFont,
     *,
@@ -464,14 +516,19 @@ def main() -> int:
     # Desktop app icons. The Tauri bundler reads these at build time, so they
     # are generated here rather than copied out of the PWA set by hand — the
     # rule for every other asset in this directory applies to them too.
-    # Reuses the standard (non-maskable) PWA mark: a desktop launcher applies no
-    # mask of its own, so the safe-zone shrink would just render the mark small.
+    #
+    # Its own mark rather than the PWA one. These sit in a dock or task bar
+    # beside icons that are all authored as rounded, inset tiles, and no
+    # launcher applies a mask, so the full-bleed square the PWA set uses reads
+    # there as an icon that failed to load rather than as an identity choice.
+    desktop_icon = OUT_DIR / "desktop-icon.svg"
+    desktop_icon.write_text(desktop_icon_svg(font))
     desktop_dir = REPO_ROOT / "apps" / "desktop" / "icons"
     desktop_dir.mkdir(parents=True, exist_ok=True)
     for px in (32, 128, 256, 512):
-        rasterise_rgba(pwa_standard, desktop_dir / f"{px}x{px}.png", w=px, h=px)
+        rasterise_rgba(desktop_icon, desktop_dir / f"{px}x{px}.png", w=px, h=px)
     # The bundler's default lookup, and what the AppImage ships as its icon.
-    rasterise_rgba(pwa_standard, desktop_dir / "icon.png", w=512, h=512)
+    rasterise_rgba(desktop_icon, desktop_dir / "icon.png", w=512, h=512)
 
     # High-resolution wordmark rasters for press use, README headers, etc.
     rasterise(OUT_DIR / "wordmark-dark.svg", OUT_DIR / "wordmark-dark@2x.png", w=2400)
