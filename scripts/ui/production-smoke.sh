@@ -16,10 +16,18 @@
 # the built binary, and none of them ever opened a vault a previous run had
 # made.
 #
-# So this checks the two things only the real artifact can answer: that it boots
-# and stays up, and that it opens a vault it created earlier. It deliberately
-# does not re-test the interface. The bundle's CONTENTS are already asserted by
-# scripts/bundle-guard.sh; what was missing was ever starting the thing.
+# So this checks the things only the real artifact can answer: that it boots and
+# stays up, that it opens a vault it created earlier, and that its webview loads
+# the bundle embedded in it rather than reaching for a dev server. The bundle's
+# CONTENTS are already asserted by scripts/bundle-guard.sh; what was missing was
+# ever starting the thing.
+#
+# That last check earns its place the hard way. `cargo build --release` produces
+# a binary that boots, opens a vault, publishes its MCP endpoint and passes
+# every other check here -- and then shows the user "connection refused",
+# because only `cargo tauri build` embeds the frontend. An earlier version of
+# this script reported 8/8 on exactly that binary. A smoke that watches the
+# process and never the window is one that certifies a blank screen.
 #
 #   Usage: scripts/ui/production-smoke.sh
 #   Needs: scripts/build-desktop.sh (or cargo build --release -p mondview-desktop)
@@ -89,6 +97,20 @@ check "nothing panicked" $? "$(grep -iE 'panicked|could not migrate' "$logs/firs
 
 [ -f "$vault/mondview.db" ]
 check "a database was created" $?
+
+# Does the app dial the dev-server port? A binary built with plain cargo points
+# its webview at devUrl and opens this socket on launch; one built by the tauri
+# bundler serves its own bundle and never touches it.
+dev_dial="$logs/dev-dial"
+python3 "$root/scripts/ui/watch-dev-port.py" "$dev_dial" 3006 10 &
+listener=$!
+sleep 1
+launch "$logs/devurl.log" 7 || true
+wait "$listener" 2>/dev/null
+[ "$(cat "$dev_dial" 2>/dev/null)" = "quiet" ]
+check "the webview loads its own bundle, not a dev server" $? \
+  "dialled localhost:3006 - built with plain cargo, not the tauri bundler"
+
 
 echo
 echo "second open (the vault the first run made)"
