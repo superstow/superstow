@@ -59,8 +59,13 @@ export interface CreateNoteInput {
    * back as empty.
    */
   readonly body: string | null;
-  /** Optional client-supplied id; the transport mints one when absent. */
-  readonly noteId?: string;
+  /*
+   * No client-supplied id. The gateway mints it, because only the gateway
+   * knows the id shape its store expects and, on desktop, the store mints its
+   * own regardless -- an id passed in here was silently discarded there while
+   * being honoured over HTTP, so callers holding one addressed a note that
+   * existed on one transport and not the other.
+   */
   /** Applied via a follow-up metadata patch, folded in by the gateway. */
   readonly frontmatter?: Frontmatter;
   readonly path?: string;

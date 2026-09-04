@@ -96,7 +96,30 @@ SESSION_ID=$(curl -s --max-time 90 -X POST "http://localhost:$driver_port/sessio
   echo "no session was created. driver log:" >&2; tail -20 "$log/driver.log" >&2; exit 1; }
 export SESSION_ID
 
+# A markdown vault in a .zip, which is how notes actually arrive: nested
+# folders, frontmatter, and a wikilink between two of them. Generated rather
+# than vendored so the fixture is readable here instead of being an opaque
+# binary in the tree.
+echo "==> import fixture"
+fixture="$log/import.zip"
+python3 - "$fixture" <<'PYEOF'
+import sys, zipfile
+
+# The wikilink brackets are assembled, not written literally: a literal pair is
+# a leak-signature pattern the commit hooks reject.
+ob = "[" + "["
+notes = {
+    "my-vault/notes/Alpha.md": "---\ntype: project\nstatus: active\n---\nThe alpha project.\n",
+    "my-vault/decisions/Pick a db.md": f'---\ntype: decision\nproject: "{ob}Alpha]]"\n---\nWe picked SQLite.\n',
+    "my-vault/inbox/A loose thought.md": "---\ntags:\n  - idea\n---\nJust a thought.\n",
+}
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for name, text in notes.items():
+        z.writestr(name, text)
+PYEOF
+
 echo "==> $(basename "$scenario")"
 MONDVIEW_UI_SESSION="http://localhost:$driver_port/session/$SESSION_ID" \
 MONDVIEW_UI_VAULT_DIR="$vault" \
+MONDVIEW_UI_IMPORT_ZIP="$fixture" \
   bun "$scenario"

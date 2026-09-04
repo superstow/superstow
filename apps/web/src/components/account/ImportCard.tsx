@@ -6,6 +6,7 @@ import { buildImportPlan, type ImportFile, type ImportPlan } from "@/lib/notes/m
 import {
   applyImport,
   type ImportApplyDeps,
+  type ImportProgress,
   type ImportResult,
 } from "@/lib/notes/markdown-import-apply";
 import { filesFromEntries, readImportArchive } from "@/lib/notes/markdown-import-files";
@@ -13,11 +14,6 @@ import { refetchNotes } from "@/lib/notes/store";
 import { transport } from "@/lib/transport";
 
 const MAX_ROWS = 80;
-
-function mintNoteId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(10));
-  return `note_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
-}
 
 type Stage =
   | { kind: "resting" }
@@ -43,7 +39,7 @@ export function ImportCard() {
   // and a minute of wall clock, and an import is the one operation where a user
   // is already uneasy about what is happening to their notes -- silence there
   // reads as a hang rather than as work.
-  const [progress, setProgress] = createSignal<{ done: number; total: number } | null>(null);
+  const [progress, setProgress] = createSignal<ImportProgress | null>(null);
   let folderInput: HTMLInputElement | undefined;
   let zipInput: HTMLInputElement | undefined;
 
@@ -93,21 +89,21 @@ export function ImportCard() {
     }
     setBusy(true);
     const deps: ImportApplyDeps = {
-      // Ids are minted up front (before any create) so wikilink refs resolve in
-      // one pass; the transport honors the supplied `noteId` when sealing.
-      mintNoteId,
       manifest: manifest ? manifestToImportMap(manifest) : undefined,
-      createNote: async ({ noteId, type, body }) => {
-        await transport.notes.createNote({ type, body, noteId });
+      // Path and frontmatter go in with the create, so a note is filed the
+      // moment it exists rather than by a follow-up patch that can not happen.
+      createNote: async ({ type, body, path, frontmatter }) => {
+        const meta = await transport.notes.createNote({ type, body, path, frontmatter });
+        return meta.note_id;
       },
       updateMetadata: (noteId, patch) =>
         transport.notes.updateMetadata(noteId, patch).then(() => {}),
     };
-    setProgress({ done: 0, total: plan.notes.length });
+    setProgress({ done: 0, total: plan.notes.length, phase: "writing" });
     try {
       const result = await applyImport(plan, {
         ...deps,
-        onProgress: (done, total) => setProgress({ done, total }),
+        onProgress: setProgress,
       });
       refetchNotes();
       setStage({ kind: "result", result });
@@ -259,7 +255,7 @@ function PreviewState(props: {
   sourceName: string;
   busy: boolean;
   /** How far the serial apply has got, or null when it is not running. */
-  progress: { done: number; total: number } | null;
+  progress: ImportProgress | null;
   onCancel: () => void;
   onImport: () => void;
 }) {
@@ -388,7 +384,7 @@ function PreviewState(props: {
                   moving" and "how long is left" where a bar only answers the
                   first. */}
               <span class="font-mono text-[11px] text-fg-tertiary shrink-0 tabular-nums">
-                {p().done} of {p().total}
+                {p().phase === "linking" ? "linking refs" : `${p().done} of ${p().total}`}
               </span>
             </div>
           )}

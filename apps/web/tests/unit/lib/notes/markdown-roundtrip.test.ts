@@ -16,25 +16,32 @@ async function roundTrip(
   files: ReadonlyArray<ImportFile>,
 ): Promise<Array<{ path: string; text: string }>> {
   const plan = buildImportPlan(files);
-  const stored = new Map<string, { id: string; type: string; body: string }>();
-  const meta = new Map<string, { path: string; frontmatter: Frontmatter }>();
+  // The store mints the ids, as a real one does.
+  const stored = new Map<
+    string,
+    { type: string; body: string; path: string; frontmatter: Frontmatter }
+  >();
   let n = 0;
   await applyImport(plan, {
-    mintNoteId: () => `id-${++n}`,
-    createNote: async ({ noteId, type, body }) => {
-      stored.set(noteId, { id: noteId, type, body });
+    createNote: async (input) => {
+      const noteId = `id-${++n}`;
+      stored.set(noteId, { ...input });
+      return noteId;
     },
     updateMetadata: async (noteId, patch) => {
-      meta.set(noteId, { path: patch.path, frontmatter: patch.frontmatter });
+      const existing = stored.get(noteId);
+      if (!existing) throw new Error(`no such note: ${noteId}`);
+      stored.set(noteId, { ...existing, frontmatter: patch.frontmatter });
     },
   });
 
-  const notes: ExportNote[] = [];
-  for (const [id, s] of stored) {
-    const m = meta.get(id);
-    if (!m) continue;
-    notes.push({ id, path: m.path, type: s.type, frontmatter: m.frontmatter, body: s.body });
-  }
+  const notes: ExportNote[] = [...stored].map(([id, s]) => ({
+    id,
+    path: s.path,
+    type: s.type,
+    frontmatter: s.frontmatter,
+    body: s.body,
+  }));
   return [...exportNotes(notes).files];
 }
 

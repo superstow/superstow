@@ -1,49 +1,114 @@
 import { describe, expect, it, vi } from "vitest";
+import type { Frontmatter } from "@/lib/api/types";
 import { buildImportPlan } from "@/lib/notes/markdown-import";
-import { applyImport, type ImportApplyDeps } from "@/lib/notes/markdown-import-apply";
+import {
+  applyImport,
+  type ImportApplyDeps,
+  type ImportProgress,
+} from "@/lib/notes/markdown-import-apply";
 
 // Build wikilink markup without a literal double-open-bracket in source.
 const wl = (name: string) => `"[\u005b${name}]]"`;
 
-function deps(over: Partial<ImportApplyDeps> = {}): {
+type StoredNote = { type: string; body: string; path: string; frontmatter: Frontmatter };
+
+/**
+ * A stand-in for a real store, and deliberately strict about the two things a
+ * real one is strict about: it mints its own note ids, and it refuses a patch
+ * addressed to an id it never issued.
+ *
+ * The double this replaced did neither. It adopted whatever id the caller
+ * offered, so an import that made up ids and patched them looked correct here
+ * while, against the desktop store -- which mints its own -- every patch
+ * addressed a note that did not exist, and a whole vault imported unfiled and
+ * named after raw ids. A double that accepts what no real store accepts cannot
+ * fail, and a test that cannot fail is not a test.
+ */
+function fakeStore(over: Partial<ImportApplyDeps> = {}): {
   deps: ImportApplyDeps;
-  created: Array<{ noteId: string; type: string; body: string }>;
-  patched: Array<{ noteId: string; patch: { path: string; type: string; frontmatter: unknown } }>;
+  notes: Map<string, StoredNote>;
+  patched: Array<{ noteId: string; patch: { frontmatter: Frontmatter } }>;
 } {
-  const created: Array<{ noteId: string; type: string; body: string }> = [];
-  const patched: Array<{
-    noteId: string;
-    patch: { path: string; type: string; frontmatter: unknown };
-  }> = [];
+  const notes = new Map<string, StoredNote>();
+  const patched: Array<{ noteId: string; patch: { frontmatter: Frontmatter } }> = [];
   let n = 0;
   const d: ImportApplyDeps = {
     createNote: async (input) => {
-      created.push(input);
+      const noteId = `store-${++n}`; // the store's id, not the caller's
+      notes.set(noteId, { ...input });
+      return noteId;
     },
     updateMetadata: async (noteId, patch) => {
+      const existing = notes.get(noteId);
+      if (!existing) throw new Error(`no such note: ${noteId}`);
+      notes.set(noteId, { ...existing, frontmatter: patch.frontmatter });
       patched.push({ noteId, patch });
     },
-    mintNoteId: () => `id-${++n}`,
     ...over,
   };
-  return { deps: d, created, patched };
+  return { deps: d, notes, patched };
 }
 
+const byPath = (notes: Map<string, StoredNote>, path: string) =>
+  [...notes.entries()].find(([, v]) => v.path === path);
+
 describe("applyImport", () => {
-  it("creates each note and sets path/type/frontmatter", async () => {
+  it("files each note at its path, with its type and frontmatter", async () => {
     const plan = buildImportPlan([
       { path: "projects/Alpha.md", text: "---\ntype: project\nstatus: active\n---\nBody" },
     ]);
-    const { deps: d, created, patched } = deps();
+    const { deps: d, notes } = fakeStore();
     const result = await applyImport(plan, d);
     expect(result.created).toBe(1);
     expect(result.failed).toBe(0);
-    expect(created[0]).toMatchObject({ type: "project", body: "Body" });
-    expect(patched[0]?.patch.path).toBe("projects/Alpha");
-    expect(patched[0]?.patch.frontmatter).toMatchObject({ type: "project", status: "active" });
+    expect([...notes.values()][0]).toMatchObject({
+      type: "project",
+      body: "Body",
+      path: "projects/Alpha",
+    });
+    expect([...notes.values()][0]?.frontmatter).toMatchObject({
+      type: "project",
+      status: "active",
+    });
   });
 
-  it("resolves frontmatter wikilink refs to created note ids", async () => {
+  /**
+   * The regression this file exists for. A note has to be filed by the id the
+   * store issued; an id the caller invented addresses nothing.
+   */
+  it("addresses notes by the id the store assigned, never one of its own", async () => {
+    const plan = buildImportPlan([
+      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
+      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
+    ]);
+    const { deps: d, notes, patched } = fakeStore();
+
+    const result = await applyImport(plan, d);
+
+    // No patch was refused, so every id used was one the store had issued.
+    expect(result.failures).toEqual([]);
+    expect(patched.every((p) => notes.has(p.noteId))).toBe(true);
+    expect(result.created).toBe(2);
+  });
+
+  it("sets a note's path as it is created, not in a later patch", async () => {
+    // A patch that never runs must not be what decides where a note lives, so
+    // the path has to be on the create call itself.
+    const plan = buildImportPlan([{ path: "docs/deep/a.md", text: "---\ntype: capture\n---\nA" }]);
+    const created: Array<{ path: string }> = [];
+    const { deps: d } = fakeStore({
+      createNote: async (input) => {
+        created.push({ path: input.path });
+        return "store-1";
+      },
+    });
+
+    await applyImport(plan, d);
+
+    expect(created).toEqual([{ path: "docs/deep/a" }]);
+  });
+
+  it("resolves frontmatter wikilink refs to the stored note ids", async () => {
     const plan = buildImportPlan([
       { path: "Alpha.md", text: "---\ntype: project\n---\n" },
       {
@@ -51,13 +116,14 @@ describe("applyImport", () => {
         text: `---\ntype: decision\nproject: ${wl("Alpha")}\nrelated:\n  - ${wl("Alpha")}\n---\n`,
       },
     ]);
-    const { deps: d, patched } = deps();
+    const { deps: d, notes } = fakeStore();
     const result = await applyImport(plan, d);
-    expect(result.created).toBe(2);
-    const alphaId = patched.find((p) => p.patch.path === "Alpha")?.noteId;
-    const decide = patched.find((p) => p.patch.path === "decide");
-    expect((decide?.patch.frontmatter as Record<string, unknown>).project).toBe(alphaId);
-    expect((decide?.patch.frontmatter as Record<string, unknown>).related).toEqual([alphaId]);
+
+    const alphaId = byPath(notes, "Alpha")?.[0];
+    const decide = byPath(notes, "decide")?.[1];
+    expect(alphaId).toBeDefined();
+    expect(decide?.frontmatter.project).toBe(alphaId);
+    expect(decide?.frontmatter.related).toEqual([alphaId]);
     expect(result.refsResolved).toBe(2);
   });
 
@@ -65,10 +131,18 @@ describe("applyImport", () => {
     const plan = buildImportPlan([
       { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Ghost")}\n---\n` },
     ]);
-    const { deps: d, patched } = deps();
+    const { deps: d, notes } = fakeStore();
     const result = await applyImport(plan, d);
-    expect((patched[0]?.patch.frontmatter as Record<string, unknown>).project).toBeUndefined();
+    expect([...notes.values()][0]?.frontmatter.project).toBeUndefined();
     expect(result.refsResolved).toBe(0);
+  });
+
+  /** A note with no refs costs one call, not two. */
+  it("does not patch a note that carries no refs", async () => {
+    const plan = buildImportPlan([{ path: "a.md", text: "---\ntype: capture\n---\nA" }]);
+    const { deps: d, patched } = fakeStore();
+    await applyImport(plan, d);
+    expect(patched).toEqual([]);
   });
 
   it("is best-effort: one failed note is counted and does not abort the rest", async () => {
@@ -76,14 +150,39 @@ describe("applyImport", () => {
       { path: "a.md", text: "---\ntype: capture\n---\nA" },
       { path: "b.md", text: "---\ntype: capture\n---\nB" },
     ]);
-    const createNote = vi.fn(async (input: { noteId: string }) => {
-      if (input.noteId === "id-1") throw new Error("boom");
+    let n = 0;
+    const createNote = vi.fn(async () => {
+      if (++n === 1) throw new Error("boom");
+      return `store-${n}`;
     });
-    const { deps: d } = deps({ createNote });
+    const { deps: d } = fakeStore({ createNote });
     const result = await applyImport(plan, d);
     expect(result.created).toBe(1);
     expect(result.failed).toBe(1);
     expect(result.failures[0]?.path).toBe("a.md");
+  });
+
+  /**
+   * A body that is in but whose links are not is worth reporting, and is not
+   * a failure to import: the note is there, filed, readable.
+   */
+  it("reports a note that was written but whose links could not be set", async () => {
+    const plan = buildImportPlan([
+      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
+      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
+    ]);
+    const { deps: d } = fakeStore({
+      updateMetadata: async () => {
+        throw new Error("offline");
+      },
+    });
+
+    const result = await applyImport(plan, d);
+
+    expect(result.created).toBe(2);
+    expect(result.failed).toBe(0);
+    expect(result.failures[0]).toMatchObject({ path: "decide.md" });
+    expect(result.failures[0]?.message).toContain("links not set");
   });
 
   it("is idempotent via a manifest: an already-imported note is skipped", async () => {
@@ -91,13 +190,27 @@ describe("applyImport", () => {
       { path: "a.md", text: "---\ntype: capture\n---\nA" },
       { path: "b.md", text: "---\ntype: capture\n---\nB" },
     ]);
-    const manifest = new Map<string, string>();
-    manifest.set("a.md", "existing-id");
-    const { deps: d, created } = deps({ manifest });
+    const manifest = new Map<string, string>([["a.md", "existing-id"]]);
+    const { deps: d, notes } = fakeStore({ manifest });
     const result = await applyImport(plan, d);
     expect(result.skipped).toBe(1);
     expect(result.created).toBe(1);
-    expect(created.map((c) => c.body)).toEqual(["B"]);
+    expect([...notes.values()].map((v) => v.body)).toEqual(["B"]);
+  });
+
+  /** A ref into the already-imported half of a vault still has to land. */
+  it("resolves a ref pointing at a note the manifest skipped", async () => {
+    const plan = buildImportPlan([
+      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
+      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
+    ]);
+    const manifest = new Map<string, string>([["Alpha.md", "existing-id"]]);
+    const { deps: d, notes } = fakeStore({ manifest });
+
+    const result = await applyImport(plan, d);
+
+    expect(result.refsResolved).toBe(1);
+    expect(byPath(notes, "decide")?.[1]?.frontmatter.project).toBe("existing-id");
   });
 
   it("imports notes under folders without minting any project notes or bindings", async () => {
@@ -107,13 +220,13 @@ describe("applyImport", () => {
       { path: "docs/notes/a.md", text: "---\ntype: capture\n---\nA" },
       { path: "work/c.md", text: "---\ntype: capture\n---\nC" },
     ]);
-    const { deps: d, created, patched } = deps();
+    const { deps: d, notes } = fakeStore();
     const result = await applyImport(plan, d);
 
     expect(result.created).toBe(2);
     // No synthetic project notes created; paths are preserved verbatim.
-    expect(created.every((c) => c.type === "capture")).toBe(true);
-    expect(patched.map((p) => p.patch.path).sort()).toEqual(["docs/notes/a", "work/c"]);
+    expect([...notes.values()].every((c) => c.type === "capture")).toBe(true);
+    expect([...notes.values()].map((v) => v.path).sort()).toEqual(["docs/notes/a", "work/c"]);
   });
 });
 
@@ -132,15 +245,36 @@ describe("progress reporting", () => {
 
   it("reports after every note, counting up to the total", async () => {
     const plan = buildImportPlan(threeFiles);
-    const seen: Array<[number, number]> = [];
-    const { deps: d } = deps({ onProgress: (done, total) => seen.push([done, total]) });
+    const seen: ImportProgress[] = [];
+    const { deps: d } = fakeStore({ onProgress: (p) => seen.push(p) });
 
     await applyImport(plan, d);
 
     expect(seen).toEqual([
-      [1, 3],
-      [2, 3],
-      [3, 3],
+      { done: 1, total: 3, phase: "writing" },
+      { done: 2, total: 3, phase: "writing" },
+      { done: 3, total: 3, phase: "writing" },
+    ]);
+  });
+
+  /**
+   * The linking pass is counted in the total from the start. A bar that fills
+   * and then keeps working is the same hang it exists to rule out.
+   */
+  it("counts the ref-linking pass in the total", async () => {
+    const plan = buildImportPlan([
+      { path: "Alpha.md", text: "---\ntype: project\n---\n" },
+      { path: "decide.md", text: `---\ntype: decision\nproject: ${wl("Alpha")}\n---\n` },
+    ]);
+    const seen: ImportProgress[] = [];
+    const { deps: d } = fakeStore({ onProgress: (p) => seen.push(p) });
+
+    await applyImport(plan, d);
+
+    expect(seen).toEqual([
+      { done: 1, total: 3, phase: "writing" },
+      { done: 2, total: 3, phase: "writing" },
+      { done: 3, total: 3, phase: "linking" },
     ]);
   });
 
@@ -153,11 +287,12 @@ describe("progress reporting", () => {
     const plan = buildImportPlan(threeFiles);
     const seen: number[] = [];
     let n = 0;
-    const { deps: d } = deps({
+    const { deps: d } = fakeStore({
       createNote: async () => {
         if (++n === 2) throw new Error("nope");
+        return `store-${n}`;
       },
-      onProgress: (done) => seen.push(done),
+      onProgress: (p) => seen.push(p.done),
     });
 
     const result = await applyImport(plan, d);
@@ -171,9 +306,9 @@ describe("progress reporting", () => {
   it("counts notes skipped as already imported", async () => {
     const plan = buildImportPlan(threeFiles);
     const seen: number[] = [];
-    const { deps: d } = deps({
+    const { deps: d } = fakeStore({
       manifest: new Map([["a.md", "existing-1"]]),
-      onProgress: (done) => seen.push(done),
+      onProgress: (p) => seen.push(p.done),
     });
 
     const result = await applyImport(plan, d);
@@ -185,7 +320,7 @@ describe("progress reporting", () => {
   /** Absent callback stays valid: every existing caller passes no such dep. */
   it("works without a progress callback", async () => {
     const plan = buildImportPlan(threeFiles);
-    const { deps: d } = deps();
+    const { deps: d } = fakeStore();
     await expect(applyImport(plan, d)).resolves.toMatchObject({ created: 3 });
   });
 });

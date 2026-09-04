@@ -146,7 +146,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     },
 
     async createNote(input: CreateNoteInput): Promise<NoteMetadata> {
-      const noteId = input.noteId ?? mintNoteId();
+      const noteId = mintNoteId();
       let initialSnapshot: NoteCreateRequest["initial_snapshot"];
       if (input.body === null) {
         // Keyless placeholder: no ciphertext at all, and no client snapshot id

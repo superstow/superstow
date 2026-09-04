@@ -22,6 +22,7 @@ import {
   report,
   type as typeInto,
   visibleText,
+  waitFor,
   waitForBoot,
   waitForRoute,
   waitForText,
@@ -423,6 +424,67 @@ await invoke("delete_draft", { proposalId: "prop_acceptance" });
 check(
   "a deleted draft is gone",
   (await invoke<unknown>("load_draft", { proposalId: "prop_acceptance" })) === null,
+);
+
+/* ── importing a markdown vault ─────────────────────────────────────────── */
+console.log("\nimport");
+
+// The path most people arrive by, and the one place a silent failure is worst:
+// it touches every note a user owns. It shipped broken -- notes landed unfiled
+// and titled by their raw ids -- and every layer below was green, because the
+// unit tests' fake store adopted whatever id the caller handed it while the
+// real store mints its own. Only driving the real thing sees that.
+const importZip = process.env.MONDVIEW_UI_IMPORT_ZIP ?? "";
+check("an import fixture was built", !!importZip, "MONDVIEW_UI_IMPORT_ZIP unset");
+
+await click("//button[contains(., 'Settings')]");
+await waitForRoute("/settings");
+// Matched by XPath, not by rendered text: these headings are uppercased in CSS,
+// so the text on screen and the text in the DOM are not the same string.
+await waitFor("//button[contains(., 'Choose .zip')]");
+
+// The picker sits hidden behind a styled button. A native file dialog cannot be
+// driven, but handing the input a path is precisely what the dialog does; the
+// class is cleared first because a driver will not send keys to a hidden field.
+await evaluate<boolean>(`(document.querySelector('input[accept*="zip"]').className = "", true)`);
+await typeInto('//input[contains(@accept, "zip")]', importZip);
+await click("//button[contains(., 'Import 3 notes')]");
+await waitFor("//p[contains(., 'Import complete')]", 30_000);
+check(
+  "the vault imports",
+  await evaluate<boolean>(
+    `Array.from(document.querySelectorAll("p")).some((p) => p.textContent.includes("3 notes imported"))`,
+  ),
+  (await visibleText()).slice(-200),
+);
+
+// Read the notes back out of the store, because what the result screen counts
+// and what actually landed are different claims.
+const imported = await invoke<
+  Array<{ note_id: string; path: string | null; frontmatter: Record<string, unknown> }>
+>("list_notes", { includeDeleted: false });
+const importedPaths = imported.map((n) => n.path);
+check(
+  "every imported note keeps its folder and filename",
+  ["notes/Alpha", "decisions/Pick a db", "inbox/A loose thought"].every((p) =>
+    importedPaths.includes(p),
+  ),
+  JSON.stringify(importedPaths),
+);
+check(
+  "no note arrives unfiled",
+  imported.every((n) => n.path !== null),
+  JSON.stringify(importedPaths),
+);
+
+// The ref has to name a note that exists. Pointing at an id nothing holds is
+// exactly the failure that made the whole import unfiled.
+const decision = imported.find((n) => n.path === "decisions/Pick a db");
+const refId = decision?.frontmatter.project;
+check(
+  "a wikilink between notes resolves to a real note",
+  typeof refId === "string" && imported.some((n) => n.note_id === refId),
+  JSON.stringify(decision?.frontmatter),
 );
 
 // A crash anywhere along the way can leave earlier checks looking green, so
