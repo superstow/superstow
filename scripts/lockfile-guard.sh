@@ -16,7 +16,23 @@
 #      high/critical advisories (the TanStack "Mini Shai-Hulud" worm is
 #      critical, so it triggers).
 #
-# Exits non-zero on any hit so lefthook can block the commit / push.
+# Check 1 is offline and always decides. Check 2 depends on a third-party
+# service that is not reliably up: the advisories endpoint answers 503 often
+# enough to hit in a single sitting, and `bun audit` exits 1 for that exactly
+# as it does for a real finding. Trusting the exit code alone made an outage
+# indistinguishable from a vulnerability, so a push was refused with a message
+# saying advisories had been found when none had. Two rules follow from that:
+#
+#   - "could not ask" and "asked, and there are advisories" are separated, and
+#     only the second one blocks. An unreachable advisory service is not
+#     evidence of a vulnerability, and a gate that blocks on someone else's
+#     downtime teaches people to pass --no-verify, which costs more than it
+#     protects.
+#   - The unchecked case is loud. A silent skip would read as a clean bill of
+#     health, which is the one thing it must never be mistaken for.
+#
+# Exits non-zero on a policy breach or a real advisory so lefthook can block
+# the commit / push.
 
 set -euo pipefail
 
@@ -45,13 +61,57 @@ fi
 
 # 2. Known CVEs via bun audit.
 #
-# Runs against the workspace from $ROOT so it uses the staged lockfile in
-# the normal commit path. Network call, but typically sub-second.
-if ! ( cd "$ROOT" && bun audit --audit-level=high ); then
+# Runs against the workspace from $ROOT so it uses the staged lockfile in the
+# normal commit path.
+#
+# `--json` is asked for only to tell the two failure modes apart. Whether the
+# audit ran is decided by whether a parseable answer came back, not by matching
+# the wording of an error, so a change to bun's error text cannot silently turn
+# an outage back into a false accusation. A healthy call takes seconds; a
+# degraded-but-working one has been measured at two minutes, hence the ceiling.
+AUDIT_TIMEOUT="${LOCKFILE_GUARD_AUDIT_TIMEOUT:-150}"
+AUDIT_ATTEMPTS="${LOCKFILE_GUARD_AUDIT_ATTEMPTS:-2}"
+
+audit_ran=0
+audit_rc=0
+audit_out=""
+
+for attempt in $(seq 1 "$AUDIT_ATTEMPTS"); do
+  set +e
+  audit_out="$( cd "$ROOT" && timeout "$AUDIT_TIMEOUT" bun audit --json --audit-level=high 2>/dev/null )"
+  audit_rc=$?
+  set -e
+
+  # A parseable body means the service answered, whatever the verdict. An empty
+  # body, a timeout (124), or anything else non-JSON means it did not.
+  if [ -n "$audit_out" ] && printf '%s' "$audit_out" | python3 -c 'import json,sys; json.load(sys.stdin)' 2>/dev/null; then
+    audit_ran=1
+    break
+  fi
+
+  if [ "$attempt" -lt "$AUDIT_ATTEMPTS" ]; then
+    echo "[lockfile-guard] no answer from the advisory service; retrying." >&2
+    sleep 5
+  fi
+done
+
+if [ "$audit_ran" -eq 1 ] && [ "$audit_rc" -ne 0 ]; then
   echo "" >&2
   echo "ERROR: bun audit reported high/critical advisories. Bump the" >&2
   echo "affected packages to patched versions before re-running." >&2
+  echo "Run 'bun audit' for the readable report. Raw findings:" >&2
+  printf '%s\n' "$audit_out" >&2
   fail=1
+elif [ "$audit_ran" -eq 0 ]; then
+  echo "" >&2
+  echo "########################################################" >&2
+  echo "# WARNING: dependencies were NOT checked for advisories." >&2
+  echo "#" >&2
+  echo "# The npm advisory endpoint gave no usable answer in" >&2
+  echo "# ${AUDIT_ATTEMPTS} attempts (ceiling ${AUDIT_TIMEOUT}s each). This is" >&2
+  echo "# NOT a clean result -- nothing was checked. Re-run" >&2
+  echo "# 'bun audit' once it is reachable." >&2
+  echo "########################################################" >&2
 fi
 
 if [ "$fail" -ne 0 ]; then
@@ -60,4 +120,10 @@ if [ "$fail" -ne 0 ]; then
   exit 1
 fi
 
-echo "[lockfile-guard] ok."
+# The wording carries the distinction: a run that could not reach the advisory
+# service has not cleared anything, and must not report as though it had.
+if [ "$audit_ran" -eq 1 ]; then
+  echo "[lockfile-guard] ok."
+else
+  echo "[lockfile-guard] lockfile policy ok; advisories UNCHECKED."
+fi
