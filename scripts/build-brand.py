@@ -315,8 +315,14 @@ def desktop_icon_svg(font: TTFont) -> str:
     ratio, approximated with a plain rounded rect, which is indistinguishable at
     launcher sizes.
 
-    The identity is unchanged inside the tile: achromatic surface, struck 'm' as
-    the encrypted register, plain 'v' as the legible surface.
+    Light rather than dark, unlike every other mark here. A dock icon is not
+    read on the app's own canvas: it sits on whatever wallpaper the user has, in
+    a row of icons that mostly carry light or saturated tiles. A near-black tile
+    reads there as a hole rather than as a mark, which is the opposite of what
+    the dark canvas achieves inside the app.
+
+    The identity is otherwise unchanged: achromatic surface, struck 'm' as the
+    encrypted register, plain 'v' as the legible surface.
     """
     canvas = 512.0
     tile = canvas * 0.80
@@ -343,10 +349,10 @@ def desktop_icon_svg(font: TTFont) -> str:
         f'<svg xmlns="http://www.w3.org/2000/svg" '
         f'width="{canvas}" height="{canvas}" viewBox="0 0 {canvas} {canvas}">'
         f'<rect x="{origin:.3f}" y="{origin:.3f}" width="{tile:.3f}" height="{tile:.3f}" '
-        f'rx="{radius:.3f}" ry="{radius:.3f}" fill="{SURFACE_DARK}"/>'
-        f"{render_text(run, size, TEXT_DARK, text_x, baseline_y)}"
+        f'rx="{radius:.3f}" ry="{radius:.3f}" fill="{BG_LIGHT}"/>'
+        f"{render_text(run, size, TEXT_LIGHT, text_x, baseline_y)}"
         f'<rect x="{text_x:.3f}" y="{strike_y - strike_h / 2:.3f}" '
-        f'width="{m_width:.3f}" height="{strike_h:.3f}" fill="{ACCENT_DARK}"/>'
+        f'width="{m_width:.3f}" height="{strike_h:.3f}" fill="{ACCENT_LIGHT}"/>'
         "</svg>\n"
     )
 

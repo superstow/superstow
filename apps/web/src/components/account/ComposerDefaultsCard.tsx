@@ -2,6 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Input } from "@/components/primitives/Input";
+import { Select } from "@/components/primitives/Select";
 import { readProfileDefaults, writeProfileDefaults } from "@/lib/account/composer-defaults";
 import {
   type ComposerSettingsDefaults,
@@ -84,19 +85,22 @@ export function ComposerDefaultsCard() {
       </p>
 
       <div class="flex flex-col gap-5">
-        <label class="flex flex-col gap-2 max-w-xs">
-          <span class="eyebrow-label">Wrapper format</span>
-          <select
-            value={wrapperFormat()}
-            onChange={(e) => setWrapperFormat(e.currentTarget.value as WrapperFormat)}
-            class="bg-surface-2 border border-hairline-2 rounded-sm h-9 px-2 outline-none focus-ring text-fg font-mono text-ui transition-colors duration-fast ease-mondview hover:border-hairline-1 focus:border-accent"
+        <div class="flex flex-col gap-2 max-w-xs">
+          <label for="composer-wrapper-format" class="eyebrow-label">
+            Wrapper format
+          </label>
+          <Select
+            id="composer-wrapper-format"
             data-testid="composer-defaults-wrapper-format"
+            value={wrapperFormat()}
+            onChange={(v) => setWrapperFormat(v as WrapperFormat)}
+            class="w-full font-mono text-ui text-fg"
           >
             <For each={WRAPPER_FORMATS}>
               {(fmt) => <option value={fmt}>{WRAPPER_FORMAT_LABELS[fmt]}</option>}
             </For>
-          </select>
-        </label>
+          </Select>
+        </div>
 
         <div class="flex flex-col gap-2 max-w-xs">
           <label for="composer-defaults-context-window" class="eyebrow-label">

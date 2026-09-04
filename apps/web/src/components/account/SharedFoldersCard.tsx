@@ -2,6 +2,7 @@ import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { ShareFolderDialog } from "@/components/chrome/ShareFolderDialog";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
+import { Select } from "@/components/primitives/Select";
 import {
   isAgentReadable,
   needsShareConfirmation,
@@ -157,15 +158,15 @@ export function SharedFoldersCard() {
 
       <Show when={shareable().length > 0}>
         <div class="flex items-center gap-2">
-          <select
-            class="flex-1 font-mono text-ui bg-surface-2 text-fg-secondary border border-hairline-2 rounded-sm px-2 py-1.5 focus-ring outline-none"
+          <Select
             value={toAdd()}
-            onChange={(e) => setToAdd(e.currentTarget.value)}
+            onChange={setToAdd}
             aria-label="Folder to share with agents"
+            class="flex-1 font-mono text-ui"
           >
             <option value="">Add a folder…</option>
             <For each={shareable()}>{(p) => <option value={p}>{p}</option>}</For>
-          </select>
+          </Select>
           <Button
             variant="secondary"
             size="sm"

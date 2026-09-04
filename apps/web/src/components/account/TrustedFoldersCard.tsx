@@ -1,6 +1,7 @@
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
+import { Select } from "@/components/primitives/Select";
 import { isAgentReadable, rulesFrom } from "@/lib/folders/sharing";
 import { createNotesStore } from "@/lib/notes/store";
 import { folderPaths } from "@/lib/notes/tree";
@@ -114,15 +115,15 @@ export function TrustedFoldersCard() {
 
       <Show when={untrusted().length > 0}>
         <div class="flex items-center gap-2">
-          <select
-            class="flex-1 font-mono text-ui bg-surface-2 text-fg-secondary border border-hairline-2 rounded-sm px-2 py-1.5 focus-ring outline-none"
+          <Select
             value={toAdd()}
-            onChange={(e) => setToAdd(e.currentTarget.value)}
+            onChange={setToAdd}
             aria-label="Folder to trust"
+            class="flex-1 font-mono text-ui"
           >
             <option value="">Add a folder…</option>
             <For each={untrusted()}>{(p) => <option value={p}>{p}</option>}</For>
-          </select>
+          </Select>
           <Button
             variant="secondary"
             size="sm"

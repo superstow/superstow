@@ -2,6 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Input } from "@/components/primitives/Input";
+import { Select } from "@/components/primitives/Select";
 import { readDefaultType, writeDefaultType } from "@/lib/account/notes-defaults";
 import {
   createTypeRegistry,
@@ -99,19 +100,22 @@ export function NoteTypesCard() {
       </p>
 
       {/* ── Default for new notes ── */}
-      <label class="flex flex-col gap-2 max-w-xs mb-6">
-        <span class="eyebrow-label">Default for new notes</span>
-        <select
-          value={defaultType()}
-          onChange={(e) => selectDefault(e.currentTarget.value)}
-          class="bg-surface-2 border border-hairline-2 rounded-sm h-9 px-2 outline-none focus-ring text-fg font-mono text-ui transition-colors duration-fast ease-mondview hover:border-hairline-1 focus:border-accent"
+      <div class="flex flex-col gap-2 max-w-xs mb-6">
+        <label for="note-types-default" class="eyebrow-label">
+          Default for new notes
+        </label>
+        <Select
+          id="note-types-default"
           data-testid="note-types-default-select"
+          value={defaultType()}
+          onChange={selectDefault}
+          class="w-full font-mono text-ui text-fg"
         >
           <For each={registry.userFacingTypes()}>
             {(schema) => <option value={schema.type}>{schema.type}</option>}
           </For>
-        </select>
-      </label>
+        </Select>
+      </div>
 
       {/* ── Type cards ── */}
       <ul class="flex flex-col gap-3 list-none pl-0 m-0">
@@ -373,16 +377,14 @@ function TypeEditor(props: {
                   disabled={props.readOnly}
                   class="font-mono w-36"
                 />
-                <select
+                <Select
                   value={field.kind}
-                  onChange={(e) =>
-                    patchField(i(), { kind: e.currentTarget.value as FrontmatterFieldKind })
-                  }
+                  onChange={(v) => patchField(i(), { kind: v as FrontmatterFieldKind })}
                   disabled={props.readOnly}
-                  class="bg-surface-2 border border-hairline-2 rounded-sm h-9 px-2 outline-none focus-ring text-fg font-mono text-caption"
+                  class="font-mono text-caption text-fg"
                 >
                   <For each={FIELD_KINDS}>{(k) => <option value={k.kind}>{k.label}</option>}</For>
-                </select>
+                </Select>
                 <label class="flex items-center gap-1 font-sans text-caption text-fg-secondary">
                   <input
                     type="checkbox"
