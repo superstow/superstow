@@ -2,7 +2,7 @@
 
 Thanks for considering a contribution. mondview is solo-founder maintained today, so the workflow is small and explicit.
 
-Canonical repository: [github.com/mondview/mondview](https://github.com/mondview/mondview).
+Canonical repository: [github.com/dparksy/mondview](https://github.com/dparksy/mondview).
 
 ## Before you start
 
