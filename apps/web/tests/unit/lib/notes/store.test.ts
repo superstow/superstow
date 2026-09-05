@@ -1,7 +1,5 @@
 import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { install } from "@/lib/api/mock/install";
-import { _resetMockBusForTests, publish as publishWs } from "@/lib/api/mock/ws";
 import { clientIdStore } from "@/lib/client-id";
 import {
   _resetNotesStoreForTests,
@@ -12,8 +10,10 @@ import {
   refetchNotes,
   resetNotesStore,
 } from "@/lib/notes/store";
+import { _resetMockBusForTests, publish as publishWs } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
+import { install } from "../../../support/fake-engine";
 
 beforeEach(async () => {
   (globalThis as { window?: object }).window ??= {};

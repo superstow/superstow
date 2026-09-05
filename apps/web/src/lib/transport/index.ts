@@ -19,8 +19,8 @@ export type { ApiError, ApiErrorCode } from "@/lib/api/errors";
 // as the one place a second implementation (the desktop `IpcTransport`) must
 // satisfy. `TransportLockedError` is the transport's own locked-vault error.
 export { ApiErrorResponse } from "@/lib/api/errors";
-export type { DraftBackend } from "./drafts-store";
-export { TransportLockedError } from "./errors";
+export type { EnvelopeErrorCode } from "./errors";
+export { EnvelopeError, TransportLockedError } from "./errors";
 export type {
   CreateNoteInput,
   DecryptedSnapshot,
@@ -32,7 +32,6 @@ export type {
   ProposalBodyResult,
   ProposalsGateway,
   Transport,
-  WrappedContentKey,
 } from "./types";
 
 /**
@@ -45,9 +44,3 @@ export type {
  * error translation and the same wire shapes the shipped app uses.
  */
 export const transport: Transport = createIpcTransport();
-
-/** Test factory: a fresh IPC transport instance. Isolation comes from the
- *  fake engine's seeded store, not from the transport instance. */
-export function createTestTransport(): Transport {
-  return createIpcTransport();
-}

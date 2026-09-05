@@ -7,7 +7,6 @@
  */
 
 import type { McpPairing, Proposal } from "@/lib/api/types";
-import type { EnvelopeErrorCode } from "@/lib/crypto";
 import {
   type SchemaResolver,
   type SchemaStatus,
@@ -15,6 +14,7 @@ import {
   validateNote,
 } from "@/lib/notes/frontmatter-validate";
 import { transport } from "@/lib/transport";
+import type { EnvelopeErrorCode } from "@/lib/transport/errors";
 
 /** Runtime guard: the wire `schema_status` is a free string, so don't trust it
  *  blindly (a corrupt/out-of-band value must not pass as a valid verdict). */

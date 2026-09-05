@@ -19,6 +19,8 @@ type Props = {
   /** Continue to minting the pairing, whatever was or was not shared. */
   onContinue: () => void;
   onCancel: () => void;
+  /** The mint the previous Continue started is in flight. */
+  minting?: boolean;
 };
 
 /**
@@ -248,7 +250,12 @@ export function PairingSharingStep(props: Props) {
         <Button variant="ghost" size="sm" disabled={busy()} onClick={props.onCancel}>
           Cancel
         </Button>
-        <Button variant="primary" size="sm" disabled={busy()} onClick={props.onContinue}>
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={busy() || props.minting === true}
+          onClick={props.onContinue}
+        >
           {sharedCount() === 0 ? "Continue without sharing" : "Continue"}
         </Button>
       </ModalFooter>

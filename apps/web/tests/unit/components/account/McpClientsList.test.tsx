@@ -6,9 +6,8 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { McpClientsList } from "@/components/account/McpClientsList";
-import { install } from "@/lib/api/mock/install";
-import { SEED_ACCOUNT_NUMBER } from "@/lib/api/mock/seed";
 import { sessionStore } from "@/lib/session";
+import { install, SEED_ACCOUNT_ID } from "../../../../tests/support/fake-engine";
 
 const originalFetch = globalThis.fetch;
 
@@ -26,7 +25,7 @@ afterEach(() => {
 
 describe("McpClientsList", () => {
   it("renders the seeded pairing row", async () => {
-    render(() => <McpClientsList accountId={SEED_ACCOUNT_NUMBER} />);
+    render(() => <McpClientsList accountId={SEED_ACCOUNT_ID} />);
     await waitFor(() => expect(screen.getByText("Claude Code (dev)")).toBeInTheDocument(), {
       timeout: 3000,
     });
@@ -34,7 +33,7 @@ describe("McpClientsList", () => {
   });
 
   it("revoke is a two-click inline-confirm flow", async () => {
-    render(() => <McpClientsList accountId={SEED_ACCOUNT_NUMBER} />);
+    render(() => <McpClientsList accountId={SEED_ACCOUNT_ID} />);
     await waitFor(() => expect(screen.getByText("Claude Code (dev)")).toBeInTheDocument(), {
       timeout: 3000,
     });
@@ -57,7 +56,7 @@ describe("McpClientsList", () => {
   });
 
   it("opens the Add MCP client modal", async () => {
-    render(() => <McpClientsList accountId={SEED_ACCOUNT_NUMBER} />);
+    render(() => <McpClientsList accountId={SEED_ACCOUNT_ID} />);
     await waitFor(() => expect(screen.getByText("Claude Code (dev)")).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: /Add MCP client/ }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();

@@ -2,10 +2,10 @@ import { render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ComposerSurface } from "@/components/composing/ComposerSurface";
-import { install } from "@/lib/api/mock/install";
 import { bodyToJson, emptyComposerDoc } from "@/lib/editor/composer-serialise";
 import { sessionStore } from "@/lib/session";
 import type { DecryptedSnapshot } from "@/lib/transport";
+import { install } from "../../../support/fake-engine";
 
 function snapshot(id: string): DecryptedSnapshot {
   return { noteId: "composer-1", snapshotId: id, opCount: 1, body: "" };

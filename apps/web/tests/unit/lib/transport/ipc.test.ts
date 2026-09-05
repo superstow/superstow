@@ -65,22 +65,15 @@ describe("IpcTransport", () => {
   it("refuses raw key bytes on unlock", async () => {
     const t = createIpcTransport();
 
-    await expect(t.unlock({ key: new Uint8Array(32) })).rejects.toThrow(/raw key bytes/);
+    // The type no longer admits a raw-key variant; the runtime guard remains
+    // for callers that bypass it, and it is a security property.
+    await expect(t.unlock({ key: new Uint8Array(32) } as never)).rejects.toThrow(/raw key bytes/);
     expect(invoke).not.toHaveBeenCalled();
   });
 
   it("ships the passphrase for Rust to derive from, and holds no key itself", async () => {
     const t = createIpcTransport();
-    const kdfParams = {
-      algorithm: "argon2id",
-      v: 19,
-      t: 2,
-      m: 19456,
-      p: 1,
-      salt: "AAAA",
-    } as const;
-
-    await t.unlock({ passphrase: "correct horse", kdfParams });
+    await t.unlock({ passphrase: "correct horse" });
 
     const [command, args] = invoke.mock.calls[0] as [string, Record<string, unknown>];
     expect(command).toBe("unlock");
@@ -97,10 +90,7 @@ describe("IpcTransport", () => {
     expect(t.isUnlocked()).toBe(false);
 
     invoke.mockResolvedValueOnce("ACRN-LOCAL");
-    await t.unlock({
-      passphrase: "correct horse",
-      kdfParams: { algorithm: "argon2id", v: 19, t: 2, m: 19456, p: 1, salt: "AAAA" } as const,
-    });
+    await t.unlock({ passphrase: "correct horse" });
     // The route guard reads this synchronously; with no writer it stayed false
     // and every app route bounced to the unlock screen forever.
     expect(t.isUnlocked()).toBe(true);
@@ -112,10 +102,7 @@ describe("IpcTransport", () => {
   it("sends only the passphrase to unlock", async () => {
     invoke.mockResolvedValue("ACRN-LOCAL");
     const t = createIpcTransport();
-    await t.unlock({
-      passphrase: "correct horse",
-      kdfParams: { algorithm: "argon2id", v: 19, t: 2, m: 19456, p: 1, salt: "AAAA" } as const,
-    });
+    await t.unlock({ passphrase: "correct horse" });
 
     const [command, args] = invoke.mock.calls[0] as [string, Record<string, unknown>];
     expect(command).toBe("unlock");
@@ -289,19 +276,6 @@ describe("IpcTransport", () => {
     const t = createIpcTransport();
     await t.pairings.revoke("prg_1");
     expect(invoke).toHaveBeenCalledWith("revoke_pairing", { pairingId: "prg_1" });
-  });
-
-  /**
-   * Refused rather than stubbed with placeholder material: since the content key
-   * became random and wrapped, deriving one from a passphrase yields the KEK —
-   * the wrong key. A surface that quietly returns the wrong thing is worse than
-   * one that refuses.
-   */
-  it("refuses to wrap a content key in the webview", async () => {
-    const t = createIpcTransport();
-    expect(() => t.pairings.wrapContentKey({} as never)).toThrow(
-      /not available on the desktop app/,
-    );
   });
 
   /**

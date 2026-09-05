@@ -227,12 +227,6 @@ export function createIpcTransport(): Transport {
       remint: ((pairingId: string, ttlDays: number | null) =>
         call("remint_pairing", { pairingId, ttlDays })) as PairingsGateway["remint"],
       setLimits: methodNotOnDesktop<PairingsGateway["setLimits"]>("MCP pairing limits"),
-      // Deliberately absent rather than stubbed to no-op material: on desktop the
-      // caller never wraps anything, and since the content key became random and
-      // wrapped, deriving one from a passphrase would produce the KEK — the wrong
-      // key entirely. A surface that quietly returns the wrong thing is worse
-      // than one that refuses.
-      wrapContentKey: methodNotOnDesktop<PairingsGateway["wrapContentKey"]>("MCP key escrow"),
     },
     // `get` is local: the vault has an account row, and the settings page reads
     // it eagerly on mount. The rest of the domain is hosted billing/lifecycle.

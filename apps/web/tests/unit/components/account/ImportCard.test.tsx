@@ -17,9 +17,9 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImportCard } from "@/components/account/ImportCard";
-import { install } from "@/lib/api/mock/install";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
+import { install } from "../../../../tests/support/fake-engine";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 const originalFetch = globalThis.fetch;

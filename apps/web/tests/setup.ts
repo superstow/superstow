@@ -2,7 +2,6 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@solidjs/testing-library";
 import { afterEach } from "vitest";
 import { transport } from "@/lib/transport";
-import { setDraftBackend } from "@/lib/transport/drafts-store";
 import { install } from "./support/fake-engine";
 
 // The whole suite runs over the fake engine: every `invoke` a component or
@@ -91,5 +90,4 @@ afterEach(() => {
   // each test starts from the seeded world regardless of what its suite did.
   install();
   transport.lock();
-  setDraftBackend(null);
 });

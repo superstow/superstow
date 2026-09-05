@@ -2,7 +2,6 @@ import { createEffect, createResource, createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
-import { PassphraseInput } from "@/components/primitives/PassphraseInput";
 import { rulesFrom } from "@/lib/folders/sharing";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { BearerReveal } from "./BearerReveal";
@@ -17,19 +16,7 @@ type Props = {
   onCreated: () => void;
 };
 
-type Step = "name" | "sharing" | "passphrase" | "reveal";
-
-/**
- * Desktop mints the pairing entirely in Rust, so there is nothing to ask for.
- *
- * The web flow needs the passphrase to derive the content key and wrap it in the
- * browser. On desktop the vault is already open and Rust holds the key — and
- * since the content key became random and wrapped, deriving one from a
- * passphrase would produce the KEK, not the key. A keyring vault has no
- * passphrase to type at all, so the step is not merely redundant there, it is
- * unanswerable.
- */
-const NEEDS_PASSPHRASE_TO_PAIR = import.meta.env.VITE_DESKTOP !== "true";
+type Step = "name" | "sharing" | "reveal";
 
 export function AddPairingModal(props: Props) {
   const [step, setStep] = createSignal<Step>("name");
@@ -55,7 +42,6 @@ export function AddPairingModal(props: Props) {
   const decidingNextStep = () => sharingSettings.latest === undefined;
   const [label, setLabel] = createSignal("");
   const [ttlDays, setTtlDays] = createSignal<number | null>(DEFAULT_TTL_DAYS);
-  const [passphrase, setPassphrase] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [bearerToken, setBearerToken] = createSignal<string | null>(null);
@@ -64,7 +50,6 @@ export function AddPairingModal(props: Props) {
     setStep("name");
     setLabel("");
     setTtlDays(DEFAULT_TTL_DAYS);
-    setPassphrase("");
     setBusy(false);
     setError(null);
     setBearerToken(null);
@@ -98,43 +83,24 @@ export function AddPairingModal(props: Props) {
 
   function goMint() {
     setError(null);
-    if (!NEEDS_PASSPHRASE_TO_PAIR) {
-      void submitPairing();
-      return;
-    }
-    setStep("passphrase");
+    void submitPairing();
   }
 
   async function submitPairing() {
-    if (NEEDS_PASSPHRASE_TO_PAIR && !passphrase()) return;
     setBusy(true);
     setError(null);
     try {
-      // The transport derives the content key, wraps it under a fresh pairing
-      // key, and zeroes the raw key internally — no key bytes touch this
-      // component. Only the wire-bound escrow material comes back. The
-      // base64-encoded pairing key crosses the wire by design (the server
-      // unwraps for a paired agent); JS strings are immutable, so that copy
-      // lingers until GC — an accepted best-effort limit of in-browser hygiene.
-      // Desktop wraps in Rust and ignores anything supplied here, so the escrow
-      // material is only computed where a browser has to do it.
-      const escrow = NEEDS_PASSPHRASE_TO_PAIR
-        ? await transport.pairings.wrapContentKey({
-            accountId: props.accountId,
-            passphrase: passphrase(),
-          })
-        : { wrappedContentKey: "", pairingKey: "" };
+      // The engine wraps the escrow material on its side of the boundary;
+      // only the label and TTL cross from here, and only the one-time bearer
+      // comes back.
       const { bearer_token } = await transport.pairings.create({
         label: trimmedLabel(),
-        wrapped_content_key: escrow.wrappedContentKey,
-        pairing_key: escrow.pairingKey,
         ttl_days: ttlDays(),
       });
       // setPassphrase("") swaps the signal value but cannot zero the
       // original UTF-16 string buffer in the V8 heap. Same caveat as
       // signup/login: in-browser secret hygiene is best-effort.
       setBearerToken(bearer_token);
-      setPassphrase("");
       setStep("reveal");
       props.onCreated();
     } catch (err) {
@@ -206,46 +172,12 @@ export function AddPairingModal(props: Props) {
       </Show>
 
       <Show when={step() === "sharing"}>
-        <PairingSharingStep onContinue={goMint} onCancel={onCloseAttempt} />
-      </Show>
-
-      <Show when={step() === "passphrase"}>
-        <ModalBody>
-          <p>
-            Enter your passphrase to wrap the content key for <strong>{trimmedLabel()}</strong>.
+        <Show when={error()}>
+          <p class="font-sans text-caption text-danger" role="alert">
+            {error()}
           </p>
-          <div class="flex flex-col gap-2">
-            <label for="add-pairing-passphrase" class="eyebrow-label">
-              Passphrase
-            </label>
-            <PassphraseInput
-              id="add-pairing-passphrase"
-              value={passphrase()}
-              onValue={setPassphrase}
-              autocomplete="current-password"
-              placeholder="Your account passphrase"
-              autofocus
-            />
-          </div>
-          <Show when={error()}>
-            <p class="font-sans text-caption text-danger" role="alert">
-              {error()}
-            </p>
-          </Show>
-        </ModalBody>
-        <ModalFooter>
-          <Button variant="ghost" size="sm" disabled={busy()} onClick={() => setStep("name")}>
-            Back
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={!passphrase() || busy()}
-            onClick={() => void submitPairing()}
-          >
-            {busy() ? "Pairing…" : "Continue"}
-          </Button>
-        </ModalFooter>
+        </Show>
+        <PairingSharingStep minting={busy()} onContinue={goMint} onCancel={onCloseAttempt} />
       </Show>
 
       <Show when={step() === "reveal"}>

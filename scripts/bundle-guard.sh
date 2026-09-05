@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
 # The shipped bundle must carry the desktop wiring, and must not carry the
-# retired web client.
+# retired browser client.
 #
-# One build ships now. What used to be two mutually-exclusive bundles is a
-# single desktop one, and the guard's job changed with it: rather than checking
-# that two builds do not contaminate each other, it checks that the one build
-# has what it needs and nothing of the client that was cut.
-#
-# The web-client half matters more than it looks. Its code is still in the tree
-# as the substrate the component suite runs on, selected under vitest and
-# nowhere else. That fold is what stops a retired HTTP client -- one that seals
-# note bodies for a server that does not exist -- from being shipped inside the
-# desktop app. A fold that silently stops folding is invisible in a type check
-# and in every unit test, so it is asserted against real build output.
+# One build ships. What used to be two mutually-exclusive bundles is a single
+# desktop one, and the browser client has been DELETED -- the transport, the
+# API client, the mock server and the browser crypto module are no longer in
+# the tree, and the component suite runs over the IPC transport against the
+# fake engine. The guard's remaining job is to prove the build stays that way:
+# no HTTP client machinery, no server-routed fetches, no browser-side sealing.
+# A regression that reintroduces any of it would be invisible to a type check
+# and to every unit test, so it is asserted against real build output.
 #
 # Usage: scripts/bundle-guard.sh   (builds once, ~1 minute)
 set -euo pipefail
@@ -31,10 +28,14 @@ DESKTOP_MARKERS=(
   "Where your notes live"
 )
 
-# Strings that must NOT appear: the retired web client. Each is a literal that
-# survives minification, taken from a module that only the test substrate loads.
+# Strings that must NOT appear: the retired browser client. Each is a literal
+# that survives minification, from a module that must never return to the
+# build: the HTTP transport's notes-directory refusal, the API client's server
+# base path, and the mock server's dev marker.
 WEB_CLIENT_MARKERS=(
   "there is no notes directory on the web"
+  "/api/v1/"
+  "[mondview] mock API installed"
 )
 
 fail=0
@@ -54,11 +55,9 @@ done
 
 for marker in "${WEB_CLIENT_MARKERS[@]}"; do
   if present "$marker"; then
-    echo "ERROR: the bundle contains the retired web client ('$marker')." >&2
-    echo "       It is meant to be reachable only under the test runner. The" >&2
-    echo "       fold in lib/transport/index.ts has stopped folding, and the" >&2
-    echo "       app would ship an HTTP client that seals notes for a server" >&2
-    echo "       that does not exist." >&2
+    echo "ERROR: the bundle contains retired browser-client machinery" >&2
+    echo "       ('$marker'). The client was deleted; if this string is back," >&2
+    echo "       a transport, API client or mock has been reintroduced." >&2
     fail=1
   fi
 done

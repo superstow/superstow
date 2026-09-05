@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { _resetMockBusForTests, publish } from "@/lib/api/mock/ws";
 import type { WsEvent } from "@/lib/api/types";
 import { realtime } from "@/lib/realtime";
+import { _resetMockBusForTests, publish } from "@/lib/realtime/bus";
 
 const sample: WsEvent = { type: "note.updated", note_id: "note-1", snapshot_id: "snap-1" };
 

@@ -1,6 +1,6 @@
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import type { EnvelopeErrorCode } from "@/lib/crypto";
+import type { EnvelopeErrorCode } from "@/lib/transport/errors";
 
 type Props = {
   code: EnvelopeErrorCode;

@@ -5,11 +5,11 @@ import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
 import type { NoteStructure } from "@/lib/api/types";
-import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/crypto";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
 import { createEditor, type EditorHandle, type EditorStateSnapshot } from "@/lib/editor/view";
 import { mergeStructure } from "@/lib/notes/sections";
 import { ApiErrorResponse, type DecryptedSnapshot, transport } from "@/lib/transport";
+import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 import { DocumentSurface } from "./DocumentSurface";
 import { EditorToolbar } from "./EditorToolbar";
 

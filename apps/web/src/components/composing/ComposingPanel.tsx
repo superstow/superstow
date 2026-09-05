@@ -14,7 +14,6 @@ import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Card } from "@/components/primitives/Card";
 import { readProfileDefaults } from "@/lib/account/composer-defaults";
 import type { Frontmatter, NoteMetadata } from "@/lib/api/types";
-import type { EnvelopeErrorCode } from "@/lib/crypto";
 import { jsonToBody } from "@/lib/editor/composer-serialise";
 import {
   parseContextWindow,
@@ -33,6 +32,7 @@ import {
 } from "@/lib/notes/store";
 import { validatePath } from "@/lib/notes/validate";
 import { type DecryptedSnapshot, transport } from "@/lib/transport";
+import type { EnvelopeErrorCode } from "@/lib/transport/errors";
 import { ComposerRightPane } from "./ComposerRightPane";
 import { ComposerSurface } from "./ComposerSurface";
 import { TrashedComposerCard } from "./TrashedComposerCard";

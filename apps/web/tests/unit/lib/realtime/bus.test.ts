@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { _resetMockBusForTests, publish, subscribe } from "@/lib/api/mock/ws";
 import type { WsEvent } from "@/lib/api/types";
+import { _resetMockBusForTests, publish, subscribe } from "@/lib/realtime/bus";
 
 const sample: WsEvent = {
   type: "proposal.created",
@@ -21,7 +21,7 @@ const sample: WsEvent = {
 beforeEach(() => _resetMockBusForTests());
 afterEach(() => _resetMockBusForTests());
 
-describe("mock ws bus", () => {
+describe("realtime bus", () => {
   it("delivers a published event to a subscriber", () => {
     const handler = vi.fn();
     subscribe(handler);
@@ -71,7 +71,7 @@ describe("mock ws bus", () => {
   });
 });
 
-describe("mock ws bus — origin exclusion", () => {
+describe("realtime bus — origin exclusion", () => {
   const noteEvent: WsEvent = { type: "note.updated", note_id: "note-1" };
 
   it("skips the handler that subscribed with the originating client id", () => {

@@ -12,10 +12,6 @@ if (!root) throw new Error("Root element #app not found");
 const USE_DESKTOP = import.meta.env.VITE_DESKTOP === "true";
 
 async function start(): Promise<void> {
-  if (import.meta.env.DEV) {
-    const { install } = await import("./lib/api/mock/install");
-    await install();
-  }
   if (USE_DESKTOP) {
     // Resolve the vault before the first render, so a returning user sees their
     // notes rather than a prompt they do not need.

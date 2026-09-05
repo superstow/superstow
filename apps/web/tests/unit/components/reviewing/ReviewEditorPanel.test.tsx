@@ -14,7 +14,6 @@ import { ApiErrorResponse } from "@/lib/api/errors";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { setDraftBackend } from "@/lib/transport/drafts-store";
 import { install } from "../../../support/fake-engine";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
@@ -60,7 +59,6 @@ beforeEach(() => {
   sessionStore.signOut();
   lockForTest();
   // Fresh in-memory draft backend per test (jsdom has no IndexedDB).
-  setDraftBackend(null);
   _resetMockBusForTests();
   install();
 });
@@ -68,7 +66,6 @@ beforeEach(() => {
 afterEach(() => {
   sessionStore.signOut();
   lockForTest();
-  setDraftBackend(null);
   _resetMockBusForTests();
   vi.restoreAllMocks();
 });

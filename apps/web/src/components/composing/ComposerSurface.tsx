@@ -16,7 +16,6 @@ import { CompositionSection } from "@/components/primitives/CompositionSection";
 import { Instructions } from "@/components/primitives/Instructions";
 import type { SaveState } from "@/components/primitives/SaveStatus";
 import type { Frontmatter, NoteMetadata } from "@/lib/api/types";
-import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/crypto";
 import { docToComposerReferenceOnly } from "@/lib/editor/composer-export";
 import {
   bodyToJson,
@@ -39,6 +38,7 @@ import {
   type WrapperFormat,
 } from "@/lib/editor/wrapper-format";
 import { ApiErrorResponse, type DecryptedSnapshot, transport } from "@/lib/transport";
+import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 import { ComposerActionRow } from "./ComposerActionRow";
 import { ComposerDescriptionField } from "./ComposerDescriptionField";
 import { ComposerToolbar } from "./ComposerToolbar";
