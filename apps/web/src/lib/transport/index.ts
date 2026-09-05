@@ -39,18 +39,29 @@ export type {
 } from "./types";
 
 /**
- * Selects the desktop transport at build time. Hoisted to a module const so
- * Vite folds it to a literal and Rollup eliminates the branch not taken: the
- * web build tree-shakes `./ipc` (and the Tauri API) out entirely, and the
- * desktop build tree-shakes the HTTP transport's server assumptions in. The
- * desktop frontend build sets `VITE_DESKTOP=true` (see scripts/build-appimage.sh).
+ * There is one shipping transport: IPC, to the local engine.
+ *
+ * The HTTP transport is no longer a product surface. It talked to a server that
+ * held the notes, and both halves of that are gone -- the hosted app was retired
+ * and the notes became files on disk. It survives here for exactly one reason,
+ * stated plainly because a reader will otherwise assume the web client still
+ * exists: **it is the substrate the component suite still runs on.** Those tests
+ * install an in-memory API and render components against it.
+ *
+ * That is a fidelity gap, not a design: the suite exercises a transport the app
+ * never uses. Closing it means running the tests through the IPC transport over
+ * a fake `invoke`, which is its own piece of work and is recorded as such.
+ *
+ * Hoisted to a module const so Vite folds it to a literal and Rollup eliminates
+ * the branch: no real build can reach `createHttpTransport`, whatever
+ * `VITE_DESKTOP` is set to.
  */
-const USE_IPC_TRANSPORT = import.meta.env.VITE_DESKTOP === "true";
+const IN_TEST_RUNNER = import.meta.env.MODE === "test";
 
-/** Production singleton — HTTP on the web, IPC on desktop, chosen at build time. */
-export const transport: Transport = USE_IPC_TRANSPORT
-  ? createIpcTransport()
-  : createHttpTransport({ api });
+/** Production singleton. IPC always; the HTTP substrate only under vitest. */
+export const transport: Transport = IN_TEST_RUNNER
+  ? createHttpTransport({ api })
+  : createIpcTransport();
 
 /** Test factory: an isolated transport over an injected api client (defaults to
  *  the prod one, which the fetch mock patches). Its lock state is its own, and

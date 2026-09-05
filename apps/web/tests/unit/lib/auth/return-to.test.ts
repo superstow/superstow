@@ -21,11 +21,11 @@ describe("safeReturnTo", () => {
     expect(safeReturnTo("https://evil.example")).toBe(DEFAULT_RETURN_TO);
   });
 
-  it("refuses a return to an auth surface, which would loop", () => {
+  /// One auth surface now: sign-in and sign-up went with the web client, and
+  /// there is no account to sign in to.
+  it("refuses a return to the unlock screen, which would loop", () => {
     expect(safeReturnTo("/unlock")).toBe(DEFAULT_RETURN_TO);
     expect(safeReturnTo("/unlock?return=/unlock")).toBe(DEFAULT_RETURN_TO);
-    expect(safeReturnTo("/signin")).toBe(DEFAULT_RETURN_TO);
-    expect(safeReturnTo("/signup")).toBe(DEFAULT_RETURN_TO);
   });
 
   it("falls back when there is nothing usable", () => {

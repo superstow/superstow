@@ -2,16 +2,14 @@ import { useNavigate } from "@solidjs/router";
 import { endSession } from "./session";
 
 /**
- * Where the desktop build sends a user who signs out or loses authorisation.
+ * Where a user who signs out or loses authorisation goes.
  *
- * There is no landing page and no `/signin` in the desktop app, and no account
- * to sign out *of* — the vault is a local file. So both mean the same thing
- * there: lock it and ask again. Hoisted to module scope so the branch not taken
- * is folded out of the bundle.
+ * One destination, because there is no landing page, no `/signin`, and no
+ * account to sign out *of* — the vault is a local file. Both cases mean the
+ * same thing: lock it and ask again.
  */
-const USE_DESKTOP = import.meta.env.VITE_DESKTOP === "true";
-const AFTER_SIGN_OUT = USE_DESKTOP ? "/unlock" : "/";
-const WHEN_UNAUTHORIZED = USE_DESKTOP ? "/unlock" : "/signin";
+const AFTER_SIGN_OUT = "/unlock";
+const WHEN_UNAUTHORIZED = "/unlock";
 
 /**
  * Session navigation shared by every authed route. `signOut` clears the
