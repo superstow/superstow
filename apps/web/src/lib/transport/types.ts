@@ -205,6 +205,8 @@ export interface ReindexReport {
   readonly moved: number;
   readonly removed: number;
   readonly known: number;
+  /** Notes the run could not bring into the index; the rest imported. */
+  readonly skipped: number;
   /** Files were missing, but too many to believe. Nothing was removed. */
   readonly removalsWithheld: boolean;
 }

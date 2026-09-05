@@ -119,6 +119,7 @@ export function NotesFolderCard() {
               <span class="font-mono text-[11px] text-fg-tertiary" data-testid="rescan-report">
                 {report().added} new, {report().changed} changed, {report().moved} moved,{" "}
                 {report().removed} gone
+                <Show when={report().skipped > 0}>, {report().skipped} skipped</Show>
               </span>
             )}
           </Show>

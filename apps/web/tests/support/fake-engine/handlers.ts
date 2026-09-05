@@ -194,6 +194,7 @@ const vaultLocationHandlers = {
       moved: 0,
       removed: 0,
       known: [...store.notes.values()].filter((n) => n.deleted_at === null).length,
+      skipped: 0,
       removalsWithheld: false,
     };
   },

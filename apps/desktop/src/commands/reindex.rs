@@ -47,6 +47,11 @@ pub struct ReindexReport {
     pub removed: usize,
     /// Notes already indexed and unchanged.
     pub known: usize,
+    /// Notes the run could not bring into the index -- a frontmatter value
+    /// the engine refuses, a file that changed hands mid-scan. One note
+    /// failing must not stop the other 980 from arriving, so the error is
+    /// logged, counted, and the rest of the vault imports around it.
+    pub skipped: usize,
     /// True when files were missing but too many to believe. Nothing was
     /// removed, and the caller should say so rather than report a clean run.
     pub removals_withheld: bool,
@@ -55,6 +60,16 @@ pub struct ReindexReport {
 /// Below this many notes, a vault is too small for a proportion to mean
 /// anything, and losing all of them at once is plausible enough to allow.
 const REMOVAL_FLOOR: usize = 5;
+
+/// What one present-in-both note needed from the index during a reconcile.
+/// `Changed` carries whether the note also moved: a rename-plus-edit is one
+/// move AND one change, and both counters move for it.
+enum StepOutcome {
+    Known,
+    Changed { moved: bool },
+    Moved,
+    Missing,
+}
 
 /// Above this share of the vault disappearing at once, assume the directory is
 /// wrong rather than that the user deleted almost everything.
@@ -231,32 +246,39 @@ pub async fn reconcile(
             .filter(|p| on_disk.contains_key(p))
             .unwrap_or_else(|| path.clone());
 
-        if &at != path {
-            engine
-                .patch_note_metadata(
-                    account_id,
-                    note_id,
-                    NoteMetadataPatchInput {
-                        path: Some(Some(at.clone())),
-                        ..Default::default()
-                    },
-                    None,
-                )
-                .await?;
-            report.moved += 1;
-        }
+        // One note's failure is that note's failure: log it, count it, and
+        // let the rest of the vault through. An abort here would silently
+        // drop every note the scan visits after this one -- the whole import
+        // hostage to a single file's frontmatter.
+        let step = async {
+            // A rename is applied first, then the renamed file is compared
+            // like any other: a note that was both moved and edited outside
+            // the app is one move AND one change, not a move that swallows
+            // the edit.
+            if &at != path {
+                engine
+                    .patch_note_metadata(
+                        account_id,
+                        note_id,
+                        NoteMetadataPatchInput {
+                            path: Some(Some(at.clone())),
+                            ..Default::default()
+                        },
+                        None,
+                    )
+                    .await?;
+            }
+            match on_disk.remove(&at) {
+                Some(found) => {
+                    let moved = &at != path;
+                    let body_changed =
+                        crate::commands::notes::recorded_body(engine, account_id, note_id).await?
+                            != found.note.body;
+                    let meta_changed = metadata_diverged(row, &found.note);
 
-        match on_disk.remove(&at) {
-            Some(found) => {
-                let moved = &at != path;
-                let body_changed =
-                    crate::commands::notes::recorded_body(engine, account_id, note_id).await?
-                        != found.note.body;
-                let meta_changed = metadata_diverged(row, &found.note);
-
-                if !moved && !body_changed && !meta_changed {
-                    report.known += 1;
-                } else {
+                    if !moved && !body_changed && !meta_changed {
+                        return Ok(StepOutcome::Known);
+                    }
                     if body_changed {
                         // The body became an op marked external: the history
                         // stays complete across an edit made in another app.
@@ -284,11 +306,31 @@ pub async fn reconcile(
                             .await?;
                     }
                     if body_changed || meta_changed {
-                        report.changed += 1;
+                        Ok(StepOutcome::Changed { moved })
+                    } else if moved {
+                        Ok(StepOutcome::Moved)
+                    } else {
+                        Ok(StepOutcome::Known)
                     }
                 }
+                None => Ok(StepOutcome::Missing),
             }
-            None => missing.push((path.clone(), note_id.clone())),
+        };
+        let outcome: Result<StepOutcome, CommandError> = step.await;
+        match outcome {
+            Ok(StepOutcome::Moved) => report.moved += 1,
+            Ok(StepOutcome::Known) => report.known += 1,
+            Ok(StepOutcome::Changed { moved }) => {
+                if moved {
+                    report.moved += 1;
+                }
+                report.changed += 1;
+            }
+            Ok(StepOutcome::Missing) => missing.push((path.clone(), note_id.clone())),
+            Err(e) => {
+                report.skipped += 1;
+                eprintln!("[mondview] {} could not be reconciled: {e:?}", path);
+            }
         }
     }
 
@@ -310,7 +352,7 @@ pub async fn reconcile(
             [new_path] => {
                 let new_path = new_path.clone();
                 on_disk.remove(&new_path);
-                engine
+                match engine
                     .patch_note_metadata(
                         account_id,
                         &note_id,
@@ -320,17 +362,30 @@ pub async fn reconcile(
                         },
                         None,
                     )
-                    .await?;
-                report.moved += 1;
+                    .await
+                {
+                    Ok(_) => report.moved += 1,
+                    Err(e) => {
+                        report.skipped += 1;
+                        eprintln!("[mondview] {path} could not follow its move: {e:?}");
+                    }
+                }
             }
             _ => still_missing.push((path, note_id)),
         }
     }
 
-    // Whatever is left on disk is new.
+    // Whatever is left on disk is new. A file the engine refuses -- a
+    // frontmatter value over the bound, say -- is skipped and counted, and
+    // the notes around it still arrive.
     for found in on_disk.values() {
-        index_new_note(engine, account_id, found).await?;
-        report.added += 1;
+        match index_new_note(engine, account_id, found).await {
+            Ok(()) => report.added += 1,
+            Err(e) => {
+                report.skipped += 1;
+                eprintln!("[mondview] {} could not be indexed: {e:?}", found.note_path);
+            }
+        }
     }
 
     // And whatever is left missing is gone -- unless too much of the vault is
@@ -338,8 +393,13 @@ pub async fn reconcile(
     let total = indexed.len();
     if removals_are_plausible(still_missing.len(), total) {
         for (_, note_id) in &still_missing {
-            engine.delete_note(account_id, note_id).await?;
-            report.removed += 1;
+            match engine.delete_note(account_id, note_id).await {
+                Ok(_) => report.removed += 1,
+                Err(e) => {
+                    report.skipped += 1;
+                    eprintln!("[mondview] a removed note could not be tombstoned: {e:?}");
+                }
+            }
         }
     } else {
         report.removals_withheld = !still_missing.is_empty();
@@ -368,6 +428,85 @@ mod tests {
 
     /// Point the app at a directory someone already keeps notes in and the
     /// notes are simply there. This is the adoption path, not an import.
+    /// One note the engine refuses must not hold the vault hostage. A real
+    /// vault carried a 37,000-character frontmatter value; the value bound
+    /// refused it, and the `?` aborted the reconcile at the first file that
+    /// crossed the line -- silently dropping every note the scan would have
+    /// visited after it. Now the note is skipped and counted, and the rest
+    /// of the vault arrives.
+    #[tokio::test]
+    async fn a_note_the_index_refuses_does_not_abort_the_import() {
+        let (engine, account, dir) = fixture().await;
+        let long_value = "x".repeat(70_000);
+        put(
+            dir.path(),
+            "a-first.md",
+            &format!("---\nnext: \"{long_value}\"\n---\nrefused\n"),
+        );
+        put(dir.path(), "b-second.md", "imported fine\n");
+        put(dir.path(), "c-third.md", "also imported\n");
+
+        let report = reconcile(&engine, dir.path(), &account).await.unwrap();
+
+        assert_eq!(report.added, 2, "the two good notes arrive");
+        assert_eq!(report.skipped, 1, "the refusing note is counted");
+        let paths: Vec<String> = engine
+            .list_notes(&account, false)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|n| n.path)
+            .collect();
+        assert!(paths.contains(&"b-second".to_string()));
+        assert!(paths.contains(&"c-third".to_string()));
+    }
+
+    /// A present-in-both note whose file grew a refusing value between looks
+    /// is skipped; its neighbours still reconcile.
+    #[tokio::test]
+    async fn a_note_whose_file_grows_a_refusing_value_is_skipped_not_fatal() {
+        let (engine, account, dir) = fixture().await;
+        put(dir.path(), "Alpha.md", "alpha\n");
+        put(dir.path(), "Beta.md", "beta\n");
+        reconcile(&engine, dir.path(), &account).await.unwrap();
+
+        // Beta's file gains a frontmatter value over the bound; Alpha is
+        // touched with an ordinary external edit.
+        put(
+            dir.path(),
+            "Beta.md",
+            &format!("---\nnext: \"{}\"\n---\nbeta\n", "y".repeat(70_000)),
+        );
+        put(dir.path(), "Alpha.md", "alpha, edited outside\n");
+
+        let report = reconcile(&engine, dir.path(), &account).await.unwrap();
+        assert_eq!(report.changed, 1);
+        assert_eq!(report.skipped, 1);
+    }
+
+    /// Reconcile a real, human-sized vault (one with frontmatter a stranger
+    /// would not write) into a throwaway engine. Set
+    /// `MONDVIEW_RECONCILE_REAL_VAULT=/path/to/notes` to run; skipped when
+    /// unset so the suite never depends on anything outside itself.
+    #[tokio::test]
+    async fn reconcile_a_real_vault() {
+        let Ok(root) = std::env::var("MONDVIEW_RECONCILE_REAL_VAULT") else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        if !root.is_dir() {
+            return;
+        }
+        let (engine, account, _dir) = fixture().await;
+        let report = reconcile(&engine, &root, &account).await.unwrap();
+        println!("REAL VAULT REPORT: {report:?}");
+        assert!(
+            report.added > 100,
+            "a real vault imports its notes: {report:?}"
+        );
+        assert_eq!(report.skipped, 0, "nothing should be refused: {report:?}");
+    }
+
     #[tokio::test]
     async fn notes_already_on_disk_become_the_vault() {
         let (engine, account, dir) = fixture().await;

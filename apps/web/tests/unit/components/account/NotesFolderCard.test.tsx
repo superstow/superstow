@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NotesFolderCard } from "@/components/account/NotesFolderCard";
@@ -10,6 +10,7 @@ const REPORT = {
   moved: 0,
   removed: 0,
   known: 0,
+  skipped: 0,
   removalsWithheld: false,
 };
 
@@ -103,5 +104,31 @@ describe("NotesFolderCard", () => {
 
     expect(screen.getByText(/only writes files you asked it to write/i)).toBeInTheDocument();
     expect(screen.getByText(/never deletes one/i)).toBeInTheDocument();
+  });
+
+  /// A note the index refused is reported, not swallowed: the count tells the
+  /// user the import was incomplete rather than silently clean.
+  it("reports skipped notes when the rescan could not index everything", async () => {
+    vi.spyOn(transport.vaultLocation, "reindex").mockResolvedValue({
+      added: 982,
+      changed: 0,
+      moved: 0,
+      removed: 0,
+      known: 0,
+      skipped: 1,
+      removalsWithheld: false,
+    });
+    vi.spyOn(transport.vaultLocation, "root").mockResolvedValue({
+      path: "/vault/notes",
+      chosen: true,
+    });
+
+    render(() => <NotesFolderCard />);
+    await waitFor(() => expect(screen.getByTestId("notes-root")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /Rescan folder/i }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("rescan-report").textContent).toContain("1 skipped"),
+    );
   });
 });

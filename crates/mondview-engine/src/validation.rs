@@ -59,10 +59,10 @@ pub fn validate_folder_path(folder_path: &str) -> EngineResult<()> {
 fn validate_frontmatter_value(val: &Value) -> EngineResult<()> {
     match val {
         Value::String(s) => {
-            if s.len() > 2048 {
-                return Err(EngineError::invalid_input(
-                    "frontmatter: string value too long (max 2048 chars)",
-                ));
+            if s.len() > FRONTMATTER_VALUE_MAX {
+                return Err(EngineError::invalid_input(format!(
+                    "frontmatter: string value too long (max {FRONTMATTER_VALUE_MAX} chars)"
+                )));
             }
         }
         Value::Array(arr) => {
@@ -73,11 +73,11 @@ fn validate_frontmatter_value(val: &Value) -> EngineResult<()> {
             }
             for item in arr {
                 match item {
-                    Value::String(s) if s.len() <= 2048 => {}
+                    Value::String(s) if s.len() <= FRONTMATTER_VALUE_MAX => {}
                     Value::String(_) => {
-                        return Err(EngineError::invalid_input(
-                            "frontmatter: array item string too long (max 2048 chars)",
-                        ))
+                        return Err(EngineError::invalid_input(format!(
+                            "frontmatter: array item string too long (max {FRONTMATTER_VALUE_MAX} chars)"
+                        )))
                     }
                     _ => {
                         return Err(EngineError::invalid_input(
@@ -96,6 +96,17 @@ fn validate_frontmatter_value(val: &Value) -> EngineResult<()> {
     }
     Ok(())
 }
+
+/// The longest single frontmatter value the index accepts. This was 2048 in
+/// the hosted era, a request-abuse bound for values written by strangers' MCP
+/// clients. Files-first made the same bound an import breaker: a real vault
+/// carries frontmatter the user wrote themselves -- a project home note whose
+/// `next:` field is a 37,000-character narrative -- and rejecting it did not
+/// reject one note, it aborted the whole reconcile at the first file that
+/// crossed the line, silently dropping everything alphabetically after it.
+/// 64 KiB still bounds what an agent can push through a proposal while fitting
+/// anything a person actually writes in a property.
+const FRONTMATTER_VALUE_MAX: usize = 65_536;
 
 /// A frontmatter key must be 1-64 chars, start with an ASCII letter or `_`
 /// (the latter for the reserved `_legacy` carry-over), and otherwise contain
@@ -264,7 +275,10 @@ mod tests {
     #[test]
     fn frontmatter_rejects_nested_objects_and_oversized() {
         assert!(validate_frontmatter(&serde_json::json!({"k": {"nested": 1}})).is_err());
-        assert!(validate_frontmatter(&serde_json::json!({"k": "x".repeat(2049)})).is_err());
+        // 2048 was the hosted-era bound; a real vault's frontmatter carries a
+        // 37,000-character narrative. The bound now sits at 64 KiB.
+        assert!(validate_frontmatter(&serde_json::json!({"k": "x".repeat(65_537)})).is_err());
+        assert!(validate_frontmatter(&serde_json::json!({"k": "x".repeat(65_536)})).is_ok());
         assert!(validate_frontmatter(&serde_json::json!("not an object")).is_err());
     }
 
