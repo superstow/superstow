@@ -29,6 +29,10 @@ DESKTOP_MARKERS=(
   "preparing your vault"
   "create_local_vault"
   "mondview://event"
+  # The notes directory. A browser has no folder to hand over, so this card is
+  # folded out of the web build; here it must be present, or the desktop app
+  # would ship without the one screen that answers "where are my notes".
+  "Where your notes live"
 )
 
 # Strings that must appear in the WEB bundle and NOT in the desktop one: a

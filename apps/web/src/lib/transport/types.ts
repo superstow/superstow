@@ -191,8 +191,32 @@ export interface DraftsGateway {
   delete(proposalId: string): Promise<void>;
 }
 
+/// Where the notes live, and what is in that directory.
+///
+/// Desktop only: on the web there is no directory to point at, and the web
+/// transport says so rather than pretending there is one.
+export interface VaultLocationGateway {
+  /** The notes directory, and whether the user picked it or it is the default. */
+  root(): Promise<{ path: string; chosen: boolean }>;
+  /** Choose the notes directory. Takes effect on the next launch. */
+  setRoot(path: string): Promise<void>;
+  /** Re-read the directory and reconcile the index with it. */
+  reindex(): Promise<ReindexReport>;
+}
+
+export interface ReindexReport {
+  readonly added: number;
+  readonly changed: number;
+  readonly moved: number;
+  readonly removed: number;
+  readonly known: number;
+  /** Files were missing, but too many to believe. Nothing was removed. */
+  readonly removalsWithheld: boolean;
+}
+
 export interface Transport {
   readonly notes: NotesGateway;
+  readonly vaultLocation: VaultLocationGateway;
   readonly proposals: ProposalsGateway;
   readonly drafts: DraftsGateway;
   // Pass-through domains — forwarded to the underlying HTTP client verbatim.

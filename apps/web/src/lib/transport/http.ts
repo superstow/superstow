@@ -354,6 +354,15 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     proposals,
     drafts,
     pairings,
+
+    // There is no notes directory on the web: the browser cannot be handed a
+    // folder to keep files in. Refused rather than faked, so a caller that
+    // needs one finds out here instead of getting a plausible-looking answer.
+    vaultLocation: {
+      root: () => Promise.reject(new Error("there is no notes directory on the web")),
+      setRoot: () => Promise.reject(new Error("there is no notes directory on the web")),
+      reindex: () => Promise.reject(new Error("there is no notes directory on the web")),
+    },
     // Pass-through domains — no note-body crypto.
     folders: api.folders,
     sessions: api.sessions,

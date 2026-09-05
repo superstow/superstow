@@ -195,6 +195,13 @@ export function createIpcTransport(): Transport {
   return {
     notes,
     proposals,
+
+    // Where the markdown lives, and reconciling the index with it.
+    vaultLocation: {
+      root: () => call<{ path: string; chosen: boolean }>("notes_root"),
+      setRoot: (path: string) => call<void>("set_notes_root", { path }),
+      reindex: () => call<import("./types").ReindexReport>("reindex_vault"),
+    },
     drafts: createIpcDrafts(),
     folders,
 

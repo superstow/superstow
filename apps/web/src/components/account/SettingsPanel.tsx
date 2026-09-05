@@ -3,9 +3,20 @@ import { AccountPanel } from "./AccountPanel";
 import { AppearanceCard } from "./AppearanceCard";
 import { ExportCard } from "./ExportCard";
 import { ImportCard } from "./ImportCard";
+import { NotesFolderCard } from "./NotesFolderCard";
 import { NoteTypesCard } from "./NoteTypesCard";
 import { SharedFoldersCard } from "./SharedFoldersCard";
 import { TrustedFoldersCard } from "./TrustedFoldersCard";
+
+/**
+ * Whether this build keeps notes in a directory the user can open.
+ *
+ * A module-scope constant from a literal so the bundler folds the branch and
+ * drops the card from the web build, rather than shipping a component that
+ * would only ever throw. A `<Show>` would not do it: its children are built
+ * either way.
+ */
+const HAS_A_NOTES_FOLDER = import.meta.env.VITE_DESKTOP === "true";
 
 /**
  * The single Settings surface — appearance/preferences and account on one
@@ -45,6 +56,11 @@ export function SettingsPanel() {
       <section class="flex flex-col gap-4">
         <span class="eyebrow-label">Your notes</span>
         <div class="flex flex-col gap-6">
+          {/* The folder first: it is the answer to "where are my notes", and
+              every other card in this section is about moving them in and out
+              of it. Desktop only, folded out of the web bundle entirely --
+              a browser has no folder to point at. */}
+          {HAS_A_NOTES_FOLDER ? <NotesFolderCard /> : null}
           <ImportCard />
           <ExportCard />
         </div>
