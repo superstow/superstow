@@ -210,3 +210,43 @@ fn renaming_onto_an_existing_file_is_refused() {
     );
     assert!(root.join("a.md").is_file(), "the source is left alone too");
 }
+
+/// A note is not branded just for existing: an untouched vault stays free of
+/// machine noise in its frontmatter.
+#[test]
+fn a_plain_note_carries_no_id() {
+    assert_eq!(
+        NoteFile::parse("---\ntype: capture\n---\nbody\n").stamped_id(),
+        None
+    );
+    assert_eq!(NoteFile::parse("no frontmatter\n").stamped_id(), None);
+}
+
+#[test]
+fn a_stamped_id_survives_the_round_trip() {
+    let mut file = NoteFile::parse("---\ntype: capture\n---\nbody\n");
+    file.stamp_id("note_ABC");
+
+    let again = NoteFile::parse(&file.render());
+
+    assert_eq!(again.stamped_id().as_deref(), Some("note_ABC"));
+    // And stamping touched nothing else.
+    assert!(again.render().contains("type: capture"));
+    assert_eq!(again.body, "body\n");
+}
+
+/// Stamping twice must not accumulate keys.
+#[test]
+fn stamping_again_replaces_rather_than_appends() {
+    let mut file = NoteFile::parse("---\ntype: capture\n---\nbody\n");
+    file.stamp_id("note_ONE");
+    file.stamp_id("note_TWO");
+
+    let rendered = file.render();
+
+    assert_eq!(rendered.matches("mondview-id").count(), 1, "{rendered}");
+    assert_eq!(
+        NoteFile::parse(&rendered).stamped_id().as_deref(),
+        Some("note_TWO")
+    );
+}

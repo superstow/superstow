@@ -225,6 +225,10 @@ pub async fn accept_proposal(
         let snapshot_id = new_snapshot_id();
         crate::commands::notes::write_body_to_file(engine, root, account_id, &note_id, &body)
             .await?;
+        // An agent has now touched this note, so it gets a stable id: from here
+        // its history is worth more than its path, and a rename in a file
+        // manager must not sever the two.
+        crate::commands::notes::stamp_note_id(engine, root, account_id, &note_id).await?;
 
         engine
             .accept_proposal(
@@ -263,6 +267,9 @@ pub async fn accept_proposal(
         desired.as_deref(),
         row.note_type.as_deref().unwrap_or("capture"),
         &body,
+        // Agent-created from the first byte, so it is stamped from the first
+        // byte too.
+        Some(&note_id),
     )?;
 
     let note_type = NoteType(row.note_type.clone().unwrap_or_else(|| "capture".into()));

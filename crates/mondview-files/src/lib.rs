@@ -30,6 +30,20 @@ pub const SIDECAR_DIR: &str = ".mondview";
 pub const TRASH_DIR: &str = "trash";
 pub const NOTE_EXTENSION: &str = "md";
 
+/// The frontmatter key carrying a note's stable id.
+///
+/// Namespaced rather than a bare `id`, which several tools already use for
+/// their own purposes and would collide with.
+///
+/// Notes do not get one by default. A path is identity enough while a note is
+/// only ever a file: rename it and it is still the same note, because nothing
+/// else was attached to it. An id is stamped at the moment something IS
+/// attached -- agent provenance, an accepted proposal, history a path cannot
+/// carry -- because from then on losing the connection between file and note
+/// loses something real. Branding every file on the way in would put machine
+/// noise in a thousand notes to protect the handful that need it.
+pub const ID_KEY: &str = "mondview-id";
+
 #[derive(Debug, thiserror::Error)]
 pub enum FileError {
     #[error("io error at {path}: {source}")]
@@ -120,6 +134,23 @@ pub fn note_path_of(root: &Path, file: &Path) -> Option<String> {
     }
     parts.push(stem.to_string());
     Some(parts.join("/"))
+}
+
+impl NoteFile {
+    /// The stable id this file carries, if it has been stamped with one.
+    pub fn stamped_id(&self) -> Option<String> {
+        self.frontmatter
+            .get(ID_KEY)
+            .and_then(|v| v.as_str().map(str::to_string))
+            .filter(|id| !id.trim().is_empty())
+    }
+
+    /// Attach a stable id, so the note survives being renamed and edited
+    /// between one look and the next.
+    pub fn stamp_id(&mut self, note_id: &str) {
+        self.frontmatter
+            .set(ID_KEY, serde_json::Value::String(note_id.to_string()));
+    }
 }
 
 pub fn read_note(root: &Path, note_path: &str) -> FileResult<NoteFile> {

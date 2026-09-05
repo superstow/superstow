@@ -145,16 +145,20 @@ pub fn write_new_note_file(
     desired: Option<&str>,
     note_type: &str,
     body: &str,
+    stamp: Option<&str>,
 ) -> Result<String, CommandError> {
     let desired = desired
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .unwrap_or("Untitled");
     let path = free_note_path(root, desired);
-    let file = NoteFile {
+    let mut file = NoteFile {
         frontmatter: initial_frontmatter(note_type, None),
         body: body.to_string(),
     };
+    if let Some(note_id) = stamp {
+        file.stamp_id(note_id);
+    }
     mondview_files::write_note(root, &path, &file)
         .map_err(|e| CommandError::invalid_input(format!("could not write the note: {e}")))?;
     Ok(path)
@@ -231,6 +235,30 @@ pub async fn write_body_reconciled(
     mondview_files::write_note(root, &path, &file)
         .map_err(|e| CommandError::invalid_input(format!("could not write the note: {e}")))?;
     Ok(resolved)
+}
+
+/// Attach a note's id to its file, so the note survives being renamed and
+/// edited outside the app between one look and the next.
+///
+/// Called when a note first acquires something a path cannot carry: agent
+/// provenance and the review history that goes with it. Notes nothing has
+/// touched stay unbranded, which is most of a vault.
+pub async fn stamp_note_id(
+    engine: &Engine,
+    root: &Path,
+    account_id: &str,
+    note_id: &str,
+) -> Result<(), CommandError> {
+    let path = note_path_for(engine, account_id, note_id).await?;
+    let Ok(mut file) = mondview_files::read_note(root, &path) else {
+        return Ok(()); // nothing on disk to stamp; a rescan will notice
+    };
+    if file.stamped_id().as_deref() == Some(note_id) {
+        return Ok(());
+    }
+    file.stamp_id(note_id);
+    mondview_files::write_note(root, &path, &file)
+        .map_err(|e| CommandError::invalid_input(format!("could not write the note: {e}")))
 }
 
 /// Read a note's body from disk.

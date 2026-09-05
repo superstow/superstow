@@ -210,13 +210,50 @@ pub async fn reconcile(
 
     let mut report = ReindexReport::default();
 
+    // Files carrying a stamped id, which is the only thing that survives being
+    // renamed AND edited between one look and the next. Content matching cannot
+    // do it -- the content is what changed -- and a path cannot do it either.
+    let mut by_stamped_id: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for (path, found) in &on_disk {
+        if let Some(id) = found.note.stamped_id() {
+            by_stamped_id.insert(id, path.clone());
+        }
+    }
+
     // Notes present in both: unchanged, or changed outside the app.
     let mut missing: Vec<(String, String)> = Vec::new();
     for (path, note_id) in &indexed {
-        match on_disk.remove(path) {
+        // The stamp wins over the path. A note that was renamed keeps its
+        // identity even if its body changed in the same breath.
+        let at = by_stamped_id
+            .get(note_id)
+            .cloned()
+            .filter(|p| on_disk.contains_key(p))
+            .unwrap_or_else(|| path.clone());
+
+        if &at != path {
+            engine
+                .patch_note_metadata(
+                    account_id,
+                    note_id,
+                    NoteMetadataPatchInput {
+                        path: Some(Some(at.clone())),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .await?;
+            report.moved += 1;
+        }
+
+        match on_disk.remove(&at) {
             Some(found) => {
+                let moved = &at != path;
                 if recorded_body(engine, account_id, note_id).await? == found.note.body {
-                    report.known += 1;
+                    if !moved {
+                        report.known += 1;
+                    }
                 } else {
                     record_external_change(engine, account_id, note_id, &found).await?;
                     report.changed += 1;
@@ -483,5 +520,64 @@ mod tests {
         assert_eq!(notes.len(), 1, "a second note was invented");
         assert_eq!(notes[0].note_id, before, "the note lost its identity");
         assert_eq!(notes[0].path.as_deref(), Some("folder/new name"));
+    }
+
+    /// The gap a stamped id closes. Renaming a note in a file manager AND
+    /// editing it before the app looks again defeats every other way of
+    /// recognising it: the path changed, and so did the content that a
+    /// content-match would have used.
+    #[tokio::test]
+    async fn a_stamped_note_renamed_and_edited_at_once_keeps_its_history() {
+        let (engine, account, dir) = fixture().await;
+        put(dir.path(), "a.md", "---\ntype: capture\n---\noriginal\n");
+        reconcile(&engine, dir.path(), &account).await.unwrap();
+        let note_id = engine.list_notes(&account, false).await.unwrap()[0]
+            .note_id
+            .clone();
+
+        // The note acquires history worth keeping, so it is stamped.
+        crate::commands::notes::stamp_note_id(&engine, dir.path(), &account, &note_id)
+            .await
+            .unwrap();
+        reconcile(&engine, dir.path(), &account).await.unwrap();
+
+        // Now both its name and its body change outside the app, at once.
+        std::fs::remove_file(dir.path().join("a.md")).unwrap();
+        put(
+            dir.path(),
+            "folder/b.md",
+            &format!("---\ntype: capture\nmondview-id: {note_id}\n---\nrewritten\n"),
+        );
+
+        let report = reconcile(&engine, dir.path(), &account).await.unwrap();
+
+        assert_eq!(report.moved, 1, "{report:?}");
+        assert_eq!(report.changed, 1, "{report:?}");
+        assert_eq!(report.added, 0, "a second note was invented: {report:?}");
+        let notes = engine.list_notes(&account, false).await.unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].note_id, note_id, "the note lost its identity");
+        assert_eq!(notes[0].path.as_deref(), Some("folder/b"));
+    }
+
+    /// Without a stamp the same move is a delete and an add, which is the
+    /// behaviour the stamp exists to improve on. Worth pinning so the
+    /// difference between the two is visible rather than assumed.
+    #[tokio::test]
+    async fn an_unstamped_note_renamed_and_edited_at_once_does_not_survive() {
+        let (engine, account, dir) = fixture().await;
+        for i in 0..10 {
+            put(dir.path(), &format!("n{i}.md"), &format!("body {i}\n"));
+        }
+        reconcile(&engine, dir.path(), &account).await.unwrap();
+
+        std::fs::remove_file(dir.path().join("n3.md")).unwrap();
+        put(dir.path(), "moved.md", "rewritten entirely\n");
+
+        let report = reconcile(&engine, dir.path(), &account).await.unwrap();
+
+        assert_eq!(report.moved, 0);
+        assert_eq!(report.added, 1);
+        assert_eq!(report.removed, 1);
     }
 }
