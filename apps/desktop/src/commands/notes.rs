@@ -77,6 +77,13 @@ pub struct PatchBodyInput {
     pub body: String,
     pub previous_snapshot_id: String,
     pub op_count: i64,
+    /// Write regardless of what the file says now.
+    ///
+    /// Only ever set by a person who has been shown the conflict and chosen
+    /// their own version. Never a default and never a retry: an automatic
+    /// force would make the merge decorative.
+    #[serde(default)]
+    pub force: bool,
 }
 
 /// Where a note lives, according to the index.
@@ -173,6 +180,18 @@ pub async fn write_body_to_file(
     note_id: &str,
     body: &str,
 ) -> Result<String, CommandError> {
+    write_body_reconciled(engine, root, account_id, note_id, body, false).await
+}
+
+/// As [`write_body_to_file`], but `force` overwrites whatever the file says.
+pub async fn write_body_reconciled(
+    engine: &Engine,
+    root: &Path,
+    account_id: &str,
+    note_id: &str,
+    body: &str,
+    force: bool,
+) -> Result<String, CommandError> {
     let path = note_path_for(engine, account_id, note_id).await?;
 
     // What the index last recorded this note's body as, which is what both
@@ -187,7 +206,7 @@ pub async fn write_body_to_file(
     let mut file = mondview_files::read_note(root, &path).unwrap_or_default();
     let on_disk = file.body.clone();
 
-    let resolved = if on_disk == base {
+    let resolved = if force || on_disk == base {
         body.to_string()
     } else {
         match mondview_files::merge3(&base, body, &on_disk) {
@@ -363,7 +382,8 @@ pub async fn patch_body(
     input: PatchBodyInput,
 ) -> Result<DecryptedSnapshot, CommandError> {
     require_unlocked(keys)?;
-    let written = write_body_to_file(engine, root, account_id, note_id, &input.body).await?;
+    let written =
+        write_body_reconciled(engine, root, account_id, note_id, &input.body, input.force).await?;
 
     let snapshot_id = new_snapshot_id();
     let row = engine
@@ -532,6 +552,7 @@ mod tests {
                 body: "second".into(),
                 previous_snapshot_id: head.snapshot_id,
                 op_count: 0,
+                force: false,
             },
         )
         .await
@@ -584,6 +605,7 @@ mod tests {
                 body: "second".into(),
                 previous_snapshot_id: head.snapshot_id,
                 op_count: 0,
+                force: false,
             },
         )
         .await
@@ -682,6 +704,7 @@ mod tests {
                 body: "# Title\n\nfirst, edited here\n\n## Later\n\nsecond\n".into(),
                 previous_snapshot_id: head.snapshot_id,
                 op_count: 0,
+                force: false,
             },
         )
         .await
@@ -732,6 +755,7 @@ mod tests {
                 body: "ours\n".into(),
                 previous_snapshot_id: head.snapshot_id,
                 op_count: 0,
+                force: false,
             },
         )
         .await
@@ -782,6 +806,7 @@ mod tests {
                 body: "ours\n".into(),
                 previous_snapshot_id: head.snapshot_id,
                 op_count: 0,
+                force: false,
             },
         )
         .await;
@@ -790,5 +815,46 @@ mod tests {
         for marker in ["<<<<", "====", ">>>>"] {
             assert!(!on_disk.contains(marker), "{on_disk}");
         }
+    }
+
+    /// A person who has been shown the conflict and chosen their own version
+    /// gets it, and nothing else does. The force is theirs to give.
+    #[tokio::test]
+    async fn a_forced_write_takes_the_callers_version() {
+        let (engine, keys, account, dir) = fixture().await;
+        let meta = create_note(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            create("capture", "a", Some("base\n")),
+        )
+        .await
+        .unwrap();
+        let head = read_body(&engine, &keys, dir.path(), &account, &meta.note_id)
+            .await
+            .unwrap();
+        std::fs::write(dir.path().join("a.md"), "---\ntype: capture\n---\ntheirs\n").unwrap();
+
+        let patched = patch_body(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            &meta.note_id,
+            PatchBodyInput {
+                body: "ours\n".into(),
+                previous_snapshot_id: head.snapshot_id,
+                op_count: 0,
+                force: true,
+            },
+        )
+        .await
+        .expect("a forced write should not conflict");
+
+        assert_eq!(patched.body, "ours\n");
+        assert!(std::fs::read_to_string(dir.path().join("a.md"))
+            .unwrap()
+            .ends_with("ours\n"));
     }
 }

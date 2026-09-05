@@ -107,8 +107,73 @@ describe("NoteEditor", () => {
     await vi.advanceTimersByTimeAsync(1500);
     await waitFor(() => expect(patchSpy).toHaveBeenCalled());
 
-    await waitFor(() => expect(screen.getByText(/changed elsewhere/i)).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: /reload/i }));
+    await waitFor(() => expect(screen.getByText(/changed somewhere else/i)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /discard mine/i }));
     expect(onConflictReload).toHaveBeenCalled();
+  });
+
+  /**
+   * A conflict must be a decision, not a dead end. Offering only a reload threw
+   * away whatever the user had just typed, so both options name the work they
+   * cost and the banner says the unsaved version is still there.
+   */
+  it("says the user's version is not lost, and offers to keep it", async () => {
+    patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "stale" }));
+
+    render(() => (
+      <NoteEditor
+        initialSnapshot={makeSnapshot("Hello")}
+        structure={null}
+        onConflictReload={vi.fn()}
+        onConflictKeepMine
+      />
+    ));
+
+    typeInEditor(" world");
+    await vi.advanceTimersByTimeAsync(1500);
+    await waitFor(() => expect(patchSpy).toHaveBeenCalled());
+
+    expect(await screen.findByText(/still here, unsaved/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /keep mine/i })).toBeInTheDocument();
+  });
+
+  /// Keeping your version writes it, and says so on the wire: the overwrite is
+  /// forced only because a person asked for it.
+  it("forces the write only when the user chooses to keep their version", async () => {
+    patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "stale" }));
+
+    render(() => (
+      <NoteEditor
+        initialSnapshot={makeSnapshot("Hello")}
+        structure={null}
+        onConflictReload={vi.fn()}
+        onConflictKeepMine
+      />
+    ));
+
+    typeInEditor(" world");
+    await vi.advanceTimersByTimeAsync(1500);
+    await waitFor(() => expect(patchSpy).toHaveBeenCalled());
+    // The save that conflicted did not force anything.
+    expect((patchSpy.mock.calls[0][1] as PatchBodyInput).force).toBeUndefined();
+
+    patchSpy.mockResolvedValue(makeSnapshot("Hello world"));
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(2));
+    expect((patchSpy.mock.calls[1][1] as PatchBodyInput).force).toBe(true);
+  });
+
+  /// And a forced write is never a default: an ordinary save must not carry it.
+  it("never forces an ordinary save", async () => {
+    patchSpy.mockResolvedValue(makeSnapshot("Hello world"));
+
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+
+    typeInEditor(" world");
+    await vi.advanceTimersByTimeAsync(1500);
+
+    await waitFor(() => expect(patchSpy).toHaveBeenCalled());
+    expect((patchSpy.mock.calls[0][1] as PatchBodyInput).force).toBeUndefined();
   });
 });

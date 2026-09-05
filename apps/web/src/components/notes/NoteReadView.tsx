@@ -91,6 +91,12 @@ function PaperGutter(props: { children: JSX.Element }) {
   return <div class="mx-auto w-full max-w-[var(--paper-width)] px-6 py-12">{props.children}</div>;
 }
 
+/**
+ * Whether a note is backed by a file another program could have changed.
+ * Desktop only; on the web the server is the only writer.
+ */
+const CAN_OVERWRITE_A_FILE = import.meta.env.VITE_DESKTOP === "true";
+
 export function NoteReadView(props: Props) {
   const ui = useWorkspaceUi();
 
@@ -274,6 +280,9 @@ export function NoteReadView(props: Props) {
                     setLiveSnapshot(null);
                     refetch();
                   }}
+                  // Only this build has a file that could have been changed
+                  // under it, so only this build can offer to overwrite one.
+                  onConflictKeepMine={CAN_OVERWRITE_A_FILE}
                 />
               </Show>
             )}

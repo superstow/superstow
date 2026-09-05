@@ -76,6 +76,14 @@ export interface PatchBodyInput {
   readonly body: string;
   readonly previousSnapshotId: string;
   readonly opCount: number;
+  /**
+   * Write regardless of what the note's file says now.
+   *
+   * Desktop only, and only ever set by a person who has been shown the
+   * conflict and chosen their own version. Never a default and never an
+   * automatic retry, which would make the merge decorative.
+   */
+  readonly force?: boolean;
 }
 
 /** Result of decrypting a proposal body: the plaintext, or the envelope error

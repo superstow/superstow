@@ -29,6 +29,11 @@ type Props = {
   onSaved?: (snapshot: DecryptedSnapshot) => void;
   onEncryptError?: (code: EnvelopeErrorCode) => void;
   onConflictReload?: () => void;
+  /**
+   * Present when this build can overwrite a change made outside the app.
+   * Absent on the web, where there is no file to have been changed under it.
+   */
+  onConflictKeepMine?: boolean;
 };
 
 /**
@@ -46,6 +51,11 @@ export function NoteEditor(props: Props) {
   let containerRef: HTMLDivElement | undefined;
   let editor: EditorHandle | undefined;
   let pendingDoc: Node | null = null;
+  /// The last document seen, kept so a forced save has something to write even
+  /// after the pending one was consumed by the save that conflicted.
+  let lastDoc: Node | null = null;
+  /// Set only by the conflict card, cleared by the save it applies to.
+  let forceNextSave = false;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let unmounted = false;
   let currentSnapshotId = props.initialSnapshot.snapshotId;
@@ -75,10 +85,13 @@ export function NoteEditor(props: Props) {
     try {
       // The transport mints the snapshot id, seals, and PATCHes. The caller
       // still owns the op-count increment (patchBody posts op_count verbatim).
+      const force = forceNextSave;
+      forceNextSave = false;
       updated = await transport.notes.patchBody(noteId, {
         body: markdown,
         previousSnapshotId: currentSnapshotId,
         opCount: props.initialSnapshot.opCount + 1,
+        ...(force ? { force: true } : {}),
       });
     } catch (err) {
       if (unmounted) return;
@@ -105,6 +118,18 @@ export function NoteEditor(props: Props) {
     void props.onStructureChange?.(nextStructure);
   }
 
+  /// Write what is in the editor, over whatever the file says.
+  ///
+  /// Only reachable from the conflict card, i.e. only after a person has been
+  /// told what they are overwriting.
+  async function keepMine() {
+    const doc = pendingDoc ?? lastDoc;
+    if (!doc) return;
+    pendingDoc = doc;
+    forceNextSave = true;
+    await flushSave();
+  }
+
   function scheduleSave() {
     clearDebounce();
     debounceTimer = setTimeout(() => {
@@ -114,6 +139,7 @@ export function NoteEditor(props: Props) {
 
   function handleDocChange(doc: Node) {
     pendingDoc = doc;
+    lastDoc = doc;
     setState("dirty");
     scheduleSave();
   }
@@ -203,18 +229,27 @@ export function NoteEditor(props: Props) {
                   class="i-iconoir-warning-triangle icon-lg text-danger mt-0.5"
                 />
                 <div class="flex flex-col gap-2 min-w-0">
+                  {/* Both options are destructive in opposite directions, so
+                      both say which work they cost. Offering only "Reload"
+                      quietly threw away whatever the user had just typed. */}
                   <p class="font-sans text-body text-fg">
-                    This note was changed elsewhere. Reload to see the latest version before editing
-                    further.
+                    This note changed somewhere else, in the same place you were editing. Your
+                    version is still here, unsaved.
                   </p>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    class="self-start"
-                    onClick={() => props.onConflictReload?.()}
-                  >
-                    Reload
-                  </Button>
+                  <div class="flex items-center gap-2 self-start">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => props.onConflictReload?.()}
+                    >
+                      Discard mine, load theirs
+                    </Button>
+                    <Show when={props.onConflictKeepMine}>
+                      <Button variant="secondary" size="sm" onClick={() => void keepMine()}>
+                        Keep mine, overwrite theirs
+                      </Button>
+                    </Show>
+                  </div>
                 </div>
               </div>
             </Card>
