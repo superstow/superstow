@@ -7,7 +7,7 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { McpClientsList } from "@/components/account/McpClientsList";
 import { sessionStore } from "@/lib/session";
-import { install, SEED_ACCOUNT_ID } from "../../../../tests/support/fake-engine";
+import { install } from "../../../../tests/support/fake-engine";
 
 const originalFetch = globalThis.fetch;
 

@@ -18,7 +18,6 @@
  * the way the engine emits domain events for every write.
  */
 
-import type { WsEvent } from "@/lib/api/types";
 import { publish } from "@/lib/realtime/bus";
 import { type FakeNote, type FakeProposal, mintId, nowIso, store } from "./store";
 

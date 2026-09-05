@@ -8,11 +8,9 @@ import { AddPairingModal } from "./AddPairingModal";
 import { describeExpiry, hasExpired } from "./pairing-ttl";
 import { RemintPairingModal } from "./RemintPairingModal";
 
-type Props = {};
-
 const CONFIRM_TIMEOUT_MS = 5000;
 
-export function McpClientsList(props: Props) {
+export function McpClientsList() {
   const [pairings, { refetch }] = createResource(() => transport.pairings.list());
   const [armedId, setArmedId] = createSignal<string | null>(null);
   const [pendingId, setPendingId] = createSignal<string | null>(null);

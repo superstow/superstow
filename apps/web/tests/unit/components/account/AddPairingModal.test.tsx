@@ -15,7 +15,7 @@ import { AddPairingModal } from "@/components/account/AddPairingModal";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { install, SEED_ACCOUNT_ID } from "../../../support/fake-engine";
+import { install } from "../../../support/fake-engine";
 import { failCommand } from "../../../support/invoke-stub";
 import { unlockForTest } from "../../../support/unlock";
 
