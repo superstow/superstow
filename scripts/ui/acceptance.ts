@@ -117,14 +117,60 @@ check(
   reindexed.added === 1,
   JSON.stringify(reindexed),
 );
-const indexedNotes = await invoke<Array<{ path: string | null; type: string }>>("list_notes", {
-  includeDeleted: false,
-});
+const indexedNotes = await invoke<Array<{ note_id: string; path: string | null; type: string }>>(
+  "list_notes",
+  {
+    includeDeleted: false,
+  },
+);
 const external = indexedNotes.find((n) => n.path === "inbox/from another editor");
 check(
   "and keeps the type its own frontmatter declared",
   external?.type === "capture",
   JSON.stringify(external),
+);
+
+// An edit made in another editor reaches the app, and the note keeps its
+// identity rather than being tombstoned and reinvented.
+const externalId = external?.note_id ?? "";
+await Bun.write(
+  `${notesRoot.path}/inbox/from another editor.md`,
+  "---\ntype: capture\ntags:\n  - external\n---\nedited somewhere else\n",
+);
+const afterEdit = await invoke<{ changed: number }>("reindex_vault");
+check(
+  "an edit made in another editor is noticed",
+  afterEdit.changed === 1,
+  JSON.stringify(afterEdit),
+);
+const reread = await invoke<{ body: string }>("read_body", { noteId: externalId });
+check(
+  "and the app shows what the file says",
+  reread.body.includes("edited somewhere else"),
+  reread.body,
+);
+
+// Moving the file in a file manager moves the note, history and all.
+await Bun.write(
+  `${notesRoot.path}/inbox/renamed elsewhere.md`,
+  "---\ntype: capture\ntags:\n  - external\n---\nedited somewhere else\n",
+);
+await Bun.file(`${notesRoot.path}/inbox/from another editor.md`).delete();
+const afterFileMove = await invoke<{ moved: number }>("reindex_vault");
+check(
+  "a file moved outside the app moves the note",
+  afterFileMove.moved === 1,
+  JSON.stringify(afterFileMove),
+);
+const movedNote = (
+  await invoke<Array<{ note_id: string; path: string | null }>>("list_notes", {
+    includeDeleted: false,
+  })
+).find((n) => n.note_id === externalId);
+check(
+  "and the note keeps its identity rather than being replaced",
+  movedNote?.path === "inbox/renamed elsewhere",
+  JSON.stringify(movedNote),
 );
 
 /* ── the folder lifecycle ───────────────────────────────────────────────── */
