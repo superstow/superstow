@@ -6,18 +6,28 @@
 //! already keep notes in, and the reason that is the intended way in rather
 //! than an import step.
 //!
-//! Add-only, deliberately. A note in the index whose file is missing is left
-//! alone rather than removed: a scan that came up short because the directory
-//! was not mounted, or was pointed somewhere wrong, would otherwise quietly
-//! empty the vault. Noticing that a file has gone is change detection, it needs
-//! to be able to tell "deleted" from "not there right now", and it is the next
-//! phase's job.
+//! Four things can have happened to a note since the last look: it appeared,
+//! it changed, it moved, or it went away. All four are handled here, and the
+//! last one carefully.
+//!
+//! A file that is simply missing is ambiguous. Deleted, or on a drive that did
+//! not mount, or in a folder a sync client has not finished writing? The three
+//! are indistinguishable from here and only one is recoverable, so a scan that
+//! finds an implausible number of notes gone removes none of them and says so.
+//!
+//! A change made outside the app is recorded as an op like any other, marked as
+//! having come from outside. The history stays complete across edits made in
+//! other editors, which is the point: the review loop is worth nothing if it
+//! only knows about changes this app made itself.
 
 use std::path::Path;
 
 use mondview_core::{new_note_id, new_snapshot_id};
 use mondview_db::NoteType;
-use mondview_engine::{Engine, InitialSnapshotInput, NoteCreateInput, NoteMetadataPatchInput};
+use mondview_engine::{
+    Engine, InitialSnapshotInput, NoteCreateInput, NoteMetadataPatchInput, NotePatchInput, OpInput,
+    PatchSnapshotInput,
+};
 use serde::Serialize;
 
 use crate::commands::CommandError;
@@ -29,8 +39,36 @@ use crate::commands::CommandError;
 pub struct ReindexReport {
     /// Notes on disk that the index had never seen.
     pub added: usize,
-    /// Notes already indexed, left untouched.
+    /// Notes whose file differs from what the index last recorded.
+    pub changed: usize,
+    /// Notes whose file moved, matched by content so the history follows it.
+    pub moved: usize,
+    /// Notes whose file is gone, and which were tombstoned for it.
+    pub removed: usize,
+    /// Notes already indexed and unchanged.
     pub known: usize,
+    /// True when files were missing but too many to believe. Nothing was
+    /// removed, and the caller should say so rather than report a clean run.
+    pub removals_withheld: bool,
+}
+
+/// Below this many notes, a vault is too small for a proportion to mean
+/// anything, and losing all of them at once is plausible enough to allow.
+const REMOVAL_FLOOR: usize = 5;
+
+/// Above this share of the vault disappearing at once, assume the directory is
+/// wrong rather than that the user deleted almost everything.
+const REMOVAL_SHARE: f64 = 0.5;
+
+/// Whether this many disappearances out of this many notes is believable.
+fn removals_are_plausible(missing: usize, total: usize) -> bool {
+    if missing == 0 {
+        return true;
+    }
+    if total <= REMOVAL_FLOOR {
+        return true;
+    }
+    (missing as f64) / (total as f64) <= REMOVAL_SHARE
 }
 
 /// The note type a file declares, defaulting to the catch-all.
@@ -42,7 +80,115 @@ fn declared_type(file: &mondview_files::NoteFile) -> String {
         .unwrap_or_else(|| "capture".to_string())
 }
 
-/// Index every note in the directory that is not indexed yet.
+/// The op kind recorded for a change this app did not make.
+pub const EXTERNAL_OP: &str = "external_edit";
+
+/// What the index last recorded a note's body as. This is the base a change is
+/// measured against, and in phase 3 the base a merge is computed from.
+async fn recorded_body(
+    engine: &Engine,
+    account_id: &str,
+    note_id: &str,
+) -> Result<String, CommandError> {
+    Ok(engine
+        .get_head_snapshot(account_id, note_id)
+        .await?
+        .map(|s| s.ciphertext)
+        .unwrap_or_default())
+}
+
+/// Index a note that is on disk but not in the index.
+async fn index_new_note(
+    engine: &Engine,
+    account_id: &str,
+    found: &mondview_files::ScannedNote,
+) -> Result<(), CommandError> {
+    let row = engine
+        .create_note(
+            account_id,
+            NoteCreateInput {
+                note_id: Some(new_note_id()),
+                note_type: NoteType(declared_type(&found.note)),
+                initial_snapshot: InitialSnapshotInput {
+                    snapshot_id: Some(new_snapshot_id()),
+                    // What the file said when it was indexed. The file stays
+                    // the source of truth; this is the record a later change
+                    // gets compared against.
+                    ciphertext: Some(found.note.body.clone()).filter(|b| !b.is_empty()),
+                    nonce: String::new(),
+                    associated_data: String::new(),
+                    op_count: 0,
+                },
+                initial_ops: vec![],
+            },
+        )
+        .await?;
+
+    engine
+        .patch_note_metadata(
+            account_id,
+            &row.note_id,
+            NoteMetadataPatchInput {
+                path: Some(Some(found.note_path.clone())),
+                frontmatter: Some(serde_json::Value::Object(found.note.frontmatter.to_json())),
+                ..Default::default()
+            },
+            None,
+        )
+        .await?;
+    Ok(())
+}
+
+/// Record a change made outside the app: an op saying so, then the new body as
+/// the index's record of the file.
+///
+/// The diff is knowable even though the author is not -- the previous body is
+/// right there -- so the history stays complete and undo keeps working across
+/// an edit made in another editor. The op is marked as external rather than
+/// attributed to an agent or to the user, because guessing which would be
+/// worse than admitting the app does not know.
+async fn record_external_change(
+    engine: &Engine,
+    account_id: &str,
+    note_id: &str,
+    found: &mondview_files::ScannedNote,
+) -> Result<(), CommandError> {
+    let previous = engine
+        .get_head_snapshot(account_id, note_id)
+        .await?
+        .map(|s| (s.snapshot_id, s.op_count))
+        .unwrap_or_default();
+
+    engine
+        .patch_note(
+            account_id,
+            note_id,
+            NotePatchInput {
+                snapshot: PatchSnapshotInput {
+                    snapshot_id: new_snapshot_id(),
+                    ciphertext: found.note.body.clone(),
+                    nonce: String::new(),
+                    associated_data: String::new(),
+                    op_count: previous.1,
+                },
+                ops: vec![OpInput {
+                    kind: EXTERNAL_OP.into(),
+                    // Plaintext, like the body it records. Sealing the history
+                    // of a note that sits unsealed beside it would protect
+                    // nothing.
+                    payload_ciphertext: found.note.body.clone(),
+                    nonce: String::new(),
+                    associated_data: String::new(),
+                }],
+                previous_snapshot_id: previous.0,
+            },
+            None,
+        )
+        .await?;
+    Ok(())
+}
+
+/// Bring the index in line with the directory.
 pub async fn reconcile(
     engine: &Engine,
     root: &Path,
@@ -50,56 +196,84 @@ pub async fn reconcile(
 ) -> Result<ReindexReport, CommandError> {
     let scanned = mondview_files::scan(root)
         .map_err(|e| CommandError::invalid_input(format!("could not read the vault: {e}")))?;
-
-    let indexed: std::collections::HashSet<String> = engine
-        .list_notes(account_id, true)
-        .await?
+    let mut on_disk: std::collections::BTreeMap<String, mondview_files::ScannedNote> = scanned
         .into_iter()
-        .filter_map(|row| row.path)
+        .map(|n| (n.note_path.clone(), n))
         .collect();
 
-    let mut report = ReindexReport::default();
-    for found in scanned {
-        if indexed.contains(&found.note_path) {
-            report.known += 1;
-            continue;
+    let mut indexed: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for row in engine.list_notes(account_id, false).await? {
+        if let Some(path) = row.path {
+            indexed.insert(path, row.note_id);
         }
+    }
 
-        let note_type = declared_type(&found.note);
-        let row = engine
-            .create_note(
-                account_id,
-                NoteCreateInput {
-                    note_id: Some(new_note_id()),
-                    note_type: NoteType(note_type),
-                    initial_snapshot: InitialSnapshotInput {
-                        snapshot_id: Some(new_snapshot_id()),
-                        // What the file said when it was indexed. The file
-                        // stays the source of truth; this is the record a later
-                        // change gets compared against.
-                        ciphertext: Some(found.note.body.clone()).filter(|b| !b.is_empty()),
-                        nonce: String::new(),
-                        associated_data: String::new(),
-                        op_count: 0,
-                    },
-                    initial_ops: vec![],
-                },
-            )
-            .await?;
+    let mut report = ReindexReport::default();
 
-        engine
-            .patch_note_metadata(
-                account_id,
-                &row.note_id,
-                NoteMetadataPatchInput {
-                    path: Some(Some(found.note_path.clone())),
-                    frontmatter: Some(serde_json::Value::Object(found.note.frontmatter.to_json())),
-                    ..Default::default()
-                },
-                None,
-            )
-            .await?;
+    // Notes present in both: unchanged, or changed outside the app.
+    let mut missing: Vec<(String, String)> = Vec::new();
+    for (path, note_id) in &indexed {
+        match on_disk.remove(path) {
+            Some(found) => {
+                if recorded_body(engine, account_id, note_id).await? == found.note.body {
+                    report.known += 1;
+                } else {
+                    record_external_change(engine, account_id, note_id, &found).await?;
+                    report.changed += 1;
+                }
+            }
+            None => missing.push((path.clone(), note_id.clone())),
+        }
+    }
+
+    // A note that vanished from one path and appeared at another with the same
+    // body was moved, most likely in a file manager. Following it keeps its
+    // history attached instead of tombstoning one note and inventing another.
+    let mut still_missing: Vec<(String, String)> = Vec::new();
+    for (path, note_id) in missing {
+        let previous = recorded_body(engine, account_id, &note_id).await?;
+        let moved_to = on_disk
+            .iter()
+            .find(|(_, found)| found.note.body == previous)
+            .map(|(p, _)| p.clone());
+        match moved_to {
+            Some(new_path) => {
+                on_disk.remove(&new_path);
+                engine
+                    .patch_note_metadata(
+                        account_id,
+                        &note_id,
+                        NoteMetadataPatchInput {
+                            path: Some(Some(new_path)),
+                            ..Default::default()
+                        },
+                        None,
+                    )
+                    .await?;
+                report.moved += 1;
+                let _ = path;
+            }
+            None => still_missing.push((path, note_id)),
+        }
+    }
+
+    // Whatever is left on disk is new.
+    for found in on_disk.values() {
+        index_new_note(engine, account_id, found).await?;
         report.added += 1;
+    }
+
+    // And whatever is left missing is gone -- unless too much of the vault is
+    // missing at once to believe, in which case nothing is removed.
+    let total = indexed.len();
+    if removals_are_plausible(still_missing.len(), total) {
+        for (_, note_id) in &still_missing {
+            engine.delete_note(account_id, note_id).await?;
+            report.removed += 1;
+        }
+    } else {
+        report.removals_withheld = !still_missing.is_empty();
+        report.known += still_missing.len();
     }
 
     Ok(report)
@@ -137,7 +311,13 @@ mod tests {
 
         let report = reconcile(&engine, dir.path(), &account).await.unwrap();
 
-        assert_eq!(report, ReindexReport { added: 2, known: 0 });
+        assert_eq!(
+            report,
+            ReindexReport {
+                added: 2,
+                ..Default::default()
+            }
+        );
         let notes = engine.list_notes(&account, false).await.unwrap();
         let mut paths: Vec<&str> = notes.iter().filter_map(|n| n.path.as_deref()).collect();
         paths.sort_unstable();
@@ -188,7 +368,13 @@ mod tests {
         reconcile(&engine, dir.path(), &account).await.unwrap();
         let second = reconcile(&engine, dir.path(), &account).await.unwrap();
 
-        assert_eq!(second, ReindexReport { added: 0, known: 1 });
+        assert_eq!(
+            second,
+            ReindexReport {
+                known: 1,
+                ..Default::default()
+            }
+        );
         assert_eq!(engine.list_notes(&account, false).await.unwrap().len(), 1);
     }
 
@@ -196,19 +382,106 @@ mod tests {
     /// everything". An unmounted drive and an emptied vault look identical from
     /// here, and only one of them is recoverable.
     #[tokio::test]
-    async fn an_empty_directory_does_not_empty_the_index() {
+    async fn a_vault_that_vanishes_wholesale_is_not_believed() {
         let (engine, account, dir) = fixture().await;
-        put(dir.path(), "a.md", "body\n");
+        for i in 0..10 {
+            put(dir.path(), &format!("n{i}.md"), "body\n");
+        }
         reconcile(&engine, dir.path(), &account).await.unwrap();
-        std::fs::remove_file(dir.path().join("a.md")).unwrap();
+        for i in 0..10 {
+            std::fs::remove_file(dir.path().join(format!("n{i}.md"))).unwrap();
+        }
 
         let report = reconcile(&engine, dir.path(), &account).await.unwrap();
 
-        assert_eq!(report, ReindexReport { added: 0, known: 0 });
+        assert!(report.removals_withheld, "should have refused: {report:?}");
+        assert_eq!(report.removed, 0);
         assert_eq!(
             engine.list_notes(&account, false).await.unwrap().len(),
-            1,
+            10,
             "index kept"
         );
+    }
+
+    /// One note deleted while the rest are there is an ordinary deletion.
+    #[tokio::test]
+    async fn a_single_deleted_file_tombstones_its_note() {
+        let (engine, account, dir) = fixture().await;
+        for i in 0..10 {
+            put(dir.path(), &format!("n{i}.md"), &format!("body {i}\n"));
+        }
+        reconcile(&engine, dir.path(), &account).await.unwrap();
+        std::fs::remove_file(dir.path().join("n3.md")).unwrap();
+
+        let report = reconcile(&engine, dir.path(), &account).await.unwrap();
+
+        assert_eq!(report.removed, 1, "{report:?}");
+        assert!(!report.removals_withheld);
+        let live = engine.list_notes(&account, false).await.unwrap();
+        assert_eq!(live.len(), 9);
+        assert!(!live.iter().any(|n| n.path.as_deref() == Some("n3")));
+    }
+
+    /// An edit made in another editor is recorded as a change, with an op that
+    /// says it came from outside, so the history has no hole in it.
+    #[tokio::test]
+    async fn an_edit_made_outside_the_app_is_recorded_as_an_external_op() {
+        let (engine, account, dir) = fixture().await;
+        put(dir.path(), "a.md", "---\ntype: capture\n---\nbefore\n");
+        reconcile(&engine, dir.path(), &account).await.unwrap();
+        let note_id = engine.list_notes(&account, false).await.unwrap()[0]
+            .note_id
+            .clone();
+
+        put(dir.path(), "a.md", "---\ntype: capture\n---\nafter\n");
+        let report = reconcile(&engine, dir.path(), &account).await.unwrap();
+
+        assert_eq!(report.changed, 1, "{report:?}");
+        let ops = engine.list_ops_since(&account, &note_id, "").await.unwrap();
+        assert!(
+            ops.iter().any(|o| o.kind == EXTERNAL_OP),
+            "no external op recorded: {:?}",
+            ops.iter().map(|o| &o.kind).collect::<Vec<_>>()
+        );
+
+        // And the index now agrees with the file, so it is not re-reported.
+        let second = reconcile(&engine, dir.path(), &account).await.unwrap();
+        assert_eq!(
+            second.changed, 0,
+            "a second pass re-reported the same change"
+        );
+    }
+
+    /// Renaming a note in a file manager should move the note, not destroy one
+    /// and invent another: the history belongs to the note, not to the path.
+    #[tokio::test]
+    async fn a_file_moved_outside_the_app_keeps_its_note_and_its_history() {
+        let (engine, account, dir) = fixture().await;
+        put(dir.path(), "old name.md", "distinctive body\n");
+        reconcile(&engine, dir.path(), &account).await.unwrap();
+        let before = engine.list_notes(&account, false).await.unwrap()[0]
+            .note_id
+            .clone();
+
+        std::fs::create_dir_all(dir.path().join("folder")).unwrap();
+        std::fs::rename(
+            dir.path().join("old name.md"),
+            dir.path().join("folder/new name.md"),
+        )
+        .unwrap();
+        let report = reconcile(&engine, dir.path(), &account).await.unwrap();
+
+        assert_eq!(
+            report,
+            ReindexReport {
+                moved: 1,
+                ..Default::default()
+            },
+            "{report:?}"
+        );
+        let notes = engine.list_notes(&account, false).await.unwrap();
+        assert_eq!(notes.len(), 1, "a second note was invented");
+        assert_eq!(notes[0].note_id, before, "the note lost its identity");
+        assert_eq!(notes[0].path.as_deref(), Some("folder/new name"));
     }
 }
