@@ -20,6 +20,7 @@ mod mcp;
 mod sync;
 mod test_support;
 mod vault;
+mod watcher;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -936,6 +937,12 @@ fn main() {
                 }
             };
 
+            // Live updates: other apps write to these files while mondview is
+            // open, and the explorer should say so without waiting for an
+            // unlock. Failure is non-fatal — the unlock and manual rescan
+            // paths still reconcile.
+            watcher::spawn(engine.clone(), dir.clone(), notes_root.clone());
+
             let started = std::time::Instant::now();
             app.manage(AppState {
                 engine,
@@ -948,6 +955,10 @@ fn main() {
                 started,
             });
 
+            // Live updates: other apps write to these files while mondview is
+            // open, and the explorer should say so without waiting for an
+            // unlock. Failure is non-fatal — the unlock and manual rescan
+            // paths still reconcile.
             println!("mondview vault ready at {}", dir.display());
             println!("mondview notes at {}", notes_root.display());
             Ok(())

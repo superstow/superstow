@@ -150,6 +150,30 @@ check(
   reread.body,
 );
 
+// The watcher: a file that appears while the app is running should reach the
+// explorer WITHOUT an unlock or an explicit rescan — that is what makes
+// sharing the folder with another editor feel live rather than stale.
+await Bun.write(
+  `${notesRoot.path}/inbox/watched live.md`,
+  "---\ntype: capture\n---\nwritten while the app was open\n",
+);
+let watched = null;
+for (let waited = 0; waited < 10_000; waited += 500) {
+  await new Promise((r) => setTimeout(r, 500));
+  const notes = await invoke<Array<{ path: string | null }>>("list_notes", {
+    includeDeleted: false,
+  });
+  if (notes.some((n) => n.path === "inbox/watched live")) {
+    watched = waited + 500;
+    break;
+  }
+}
+check(
+  "a file that appears while the app runs is noticed live",
+  watched !== null,
+  `waited ${watched}ms`,
+);
+
 // Moving the file in a file manager moves the note, history and all.
 await Bun.write(
   `${notesRoot.path}/inbox/renamed elsewhere.md`,

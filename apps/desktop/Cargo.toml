@@ -34,6 +34,7 @@ serde_json = "1"
 zeroize = "1"
 tauri = { version = "2", features = [] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-std", "io-util"] }
+notify = "7"
 
 [dev-dependencies]
 mondview-db = { version = "0.0.0", path = "../../crates/mondview-db", features = ["test-support"] }
