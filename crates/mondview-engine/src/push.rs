@@ -25,7 +25,7 @@
 //! both keys as arguments, called by the adapter that already has them, and
 //! nothing it produces is written back through the engine.
 
-use mondview_core::{ad_for_shared_key_wrap, ad_for_snapshot, decrypt_envelope, encrypt_envelope};
+use mondview_core::{ad_for_shared_key_wrap, ad_for_snapshot, encrypt_envelope, snapshot_id_for};
 use mondview_db::notes::NoteRow;
 use mondview_db::snapshots;
 
@@ -47,8 +47,9 @@ pub struct PushNote {
     pub structure: Option<String>,
     pub updated_at: String,
     pub snapshot_id: String,
-    /// Sealed under the **content key** in a [`PushSet`], and under the
-    /// **shared key** once it has been through [`reseal_for_relay`].
+    /// The note body. Plaintext in a [`PushSet`], because that is how the
+    /// vault stores it now; sealed under the **shared key** once it has been
+    /// through [`seal_for_relay`].
     pub ciphertext: String,
 }
 
@@ -82,7 +83,16 @@ impl AgentView<'_> {
             else {
                 continue;
             };
-            notes.push(to_push_note(row, snapshot.snapshot_id, snapshot.ciphertext));
+            // The id that travels is derived from the body, not the local
+            // row's. Two machines that arrived at the same note then agree on
+            // what to call it without coordinating, and since the id is bound
+            // into the associated data, the seal names the body it protects.
+            //
+            // Derived here rather than stored: locally the id is a primary key,
+            // and a note edited back to something it already said would collide
+            // with its own earlier snapshot.
+            let snapshot_id = snapshot_id_for(&snapshot.ciphertext);
+            notes.push(to_push_note(row, snapshot_id, snapshot.ciphertext));
         }
         Ok(PushSet {
             notes,
@@ -104,32 +114,25 @@ fn to_push_note(row: NoteRow, snapshot_id: String, ciphertext: String) -> PushNo
     }
 }
 
-/// Re-seal a push set from the content key to the shared key.
+/// Seal a push set under the shared key, on the way out.
 ///
-/// Decrypt-then-encrypt **under the same associated data**. Every AD builder in
-/// this project binds ids, never keys, so `ad_for_snapshot(note_id,
-/// snapshot_id)` is as true of the relay's copy as of the local one, and the
-/// re-seal is a change of key rather than a change of meaning. That is what
-/// makes a shared copy a projection of the note instead of a fork of it.
+/// This is the boundary that sealing exists for. The vault holds note bodies as
+/// plaintext files, because on the user's own machine encrypting them mostly
+/// duplicated full-disk encryption while making the notes unreadable to every
+/// other tool. A relay is a different matter: it is somebody else's computer,
+/// and it gets ciphertext and nothing else.
 ///
-/// Fails rather than skipping if a body will not open: a note the relay holds
-/// but cannot serve is a silent hole in what an agent sees, and the caller
-/// should learn about it here rather than from an agent's confusion later.
-pub fn reseal_for_relay(
-    set: &PushSet,
-    content_key: &[u8; 32],
-    shared_key: &[u8; 32],
-) -> EngineResult<RelayPayload> {
+/// Bound to `ad_for_snapshot(note_id, snapshot_id)`, the same associated data
+/// the note has locally. Every AD builder here binds ids, never keys, so the
+/// binding is as true of the relay's copy as of the local one, and a shared
+/// copy stays a projection of the note rather than a fork of it. With
+/// content-addressed snapshot ids that is stronger than it was: the id names
+/// the body it seals.
+pub fn seal_for_relay(set: &PushSet, shared_key: &[u8; 32]) -> EngineResult<RelayPayload> {
     let mut notes = Vec::with_capacity(set.notes.len());
     for note in &set.notes {
         let ad = ad_for_snapshot(&note.note_id, &note.snapshot_id);
-        let plaintext = decrypt_envelope(&note.ciphertext, content_key, &ad).map_err(|_| {
-            EngineError::invalid_input(format!(
-                "note {} could not be opened for sharing",
-                note.note_id
-            ))
-        })?;
-        let ciphertext = encrypt_envelope(&plaintext, shared_key, &ad)
+        let ciphertext = encrypt_envelope(note.ciphertext.as_bytes(), shared_key, &ad)
             .map_err(|e| EngineError::invalid_input(e.to_string()))?;
         notes.push(PushNote {
             ciphertext,
@@ -221,13 +224,13 @@ mod tests {
             .unwrap();
 
             let snapshot_id = format!("snap_{id}");
-            let ad = ad_for_snapshot(id, &snapshot_id);
             snapshots::insert(
                 &engine.db,
                 &SnapshotRow {
                     snapshot_id,
                     note_id: id.into(),
-                    ciphertext: encrypt_envelope(body.as_bytes(), &CONTENT_KEY, &ad).unwrap(),
+                    // Plaintext in the vault. Sealing happens on the way out.
+                    ciphertext: body.to_string(),
                     nonce: String::new(),
                     associated_data: String::new(),
                     op_count: 0,
@@ -261,7 +264,7 @@ mod tests {
     async fn nothing_from_an_unshared_folder_leaves_the_machine() {
         let engine = vault().await;
         let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
-        let payload = reseal_for_relay(&set, &CONTENT_KEY, &shared_key()).unwrap();
+        let payload = seal_for_relay(&set, &shared_key()).unwrap();
 
         let paths: Vec<&str> = payload
             .notes
@@ -297,7 +300,7 @@ mod tests {
         let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
         assert_eq!(set.withheld, 2);
 
-        let payload = reseal_for_relay(&set, &CONTENT_KEY, &shared_key()).unwrap();
+        let payload = seal_for_relay(&set, &shared_key()).unwrap();
         assert!(!format!("{payload:?}").contains("withheld"));
     }
 
@@ -312,7 +315,7 @@ mod tests {
 
         let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
         assert!(set.notes.is_empty());
-        let payload = reseal_for_relay(&set, &CONTENT_KEY, &shared_key()).unwrap();
+        let payload = seal_for_relay(&set, &shared_key()).unwrap();
         assert!(payload.notes.is_empty());
     }
 
@@ -323,7 +326,7 @@ mod tests {
     async fn the_two_keys_do_not_open_each_other() {
         let engine = vault().await;
         let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
-        let payload = reseal_for_relay(&set, &CONTENT_KEY, &shared_key()).unwrap();
+        let payload = seal_for_relay(&set, &shared_key()).unwrap();
 
         let local = &set.notes[0];
         let remote = &payload.notes[0];
@@ -346,7 +349,7 @@ mod tests {
     async fn the_re_seal_keeps_the_same_associated_data() {
         let engine = vault().await;
         let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
-        let payload = reseal_for_relay(&set, &CONTENT_KEY, &shared_key()).unwrap();
+        let payload = seal_for_relay(&set, &shared_key()).unwrap();
 
         let remote = &payload.notes[0];
         let wrong_ad = ad_for_snapshot(&remote.note_id, "snap_somethingelse");
@@ -355,17 +358,46 @@ mod tests {
         assert_eq!(remote.note_id, set.notes[0].note_id);
     }
 
-    /// A body that will not open stops the push rather than travelling as a hole
-    /// the relay would serve as an empty note.
+    /// The vault holds plaintext; a relay must not. This is the boundary the
+    /// whole sealing story now rests on, so it is asserted on the bytes that
+    /// actually leave rather than on the fact that a seal was called.
     #[tokio::test]
-    async fn a_body_that_will_not_open_fails_the_push() {
+    async fn nothing_that_leaves_the_machine_is_plaintext() {
         let engine = vault().await;
         let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
-        let wrong_key = [0x01u8; 32];
-        assert!(matches!(
-            reseal_for_relay(&set, &wrong_key, &shared_key()),
-            Err(EngineError::InvalidInput(_))
-        ));
+
+        // The set itself is plaintext, which is the point of checking further.
+        assert!(set.notes.iter().any(|n| n.ciphertext == "the shared plan"));
+
+        let payload = seal_for_relay(&set, &shared_key()).unwrap();
+
+        for note in &payload.notes {
+            assert!(
+                !note.ciphertext.contains("the shared plan"),
+                "the body travelled in the clear: {}",
+                note.ciphertext
+            );
+        }
+        // And it is the body, not merely unreadable noise: it opens under the
+        // relay's key and comes back out intact.
+        let note = &payload.notes[0];
+        let ad = ad_for_snapshot(&note.note_id, &note.snapshot_id);
+        let opened = decrypt_envelope(&note.ciphertext, &shared_key(), &ad).unwrap();
+        assert_eq!(String::from_utf8(opened).unwrap(), "the shared plan");
+    }
+
+    /// The snapshot id names the body it seals, so the same note on two
+    /// machines gets the same id without either of them coordinating.
+    #[tokio::test]
+    async fn the_snapshot_id_is_derived_from_the_body() {
+        let engine = vault().await;
+        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        let note = &set.notes[0];
+        assert_eq!(note.snapshot_id, snapshot_id_for("the shared plan"));
+        assert_ne!(
+            note.snapshot_id, "snap_note_shared_0000",
+            "it handed on the stored id instead of deriving one"
+        );
     }
 
     /// A note with no head snapshot is skipped: no body is not a reason to stop

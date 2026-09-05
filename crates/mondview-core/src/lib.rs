@@ -11,7 +11,7 @@ pub use mondview_crypto::{
     ad_for_proposal, ad_for_shared_key_wrap, ad_for_snapshot, ad_for_working_copy,
     decrypt_envelope, derive_shared_key, encrypt_envelope, generate_pairing_bearer, new_account_id,
     new_note_id, new_op_id, new_pairing_id, new_proposal_id, new_session_id, new_snapshot_id,
-    verify_pairing_bearer, verify_passphrase_hash, EnvelopeError,
+    snapshot_id_for, verify_pairing_bearer, verify_passphrase_hash, EnvelopeError,
 };
 
 // Module paths preserved for any caller reaching in by submodule.

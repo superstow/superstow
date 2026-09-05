@@ -15,3 +15,16 @@ pub(crate) fn encode_bytes(n: usize) -> String {
         .map(|b| ALPHABET[(b % 32) as usize] as char)
         .collect()
 }
+
+/// Encode `n` Crockford characters from arbitrary bytes.
+///
+/// Same mapping as [`encode_bytes`], over bytes the caller supplies rather than
+/// random ones, so a value can be derived deterministically from content.
+pub(crate) fn encode_from(bytes: &[u8], n: usize) -> String {
+    bytes
+        .iter()
+        .cycle()
+        .take(n)
+        .map(|b| ALPHABET[(b % 32) as usize] as char)
+        .collect()
+}
