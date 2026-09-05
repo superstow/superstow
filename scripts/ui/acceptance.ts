@@ -77,13 +77,55 @@ await invoke("create_note", {
   input: {
     type: "note",
     body: "written by the acceptance run",
-    path: "inbox/acceptance.md",
+    path: "inbox/acceptance",
     frontmatter: null,
   },
 });
 // The tree is driven by a resource; it refetches on the realtime event.
 await waitForText("acceptance");
 check("a new note appears in the explorer", (await visibleText()).includes("acceptance"));
+
+/* ── the notes are files ────────────────────────────────────────────────── */
+console.log("\nfiles");
+
+// The whole point. Not "exports to markdown" or "can be backed up" -- the note
+// the app just wrote is a markdown file on the disk, in a folder the user
+// chose, readable by anything, with no export step in between. Asserted by
+// reading the file directly rather than by asking the app, because asking the
+// app would only prove the app agrees with itself.
+const notesRoot = await invoke<{ path: string; chosen: boolean }>("notes_root");
+const notePath = `${notesRoot.path}/inbox/acceptance.md`;
+const onDisk = await Bun.file(notePath)
+  .text()
+  .catch(() => "");
+check("the note the app wrote is a file on disk", onDisk.length > 0, notePath);
+check(
+  "and it is markdown with frontmatter, not a container format",
+  onDisk.startsWith("---\n") && onDisk.includes("written by the acceptance run"),
+  onDisk.slice(0, 120),
+);
+
+// A file put there by anything else is a note, with no import step. This is the
+// adoption path: point the app at a folder that already has notes in it.
+await Bun.write(
+  `${notesRoot.path}/inbox/from another editor.md`,
+  "---\ntype: capture\ntags:\n  - external\n---\nwritten without mondview\n",
+);
+const reindexed = await invoke<{ added: number; known: number }>("reindex_vault");
+check(
+  "a note written by another tool is picked up",
+  reindexed.added === 1,
+  JSON.stringify(reindexed),
+);
+const indexedNotes = await invoke<Array<{ path: string | null; type: string }>>("list_notes", {
+  includeDeleted: false,
+});
+const external = indexedNotes.find((n) => n.path === "inbox/from another editor");
+check(
+  "and keeps the type its own frontmatter declared",
+  external?.type === "capture",
+  JSON.stringify(external),
+);
 
 /* ── the folder lifecycle ───────────────────────────────────────────────── */
 console.log("\nfolders");
@@ -147,7 +189,7 @@ const bodyHits = await invoke<Array<{ path: string | null }>>("search_notes", {
   limit: 20,
 });
 check(
-  "a word only in an encrypted body is findable",
+  "a word only in a note body is findable",
   bodyHits.some((n) => n.path === "inbox/river.md"),
   JSON.stringify(bodyHits),
 );

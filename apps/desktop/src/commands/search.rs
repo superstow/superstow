@@ -131,8 +131,9 @@ mod tests {
         .expect("create");
     }
 
-    /// The capability the hosted app cannot have: a term that appears only in
-    /// the encrypted body still finds the note.
+    /// A term that appears only in the body, not in the path or frontmatter,
+    /// still finds the note. The hosted app could never do this: it only ever
+    /// held ciphertext, so there was nothing to search.
     #[tokio::test]
     async fn a_word_only_in_the_body_finds_the_note() {
         let (engine, keys, account, dir) = fixture().await;
