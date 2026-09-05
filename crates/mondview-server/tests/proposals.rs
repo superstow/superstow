@@ -73,7 +73,7 @@ impl TestApp {
                 json!({
                     "type": "capture",
                     "initial_snapshot": {
-                        "ciphertext": "c2VlZA==",
+                        "payload": "c2VlZA==",
                         "nonce": "",
                         "associated_data": "",
                         "op_count": 0
@@ -551,7 +551,7 @@ async fn accept_rejects_oversized_materialized_snapshot() {
                         "nonce": "",
                         "associated_data": ""
                     }],
-                    "materialized_snapshot": { "snapshot_id": "snap_big", "ciphertext": huge }
+                    "materialized_snapshot": { "snapshot_id": "snap_big", "payload": huge }
                 }),
             ),
             &token,

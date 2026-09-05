@@ -12,7 +12,7 @@ use crate::error::DbError;
 pub struct SnapshotRow {
     pub snapshot_id: String,
     pub note_id: String,
-    pub ciphertext: String,
+    pub payload: String,
     pub nonce: String,
     pub associated_data: String,
     pub op_count: i64,
@@ -30,12 +30,12 @@ pub async fn insert(
 ) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO snapshots \
-         (snapshot_id, note_id, ciphertext, nonce, associated_data, op_count, created_at) \
+         (snapshot_id, note_id, payload, nonce, associated_data, op_count, created_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.snapshot_id)
     .bind(&row.note_id)
-    .bind(&row.ciphertext)
+    .bind(&row.payload)
     .bind(&row.nonce)
     .bind(&row.associated_data)
     .bind(row.op_count)
@@ -53,7 +53,7 @@ pub async fn get_latest_for_note(
     account_id: &str,
 ) -> Result<Option<SnapshotRow>, DbError> {
     let row = sqlx::query_as::<_, SnapshotRow>(
-        "SELECT s.snapshot_id, s.note_id, s.ciphertext, s.nonce, \
+        "SELECT s.snapshot_id, s.note_id, s.payload, s.nonce, \
                 s.associated_data, s.op_count, s.created_at \
          FROM snapshots s \
          JOIN notes n ON s.note_id = n.note_id \
@@ -104,7 +104,7 @@ mod tests {
         SnapshotRow {
             snapshot_id: snapshot_id.into(),
             note_id: note_id.into(),
-            ciphertext: "envelope_b64".into(),
+            payload: "envelope_b64".into(),
             nonce: String::new(),
             associated_data: "ad_b64".into(),
             op_count,

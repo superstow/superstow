@@ -77,8 +77,12 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Deserialize)]
 pub struct InitialSnapshotInput {
     pub snapshot_id: Option<String>,
+    /// What the adapter hands over. Sealed bytes from the hosted server's web
+    /// clients; plaintext from the desktop, which seals at the relay instead.
+    /// The engine stores what it is handed and never interprets it — the
+    /// neutral name is the honest one for both.
     #[serde(default)]
-    pub ciphertext: Option<String>,
+    pub payload: Option<String>,
     pub nonce: String,
     pub associated_data: String,
     pub op_count: i64,
@@ -89,7 +93,8 @@ pub struct InitialSnapshotInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct PatchSnapshotInput {
     pub snapshot_id: String,
-    pub ciphertext: String,
+    /// See [`InitialSnapshotInput::payload`].
+    pub payload: String,
     pub nonce: String,
     pub associated_data: String,
     pub op_count: i64,
@@ -123,7 +128,8 @@ pub struct NotePatchInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct MaterializedSnapshotInput {
     pub snapshot_id: String,
-    pub ciphertext: String,
+    /// See [`InitialSnapshotInput::payload`].
+    pub payload: String,
 }
 
 /// Accept a proposal: optionally the reviewer's edited ops (re-sealed) and the

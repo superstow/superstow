@@ -305,7 +305,7 @@ async fn only_declared_folders_are_listed_not_ones_derived_from_note_paths() {
             json!({
                 "type": "capture",
                 "initial_snapshot": {
-                    "ciphertext": "c2VlZA==", "nonce": "",
+                    "payload": "c2VlZA==", "nonce": "",
                     "associated_data": "", "op_count": 0
                 },
                 "initial_ops": []

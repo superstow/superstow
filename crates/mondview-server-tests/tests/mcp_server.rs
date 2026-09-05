@@ -51,6 +51,23 @@ impl TestCtx {
         TestCtx { pool, router }
     }
 
+    /// The desktop loopback's wiring: the MCP adapter adopts the app's engine
+    /// and serves PLAINTEXT payloads, because the vault is files on disk and
+    /// sealing happens only on the way to the relay.
+    async fn new_local_with_root(root: std::path::PathBuf) -> Self {
+        let pool = test_pool().await;
+        let state = AppState::for_tests(pool.clone());
+        let sink = Arc::new(mondview_engine::FnEventSink(|_, _| {}));
+        let engine = mondview_engine::Engine::new(
+            pool.clone(),
+            sink,
+            mondview_engine::AuthPolicy::default(),
+        );
+        let mcp_state = mondview_mcp::McpState::from_engine_local(engine, Some(root), None);
+        let router = build_router(state).merge(mondview_mcp::build_mcp_router(mcp_state));
+        TestCtx { pool, router }
+    }
+
     fn req_json(method: Method, uri: &str, body: Value, bearer: Option<&str>) -> Request<Body> {
         let mut builder = Request::builder()
             .method(method)
@@ -194,7 +211,8 @@ impl TestCtx {
         let snap = SnapshotRow {
             snapshot_id: snapshot_id.clone(),
             note_id: note_id.clone(),
-            ciphertext,
+            // The server world seals; the test seed seals with it.
+            payload: ciphertext,
             nonce: String::new(),
             associated_data: String::new(),
             op_count: 0,
@@ -1474,7 +1492,7 @@ async fn propose_new_note_in_trusted_folder_auto_accepts() {
         .unwrap()
         .unwrap();
     let ad = mondview_core::ad_for_snapshot(&note.note_id, &snap.snapshot_id);
-    let plaintext = mondview_core::decrypt_envelope(&snap.ciphertext, &content_key, &ad).unwrap();
+    let plaintext = mondview_core::decrypt_envelope(&snap.payload, &content_key, &ad).unwrap();
     assert_eq!(plaintext, b"streamed capture body");
 }
 
@@ -2533,4 +2551,146 @@ async fn a_revoked_pairing_cannot_be_re_minted_over_http() {
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ─── the desktop loopback: plaintext payloads ─────────────────────────────────
+//
+// The desktop vault is files on disk; its snapshots hold plaintext bodies and
+// sealing happens only on the way to the relay. The SAME MCP router serves that
+// world in a different payload mode, and these pin its two halves: reads skip
+// the unwrap, and auto-accepted writes persist plaintext rather than sealing
+// bytes the desktop would then treat as a body.
+
+async fn seed_plaintext_note(pool: &DbPool, account_id: &str, path: &str, body: &str) -> String {
+    let note_id = mondview_core::new_note_id();
+    let row = mondview_db::notes::NoteRow {
+        note_id: note_id.clone(),
+        account_id: account_id.to_string(),
+        note_type: NoteType("capture".into()),
+        path: Some(path.to_string()),
+        frontmatter: "{}".to_string(),
+        structure: None,
+        created_at: "2026-06-16T00:00:00Z".to_string(),
+        updated_at: "2026-06-16T00:00:00Z".to_string(),
+        deleted_at: None,
+        origin_pairing_id: None,
+        origin_model: None,
+        origin_prompt_hint: None,
+        origin_session_id: None,
+    };
+    mondview_db::notes::insert(pool, &row).await.unwrap();
+    mondview_db::snapshots::insert(
+        pool,
+        &mondview_db::snapshots::SnapshotRow {
+            snapshot_id: mondview_core::new_snapshot_id(),
+            note_id: note_id.clone(),
+            // Plaintext: the desktop world.
+            payload: body.to_string(),
+            nonce: String::new(),
+            associated_data: String::new(),
+            op_count: 0,
+            created_at: "2026-06-16T00:00:00Z".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    note_id
+}
+
+#[tokio::test]
+async fn loopback_read_note_serves_a_plaintext_body_without_decrypting() {
+    let temp_root_for_loopback = tempfile::tempdir().unwrap();
+    let ctx = TestCtx::new_local_with_root(temp_root_for_loopback.path().to_path_buf()).await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x21u8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+    share_folder(&ctx.pool, &account_id, "captures").await;
+    let note_id = seed_plaintext_note(
+        &ctx.pool,
+        &account_id,
+        "captures/plain",
+        "a plain desktop body",
+    )
+    .await;
+
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(
+                40,
+                "tools/call",
+                json!({
+                    "name": "read_note",
+                    "arguments": { "note_id": note_id }
+                }),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["isError"], false);
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("a plain desktop body"),
+        "the loopback read must return the plaintext body, got {text}"
+    );
+}
+
+#[tokio::test]
+async fn loopback_auto_accept_persists_plaintext_not_sealed_bytes() {
+    let temp_root_for_loopback = tempfile::tempdir().unwrap();
+    let ctx = TestCtx::new_local_with_root(temp_root_for_loopback.path().to_path_buf()).await;
+    let (account_id, session) = ctx.signup().await;
+    let content_key = [0x21u8; 32];
+    let mcp_bearer = ctx
+        .create_pairing(&account_id, &session, &content_key)
+        .await;
+    trust_folder(&ctx.pool, &account_id, "captures").await;
+
+    let (status, body) = ctx
+        .send_mcp(
+            jrpc(
+                41,
+                "tools/call",
+                json!({
+                    "name": "propose_note",
+                    "arguments": {
+                        "body": "a plain desktop capture",
+                        "path": "captures/plain-write",
+                        "type": "capture",
+                        "frontmatter": { "date": "2026-06-16" }
+                    }
+                }),
+            ),
+            Some(&mcp_bearer),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["auto_accepted"], true, "{body}");
+
+    let notes = mondview_db::notes::list_for_account(&ctx.pool, &account_id, false)
+        .await
+        .unwrap();
+    assert_eq!(notes.len(), 1);
+    let snap =
+        mondview_db::snapshots::get_latest_for_note(&ctx.pool, &notes[0].note_id, &account_id)
+            .await
+            .unwrap()
+            .expect("snapshot committed");
+    // The payload IS the body — the desktop reads it as one, writes files from
+    // it, and seals it only if a relay ever asks.
+    assert_eq!(snap.payload, "a plain desktop capture");
+
+    // And the file exists: an index row with no file is a note the next rescan
+    // would tombstone, so a loopback auto-accept writes both.
+    let note_path = notes[0].path.as_deref().expect("a filed note");
+    let dir = temp_root_for_loopback.path();
+    let on_disk = std::fs::read_to_string(dir.join(format!("{note_path}.md"))).unwrap();
+    assert!(on_disk.contains("a plain desktop capture"), "{on_disk}");
+    assert!(
+        on_disk.starts_with("---"),
+        "frontmatter with the stamped id: {on_disk}"
+    );
+    assert!(on_disk.contains(&format!("mondview-id: {}", notes[0].note_id)));
 }

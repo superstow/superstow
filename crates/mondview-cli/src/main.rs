@@ -361,7 +361,8 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
             &SnapshotRow {
                 snapshot_id,
                 note_id: note_id.to_string(),
-                ciphertext,
+                // The CLI imports a hosted export: genuinely sealed bytes.
+                payload: ciphertext,
                 nonce: String::new(),
                 associated_data: ad_b64,
                 op_count: 0,

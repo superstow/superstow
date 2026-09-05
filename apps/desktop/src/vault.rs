@@ -252,6 +252,31 @@ pub fn set_notes_root(app_data_dir: &Path, root: &Path) -> Result<(), VaultError
             root.display()
         )));
     }
+    // The command reaches here from the webview, so the path is untrusted
+    // input even though it is usually the user's own choice. Refuse the
+    // choices that can only be mistakes or damage: the filesystem root (every
+    // scan would try to index the machine), an existing file, and a directory
+    // that would contain the application data — the index, the keys and the
+    // database would sit inside the folder that gets scanned and synced.
+    // (Inside app data is fine: that is where the default notes directory
+    // already lives, beside the database rather than around it.)
+    if root.parent().is_none() {
+        return Err(VaultError::Directory(format!(
+            "the notes directory cannot be {}: that is the whole filesystem",
+            root.display()
+        )));
+    }
+    if root.is_file() {
+        return Err(VaultError::Directory(format!(
+            "{} is a file, not a directory",
+            root.display()
+        )));
+    }
+    if app_data_dir.starts_with(root) {
+        return Err(VaultError::Directory(
+            "the notes directory must not contain the application data directory".to_string(),
+        ));
+    }
     std::fs::create_dir_all(root)
         .map_err(|e| VaultError::Directory(format!("{}: {e}", root.display())))?;
     std::fs::create_dir_all(app_data_dir)
@@ -317,5 +342,37 @@ mod notes_root_tests {
     fn a_relative_path_is_refused() {
         let app_data = tempfile::tempdir().expect("temp dir");
         assert!(set_notes_root(app_data.path(), Path::new("relative/notes")).is_err());
+    }
+
+    #[test]
+    fn refuses_the_filesystem_root() {
+        let app_data = tempfile::tempdir().unwrap();
+        assert!(set_notes_root(app_data.path(), Path::new("/")).is_err());
+    }
+
+    #[test]
+    fn refuses_an_existing_file() {
+        let app_data = tempfile::tempdir().unwrap();
+        let file = app_data.path().join("notes");
+        std::fs::write(&file, "not a directory").unwrap();
+        assert!(set_notes_root(app_data.path(), &file).is_err());
+    }
+
+    #[test]
+    fn refuses_a_directory_that_would_contain_the_application_data() {
+        let app_data = tempfile::tempdir().unwrap();
+        // An ancestor of app data: the database, keys and index would sit
+        // inside the folder that gets scanned and synced.
+        let ancestor = app_data.path().parent().unwrap();
+        assert!(set_notes_root(app_data.path(), ancestor).is_err());
+        // App data itself: the rescan would index the vault's own database.
+        assert!(set_notes_root(app_data.path(), app_data.path()).is_err());
+    }
+
+    #[test]
+    fn allows_the_default_location_beside_the_application_data() {
+        let app_data = tempfile::tempdir().unwrap();
+        let notes = app_data.path().join("notes");
+        set_notes_root(app_data.path(), &notes).expect("the default shape is legal");
     }
 }

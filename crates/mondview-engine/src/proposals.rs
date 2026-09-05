@@ -185,9 +185,9 @@ impl Engine {
                         "materialized_snapshot.snapshot_id is missing or malformed",
                     ));
                 }
-                if snap.ciphertext.len() > MAX_SNAPSHOT_CIPHERTEXT_BYTES {
+                if snap.payload.len() > MAX_SNAPSHOT_CIPHERTEXT_BYTES {
                     return Err(EngineError::invalid_input(
-                        "materialized_snapshot.ciphertext exceeds the size limit",
+                        "materialized_snapshot.payload exceeds the size limit",
                     ));
                 }
             }
@@ -221,7 +221,7 @@ impl Engine {
                 let snapshot_row = SnapshotRow {
                     snapshot_id: snap.snapshot_id.clone(),
                     note_id: note_id.to_string(),
-                    ciphertext: snap.ciphertext.clone(),
+                    payload: snap.payload.clone(),
                     nonce: String::new(),
                     associated_data: String::new(),
                     op_count: 0,

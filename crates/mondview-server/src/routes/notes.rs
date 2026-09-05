@@ -66,7 +66,7 @@ fn snapshot_from_row(row: &SnapshotRow) -> NoteSnapshot {
     NoteSnapshot {
         note_id: row.note_id.clone(),
         snapshot_id: row.snapshot_id.clone(),
-        ciphertext: row.ciphertext.clone(),
+        ciphertext: row.payload.clone(),
         nonce: row.nonce.clone(),
         associated_data: row.associated_data.clone(),
         op_count: row.op_count,

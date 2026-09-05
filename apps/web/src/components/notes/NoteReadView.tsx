@@ -92,10 +92,10 @@ function PaperGutter(props: { children: JSX.Element }) {
 }
 
 /**
- * Whether a note is backed by a file another program could have changed.
- * Desktop only; on the web the server is the only writer.
+ * A note is backed by a file another program can change at any moment — that
+ * is what files-first means — so the conflict decision is always offered.
  */
-const CAN_OVERWRITE_A_FILE = import.meta.env.VITE_DESKTOP === "true";
+const CAN_OVERWRITE_A_FILE = true;
 
 export function NoteReadView(props: Props) {
   const ui = useWorkspaceUi();

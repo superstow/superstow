@@ -91,7 +91,7 @@ async fn create_note(app: &axum::Router, token: &str) -> Value {
             json!({
                 "type": "capture",
                 "initial_snapshot": {
-                    "ciphertext": "c2VlZA==",
+                    "payload": "c2VlZA==",
                     "nonce": "",
                     "associated_data": "",
                     "op_count": 0
@@ -133,7 +133,7 @@ async fn create_note_rejects_empty_ciphertext() {
             json!({
                 "type": "capture",
                 "initial_snapshot": {
-                    "ciphertext": "",
+                    "payload": "",
                     "nonce": "",
                     "associated_data": "",
                     "op_count": 0
@@ -269,7 +269,7 @@ async fn patch_note_updates_snapshot() {
                 "previous_snapshot_id": prev_snap_id,
                 "snapshot": {
                     "snapshot_id": "snap_new001",
-                    "ciphertext": "dXBkYXRlZA==",
+                    "payload": "dXBkYXRlZA==",
                     "nonce": "",
                     "associated_data": "",
                     "op_count": 2
@@ -322,7 +322,7 @@ async fn patch_note_conflict_returns_409() {
                 "previous_snapshot_id": "snap_stale_id",
                 "snapshot": {
                     "snapshot_id": "snap_new002",
-                    "ciphertext": "dXBkYXRlZA==",
+                    "payload": "dXBkYXRlZA==",
                     "nonce": "",
                     "associated_data": "",
                     "op_count": 1
@@ -552,7 +552,7 @@ async fn list_ops_returns_ops_since_timestamp() {
                     "previous_snapshot_id": prev,
                     "snapshot": {
                         "snapshot_id": "snap_ops001",
-                        "ciphertext": "dXBk",
+                        "payload": "dXBk",
                         "nonce": "",
                         "associated_data": "",
                         "op_count": 1
@@ -685,7 +685,7 @@ async fn notes_are_isolated_between_accounts() {
                 "previous_snapshot_id": prev,
                 "snapshot": {
                     "snapshot_id": "snap_steal",
-                    "ciphertext": "dXBk",
+                    "payload": "dXBk",
                     "nonce": "",
                     "associated_data": "",
                     "op_count": 0
@@ -728,7 +728,7 @@ async fn search_matches_path() {
                 "/api/v1/notes",
                 json!({
                     "type": "capture",
-                    "initial_snapshot": {"ciphertext": "aGVsbG8=", "nonce": "", "associated_data": "", "op_count": 0},
+                    "initial_snapshot": {"payload": "aGVsbG8=", "nonce": "", "associated_data": "", "op_count": 0},
                     "initial_ops": []
                 }),
             ),
@@ -776,7 +776,7 @@ async fn search_isolated_between_accounts() {
             "/api/v1/notes",
             json!({
                 "type": "capture",
-                "initial_snapshot": {"ciphertext": "aGVsbG8=", "nonce": "", "associated_data": "", "op_count": 0},
+                "initial_snapshot": {"payload": "aGVsbG8=", "nonce": "", "associated_data": "", "op_count": 0},
                 "initial_ops": []
             }),
         ),
@@ -817,7 +817,7 @@ async fn search_deleted_notes_excluded() {
             "/api/v1/notes",
             json!({
                 "type": "capture",
-                "initial_snapshot": {"ciphertext": "aGVsbG8=", "nonce": "", "associated_data": "", "op_count": 0},
+                "initial_snapshot": {"payload": "aGVsbG8=", "nonce": "", "associated_data": "", "op_count": 0},
                 "initial_ops": []
             }),
         ),

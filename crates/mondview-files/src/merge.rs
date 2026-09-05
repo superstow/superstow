@@ -20,7 +20,13 @@
 /// Above this many lines, the quadratic alignment is not worth running. A note
 /// this size is a document, and a document that changed on both sides at once
 /// is a conflict worth a human's attention anyway.
-const MAX_LINES: usize = 4_000;
+///
+/// 2,000 rather than more because the alignment table is the product of the
+/// two inputs: at the cap it is 4M cells, and cells are `u16` — LCS lengths
+/// cannot exceed the shorter input — which keeps the worst-case transient at
+/// 8 MB rather than the 64 MB a `u32` table at 4,000 would allocate on every
+/// merge.
+const MAX_LINES: usize = 2_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Merge {
@@ -120,7 +126,7 @@ fn reconcile(base: &[&str], ours: &[&str], theirs: &[&str]) -> Option<Vec<String
 /// Longest common subsequence, as index pairs into the two inputs.
 fn lcs_pairs(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
     let (n, m) = (a.len(), b.len());
-    let mut table = vec![0u32; (n + 1) * (m + 1)];
+    let mut table = vec![0u16; (n + 1) * (m + 1)];
     let at = |i: usize, j: usize| i * (m + 1) + j;
     for i in (0..n).rev() {
         for j in (0..m).rev() {

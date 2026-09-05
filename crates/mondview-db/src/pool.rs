@@ -199,6 +199,10 @@ mod migration_immutability {
                 "017_pairing_expiry.sql",
                 "cc2af956f78328edc827b855cf4d9c80b97f6c9364ffe0aa975b0c2730f7b78a",
             ),
+            (
+                "018_snapshot_payload_column.sql",
+                "7e979d544f9e6899543948a441ef6e7777267546e7f15cf50e0280287119114e",
+            ),
         ])
     }
 

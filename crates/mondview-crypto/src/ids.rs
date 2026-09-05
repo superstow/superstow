@@ -1,5 +1,6 @@
 use crate::crockford::{encode_bytes, encode_from};
-use sha2::{Digest, Sha256};
+use hkdf::Hkdf;
+use sha2::Sha256;
 
 /// `ACRN-XXXX-XXXX-XXXX-XXXX` — 16 random Crockford chars in 4 groups (~80 bits).
 pub fn new_account_id() -> String {
@@ -29,18 +30,27 @@ pub fn new_snapshot_id() -> String {
 }
 
 /// The snapshot id for a given body: `snap_<16 Crockford chars>` derived from
-/// its content rather than at random.
+/// the body under the vault's content key rather than at random.
 ///
 /// Same shape and same length as a minted one, which matters more than it
 /// looks: the associated-data builders concatenate ids without delimiters and
 /// are unambiguous only because every id is fixed-length.
 ///
-/// Content-addressed so the id means something. Two machines that arrived at
-/// the same body agree on what to call it without having to coordinate, and a
-/// body that did not change does not acquire a new identity just for being
-/// written again.
-pub fn snapshot_id_for(body: &str) -> String {
-    let digest = Sha256::digest(body.as_bytes());
+/// Keyed, and deliberately so. Two machines of the same vault share the
+/// content key, so they still agree on what to call a body without
+/// coordinating — and a body that did not change does not acquire a new
+/// identity just for being written again. But the key also means the id is not
+/// a plain content hash: a server that only ever sees ids cannot test a guess
+/// of a body against them, so the id stays meaningless to everything that does
+/// not hold the key.
+pub fn snapshot_id_for(content_key: &[u8; 32], body: &str) -> String {
+    // HKDF-Expand with the content key as the PRK is a proper PRF over the
+    // body: deterministic for holders of the key, unpredictable for anyone
+    // else. (sha2 remains for the passphrase-hash path below.)
+    let hk = Hkdf::<Sha256>::from_prk(content_key).expect("32 bytes is a valid SHA-256 PRK");
+    let mut digest = [0u8; 32];
+    hk.expand(body.as_bytes(), &mut digest)
+        .expect("any output length is valid for expand");
     format!("snap_{}", encode_from(&digest, 16))
 }
 
@@ -69,9 +79,26 @@ mod tests {
     /// different one, or the id says nothing about the content.
     #[test]
     fn a_snapshot_id_follows_the_body() {
-        assert_eq!(snapshot_id_for("hello"), snapshot_id_for("hello"));
-        assert_ne!(snapshot_id_for("hello"), snapshot_id_for("hello "));
-        assert_ne!(snapshot_id_for(""), snapshot_id_for("x"));
+        let key = [7u8; 32];
+        assert_eq!(
+            snapshot_id_for(&key, "hello"),
+            snapshot_id_for(&key, "hello")
+        );
+        assert_ne!(
+            snapshot_id_for(&key, "hello"),
+            snapshot_id_for(&key, "hello ")
+        );
+        assert_ne!(snapshot_id_for(&key, ""), snapshot_id_for(&key, "x"));
+    }
+
+    /// The id is keyed, not a plain hash: the same body under two keys yields
+    /// two ids, so an id alone is no confirmation oracle for a guessed body.
+    #[test]
+    fn a_snapshot_id_is_meaningless_without_the_key() {
+        assert_ne!(
+            snapshot_id_for(&[7u8; 32], "hello"),
+            snapshot_id_for(&[8u8; 32], "hello")
+        );
     }
 
     /// Fixed length, like every other id here: the associated-data builders
@@ -79,7 +106,7 @@ mod tests {
     #[test]
     fn a_content_addressed_id_has_the_same_shape_as_a_minted_one() {
         for body in ["", "short", &"long ".repeat(1000)] {
-            let derived = snapshot_id_for(body);
+            let derived = snapshot_id_for(&[7u8; 32], body);
             assert_eq!(derived.len(), new_snapshot_id().len(), "{derived}");
             assert!(derived.starts_with("snap_"));
             assert!(derived["snap_".len()..]

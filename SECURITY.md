@@ -10,7 +10,11 @@ mondview is pre-1.0 and follows a rolling-latest support window. Older builds ar
 
 ## Threat model
 
-mondview holds ciphertext at rest and in transit. Note content is end-to-end encrypted; the server stores only ciphertext, metadata envelopes (note IDs, timestamps, byte lengths), and (when embeddings are enabled) encrypted vectors. The one bounded plaintext moment is in-process embedding generation — never persisted, never logged, never transmitted.
+Notes are plaintext Markdown files in a folder on your machine — that is the point: your tools, your files. What protects them at rest is your operating system's disk encryption and file permissions, the same things that protect any local document. mondview adds no second layer on your own disk, because a second key you never type duplicates full-disk encryption while making your notes unreadable to everything else.
+
+What does leave the machine is sealed. Sync and the agent relay are the only paths off the device, and both carry ciphertext under keys the server never holds: the relay stores note bodies encrypted (metadata such as paths and timestamps is plaintext, because search and review need it) and embeddings are stored encrypted. Unshared folders are absent from the relay entirely rather than filtered there. Desktop-side embedding generation over local files happens in-process and persists only an encrypted vector.
+
+**mondview does not accept security reports by email.** No email channel exists anywhere in v1.
 
 **mondview does not accept security reports by email.** No email channel exists anywhere in v1.
 

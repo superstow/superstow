@@ -16,6 +16,11 @@
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type {
   Account,
+  AuthLoginParamsResponse,
+  AuthLoginRequest,
+  AuthLoginResponse,
+  AuthSignupRequest,
+  AuthSignupResponse,
   CheckoutCreateRequest,
   CheckoutCreateResponse,
   Folder,
@@ -24,6 +29,7 @@ import type {
   McpPairing,
   NoteMetadata,
   NoteType,
+  Op,
   PairingLimitsRequest,
   Proposal,
   Session,
@@ -95,7 +101,7 @@ export interface NotesGateway {
   delete(noteId: string): Promise<void>;
   purge(noteId: string): Promise<void>;
   /** Op history. Absent on desktop: the editor reads whole bodies. */
-  opsSince(noteId: string, since: string): Promise<ReadonlyArray<unknown>>;
+  opsSince(noteId: string, since: string): Promise<ReadonlyArray<Op>>;
 
   readBody(noteId: string): Promise<DecryptedSnapshot>;
   /** Like `readBody`, but reads a fresh composer's unsealed placeholder back
@@ -229,11 +235,12 @@ export interface AccountGateway {
   get(): Promise<Account>;
 }
 
-/** Hosted auth. Absent from the desktop build. */
+/** Hosted auth. Absent from the desktop build; the types survive so the
+ *  interface stays complete and the refusal messages stay truthful. */
 export interface AuthGateway {
-  signup(body: unknown): Promise<unknown>;
-  loginParams(accountId: string): Promise<unknown>;
-  login(body: unknown): Promise<unknown>;
+  signup(body: AuthSignupRequest): Promise<AuthSignupResponse>;
+  loginParams(accountId: string): Promise<AuthLoginParamsResponse>;
+  login(body: AuthLoginRequest): Promise<AuthLoginResponse>;
 }
 
 /** Hosted billing. Absent from the desktop build. */

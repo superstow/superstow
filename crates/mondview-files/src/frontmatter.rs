@@ -320,6 +320,12 @@ fn needs_quotes(s: &str) -> bool {
     if s.trim() != s {
         return true;
     }
+    // A backslash or a quote in a bare scalar is literal — bare YAML does not
+    // process escapes — so a value holding either must come back quoted or it
+    // silently means something else the next time it is read.
+    if s.contains('\\') || s.contains('"') || s.contains('\'') {
+        return true;
+    }
     // A wikilink opens with `[`, which YAML reads as a flow sequence.
     if s.starts_with([
         '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`',
@@ -402,6 +408,26 @@ pub fn join_document(frontmatter: &Frontmatter, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Round-trip pin for the nastiest case in the block: a value whose data
+    /// contains a backslash immediately followed by a quote. The escape
+    /// direction is backslash first (so the quote's escape is not itself
+    /// doubled) and the unescape direction is quote first — the exact inverse.
+    /// Both orders are pinned here so nobody refactors either into corruption.
+    #[test]
+    fn a_backslash_immediately_before_a_quote_round_trips() {
+        // The value is: a, backslash, quote — which encodes as "a\\\"".
+        let raw = r#""a\\\"""#;
+        let (fm, _) = split_document(&format!("---\nkey: {raw}\n---\nbody\n"));
+        let value = fm.get("key").unwrap();
+        assert_eq!(value, Value::String("a\\\"".to_string()));
+
+        // Writing it back keeps the encoded form byte-identical.
+        let mut out_fm = Frontmatter::default();
+        out_fm.set("key", value.clone());
+        let rendered = out_fm.render();
+        assert!(rendered.contains(raw), "re-rendered as {rendered:?}");
+    }
     use serde_json::json;
 
     fn round_trip(text: &str) -> String {

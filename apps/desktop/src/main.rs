@@ -910,8 +910,18 @@ fn main() {
             // the review queue already on screen. Port 0 asks the OS for a free
             // one: a fixed port is a thing to squat on, and nothing discovers it
             // yet.
+            // Where the markdown lives. Created if absent, and never required
+            // to be empty: pointing at a folder that already holds notes is the
+            // way in, not an edge case. Computed before the MCP serve, because
+            // a loopback auto-accept writes the file as well as the index.
+            let notes_root = vault::notes_root(&dir);
+            if let Err(e) = std::fs::create_dir_all(&notes_root) {
+                eprintln!("[mondview] could not create the notes directory: {e}");
+            }
+
             let mcp = match tauri::async_runtime::block_on(mcp::serve(
                 engine.clone(),
+                notes_root.clone(),
                 configured_mcp_port(),
             )) {
                 Ok(endpoint) => {
@@ -925,14 +935,6 @@ fn main() {
                     None
                 }
             };
-
-            // Where the markdown lives. Created if absent, and never required
-            // to be empty: pointing at a folder that already holds notes is the
-            // way in, not an edge case.
-            let notes_root = vault::notes_root(&dir);
-            if let Err(e) = std::fs::create_dir_all(&notes_root) {
-                eprintln!("[mondview] could not create the notes directory: {e}");
-            }
 
             let started = std::time::Instant::now();
             app.manage(AppState {

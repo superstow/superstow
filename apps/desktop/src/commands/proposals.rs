@@ -243,7 +243,7 @@ pub async fn accept_proposal(
                     }]),
                     materialized_snapshot: Some(MaterializedSnapshotInput {
                         snapshot_id,
-                        ciphertext: body.clone(),
+                        payload: body.clone(),
                     }),
                 },
                 resolved_event,
@@ -281,7 +281,7 @@ pub async fn accept_proposal(
                 note_type,
                 initial_snapshot: InitialSnapshotInput {
                     snapshot_id: Some(snapshot_id),
-                    ciphertext: Some(body.clone()),
+                    payload: Some(body.clone()),
                     nonce: String::new(),
                     associated_data: String::new(),
                     op_count: 0,

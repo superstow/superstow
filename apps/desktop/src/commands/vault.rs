@@ -385,7 +385,7 @@ mod tests {
                     note_type: mondview_db::NoteType("capture".into()),
                     initial_snapshot: mondview_engine::InitialSnapshotInput {
                         snapshot_id: None,
-                        ciphertext: None,
+                        payload: None,
                         nonce: String::new(),
                         associated_data: String::new(),
                         op_count: 0,

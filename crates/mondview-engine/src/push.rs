@@ -50,6 +50,22 @@ pub struct PushNote {
     /// The note body. Plaintext in a [`PushSet`], because that is how the
     /// vault stores it now; sealed under the **shared key** once it has been
     /// through [`seal_for_relay`].
+    pub body: String,
+}
+
+/// A [`PushNote`] after [`seal_for_relay`]: the body has become ciphertext,
+/// under the shared key, and that is the only field that changed meaning.
+#[derive(Debug, Clone)]
+pub struct SealedNote {
+    pub note_id: String,
+    pub path: Option<String>,
+    pub note_type: String,
+    pub frontmatter: String,
+    pub structure: Option<String>,
+    pub updated_at: String,
+    pub snapshot_id: String,
+    /// The envelope blob (version ‖ nonce ‖ ad_length ‖ ad ‖ ciphertext) under
+    /// the shared key. Genuinely ciphertext — the name is exact here.
     pub ciphertext: String,
 }
 
@@ -65,7 +81,7 @@ pub struct PushSet {
 /// The same set as it will exist on the relay: every body under the shared key.
 #[derive(Debug, Clone)]
 pub struct RelayPayload {
-    pub notes: Vec<PushNote>,
+    pub notes: Vec<SealedNote>,
 }
 
 impl AgentView<'_> {
@@ -74,7 +90,7 @@ impl AgentView<'_> {
     /// A note whose head snapshot is missing is skipped rather than failing the
     /// push: a note with no body is not a reason to stop sending the rest, and
     /// silently sending an empty body would be worse than omitting it.
-    pub async fn push_set(&self) -> EngineResult<PushSet> {
+    pub async fn push_set(&self, content_key: &[u8; 32]) -> EngineResult<PushSet> {
         let scoped = self.list_notes(false).await?;
         let mut notes = Vec::with_capacity(scoped.rows.len());
         for row in scoped.rows {
@@ -83,16 +99,18 @@ impl AgentView<'_> {
             else {
                 continue;
             };
-            // The id that travels is derived from the body, not the local
-            // row's. Two machines that arrived at the same note then agree on
-            // what to call it without coordinating, and since the id is bound
-            // into the associated data, the seal names the body it protects.
+            // The id that travels is derived from the body under the content
+            // key, not the local row's. Two machines of the same vault agree
+            // on what to call a body without coordinating, and since the id is
+            // bound into the associated data, the seal names the body it
+            // protects — while a relay holding only ids can never test a
+            // guess of a body against them.
             //
             // Derived here rather than stored: locally the id is a primary key,
             // and a note edited back to something it already said would collide
             // with its own earlier snapshot.
-            let snapshot_id = snapshot_id_for(&snapshot.ciphertext);
-            notes.push(to_push_note(row, snapshot_id, snapshot.ciphertext));
+            let snapshot_id = snapshot_id_for(content_key, &snapshot.payload);
+            notes.push(to_push_note(row, snapshot_id, snapshot.payload));
         }
         Ok(PushSet {
             notes,
@@ -101,7 +119,7 @@ impl AgentView<'_> {
     }
 }
 
-fn to_push_note(row: NoteRow, snapshot_id: String, ciphertext: String) -> PushNote {
+fn to_push_note(row: NoteRow, snapshot_id: String, body: String) -> PushNote {
     PushNote {
         note_id: row.note_id,
         path: row.path,
@@ -110,7 +128,7 @@ fn to_push_note(row: NoteRow, snapshot_id: String, ciphertext: String) -> PushNo
         structure: row.structure,
         updated_at: row.updated_at,
         snapshot_id,
-        ciphertext,
+        body,
     }
 }
 
@@ -132,11 +150,17 @@ pub fn seal_for_relay(set: &PushSet, shared_key: &[u8; 32]) -> EngineResult<Rela
     let mut notes = Vec::with_capacity(set.notes.len());
     for note in &set.notes {
         let ad = ad_for_snapshot(&note.note_id, &note.snapshot_id);
-        let ciphertext = encrypt_envelope(note.ciphertext.as_bytes(), shared_key, &ad)
+        let ciphertext = encrypt_envelope(note.body.as_bytes(), shared_key, &ad)
             .map_err(|e| EngineError::invalid_input(e.to_string()))?;
-        notes.push(PushNote {
+        notes.push(SealedNote {
+            note_id: note.note_id.clone(),
+            path: note.path.clone(),
+            note_type: note.note_type.clone(),
+            frontmatter: note.frontmatter.clone(),
+            structure: note.structure.clone(),
+            updated_at: note.updated_at.clone(),
+            snapshot_id: note.snapshot_id.clone(),
             ciphertext,
-            ..note.clone()
         });
     }
     Ok(RelayPayload { notes })
@@ -230,7 +254,7 @@ mod tests {
                     snapshot_id,
                     note_id: id.into(),
                     // Plaintext in the vault. Sealing happens on the way out.
-                    ciphertext: body.to_string(),
+                    payload: body.to_string(),
                     nonce: String::new(),
                     associated_data: String::new(),
                     op_count: 0,
@@ -263,7 +287,11 @@ mod tests {
     #[tokio::test]
     async fn nothing_from_an_unshared_folder_leaves_the_machine() {
         let engine = vault().await;
-        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        let set = engine
+            .as_agent(ACCOUNT)
+            .push_set(&CONTENT_KEY)
+            .await
+            .unwrap();
         let payload = seal_for_relay(&set, &shared_key()).unwrap();
 
         let paths: Vec<&str> = payload
@@ -297,7 +325,11 @@ mod tests {
     #[tokio::test]
     async fn the_withheld_count_stays_on_this_machine() {
         let engine = vault().await;
-        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        let set = engine
+            .as_agent(ACCOUNT)
+            .push_set(&CONTENT_KEY)
+            .await
+            .unwrap();
         assert_eq!(set.withheld, 2);
 
         let payload = seal_for_relay(&set, &shared_key()).unwrap();
@@ -313,7 +345,11 @@ mod tests {
             .await
             .unwrap();
 
-        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        let set = engine
+            .as_agent(ACCOUNT)
+            .push_set(&CONTENT_KEY)
+            .await
+            .unwrap();
         assert!(set.notes.is_empty());
         let payload = seal_for_relay(&set, &shared_key()).unwrap();
         assert!(payload.notes.is_empty());
@@ -325,7 +361,11 @@ mod tests {
     #[tokio::test]
     async fn the_two_keys_do_not_open_each_other() {
         let engine = vault().await;
-        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        let set = engine
+            .as_agent(ACCOUNT)
+            .push_set(&CONTENT_KEY)
+            .await
+            .unwrap();
         let payload = seal_for_relay(&set, &shared_key()).unwrap();
 
         let local = &set.notes[0];
@@ -337,7 +377,7 @@ mod tests {
             "the relay copy must not open under the vault key"
         );
         assert!(
-            decrypt_envelope(&local.ciphertext, &shared_key(), &ad).is_err(),
+            decrypt_envelope(&local.body, &shared_key(), &ad).is_err(),
             "the vault copy must not open under the shared key"
         );
     }
@@ -348,7 +388,11 @@ mod tests {
     #[tokio::test]
     async fn the_re_seal_keeps_the_same_associated_data() {
         let engine = vault().await;
-        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        let set = engine
+            .as_agent(ACCOUNT)
+            .push_set(&CONTENT_KEY)
+            .await
+            .unwrap();
         let payload = seal_for_relay(&set, &shared_key()).unwrap();
 
         let remote = &payload.notes[0];
@@ -364,10 +408,14 @@ mod tests {
     #[tokio::test]
     async fn nothing_that_leaves_the_machine_is_plaintext() {
         let engine = vault().await;
-        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        let set = engine
+            .as_agent(ACCOUNT)
+            .push_set(&CONTENT_KEY)
+            .await
+            .unwrap();
 
         // The set itself is plaintext, which is the point of checking further.
-        assert!(set.notes.iter().any(|n| n.ciphertext == "the shared plan"));
+        assert!(set.notes.iter().any(|n| n.body == "the shared plan"));
 
         let payload = seal_for_relay(&set, &shared_key()).unwrap();
 
@@ -391,9 +439,16 @@ mod tests {
     #[tokio::test]
     async fn the_snapshot_id_is_derived_from_the_body() {
         let engine = vault().await;
-        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        let set = engine
+            .as_agent(ACCOUNT)
+            .push_set(&CONTENT_KEY)
+            .await
+            .unwrap();
         let note = &set.notes[0];
-        assert_eq!(note.snapshot_id, snapshot_id_for("the shared plan"));
+        assert_eq!(
+            note.snapshot_id,
+            snapshot_id_for(&CONTENT_KEY, "the shared plan")
+        );
         assert_ne!(
             note.snapshot_id, "snap_note_shared_0000",
             "it handed on the stored id instead of deriving one"
@@ -426,7 +481,11 @@ mod tests {
         .await
         .unwrap();
 
-        let set = engine.as_agent(ACCOUNT).push_set().await.unwrap();
+        let set = engine
+            .as_agent(ACCOUNT)
+            .push_set(&CONTENT_KEY)
+            .await
+            .unwrap();
         assert_eq!(set.notes.len(), 1);
         assert_eq!(set.notes[0].note_id, "note_shared_0000");
     }

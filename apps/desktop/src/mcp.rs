@@ -52,8 +52,17 @@ impl McpEndpoint {
 /// runtime for the life of the process; a failure to bind is returned rather
 /// than panicking, because an occupied port must not stop the app from opening
 /// the user's notes.
-pub async fn serve(engine: Engine, port: u16) -> std::io::Result<McpEndpoint> {
-    let state = mondview_mcp::McpState::from_engine(engine, None);
+pub async fn serve(
+    engine: Engine,
+    notes_root: std::path::PathBuf,
+    port: u16,
+) -> std::io::Result<McpEndpoint> {
+    // The desktop loopback reads and writes PLAINTEXT payloads: the vault is
+    // files on disk, and sealing happens only on the way to the relay. The
+    // notes root rides along because a loopback auto-accept must write the
+    // file as well as the index — an index row with no file is a note a
+    // rescan would tombstone.
+    let state = mondview_mcp::McpState::from_engine_local(engine, Some(notes_root), None);
     let router = mondview_mcp::build_mcp_router(state);
 
     // Loopback, explicitly. See the module note.

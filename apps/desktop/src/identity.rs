@@ -132,7 +132,8 @@ pub const KEYCHAIN_PROBE_ACCOUNT: &str = "mondview-probe";
 /// Base64 of 32 random bytes. It is a passphrase as far as the KDF is concerned
 /// — the same `signup`/`unlock` path, the same Argon2id — but the user never
 /// sees it, because the OS keyring holds the derived key. That is what makes a
-/// local vault open like a local app while still being encrypted at rest.
+/// local vault open like a local app: the secret exists so the vault's doors
+/// can be reopened, not to encrypt the notes, which are files on disk.
 pub fn generate_device_secret() -> String {
     use base64::Engine as _;
     let mut raw = [0u8; DEVICE_SECRET_BYTES];
@@ -145,8 +146,9 @@ pub fn generate_device_secret() -> String {
 /// The friction of a passphrase prompt on every launch is the strongest pressure
 /// there is toward a weak passphrase, and a local vault should open like a local
 /// app. So: generate a strong secret, run the ordinary signup with it, and hand
-/// the derived key to the keyring. The vault is still encrypted at rest; what
-/// changes is who remembers the secret.
+/// the derived key to the keyring. The notes are plaintext files either way —
+/// what the keyring holds is the key that would seal them for a relay, and
+/// who remembers it.
 ///
 /// **Refuses when there is no keyring.** Without a backend nothing could reopen
 /// the vault — the generated secret is not written down anywhere — so the caller

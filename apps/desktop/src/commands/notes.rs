@@ -25,7 +25,7 @@ use mondview_db::NoteType;
 use mondview_engine::{
     Engine, InitialSnapshotInput, NoteCreateInput, NotePatchInput, PatchSnapshotInput,
 };
-use mondview_files::{Frontmatter, NoteFile};
+use mondview_files::{FileError, Frontmatter, NoteFile};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::CommandError;
@@ -147,11 +147,7 @@ pub fn write_new_note_file(
     body: &str,
     stamp: Option<&str>,
 ) -> Result<String, CommandError> {
-    let desired = desired
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .unwrap_or("Untitled");
-    let path = free_note_path(root, desired);
+    let path = choose_note_path(root, desired);
     let mut file = NoteFile {
         frontmatter: initial_frontmatter(note_type, None),
         body: body.to_string(),
@@ -177,6 +173,12 @@ pub fn write_new_note_file(
 ///
 /// Nothing is written in the conflict case. The file is left exactly as the
 /// user last had it.
+/// Write a body into the note's file with reconciliation but no base check.
+///
+/// Named because its callers mean something specific: an accepted proposal is
+/// not based on a snapshot the caller read, so there is nothing to validate
+/// against — staleness is the review flow's problem, not the write's. `force`
+/// stays unreachable here; an automatic force would make the merge decorative.
 pub async fn write_body_to_file(
     engine: &Engine,
     root: &Path,
@@ -184,10 +186,26 @@ pub async fn write_body_to_file(
     note_id: &str,
     body: &str,
 ) -> Result<String, CommandError> {
-    write_body_reconciled(engine, root, account_id, note_id, body, false).await
+    write_body_reconciled(engine, root, account_id, note_id, body, false, None).await
 }
 
-/// As [`write_body_to_file`], but `force` overwrites whatever the file says.
+/// The body the index last recorded for a note, for callers comparing what the
+/// file says against what was indexed. Empty when the note has no head yet.
+pub(crate) async fn recorded_body(
+    engine: &Engine,
+    account_id: &str,
+    note_id: &str,
+) -> Result<String, CommandError> {
+    Ok(engine
+        .get_head_snapshot(account_id, note_id)
+        .await?
+        .map(|s| s.payload)
+        .unwrap_or_default())
+}
+
+/// As [`write_body_to_file`], but `force` overwrites whatever the file says,
+/// and `expected_base` — the snapshot id the caller's edit was made against —
+/// is validated before anything touches the disk.
 pub async fn write_body_reconciled(
     engine: &Engine,
     root: &Path,
@@ -195,19 +213,55 @@ pub async fn write_body_reconciled(
     note_id: &str,
     body: &str,
     force: bool,
+    expected_base: Option<&str>,
 ) -> Result<String, CommandError> {
     let path = note_path_for(engine, account_id, note_id).await?;
-
+    let head = engine.get_head_snapshot(account_id, note_id).await?;
     // What the index last recorded this note's body as, which is what both
     // changes were made against.
-    let base = engine
-        .get_head_snapshot(account_id, note_id)
-        .await?
-        .map(|s| s.ciphertext)
-        .unwrap_or_default();
+    let base = head.as_ref().map(|s| s.payload.clone()).unwrap_or_default();
 
-    // Read-modify-write, so frontmatter the app does not model survives.
-    let mut file = mondview_files::read_note(root, &path).unwrap_or_default();
+    // Refuse a stale base BEFORE the merge, and before the file is touched:
+    // writing first and failing second would leave the disk holding an edit
+    // the index then refuses, diverging until a rescan papers over it.
+    if !force {
+        if let Some(expected) = expected_base {
+            let stale = match &head {
+                Some(h) => h.snapshot_id != expected,
+                // No head at all cannot match a caller that edited against one.
+                None => !expected.is_empty(),
+            };
+            if stale {
+                return Err(CommandError::Conflict {
+                    message: "the note changed since this edit started".to_string(),
+                    details: serde_json::Value::Null,
+                });
+            }
+        }
+    }
+
+    // Read-modify-write, so frontmatter the app does not model survives. A
+    // file that has vanished under us is a conflict, not a blank page: saving
+    // must not quietly resurrect what the user deleted, so the decision is
+    // put to them (or `force` states it explicitly).
+    let mut file = match mondview_files::read_note(root, &path) {
+        Ok(file) => file,
+        Err(FileError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            if force {
+                NoteFile::default()
+            } else {
+                return Err(CommandError::Conflict {
+                    message: format!("{path} is gone on disk; rescan to reconcile the vault"),
+                    details: serde_json::Value::Null,
+                });
+            }
+        }
+        Err(e) => {
+            return Err(CommandError::invalid_input(format!(
+                "could not read the note: {e}"
+            )))
+        }
+    };
     let on_disk = file.body.clone();
 
     let resolved = if force || on_disk == base {
@@ -343,13 +397,7 @@ pub async fn create_note(
     let snapshot_id = new_snapshot_id();
     let body = input.body.clone().unwrap_or_default();
 
-    let desired = input
-        .path
-        .as_deref()
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .unwrap_or("Untitled");
-    let path = free_note_path(root, desired);
+    let path = choose_note_path(root, input.path.as_deref());
 
     let frontmatter = initial_frontmatter(&input.note_type, input.frontmatter.as_ref());
     let file = NoteFile {
@@ -372,7 +420,7 @@ pub async fn create_note(
                     // has something to be compared against. Omitted when empty,
                     // which the engine reads as a placeholder rather than as a
                     // seal that produced nothing.
-                    ciphertext: Some(body).filter(|b| !b.is_empty()),
+                    payload: Some(body).filter(|b| !b.is_empty()),
                     nonce: String::new(),
                     associated_data: String::new(),
                     op_count: 0,
@@ -400,6 +448,17 @@ pub async fn create_note(
     Ok(crate::commands::vault::NoteMetadata::from(&row))
 }
 
+/// Where a new note lands: the caller's path trimmed, or "Untitled", with a
+/// numeric suffix when something already occupies the name. One copy, because
+/// a composer-created note and an accepted proposal must collide the same way.
+fn choose_note_path(root: &Path, desired: Option<&str>) -> String {
+    let desired = desired
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .unwrap_or("Untitled");
+    free_note_path(root, desired)
+}
+
 /// Write a new body into the note's file, then record it in the index.
 pub async fn patch_body(
     engine: &Engine,
@@ -410,8 +469,16 @@ pub async fn patch_body(
     input: PatchBodyInput,
 ) -> Result<DecryptedSnapshot, CommandError> {
     require_unlocked(keys)?;
-    let written =
-        write_body_reconciled(engine, root, account_id, note_id, &input.body, input.force).await?;
+    let written = write_body_reconciled(
+        engine,
+        root,
+        account_id,
+        note_id,
+        &input.body,
+        input.force,
+        Some(&input.previous_snapshot_id),
+    )
+    .await?;
 
     let snapshot_id = new_snapshot_id();
     let row = engine
@@ -423,7 +490,7 @@ pub async fn patch_body(
                     snapshot_id,
                     // What is on disk now, which after a merge is not
                     // necessarily what the caller sent.
-                    ciphertext: written.clone(),
+                    payload: written.clone(),
                     nonce: String::new(),
                     associated_data: String::new(),
                     op_count: input.op_count,

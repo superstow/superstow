@@ -240,7 +240,7 @@ fn new_snapshot_row(note_id: &str, snapshot: MaterializedSnapshotInput, now: &st
     SnapshotRow {
         snapshot_id: snapshot.snapshot_id,
         note_id: note_id.to_string(),
-        ciphertext: snapshot.ciphertext,
+        payload: snapshot.payload,
         nonce: String::new(),
         associated_data: String::new(),
         op_count: 0,
@@ -364,7 +364,7 @@ mod tests {
                     note,
                     snapshot: MaterializedSnapshotInput {
                         snapshot_id: snapshot_id.clone(),
-                        ciphertext,
+                        payload: ciphertext,
                     },
                 },
                 |row| json!({ "type": "proposal.resolved", "proposal": { "proposal_id": row.proposal_id } }),
@@ -383,7 +383,7 @@ mod tests {
             "snapshot_id persisted verbatim"
         );
         let plaintext = decrypt_envelope(
-            &snap.ciphertext,
+            &snap.payload,
             &content_key,
             &ad_for_snapshot(&note_id, &snap.snapshot_id),
         )

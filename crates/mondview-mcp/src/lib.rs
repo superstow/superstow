@@ -69,6 +69,17 @@ impl McpRateLimiter {
 
 // ── state ─────────────────────────────────────────────────────────────────────
 
+/// Whether the note bodies this adapter reads and writes are sealed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadMode {
+    /// The relay deployment: snapshots hold ciphertext under the shared key,
+    /// so reads unwrap and writes seal.
+    Sealed,
+    /// The desktop loopback: snapshots hold plaintext, because the vault is
+    /// files on disk and sealing happens only on the way to the relay.
+    Plaintext,
+}
+
 #[derive(Clone)]
 pub struct McpState {
     pub embedding_worker: Option<Arc<mondview_embeddings::EmbeddingWorker>>,
@@ -79,6 +90,15 @@ pub struct McpState {
     /// same subscribers.
     pub engine: mondview_engine::Engine,
     rate_limiter: Arc<McpRateLimiter>,
+    /// Whether note bodies in the engine's snapshot store are sealed (the
+    /// relay: sealed under the shared key) or plaintext (the desktop loopback:
+    /// the vault is files on disk). Decides whether read tools unwrap and
+    /// write tools seal.
+    pub payloads: PayloadMode,
+    /// Where the markdown lives, when this adapter serves a local vault whose
+    /// snapshots are plaintext. A loopback auto-accept writes the file as well
+    /// as the index; the relay has no filesystem and holds `None`.
+    pub notes_root: Option<std::path::PathBuf>,
 }
 
 impl McpState {
@@ -101,6 +121,8 @@ impl McpState {
         Self {
             embedding_worker,
             engine,
+            payloads: PayloadMode::Sealed,
+            notes_root: None,
             rate_limiter: Arc::new(McpRateLimiter::new()),
         }
     }
@@ -117,9 +139,32 @@ impl McpState {
         engine: mondview_engine::Engine,
         embedding_worker: Option<Arc<mondview_embeddings::EmbeddingWorker>>,
     ) -> Self {
+        Self::with_mode(engine, None, embedding_worker, PayloadMode::Sealed)
+    }
+
+    /// A local engine whose snapshots hold plaintext bodies — the desktop
+    /// loopback, where sealing happens at the relay boundary and not before.
+    /// Reads skip the unwrap and writes skip the seal; everything else is
+    /// byte-for-byte the same router.
+    pub fn from_engine_local(
+        engine: mondview_engine::Engine,
+        notes_root: Option<std::path::PathBuf>,
+        embedding_worker: Option<Arc<mondview_embeddings::EmbeddingWorker>>,
+    ) -> Self {
+        Self::with_mode(engine, notes_root, embedding_worker, PayloadMode::Plaintext)
+    }
+
+    fn with_mode(
+        engine: mondview_engine::Engine,
+        notes_root: Option<std::path::PathBuf>,
+        embedding_worker: Option<Arc<mondview_embeddings::EmbeddingWorker>>,
+        payloads: PayloadMode,
+    ) -> Self {
         Self {
             embedding_worker,
             engine,
+            payloads,
+            notes_root,
             rate_limiter: Arc::new(McpRateLimiter::new()),
         }
     }
@@ -456,6 +501,8 @@ async fn dispatch(
                 pairing_id: &auth.pairing_id,
                 content_key: &auth.content_key,
                 embedding_worker: &state.embedding_worker,
+                payloads: state.payloads,
+                notes_root: state.notes_root.as_deref(),
             };
 
             let result = match name {
@@ -467,8 +514,14 @@ async fn dispatch(
                 "note_backlinks" => tools::note_backlinks(&agent, &args).await,
                 "note_related" => tools::note_related(&agent, &args).await,
                 "read_note" => {
-                    tools::read_note(&agent, &auth.content_key, &state.embedding_worker, &args)
-                        .await
+                    tools::read_note(
+                        &agent,
+                        &auth.content_key,
+                        &state.embedding_worker,
+                        state.payloads,
+                        &args,
+                    )
+                    .await
                 }
                 // Every propose tool takes the same four things, so they
                 // travel as one. Passed separately they were a clump that had

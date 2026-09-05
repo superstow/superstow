@@ -72,6 +72,15 @@ fn removals_are_plausible(missing: usize, total: usize) -> bool {
 }
 
 /// The note type a file declares, defaulting to the catch-all.
+/// Whether a file's frontmatter differs from what the index recorded. The
+/// type is part of the frontmatter (`type:` key), so it is covered by the same
+/// comparison.
+fn metadata_diverged(row: &mondview_db::notes::NoteRow, file: &mondview_files::NoteFile) -> bool {
+    let indexed: serde_json::Value =
+        serde_json::from_str(&row.frontmatter).unwrap_or(serde_json::json!({}));
+    indexed != serde_json::Value::Object(file.frontmatter.to_json())
+}
+
 fn declared_type(file: &mondview_files::NoteFile) -> String {
     file.frontmatter
         .get("type")
@@ -82,20 +91,6 @@ fn declared_type(file: &mondview_files::NoteFile) -> String {
 
 /// The op kind recorded for a change this app did not make.
 pub const EXTERNAL_OP: &str = "external_edit";
-
-/// What the index last recorded a note's body as. This is the base a change is
-/// measured against, and in phase 3 the base a merge is computed from.
-async fn recorded_body(
-    engine: &Engine,
-    account_id: &str,
-    note_id: &str,
-) -> Result<String, CommandError> {
-    Ok(engine
-        .get_head_snapshot(account_id, note_id)
-        .await?
-        .map(|s| s.ciphertext)
-        .unwrap_or_default())
-}
 
 /// Index a note that is on disk but not in the index.
 async fn index_new_note(
@@ -114,7 +109,7 @@ async fn index_new_note(
                     // What the file said when it was indexed. The file stays
                     // the source of truth; this is the record a later change
                     // gets compared against.
-                    ciphertext: Some(found.note.body.clone()).filter(|b| !b.is_empty()),
+                    payload: Some(found.note.body.clone()).filter(|b| !b.is_empty()),
                     nonce: String::new(),
                     associated_data: String::new(),
                     op_count: 0,
@@ -166,7 +161,7 @@ async fn record_external_change(
             NotePatchInput {
                 snapshot: PatchSnapshotInput {
                     snapshot_id: new_snapshot_id(),
-                    ciphertext: found.note.body.clone(),
+                    payload: found.note.body.clone(),
                     nonce: String::new(),
                     associated_data: String::new(),
                     op_count: previous.1,
@@ -201,10 +196,13 @@ pub async fn reconcile(
         .map(|n| (n.note_path.clone(), n))
         .collect();
 
-    let mut indexed: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    // Path -> the indexed row, so a present-in-both file can be compared on
+    // every field the index derives from the file, not just the body.
+    let mut indexed: std::collections::BTreeMap<String, mondview_db::notes::NoteRow> =
+        std::collections::BTreeMap::new();
     for row in engine.list_notes(account_id, false).await? {
-        if let Some(path) = row.path {
-            indexed.insert(path, row.note_id);
+        if let Some(path) = row.path.clone() {
+            indexed.insert(path, row);
         }
     }
 
@@ -223,7 +221,8 @@ pub async fn reconcile(
 
     // Notes present in both: unchanged, or changed outside the app.
     let mut missing: Vec<(String, String)> = Vec::new();
-    for (path, note_id) in &indexed {
+    for (path, row) in &indexed {
+        let note_id = &row.note_id;
         // The stamp wins over the path. A note that was renamed keeps its
         // identity even if its body changed in the same breath.
         let at = by_stamped_id
@@ -250,13 +249,43 @@ pub async fn reconcile(
         match on_disk.remove(&at) {
             Some(found) => {
                 let moved = &at != path;
-                if recorded_body(engine, account_id, note_id).await? == found.note.body {
-                    if !moved {
-                        report.known += 1;
-                    }
+                let body_changed =
+                    crate::commands::notes::recorded_body(engine, account_id, note_id).await?
+                        != found.note.body;
+                let meta_changed = metadata_diverged(row, &found.note);
+
+                if !moved && !body_changed && !meta_changed {
+                    report.known += 1;
                 } else {
-                    record_external_change(engine, account_id, note_id, &found).await?;
-                    report.changed += 1;
+                    if body_changed {
+                        // The body became an op marked external: the history
+                        // stays complete across an edit made in another app.
+                        record_external_change(engine, account_id, note_id, &found).await?;
+                    }
+                    if meta_changed || moved {
+                        // Frontmatter and type are not op-logged -- the app's
+                        // own metadata writes are not either -- but they are
+                        // derived from the file, so the index follows it here
+                        // rather than diverging silently.
+                        engine
+                            .patch_note_metadata(
+                                account_id,
+                                note_id,
+                                NoteMetadataPatchInput {
+                                    path: if moved { Some(Some(at.clone())) } else { None },
+                                    frontmatter: Some(serde_json::Value::Object(
+                                        found.note.frontmatter.to_json(),
+                                    )),
+                                    note_type: None,
+                                    structure: None,
+                                },
+                                None,
+                            )
+                            .await?;
+                    }
+                    if body_changed || meta_changed {
+                        report.changed += 1;
+                    }
                 }
             }
             None => missing.push((path.clone(), note_id.clone())),
@@ -268,13 +297,18 @@ pub async fn reconcile(
     // history attached instead of tombstoning one note and inventing another.
     let mut still_missing: Vec<(String, String)> = Vec::new();
     for (path, note_id) in missing {
-        let previous = recorded_body(engine, account_id, &note_id).await?;
-        let moved_to = on_disk
+        let previous = crate::commands::notes::recorded_body(engine, account_id, &note_id).await?;
+        // A body match only means "this file moved" when it is unambiguous.
+        // Two files with the same body, or a copy of the note, would let the
+        // first match steal the history from whichever note really moved.
+        let candidates: Vec<String> = on_disk
             .iter()
-            .find(|(_, found)| found.note.body == previous)
-            .map(|(p, _)| p.clone());
-        match moved_to {
-            Some(new_path) => {
+            .filter(|(_, found)| found.note.body == previous)
+            .map(|(p, _)| p.clone())
+            .collect();
+        match candidates.as_slice() {
+            [new_path] => {
+                let new_path = new_path.clone();
                 on_disk.remove(&new_path);
                 engine
                     .patch_note_metadata(
@@ -288,9 +322,8 @@ pub async fn reconcile(
                     )
                     .await?;
                 report.moved += 1;
-                let _ = path;
             }
-            None => still_missing.push((path, note_id)),
+            _ => still_missing.push((path, note_id)),
         }
     }
 
@@ -394,6 +427,66 @@ mod tests {
                 .0,
             "capture"
         );
+    }
+
+    /// An edit to frontmatter alone — a tag added in another editor — is still
+    /// an external change: the index derives frontmatter from the file, so it
+    /// follows it and reports the note as changed rather than silently
+    /// disagreeing with the disk.
+    #[tokio::test]
+    async fn a_frontmatter_only_edit_made_elsewhere_is_recorded() {
+        let (engine, account, dir) = fixture().await;
+        put(dir.path(), "a.md", "---\ntype: capture\n---\nbody\n");
+        reconcile(&engine, dir.path(), &account).await.unwrap();
+
+        put(
+            dir.path(),
+            "a.md",
+            "---\ntype: capture\ntags:\n  - edited-elsewhere\n---\nbody\n",
+        );
+        let report = reconcile(&engine, dir.path(), &account).await.unwrap();
+
+        assert_eq!(report.changed, 1, "{report:?}");
+        assert_eq!(report.known, 0, "{report:?}");
+        let row = &engine.list_notes(&account, false).await.unwrap()[0];
+        let fm: serde_json::Value = serde_json::from_str(&row.frontmatter).unwrap();
+        assert_eq!(fm["tags"], serde_json::json!(["edited-elsewhere"]));
+    }
+
+    /// Two files with identical bodies moving at once is ambiguous: neither
+    /// can be proven to be the other's rename, so neither steals the other's
+    /// history — both index as new notes and the missing ones are tombstoned.
+    #[tokio::test]
+    async fn an_ambiguous_move_does_not_adopt_the_wrong_history() {
+        let (engine, account, dir) = fixture().await;
+        put(dir.path(), "a.md", "---\ntype: capture\n---\nsame body\n");
+        put(dir.path(), "b.md", "---\ntype: capture\n---\nsame body\n");
+        reconcile(&engine, dir.path(), &account).await.unwrap();
+        let before = engine.list_notes(&account, false).await.unwrap();
+
+        // Both notes move AND both files are replaced by fresh copies with the
+        // same body — the content match alone cannot tell rename from copy.
+        std::fs::remove_file(dir.path().join("a.md")).unwrap();
+        std::fs::remove_file(dir.path().join("b.md")).unwrap();
+        put(dir.path(), "x.md", "---\ntype: capture\n---\nsame body\n");
+        put(dir.path(), "y.md", "---\ntype: capture\n---\nsame body\n");
+
+        let report = reconcile(&engine, dir.path(), &account).await.unwrap();
+
+        // The two old notes are gone (tombstoned) and two new notes exist;
+        // no note's history jumped to a file that did not earn it.
+        assert_eq!(report.moved, 0, "{report:?}");
+        assert_eq!(report.added, 2, "{report:?}");
+        let after = engine.list_notes(&account, false).await.unwrap();
+        assert_eq!(after.len(), before.len(), "{report:?}");
+        for note in &after {
+            assert!(
+                !before
+                    .iter()
+                    .any(|b| b.note_id == note.note_id && b.path != note.path),
+                "a note moved without proof: {note:?}"
+            );
+        }
     }
 
     /// Running twice must not double the vault.

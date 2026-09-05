@@ -148,7 +148,10 @@ pub struct Op {
 #[derive(Debug, Clone, Deserialize)]
 pub struct InitialSnapshot {
     pub snapshot_id: Option<String>,
-    pub ciphertext: String,
+    /// What the client hands over: sealed bytes from a sealing client,
+    /// plaintext from one that seals at the relay instead. The neutral name
+    /// is honest for both; the engine stores what it is handed.
+    pub payload: String,
     pub nonce: String,
     pub associated_data: String,
     pub op_count: i64,
@@ -179,7 +182,8 @@ pub struct NoteCreateRequest {
 #[derive(Debug, Clone, Deserialize)]
 pub struct PatchSnapshot {
     pub snapshot_id: String,
-    pub ciphertext: String,
+    /// See [`InitialSnapshot::payload`].
+    pub payload: String,
     pub nonce: String,
     pub associated_data: String,
     pub op_count: i64,
@@ -385,7 +389,8 @@ pub struct ProposalAcceptRequest {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SnapshotInput {
     pub snapshot_id: String,
-    pub ciphertext: String,
+    /// See [`InitialSnapshot::payload`].
+    pub payload: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

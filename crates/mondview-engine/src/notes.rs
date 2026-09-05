@@ -61,12 +61,12 @@ impl Engine {
         // empty string is a caller that tried to seal and produced nothing.
         if input
             .initial_snapshot
-            .ciphertext
+            .payload
             .as_ref()
             .is_some_and(String::is_empty)
         {
             return Err(EngineError::invalid_input(
-                "initial_snapshot.ciphertext must not be empty (omit it for a placeholder)",
+                "initial_snapshot.payload must not be empty (omit it for a placeholder)",
             ));
         }
 
@@ -113,11 +113,7 @@ impl Engine {
         let snapshot_row = SnapshotRow {
             snapshot_id,
             note_id: note_id.clone(),
-            ciphertext: input
-                .initial_snapshot
-                .ciphertext
-                .clone()
-                .unwrap_or_default(),
+            payload: input.initial_snapshot.payload.clone().unwrap_or_default(),
             nonce: input.initial_snapshot.nonce.clone(),
             associated_data: input.initial_snapshot.associated_data.clone(),
             op_count: input.initial_snapshot.op_count,
@@ -157,10 +153,8 @@ impl Engine {
                 "snapshot.snapshot_id is required",
             ));
         }
-        if input.snapshot.ciphertext.is_empty() {
-            return Err(EngineError::invalid_input(
-                "snapshot.ciphertext is required",
-            ));
+        if input.snapshot.payload.is_empty() {
+            return Err(EngineError::invalid_input("snapshot.payload is required"));
         }
         if input.previous_snapshot_id.is_empty() {
             return Err(EngineError::invalid_input(
@@ -200,7 +194,7 @@ impl Engine {
         let snapshot_row = SnapshotRow {
             snapshot_id: input.snapshot.snapshot_id.clone(),
             note_id: note_id.to_string(),
-            ciphertext: input.snapshot.ciphertext.clone(),
+            payload: input.snapshot.payload.clone(),
             nonce: input.snapshot.nonce.clone(),
             associated_data: input.snapshot.associated_data.clone(),
             op_count: input.snapshot.op_count,

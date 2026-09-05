@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use mondview_db::{
-    embeddings::EmbeddingRow, notes::NoteRow, proposals::ProposalRow, AccountStatus, NoteType,
-    ProposalStatus,
+    embeddings::EmbeddingRow, notes::NoteRow, proposals::ProposalRow, snapshots::SnapshotRow,
+    AccountStatus, NoteType, ProposalStatus,
 };
 use mondview_embeddings::EmbeddingWorker;
 use mondview_engine::agent::AgentView;
@@ -39,6 +39,13 @@ pub struct ProposeCtx<'a> {
     pub pairing_id: &'a str,
     pub content_key: &'a [u8; 32],
     pub embedding_worker: &'a Option<Arc<EmbeddingWorker>>,
+    /// Whether the materialised snapshot should be sealed (relay) or left as
+    /// plaintext (desktop loopback, where the vault is files on disk).
+    pub payloads: crate::PayloadMode,
+    /// Where the markdown lives on a local vault; `None` on the relay. A
+    /// loopback auto-accept writes the file as well as the index, because an
+    /// index row with no file is a note a rescan would tombstone.
+    pub notes_root: Option<&'a std::path::Path>,
 }
 
 /// What asking whether an agent may read a note came back with.
@@ -50,6 +57,25 @@ enum ScopeCheck {
     Allowed(Option<Box<NoteRow>>),
     /// Refused, as a named tool error ready to return unchanged.
     Refused(Value),
+}
+
+/// A snapshot's body as bytes, per the deployment's payload mode. Sealed
+/// snapshots unwrap under the pairing's key; plaintext snapshots ARE the body —
+/// the desktop vault is files on disk and seals only on the way to the relay.
+fn note_body_bytes(
+    snapshot: &SnapshotRow,
+    content_key: &[u8; 32],
+    payloads: crate::PayloadMode,
+    decrypt_err: &str,
+) -> Result<Vec<u8>, (i32, String)> {
+    match payloads {
+        crate::PayloadMode::Sealed => {
+            let ad = mondview_core::ad_for_snapshot(&snapshot.note_id, &snapshot.snapshot_id);
+            mondview_core::decrypt_envelope(&snapshot.payload, content_key, &ad)
+                .map_err(|_| (-32000, decrypt_err.to_string()))
+        }
+        crate::PayloadMode::Plaintext => Ok(snapshot.payload.clone().into_bytes()),
+    }
 }
 
 /// Ask whether this agent may read `note_id`, in the terms the tools answer in.
@@ -467,6 +493,7 @@ pub async fn read_note(
     agent: &AgentView<'_>,
     content_key: &[u8; 32],
     embedding_worker: &Option<Arc<EmbeddingWorker>>,
+    payloads: crate::PayloadMode,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
     let note_id = args
@@ -501,11 +528,9 @@ pub async fn read_note(
         .map_err(|_| (-32000, "database error".to_string()))?
         .ok_or_else(|| (-32000, "note snapshot not found".to_string()))?;
 
-    let ad = mondview_core::ad_for_snapshot(note_id, &snapshot.snapshot_id);
-    let plaintext_bytes = mondview_core::decrypt_envelope(&snapshot.ciphertext, content_key, &ad)
-        .map_err(|_| (-32000, "decryption failed".to_string()))?;
+    let body_bytes = note_body_bytes(&snapshot, content_key, payloads, "decryption failed")?;
 
-    let body = String::from_utf8(plaintext_bytes)
+    let body = String::from_utf8(body_bytes)
         .map_err(|_| (-32000, "content is not valid UTF-8".to_string()))?;
 
     let content = if let Some(sid) = section_id {
@@ -619,6 +644,8 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
         pairing_id,
         content_key,
         embedding_worker,
+        payloads,
+        notes_root,
     } = ctx;
     // Writes are not scoped by the agent view: an agent proposes *into* the
     // vault, and what it may write is decided explicitly below rather than by a
@@ -831,6 +858,8 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
             account_id,
             pairing_id,
             content_key,
+            *payloads,
+            *notes_root,
             &proposal_id,
             target_note_id.as_deref(),
             effective_path.as_deref(),
@@ -1099,11 +1128,14 @@ pub async fn propose_note_append(
         .await
         .map_err(db_err)?
         .ok_or((-32000, "note snapshot not found".to_string()))?;
-    let ad = mondview_core::ad_for_snapshot(note_id, &snapshot.snapshot_id);
-    let plaintext = mondview_core::decrypt_envelope(&snapshot.ciphertext, content_key, &ad)
-        .map_err(|_| (-32000, "could not decrypt note".to_string()))?;
+    let body_bytes = note_body_bytes(
+        &snapshot,
+        content_key,
+        ctx.payloads,
+        "could not decrypt note",
+    )?;
     let body =
-        String::from_utf8(plaintext).map_err(|_| (-32000, "note is not utf-8".to_string()))?;
+        String::from_utf8(body_bytes).map_err(|_| (-32000, "note is not utf-8".to_string()))?;
     let new_body = append_to_body(&body, section_heading, content);
 
     let mut a = json!({ "target_note_id": note_id, "body": new_body });
@@ -1177,6 +1209,8 @@ async fn auto_accept_proposal(
     account_id: &str,
     pairing_id: &str,
     content_key: &[u8; 32],
+    payloads: crate::PayloadMode,
+    notes_root: Option<&std::path::Path>,
     proposal_id: &str,
     target_note_id: Option<&str>,
     effective_path: Option<&str>,
@@ -1189,80 +1223,129 @@ async fn auto_accept_proposal(
     proposal_body_ciphertext: &str,
     now: &str,
 ) -> Result<Value, (i32, String)> {
-    // Seal the materialisation the engine will persist. The SAME plaintext is
-    // re-sealed under the committed AD (a fresh snapshot for a new note, plus a
-    // `replace_body` op for an edit) so the server never rests plaintext and the
-    // committed ciphertext decrypts cleanly on the client. MCP mints the ids and
-    // seals here; the engine persists them verbatim in one transaction.
-    let (commit, committed_note_id): (AutoAcceptCommit, String) = if let Some(note_id) =
-        target_note_id
-    {
-        let op_ad = mondview_core::ad_for_op_under_proposal(proposal_id);
-        let op_ciphertext = mondview_core::encrypt_envelope(body.as_bytes(), content_key, &op_ad)
-            .map_err(|_| (-32000, "encryption failed".to_string()))?;
-        // Materialise a fresh snapshot too, so reads reflect the accepted edit;
-        // same `now` as the op so undo (which deletes both by timestamp) reverts
-        // them together.
-        let snapshot_id = mondview_core::new_snapshot_id();
-        let snap_ad = mondview_core::ad_for_snapshot(note_id, &snapshot_id);
-        let snap_ciphertext =
-            mondview_core::encrypt_envelope(body.as_bytes(), content_key, &snap_ad)
-                .map_err(|_| (-32000, "encryption failed".to_string()))?;
-        let commit = AutoAcceptCommit::Edit {
-            note_id: note_id.to_string(),
-            // The accepted edit carries its agent provenance as immutable history.
-            ops: vec![OpInput {
-                kind: "replace_body".to_string(),
-                payload_ciphertext: op_ciphertext,
-                nonce: String::new(),
-                associated_data: String::new(),
-            }],
-            provenance: OwnedOpProvenance {
-                pairing_id: Some(pairing_id.to_string()),
-                model: prov.model.clone(),
-                prompt_hint: prov.prompt_hint.clone(),
-                session_id: prov.session_id.clone(),
-            },
-            snapshot: MaterializedSnapshotInput {
-                snapshot_id,
-                ciphertext: snap_ciphertext,
-            },
+    // Materialise what the engine will persist. On the relay the SAME plaintext
+    // is re-sealed under the committed AD (a fresh snapshot for a new note,
+    // plus a `replace_body` op for an edit) so the server never rests
+    // plaintext and the committed ciphertext decrypts cleanly on the client.
+    // On the desktop loopback the vault is files on disk: the payload stays
+    // plaintext, exactly as the user's own writes do. MCP mints the ids and
+    // (when sealing) seals here; the engine persists them verbatim in one
+    // transaction.
+    let (commit, committed_note_id): (AutoAcceptCommit, String) =
+        if let Some(note_id) = target_note_id {
+            let op_ciphertext = match payloads {
+                crate::PayloadMode::Sealed => {
+                    let op_ad = mondview_core::ad_for_op_under_proposal(proposal_id);
+                    mondview_core::encrypt_envelope(body.as_bytes(), content_key, &op_ad)
+                        .map_err(|_| (-32000, "encryption failed".to_string()))?
+                }
+                crate::PayloadMode::Plaintext => body.to_string(),
+            };
+            // Materialise a fresh snapshot too, so reads reflect the accepted edit;
+            // same `now` as the op so undo (which deletes both by timestamp) reverts
+            // them together.
+            let snapshot_id = mondview_core::new_snapshot_id();
+            let snap_ciphertext = match payloads {
+                crate::PayloadMode::Sealed => {
+                    let snap_ad = mondview_core::ad_for_snapshot(note_id, &snapshot_id);
+                    mondview_core::encrypt_envelope(body.as_bytes(), content_key, &snap_ad)
+                        .map_err(|_| (-32000, "encryption failed".to_string()))?
+                }
+                crate::PayloadMode::Plaintext => body.to_string(),
+            };
+            let commit = AutoAcceptCommit::Edit {
+                note_id: note_id.to_string(),
+                // The accepted edit carries its agent provenance as immutable history.
+                ops: vec![OpInput {
+                    kind: "replace_body".to_string(),
+                    payload_ciphertext: op_ciphertext,
+                    nonce: String::new(),
+                    associated_data: String::new(),
+                }],
+                provenance: OwnedOpProvenance {
+                    pairing_id: Some(pairing_id.to_string()),
+                    model: prov.model.clone(),
+                    prompt_hint: prov.prompt_hint.clone(),
+                    session_id: prov.session_id.clone(),
+                },
+                snapshot: MaterializedSnapshotInput {
+                    snapshot_id,
+                    payload: snap_ciphertext,
+                },
+            };
+            (commit, note_id.to_string())
+        } else {
+            let note_id = mondview_core::new_note_id();
+            let snapshot_id = mondview_core::new_snapshot_id();
+            let ciphertext = match payloads {
+                crate::PayloadMode::Sealed => {
+                    let snap_ad = mondview_core::ad_for_snapshot(&note_id, &snapshot_id);
+                    mondview_core::encrypt_envelope(body.as_bytes(), content_key, &snap_ad)
+                        .map_err(|_| (-32000, "encryption failed".to_string()))?
+                }
+                crate::PayloadMode::Plaintext => body.to_string(),
+            };
+            let note_row = NoteRow {
+                note_id: note_id.clone(),
+                account_id: account_id.to_string(),
+                note_type: new_note_type.clone(),
+                path: effective_path.map(str::to_string),
+                // Deferred: auto-accept does not yet materialise the proposed
+                // frontmatter onto the note (that lands with the schema-validation
+                // pass); the proposal row retains it.
+                frontmatter: "{}".to_string(),
+                structure: None,
+                created_at: now.to_string(),
+                updated_at: now.to_string(),
+                deleted_at: None,
+                // New notes have no op to carry provenance — record it on the note.
+                origin_pairing_id: Some(pairing_id.to_string()),
+                origin_model: prov.model.clone(),
+                origin_prompt_hint: prov.prompt_hint.clone(),
+                origin_session_id: prov.session_id.clone(),
+            };
+            let commit = AutoAcceptCommit::NewNote {
+                note: note_row,
+                snapshot: MaterializedSnapshotInput {
+                    snapshot_id,
+                    payload: ciphertext,
+                },
+            };
+            (commit, note_id)
         };
-        (commit, note_id.to_string())
-    } else {
-        let note_id = mondview_core::new_note_id();
-        let snapshot_id = mondview_core::new_snapshot_id();
-        let snap_ad = mondview_core::ad_for_snapshot(&note_id, &snapshot_id);
-        let ciphertext = mondview_core::encrypt_envelope(body.as_bytes(), content_key, &snap_ad)
-            .map_err(|_| (-32000, "encryption failed".to_string()))?;
-        let note_row = NoteRow {
-            note_id: note_id.clone(),
-            account_id: account_id.to_string(),
-            note_type: new_note_type.clone(),
-            path: effective_path.map(str::to_string),
-            // Deferred: auto-accept does not yet materialise the proposed
-            // frontmatter onto the note (that lands with the schema-validation
-            // pass); the proposal row retains it.
-            frontmatter: "{}".to_string(),
-            structure: None,
-            created_at: now.to_string(),
-            updated_at: now.to_string(),
-            deleted_at: None,
-            // New notes have no op to carry provenance — record it on the note.
-            origin_pairing_id: Some(pairing_id.to_string()),
-            origin_model: prov.model.clone(),
-            origin_prompt_hint: prov.prompt_hint.clone(),
-            origin_session_id: prov.session_id.clone(),
-        };
-        let commit = AutoAcceptCommit::NewNote {
-            note: note_row,
-            snapshot: MaterializedSnapshotInput {
-                snapshot_id,
-                ciphertext,
-            },
-        };
-        (commit, note_id)
-    };
+
+    // A local vault is files on disk: the index row alone is a note a rescan
+    // would tombstone, so the file is written here, before the engine commit —
+    // the desktop's own create path uses the same order (file first, then the
+    // index; a rescan heals either survivor). Frontmatter the app does not
+    // model is preserved on an edit by reading the file and replacing only its
+    // body.
+    if let Some(root) = notes_root {
+        match (payloads, target_note_id, effective_path) {
+            (crate::PayloadMode::Plaintext, Some(note_id), Some(path)) => {
+                let mut file = match mondview_files::read_note(root, path) {
+                    Ok(file) => file,
+                    Err(e) => {
+                        return Err((-32000, format!("could not read the note to edit: {e}")))
+                    }
+                };
+                file.body = body.to_string();
+                mondview_files::write_note(root, path, &file)
+                    .map_err(|e| (-32000, format!("could not write the note: {e}")))?;
+                let _ = note_id;
+            }
+            (crate::PayloadMode::Plaintext, None, Some(path)) => {
+                let mut file = mondview_files::NoteFile {
+                    frontmatter: mondview_files::Frontmatter::default(),
+                    body: body.to_string(),
+                };
+                file.stamp_id(&committed_note_id);
+                mondview_files::write_note(root, path, &file)
+                    .map_err(|e| (-32000, format!("could not write the note: {e}")))?;
+            }
+            _ => {}
+        }
+    }
 
     // Record the proposal as already-accepted for the History audit trail.
     let row = ProposalRow {
@@ -1484,6 +1567,8 @@ mod propose_tests {
             pairing_id: "pair-t",
             content_key: key,
             embedding_worker: &None,
+            payloads: crate::PayloadMode::Sealed,
+            notes_root: None,
         }
     }
 
