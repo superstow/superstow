@@ -1,0 +1,547 @@
+//! YAML frontmatter that survives a round trip unchanged.
+//!
+//! This is deliberately not a YAML library. A serde-backed parser reads a
+//! document into a map and writes it back out normalised: key order lost,
+//! quoting restyled, comments gone, block lists turned into flow lists. For a
+//! vault of files the user owns and opens in other editors, that is not a
+//! detail -- it is mondview rewriting notes it was only asked to read.
+//!
+//! So the model is line-oriented. Every line of the original block is kept
+//! verbatim, and only the lines belonging to a key that actually changed are
+//! re-rendered. A note mondview never edits comes back byte-identical, and a
+//! note where one field changed differs only in that field's lines.
+//!
+//! What is understood: `key: scalar` and `key:` followed by an indented `- `
+//! list, which is the shape frontmatter is written in. Anything else -- nested
+//! maps, multi-line scalars, comments, blank lines -- is preserved exactly but
+//! is not offered to the index. Preserving something is a stronger promise than
+//! understanding it, and the two are separable.
+
+use serde_json::{Map, Number, Value};
+
+/// One frontmatter key, or a run of lines that isn't one.
+#[derive(Debug, Clone, PartialEq)]
+enum Entry {
+    /// `key: value` on a single line.
+    Scalar {
+        key: String,
+        value: Value,
+        lines: Vec<String>,
+    },
+    /// `key:` followed by indented `- item` lines.
+    List {
+        key: String,
+        values: Vec<Value>,
+        lines: Vec<String>,
+    },
+    /// Comments, blank lines, nested maps, block scalars. Kept, not parsed.
+    /// A `key` is recorded where one is visible so that setting the same key
+    /// replaces the block rather than appending a duplicate.
+    Raw {
+        key: Option<String>,
+        lines: Vec<String>,
+    },
+}
+
+impl Entry {
+    fn key(&self) -> Option<&str> {
+        match self {
+            Entry::Scalar { key, .. } | Entry::List { key, .. } => Some(key),
+            Entry::Raw { key, .. } => key.as_deref(),
+        }
+    }
+
+    fn lines(&self) -> &[String] {
+        match self {
+            Entry::Scalar { lines, .. } | Entry::List { lines, .. } | Entry::Raw { lines, .. } => {
+                lines
+            }
+        }
+    }
+}
+
+/// An ordered, loss-preserving frontmatter block.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Frontmatter {
+    entries: Vec<Entry>,
+    /// True when the source had a `---` block at all, even an empty one. A file
+    /// with no frontmatter must not grow one just by being read and written.
+    present: bool,
+}
+
+impl Frontmatter {
+    /// Parse the lines between the opening and closing `---` markers.
+    fn parse_lines(lines: &[&str]) -> Vec<Entry> {
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut i = 0;
+        while i < lines.len() {
+            let line = lines[i];
+            if let Some((key, rest)) = split_key(line) {
+                if !rest.trim().is_empty() {
+                    entries.push(Entry::Scalar {
+                        key,
+                        value: parse_scalar(rest),
+                        lines: vec![line.to_string()],
+                    });
+                    i += 1;
+                    continue;
+                }
+                // A bare `key:`. What follows decides whether it is a list, a
+                // nested block, or an empty value.
+                let mut block: Vec<String> = vec![line.to_string()];
+                let mut j = i + 1;
+                let mut items: Vec<Value> = Vec::new();
+                let mut all_list_items = false;
+                while j < lines.len() && is_indented(lines[j]) {
+                    let trimmed = lines[j].trim_start();
+                    if let Some(item) = trimmed.strip_prefix("- ") {
+                        all_list_items = true;
+                        items.push(parse_scalar(item));
+                    } else if !trimmed.is_empty() {
+                        // An indented line that is not a list item: a nested
+                        // map or a block scalar. Keep the whole run verbatim.
+                        all_list_items = false;
+                        block.push(lines[j].to_string());
+                        j += 1;
+                        while j < lines.len() && is_indented(lines[j]) {
+                            block.push(lines[j].to_string());
+                            j += 1;
+                        }
+                        break;
+                    }
+                    block.push(lines[j].to_string());
+                    j += 1;
+                }
+                if all_list_items {
+                    entries.push(Entry::List {
+                        key,
+                        values: items,
+                        lines: block,
+                    });
+                } else if block.len() == 1 {
+                    entries.push(Entry::Scalar {
+                        key,
+                        value: Value::Null,
+                        lines: block,
+                    });
+                } else {
+                    entries.push(Entry::Raw {
+                        key: Some(key),
+                        lines: block,
+                    });
+                }
+                i = j;
+                continue;
+            }
+            entries.push(Entry::Raw {
+                key: None,
+                lines: vec![line.to_string()],
+            });
+            i += 1;
+        }
+        entries
+    }
+
+    /// The keys this block understands, as JSON. Preserved-but-unparsed blocks
+    /// are absent: they are on disk, they are simply not modelled.
+    pub fn to_json(&self) -> Map<String, Value> {
+        let mut out = Map::new();
+        for entry in &self.entries {
+            match entry {
+                Entry::Scalar { key, value, .. } => {
+                    out.insert(key.clone(), value.clone());
+                }
+                Entry::List { key, values, .. } => {
+                    out.insert(key.clone(), Value::Array(values.clone()));
+                }
+                Entry::Raw { .. } => {}
+            }
+        }
+        out
+    }
+
+    pub fn get(&self, key: &str) -> Option<Value> {
+        self.entries
+            .iter()
+            .find(|e| e.key() == Some(key))
+            .and_then(|e| match e {
+                Entry::Scalar { value, .. } => Some(value.clone()),
+                Entry::List { values, .. } => Some(Value::Array(values.clone())),
+                Entry::Raw { .. } => None,
+            })
+    }
+
+    /// Set a key, in place when it already exists so ordering is untouched.
+    pub fn set(&mut self, key: &str, value: Value) {
+        let entry = render_entry(key, &value);
+        match self.entries.iter().position(|e| e.key() == Some(key)) {
+            Some(at) => self.entries[at] = entry,
+            None => self.entries.push(entry),
+        }
+        self.present = true;
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        self.entries.retain(|e| e.key() != Some(key));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Replace the modelled keys with `next`, leaving everything the model does
+    /// not understand exactly where it was. Keys absent from `next` are
+    /// removed; keys present are set; unparsed blocks are never touched.
+    pub fn apply_json(&mut self, next: &Map<String, Value>) {
+        let current: Vec<String> = self
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Scalar { key, .. } | Entry::List { key, .. } => Some(key.clone()),
+                Entry::Raw { .. } => None,
+            })
+            .collect();
+        for key in current {
+            if !next.contains_key(&key) {
+                self.remove(&key);
+            }
+        }
+        for (key, value) in next {
+            if self.get(key).as_ref() != Some(value) {
+                self.set(key, value.clone());
+            }
+        }
+    }
+
+    /// Render the block, `---` markers included. Empty and never-present blocks
+    /// render as nothing at all.
+    pub fn render(&self) -> String {
+        if self.entries.is_empty() && !self.present {
+            return String::new();
+        }
+        let mut out = String::from("---\n");
+        for entry in &self.entries {
+            for line in entry.lines() {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out.push_str("---\n");
+        out
+    }
+}
+
+/// Split `key: rest`, rejecting indented lines and anything without a colon.
+fn split_key(line: &str) -> Option<(String, &str)> {
+    if line.starts_with(' ') || line.starts_with('\t') || line.starts_with('#') {
+        return None;
+    }
+    let colon = line.find(':')?;
+    let key = &line[..colon];
+    if key.is_empty()
+        || !key
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_-. ".contains(c))
+    {
+        return None;
+    }
+    Some((key.to_string(), &line[colon + 1..]))
+}
+
+fn is_indented(line: &str) -> bool {
+    line.starts_with(' ') || line.starts_with('\t') || line.trim().is_empty()
+}
+
+/// Read a scalar the way frontmatter is actually written. Anything ambiguous
+/// stays a string: guessing wrong turns a user's text into a number.
+fn parse_scalar(raw: &str) -> Value {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Value::Null;
+    }
+    if let Some(inner) = strip_quotes(text) {
+        return Value::String(inner);
+    }
+    match text {
+        "true" => return Value::Bool(true),
+        "false" => return Value::Bool(false),
+        "null" | "~" => return Value::Null,
+        _ => {}
+    }
+    if let Ok(n) = text.parse::<i64>() {
+        return Value::Number(n.into());
+    }
+    if let Ok(f) = text.parse::<f64>() {
+        if let Some(n) = Number::from_f64(f) {
+            return Value::Number(n);
+        }
+    }
+    Value::String(text.to_string())
+}
+
+fn strip_quotes(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    if bytes.len() >= 2 && bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"' {
+        return Some(
+            text[1..text.len() - 1]
+                .replace("\\\"", "\"")
+                .replace("\\\\", "\\"),
+        );
+    }
+    if bytes.len() >= 2 && bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\'' {
+        return Some(text[1..text.len() - 1].replace("''", "'"));
+    }
+    None
+}
+
+/// Quote only when leaving it bare would change what it means on the way back
+/// in. Over-quoting is safe but noisy, and noise in someone's file is the thing
+/// this module exists to avoid.
+fn render_scalar(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => {
+            if needs_quotes(s) {
+                format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+            } else {
+                s.clone()
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+fn needs_quotes(s: &str) -> bool {
+    if s.is_empty() {
+        return true;
+    }
+    if s.trim() != s {
+        return true;
+    }
+    // A wikilink opens with `[`, which YAML reads as a flow sequence.
+    if s.starts_with([
+        '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`',
+    ]) || s.starts_with("- ")
+    {
+        return true;
+    }
+    if s.contains(": ") || s.contains(" #") || s.contains('\n') || s.contains('\r') {
+        return true;
+    }
+    // Would come back as something other than a string.
+    matches!(s, "true" | "false" | "null" | "~")
+        || s.parse::<i64>().is_ok()
+        || s.parse::<f64>().is_ok()
+}
+
+fn render_entry(key: &str, value: &Value) -> Entry {
+    match value {
+        Value::Array(items) => {
+            let mut lines = vec![format!("{key}:")];
+            for item in items {
+                lines.push(format!("  - {}", render_scalar(item)));
+            }
+            Entry::List {
+                key: key.to_string(),
+                values: items.clone(),
+                lines,
+            }
+        }
+        Value::Null => Entry::Scalar {
+            key: key.to_string(),
+            value: Value::Null,
+            lines: vec![format!("{key}:")],
+        },
+        other => Entry::Scalar {
+            key: key.to_string(),
+            value: other.clone(),
+            lines: vec![format!("{key}: {}", render_scalar(other))],
+        },
+    }
+}
+
+/// Split a document into its frontmatter block and the body after it.
+pub fn split_document(text: &str) -> (Frontmatter, String) {
+    let without_bom = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let normalised = without_bom.replace("\r\n", "\n");
+    let mut lines = normalised.split('\n');
+    if lines.next().map(str::trim_end) != Some("---") {
+        return (Frontmatter::default(), without_bom.to_string());
+    }
+    let rest: Vec<&str> = lines.collect();
+    let close = rest.iter().position(|l| {
+        let t = l.trim_end();
+        t == "---" || t == "..."
+    });
+    let Some(close) = close else {
+        // An opening marker with no close is not frontmatter, it is content.
+        return (Frontmatter::default(), without_bom.to_string());
+    };
+    let entries = Frontmatter::parse_lines(&rest[..close]);
+    let body = rest[close + 1..].join("\n");
+    (
+        Frontmatter {
+            entries,
+            present: true,
+        },
+        body,
+    )
+}
+
+/// Join a block and a body back into a document.
+pub fn join_document(frontmatter: &Frontmatter, body: &str) -> String {
+    let head = frontmatter.render();
+    if head.is_empty() {
+        return body.to_string();
+    }
+    format!("{head}{body}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn round_trip(text: &str) -> String {
+        let (fm, body) = split_document(text);
+        join_document(&fm, &body)
+    }
+
+    /// The property the whole module exists for. A note mondview reads and
+    /// writes without being asked to change anything must come back identical:
+    /// anything less and opening a vault in mondview would rewrite it.
+    #[test]
+    fn an_untouched_document_round_trips_byte_for_byte() {
+        let cases = [
+            "no frontmatter at all, just a body\n",
+            "---\ntype: capture\n---\nBody here.\n",
+            "---\ntype: decision\nstatus: accepted\ntags:\n  - one\n  - two\n---\n# Heading\n\nText.\n",
+            // Comments and blank lines inside the block.
+            "---\n# a comment\n\ntype: capture\n\n# another\nstatus: open\n---\nBody\n",
+            // A nested map: understood by nobody here, preserved by everybody.
+            "---\ntype: reference\nplugin:\n  a: 1\n  b: [x, y]\n---\nBody\n",
+            // Quoting styles we must not restyle.
+            "---\ntitle: 'single quoted'\nother: \"double quoted\"\nbare: plain\n---\n",
+            "---\n---\nEmpty block, kept empty.\n",
+        ];
+        for case in cases {
+            assert_eq!(round_trip(case), case, "round trip changed:\n{case}");
+        }
+    }
+
+    /// A `---` that never closes is a horizontal rule in someone's note, not a
+    /// malformed frontmatter block, and must not be eaten.
+    #[test]
+    fn an_unclosed_marker_is_body_not_frontmatter() {
+        let text = "---\nthis never closes\n";
+        let (fm, body) = split_document(text);
+        assert!(fm.is_empty());
+        assert_eq!(body, text);
+    }
+
+    #[test]
+    fn a_body_only_document_does_not_grow_a_frontmatter_block() {
+        let (fm, body) = split_document("just text\n");
+        assert_eq!(join_document(&fm, &body), "just text\n");
+    }
+
+    #[test]
+    fn scalars_parse_to_the_types_the_index_expects() {
+        let (fm, _) = split_document(
+            "---\ns: hello\nq: \"quoted\"\nn: 42\nf: 1.5\nb: true\ne:\nw: \"[[Alpha]]\"\n---\n",
+        );
+        let json = fm.to_json();
+        assert_eq!(json["s"], json!("hello"));
+        assert_eq!(json["q"], json!("quoted"));
+        assert_eq!(json["n"], json!(42));
+        assert_eq!(json["f"], json!(1.5));
+        assert_eq!(json["b"], json!(true));
+        assert_eq!(json["e"], json!(null));
+        assert_eq!(json["w"], json!("[[Alpha]]"));
+    }
+
+    #[test]
+    fn a_list_parses_to_an_array() {
+        let (fm, _) = split_document("---\ntags:\n  - idea\n  - draft\n---\n");
+        assert_eq!(fm.to_json()["tags"], json!(["idea", "draft"]));
+    }
+
+    /// Editing one field must leave every other line exactly as it was,
+    /// including the ones this module cannot parse.
+    #[test]
+    fn setting_one_key_rewrites_only_that_key() {
+        let text = "---\n# keep me\ntype: capture\nstatus: open\nplugin:\n  nested: 1\n---\nBody\n";
+        let (mut fm, body) = split_document(text);
+        fm.set("status", json!("done"));
+        assert_eq!(
+            join_document(&fm, &body),
+            "---\n# keep me\ntype: capture\nstatus: done\nplugin:\n  nested: 1\n---\nBody\n"
+        );
+    }
+
+    #[test]
+    fn a_new_key_is_appended_and_existing_order_is_kept() {
+        let (mut fm, body) = split_document("---\nb: 2\na: 1\n---\n");
+        fm.set("c", json!(3));
+        assert_eq!(join_document(&fm, &body), "---\nb: 2\na: 1\nc: 3\n---\n");
+    }
+
+    /// A wikilink starts with `[`, which YAML reads as a flow sequence. Writing
+    /// one bare would come back as something else entirely.
+    #[test]
+    fn values_that_would_not_survive_bare_are_quoted() {
+        let mut fm = Frontmatter::default();
+        fm.set("project", json!("[\u{5b}Alpha]]"));
+        fm.set("number_like", json!("42"));
+        fm.set("bool_like", json!("true"));
+        fm.set("colonish", json!("a: b"));
+        fm.set("plain", json!("nothing special"));
+        let rendered = fm.render();
+        assert!(
+            rendered.contains("project: \"[\u{5b}Alpha]]\""),
+            "{rendered}"
+        );
+        assert!(rendered.contains("number_like: \"42\""), "{rendered}");
+        assert!(rendered.contains("bool_like: \"true\""), "{rendered}");
+        assert!(rendered.contains("colonish: \"a: b\""), "{rendered}");
+        assert!(rendered.contains("plain: nothing special"), "{rendered}");
+    }
+
+    /// Quoted-because-ambiguous values must read back as the strings they were.
+    #[test]
+    fn quoted_ambiguous_values_survive_a_second_pass() {
+        let mut fm = Frontmatter::default();
+        for (key, value) in [
+            ("a", json!("42")),
+            ("b", json!("true")),
+            ("c", json!("[\u{5b}X]]")),
+        ] {
+            fm.set(key, value);
+        }
+        let (again, _) = split_document(&format!("{}\n", fm.render()));
+        assert_eq!(again.to_json()["a"], json!("42"));
+        assert_eq!(again.to_json()["b"], json!("true"));
+        assert_eq!(again.to_json()["c"], json!("[\u{5b}X]]"));
+    }
+
+    #[test]
+    fn apply_json_drops_keys_that_are_gone_and_keeps_what_it_cannot_parse() {
+        let text = "---\ntype: capture\nstatus: open\nplugin:\n  nested: 1\n---\nBody\n";
+        let (mut fm, body) = split_document(text);
+        let mut next = serde_json::Map::new();
+        next.insert("type".into(), json!("capture"));
+        fm.apply_json(&next);
+        let out = join_document(&fm, &body);
+        assert!(!out.contains("status"), "{out}");
+        assert!(out.contains("plugin:\n  nested: 1"), "{out}");
+    }
+
+    #[test]
+    fn removing_the_last_key_leaves_an_empty_block_not_a_broken_one() {
+        let (mut fm, body) = split_document("---\ntype: capture\n---\nBody\n");
+        fm.remove("type");
+        assert_eq!(join_document(&fm, &body), "---\n---\nBody\n");
+    }
+}

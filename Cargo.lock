@@ -3071,6 +3071,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mondview-files"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "mondview-mcp"
 version = "0.0.0"
 dependencies = [
