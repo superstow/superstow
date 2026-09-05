@@ -4,14 +4,11 @@ import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type WorkspaceUi, WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { ComposingPanel } from "@/components/composing/ComposingPanel";
-import { api } from "@/lib/api/client";
-import { install } from "@/lib/api/mock/install";
-import { adForSnapshot, encryptEnvelope } from "@/lib/crypto";
-import { bodyToJson, emptyComposerBody } from "@/lib/editor/composer-serialise";
 import { _resetNotesStoreForTests, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { unlockForTest } from "../../../support/unlock";
+import { install, store } from "../../../support/fake-engine";
+import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 /** A workspace-ui stub with the right pane open + a real mount node, so the
  *  Composer pane (portaled into the shell's right drawer) renders. */
@@ -46,29 +43,20 @@ function renderAt(path: string, component: () => JSX.Element) {
 }
 
 async function freshComposer(): Promise<string> {
-  const created = await api.notes.create({
-    type: "composer",
-    initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
-    initial_ops: [],
-  });
+  const created = await transport.notes.createNote({ type: "composer", body: null });
   return created.note_id;
 }
 
-const CONTENT_KEY = new Uint8Array(32).fill(0x42);
-const originalFetch = globalThis.fetch;
-
 beforeEach(async () => {
-  (globalThis as { window?: object }).window ??= {};
-  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   sessionStore.signOut();
-  await install();
+  install();
   _resetNotesStoreForTests();
-  unlockForTest(CONTENT_KEY);
+  await unlockForTest();
 });
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
   sessionStore.signOut();
+  lockForTest();
 });
 
 describe("ComposingPanel", () => {
@@ -85,14 +73,14 @@ describe("ComposingPanel", () => {
 
   it("applies a per-composer context_window to the token budget readout", async () => {
     const id = await freshComposer();
-    await api.notes.updateMetadata(id, { frontmatter: { context_window: 128000 } });
+    await transport.notes.updateMetadata(id, { frontmatter: { context_window: 128000 } });
     renderAt(`/composing/${id}`, () => <ComposingPanel noteId={id} />);
     await waitFor(() => expect(screen.getByText(/of 128K/)).toBeInTheDocument(), { timeout: 3000 });
   });
 
   it("reflects the frontmatter wrapper format in the toolbar and persists a toggle", async () => {
     const id = await freshComposer();
-    await api.notes.updateMetadata(id, { frontmatter: { wrapper_format: "markdown" } });
+    await transport.notes.updateMetadata(id, { frontmatter: { wrapper_format: "markdown" } });
     const patchSpy = vi.spyOn(transport.notes, "updateMetadata");
     renderAt(`/composing/${id}`, () => <ComposingPanel noteId={id} />);
 
@@ -147,7 +135,9 @@ describe("ComposingPanel", () => {
 
   it("reads target_model from frontmatter into the right pane", async () => {
     const id = await freshComposer();
-    await api.notes.updateMetadata(id, { frontmatter: { target_model: "Claude Sonnet 4.6" } });
+    await transport.notes.updateMetadata(id, {
+      frontmatter: { target_model: "Claude Sonnet 4.6" },
+    });
     renderAt(`/composing/${id}`, () => <ComposingPanel noteId={id} />);
     await waitFor(
       () =>
@@ -198,30 +188,16 @@ describe("ComposingPanel", () => {
     expect(screen.getByTestId("composer-instructions-surface")).toBeInTheDocument();
   });
 
-  it("shows the unreadable state when the snapshot body fails to decrypt", async () => {
-    // Seal a body that is VALID once decrypted, under a key that provably
-    // differs from the live one. If the plaintext were reachable the composer
-    // would render normally, so reaching the unreadable state can only mean
-    // decryption failed — this must not be able to pass via the parse path.
-    const wrongKey = new Uint8Array(32).fill(0x99);
-    expect(wrongKey).not.toEqual(CONTENT_KEY);
+  it("shows the unreadable state when the stored body is not a composer body", async () => {
+    // desktop wire: note bodies are plaintext, so the old wrong-key path no
+    // longer exists in the webview. The unreadable state is still reachable
+    // through the other half of the component's guard: a stored body that
+    // isn't a serialised composer document (an older build, a foreign tool,
+    // a hand-edited file).
     const id = await freshComposer();
-    const current = await api.notes.get(id);
-    const newSnapshotId = crypto.randomUUID();
-    const ad = adForSnapshot(id, newSnapshotId);
-    const valid = new TextEncoder().encode(bodyToJson(emptyComposerBody()));
-    const ciphertext = encryptEnvelope(valid, wrongKey, ad);
-    await api.notes.patch(id, {
-      snapshot: {
-        snapshot_id: newSnapshotId,
-        ciphertext,
-        nonce: "",
-        associated_data: "",
-        op_count: current.op_count + 1,
-      },
-      ops: [],
-      previous_snapshot_id: current.snapshot_id,
-    });
+    const note = store.notes.get(id);
+    if (!note) throw new Error("composer was not created");
+    note.body = "# just markdown, not a composer document";
 
     renderAt(`/composing/${id}`, () => <ComposingPanel noteId={id} />);
     await waitFor(
@@ -232,7 +208,7 @@ describe("ComposingPanel", () => {
 
   it("renders the trashed card (not the surface) for a soft-deleted composer", async () => {
     const id = await freshComposer();
-    await api.notes.delete(id);
+    await transport.notes.delete(id);
     renderAt(`/composing/${id}`, () => <ComposingPanel noteId={id} />);
     await waitFor(() => expect(screen.getByTestId("trashed-composer-card")).toBeInTheDocument(), {
       timeout: 3000,
@@ -242,7 +218,7 @@ describe("ComposingPanel", () => {
 
   it("uses the trailing path segment as the composer title when path is set", async () => {
     const id = await freshComposer();
-    await api.notes.updateMetadata(id, { path: "composers/code-review" });
+    await transport.notes.updateMetadata(id, { path: "composers/code-review" });
     renderAt(`/composing/${id}`, () => <ComposingPanel noteId={id} />);
     await waitFor(
       () =>

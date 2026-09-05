@@ -41,8 +41,8 @@ describe("WorkspaceShell lock guard", () => {
     expect(screen.queryByText("WORKSPACE CONTENT")).toBeNull();
   });
 
-  it("renders the workspace when the content key is present", () => {
-    unlockForTest(new Uint8Array(32));
+  it("renders the workspace when unlocked", async () => {
+    await unlockForTest();
     const { history } = renderAt("/welcome", () => (
       <WorkspaceShell>
         <div>WORKSPACE CONTENT</div>

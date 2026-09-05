@@ -8,8 +8,8 @@
  * only ever see the `Realtime` interface, are unchanged.
  */
 
-import { subscribe as mockSubscribe } from "@/lib/api/mock/ws";
 import { clientIdStore } from "@/lib/client-id";
+import { subscribe as mockSubscribe } from "./bus";
 import { tauriBackend } from "./tauri";
 import type { Realtime, RealtimeBackend } from "./types";
 

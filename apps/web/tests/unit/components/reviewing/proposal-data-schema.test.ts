@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   attachSchema,
   projectProposals,
@@ -7,9 +7,34 @@ import {
 import type { Proposal } from "@/lib/api/types";
 import type { SchemaResolver } from "@/lib/notes/frontmatter-validate";
 import { buildRegistry } from "@/lib/notes/registry";
+import { install, nowIso, store } from "../../../support/fake-engine";
+import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 const registry = buildRegistry([]);
 const resolver: SchemaResolver = { schemaFor: (t) => registry.types.get(t) ?? null };
+
+// `projectProposals` resolves each body over IPC (transport.proposals.readBody),
+// so the fake engine applies even in this pure-data suite: the command needs an
+// unlocked vault and a store row for every proposal id under test ("p").
+beforeEach(async () => {
+  install();
+  store.proposals.set("p", {
+    proposal_id: "p",
+    target_note_id: null,
+    pairing_id: "pair",
+    body: "",
+    status: "pending",
+    created_at: nowIso(),
+    resolved_at: null,
+    resolution_reason_ciphertext: null,
+    auto_accepted: false,
+  });
+  await unlockForTest();
+});
+
+afterEach(() => {
+  lockForTest();
+});
 
 function prop(over: Partial<Proposal>): Proposal {
   return {

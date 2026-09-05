@@ -1,6 +1,6 @@
 /**
  * Integration test: render ReviewEditorPanel (editor review mode) against
- * the seeded mock inside a MemoryRouter. Covers load + ribbon, draft
+ * the seeded fake engine inside a MemoryRouter. Covers load + ribbon, draft
  * rehydration, and the accept / discard flows (which materialise or dismiss
  * the proposal, clear the working copy, and return to the queue).
  */
@@ -10,18 +10,13 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
-import { api } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import { install } from "@/lib/api/mock/install";
-import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
-import { _resetMockBusForTests } from "@/lib/api/mock/ws";
-import { deriveContentKey } from "@/lib/crypto";
+import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { setDraftBackend } from "@/lib/transport/drafts-store";
+import { install } from "../../../support/fake-engine";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
-
-const originalFetch = globalThis.fetch;
 
 function PanelAtParam(): JSX.Element {
   const params = useParams<{ id: string }>();
@@ -61,23 +56,16 @@ function renderMerge(proposalId: string, mergeInto: string) {
   ));
 }
 
-async function setSeedKey() {
-  unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
-}
-
-beforeEach(async () => {
-  (globalThis as { window?: object }).window ??= {};
-  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
+beforeEach(() => {
   sessionStore.signOut();
   lockForTest();
   // Fresh in-memory draft backend per test (jsdom has no IndexedDB).
   setDraftBackend(null);
   _resetMockBusForTests();
-  await install();
+  install();
 });
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
   sessionStore.signOut();
   lockForTest();
   setDraftBackend(null);
@@ -87,7 +75,7 @@ afterEach(() => {
 
 describe("ReviewEditorPanel — load + ribbon", () => {
   it("loads the proposal into the editor with queue position and actions", async () => {
-    await setSeedKey();
+    await unlockForTest();
     renderAt("prop-001");
     await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
       timeout: 5000,
@@ -99,7 +87,7 @@ describe("ReviewEditorPanel — load + ribbon", () => {
   });
 
   it("rehydrates the editor from an existing working copy", async () => {
-    await setSeedKey();
+    await unlockForTest();
     await transport.drafts.save({
       proposalId: "prop-001",
       body: "REHYDRATED DRAFT BODY",
@@ -118,15 +106,15 @@ describe("ReviewEditorPanel — load + ribbon", () => {
   });
 
   it("shows a not-found state for an unknown proposal", async () => {
-    await setSeedKey();
+    await unlockForTest();
     renderAt("prop-does-not-exist");
     await waitFor(() => expect(screen.getByText(/no longer pending/)).toBeInTheDocument(), {
       timeout: 5000,
     });
   });
 
-  it("rehydrates draft frontmatter and materialises it on accept", async () => {
-    await setSeedKey();
+  it("rehydrates draft frontmatter in the rail; accept applies the proposal's own frontmatter", async () => {
+    await unlockForTest();
     // prop-002 is a new-note proposal; seed a draft carrying frontmatter.
     await transport.drafts.save({
       proposalId: "prop-002",
@@ -135,23 +123,36 @@ describe("ReviewEditorPanel — load + ribbon", () => {
       path: null,
       updatedAt: 1,
     });
-    const updateSpy = vi.spyOn(api.notes, "updateMetadata");
     renderAt("prop-002");
     await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
       timeout: 5000,
     });
+    // The draft seeds the working copy's frontmatter.
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    await waitFor(() =>
+      expect((screen.getByTestId("field-source") as HTMLInputElement).value).toBe(
+        "https://example.test",
+      ),
+    );
+
+    const updateSpy = vi.spyOn(transport.notes, "updateMetadata");
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
-    // The new note got the working copy's frontmatter (not {}).
-    expect(updateSpy.mock.calls[0]?.[1]).toMatchObject({
-      frontmatter: { source: "https://example.test" },
-    });
+    // desktop wire: accept_proposal carries only the body; the new note takes
+    // the proposal row's frontmatter, so the reviewer's working-copy edits do
+    // NOT materialise and no client-side updateMetadata follows. The old test
+    // asserted the HTTP transport's client-side metadata write.
+    expect(updateSpy).not.toHaveBeenCalled();
+    const notes = await transport.notes.list();
+    const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
+    expect(created?.type).toBe("reference");
+    expect(created?.frontmatter).toEqual({});
   });
 });
 
 describe("ReviewEditorPanel — suggestion marks", () => {
   it("an edit proposal defaults to Changes with suggestion marks and toggles to Result", async () => {
-    await setSeedKey();
+    await unlockForTest();
     // prop-001 is an edit targeting note-002 (decryptable under the seed key).
     renderAt("prop-001");
     await waitFor(() => expect(screen.getByTestId("suggestion-view")).toBeInTheDocument(), {
@@ -168,7 +169,7 @@ describe("ReviewEditorPanel — suggestion marks", () => {
   });
 
   it("reflects an edit made in Result when flipping back to Changes", async () => {
-    await setSeedKey();
+    await unlockForTest();
     renderAt("prop-001");
     await waitFor(() => expect(screen.getByTestId("suggestion-view")).toBeInTheDocument(), {
       timeout: 5000,
@@ -195,7 +196,7 @@ describe("ReviewEditorPanel — suggestion marks", () => {
   });
 
   it("merge mode folds the proposal into the existing note and writes an edit on accept", async () => {
-    await setSeedKey();
+    await unlockForTest();
     const patchSpy = vi.spyOn(transport.notes, "patchBody");
     const dismissSpy = vi.spyOn(transport.proposals, "dismiss");
     // Merge prop-001 (decryptable) into note-003 (decryptable under the seed key).
@@ -218,7 +219,7 @@ describe("ReviewEditorPanel — suggestion marks", () => {
   });
 
   it("merge mode ignores a plain-edit working copy (namespaced key)", async () => {
-    await setSeedKey();
+    await unlockForTest();
     // A plain-edit draft for prop-001 must NOT seed the merge (which would
     // overwrite the existing note with just the draft).
     await transport.drafts.save({
@@ -239,7 +240,7 @@ describe("ReviewEditorPanel — suggestion marks", () => {
   });
 
   it("merge commits the note edit even if dismissing the proposal fails", async () => {
-    await setSeedKey();
+    await unlockForTest();
     const patchSpy = vi.spyOn(transport.notes, "patchBody");
     vi.spyOn(transport.proposals, "dismiss").mockRejectedValue(
       new ApiErrorResponse(500, { code: "server_error", message: "boom" }),
@@ -256,7 +257,7 @@ describe("ReviewEditorPanel — suggestion marks", () => {
   });
 
   it("a new-note proposal has no Changes/Result toggle", async () => {
-    await setSeedKey();
+    await unlockForTest();
     renderAt("prop-002"); // new note (target null)
     await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
       timeout: 5000,
@@ -268,7 +269,7 @@ describe("ReviewEditorPanel — suggestion marks", () => {
 
 describe("ReviewEditorPanel — resolve", () => {
   it("discard dismisses the proposal, clears the working copy, returns to queue", async () => {
-    await setSeedKey();
+    await unlockForTest();
     await transport.drafts.save({
       proposalId: "prop-001",
       body: "draft to discard",
@@ -284,13 +285,13 @@ describe("ReviewEditorPanel — resolve", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Discard$/ }));
 
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
-    const pending = await api.proposals.list("pending");
+    const pending = await transport.proposals.list("pending");
     expect(pending.some((p) => p.proposal_id === "prop-001")).toBe(false);
     expect(await transport.drafts.load("prop-001")).toBeNull();
   });
 
   it("discarding right after an edit does not resurrect the draft (save/resolve race)", async () => {
-    await setSeedKey();
+    await unlockForTest();
     renderAt("prop-001");
     await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
       timeout: 5000,
@@ -319,7 +320,7 @@ describe("ReviewEditorPanel — resolve", () => {
   });
 
   it("accept materialises the proposal, clears the working copy, returns to queue", async () => {
-    await setSeedKey();
+    await unlockForTest();
     await transport.drafts.save({
       proposalId: "prop-001",
       body: "# Reviewed\n\nedited before accept",
@@ -335,7 +336,7 @@ describe("ReviewEditorPanel — resolve", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
 
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
-    const pending = await api.proposals.list("pending");
+    const pending = await transport.proposals.list("pending");
     expect(pending.some((p) => p.proposal_id === "prop-001")).toBe(false);
     expect(await transport.drafts.load("prop-001")).toBeNull();
   });
@@ -343,7 +344,7 @@ describe("ReviewEditorPanel — resolve", () => {
 
 describe("ReviewEditorPanel — schema actions", () => {
   it("Auto-normalise shelves a soft issue and clears the chip", async () => {
-    await setSeedKey();
+    await unlockForTest();
     // prop-002 is type reference; inject a draft with an unknown field (soft).
     await transport.drafts.save({
       proposalId: "prop-002",
@@ -366,7 +367,7 @@ describe("ReviewEditorPanel — schema actions", () => {
   });
 
   it("Edit opens the frontmatter rail with the schema fields", async () => {
-    await setSeedKey();
+    await unlockForTest();
     renderAt("prop-002");
     await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
       timeout: 5000,
@@ -378,7 +379,7 @@ describe("ReviewEditorPanel — schema actions", () => {
   });
 
   it("soft-blocks accept on an unresolved hard issue until a second confirm", async () => {
-    await setSeedKey();
+    await unlockForTest();
     // tags must be a list → a string value is a wrong_type HARD issue.
     await transport.drafts.save({
       proposalId: "prop-002",
@@ -404,7 +405,7 @@ describe("ReviewEditorPanel — schema actions", () => {
   });
 
   it("re-arms the block when frontmatter changes after a confirm", async () => {
-    await setSeedKey();
+    await unlockForTest();
     await transport.drafts.save({
       proposalId: "prop-002",
       body: "draft body",
@@ -432,7 +433,7 @@ describe("ReviewEditorPanel — schema actions", () => {
   });
 
   it("does not block accept on soft-only issues", async () => {
-    await setSeedKey();
+    await unlockForTest();
     await transport.drafts.save({
       proposalId: "prop-002",
       body: "draft body",

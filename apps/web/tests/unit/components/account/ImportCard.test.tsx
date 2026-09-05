@@ -32,7 +32,7 @@ beforeEach(async () => {
   // The card refuses to import into a locked vault, and says so instead of
   // showing a preview. Without this the assertions below pass vacuously
   // against a "your notes are locked" screen.
-  unlockForTest(new Uint8Array(32).fill(7));
+  await unlockForTest();
 });
 
 afterEach(() => {

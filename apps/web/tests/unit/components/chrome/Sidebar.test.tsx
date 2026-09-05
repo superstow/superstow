@@ -11,11 +11,10 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
-import { api } from "@/lib/api/client";
-import { install } from "@/lib/api/mock/install";
-import { store } from "@/lib/api/mock/store";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
+import { install, store } from "../../../support/fake-engine";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 function renderAt(path: string, component: () => JSX.Element) {
@@ -29,19 +28,14 @@ function renderAt(path: string, component: () => JSX.Element) {
   return { ...result, history };
 }
 
-const originalFetch = globalThis.fetch;
-
 beforeEach(async () => {
-  (globalThis as { window?: object }).window ??= {};
-  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   sessionStore.signOut();
-  unlockForTest(new Uint8Array(32).fill(0xaa));
-  await install();
+  install();
   _resetNotesStoreForTests();
+  await unlockForTest();
 });
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
   sessionStore.signOut();
   lockForTest();
 });
@@ -148,7 +142,7 @@ describe("Sidebar", () => {
   it("converts a note to a composer from the row menu without losing frontmatter", async () => {
     // mock-layer is a decision with frontmatter; converting it to a composer
     // must persist the type change and preserve its fields (no data loss).
-    const before = (await api.notes.list()).find((n) => n.note_id === "note-002");
+    const before = (await transport.notes.list()).find((n) => n.note_id === "note-002");
     const beforeFm = before?.frontmatter ?? {};
     expect(Object.keys(beforeFm).length).toBeGreaterThan(0);
 
@@ -160,7 +154,7 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /Convert to composer/i }));
 
     await waitFor(() => expect(history.get()).toBe("/composing/note-002"), { timeout: 3000 });
-    const after = (await api.notes.list()).find((n) => n.note_id === "note-002");
+    const after = (await transport.notes.list()).find((n) => n.note_id === "note-002");
     expect(after?.type).toBe("composer");
     // Every original field survives (composer has no schema → nothing parked,
     // but nothing dropped either).
@@ -226,17 +220,13 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "New composer" }));
 
     await waitFor(() => expect(history.get()).toMatch(/^\/composing\//), { timeout: 3000 });
-    const all = await api.notes.list();
+    const all = await transport.notes.list();
     expect(all.find((n) => n.type === "composer")).toBeDefined();
   });
 
   it("renders a composer inline in the tree and navigates it to /composing/[id]", async () => {
-    const created = await api.notes.create({
-      type: "composer",
-      initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
-      initial_ops: [],
-    });
-    await api.notes.updateMetadata(created.note_id, { path: "composers/my-prompt" });
+    const created = await transport.notes.createNote({ type: "composer", body: null });
+    await transport.notes.updateMetadata(created.note_id, { path: "composers/my-prompt" });
     const { history } = renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("my-prompt")).toBeInTheDocument(), {
       timeout: 3000,
@@ -246,12 +236,8 @@ describe("Sidebar", () => {
   });
 
   it("active-row highlighting works for a composer on the composing route", async () => {
-    const created = await api.notes.create({
-      type: "composer",
-      initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
-      initial_ops: [],
-    });
-    await api.notes.updateMetadata(created.note_id, { path: "composers/active-one" });
+    const created = await transport.notes.createNote({ type: "composer", body: null });
+    await transport.notes.updateMetadata(created.note_id, { path: "composers/active-one" });
     renderAt(`/composing/${created.note_id}`, () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("active-one")).toBeInTheDocument(), {
       timeout: 3000,
@@ -279,14 +265,14 @@ describe("Sidebar", () => {
     // Restore → it leaves the bin and the note is live again.
     fireEvent.click(screen.getByRole("button", { name: /Restore mock-layer/i }));
     await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull(), { timeout: 3000 });
-    const after = (await api.notes.list()).find((x) => x.note_id === "note-002");
+    const after = (await transport.notes.list()).find((x) => x.note_id === "note-002");
     expect(after?.deleted_at ?? null).toBeNull();
   });
 
   it("restoring a note from a trashed folder unfiles it (no folder resurrection)", async () => {
     // note-002 is decisions/mock-layer. Delete the whole "decisions" folder:
     // trashes the folder marker and cascades mock-layer to the bin.
-    await api.folders.dirs.delete("decisions");
+    await transport.folders.dirs.delete("decisions");
 
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByTestId("trash-toggle")).toBeInTheDocument(), {
@@ -299,12 +285,12 @@ describe("Sidebar", () => {
     // resurrect "decisions" — the note returns to Unfiled, keeping its name.
     fireEvent.click(screen.getByRole("button", { name: /Restore mock-layer/i }));
     await waitFor(async () => {
-      const n = (await api.notes.list()).find((x) => x.note_id === "note-002");
+      const n = (await transport.notes.list()).find((x) => x.note_id === "note-002");
       expect(n?.deleted_at ?? null).toBeNull();
       expect(n?.path).toBe("mock-layer");
     });
     // The deleted folder stays trashed (not pulled back into the live tree).
-    const folders = await api.folders.dirs.list({ include_deleted: true });
+    const folders = await transport.folders.dirs.list({ include_deleted: true });
     expect(folders.find((f) => f.folder_path === "decisions")?.deleted_at).toBeTruthy();
   });
 
@@ -328,7 +314,7 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "New note" }));
     await waitFor(
       async () => {
-        const all = await api.notes.list();
+        const all = await transport.notes.list();
         const created = all.find((n) => n.path?.startsWith("decisions/") && n.type === "capture");
         expect(created).toBeDefined();
       },
@@ -339,7 +325,7 @@ describe("Sidebar", () => {
   it("'Trust this folder' from the folder menu persists via the settings API", async () => {
     // Trust has a prerequisite now: an agent that cannot read a folder cannot
     // propose into it, so auto-accept there could never fire.
-    await api.folders.settings.setAgentReadable("decisions", true);
+    await transport.folders.settings.setAgentReadable("decisions", true);
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
       timeout: 3000,
@@ -350,7 +336,7 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Trust this folder" }));
 
     await waitFor(async () =>
-      expect(await api.folders.settings.list()).toEqual([
+      expect(await transport.folders.settings.list()).toEqual([
         { folder_path: "decisions", auto_accept: true, agent_readable: true },
       ]),
     );
@@ -387,7 +373,7 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Share with agents" }));
 
     await waitFor(async () =>
-      expect(await api.folders.settings.list()).toEqual([
+      expect(await transport.folders.settings.list()).toEqual([
         { folder_path: "decisions", auto_accept: false, agent_readable: true },
       ]),
     );
@@ -400,7 +386,7 @@ describe("Sidebar", () => {
   });
 
   it("stops sharing a folder that no ancestor shares by clearing its opinion", async () => {
-    await api.folders.settings.setAgentReadable("decisions", true);
+    await transport.folders.settings.setAgentReadable("decisions", true);
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
       timeout: 3000,
@@ -413,7 +399,7 @@ describe("Sidebar", () => {
     // Cleared, not withheld: nothing above it shares the folder, so a withhold
     // rule would sit there doing nothing.
     await waitFor(async () => {
-      const listed = await api.folders.settings.list();
+      const listed = await transport.folders.settings.list();
       expect(listed[0]?.agent_readable).toBeNull();
     });
   });
@@ -433,7 +419,7 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "New note" }));
     await waitFor(
       async () => {
-        const all = await api.notes.list();
+        const all = await transport.notes.list();
         const created = all.find(
           (n) =>
             n.path?.startsWith("decisions/") &&
@@ -484,7 +470,7 @@ describe("Sidebar", () => {
 
     await waitFor(
       async () => {
-        const folders = await api.folders.dirs.list();
+        const folders = await transport.folders.dirs.list();
         expect(folders.find((f) => f.folder_path === "from-inline")).toBeDefined();
       },
       { timeout: 3000 },
@@ -494,7 +480,7 @@ describe("Sidebar", () => {
   });
 
   it("Escape cancels inline folder creation and creates nothing", async () => {
-    const before = (await api.folders.dirs.list()).length;
+    const before = (await transport.folders.dirs.list()).length;
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByTestId("create-button")).toBeInTheDocument(), {
       timeout: 3000,
@@ -507,7 +493,7 @@ describe("Sidebar", () => {
     fireEvent.keyDown(input, { key: "Escape" });
 
     await waitFor(() => expect(screen.queryByTestId("new-folder-input")).toBeNull());
-    const after = (await api.folders.dirs.list()).length;
+    const after = (await transport.folders.dirs.list()).length;
     expect(after).toBe(before); // nothing created
   });
 
@@ -531,7 +517,7 @@ describe("Sidebar", () => {
 
     await waitFor(
       async () => {
-        const n = (await api.notes.list()).find((x) => x.note_id === "note-002");
+        const n = (await transport.notes.list()).find((x) => x.note_id === "note-002");
         expect(n?.path).toBe("captures/mock-layer");
       },
       { timeout: 3000 },
@@ -556,7 +542,7 @@ describe("Sidebar", () => {
 
     await waitFor(
       async () => {
-        const n = (await api.notes.list()).find((x) => x.note_id === "note-002");
+        const n = (await transport.notes.list()).find((x) => x.note_id === "note-002");
         expect(n?.path).toBe("mock-layer");
       },
       { timeout: 3000 },
@@ -565,12 +551,8 @@ describe("Sidebar", () => {
 
   it("Cut + Paste-move a folder rewrites descendant note paths and moves the marker", async () => {
     // Seed a second note inside decisions so the move has descendants.
-    const extra = await api.notes.create({
-      type: "decision",
-      initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
-      initial_ops: [],
-    });
-    await api.notes.updateMetadata(extra.note_id, { path: "decisions/child-note" });
+    const extra = await transport.notes.createNote({ type: "decision", body: null });
+    await transport.notes.updateMetadata(extra.note_id, { path: "decisions/child-note" });
 
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
@@ -589,7 +571,7 @@ describe("Sidebar", () => {
 
     await waitFor(
       async () => {
-        const all = await api.notes.list();
+        const all = await transport.notes.list();
         const mockLayer = all.find((n) => n.note_id === "note-002");
         const child = all.find((n) => n.note_id === extra.note_id);
         expect(mockLayer?.path).toBe("captures/decisions/mock-layer");
@@ -599,16 +581,15 @@ describe("Sidebar", () => {
     );
 
     // The folder marker moved (non-cascading): new path declared, old gone.
-    const folders = await api.folders.dirs.list();
+    const folders = await transport.folders.dirs.list();
     expect(folders.find((f) => f.folder_path === "captures/decisions")).toBeDefined();
     expect(folders.find((f) => f.folder_path === "decisions")).toBeUndefined();
   });
 
   it("a folder can't be paste-moved into its own subtree", async () => {
-    // Declare "decisions" so the marker is in dirs.list() and seed a nested
-    // folder so "decisions/sub" is a visible drop target.
-    await api.folders.dirs.create("decisions");
-    await api.folders.dirs.create("decisions/sub");
+    // "decisions" is seeded as a declared marker; declare a nested folder so
+    // "decisions/sub" is a visible drop target.
+    await transport.folders.dirs.create("decisions/sub");
 
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
@@ -633,7 +614,7 @@ describe("Sidebar", () => {
     expect((pasteItem as HTMLButtonElement).disabled).toBe(true);
 
     // Confirm the marker didn't move.
-    const folders = await api.folders.dirs.list();
+    const folders = await transport.folders.dirs.list();
     expect(folders.find((f) => f.folder_path === "decisions")).toBeDefined();
     expect(folders.find((f) => f.folder_path === "sub")).toBeUndefined();
   });

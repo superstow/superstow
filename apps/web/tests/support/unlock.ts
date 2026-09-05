@@ -1,30 +1,22 @@
 /**
  * Test unlock/lock helpers.
  *
- * The content key lives in exactly one place — the prod `transport` singleton's
- * private closure — so these are thin wrappers over its custody methods. They
- * stay as named helpers because suites call them dozens of times and they read
- * as intent ("this test runs unlocked") rather than as plumbing.
- *
- * Tests unlock with raw `{ key }` bytes (a fixed fixture) rather than a
- * passphrase — deriving via Argon2id per test would be far too slow. The prod
- * auth flow uses the `{ passphrase, kdfParams }` shape instead.
- *
- * `unlockForTest` COPIES the key before handing it over. `transport.unlock`
- * and `lock` zero the buffer they hold, in place — so passing a module-scope
- * fixture directly would leave it as 32 zero bytes after the first test's
- * teardown, and every later test would silently unlock with an all-zero key.
- * Copying makes that whole class of bug unreachable from the suite.
- *
- * `unlock` is async, but the `{ key }` branch applies the key synchronously
- * (no `await` before the state mutation), so this stays a plain sync helper and
- * discards the resolved promise — callers reading `isUnlocked()` right after
- * still see `true`.
+ * Unlock goes through the real transport's passphrase path — the IPC transport
+ * refuses raw key bytes as a security property, so no test may shortcut it. The
+ * fake engine's unlock handler skips Argon2id (speed); everything else about
+ * the path is real, including the `isUnlocked()` mirror, which is why callers
+ * MUST await: the state flips only after the command round-trips.
  */
 import { transport } from "@/lib/transport";
+import { SEED_PASSPHRASE } from "./fake-engine";
 
-export function unlockForTest(key: Uint8Array): void {
-  void transport.unlock({ key: Uint8Array.from(key) });
+export async function unlockForTest(): Promise<void> {
+  // kdfParams is in the type for the retired HTTP transport, which derived the
+  // key in the browser. The IPC transport ignores it — Rust holds that state.
+  await transport.unlock({
+    passphrase: SEED_PASSPHRASE,
+    kdfParams: { algorithm: "argon2id", v: 19, t: 0, m: 0, p: 0, salt: "" },
+  });
 }
 
 export function lockForTest(): void {

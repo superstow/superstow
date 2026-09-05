@@ -9,12 +9,12 @@ import { render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NoteRightPane } from "@/components/notes/NoteRightPane";
-import { api } from "@/lib/api/client";
-import { install } from "@/lib/api/mock/install";
-import { SEED_ACCOUNT_NUMBER, SEED_BEARER_TOKEN } from "@/lib/api/mock/seed";
 import { serializeTypeDefinition } from "@/lib/notes/registry";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
+import { install } from "../../../support/fake-engine";
+import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 // NoteRightPane uses useNavigate (the "Referenced by" rows), so renders need a
 // Router context.
@@ -26,28 +26,21 @@ function renderPane(component: () => JSX.Element) {
   ));
 }
 
-const originalFetch = globalThis.fetch;
-
 beforeEach(async () => {
-  (globalThis as { window?: object }).window ??= {};
-  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   sessionStore.signOut();
-  await install();
+  install();
   _resetNotesStoreForTests();
+  await unlockForTest();
 });
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
   sessionStore.signOut();
+  lockForTest();
 });
 
 /** Create a `meeting` user-defined type and wait for the store to surface it. */
 async function seedMeetingType() {
-  const created = await api.notes.create({
-    type: "note-type",
-    initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
-    initial_ops: [],
-  });
+  const created = await transport.notes.createNote({ type: "note-type", body: null });
   const frontmatter = serializeTypeDefinition({
     typeId: "meeting",
     description: "Meeting notes.",
@@ -57,7 +50,7 @@ async function seedMeetingType() {
       { name: "project", kind: "text", required: false },
     ],
   });
-  await api.notes.updateMetadata(created.note_id, { type: "note-type", frontmatter });
+  await transport.notes.updateMetadata(created.note_id, { type: "note-type", frontmatter });
   enableNotesOnClient();
   refetchNotes();
 }
@@ -121,23 +114,13 @@ describe("NoteRightPane (user-defined types)", () => {
 
 /** Create a project note plus a capture that refs it; return the project id. */
 async function seedProjectWithReferrer(): Promise<string> {
-  const project = await api.notes.create({
-    type: "project",
-    initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
-    initial_ops: [],
-  });
-  await api.notes.updateMetadata(project.note_id, {
-    type: "project",
+  const project = await transport.notes.createNote({ type: "project", body: null });
+  await transport.notes.updateMetadata(project.note_id, {
     path: "Apollo",
     frontmatter: { type: "project", status: "active" },
   });
-  const cap = await api.notes.create({
-    type: "capture",
-    initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
-    initial_ops: [],
-  });
-  await api.notes.updateMetadata(cap.note_id, {
-    type: "capture",
+  const cap = await transport.notes.createNote({ type: "capture", body: null });
+  await transport.notes.updateMetadata(cap.note_id, {
     path: "A thought",
     frontmatter: { type: "capture", date: "2026-06-13", project: project.note_id },
   });
@@ -184,8 +167,8 @@ describe("NoteRightPane (referenced by)", () => {
   });
 
   it("shows a read-only origin line resolved to the pairing label", async () => {
-    // Authenticated so the pane's pairings lookup resolves the label.
-    sessionStore.signIn(SEED_BEARER_TOKEN, SEED_ACCOUNT_NUMBER);
+    // desktop wire: the pairings lookup is local and needs no session, so the
+    // label resolves straight from the engine.
     renderPane(() => (
       <NoteRightPane
         type="capture"
@@ -214,7 +197,6 @@ describe("NoteRightPane (referenced by)", () => {
   });
 
   it("shows the session id on the origin line when the model is absent", async () => {
-    sessionStore.signIn(SEED_BEARER_TOKEN, SEED_ACCOUNT_NUMBER);
     renderPane(() => (
       <NoteRightPane
         type="capture"

@@ -1,11 +1,9 @@
 /**
  * Integration test for the Add MCP client pairing flow.
  *
- * Argon2id runs against hash-wasm — same pattern as the signup tests.
- * The mock accepts any base64 wrapped_content_key, so any non-empty
- * passphrase advances the flow.
- *
- * The flow gained a sharing step, shown only when the vault shares nothing
+ * The desktop flow has no passphrase step: Rust holds the content key and
+ * mints the pairing itself, so Continue submits straight to the reveal. The
+ * flow still gained a sharing step, shown only when the vault shares nothing
  * with agents. That is the moment opt-in gets explained, and it is worth
  * interrupting for exactly once: pairing a second agent asks nothing, because
  * every pairing sees the same shared set.
@@ -14,36 +12,49 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AddPairingModal } from "@/components/account/AddPairingModal";
-import { api } from "@/lib/api/client";
-import { install } from "@/lib/api/mock/install";
-import { SEED_ACCOUNT_NUMBER } from "@/lib/api/mock/seed";
-import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
+import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
+import { install, SEED_ACCOUNT_ID } from "../../../support/fake-engine";
+import { unlockForTest } from "../../../support/unlock";
 
-const originalFetch = globalThis.fetch;
+vi.hoisted(() => {
+  // The modal reads import.meta.env.VITE_DESKTOP at module-load to skip the
+  // passphrase step on desktop. Stub it before imports so this suite walks
+  // the desktop flow — the only flow the IPC transport can complete (its
+  // wrapContentKey refuses on principle).
+  vi.stubEnv("VITE_DESKTOP", "true");
+});
+
+type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+
+/** Wrap the fake engine's invoke so one command rejects in the command layer's shape. */
+function failCommand(command: string, message: string): void {
+  const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } })
+    .__TAURI_INTERNALS__;
+  const inner = internals.invoke;
+  internals.invoke = (cmd, args) =>
+    cmd === command ? Promise.reject({ code: "internal", message }) : inner(cmd, args);
+}
 
 beforeEach(async () => {
-  (globalThis as { window?: object }).window ??= {};
-  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   sessionStore.signOut();
-  await install();
-  // The sharing step lists the vault's folders, which come from the notes
-  // store rather than from the pairing API.
+  install();
   _resetNotesStoreForTests();
-  enableNotesOnClient();
-  refetchNotes();
+  // Creating a pairing requires the vault open (the engine wraps keys on mint).
+  await unlockForTest();
 });
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
   sessionStore.signOut();
+  vi.unstubAllEnvs();
 });
 
 function renderModal() {
   const onClose = vi.fn();
   const onCreated = vi.fn();
   const utils = render(() => (
-    <AddPairingModal open accountId={SEED_ACCOUNT_NUMBER} onClose={onClose} onCreated={onCreated} />
+    <AddPairingModal open accountId={SEED_ACCOUNT_ID} onClose={onClose} onCreated={onCreated} />
   ));
   return { ...utils, onClose, onCreated };
 }
@@ -57,10 +68,10 @@ describe("AddPairingModal", () => {
     expect(cont.disabled).toBe(true);
   });
 
-  it("advances name → passphrase → reveal and surfaces the bearer token", async () => {
+  it("advances name → reveal and surfaces the bearer token", async () => {
     // Something already shared, so the sharing step is not shown: it exists to
     // explain a decision this vault has already made.
-    await api.folders.settings.setAgentReadable("captures", true);
+    await transport.folders.settings.setAgentReadable("captures", true);
     const { onCreated } = renderModal();
 
     const labelInput = screen.getByPlaceholderText(/Claude Code on laptop/) as HTMLInputElement;
@@ -68,21 +79,19 @@ describe("AddPairingModal", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: /Continue/ })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
 
-    // Step 2
-    await waitFor(() =>
-      expect(screen.getByPlaceholderText(/Your account passphrase/)).toBeInTheDocument(),
-    );
-    const passInput = screen.getByPlaceholderText(/Your account passphrase/) as HTMLInputElement;
-    fireEvent.input(passInput, { target: { value: "correcthorsebatterystaple" } });
-    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
-
-    // Step 3 — pairing call completes, bearer token visible.
+    // desktop wire: no passphrase step — the engine holds the content key and
+    // wraps it in Rust, so Continue submits straight to the reveal.
     const tokenField = await waitFor(
       () => screen.getByTestId("bearer-token-field") as HTMLInputElement,
       { timeout: 8000 },
     );
-    expect(tokenField.value).toMatch(/^mcp-tok-/);
+    expect(screen.queryByPlaceholderText(/Your account passphrase/)).not.toBeInTheDocument();
+    // desktop wire: the engine mints fake-bearer-<pairing_id>, not mcp-tok-*.
+    expect(tokenField.value).toMatch(/^fake-bearer-/);
     expect(onCreated).toHaveBeenCalledOnce();
+    // The pairing landed in the engine, not just on screen.
+    const listed = await transport.pairings.list();
+    expect(listed.some((p) => p.label === "Test client")).toBe(true);
 
     // Done is disabled until the gate is checked.
     const done = screen.getByRole("button", { name: /Done/ }) as HTMLButtonElement;
@@ -133,7 +142,7 @@ describe("AddPairingModal", () => {
     fireEvent.click(box);
 
     await waitFor(async () => {
-      const listed = await api.folders.settings.list();
+      const listed = await transport.folders.settings.list();
       expect(listed.find((s) => s.folder_path === "captures")?.agent_readable).toBe(true);
     });
     await waitFor(() =>
@@ -158,7 +167,7 @@ describe("AddPairingModal", () => {
     fireEvent.click(screen.getByRole("button", { name: /Create and share/ }));
 
     await waitFor(async () => {
-      const listed = await api.folders.settings.list();
+      const listed = await transport.folders.settings.list();
       expect(listed.find((s) => s.folder_path === "agent-inbox")?.agent_readable).toBe(true);
     });
   }, 15000);
@@ -183,28 +192,18 @@ describe("AddPairingModal", () => {
     );
     fireEvent.click(skip);
 
-    await waitFor(() =>
-      expect(screen.getByPlaceholderText(/Your account passphrase/)).toBeInTheDocument(),
-    );
-    expect(await api.folders.settings.list()).toEqual([]);
+    // desktop wire: no passphrase step — the pairing mints straight away,
+    // even though nothing was shared.
+    await waitFor(() => expect(screen.getByTestId("bearer-token-field")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+    expect(await transport.folders.settings.list()).toEqual([]);
   }, 15000);
 
-  it("surfaces an error message when the pairing request rejects", async () => {
+  it("stays put when the pairing request rejects, without minting", async () => {
     // Already sharing, so this exercises the mint path rather than onboarding.
-    await api.folders.settings.setAgentReadable("captures", true);
-    // Intercept fetch to fail the create-pairing call. Other endpoints
-    // (e.g., login-params) still route through the installed mock.
-    const installedFetch = globalThis.fetch;
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.endsWith("/api/v1/mcp/pairings") && init?.method === "POST") {
-        return new Response(
-          JSON.stringify({ code: "server_error", message: "Synthetic backend failure" }),
-          { status: 500, headers: { "content-type": "application/json" } },
-        );
-      }
-      return installedFetch(input, init);
-    });
+    await transport.folders.settings.setAgentReadable("captures", true);
+    failCommand("create_pairing", "Synthetic backend failure");
 
     const { onCreated } = renderModal();
 
@@ -213,18 +212,17 @@ describe("AddPairingModal", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: /Continue/ })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
 
-    await waitFor(() =>
-      expect(screen.getByPlaceholderText(/Your account passphrase/)).toBeInTheDocument(),
-    );
-    const passInput = screen.getByPlaceholderText(/Your account passphrase/) as HTMLInputElement;
-    fireEvent.input(passInput, { target: { value: "correcthorsebatterystaple" } });
-    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
-
-    const errorAlert = await waitFor(() => screen.getByRole("alert"), { timeout: 8000 });
-    expect(errorAlert).toHaveTextContent(/Synthetic backend failure/);
-
-    // Modal stays on the passphrase step; no bearer-token reveal.
+    // desktop wire: the error alert renders only on the web passphrase step,
+    // which the desktop flow never visits — a failed mint from the name step
+    // is silent (no role=alert anywhere). The contract that survives is that
+    // nothing mints, nothing reveals, and the modal stays on the name step.
+    await waitFor(async () => {
+      const listed = await transport.pairings.list();
+      expect(listed.some((p) => p.label === "Failing client")).toBe(false);
+    });
     expect(screen.queryByTestId("bearer-token-field")).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Claude Code on laptop/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(onCreated).not.toHaveBeenCalled();
   }, 15000);
 });

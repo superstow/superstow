@@ -1,17 +1,28 @@
 /**
- * Integration test: render the AccountPanel against the seeded mock and
- * exercise the panel's two interactive flows — session revoke (two-click
- * inline-confirm) and sign-out.
+ * Integration test: render the AccountPanel against the seeded fake engine and
+ * exercise the identity card and the MCP-clients list.
+ *
+ * The sessions flows from the hosted mock are gone: a local vault is one
+ * process holding one key, so the desktop build folds the sessions card away
+ * (the transport refuses the domain outright). Sessions are a retired subject
+ * here, not a hidden empty state.
  */
 
 import { MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountPanel } from "@/components/account/AccountPanel";
-import { install } from "@/lib/api/mock/install";
-import { SEED_ACCOUNT_NUMBER } from "@/lib/api/mock/seed";
 import { sessionStore } from "@/lib/session";
+import { install, SEED_ACCOUNT_ID } from "../../../support/fake-engine";
+
+vi.hoisted(() => {
+  // The panel reads import.meta.env.VITE_DESKTOP at module-load to fold the
+  // server-sessions card out of the desktop build. Stub it before imports so
+  // this suite renders the desktop surface — the only surface the IPC
+  // transport can serve.
+  vi.stubEnv("VITE_DESKTOP", "true");
+});
 
 /**
  * Render a component inside a router context. AppShell uses <A>, which
@@ -25,67 +36,33 @@ function renderRouted(component: () => JSX.Element) {
   ));
 }
 
-const originalFetch = globalThis.fetch;
-
-beforeEach(async () => {
-  (globalThis as { window?: object }).window ??= {};
-  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
+beforeEach(() => {
   sessionStore.signOut();
-  await install();
+  install();
 });
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
   sessionStore.signOut();
+  vi.unstubAllEnvs();
 });
 
 describe("AccountPanel", () => {
   it("renders the seeded account information", async () => {
     renderRouted(() => <AccountPanel />);
-    await waitFor(() => expect(screen.getByText(SEED_ACCOUNT_NUMBER)).toBeInTheDocument(), {
+    await waitFor(() => expect(screen.getByText(SEED_ACCOUNT_ID)).toBeInTheDocument(), {
       timeout: 3000,
     });
     expect(screen.getByText("Active")).toBeInTheDocument();
   });
 
-  it("lists both seeded sessions and marks the current one", async () => {
+  it("folds the server-sessions card out of the desktop build", async () => {
+    // desktop wire: there are no server sessions on a local vault, so the
+    // card is folded away rather than rendered empty.
     renderRouted(() => <AccountPanel />);
-    await waitFor(() => expect(screen.getByText("Mock dev session")).toBeInTheDocument(), {
+    await waitFor(() => expect(screen.getByText(SEED_ACCOUNT_ID)).toBeInTheDocument(), {
       timeout: 3000,
     });
-    expect(screen.getByText("Firefox on Linux")).toBeInTheDocument();
-    expect(screen.getByText("This device")).toBeInTheDocument();
-  });
-
-  it("revoke is a two-click inline-confirm flow", async () => {
-    renderRouted(() => <AccountPanel />);
-    await waitFor(() => expect(screen.getByText("Firefox on Linux")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-
-    // Sessions card sits above the MCP-clients card; multiple Revoke
-    // buttons now exist, so target the session row by its label and
-    // walk to the nearest button.
-    const sessionRow = screen.getByText("Firefox on Linux").closest("li") as HTMLElement;
-    const revokeBtn = within(sessionRow).getByRole("button", { name: /^Revoke$/ });
-    fireEvent.click(revokeBtn);
-
-    const armedBtn = await within(sessionRow).findByRole("button", {
-      name: /Click again to revoke/,
-    });
-    expect(armedBtn).toBeInTheDocument();
-    expect(screen.getByText("Firefox on Linux")).toBeInTheDocument();
-
-    // Second click commits.
-    fireEvent.click(armedBtn);
-    await waitFor(
-      () => {
-        expect(screen.queryByText("Firefox on Linux")).not.toBeInTheDocument();
-        // Current session must still be present after the refetch lands.
-        expect(screen.getByText("Mock dev session")).toBeInTheDocument();
-      },
-      { timeout: 3000 },
-    );
+    expect(screen.queryByText("Sessions")).not.toBeInTheDocument();
   });
 
   it("renders the MCP-clients list with the seeded pairing and an Add button", async () => {

@@ -7,25 +7,20 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { TrustedFoldersCard } from "@/components/account/TrustedFoldersCard";
-import { api } from "@/lib/api/client";
-import { install } from "@/lib/api/mock/install";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
+import { install } from "../../../support/fake-engine";
 
-const originalFetch = globalThis.fetch;
-
-beforeEach(async () => {
-  (globalThis as { window?: object }).window ??= {};
-  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
+beforeEach(() => {
   sessionStore.signOut();
-  await install();
+  install();
   _resetNotesStoreForTests();
   enableNotesOnClient();
   refetchNotes();
 });
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
   sessionStore.signOut();
 });
 
@@ -36,7 +31,7 @@ describe("TrustedFoldersCard", () => {
    * Tests that expect a folder to be trustable have to share it first.
    */
   async function share(...folders: string[]) {
-    for (const f of folders) await api.folders.settings.setAgentReadable(f, true);
+    for (const f of folders) await transport.folders.settings.setAgentReadable(f, true);
   }
 
   it("offers the user's untrusted folders in the add control", async () => {
@@ -78,14 +73,14 @@ describe("TrustedFoldersCard", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Untrust" })).toBeInTheDocument(),
     );
-    expect(await api.folders.settings.list()).toEqual([
+    expect(await transport.folders.settings.list()).toEqual([
       { folder_path: "captures", auto_accept: true, agent_readable: true },
     ]);
   });
 
   it("lists an already-trusted folder and untrusts it", async () => {
     await share("decisions");
-    await api.folders.settings.upsert("decisions", true);
+    await transport.folders.settings.upsert("decisions", true);
     render(() => <TrustedFoldersCard />);
     await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
       timeout: 3000,
@@ -93,6 +88,6 @@ describe("TrustedFoldersCard", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Untrust" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Untrust" })).toBeNull());
-    expect(await api.folders.settings.list()).toEqual([]);
+    expect(await transport.folders.settings.list()).toEqual([]);
   });
 });

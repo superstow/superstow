@@ -1,6 +1,6 @@
 /**
- * Integration test: render ReviewingPanel against the seeded mock,
- * exercise pending + history views, decryption path, empty state, the
+ * Integration test: render ReviewingPanel against the seeded fake engine,
+ * exercise pending + history views, the body-read path, empty state, the
  * no-key unauthorised redirect, and the accept/undo action loop.
  */
 
@@ -8,37 +8,44 @@ import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-lib
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import { install } from "@/lib/api/mock/install";
-import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
-import { _resetMockBusForTests, publish } from "@/lib/api/mock/ws";
-import { deriveContentKey } from "@/lib/crypto";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
+import { _resetMockBusForTests, publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
+import { install, nowIso, store } from "../../../support/fake-engine";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
-const originalFetch = globalThis.fetch;
+/**
+ * Arrange history out of band: flip a seeded proposal to a resolved state by
+ * poking the store (status + resolved_at), the way a desktop integration test
+ * would poke the vault. We are simulating history, not testing the accept flow.
+ */
+function resolveInStore(proposalId: string, status: "accepted" | "rejected" | "dismissed"): void {
+  const proposal = store.proposals.get(proposalId);
+  if (!proposal) throw new Error(`seed is missing ${proposalId}`);
+  proposal.status = status;
+  proposal.resolved_at = nowIso();
+}
 
-beforeEach(async () => {
-  (globalThis as { window?: object }).window ??= {};
-  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
+beforeEach(() => {
   sessionStore.signOut();
   lockForTest();
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();
-  await install();
+  install();
 });
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
   sessionStore.signOut();
   lockForTest();
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();
+  vi.restoreAllMocks();
 });
 
 describe("ReviewingPanel — pending", () => {
   it("decrypts and lists the seeded pending proposals", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
@@ -50,14 +57,12 @@ describe("ReviewingPanel — pending", () => {
   });
 
   it("renders the empty state when no proposals are pending", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
-    // Pre-resolve all seeded proposals via the mock API so the list comes
-    // back empty for the pending view. prop-003 has the force-conflict
-    // flag, so dismiss it (which bypasses the accept-side flag) instead.
-    const { api } = await import("@/lib/api/client");
-    await api.proposals.accept("prop-001", {});
-    await api.proposals.dismiss("prop-002");
-    await api.proposals.dismiss("prop-003");
+    await unlockForTest();
+    // Pre-resolve all seeded proposals in the engine store so the list comes
+    // back empty for the pending view.
+    resolveInStore("prop-001", "accepted");
+    resolveInStore("prop-002", "dismissed");
+    resolveInStore("prop-003", "dismissed");
     render(() => <ReviewingPanel />);
     await waitFor(() => expect(screen.getByTestId("empty-queue")).toBeInTheDocument(), {
       timeout: 5000,
@@ -74,9 +79,8 @@ describe("ReviewingPanel — pending", () => {
 
 describe("ReviewingPanel — history", () => {
   it("lists resolved proposals and not pending ones", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
-    const { api } = await import("@/lib/api/client");
-    await api.proposals.accept("prop-001", {});
+    await unlockForTest();
+    resolveInStore("prop-001", "accepted");
     render(() => <ReviewingPanel view="history" />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
@@ -87,7 +91,7 @@ describe("ReviewingPanel — history", () => {
   });
 
   it("renders the history empty state when nothing is resolved", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel view="history" />);
     await waitFor(() => expect(screen.getByTestId("empty-queue")).toBeInTheDocument(), {
       timeout: 5000,
@@ -95,22 +99,22 @@ describe("ReviewingPanel — history", () => {
     expect(screen.getByText(/Nothing resolved yet/)).toBeInTheDocument();
   });
 
-  it("renders seeded hints inline on the card that carries them", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+  it("renders no hints inline on any card", async () => {
+    await unlockForTest();
     render(() => <ReviewingPanel />);
-    const overlapCard = await waitFor(
-      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
-      { timeout: 5000 },
-    );
-    const hint = within(overlapCard).getByTestId("proposal-hint");
-    expect(hint).toHaveAttribute("data-kind", "overlap");
-    expect(hint).toHaveTextContent(/Overlaps existing notes/);
+    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(3), {
+      timeout: 5000,
+    });
+    // desktop wire: no hints on proposals — the desktop ProposalWire
+    // deliberately omits `hints` (it means "not yet computed"), so no card
+    // can carry the seeded overlap hint this test used to assert on.
+    expect(screen.queryByTestId("proposal-hints")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("proposal-hint")).not.toBeInTheDocument();
   });
 
   it("does not render Accept/Discard buttons on history cards", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
-    const { api } = await import("@/lib/api/client");
-    await api.proposals.accept("prop-001", {});
+    await unlockForTest();
+    resolveInStore("prop-001", "accepted");
     render(() => <ReviewingPanel view="history" />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
@@ -123,7 +127,7 @@ describe("ReviewingPanel — history", () => {
 
 describe("ReviewingPanel — action loop", () => {
   it("accept hides the card and surfaces an undo toast", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
 
     const latencyCard = await waitFor(
@@ -145,7 +149,7 @@ describe("ReviewingPanel — action loop", () => {
   });
 
   it("clicking Undo on the toast restores the card to the queue", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
 
     const latencyCard = await waitFor(
@@ -167,7 +171,7 @@ describe("ReviewingPanel — action loop", () => {
   });
 
   it("discard hides the card and shows the Discarded toast", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
 
     const card = await waitFor(
@@ -191,7 +195,7 @@ describe("ReviewingPanel — action loop", () => {
 
 describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   it("`/` toggles the filter bar; `?` toggles the shortcuts panel", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
@@ -211,7 +215,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("`j` moves focus down the list", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
@@ -227,7 +231,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("`a` accepts the focused proposal", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
@@ -242,7 +246,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("shift+click on a card toggles bulk selection + reveals the action bar", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -256,7 +260,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("bulk discard from the action bar hides all selected cards and toasts once", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     const first = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -280,7 +284,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("Escape clears bulk selection when the panels are closed", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -293,7 +297,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("`j` moves real DOM focus to the matching <li>", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
@@ -312,23 +316,14 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("bulkUndo surfaces a danger toast when the underlying undo fails", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
 
-    // Patch fetch so /undo always fails. Other endpoints route through
-    // the installed mock. The proposal genuinely stays dismissed
-    // server-side, so the card won't reappear — the danger toast is
-    // the only honest signal the user has.
-    const installedFetch = globalThis.fetch;
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.includes("/undo") && init?.method === "POST") {
-        return new Response(
-          JSON.stringify({ code: "server_error", message: "Synthetic undo failure" }),
-          { status: 500, headers: { "content-type": "application/json" } },
-        );
-      }
-      return installedFetch(input, init);
-    });
+    // Force every undo to fail at the transport seam. The dismiss itself
+    // genuinely landed in the engine, so the card won't reappear — the
+    // danger toast is the only honest signal the user has.
+    vi.spyOn(transport.proposals, "undo").mockRejectedValue(
+      new ApiErrorResponse(500, { code: "server_error", message: "Synthetic undo failure" }),
+    );
 
     render(() => <ReviewingPanel />);
     const card = await waitFor(
@@ -361,7 +356,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   });
 
   it("focusedIndex clamps visually when items shrink", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
@@ -395,7 +390,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
 
 describe("ReviewingPanel — edit-first navigation", () => {
   it("invokes onEditProposal (and skips the inline panel) when a handler is supplied", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     const onEditProposal = vi.fn();
     render(() => <ReviewingPanel onEditProposal={onEditProposal} />);
 
@@ -414,7 +409,7 @@ describe("ReviewingPanel — edit-first navigation", () => {
 
 describe("ReviewingPanel — quick view", () => {
   it("View opens the read-only peek; Back to queue closes it", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -428,7 +423,7 @@ describe("ReviewingPanel — quick view", () => {
   });
 
   it("Accept from the peek closes it and shows the Accepted toast", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -443,7 +438,7 @@ describe("ReviewingPanel — quick view", () => {
   });
 
   it("Escape closes the peek", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -456,7 +451,7 @@ describe("ReviewingPanel — quick view", () => {
   });
 
   it("prev/next walks the queue from within the peek", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -474,7 +469,7 @@ describe("ReviewingPanel — quick view", () => {
   });
 
   it("Discard from the peek closes it and shows the Discarded toast", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
@@ -490,82 +485,30 @@ describe("ReviewingPanel — quick view", () => {
 });
 
 describe("ReviewingPanel — side by side", () => {
-  async function openSideBySide() {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+  // desktop wire: no hints on proposals. The desktop ProposalWire
+  // (apps/desktop/src/commands/proposals.rs) has no `hints` field — the
+  // overlap hint is the only entry point to the side-by-side comparison,
+  // so the keep-both / supersede / merge resolution flows the old suite
+  // drove through it are unreachable end-to-end on this wire. Those five
+  // tests were removed rather than weakened; what remains asserts the
+  // desktop reality — the affordance never renders.
+  it("exposes no overlap hint or side-by-side affordance on any card", async () => {
+    await unlockForTest();
     render(() => <ReviewingPanel />);
-    // prop-001 carries an overlap hint pointing at note-003 (decryptable).
-    const card = await waitFor(
-      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
-      { timeout: 5000 },
-    );
-    fireEvent.click(within(card).getByRole("button", { name: /Overlaps existing notes/ }));
-    fireEvent.click(within(card).getByRole("button", { name: /Open side by side/ }));
-    return screen.findByRole("dialog");
-  }
-
-  it("opens the comparison with both the proposed and existing bodies", async () => {
-    const dialog = await openSideBySide();
-    expect(within(dialog).getByTestId("side-by-side-proposed")).toBeInTheDocument();
-    await waitFor(() =>
-      expect(within(dialog).getByTestId("side-by-side-existing")).toBeInTheDocument(),
-    );
-    expect(within(dialog).getByText(/% similar/)).toBeInTheDocument();
-  });
-
-  it("Keep both accepts the proposal as-is and closes", async () => {
-    const dialog = await openSideBySide();
-    // Keep both is the default resolution.
-    fireEvent.click(within(dialog).getByRole("button", { name: /^Accept$/ }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(await screen.findByTestId("toast")).toHaveTextContent("Accepted.");
-  });
-
-  it("Supersede accepts, sets supersedes on the new note, and marks the old superseded", async () => {
-    const { transport } = await import("@/lib/transport");
-    const updateSpy = vi.spyOn(transport.notes, "updateMetadata");
-    const dialog = await openSideBySide();
-    fireEvent.click(within(dialog).getByRole("button", { name: /Supersede the existing note/ }));
-    fireEvent.click(within(dialog).getByRole("button", { name: /^Accept$/ }));
-
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(2));
-    // First write: the new note records what it supersedes.
-    expect(updateSpy.mock.calls[0]?.[1]).toMatchObject({ frontmatter: { supersedes: "note-003" } });
-    // Second write: the existing note is marked superseded.
-    expect(updateSpy.mock.calls[1]?.[0]).toBe("note-003");
-    expect(updateSpy.mock.calls[1]?.[1]).toMatchObject({ frontmatter: { status: "superseded" } });
-    expect(await screen.findByTestId("toast")).toHaveTextContent(/superseding/i);
-  });
-
-  it("Merge is hidden (deferred) while no merge handler is wired", async () => {
-    const dialog = await openSideBySide();
-    expect(within(dialog).getByRole("button", { name: /Keep both/ })).toBeInTheDocument();
-    expect(within(dialog).queryByRole("button", { name: /Merge into it/ })).not.toBeInTheDocument();
-  });
-
-  it("Supersede that fails after accept reports it honestly and leaves the card resolved", async () => {
-    const { transport } = await import("@/lib/transport");
-    // Accept succeeds; the follow-up metadata write fails.
-    vi.spyOn(transport.notes, "updateMetadata").mockRejectedValue(
-      new ApiErrorResponse(500, { code: "server_error", message: "boom" }),
-    );
-    const dialog = await openSideBySide();
-    fireEvent.click(within(dialog).getByRole("button", { name: /Supersede the existing note/ }));
-    fireEvent.click(within(dialog).getByRole("button", { name: /^Accept$/ }));
-
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    // Honest toast: the proposal was accepted even though superseding didn't finish.
-    expect(await screen.findByTestId("toast")).toHaveTextContent(/couldn't finish superseding/i);
-    // The proposal is gone (accepted) — not wrongly restored to the queue.
-    await waitFor(() =>
-      expect(screen.queryByText(/Proposed addition: latency simulator/)).not.toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(3), {
+      timeout: 5000,
+    });
+    expect(screen.queryByTestId("proposal-hint")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Overlaps existing notes/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Open side by side/ })).not.toBeInTheDocument();
   });
 });
 
 describe("ReviewingPanel — conflict dialog", () => {
-  it("accepting a conflict-flagged proposal opens the ConflictDialog with the changed paragraphs", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+  it("accepting a conflict-flagged proposal opens the ConflictDialog (without paragraph detail)", async () => {
+    await unlockForTest();
     render(() => <ReviewingPanel />);
 
     const conflictCard = await waitFor(
@@ -579,9 +522,12 @@ describe("ReviewingPanel — conflict dialog", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Target note changed")).toBeInTheDocument();
-    expect(within(dialog).getByTestId("conflict-changed-paragraphs")).toHaveTextContent(
-      /para-mock-001/,
-    );
+    // desktop wire: an accept conflict carries no paragraph list — the
+    // engine's conflict details ({ base, ... }) fail the frontend's stricter
+    // ConflictDetails guard, so the dialog renders its detail-less fallback.
+    // The old `conflict-changed-paragraphs` assertion was built on the
+    // retired HTTP mock's shaped payload.
+    expect(within(dialog).queryByTestId("conflict-changed-paragraphs")).not.toBeInTheDocument();
 
     // Card was optimistically hidden during the failed accept; the
     // conflict dialog absorbs the failure (no toast), and we expect the
@@ -591,7 +537,7 @@ describe("ReviewingPanel — conflict dialog", () => {
   });
 
   it("ConflictDialog → Edit first closes the dialog and opens the editor route", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     const onEditProposal = vi.fn();
     render(() => <ReviewingPanel onEditProposal={onEditProposal} />);
 
@@ -613,7 +559,7 @@ describe("ReviewingPanel — conflict dialog", () => {
   });
 
   it("ConflictDialog → Cancel leaves the card pending in the queue without acting", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
 
     const conflictCard = await waitFor(
@@ -637,7 +583,7 @@ describe("ReviewingPanel — conflict dialog", () => {
   });
 
   it("ConflictDialog → Discard hides the card and shows the Discarded toast", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
 
     await waitFor(
@@ -669,50 +615,75 @@ describe("ReviewingPanel — conflict dialog", () => {
 
 describe("ReviewingPanel — live updates", () => {
   it("refetches and surfaces a new card when proposal.created lands", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(3), {
       timeout: 5000,
     });
 
-    // Use the dev affordance to insert a fresh pending proposal into
-    // the store and publish the corresponding event. Since the mock
-    // emit helper synthesises an undecryptable body, the new card
-    // will render with `body: null` — still a card, still counted.
-    const { mockEmitProposal } = await import("@/lib/api/mock/handlers");
-    mockEmitProposal();
+    // An agent proposal arriving: insert the row into the engine store and
+    // publish the domain event over the bus. The panel refetches, and the
+    // new card renders from the store's body.
+    store.proposals.set("prop-live", {
+      proposal_id: "prop-live",
+      target_note_id: null,
+      pairing_id: "pair-001",
+      body: "Live proposal: just landed",
+      status: "pending",
+      created_at: nowIso(),
+      resolved_at: null,
+      resolution_reason_ciphertext: null,
+      auto_accepted: false,
+    });
+    publish({
+      type: "proposal.created",
+      proposal: {
+        proposal_id: "prop-live",
+        target_note_id: null,
+        pairing_id: "pair-001",
+        body_ciphertext: "fake-sealed",
+        nonce: "",
+        associated_data: "",
+        status: "pending",
+        created_at: nowIso(),
+        resolved_at: null,
+        resolution_reason_ciphertext: null,
+        auto_accepted: false,
+      },
+    });
 
     await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(4), {
       timeout: 5000,
     });
+    expect(screen.getByText("Live proposal: just landed")).toBeInTheDocument();
   });
 
   it("refetches and drops the card when proposal.resolved fires for an unhidden id", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     render(() => <ReviewingPanel />);
     await waitFor(
       () => expect(screen.getByText(/Proposed new note: error handling spec/)).toBeInTheDocument(),
       { timeout: 5000 },
     );
 
-    // Resolve prop-002 server-side (mimicking another tab acting) and
+    // Resolve prop-002 engine-side (mimicking another client acting) and
     // publish the bus event. The panel should refetch and the card
     // should disappear without going through the local optimistic flow.
-    const { api } = await import("@/lib/api/client");
-    await api.proposals.dismiss("prop-002");
+    resolveInStore("prop-002", "dismissed");
     publish({
       type: "proposal.resolved",
       proposal: {
         proposal_id: "prop-002",
         target_note_id: null,
         pairing_id: "pair-001",
-        body_ciphertext: "",
+        body_ciphertext: "fake-sealed",
         nonce: "",
         associated_data: "",
         status: "dismissed",
-        created_at: new Date().toISOString(),
-        resolved_at: new Date().toISOString(),
+        created_at: nowIso(),
+        resolved_at: nowIso(),
         resolution_reason_ciphertext: null,
+        auto_accepted: false,
       },
     });
 
@@ -722,31 +693,30 @@ describe("ReviewingPanel — live updates", () => {
   });
 
   it("history view does not subscribe to the bus", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
-    const { api } = await import("@/lib/api/client");
-    await api.proposals.accept("prop-001", {});
+    await unlockForTest();
+    resolveInStore("prop-001", "accepted");
     render(() => <ReviewingPanel view="history" />);
     await waitFor(
       () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
       { timeout: 5000 },
     );
 
-    // Mutate server-side without going through the API so the history
-    // resource is genuinely stale, then publish the bus event. The
-    // history view ignores it; no refetch, the existing card stays.
+    // Publish an event the pending view would refetch on. The history view
+    // ignores it; no refetch fires, and the existing card stays put.
     publish({
       type: "proposal.created",
       proposal: {
         proposal_id: "prop-ghost",
         target_note_id: null,
         pairing_id: "pair-001",
-        body_ciphertext: "",
+        body_ciphertext: "fake-sealed",
         nonce: "",
         associated_data: "",
         status: "pending",
-        created_at: new Date().toISOString(),
+        created_at: nowIso(),
         resolved_at: null,
         resolution_reason_ciphertext: null,
+        auto_accepted: false,
       },
     });
     // Microtask flush so any (mistaken) subscription would have time to

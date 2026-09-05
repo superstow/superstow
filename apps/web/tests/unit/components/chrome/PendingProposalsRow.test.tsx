@@ -1,7 +1,7 @@
 /**
- * Integration test: render PendingProposalsRow against the seeded
- * mock, assert it shows the live count + conflicted secondary, and
- * verify it refetches in response to mock-bus events.
+ * Integration test: render PendingProposalsRow against the seeded fake
+ * engine, assert it shows the live pending count, and verify it
+ * refetches in response to bus events.
  */
 
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
@@ -9,10 +9,10 @@ import { render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PendingProposalsRow } from "@/components/chrome/PendingProposalsRow";
-import { api } from "@/lib/api/client";
-import { install } from "@/lib/api/mock/install";
-import { _resetMockBusForTests, publish } from "@/lib/api/mock/ws";
+import { publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
+import { install, nowIso, store } from "../../../support/fake-engine";
+import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 function renderRow() {
   const history = createMemoryHistory();
@@ -24,20 +24,15 @@ function renderRow() {
   ));
 }
 
-const originalFetch = globalThis.fetch;
-
 beforeEach(async () => {
-  (globalThis as { window?: object }).window ??= {};
-  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   sessionStore.signOut();
-  _resetMockBusForTests();
-  await install();
+  install();
+  await unlockForTest();
 });
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
   sessionStore.signOut();
-  _resetMockBusForTests();
+  lockForTest();
 });
 
 describe("PendingProposalsRow", () => {
@@ -48,14 +43,14 @@ describe("PendingProposalsRow", () => {
     });
   });
 
-  it("surfaces a conflicted secondary line when a pending proposal has an overlap hint", async () => {
+  it("renders no conflicted secondary line — the desktop wire carries no hints", async () => {
     renderRow();
     await waitFor(() => {
-      expect(screen.getByTestId("pending-count")).toBeInTheDocument();
+      expect(screen.getByTestId("pending-count")).toHaveTextContent("3");
     });
-    // prop-001 carries an overlap hint in the seed, so the conflicted
-    // counter should report 1.
-    expect(screen.getByTestId("conflicted-count")).toHaveTextContent("1");
+    // desktop wire: ProposalWire has no `hints`, so no pending proposal can
+    // ever be counted as conflicted and the warning badge never renders.
+    expect(screen.queryByTestId("conflicted-count")).toBeNull();
   });
 
   it("refetches and drops the count when a proposal resolves over the bus", async () => {
@@ -63,22 +58,27 @@ describe("PendingProposalsRow", () => {
     await waitFor(() => {
       expect(screen.getByTestId("pending-count")).toHaveTextContent("3");
     });
-    // Resolve one server-side, then notify subscribers — the row owns
-    // its own resource and should refetch on the event.
-    await api.proposals.dismiss("prop-002");
+    // Resolve one in the engine's store (arranging history, not exercising
+    // the dismiss flow), then notify subscribers the way the engine emits —
+    // the row owns its own resource and should refetch on the event.
+    const resolved = store.proposals.get("prop-002");
+    if (!resolved) throw new Error("seed is missing prop-002");
+    resolved.status = "dismissed";
+    resolved.resolved_at = nowIso();
     publish({
       type: "proposal.resolved",
       proposal: {
-        proposal_id: "prop-002",
-        target_note_id: null,
-        pairing_id: "pair-001",
-        body_ciphertext: "",
+        proposal_id: resolved.proposal_id,
+        target_note_id: resolved.target_note_id,
+        pairing_id: resolved.pairing_id,
+        body_ciphertext: "fake-sealed",
         nonce: "",
         associated_data: "",
-        status: "dismissed",
-        created_at: new Date().toISOString(),
-        resolved_at: new Date().toISOString(),
+        status: resolved.status,
+        created_at: resolved.created_at,
+        resolved_at: resolved.resolved_at,
         resolution_reason_ciphertext: null,
+        auto_accepted: false,
       },
     });
     await waitFor(() => {
@@ -87,17 +87,16 @@ describe("PendingProposalsRow", () => {
   });
 
   it("hides itself entirely when the queue is empty", async () => {
-    // Clear the seeded queue before mounting so the resource resolves to 0.
-    await api.proposals.accept("prop-001", {});
-    await api.proposals.dismiss("prop-002");
-    await api.proposals.dismiss("prop-003");
+    // Arrange every seeded proposal as already-resolved history before
+    // mounting, so the row's own fetch resolves to an empty pending list.
+    for (const p of store.proposals.values()) {
+      p.status = "dismissed";
+      p.resolved_at = nowIso();
+    }
     renderRow();
-    // The row mounts but renders nothing once the resource resolves.
-    // Drive a refetch-equivalent through the bus so we don't have to
-    // race the initial resource — publishing a resolved event makes the
-    // row refetch, and we then poll for the testid to be absent.
-    await waitFor(() =>
-      expect(screen.queryByTestId("pending-proposals-row")).not.toBeInTheDocument(),
-    );
+    // Let the fetch settle, then assert the row stayed hidden — mounting
+    // with an empty queue must never flash a "0 pending" row.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByTestId("pending-proposals-row")).not.toBeInTheDocument();
   });
 });

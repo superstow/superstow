@@ -1,6 +1,6 @@
 /**
- * Integration test: render NoteReadView against the seeded mock, exercise
- * the four error paths the surface handles.
+ * Integration test: render NoteReadView against the seeded fake engine and
+ * exercise the error paths the surface handles.
  */
 
 import { MemoryRouter, Route } from "@solidjs/router";
@@ -8,11 +8,9 @@ import { render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteReadView } from "@/components/notes/NoteReadView";
-import { install } from "@/lib/api/mock/install";
-import { SEED_KDF_PARAMS, SEED_PASSPHRASE } from "@/lib/api/mock/seed";
-import { deriveContentKey } from "@/lib/crypto";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
+import { install } from "../../../support/fake-engine";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 // NoteReadView embeds NoteRightPane, which uses useNavigate — renders need a
@@ -25,51 +23,50 @@ function renderView(component: () => JSX.Element) {
   ));
 }
 
-const originalFetch = globalThis.fetch;
+type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
-beforeEach(async () => {
-  (globalThis as { window?: object }).window ??= {};
-  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
+/** Wrap the fake engine's invoke so one command rejects in the command layer's shape. */
+function failCommand(command: string, message: string): void {
+  const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } })
+    .__TAURI_INTERNALS__;
+  const inner = internals.invoke;
+  internals.invoke = (cmd, args) =>
+    cmd === command ? Promise.reject({ code: "internal", message }) : inner(cmd, args);
+}
+
+beforeEach(() => {
   sessionStore.signOut();
   lockForTest();
-  await install();
+  install();
   _resetNotesStoreForTests();
 });
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
   sessionStore.signOut();
   lockForTest();
 });
 
 describe("NoteReadView", () => {
-  it("decrypts and renders the seeded note body", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+  it("renders the seeded note body", async () => {
+    await unlockForTest();
     renderView(() => <NoteReadView noteId="note-001" />);
     await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument(), {
       timeout: 3000,
     });
   });
 
-  it("shows the Unreadable treatment when the content key is wrong", async () => {
-    unlockForTest(new Uint8Array(32).fill(0xaa));
-    renderView(() => <NoteReadView noteId="note-001" />);
-    await waitFor(
-      () => expect(screen.getByText(/Could not decrypt this note/)).toBeInTheDocument(),
-      { timeout: 3000 },
-    );
-    expect(screen.getByText(/code: crypto\./)).toBeInTheDocument();
-  });
-
   it("shows the not-found state for an unknown note id", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
+    await unlockForTest();
     renderView(() => <NoteReadView noteId="note-does-not-exist" />);
     await waitFor(() => expect(screen.getByText("Note not found.")).toBeInTheDocument(), {
       timeout: 3000,
     });
   });
 
-  it("calls onUnauthorized when there's no content key in memory", async () => {
+  it("calls onUnauthorized when the vault is locked", async () => {
+    // Lock AFTER the render's setup: a locked vault is the desktop equivalent
+    // of the old "no content key in memory" state (browser crypto is retired —
+    // the engine holds the key and refuses reads while locked).
     lockForTest();
     const onUnauthorized = vi.fn();
     renderView(() => <NoteReadView noteId="note-001" onUnauthorized={onUnauthorized} />);
@@ -77,8 +74,10 @@ describe("NoteReadView", () => {
   });
 
   it("shows the network-error state and Try again button on a server error", async () => {
-    unlockForTest(await deriveContentKey(SEED_PASSPHRASE, SEED_KDF_PARAMS));
-    (window as unknown as Record<string, unknown>).__mvMockFail = "server_error";
+    await unlockForTest();
+    // desktop wire: no mock fail-knob — fail the read at the command boundary
+    // instead, in the command layer's rejection shape.
+    failCommand("read_body", "Synthetic backend failure");
     renderView(() => <NoteReadView noteId="note-001" />);
     await waitFor(() => expect(screen.getByText(/Couldn't load this note/)).toBeInTheDocument(), {
       timeout: 3000,

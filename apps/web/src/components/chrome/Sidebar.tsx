@@ -241,7 +241,11 @@ export function Sidebar(props: Props) {
       // delete) otherwise suspends this read and — since the explorer is under
       // the root <Suspense> — blanks the whole app. `.latest` keeps the
       // previous folder list during the refetch and never suspends.
-      declaredFolders.latest ?? [],
+      // Under an active type filter, folders have no type — declared markers
+      // would otherwise render a forest of empty folders and make the
+      // "nothing matches" empty state unreachable. (On a real vault every
+      // directory has a declared marker, so this fires on every desktop run.)
+      typeFilter().size > 0 ? [] : (declaredFolders.latest ?? []),
     ),
   );
   const trashCount = createMemo(() => folderTree().trash.length);

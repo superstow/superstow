@@ -8,36 +8,34 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NoteTypesCard } from "@/components/account/NoteTypesCard";
 import { _resetNotesDefaultsForTests, readDefaultType } from "@/lib/account/notes-defaults";
-import { api } from "@/lib/api/client";
-import { install } from "@/lib/api/mock/install";
 import { serializeTypeDefinition } from "@/lib/notes/registry";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
-
-const originalFetch = globalThis.fetch;
+import { transport } from "@/lib/transport";
+import { install } from "../../../support/fake-engine";
+import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 beforeEach(async () => {
-  (globalThis as { window?: object }).window ??= {};
-  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   sessionStore.signOut();
-  await install();
+  install();
   _resetNotesStoreForTests();
   _resetNotesDefaultsForTests();
+  // Creating a note-type note goes through `create_note`, which needs an
+  // unlocked vault (the seeded passphrase path, same as the shipped app).
+  await unlockForTest();
 });
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
   sessionStore.signOut();
+  lockForTest();
   _resetNotesDefaultsForTests();
 });
 
 async function seedMeetingType() {
-  const created = await api.notes.create({
-    type: "note-type",
-    initial_snapshot: { nonce: "", associated_data: "", op_count: 0 },
-    initial_ops: [],
-  });
-  await api.notes.updateMetadata(created.note_id, {
+  // A `note-type` note carries its payload in frontmatter and keeps an empty
+  // body forever, so it starts as a keyless placeholder (`body: null`).
+  const created = await transport.notes.createNote({ type: "note-type", body: null });
+  await transport.notes.updateMetadata(created.note_id, {
     type: "note-type",
     frontmatter: serializeTypeDefinition({
       typeId: "meeting",
@@ -104,7 +102,7 @@ describe("NoteTypesCard", () => {
       timeout: 3000,
     });
     // The backing note-type note exists in the vault.
-    const notes = await api.notes.list();
+    const notes = await transport.notes.list();
     expect(notes.some((n) => n.type === "note-type" && n.frontmatter.type_id === "errand")).toBe(
       true,
     );

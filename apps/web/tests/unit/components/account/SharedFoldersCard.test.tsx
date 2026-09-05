@@ -11,25 +11,20 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SharedFoldersCard } from "@/components/account/SharedFoldersCard";
-import { api } from "@/lib/api/client";
-import { install } from "@/lib/api/mock/install";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
+import { transport } from "@/lib/transport";
+import { install } from "../../../support/fake-engine";
 
-const originalFetch = globalThis.fetch;
-
-beforeEach(async () => {
-  (globalThis as { window?: object }).window ??= {};
-  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
+beforeEach(() => {
   sessionStore.signOut();
-  await install();
+  install();
   _resetNotesStoreForTests();
   enableNotesOnClient();
   refetchNotes();
 });
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
   sessionStore.signOut();
 });
 
@@ -46,7 +41,7 @@ describe("SharedFoldersCard", () => {
   });
 
   it("lists what is shared and stops sharing it", async () => {
-    await api.folders.settings.setAgentReadable("captures", true);
+    await transport.folders.settings.setAgentReadable("captures", true);
     render(() => <SharedFoldersCard />);
     await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
       timeout: 3000,
@@ -54,7 +49,7 @@ describe("SharedFoldersCard", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Stop sharing" }));
     await waitFor(async () => {
-      const listed = await api.folders.settings.list();
+      const listed = await transport.folders.settings.list();
       expect(listed[0]?.agent_readable).toBeNull();
     });
   });
@@ -69,14 +64,14 @@ describe("SharedFoldersCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
 
     await waitFor(async () =>
-      expect(await api.folders.settings.list()).toEqual([
+      expect(await transport.folders.settings.list()).toEqual([
         { folder_path: "captures", auto_accept: false, agent_readable: true },
       ]),
     );
   });
 
   it("does not offer a folder that is already readable through its parent", async () => {
-    await api.folders.settings.setAgentReadable("captures", true);
+    await transport.folders.settings.setAgentReadable("captures", true);
     render(() => <SharedFoldersCard />);
     await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
       timeout: 3000,
@@ -87,8 +82,8 @@ describe("SharedFoldersCard", () => {
   });
 
   it("shows folders held back inside a shared one, separately", async () => {
-    await api.folders.settings.setAgentReadable("captures", true);
-    await api.folders.settings.setAgentReadable("captures/private", false);
+    await transport.folders.settings.setAgentReadable("captures", true);
+    await transport.folders.settings.setAgentReadable("captures/private", false);
     render(() => <SharedFoldersCard />);
 
     await waitFor(() => expect(screen.getByText(/Held back from agents/i)).toBeInTheDocument(), {
