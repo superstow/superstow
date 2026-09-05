@@ -943,6 +943,7 @@ fn main() {
             // paths still reconcile.
             watcher::spawn(engine.clone(), dir.clone(), notes_root.clone());
 
+            let boot_engine = engine.clone();
             let started = std::time::Instant::now();
             app.manage(AppState {
                 engine,
@@ -954,6 +955,22 @@ fn main() {
                 idle: IdleLock::new(configured_idle_timeout(), started.elapsed()),
                 started,
             });
+
+            // The keyring open at boot is itself an unlock, and it carries
+            // the same obligation: notes may have appeared since the app last
+            // looked. Without this, a vault opened from the keyring on launch
+            // never checks the directory at all — the unlock-path reconcile
+            // is skipped because there is no unlock, and the watcher only
+            // fires on changes made while the app is running.
+            if let Some(account_id) = identity::stored_account_id(&dir) {
+                if let Err(e) = tauri::async_runtime::block_on(reindex_cmds::reconcile(
+                    &boot_engine,
+                    &notes_root,
+                    &account_id,
+                )) {
+                    eprintln!("[mondview] could not index the notes directory: {e:?}");
+                }
+            }
 
             // Live updates: other apps write to these files while mondview is
             // open, and the explorer should say so without waiting for an
