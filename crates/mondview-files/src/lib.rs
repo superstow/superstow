@@ -16,11 +16,13 @@
 //!      backup.
 
 pub mod frontmatter;
+pub mod merge;
 
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use frontmatter::{join_document, split_document, Frontmatter};
+pub use merge::{merge3, Merge};
 
 /// The sidecar. A dot-directory so it sorts and ignores like every other
 /// tool's folder in a vault people already keep other tools' folders in.

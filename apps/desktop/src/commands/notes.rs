@@ -153,22 +153,65 @@ pub fn write_new_note_file(
     Ok(path)
 }
 
-/// Replace an existing note's body on disk, keeping its frontmatter.
+/// Write a body into a note's file, reconciling it with whatever the file says
+/// now, and return what was actually written.
 ///
-/// Read-modify-write, so an accepted edit costs the user nothing that mondview
-/// does not model: a nested block another tool wrote is still there afterwards.
+/// The file may have moved on since the app last read it -- the user has
+/// another editor open, a sync client delivered a change, a script ran. Three
+/// versions exist at that point: what the index last recorded (the base), what
+/// is being written (ours), and what the file says (theirs). Usually the two
+/// changes are in different places and both survive. When they are not, this
+/// refuses rather than picking a winner, and hands back all three so the choice
+/// can be put to the person who made them.
+///
+/// Nothing is written in the conflict case. The file is left exactly as the
+/// user last had it.
 pub async fn write_body_to_file(
     engine: &Engine,
     root: &Path,
     account_id: &str,
     note_id: &str,
     body: &str,
-) -> Result<(), CommandError> {
+) -> Result<String, CommandError> {
     let path = note_path_for(engine, account_id, note_id).await?;
+
+    // What the index last recorded this note's body as, which is what both
+    // changes were made against.
+    let base = engine
+        .get_head_snapshot(account_id, note_id)
+        .await?
+        .map(|s| s.ciphertext)
+        .unwrap_or_default();
+
+    // Read-modify-write, so frontmatter the app does not model survives.
     let mut file = mondview_files::read_note(root, &path).unwrap_or_default();
-    file.body = body.to_string();
+    let on_disk = file.body.clone();
+
+    let resolved = if on_disk == base {
+        body.to_string()
+    } else {
+        match mondview_files::merge3(&base, body, &on_disk) {
+            mondview_files::Merge::Clean(merged) => merged,
+            mondview_files::Merge::Conflict { base, ours, theirs } => {
+                return Err(CommandError::Conflict {
+                    message: format!(
+                        "{path} changed outside mondview in the same place as this edit"
+                    ),
+                    details: serde_json::json!({
+                        "path": path,
+                        "base": base,
+                        "ours": ours,
+                        "theirs": theirs,
+                    }),
+                });
+            }
+        }
+    };
+
+    file.body = resolved.clone();
     mondview_files::write_note(root, &path, &file)
-        .map_err(|e| CommandError::invalid_input(format!("could not write the note: {e}")))
+        .map_err(|e| CommandError::invalid_input(format!("could not write the note: {e}")))?;
+    Ok(resolved)
 }
 
 /// Read a note's body from disk.
@@ -320,14 +363,7 @@ pub async fn patch_body(
     input: PatchBodyInput,
 ) -> Result<DecryptedSnapshot, CommandError> {
     require_unlocked(keys)?;
-    let path = note_path_for(engine, account_id, note_id).await?;
-
-    // Read-modify-write, so that frontmatter mondview does not model -- a
-    // nested plugin block, a comment -- survives an edit to the body.
-    let mut file = mondview_files::read_note(root, &path).unwrap_or_default();
-    file.body = input.body.clone();
-    mondview_files::write_note(root, &path, &file)
-        .map_err(|e| CommandError::invalid_input(format!("could not write the note: {e}")))?;
+    let written = write_body_to_file(engine, root, account_id, note_id, &input.body).await?;
 
     let snapshot_id = new_snapshot_id();
     let row = engine
@@ -337,7 +373,9 @@ pub async fn patch_body(
             NotePatchInput {
                 snapshot: PatchSnapshotInput {
                     snapshot_id,
-                    ciphertext: input.body.clone(),
+                    // What is on disk now, which after a merge is not
+                    // necessarily what the caller sent.
+                    ciphertext: written.clone(),
                     nonce: String::new(),
                     associated_data: String::new(),
                     op_count: input.op_count,
@@ -353,7 +391,7 @@ pub async fn patch_body(
         note_id: note_id.to_string(),
         snapshot_id: row.snapshot_id,
         op_count: row.op_count,
-        body: input.body,
+        body: written,
     })
 }
 
@@ -601,5 +639,156 @@ mod tests {
         let err = read_body(&engine, &keys, dir.path(), &account, &meta.note_id).await;
 
         assert!(err.is_err(), "served a body for a file that is not there");
+    }
+
+    /// The case the merge exists for: the note changed in another editor while
+    /// this one was being edited here, in a different place. Both survive, and
+    /// nobody is asked to choose.
+    #[tokio::test]
+    async fn an_edit_here_and_an_edit_elsewhere_both_survive() {
+        let (engine, keys, account, dir) = fixture().await;
+        let meta = create_note(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            create(
+                "capture",
+                "a",
+                Some("# Title\n\nfirst\n\n## Later\n\nsecond\n"),
+            ),
+        )
+        .await
+        .unwrap();
+        let head = read_body(&engine, &keys, dir.path(), &account, &meta.note_id)
+            .await
+            .unwrap();
+
+        // Somebody else edits the end of the note.
+        std::fs::write(
+            dir.path().join("a.md"),
+            "---\ntype: capture\n---\n# Title\n\nfirst\n\n## Later\n\nsecond, edited elsewhere\n",
+        )
+        .unwrap();
+
+        // Meanwhile this app writes a change to the beginning.
+        let patched = patch_body(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            &meta.note_id,
+            PatchBodyInput {
+                body: "# Title\n\nfirst, edited here\n\n## Later\n\nsecond\n".into(),
+                previous_snapshot_id: head.snapshot_id,
+                op_count: 0,
+            },
+        )
+        .await
+        .expect("should merge, not conflict");
+
+        assert!(
+            patched.body.contains("first, edited here"),
+            "{}",
+            patched.body
+        );
+        assert!(
+            patched.body.contains("second, edited elsewhere"),
+            "the other editor's change was lost: {}",
+            patched.body
+        );
+        // And the file says the same thing as the app.
+        let on_disk = std::fs::read_to_string(dir.path().join("a.md")).unwrap();
+        assert!(on_disk.contains("first, edited here"), "{on_disk}");
+        assert!(on_disk.contains("second, edited elsewhere"), "{on_disk}");
+    }
+
+    /// When the two changes are to the same place, refuse. Picking a winner
+    /// silently destroys somebody's work, and the app cannot know whose.
+    #[tokio::test]
+    async fn two_edits_to_the_same_place_are_refused_and_the_file_is_left_alone() {
+        let (engine, keys, account, dir) = fixture().await;
+        let meta = create_note(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            create("capture", "a", Some("one line\n")),
+        )
+        .await
+        .unwrap();
+        let head = read_body(&engine, &keys, dir.path(), &account, &meta.note_id)
+            .await
+            .unwrap();
+        std::fs::write(dir.path().join("a.md"), "---\ntype: capture\n---\ntheirs\n").unwrap();
+
+        let err = patch_body(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            &meta.note_id,
+            PatchBodyInput {
+                body: "ours\n".into(),
+                previous_snapshot_id: head.snapshot_id,
+                op_count: 0,
+            },
+        )
+        .await
+        .expect_err("expected a conflict");
+
+        match err {
+            CommandError::Conflict { details, .. } => {
+                assert_eq!(details["ours"], serde_json::json!("ours\n"));
+                assert_eq!(details["theirs"], serde_json::json!("theirs\n"));
+                assert_eq!(details["base"], serde_json::json!("one line\n"));
+            }
+            other => panic!("expected Conflict, got {other:?}"),
+        }
+
+        // Nothing was written: the user's file is exactly as they left it.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.md")).unwrap(),
+            "---\ntype: capture\n---\ntheirs\n"
+        );
+    }
+
+    /// A conflict must never reach the file as markers, which would corrupt the
+    /// note for every other editor that opens it.
+    #[tokio::test]
+    async fn a_conflict_never_writes_markers_into_the_note() {
+        let (engine, keys, account, dir) = fixture().await;
+        let meta = create_note(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            create("capture", "a", Some("base\n")),
+        )
+        .await
+        .unwrap();
+        let head = read_body(&engine, &keys, dir.path(), &account, &meta.note_id)
+            .await
+            .unwrap();
+        std::fs::write(dir.path().join("a.md"), "---\ntype: capture\n---\ntheirs\n").unwrap();
+
+        let _ = patch_body(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            &meta.note_id,
+            PatchBodyInput {
+                body: "ours\n".into(),
+                previous_snapshot_id: head.snapshot_id,
+                op_count: 0,
+            },
+        )
+        .await;
+
+        let on_disk = std::fs::read_to_string(dir.path().join("a.md")).unwrap();
+        for marker in ["<<<<", "====", ">>>>"] {
+            assert!(!on_disk.contains(marker), "{on_disk}");
+        }
     }
 }
