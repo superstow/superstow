@@ -16,11 +16,7 @@ import { TransportLockedError } from "@/lib/transport/errors";
 import { createIpcTransport } from "@/lib/transport/ipc";
 import { install, SEED_PASSPHRASE, seed, store, uninstall } from "../../support/fake-engine";
 
-/** kdfParams is typed for the retired browser-deriving transport; IPC ignores it. */
-const SECRET = {
-  passphrase: SEED_PASSPHRASE,
-  kdfParams: { algorithm: "argon2id", v: 19, t: 0, m: 0, p: 0, salt: "" } as const,
-};
+const SECRET = { passphrase: SEED_PASSPHRASE };
 
 describe("fake engine, through the real IPC transport", () => {
   beforeEach(() => {
@@ -39,10 +35,14 @@ describe("fake engine, through the real IPC transport", () => {
     const t = createIpcTransport();
     await t.unlock(SECRET);
 
-    const meta = await t.notes.createNote({ type: "capture", body: "b", path: "inbox/x" });
+    const first = await t.notes.createNote({ type: "capture", body: "b", path: "inbox/x" });
+    const second = await t.notes.createNote({ type: "capture", body: "b", path: "inbox/y" });
 
-    expect(meta.note_id).toMatch(/^note_/);
-    expect(store.notes.has(meta.note_id)).toBe(true);
+    expect(first.note_id).toMatch(/^note_/);
+    expect(store.notes.has(first.note_id)).toBe(true);
+    // Two mints, two ids: a store that reused an id would silently overwrite
+    // the earlier note — the exact failure shape behind the lost-paths import.
+    expect(second.note_id).not.toBe(first.note_id);
     // The one caller that used to drive the import — nothing it supplied
     // decides the id.
   });
@@ -251,7 +251,8 @@ describe("fake engine, through the real IPC transport", () => {
       bearer_token: string;
     };
     expect(created.pairing.label).toBe("test agent");
-    expect(created.bearer_token).toContain("fake-bearer");
+    // The engine's bearer shape: `<pairing_id>.<base32 secret>`.
+    expect(created.bearer_token).toMatch(new RegExp(`^${created.pairing.pairing_id}\\.`));
 
     const listed = await t.pairings.list();
     expect(listed.map((p) => p.pairing_id)).toContain(created.pairing.pairing_id);

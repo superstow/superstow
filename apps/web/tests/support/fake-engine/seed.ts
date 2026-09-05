@@ -100,7 +100,7 @@ export function seed(): void {
     target: string | null;
     body: string;
     type?: "capture" | "decision" | "project" | "reference";
-    frontmatter?: Record<string, unknown>;
+    frontmatter?: import("@/lib/api/types").Frontmatter;
     force_conflict_on_accept?: boolean;
   }> = [
     {

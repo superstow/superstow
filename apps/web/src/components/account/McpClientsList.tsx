@@ -8,9 +8,7 @@ import { AddPairingModal } from "./AddPairingModal";
 import { describeExpiry, hasExpired } from "./pairing-ttl";
 import { RemintPairingModal } from "./RemintPairingModal";
 
-type Props = {
-  accountId: string;
-};
+type Props = {};
 
 const CONFIRM_TIMEOUT_MS = 5000;
 
@@ -151,7 +149,6 @@ export function McpClientsList(props: Props) {
 
       <AddPairingModal
         open={addOpen()}
-        accountId={props.accountId}
         onClose={() => setAddOpen(false)}
         onCreated={() => void refetch()}
       />

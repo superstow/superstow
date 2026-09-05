@@ -16,6 +16,7 @@ import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { install, SEED_ACCOUNT_ID } from "../../../support/fake-engine";
+import { failCommand } from "../../../support/invoke-stub";
 import { unlockForTest } from "../../../support/unlock";
 
 vi.hoisted(() => {
@@ -25,17 +26,6 @@ vi.hoisted(() => {
   // wrapContentKey refuses on principle).
   vi.stubEnv("VITE_DESKTOP", "true");
 });
-
-type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
-
-/** Wrap the fake engine's invoke so one command rejects in the command layer's shape. */
-function failCommand(command: string, message: string): void {
-  const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } })
-    .__TAURI_INTERNALS__;
-  const inner = internals.invoke;
-  internals.invoke = (cmd, args) =>
-    cmd === command ? Promise.reject({ code: "internal", message }) : inner(cmd, args);
-}
 
 beforeEach(async () => {
   sessionStore.signOut();
@@ -53,9 +43,7 @@ afterEach(() => {
 function renderModal() {
   const onClose = vi.fn();
   const onCreated = vi.fn();
-  const utils = render(() => (
-    <AddPairingModal open accountId={SEED_ACCOUNT_ID} onClose={onClose} onCreated={onCreated} />
-  ));
+  const utils = render(() => <AddPairingModal open onClose={onClose} onCreated={onCreated} />);
   return { ...utils, onClose, onCreated };
 }
 
@@ -86,8 +74,8 @@ describe("AddPairingModal", () => {
       { timeout: 8000 },
     );
     expect(screen.queryByPlaceholderText(/Your account passphrase/)).not.toBeInTheDocument();
-    // desktop wire: the engine mints fake-bearer-<pairing_id>, not mcp-tok-*.
-    expect(tokenField.value).toMatch(/^fake-bearer-/);
+    // desktop wire: the engine mints `<pairing_id>.<base32>`, not mcp-tok-*.
+    expect(tokenField.value).toMatch(/^pair_.+\./);
     expect(onCreated).toHaveBeenCalledOnce();
     // The pairing landed in the engine, not just on screen.
     const listed = await transport.pairings.list();
@@ -212,17 +200,15 @@ describe("AddPairingModal", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: /Continue/ })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
 
-    // desktop wire: the error alert renders only on the web passphrase step,
-    // which the desktop flow never visits — a failed mint from the name step
-    // is silent (no role=alert anywhere). The contract that survives is that
-    // nothing mints, nothing reveals, and the modal stays on the name step.
     await waitFor(async () => {
       const listed = await transport.pairings.list();
       expect(listed.some((p) => p.label === "Failing client")).toBe(false);
     });
+    // Nothing mints, nothing reveals, the modal stays put — and the failure is
+    // VISIBLE: the alert renders on the step the mint was launched from.
     expect(screen.queryByTestId("bearer-token-field")).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText(/Claude Code on laptop/)).toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Synthetic backend failure/);
     expect(onCreated).not.toHaveBeenCalled();
   }, 15000);
 });

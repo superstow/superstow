@@ -32,15 +32,6 @@ function rejection(code: string, message: string, details?: Record<string, unkno
   throw { code, message, ...(details !== undefined ? { details } : {}) };
 }
 
-/** Kept exported for suites that assert on the shape directly. */
-export function commandFailure(
-  code: string,
-  message: string,
-  details?: Record<string, unknown>,
-): Record<string, unknown> {
-  return { code, message, ...(details !== undefined ? { details } : {}) };
-}
-
 function locked(): never {
   rejection("locked", "the vault is locked");
 }
@@ -89,12 +80,13 @@ function writeBody(note: FakeNote, body: string): void {
   note.snapshot_id = `snap-${note.note_id}-${note.op_count + 2}`;
   note.op_count += 1;
   note.updated_at = nowIso();
-  publishEvent({ type: "note.updated", note_id: note.note_id, snapshot_id: note.snapshot_id });
+  publish({ type: "note.updated", note_id: note.note_id, snapshot_id: note.snapshot_id });
 }
 
-function proposalWire(proposal: FakeProposal) {
-  // ProposalWire: snake_case, optional fields absent rather than null.
-  const wire: Record<string, unknown> = {
+function proposalWire(proposal: FakeProposal): import("@/lib/api/types").Proposal {
+  // The desktop ProposalWire: snake_case, optional fields absent rather than
+  // null, and no hints/model — the desktop wire deliberately omits them.
+  return {
     proposal_id: proposal.proposal_id,
     target_note_id: proposal.target_note_id,
     pairing_id: proposal.pairing_id,
@@ -107,20 +99,15 @@ function proposalWire(proposal: FakeProposal) {
     resolved_at: proposal.resolved_at,
     resolution_reason_ciphertext: proposal.resolution_reason_ciphertext,
     auto_accepted: proposal.auto_accepted,
+    ...(proposal.type !== undefined ? { type: proposal.type } : {}),
+    ...(proposal.frontmatter !== undefined ? { frontmatter: proposal.frontmatter } : {}),
   };
-  if (proposal.type !== undefined) wire.type = proposal.type;
-  if (proposal.frontmatter !== undefined) wire.frontmatter = proposal.frontmatter;
-  return wire;
 }
 
 function resolvedProposal(proposal: FakeProposal, status: FakeProposal["status"]) {
   proposal.status = status;
   proposal.resolved_at = nowIso();
-  publishEvent({ type: "proposal.resolved", proposal: proposalWire(proposal) as never });
-}
-
-function publishEvent(event: WsEvent): void {
-  publish(event);
+  publish({ type: "proposal.resolved", proposal: proposalWire(proposal) });
 }
 
 type Args = Record<string, unknown>;
@@ -149,7 +136,12 @@ const identityHandlers = {
     return createAccount(String(args.passphrase ?? ""));
   },
   create_local_vault(): string {
-    // A keychain vault: no passphrase is written down anywhere.
+    // A keychain vault: no passphrase is written down anywhere. But a secret
+    // with nowhere to be kept could never be reopened, so the real command
+    // refuses rather than creating an unreopenable vault.
+    if (store.keyringBackend === "absent") {
+      rejection("invalid_input", "no keyring backend");
+    }
     return createAccount(null);
   },
   unlock(args: Args): string {
@@ -163,15 +155,15 @@ const identityHandlers = {
   lock(): void {
     store.unlocked = false;
   },
-  async try_keychain_unlock(): Promise<string> {
-    if (!store.vaultExists || store.passphrase !== null) {
-      // No keychain entry to offer: the real command returns Err(()), which
-      // crosses the wire as a null rejection, and the frontend falls back to
-      // the passphrase form.
-      return Promise.reject(null);
+  try_keychain_unlock(): string {
+    // The real command always resolves with a route string; the frontend
+    // falls through to the passphrase form on every non-automatic route.
+    if (store.keychain === "error") return "prompt_backend_error";
+    if (!store.vaultExists || store.passphrase !== null || store.keychain === "empty") {
+      return "prompt_nothing_stored";
     }
     store.unlocked = true;
-    return store.account_id as string;
+    return "automatic";
   },
   heartbeat(): boolean {
     return store.unlocked;
@@ -265,7 +257,7 @@ const noteHandlers = {
       op_count: 0,
     };
     store.notes.set(noteId, note);
-    publishEvent({ type: "note.updated", note_id: noteId, snapshot_id: note.snapshot_id });
+    publish({ type: "note.updated", note_id: noteId, snapshot_id: note.snapshot_id });
     // The Rust command returns the full metadata row, not a bare id — a bare
     // id behind a metadata-typed gateway was one of the original wire defects.
     return noteWire(note);
@@ -323,14 +315,14 @@ const noteHandlers = {
     if (input.frontmatter !== undefined) note.frontmatter = input.frontmatter;
     if (input.structure !== undefined) note.structure = input.structure;
     note.updated_at = nowIso();
-    publishEvent({ type: "note.updated", note_id: note.note_id });
+    publish({ type: "note.updated", note_id: note.note_id });
     return noteWire(note);
   },
 
   delete_note(args: Args): void {
     const note = liveNote(String(args.noteId));
     note.deleted_at = nowIso();
-    publishEvent({ type: "note.updated", note_id: note.note_id });
+    publish({ type: "note.updated", note_id: note.note_id });
   },
 
   restore_note(args: Args) {
@@ -338,13 +330,13 @@ const noteHandlers = {
     if (!note) notFound("note not found");
     note.deleted_at = null;
     note.updated_at = nowIso();
-    publishEvent({ type: "note.updated", note_id: note.note_id });
+    publish({ type: "note.updated", note_id: note.note_id });
     return noteWire(note);
   },
 
   purge_note(args: Args): void {
     if (!store.notes.delete(String(args.noteId))) notFound("note not found");
-    publishEvent({ type: "note.updated", note_id: String(args.noteId) });
+    publish({ type: "note.updated", note_id: String(args.noteId) });
   },
 };
 
@@ -416,7 +408,7 @@ const proposalHandlers = {
         op_count: 0,
       };
       store.notes.set(noteId, note);
-      publishEvent({ type: "note.updated", note_id: noteId, snapshot_id: note.snapshot_id });
+      publish({ type: "note.updated", note_id: noteId, snapshot_id: note.snapshot_id });
     }
     resolvedProposal(proposal, "accepted");
     return noteId;
@@ -442,7 +434,7 @@ const proposalHandlers = {
     if (proposal.status === "pending") return; // idempotent, as the engine is
     proposal.status = "pending";
     proposal.resolved_at = null;
-    publishEvent({ type: "proposal.created", proposal: proposalWire(proposal) as never });
+    publish({ type: "proposal.created", proposal: proposalWire(proposal) });
   },
 };
 
@@ -599,6 +591,11 @@ const folderSettingHandlers = {
 
 /* ── pairings ─────────────────────────────────────────────────────────── */
 
+/** The engine's bearer shape: `<pairing_id>.<base32 secret>`. */
+function fakeBearer(pairingId: string): string {
+  return `${pairingId}.${store.nextId.toString(32).toUpperCase()}${store.nextId.toString(32).toUpperCase()}`;
+}
+
 function pairingWire(pairing: {
   pairing_id: string;
   label: string;
@@ -631,7 +628,7 @@ const pairingHandlers = {
       auto_accept_hourly_cap: 240,
     };
     store.pairings.set(pairing.pairing_id, pairing);
-    return { pairing: pairingWire(pairing), bearer_token: `fake-bearer-${pairing.pairing_id}` };
+    return { pairing: pairingWire(pairing), bearer_token: fakeBearer(pairing.pairing_id) };
   },
   remint_pairing(args: Args) {
     const pairing = store.pairings.get(String(args.pairingId));
@@ -641,7 +638,7 @@ const pairingHandlers = {
     const ttlDays = args.ttlDays == null ? null : Number(args.ttlDays);
     pairing.expires_at =
       ttlDays === null ? null : new Date(Date.now() + ttlDays * 86_400_000).toISOString();
-    return { pairing: pairingWire(pairing), bearer_token: `fake-bearer-${pairing.pairing_id}-2` };
+    return { pairing: pairingWire(pairing), bearer_token: fakeBearer(pairing.pairing_id) };
   },
   revoke_pairing(args: Args): void {
     const pairing = store.pairings.get(String(args.pairingId));

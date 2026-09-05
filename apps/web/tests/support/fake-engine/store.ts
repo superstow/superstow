@@ -41,7 +41,7 @@ export type FakeProposal = {
   resolution_reason_ciphertext: string | null;
   auto_accepted: boolean;
   type?: string;
-  frontmatter?: Record<string, unknown>;
+  frontmatter?: import("@/lib/api/types").Frontmatter;
   /** Test fixture knobs, not wire fields. */
   force_decrypt_error?: boolean;
   force_conflict_on_accept?: boolean;
@@ -96,6 +96,10 @@ export type Store = {
   notesRoot: { path: string; chosen: boolean };
   /** Monotonic id source, reset on seed so fixtures are stable within a file. */
   nextId: number;
+  /** What the OS keychain offers this vault, for the desktop-entry suites. */
+  keychain: "available" | "empty" | "error";
+  /** Whether the OS keyring backend exists at all (first-run path). */
+  keyringBackend: "available" | "absent";
 };
 
 const EMPTY_ROOT = { path: "/fake/vault/notes", chosen: false };
@@ -117,25 +121,14 @@ function freshStore(): Store {
     drafts: new Map(),
     notesRoot: { ...EMPTY_ROOT },
     nextId: 1,
+    keychain: "empty",
+    keyringBackend: "available",
   };
 }
 
 /** Restore the empty world. `seed()` calls this first. */
 export function reset(): void {
-  const fresh = freshStore();
-  store.vaultExists = fresh.vaultExists;
-  store.account_id = fresh.account_id;
-  store.passphrase = fresh.passphrase;
-  store.unlocked = fresh.unlocked;
-  store.account = fresh.account;
-  store.notes = fresh.notes;
-  store.proposals = fresh.proposals;
-  store.folders = fresh.folders;
-  store.folderSettings = fresh.folderSettings;
-  store.pairings = fresh.pairings;
-  store.drafts = fresh.drafts;
-  store.notesRoot = fresh.notesRoot;
-  store.nextId = fresh.nextId;
+  Object.assign(store, freshStore());
 }
 
 /** Mint an id in the shape the engine mints (`note_…`, `pair_…`, `prop_…`). */

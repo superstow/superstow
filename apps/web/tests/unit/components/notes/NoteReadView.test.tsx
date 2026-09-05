@@ -11,6 +11,7 @@ import { NoteReadView } from "@/components/notes/NoteReadView";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { install } from "../../../support/fake-engine";
+import { failCommand } from "../../../support/invoke-stub";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 // NoteReadView embeds NoteRightPane, which uses useNavigate — renders need a
@@ -21,17 +22,6 @@ function renderView(component: () => JSX.Element) {
       <Route path="*" component={component} />
     </MemoryRouter>
   ));
-}
-
-type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
-
-/** Wrap the fake engine's invoke so one command rejects in the command layer's shape. */
-function failCommand(command: string, message: string): void {
-  const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } })
-    .__TAURI_INTERNALS__;
-  const inner = internals.invoke;
-  internals.invoke = (cmd, args) =>
-    cmd === command ? Promise.reject({ code: "internal", message }) : inner(cmd, args);
 }
 
 beforeEach(() => {

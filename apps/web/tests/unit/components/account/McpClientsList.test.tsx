@@ -25,7 +25,7 @@ afterEach(() => {
 
 describe("McpClientsList", () => {
   it("renders the seeded pairing row", async () => {
-    render(() => <McpClientsList accountId={SEED_ACCOUNT_ID} />);
+    render(() => <McpClientsList />);
     await waitFor(() => expect(screen.getByText("Claude Code (dev)")).toBeInTheDocument(), {
       timeout: 3000,
     });
@@ -33,7 +33,7 @@ describe("McpClientsList", () => {
   });
 
   it("revoke is a two-click inline-confirm flow", async () => {
-    render(() => <McpClientsList accountId={SEED_ACCOUNT_ID} />);
+    render(() => <McpClientsList />);
     await waitFor(() => expect(screen.getByText("Claude Code (dev)")).toBeInTheDocument(), {
       timeout: 3000,
     });
@@ -56,7 +56,7 @@ describe("McpClientsList", () => {
   });
 
   it("opens the Add MCP client modal", async () => {
-    render(() => <McpClientsList accountId={SEED_ACCOUNT_ID} />);
+    render(() => <McpClientsList />);
     await waitFor(() => expect(screen.getByText("Claude Code (dev)")).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: /Add MCP client/ }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();

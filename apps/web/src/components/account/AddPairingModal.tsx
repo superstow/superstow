@@ -11,7 +11,6 @@ import { TtlSelect } from "./TtlSelect";
 
 type Props = {
   open: boolean;
-  accountId: string;
   onClose: () => void;
   onCreated: () => void;
 };
@@ -97,9 +96,6 @@ export function AddPairingModal(props: Props) {
         label: trimmedLabel(),
         ttl_days: ttlDays(),
       });
-      // setPassphrase("") swaps the signal value but cannot zero the
-      // original UTF-16 string buffer in the V8 heap. Same caveat as
-      // signup/login: in-browser secret hygiene is best-effort.
       setBearerToken(bearer_token);
       setStep("reveal");
       props.onCreated();
@@ -146,6 +142,11 @@ export function AddPairingModal(props: Props) {
             value={ttlDays()}
             onChange={setTtlDays}
           />
+          <Show when={error()}>
+            <p class="font-sans text-caption text-danger" role="alert">
+              {error()}
+            </p>
+          </Show>
           <p class="font-sans text-caption text-fg-tertiary">
             The token goes in the client's config file in plain text. An expiry limits what a copy
             of that file is worth later; you can re-mint from this list at any time.

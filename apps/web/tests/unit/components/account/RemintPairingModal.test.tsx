@@ -53,8 +53,8 @@ describe("RemintPairingModal", () => {
     const field = (await waitFor(() =>
       screen.getByTestId("bearer-token-field"),
     )) as HTMLInputElement;
-    // desktop wire: the engine mints fake-bearer-<pairing_id>-2, not mcp-tok-*.
-    expect(field.value).toBe("fake-bearer-pair-001-2");
+    // desktop wire: the engine mints a fresh `<pairing_id>.<base32>` bearer.
+    expect(field.value).toMatch(/^pair-001\./);
     expect(onReminted).toHaveBeenCalled();
 
     // The reveal is gated, because the token exists nowhere else once this

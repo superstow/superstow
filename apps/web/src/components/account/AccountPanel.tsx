@@ -33,7 +33,7 @@ export function AccountPanel() {
             <Show when={SHOW_SERVER_SESSIONS}>
               <SessionsList />
             </Show>
-            <McpClientsList accountId={acc().account_id} />
+            <McpClientsList />
           </>
         )}
       </Show>

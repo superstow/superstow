@@ -6,10 +6,10 @@
  * passphrase that did not exist. There was no way back in short of restarting
  * the app — on the default path, for every user.
  *
- * Stubs `window.__TAURI_INTERNALS__` rather than mocking the module, so the real
- * `invoke` wrapper runs — the same approach as the transport and vault tests.
- * Unlike those, it assigns onto the existing window instead of replacing it:
- * these tests render, and Solid's event delegation needs the real jsdom window.
+ * Runs against the fake engine over the real `invoke` wrapper, like the rest
+ * of the suite; the store arranges each vault state. A recording wrapper sits
+ * in front of the fake so the assertions can count commands the way the old
+ * hand-rolled stubs did.
  */
 
 import { render, waitFor } from "@solidjs/testing-library";
@@ -18,26 +18,46 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DesktopVaultEntry } from "@/components/desktop/DesktopVaultEntry";
 import { sessionStore } from "@/lib/session";
 import { setUnlocked } from "@/lib/transport/ipc-call";
+import { install, reset, seed, store } from "../../../support/fake-engine";
 
-const invoke = vi.fn();
+type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
-/** A vault that exists and is closed — what an idle lock leaves behind. */
-const LOCKED = { hasAccount: true, isUnlocked: false, accountId: "ACRN-LOCKED" };
+/** Command calls since the last reset, in order. */
+let calls: Array<[string, unknown]> = [];
+
+// Install the recording wrapper ONCE: re-wrapping per test would nest wrappers
+// (each layer pushing its own entry) and multiply every count by the number of
+// tests that ran before.
+{
+  install();
+  const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } })
+    .__TAURI_INTERNALS__;
+  const inner = internals.invoke;
+  internals.invoke = (cmd, args) => {
+    calls.push([cmd, args]);
+    return inner(cmd, args);
+  };
+}
+
+/** A frictionless (keychain) vault that exists and is closed — what an idle
+ *  lock leaves behind. */
+function lockedKeychainVault(): void {
+  seed();
+  store.passphrase = null;
+  store.unlocked = false;
+  store.keychain = "available";
+}
 
 beforeEach(() => {
-  invoke.mockReset();
-  (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
-    invoke: (cmd: string, args: unknown) => invoke(cmd, args),
-  };
+  calls = [];
+  install();
   sessionStore.signOut();
   setUnlocked(false);
 });
 
 describe("a locked keychain vault", () => {
   it("offers to re-open rather than asking for a passphrase nobody has", async () => {
-    invoke.mockImplementation((command: string) =>
-      command === "vault_status" ? Promise.resolve(LOCKED) : Promise.resolve("automatic"),
-    );
+    lockedKeychainVault();
 
     const { findByRole, queryByLabelText } = render(() => (
       <DesktopVaultEntry onEntered={vi.fn()} />
@@ -55,9 +75,7 @@ describe("a locked keychain vault", () => {
    * this project can least afford.
    */
   it("says that paired agents keep their access", async () => {
-    invoke.mockImplementation((command: string) =>
-      command === "vault_status" ? Promise.resolve(LOCKED) : Promise.resolve("automatic"),
-    );
+    lockedKeychainVault();
 
     const { findByTestId } = render(() => <DesktopVaultEntry onEntered={vi.fn()} />);
     const note = await findByTestId("agents-keep-access");
@@ -66,23 +84,19 @@ describe("a locked keychain vault", () => {
   });
 
   it("does not re-open until asked, so the lock is visible", async () => {
-    invoke.mockImplementation((command: string) =>
-      command === "vault_status" ? Promise.resolve(LOCKED) : Promise.resolve("automatic"),
-    );
+    lockedKeychainVault();
     const onEntered = vi.fn();
 
     const { findByRole } = render(() => <DesktopVaultEntry onEntered={onEntered} />);
     await findByRole("button", { name: "Unlock" });
 
     // Re-opening on render would mean the lock never visibly happened.
-    expect(invoke).not.toHaveBeenCalledWith("try_keychain_unlock", expect.anything());
+    expect(calls).not.toContainEqual(["try_keychain_unlock", expect.anything()]);
     expect(onEntered).not.toHaveBeenCalled();
   });
 
   it("opens from the keyring on one click", async () => {
-    invoke.mockImplementation((command: string) =>
-      command === "vault_status" ? Promise.resolve(LOCKED) : Promise.resolve("automatic"),
-    );
+    lockedKeychainVault();
     const onEntered = vi.fn();
 
     const { findByRole } = render(() => <DesktopVaultEntry onEntered={onEntered} />);
@@ -92,11 +106,8 @@ describe("a locked keychain vault", () => {
   });
 
   it("falls through to the passphrase form when the keyring holds nothing", async () => {
-    invoke.mockImplementation((command: string) =>
-      command === "vault_status"
-        ? Promise.resolve(LOCKED)
-        : Promise.resolve("prompt_nothing_stored"),
-    );
+    lockedKeychainVault();
+    store.keychain = "empty";
     const onEntered = vi.fn();
 
     const { findByRole, findByLabelText } = render(() => (
@@ -111,11 +122,8 @@ describe("a locked keychain vault", () => {
   });
 
   it("still asks when the keyring errors, instead of stranding the user", async () => {
-    invoke.mockImplementation((command: string) =>
-      command === "vault_status"
-        ? Promise.resolve(LOCKED)
-        : Promise.reject({ code: "internal", message: "no backend" }),
-    );
+    lockedKeychainVault();
+    store.keychain = "error";
 
     const { findByRole, findByLabelText } = render(() => <DesktopVaultEntry onEntered={vi.fn()} />);
     await userEvent.click(await findByRole("button", { name: "Unlock" }));
@@ -131,15 +139,11 @@ describe("a locked keychain vault", () => {
  * refuse to submit until it cannot be a typo.
  */
 describe("setting a passphrase on a machine with no keyring", () => {
-  const NO_KEYRING = { hasAccount: false, isUnlocked: false, accountId: null };
-
   /** Reach the set-passphrase form: creation is refused for want of a keyring. */
   async function reachTheForm() {
-    invoke.mockImplementation((command: string) =>
-      command === "vault_status"
-        ? Promise.resolve(NO_KEYRING)
-        : Promise.reject({ code: "invalid_input", message: "no keyring" }),
-    );
+    reset();
+    store.vaultExists = false;
+    store.keyringBackend = "absent";
     const view = render(() => <DesktopVaultEntry onEntered={vi.fn()} />);
     await view.findByLabelText("Passphrase");
     return view;
@@ -168,24 +172,24 @@ describe("setting a passphrase on a machine with no keyring", () => {
     const { findByLabelText } = await reachTheForm();
     await userEvent.type(await findByLabelText("Passphrase"), "correct horse battery");
     await userEvent.type(await findByLabelText("Confirm passphrase"), "typo");
-    invoke.mockClear();
+    calls = [];
 
     await userEvent.type(await findByLabelText("Confirm passphrase"), "{Enter}");
 
     // The whole point: a mismatched pair must never reach signup, because the
     // vault it creates could only be opened by the typo.
-    expect(invoke).not.toHaveBeenCalledWith("signup", expect.anything());
+    expect(calls).not.toContainEqual(["signup", expect.anything()]);
   });
 
   it("refuses a passphrase too weak to be the only key", async () => {
     const { findByLabelText } = await reachTheForm();
     await userEvent.type(await findByLabelText("Passphrase"), "password1234");
     await userEvent.type(await findByLabelText("Confirm passphrase"), "password1234");
-    invoke.mockClear();
+    calls = [];
 
     await userEvent.type(await findByLabelText("Confirm passphrase"), "{Enter}");
 
-    expect(invoke).not.toHaveBeenCalledWith("signup", expect.anything());
+    expect(calls).not.toContainEqual(["signup", expect.anything()]);
   });
 
   it("creates the vault once the pair matches and is strong enough", async () => {
@@ -193,29 +197,28 @@ describe("setting a passphrase on a machine with no keyring", () => {
     const strong = "trombone haddock village 41";
     await userEvent.type(await findByLabelText("Passphrase"), strong);
     await userEvent.type(await findByLabelText("Confirm passphrase"), strong);
+    calls = [];
 
-    invoke.mockImplementation((command: string) =>
-      command === "vault_status" ? Promise.resolve(NO_KEYRING) : Promise.resolve("ACRN-NEW"),
-    );
     await userEvent.type(await findByLabelText("Confirm passphrase"), "{Enter}");
 
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("signup", { passphrase: strong }));
+    await waitFor(() => expect(calls).toContainEqual(["signup", { passphrase: strong }]));
   });
 });
 
 describe("a first run", () => {
+  function freshMachine(): void {
+    reset();
+    store.vaultExists = false;
+  }
+
   it("creates the vault with nothing asked of the user", async () => {
-    invoke.mockImplementation((command: string) =>
-      command === "vault_status"
-        ? Promise.resolve({ hasAccount: false, isUnlocked: false, accountId: null })
-        : Promise.resolve("ACRN-NEW"),
-    );
+    freshMachine();
     const onEntered = vi.fn();
 
     render(() => <DesktopVaultEntry onEntered={onEntered} />);
 
     await waitFor(() => expect(onEntered).toHaveBeenCalled());
-    expect(invoke).toHaveBeenCalledWith("create_local_vault", {});
+    expect(calls).toContainEqual(["create_local_vault", {}]);
   });
 
   /**
@@ -226,11 +229,7 @@ describe("a first run", () => {
    * running app; under test it simply ran until the worker died.
    */
   it("creates exactly one vault, not one per effect pass", async () => {
-    invoke.mockImplementation((command: string) =>
-      command === "vault_status"
-        ? Promise.resolve({ hasAccount: false, isUnlocked: false, accountId: null })
-        : Promise.resolve("ACRN-NEW"),
-    );
+    freshMachine();
     // Does not unmount, so nothing masks a re-entrant effect.
     const onEntered = vi.fn();
 
@@ -239,8 +238,6 @@ describe("a first run", () => {
     // Let any further effect passes run before counting.
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    expect(invoke.mock.calls.filter(([command]) => command === "create_local_vault")).toHaveLength(
-      1,
-    );
+    expect(calls.filter(([command]) => command === "create_local_vault")).toHaveLength(1);
   });
 });
