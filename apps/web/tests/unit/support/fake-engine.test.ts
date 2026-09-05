@@ -182,6 +182,60 @@ describe("fake engine, through the real IPC transport", () => {
     expect(store.proposals.get("prop-002")?.status).toBe("accepted");
   });
 
+  it("the editor's frontmatter lands on an accepted new note, and on an edit it merges", async () => {
+    const t = createIpcTransport();
+    await t.unlock(SECRET);
+
+    // New note: the reviewer's frontmatter is what the note carries.
+    const noteId = (await t.proposals.accept(
+      {
+        proposal: { proposal_id: "prop-002", target_note_id: null },
+        badge: undefined,
+        pairingLabel: undefined,
+        body: "# Error handling spec\n\nbody text",
+      } as never,
+      { frontmatter: { status: "reviewed", tags: ["human"] } },
+    )) as unknown as string;
+    expect(store.notes.get(noteId)?.frontmatter).toEqual({
+      status: "reviewed",
+      tags: ["human"],
+    });
+
+    // Edit: the reviewer's keys merge over the note's; keys the rail never
+    // showed survive (the note's frontmatter is not replaced wholesale).
+    await t.proposals.accept(
+      {
+        proposal: { proposal_id: "prop-001", target_note_id: "note-002" },
+        badge: undefined,
+        pairingLabel: undefined,
+        body: "decided differently",
+      } as never,
+      { frontmatter: { status: "superseded" } },
+    );
+    expect(store.notes.get("note-002")?.frontmatter).toEqual({
+      status: "superseded",
+      decided_at: "2026-05-16",
+      deciders: ["maintainer"],
+    });
+  });
+
+  it("a queue accept sends no frontmatter, so an edit leaves the note's frontmatter alone", async () => {
+    const t = createIpcTransport();
+    await t.unlock(SECRET);
+
+    await t.proposals.accept({
+      proposal: { proposal_id: "prop-001", target_note_id: "note-002" },
+      badge: undefined,
+      pairingLabel: undefined,
+      body: "accepted as-is",
+    } as never);
+    expect(store.notes.get("note-002")?.frontmatter).toEqual({
+      status: "accepted",
+      decided_at: "2026-05-16",
+      deciders: ["maintainer"],
+    });
+  });
+
   it("surfaces a seeded accept conflict as a 409-shaped error", async () => {
     const t = createIpcTransport();
     await t.unlock(SECRET);
@@ -198,7 +252,7 @@ describe("fake engine, through the real IPC transport", () => {
     expect(store.notes.get("note-001")?.body).toBe("First capture body");
   });
 
-  it("serves proposals in the Rust wire shape: snake_case, no hints key", async () => {
+  it("serves proposals in the Rust wire shape: snake_case, hints only when computed", async () => {
     const t = createIpcTransport();
     const list = await t.proposals.list();
 
@@ -207,7 +261,24 @@ describe("fake engine, through the real IPC transport", () => {
     expect(wire).toHaveProperty("target_note_id");
     expect(wire).toHaveProperty("body_ciphertext");
     expect(wire).not.toHaveProperty("proposalId");
+    // No hints were computed for the seeded proposals, so the key is absent
+    // rather than empty — absent means "not computed", not "none found".
     expect(wire).not.toHaveProperty("hints");
+    store.proposals.get("prop-001")!.hints = [
+      {
+        kind: "overlap",
+        similar_notes: [{ note_id: "note-001", path: "captures/2026-05-16", similarity: 0.9 }],
+      },
+    ];
+    const rewarmed = (await t.proposals.list()).find(
+      (p) => p.proposal_id === "prop-001",
+    ) as unknown as Record<string, unknown>;
+    expect(rewarmed.hints).toEqual([
+      {
+        kind: "overlap",
+        similar_notes: [{ note_id: "note-001", path: "captures/2026-05-16", similarity: 0.9 }],
+      },
+    ]);
     // `type` is absent on edits, present on the new-note proposal.
     expect(list.find((p) => p.proposal_id === "prop-001")).not.toHaveProperty("type");
     expect(list.find((p) => p.proposal_id === "prop-002")).toMatchObject({ type: "reference" });

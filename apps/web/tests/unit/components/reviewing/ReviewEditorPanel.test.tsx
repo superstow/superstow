@@ -135,15 +135,15 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     const updateSpy = vi.spyOn(transport.notes, "updateMetadata");
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
-    // desktop wire: accept_proposal carries only the body; the new note takes
-    // the proposal row's frontmatter, so the reviewer's working-copy edits do
-    // NOT materialise and no client-side updateMetadata follows. The old test
-    // asserted the HTTP transport's client-side metadata write.
+    // The accept carries the rail's frontmatter to the desktop command, which
+    // applies it to the new note — no client-side updateMetadata follow-up.
+    // Before this worked, the reviewer's working-copy edits were dropped and
+    // the note silently took the proposal row's frontmatter instead.
     expect(updateSpy).not.toHaveBeenCalled();
     const notes = await transport.notes.list();
     const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
     expect(created?.type).toBe("reference");
-    expect(created?.frontmatter).toEqual({});
+    expect(created?.frontmatter).toEqual({ source: "https://example.test" });
   });
 });
 

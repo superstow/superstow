@@ -42,6 +42,8 @@ export type FakeProposal = {
   auto_accepted: boolean;
   type?: string;
   frontmatter?: import("@/lib/api/types").Frontmatter;
+  /** Stored review hints (overlap etc.), as the wire carries them. */
+  hints?: import("@/lib/api/types").ProposalHint[];
   /** Test fixture knobs, not wire fields. */
   force_decrypt_error?: boolean;
   force_conflict_on_accept?: boolean;

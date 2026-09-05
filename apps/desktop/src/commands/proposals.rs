@@ -34,9 +34,11 @@ use crate::keyholder::KeyHolder;
 /// directly. A `rename_all = "camelCase"` here made every one of those
 /// `undefined`. The test below pins the key set.
 ///
-/// `hints` is deliberately absent rather than empty: on the server `None` means
-/// "not yet computed", which is the honest desktop answer until hint computation
-/// lands.
+/// `hints` carries the stored review hints (overlap with existing notes and
+/// the like) when the propose path computed any — the loopback MCP propose
+/// writes them. Absent means none were computed, which is the honest answer
+/// for a proposal that predates hint computation or a seeded test row. The
+/// review surface uses them to offer "open side by side" and the like.
 #[derive(Debug, Serialize)]
 pub struct ProposalWire {
     pub proposal_id: String,
@@ -58,6 +60,8 @@ pub struct ProposalWire {
     pub schema_status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issues: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hints: Option<Vec<serde_json::Value>>,
 }
 
 impl From<&ProposalRow> for ProposalWire {
@@ -82,6 +86,10 @@ impl From<&ProposalRow> for ProposalWire {
             schema_status: row.schema_status.clone(),
             issues: row
                 .issues_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok()),
+            hints: row
+                .hints_json
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok()),
         }
@@ -111,6 +119,12 @@ pub struct AcceptInput {
     /// The body as the reviewer left it — possibly edited from what was
     /// proposed. Sealed here under the committed ADs.
     pub body: String,
+    /// The frontmatter as the reviewer left it, if they touched the rail.
+    /// The editor sends its live frontmatter state, so accepting from the
+    /// queue (rail untouched) sends the proposal's own frontmatter back and
+    /// nothing changes. Absent means "no opinion" — leave what is there.
+    #[serde(default)]
+    pub frontmatter: Option<serde_json::Value>,
 }
 
 /// The single source of truth for the proposal-status wire string. Used both
@@ -221,14 +235,12 @@ pub async fn accept_proposal(
 
         // The accepted body goes into the file, preserving any frontmatter the
         // app does not model. An accepted proposal that only updated the index
-        // would leave the note on disk saying something else.
+        // would leave the note on disk saying something else. File writes
+        // touch no index row, so they are safe before the accept; every index
+        // write happens after it.
         let snapshot_id = new_snapshot_id();
         crate::commands::notes::write_body_to_file(engine, root, account_id, &note_id, &body)
             .await?;
-        // An agent has now touched this note, so it gets a stable id: from here
-        // its history is worth more than its path, and a rename in a file
-        // manager must not sever the two.
-        crate::commands::notes::stamp_note_id(engine, root, account_id, &note_id).await?;
 
         engine
             .accept_proposal(
@@ -249,20 +261,67 @@ pub async fn accept_proposal(
                 resolved_event,
             )
             .await?;
+
+        // Index writes come AFTER the accept, deliberately: the accept's
+        // staleness guard compares the note's updated_at against the
+        // proposal's created_at, and a touch that lands between queueing and
+        // the guard reads as "the note moved on" — the accept would refuse
+        // itself. Stamping first made every first-touch edit-accept fail.
+        // An agent has now touched this note, so it gets a stable id: from
+        // here its history is worth more than its path, and a rename in a
+        // file manager must not sever the two.
+        crate::commands::notes::stamp_note_id(engine, root, account_id, &note_id).await?;
+        // The reviewer's frontmatter edits land last, merged over what the
+        // file holds: keys they set are updated, keys they never saw (the app
+        // does not model everything) survive. The returned map is the file's
+        // final frontmatter — the stamp included — so mirroring it keeps the
+        // index exactly what the disk says and the next reconcile finds
+        // nothing to change.
+        if let Some(fm) = input
+            .frontmatter
+            .as_ref()
+            .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
+        {
+            let merged = crate::commands::notes::apply_frontmatter_to_file(
+                engine, root, account_id, &note_id, fm,
+            )
+            .await?;
+            engine
+                .patch_note_metadata(
+                    account_id,
+                    &note_id,
+                    NoteMetadataPatchInput {
+                        frontmatter: Some(merged),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .await?;
+        }
         return Ok(note_id);
     }
 
     // New note.
     let note_id = new_note_id();
     let snapshot_id = new_snapshot_id();
+    // The reviewer's frontmatter, else the proposal's: the reviewer saw the
+    // proposal's frontmatter in the rail, so accepting as-is sends it back
+    // unchanged and every edit they made reaches the file.
+    let frontmatter = input
+        .frontmatter
+        .clone()
+        .or_else(|| {
+            row.frontmatter_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        })
+        .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
     // A proposal carries no path, so the note is filed under its title if it
     // offered one. Every note is a file now, and a file needs a name.
-    let desired = row
-        .frontmatter_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+    let desired = frontmatter
+        .as_ref()
         .and_then(|v| v.get("title").and_then(|t| t.as_str()).map(str::to_string));
-    let note_path = crate::commands::notes::write_new_note_file(
+    let (note_path, file_frontmatter) = crate::commands::notes::write_new_note_file(
         root,
         desired.as_deref(),
         row.note_type.as_deref().unwrap_or("capture"),
@@ -270,6 +329,7 @@ pub async fn accept_proposal(
         // Agent-created from the first byte, so it is stamped from the first
         // byte too.
         Some(&note_id),
+        frontmatter.as_ref(),
     )?;
 
     let note_type = NoteType(row.note_type.clone().unwrap_or_else(|| "capture".into()));
@@ -292,39 +352,22 @@ pub async fn accept_proposal(
         .await?;
 
     // Apply frontmatter and flip the proposal. Any failure purges the orphan
-    // note, so a half-accepted proposal never leaves a note behind.
+    // note, so a half-accepted proposal never leaves a note behind. The index
+    // mirrors the FILE's frontmatter, so the two agree from the first moment
+    // and the next reconcile finds nothing to change.
     let finish = async {
-        if let Some(fm) = row
-            .frontmatter_json
-            .as_deref()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-            .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
-        {
-            engine
-                .patch_note_metadata(
-                    account_id,
-                    &note_id,
-                    NoteMetadataPatchInput {
-                        frontmatter: Some(fm),
-                        path: Some(Some(note_path.clone())),
-                        ..Default::default()
-                    },
-                    None,
-                )
-                .await?;
-        } else {
-            engine
-                .patch_note_metadata(
-                    account_id,
-                    &note_id,
-                    NoteMetadataPatchInput {
-                        path: Some(Some(note_path.clone())),
-                        ..Default::default()
-                    },
-                    None,
-                )
-                .await?;
-        }
+        engine
+            .patch_note_metadata(
+                account_id,
+                &note_id,
+                NoteMetadataPatchInput {
+                    frontmatter: Some(file_frontmatter),
+                    path: Some(Some(note_path.clone())),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await?;
         engine
             .accept_proposal(
                 account_id,
@@ -491,6 +534,41 @@ mod tests {
         pairing_id: &str,
         body: &str,
     ) -> String {
+        queue_proposal(engine, keys, account, pairing_id, body, None, None).await
+    }
+
+    /// Queue a proposal against an existing note, with an agent-proposed
+    /// frontmatter block.
+    async fn queue_edit_proposal(
+        engine: &Engine,
+        keys: &KeyHolder,
+        account: &str,
+        pairing_id: &str,
+        body: &str,
+        target: &str,
+        frontmatter_json: Option<serde_json::Value>,
+    ) -> String {
+        queue_proposal(
+            engine,
+            keys,
+            account,
+            pairing_id,
+            body,
+            Some(target),
+            frontmatter_json,
+        )
+        .await
+    }
+
+    async fn queue_proposal(
+        engine: &Engine,
+        keys: &KeyHolder,
+        account: &str,
+        pairing_id: &str,
+        body: &str,
+        target_note_id: Option<&str>,
+        frontmatter_json: Option<serde_json::Value>,
+    ) -> String {
         let proposal_id = mondview_core::new_proposal_id();
         let ad = ad_for_proposal(&proposal_id, pairing_id);
         let ciphertext = keys
@@ -500,19 +578,19 @@ mod tests {
         let row = ProposalRow {
             proposal_id: proposal_id.clone(),
             account_id: account.to_string(),
-            target_note_id: None,
+            target_note_id: target_note_id.map(str::to_string),
             pairing_id: pairing_id.to_string(),
             body_ciphertext: ciphertext,
             nonce: String::new(),
             associated_data: String::new(),
             status: ProposalStatus::Pending,
             resolution_reason_ciphertext: None,
-            created_at: "2026-07-24T00:00:00Z".into(),
+            created_at: crate::commands::now_iso(),
             resolved_at: None,
             hints_json: None,
             auto_accepted: false,
             note_type: Some("capture".into()),
-            frontmatter_json: None,
+            frontmatter_json: frontmatter_json.map(|v| v.to_string()),
             schema_status: None,
             issues_json: None,
             model: None,
@@ -602,6 +680,13 @@ mod tests {
                 "type",
             ]
         );
+
+        // Hints ride along when the propose path computed any; the review
+        // surface's side-by-side affordance hangs off them.
+        let mut hinted = row.clone();
+        hinted.hints_json = Some(r#"[{"kind":"overlap","similar_notes":[]}]"#.into());
+        let value = serde_json::to_value(ProposalWire::from(&hinted)).unwrap();
+        assert_eq!(value["hints"][0]["kind"], "overlap");
     }
 
     /// The review UI asks for `"pending"` or `"resolved"`. A hand-rolled match
@@ -682,6 +767,7 @@ mod tests {
             &pid,
             AcceptInput {
                 body: "the reviewed body".into(),
+                frontmatter: None,
             },
         )
         .await
@@ -716,6 +802,7 @@ mod tests {
             &pid,
             AcceptInput {
                 body: "what the human decided".into(),
+                frontmatter: None,
             },
         )
         .await
@@ -726,6 +813,186 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(read.body, "what the human decided");
+    }
+
+    /// The reviewer's frontmatter is what lands — on the FILE, with the index
+    /// mirroring it. The first cut put frontmatter in the index only, and the
+    /// next reconcile rewrote the index from the file, quietly deleting what
+    /// the reviewer had settled.
+    #[tokio::test]
+    async fn accepting_applies_the_reviewers_frontmatter_to_the_file() {
+        let (engine, keys, account, pairing, dir) = fixture().await;
+        let pid = queue_proposal(
+            &engine,
+            &keys,
+            &account,
+            &pairing,
+            "the reviewed body",
+            None,
+            Some(serde_json::json!({"title": "agent title", "tags": ["agent"]})),
+        )
+        .await;
+
+        let note_id = accept_proposal(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            &pid,
+            AcceptInput {
+                body: "the reviewed body".into(),
+                frontmatter: Some(serde_json::json!({"title": "human title", "tags": ["human"]})),
+            },
+        )
+        .await
+        .unwrap();
+
+        // The file is named for the reviewer's title and holds the
+        // reviewer's frontmatter.
+        let path = crate::commands::notes::note_path_for(&engine, &account, &note_id)
+            .await
+            .unwrap();
+        assert!(path.contains("human title"), "file named {path}");
+        let file = mondview_files::read_note(dir.path(), &path).unwrap();
+        assert_eq!(
+            file.frontmatter.get("tags").unwrap(),
+            serde_json::json!(["human"])
+        );
+
+        // The index says what the file says, so the next reconcile finds
+        // nothing to change.
+        let row = engine.list_notes(&account, false).await.unwrap()[0].clone();
+        let indexed = serde_json::from_str::<serde_json::Value>(&row.frontmatter).unwrap();
+        assert_eq!(indexed["title"], "human title");
+        assert_eq!(indexed["tags"], serde_json::json!(["human"]));
+        assert_eq!(indexed["type"], "capture");
+        // The stamp rides along: agent-created notes are stamped from the
+        // first byte, and the index mirrors the file that carries it.
+        assert!(indexed.get("mondview-id").is_some());
+    }
+
+    /// On an edit, the reviewer's frontmatter merges over what the file holds:
+    /// keys they set are updated, keys they never saw survive. Replacing the
+    /// block wholesale would destroy frontmatter the app does not model.
+    #[tokio::test]
+    async fn accepting_an_edit_merges_frontmatter_over_the_file() {
+        let (engine, keys, account, pairing, dir) = fixture().await;
+        let meta = crate::commands::notes::create_note(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            crate::commands::notes::CreateNoteInput {
+                note_type: "capture".into(),
+                body: Some("before the edit".into()),
+                path: None,
+                frontmatter: Some(serde_json::json!({"source": "file-sync", "tags": ["old"]})),
+            },
+        )
+        .await
+        .unwrap();
+        let pid = queue_edit_proposal(
+            &engine,
+            &keys,
+            &account,
+            &pairing,
+            "after the edit",
+            &meta.note_id,
+            Some(serde_json::json!({"tags": ["old"]})),
+        )
+        .await;
+
+        accept_proposal(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            &pid,
+            AcceptInput {
+                body: "after the edit".into(),
+                frontmatter: Some(serde_json::json!({"tags": ["reviewed"]})),
+            },
+        )
+        .await
+        .unwrap();
+
+        let path = crate::commands::notes::note_path_for(&engine, &account, &meta.note_id)
+            .await
+            .unwrap();
+        let file = mondview_files::read_note(dir.path(), &path).unwrap();
+        assert_eq!(
+            file.frontmatter.get("tags").unwrap(),
+            serde_json::json!(["reviewed"])
+        );
+        // The key the reviewer never saw survives.
+        assert_eq!(
+            file.frontmatter.get("source").unwrap(),
+            serde_json::json!("file-sync")
+        );
+        // And the index mirrors the merged file.
+        let row = engine
+            .get_note(&account, &meta.note_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&row.frontmatter).unwrap(),
+            serde_json::Value::Object(file.frontmatter.to_json())
+        );
+    }
+
+    /// Accepting from the queue sends no frontmatter, so an agent's stale copy
+    /// cannot regress frontmatter the reviewer was never shown.
+    #[tokio::test]
+    async fn accepting_an_edit_without_frontmatter_leaves_the_file_alone() {
+        let (engine, keys, account, pairing, dir) = fixture().await;
+        let meta = crate::commands::notes::create_note(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            crate::commands::notes::CreateNoteInput {
+                note_type: "capture".into(),
+                body: Some("before".into()),
+                path: None,
+                frontmatter: Some(serde_json::json!({"tags": ["keep-me"]})),
+            },
+        )
+        .await
+        .unwrap();
+        let pid = queue_edit_proposal(
+            &engine,
+            &keys,
+            &account,
+            &pairing,
+            "after",
+            &meta.note_id,
+            Some(serde_json::json!({"tags": ["stale-agent-copy"]})),
+        )
+        .await;
+
+        accept_proposal(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            &pid,
+            AcceptInput {
+                body: "after".into(),
+                frontmatter: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let path = crate::commands::notes::note_path_for(&engine, &account, &meta.note_id)
+            .await
+            .unwrap();
+        let file = mondview_files::read_note(dir.path(), &path).unwrap();
+        assert_eq!(
+            file.frontmatter.get("tags").unwrap(),
+            serde_json::json!(["keep-me"])
+        );
     }
 
     #[tokio::test]

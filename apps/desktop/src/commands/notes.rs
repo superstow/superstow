@@ -90,7 +90,7 @@ pub struct PatchBodyInput {
 ///
 /// A note without a path cannot exist once files are the truth: a note is a
 /// file, and a file has a name. Notes created without one are given one.
-async fn note_path_for(
+pub(crate) async fn note_path_for(
     engine: &Engine,
     account_id: &str,
     note_id: &str,
@@ -139,17 +139,23 @@ fn initial_frontmatter(note_type: &str, supplied: Option<&serde_json::Value>) ->
 /// Write a brand new note file, choosing a free path, and report where it went.
 ///
 /// Shared with the proposal-accept path: a note an agent creates is a file like
-/// any other, and the collision handling must not be written twice.
+/// any other, and the collision handling must not be written twice. The
+/// supplied frontmatter goes on the FILE — the file is the truth, and an index
+/// row carrying frontmatter the file lacks is rewritten out from under the
+/// caller at the next reconcile. The file's frontmatter (as `to_json` sees it)
+/// comes back, so the caller can mirror it into the index and the two agree
+/// from the first moment.
 pub fn write_new_note_file(
     root: &Path,
     desired: Option<&str>,
     note_type: &str,
     body: &str,
     stamp: Option<&str>,
-) -> Result<String, CommandError> {
+    supplied_frontmatter: Option<&serde_json::Value>,
+) -> Result<(String, serde_json::Value), CommandError> {
     let path = choose_note_path(root, desired);
     let mut file = NoteFile {
-        frontmatter: initial_frontmatter(note_type, None),
+        frontmatter: initial_frontmatter(note_type, supplied_frontmatter),
         body: body.to_string(),
     };
     if let Some(note_id) = stamp {
@@ -157,7 +163,33 @@ pub fn write_new_note_file(
     }
     mondview_files::write_note(root, &path, &file)
         .map_err(|e| CommandError::invalid_input(format!("could not write the note: {e}")))?;
-    Ok(path)
+    Ok((path, serde_json::Value::Object(file.frontmatter.to_json())))
+}
+
+/// Merge the given frontmatter keys over what a note's file holds, and return
+/// the merged map. Keys the caller sets are updated; keys it never mentions —
+/// including ones the app does not model — survive untouched, the same
+/// read-modify-write principle the body write follows. (Not `apply_json`:
+/// that one is replace semantics and would delete every key the rail did not
+/// show.)
+pub async fn apply_frontmatter_to_file(
+    engine: &Engine,
+    root: &Path,
+    account_id: &str,
+    note_id: &str,
+    supplied: &serde_json::Value,
+) -> Result<serde_json::Value, CommandError> {
+    let path = note_path_for(engine, account_id, note_id).await?;
+    let mut file = mondview_files::read_note(root, &path)
+        .map_err(|e| CommandError::invalid_input(format!("could not read the note: {e}")))?;
+    if let Some(map) = supplied.as_object() {
+        for (key, value) in map {
+            file.frontmatter.set(key, value.clone());
+        }
+    }
+    mondview_files::write_note(root, &path, &file)
+        .map_err(|e| CommandError::invalid_input(format!("could not write the note: {e}")))?;
+    Ok(serde_json::Value::Object(file.frontmatter.to_json()))
 }
 
 /// Write a body into a note's file, reconciling it with whatever the file says

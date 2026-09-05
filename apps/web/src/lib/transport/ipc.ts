@@ -139,13 +139,16 @@ export function createIpcTransport(): Transport {
       return { decryptError: "decrypt_failed" };
     },
 
-    async accept(item: DecryptedProposal): Promise<string> {
+    async accept(
+      item: DecryptedProposal,
+      opts?: { frontmatter?: Record<string, unknown> },
+    ): Promise<string> {
       if (item.body === null) {
         throw new Error("Proposal body could not be decrypted — cannot accept.");
       }
       return call<string>("accept_proposal", {
         proposalId: item.proposal.proposal_id,
-        input: { body: item.body },
+        input: { body: item.body, frontmatter: opts?.frontmatter },
       });
     },
   };

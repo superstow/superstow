@@ -123,8 +123,17 @@ export interface ProposalsGateway {
    *  over a command round-trip. */
   readBody(proposal: Proposal): Promise<ProposalBodyResult>;
   /** Accept a proposal, committing the reviewer's final body. Returns the
-   *  affected note id. */
-  accept(item: DecryptedProposal): Promise<string>;
+   *  affected note id.
+   *
+   *  `opts.frontmatter` is the reviewer's final frontmatter, sent only from a
+   *  surface that showed the rail: the accept writes it onto the note (new
+   *  notes) or merges it over the file's (edits). Accepting from the queue
+   *  omits it, so an agent's stale copy never regresses frontmatter the
+   *  reviewer was not shown. */
+  accept(
+    item: DecryptedProposal,
+    opts?: { frontmatter?: Record<string, unknown> },
+  ): Promise<string>;
 }
 
 /** What minting (or re-minting) a pairing returns: the pairing row and the

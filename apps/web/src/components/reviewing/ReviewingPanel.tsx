@@ -280,6 +280,10 @@ export function ReviewingPanel(props: Props) {
       async () => {
         if (!item) throw new Error("Proposal not found — try refreshing.");
         if (!transport.isUnlocked()) throw new Error("Session expired — please sign in again.");
+        // Accept as-is: the queue never showed the rail, so no frontmatter is
+        // sent and the accept cannot regress frontmatter the reviewer was not
+        // shown. New notes still take the proposal's own frontmatter; edits
+        // leave the file's frontmatter alone.
         await transport.proposals.accept(item);
       },
       refetchNotes,

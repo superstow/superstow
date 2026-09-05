@@ -84,7 +84,7 @@ function writeBody(note: FakeNote, body: string): void {
 
 function proposalWire(proposal: FakeProposal): import("@/lib/api/types").Proposal {
   // The desktop ProposalWire: snake_case, optional fields absent rather than
-  // null, and no hints/model — the desktop wire deliberately omits them.
+  // null. Hints ride along when the propose path computed any.
   return {
     proposal_id: proposal.proposal_id,
     target_note_id: proposal.target_note_id,
@@ -100,6 +100,7 @@ function proposalWire(proposal: FakeProposal): import("@/lib/api/types").Proposa
     auto_accepted: proposal.auto_accepted,
     ...(proposal.type !== undefined ? { type: proposal.type } : {}),
     ...(proposal.frontmatter !== undefined ? { frontmatter: proposal.frontmatter } : {}),
+    ...(proposal.hints !== undefined ? { hints: proposal.hints } : {}),
   };
 }
 
@@ -375,13 +376,25 @@ const proposalHandlers = {
         base: "",
       });
     }
-    const input = (args.input ?? {}) as { body?: string };
+    const input = (args.input ?? {}) as {
+      body?: string;
+      frontmatter?: Record<string, unknown>;
+    };
     const body = String(input.body ?? proposal.body);
+    // The reviewer's frontmatter, when a rail-bearing surface sent it; new
+    // notes fall back to the proposal's own. Absent input leaves the note's
+    // frontmatter alone.
+    const reviewerFm =
+      input.frontmatter ?? (proposal.target_note_id === null ? proposal.frontmatter : undefined);
 
     let noteId: string;
     if (proposal.target_note_id !== null) {
       const note = liveNote(proposal.target_note_id);
       writeBody(note, body);
+      if (reviewerFm) {
+        note.frontmatter = { ...note.frontmatter, ...reviewerFm };
+        publish({ type: "note.updated", note_id: note.note_id, snapshot_id: note.snapshot_id });
+      }
       noteId = note.note_id;
     } else {
       // A new note, filed under a name derived from its body's first heading —
@@ -397,7 +410,7 @@ const proposalHandlers = {
         note_id: noteId,
         type: proposal.type ?? "capture",
         path: `notes/${slug}`,
-        frontmatter: proposal.frontmatter ?? {},
+        frontmatter: { ...(proposal.frontmatter ?? {}), ...(reviewerFm ?? {}) },
         structure: null,
         created_at: now,
         updated_at: now,

@@ -441,12 +441,10 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           refetchNotes();
         }
       : async () => {
-          // Materialise the edited body + frontmatter (new-note accept uses the
-          // proposal's type/frontmatter; the working copy may have normalised them).
-          await transport.proposals.accept({
-            ...props.loaded.item,
-            body: body(),
-            proposal: { ...props.loaded.item.proposal, frontmatter: frontmatter() },
+          // Materialise the edited body + frontmatter (the rail's live state,
+          // seeded from the proposal's and edited by the reviewer).
+          await transport.proposals.accept(props.loaded.item, {
+            frontmatter: frontmatter(),
           });
         };
     void resolveWith(action).catch((err) => {
