@@ -3030,6 +3030,7 @@ dependencies = [
  "mondview-core",
  "mondview-db",
  "mondview-engine",
+ "mondview-files",
  "mondview-mcp",
  "reqwest 0.12.28",
  "serde",

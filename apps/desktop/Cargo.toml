@@ -22,6 +22,7 @@ keyring = { version = "3", features = ["sync-secret-service"] }
 mondview-core = { version = "0.0.0", path = "../../crates/mondview-core" }
 mondview-db = { version = "0.0.0", path = "../../crates/mondview-db" }
 mondview-engine = { version = "0.0.0", path = "../../crates/mondview-engine" }
+mondview-files = { version = "0.0.0", path = "../../crates/mondview-files" }
 mondview-mcp = { version = "0.0.0", path = "../../crates/mondview-mcp" }
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio"] }
 # Loopback only, so no TLS stack: the stdio proxy talks to 127.0.0.1.

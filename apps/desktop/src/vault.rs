@@ -13,6 +13,17 @@ use std::sync::Arc;
 /// vault on removable media or a synced folder.
 pub const VAULT_DIR_ENV: &str = "MONDVIEW_VAULT_DIR";
 
+/// Overrides where the notes themselves live.
+pub const NOTES_DIR_ENV: &str = "MONDVIEW_NOTES_DIR";
+
+/// Records the chosen notes directory, in the application data directory rather
+/// than in the notes directory itself -- a pointer cannot live inside the thing
+/// it points at.
+const NOTES_ROOT_FILE: &str = "notes-root";
+
+/// The default place to keep notes when the user has not chosen one.
+const DEFAULT_NOTES_DIRNAME: &str = "notes";
+
 /// Must match `identifier` in `tauri.conf.json`, or the stdio proxy and the app
 /// would resolve different vaults.
 const APP_IDENTIFIER: &str = "com.mondview.desktop";
@@ -199,5 +210,112 @@ mod tests {
             PathBuf::from("/tmp/an-override")
         );
         std::env::remove_var(VAULT_DIR_ENV);
+    }
+}
+
+/* ─────────────────────────── where the notes live ─────────────────────────── */
+
+/// The directory holding the markdown files.
+///
+/// Separate from the application data directory on purpose. The notes are the
+/// user's, and belong somewhere they chose and can point other tools at; the
+/// database, the keys and the pairings are the application's, and stay out of a
+/// folder that gets synced, shared or committed.
+///
+/// Resolution order: the environment override, then the recorded choice, then a
+/// `notes` folder beside the application data. The default is deliberately a
+/// real directory the user can find rather than something hidden.
+pub fn notes_root(app_data_dir: &Path) -> PathBuf {
+    if let Ok(dir) = std::env::var(NOTES_DIR_ENV) {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    if let Ok(recorded) = std::fs::read_to_string(app_data_dir.join(NOTES_ROOT_FILE)) {
+        let trimmed = recorded.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    app_data_dir.join(DEFAULT_NOTES_DIRNAME)
+}
+
+/// Record which directory the notes live in, and make sure it exists.
+///
+/// The directory is not required to be empty. Pointing mondview at a folder that
+/// already holds markdown is the intended way in, not an edge case: the notes
+/// already there become the vault, and nothing is rewritten to admit them.
+pub fn set_notes_root(app_data_dir: &Path, root: &Path) -> Result<(), VaultError> {
+    if !root.is_absolute() {
+        return Err(VaultError::Directory(format!(
+            "the notes directory must be an absolute path, got {}",
+            root.display()
+        )));
+    }
+    std::fs::create_dir_all(root)
+        .map_err(|e| VaultError::Directory(format!("{}: {e}", root.display())))?;
+    std::fs::create_dir_all(app_data_dir)
+        .map_err(|e| VaultError::Directory(format!("{}: {e}", app_data_dir.display())))?;
+    std::fs::write(
+        app_data_dir.join(NOTES_ROOT_FILE),
+        root.display().to_string(),
+    )
+    .map_err(|e| VaultError::Directory(format!("could not record the choice: {e}")))?;
+    Ok(())
+}
+
+/// Whether the user has chosen a notes directory, as opposed to falling back to
+/// the default. Drives whether first run asks.
+pub fn notes_root_is_chosen(app_data_dir: &Path) -> bool {
+    std::env::var(NOTES_DIR_ENV).is_ok_and(|d| !d.trim().is_empty())
+        || app_data_dir.join(NOTES_ROOT_FILE).is_file()
+}
+
+#[cfg(test)]
+mod notes_root_tests {
+    use super::*;
+
+    /// The pointer to the notes lives with the application data, never inside
+    /// the notes directory: a directory cannot record where it itself is, and
+    /// the notes folder is the one that gets synced and shared.
+    #[test]
+    fn a_recorded_choice_is_read_back() {
+        let app_data = tempfile::tempdir().expect("temp dir");
+        let notes = tempfile::tempdir().expect("temp dir");
+
+        set_notes_root(app_data.path(), notes.path()).expect("record");
+
+        assert_eq!(notes_root(app_data.path()), notes.path());
+        assert!(notes_root_is_chosen(app_data.path()));
+    }
+
+    #[test]
+    fn without_a_choice_the_default_sits_beside_the_application_data() {
+        let app_data = tempfile::tempdir().expect("temp dir");
+        assert_eq!(notes_root(app_data.path()), app_data.path().join("notes"));
+        assert!(!notes_root_is_chosen(app_data.path()));
+    }
+
+    /// Pointing at a folder that already holds notes is the way in, so an
+    /// existing directory with files in it must be accepted as it is.
+    #[test]
+    fn a_directory_that_already_has_notes_is_accepted_untouched() {
+        let app_data = tempfile::tempdir().expect("temp dir");
+        let notes = tempfile::tempdir().expect("temp dir");
+        std::fs::write(notes.path().join("existing.md"), "mine\n").unwrap();
+
+        set_notes_root(app_data.path(), notes.path()).expect("record");
+
+        assert_eq!(
+            std::fs::read_to_string(notes.path().join("existing.md")).unwrap(),
+            "mine\n",
+            "the directory's contents are not touched by choosing it"
+        );
+    }
+
+    #[test]
+    fn a_relative_path_is_refused() {
+        let app_data = tempfile::tempdir().expect("temp dir");
+        assert!(set_notes_root(app_data.path(), Path::new("relative/notes")).is_err());
     }
 }

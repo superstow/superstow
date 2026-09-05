@@ -28,8 +28,8 @@ use mondview_engine::Engine;
 use tauri::{Emitter, Manager, State};
 
 use commands::{
-    drafts as draft_cmds, notes as note_cmds, proposals as proposal_cmds, search as search_cmds,
-    trust as trust_cmds, vault as vault_cmds, CommandError,
+    drafts as draft_cmds, notes as note_cmds, proposals as proposal_cmds, reindex as reindex_cmds,
+    search as search_cmds, trust as trust_cmds, vault as vault_cmds, CommandError,
 };
 use identity::Session;
 use keychain::{IdleLock, SecretStore, SystemKeychain, UnlockRoute};
@@ -67,6 +67,9 @@ struct AppState {
     keys: KeyHolder,
     session: Session,
     vault_dir: PathBuf,
+    /// Where the markdown lives. Separate from `vault_dir`, which holds the
+    /// index and the keys: the notes are the user's and go where they chose.
+    notes_root: PathBuf,
     idle: IdleLock,
     /// Where the local MCP endpoint bound, or `None` if it could not start.
     /// A vault the user can read is worth more than one an agent can reach, so
@@ -155,6 +158,13 @@ async fn signup(state: State<'_, AppState>, passphrase: String) -> Result<String
     // Start the idle clock from the moment the vault opened, not from launch:
     // a slow first unlock would otherwise be instantly expired.
     state.idle.touch(state.elapsed());
+    // Notes may have appeared in the directory since the app last looked:
+    // written by another editor, pulled in by a sync tool, or simply already
+    // there the first time this vault was opened. Reported and not fatal, since
+    // a stale index still beats refusing to open the vault.
+    if let Err(e) = reindex_cmds::reconcile(&state.engine, &state.notes_root, &account_id).await {
+        eprintln!("[mondview] could not index the notes directory: {e:?}");
+    }
     Ok(account_id)
 }
 
@@ -180,6 +190,13 @@ async fn create_local_vault(state: State<'_, AppState>) -> Result<String, Comman
     .map_err(identity_error)?;
 
     state.idle.touch(state.elapsed());
+    // Notes may have appeared in the directory since the app last looked:
+    // written by another editor, pulled in by a sync tool, or simply already
+    // there the first time this vault was opened. Reported and not fatal, since
+    // a stale index still beats refusing to open the vault.
+    if let Err(e) = reindex_cmds::reconcile(&state.engine, &state.notes_root, &account_id).await {
+        eprintln!("[mondview] could not index the notes directory: {e:?}");
+    }
     Ok(account_id)
 }
 
@@ -195,7 +212,54 @@ async fn unlock(state: State<'_, AppState>, passphrase: String) -> Result<String
     .await
     .map_err(identity_error)?;
     state.idle.touch(state.elapsed());
+    // Notes may have appeared in the directory since the app last looked:
+    // written by another editor, pulled in by a sync tool, or simply already
+    // there the first time this vault was opened. Reported and not fatal, since
+    // a stale index still beats refusing to open the vault.
+    if let Err(e) = reindex_cmds::reconcile(&state.engine, &state.notes_root, &account_id).await {
+        eprintln!("[mondview] could not index the notes directory: {e:?}");
+    }
     Ok(account_id)
+}
+
+/// Re-read the notes directory and index anything new.
+#[tauri::command]
+async fn reindex_vault(
+    state: State<'_, AppState>,
+) -> Result<reindex_cmds::ReindexReport, CommandError> {
+    reindex_cmds::reconcile(&state.engine, &state.notes_root, &state.account()?).await
+}
+
+/// Where the notes are kept.
+///
+/// `chosen` is false when this is the fallback rather than a directory the user
+/// picked, which is what lets first run offer to point at an existing folder
+/// instead of quietly inventing one.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NotesRoot {
+    path: String,
+    chosen: bool,
+}
+
+#[tauri::command]
+fn notes_root(state: State<'_, AppState>) -> NotesRoot {
+    NotesRoot {
+        path: state.notes_root.display().to_string(),
+        chosen: vault::notes_root_is_chosen(&state.vault_dir),
+    }
+}
+
+/// Choose where the notes are kept.
+///
+/// Recorded now, in effect on the next launch. Swapping the directory under a
+/// running window would mean every open note, the index and the search results
+/// all referring to a vault that is no longer the one on screen; a relaunch is
+/// a smaller promise and an honest one.
+#[tauri::command]
+fn set_notes_root(state: State<'_, AppState>, path: String) -> Result<(), CommandError> {
+    vault::set_notes_root(&state.vault_dir, std::path::Path::new(&path))
+        .map_err(|e| CommandError::invalid_input(e.to_string()))
 }
 
 #[tauri::command]
@@ -310,7 +374,14 @@ async fn read_body(
     state: State<'_, AppState>,
     note_id: String,
 ) -> Result<note_cmds::DecryptedSnapshot, CommandError> {
-    note_cmds::read_body(&state.engine, &state.keys, &state.account()?, &note_id).await
+    note_cmds::read_body(
+        &state.engine,
+        &state.keys,
+        &state.notes_root,
+        &state.account()?,
+        &note_id,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -318,7 +389,14 @@ async fn read_composer_body(
     state: State<'_, AppState>,
     note_id: String,
 ) -> Result<note_cmds::DecryptedSnapshot, CommandError> {
-    note_cmds::read_composer_body(&state.engine, &state.keys, &state.account()?, &note_id).await
+    note_cmds::read_composer_body(
+        &state.engine,
+        &state.keys,
+        &state.notes_root,
+        &state.account()?,
+        &note_id,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -326,7 +404,14 @@ async fn create_note(
     state: State<'_, AppState>,
     input: note_cmds::CreateNoteInput,
 ) -> Result<vault_cmds::NoteMetadata, CommandError> {
-    note_cmds::create_note(&state.engine, &state.keys, &state.account()?, input).await
+    note_cmds::create_note(
+        &state.engine,
+        &state.keys,
+        &state.notes_root,
+        &state.account()?,
+        input,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -338,6 +423,7 @@ async fn patch_body(
     note_cmds::patch_body(
         &state.engine,
         &state.keys,
+        &state.notes_root,
         &state.account()?,
         &note_id,
         input,
@@ -372,8 +458,15 @@ async fn search_notes(
     // Searches bodies as well as metadata. The frontend calls this exactly as
     // the web client calls its own search; the difference is that a local vault
     // holds the key, so the same box reaches inside notes here and cannot there.
-    search_cmds::search_everything(&state.engine, &state.keys, &state.account()?, &query, limit)
-        .await
+    search_cmds::search_everything(
+        &state.engine,
+        &state.keys,
+        &state.notes_root,
+        &state.account()?,
+        &query,
+        limit,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -382,12 +475,25 @@ async fn update_metadata(
     note_id: String,
     input: vault_cmds::UpdateMetadataInput,
 ) -> Result<vault_cmds::NoteMetadata, CommandError> {
-    vault_cmds::update_metadata(&state.engine, &state.account()?, &note_id, input).await
+    vault_cmds::update_metadata(
+        &state.engine,
+        &state.notes_root,
+        &state.account()?,
+        &note_id,
+        input,
+    )
+    .await
 }
 
 #[tauri::command]
 async fn delete_note(state: State<'_, AppState>, note_id: String) -> Result<bool, CommandError> {
-    vault_cmds::delete_note(&state.engine, &state.account()?, &note_id).await
+    vault_cmds::delete_note(
+        &state.engine,
+        &state.notes_root,
+        &state.account()?,
+        &note_id,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -599,6 +705,7 @@ async fn accept_proposal(
     proposal_cmds::accept_proposal(
         &state.engine,
         &state.keys,
+        &state.notes_root,
         &state.account()?,
         &proposal_id,
         input,
@@ -675,6 +782,9 @@ fn main() {
         create_local_vault,
         signup,
         unlock,
+        reindex_vault,
+        notes_root,
+        set_notes_root,
         lock,
         is_unlocked,
         remember_key,
@@ -725,6 +835,9 @@ fn main() {
         create_local_vault,
         signup,
         unlock,
+        reindex_vault,
+        notes_root,
+        set_notes_root,
         lock,
         is_unlocked,
         remember_key,
@@ -813,6 +926,14 @@ fn main() {
                 }
             };
 
+            // Where the markdown lives. Created if absent, and never required
+            // to be empty: pointing at a folder that already holds notes is the
+            // way in, not an edge case.
+            let notes_root = vault::notes_root(&dir);
+            if let Err(e) = std::fs::create_dir_all(&notes_root) {
+                eprintln!("[mondview] could not create the notes directory: {e}");
+            }
+
             let started = std::time::Instant::now();
             app.manage(AppState {
                 engine,
@@ -820,11 +941,13 @@ fn main() {
                 keys: KeyHolder::new(),
                 session: Session::new(),
                 vault_dir: dir.clone(),
+                notes_root: notes_root.clone(),
                 idle: IdleLock::new(configured_idle_timeout(), started.elapsed()),
                 started,
             });
 
             println!("mondview vault ready at {}", dir.display());
+            println!("mondview notes at {}", notes_root.display());
             Ok(())
         })
         .run(tauri::generate_context!())

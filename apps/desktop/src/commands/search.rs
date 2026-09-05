@@ -36,6 +36,7 @@ const MAX_BODIES_SCANNED: usize = 2_000;
 pub async fn search_everything(
     engine: &Engine,
     keys: &KeyHolder,
+    root: &std::path::Path,
     account_id: &str,
     query: &str,
     limit: i64,
@@ -50,8 +51,10 @@ pub async fn search_everything(
         .await?;
     let mut results: Vec<NoteMetadata> = metadata.iter().map(NoteMetadata::from).collect();
 
-    // A locked vault can still search metadata; it simply cannot read bodies.
-    // Returning the metadata half beats refusing the whole search.
+    // A locked vault can still search metadata; it simply does not surface
+    // bodies. Nothing on disk stops the read now that notes are plaintext, so
+    // this is a deliberate choice: a locked window shows no note content, and a
+    // body excerpt in a search result is note content.
     if !keys.is_unlocked() || results.len() as i64 >= limit {
         return Ok(results);
     }
@@ -73,7 +76,7 @@ pub async fn search_everything(
         // A note that will not open is skipped, not fatal: one unreadable
         // snapshot must not take the whole search down.
         let Ok(snapshot) =
-            crate::commands::notes::read_body(engine, keys, account_id, &row.note_id).await
+            crate::commands::notes::read_body(engine, keys, root, account_id, &row.note_id).await
         else {
             continue;
         };
@@ -91,18 +94,31 @@ mod tests {
     use crate::commands::notes::{create_note, CreateNoteInput};
     use mondview_db::pool::test_pool;
 
-    async fn fixture() -> (Engine, KeyHolder, String) {
+    async fn fixture() -> (Engine, KeyHolder, String, tempfile::TempDir) {
         let engine = Engine::without_sink(test_pool().await);
         let account = crate::test_support::new_account(&engine).await;
         let keys = KeyHolder::new();
         keys.adopt(zeroize::Zeroizing::new([1u8; 32]));
-        (engine, keys, account)
+        (
+            engine,
+            keys,
+            account,
+            tempfile::tempdir().expect("temp dir"),
+        )
     }
 
-    async fn note(engine: &Engine, keys: &KeyHolder, account: &str, path: &str, body: &str) {
+    async fn note(
+        engine: &Engine,
+        keys: &KeyHolder,
+        root: &std::path::Path,
+        account: &str,
+        path: &str,
+        body: &str,
+    ) {
         create_note(
             engine,
             keys,
+            root,
             account,
             CreateNoteInput {
                 note_type: "note".into(),
@@ -119,34 +135,44 @@ mod tests {
     /// the encrypted body still finds the note.
     #[tokio::test]
     async fn a_word_only_in_the_body_finds_the_note() {
-        let (engine, keys, account) = fixture().await;
+        let (engine, keys, account, dir) = fixture().await;
         note(
             &engine,
             &keys,
+            dir.path(),
             &account,
-            "inbox/one.md",
+            "inbox/one",
             "the kingfisher landed",
         )
         .await;
-        note(&engine, &keys, &account, "inbox/two.md", "nothing relevant").await;
+        note(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            "inbox/two",
+            "nothing relevant",
+        )
+        .await;
 
-        let hits = search_everything(&engine, &keys, &account, "kingfisher", 20)
+        let hits = search_everything(&engine, &keys, dir.path(), &account, "kingfisher", 20)
             .await
             .unwrap();
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].path.as_deref(), Some("inbox/one.md"));
+        assert_eq!(hits[0].path.as_deref(), Some("inbox/one"));
     }
 
     /// Proves the body scan is doing the work, not the metadata index: the
     /// engine's own search finds nothing for this term.
     #[tokio::test]
     async fn the_metadata_index_alone_would_not_find_it() {
-        let (engine, keys, account) = fixture().await;
+        let (engine, keys, account, dir) = fixture().await;
         note(
             &engine,
             &keys,
+            dir.path(),
             &account,
-            "inbox/one.md",
+            "inbox/one",
             "the kingfisher landed",
         )
         .await;
@@ -163,18 +189,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_note_is_never_returned_twice() {
-        let (engine, keys, account) = fixture().await;
+        let (engine, keys, account, dir) = fixture().await;
         // "kingfisher" is in both the path and the body.
         note(
             &engine,
             &keys,
+            dir.path(),
             &account,
             "inbox/kingfisher.md",
             "kingfisher again",
         )
         .await;
 
-        let hits = search_everything(&engine, &keys, &account, "kingfisher", 20)
+        let hits = search_everything(&engine, &keys, dir.path(), &account, "kingfisher", 20)
             .await
             .unwrap();
         assert_eq!(
@@ -188,10 +215,11 @@ mod tests {
     /// signal than a passing reference.
     #[tokio::test]
     async fn metadata_hits_come_first() {
-        let (engine, keys, account) = fixture().await;
+        let (engine, keys, account, dir) = fixture().await;
         note(
             &engine,
             &keys,
+            dir.path(),
             &account,
             "inbox/mentions.md",
             "about kingfisher",
@@ -200,13 +228,14 @@ mod tests {
         note(
             &engine,
             &keys,
+            dir.path(),
             &account,
             "inbox/kingfisher.md",
             "unrelated text",
         )
         .await;
 
-        let hits = search_everything(&engine, &keys, &account, "kingfisher", 20)
+        let hits = search_everything(&engine, &keys, dir.path(), &account, "kingfisher", 20)
             .await
             .unwrap();
         assert_eq!(hits[0].path.as_deref(), Some("inbox/kingfisher.md"));
@@ -216,10 +245,11 @@ mod tests {
     /// be worse than answering with the half that still works.
     #[tokio::test]
     async fn a_locked_vault_still_searches_metadata() {
-        let (engine, keys, account) = fixture().await;
+        let (engine, keys, account, dir) = fixture().await;
         note(
             &engine,
             &keys,
+            dir.path(),
             &account,
             "inbox/kingfisher.md",
             "hidden word here",
@@ -227,13 +257,13 @@ mod tests {
         .await;
         keys.lock();
 
-        let hits = search_everything(&engine, &keys, &account, "kingfisher", 20)
+        let hits = search_everything(&engine, &keys, dir.path(), &account, "kingfisher", 20)
             .await
             .unwrap();
         assert_eq!(hits.len(), 1, "the path still matches while locked");
 
         assert!(
-            search_everything(&engine, &keys, &account, "hidden", 20)
+            search_everything(&engine, &keys, dir.path(), &account, "hidden", 20)
                 .await
                 .unwrap()
                 .is_empty(),
@@ -243,36 +273,40 @@ mod tests {
 
     #[tokio::test]
     async fn matching_ignores_case_and_an_empty_query_finds_nothing() {
-        let (engine, keys, account) = fixture().await;
+        let (engine, keys, account, dir) = fixture().await;
         note(
             &engine,
             &keys,
+            dir.path(),
             &account,
-            "inbox/one.md",
+            "inbox/one",
             "The Kingfisher Landed",
         )
         .await;
 
         assert_eq!(
-            search_everything(&engine, &keys, &account, "KINGFISHER", 20)
+            search_everything(&engine, &keys, dir.path(), &account, "KINGFISHER", 20)
                 .await
                 .unwrap()
                 .len(),
             1
         );
-        assert!(search_everything(&engine, &keys, &account, "   ", 20)
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            search_everything(&engine, &keys, dir.path(), &account, "   ", 20)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
     async fn the_limit_is_respected() {
-        let (engine, keys, account) = fixture().await;
+        let (engine, keys, account, dir) = fixture().await;
         for i in 0..5 {
             note(
                 &engine,
                 &keys,
+                dir.path(),
                 &account,
                 &format!("inbox/n{i}.md"),
                 "shared body term",
@@ -280,7 +314,7 @@ mod tests {
             .await;
         }
 
-        let hits = search_everything(&engine, &keys, &account, "shared", 3)
+        let hits = search_everything(&engine, &keys, dir.path(), &account, "shared", 3)
             .await
             .unwrap();
         assert_eq!(hits.len(), 3);
@@ -289,12 +323,20 @@ mod tests {
     /// Search must not reach another account's notes, whichever half matches.
     #[tokio::test]
     async fn search_is_account_scoped() {
-        let (engine, keys, account) = fixture().await;
+        let (engine, keys, account, dir) = fixture().await;
         let other = crate::test_support::new_account(&engine).await;
-        note(&engine, &keys, &other, "inbox/theirs.md", "kingfisher").await;
+        note(
+            &engine,
+            &keys,
+            dir.path(),
+            &other,
+            "inbox/theirs.md",
+            "kingfisher",
+        )
+        .await;
 
         assert!(
-            search_everything(&engine, &keys, &account, "kingfisher", 20)
+            search_everything(&engine, &keys, dir.path(), &account, "kingfisher", 20)
                 .await
                 .unwrap()
                 .is_empty()

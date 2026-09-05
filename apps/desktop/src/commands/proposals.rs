@@ -9,8 +9,8 @@
 //! — listing, rejecting, dismissing, undoing — moves no body and passes through.
 
 use mondview_core::{
-    ad_for_op_under_proposal, ad_for_proposal, ad_for_snapshot, decrypt_envelope, encrypt_envelope,
-    new_note_id, new_snapshot_id,
+    ad_for_op_under_proposal, ad_for_proposal, decrypt_envelope, encrypt_envelope, new_note_id,
+    new_snapshot_id,
 };
 use mondview_db::proposals::ProposalRow;
 use mondview_db::{NoteType, ProposalStatus};
@@ -203,6 +203,7 @@ fn resolved_event(row: &ProposalRow) -> serde_json::Value {
 pub async fn accept_proposal(
     engine: &Engine,
     keys: &KeyHolder,
+    root: &std::path::Path,
     account_id: &str,
     proposal_id: &str,
     input: AcceptInput,
@@ -218,10 +219,12 @@ pub async fn accept_proposal(
         let op_ciphertext =
             keys.with_key(|key| encrypt_envelope(body.as_bytes(), key, &op_ad))??;
 
+        // The accepted body goes into the file, preserving any frontmatter the
+        // app does not model. An accepted proposal that only updated the index
+        // would leave the note on disk saying something else.
         let snapshot_id = new_snapshot_id();
-        let snap_ad = ad_for_snapshot(&note_id, &snapshot_id);
-        let snap_ciphertext =
-            keys.with_key(|key| encrypt_envelope(body.as_bytes(), key, &snap_ad))??;
+        crate::commands::notes::write_body_to_file(engine, root, account_id, &note_id, &body)
+            .await?;
 
         engine
             .accept_proposal(
@@ -236,7 +239,7 @@ pub async fn accept_proposal(
                     }]),
                     materialized_snapshot: Some(MaterializedSnapshotInput {
                         snapshot_id,
-                        ciphertext: snap_ciphertext,
+                        ciphertext: body.clone(),
                     }),
                 },
                 resolved_event,
@@ -248,8 +251,19 @@ pub async fn accept_proposal(
     // New note.
     let note_id = new_note_id();
     let snapshot_id = new_snapshot_id();
-    let ad = ad_for_snapshot(&note_id, &snapshot_id);
-    let ciphertext = keys.with_key(|key| encrypt_envelope(body.as_bytes(), key, &ad))??;
+    // A proposal carries no path, so the note is filed under its title if it
+    // offered one. Every note is a file now, and a file needs a name.
+    let desired = row
+        .frontmatter_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| v.get("title").and_then(|t| t.as_str()).map(str::to_string));
+    let note_path = crate::commands::notes::write_new_note_file(
+        root,
+        desired.as_deref(),
+        row.note_type.as_deref().unwrap_or("capture"),
+        &body,
+    )?;
 
     let note_type = NoteType(row.note_type.clone().unwrap_or_else(|| "capture".into()));
     engine
@@ -260,7 +274,7 @@ pub async fn accept_proposal(
                 note_type,
                 initial_snapshot: InitialSnapshotInput {
                     snapshot_id: Some(snapshot_id),
-                    ciphertext: Some(ciphertext),
+                    ciphertext: Some(body.clone()),
                     nonce: String::new(),
                     associated_data: String::new(),
                     op_count: 0,
@@ -285,6 +299,19 @@ pub async fn accept_proposal(
                     &note_id,
                     NoteMetadataPatchInput {
                         frontmatter: Some(fm),
+                        path: Some(Some(note_path.clone())),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .await?;
+        } else {
+            engine
+                .patch_note_metadata(
+                    account_id,
+                    &note_id,
+                    NoteMetadataPatchInput {
+                        path: Some(Some(note_path.clone())),
                         ..Default::default()
                     },
                     None,
@@ -422,7 +449,7 @@ mod tests {
 
     /// An unlocked vault with one account and one MCP pairing (a proposal's
     /// `pairing_id` is an FK, so the pairing has to exist to seed one).
-    async fn fixture() -> (Engine, KeyHolder, String, String) {
+    async fn fixture() -> (Engine, KeyHolder, String, String, tempfile::TempDir) {
         let engine = Engine::without_sink(test_pool().await);
         let account = crate::test_support::new_account(&engine).await;
         let (pairing, _bearer) = engine
@@ -440,7 +467,13 @@ mod tests {
 
         let keys = KeyHolder::new();
         keys.adopt(zeroize::Zeroizing::new([1u8; 32]));
-        (engine, keys, account, pairing.pairing_id)
+        (
+            engine,
+            keys,
+            account,
+            pairing.pairing_id,
+            tempfile::tempdir().expect("temp dir"),
+        )
     }
 
     /// Seal a body under the proposal AD and queue it, the way an agent would.
@@ -569,7 +602,7 @@ mod tests {
     /// "all", so the History tab listed pending proposals too.
     #[tokio::test]
     async fn the_resolved_filter_excludes_pending_proposals() {
-        let (engine, keys, account, pairing) = fixture().await;
+        let (engine, keys, account, pairing, _dir) = fixture().await;
         let pending =
             queue_new_note_proposal(&engine, &keys, &account, &pairing, "still waiting").await;
         let done = queue_new_note_proposal(&engine, &keys, &account, &pairing, "decided").await;
@@ -599,7 +632,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_proposal_body_decrypts_under_the_proposal_ad() {
-        let (engine, keys, account, pairing) = fixture().await;
+        let (engine, keys, account, pairing, _dir) = fixture().await;
         let pid = queue_new_note_proposal(&engine, &keys, &account, &pairing, "review me").await;
 
         match read_proposal_body(&engine, &keys, &account, &pid)
@@ -613,7 +646,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_body_that_will_not_decrypt_is_a_state_not_an_error() {
-        let (engine, keys, account, pairing) = fixture().await;
+        let (engine, keys, account, pairing, _dir) = fixture().await;
         let pid = queue_new_note_proposal(&engine, &keys, &account, &pairing, "sealed").await;
 
         // A different key: the body cannot open, and that must render, not throw.
@@ -630,13 +663,14 @@ mod tests {
 
     #[tokio::test]
     async fn accepting_a_new_note_proposal_commits_a_readable_note() {
-        let (engine, keys, account, pairing) = fixture().await;
+        let (engine, keys, account, pairing, dir) = fixture().await;
         let pid =
             queue_new_note_proposal(&engine, &keys, &account, &pairing, "the reviewed body").await;
 
         let note_id = accept_proposal(
             &engine,
             &keys,
+            dir.path(),
             &account,
             &pid,
             AcceptInput {
@@ -648,9 +682,10 @@ mod tests {
 
         // The committed note reads back under the snapshot AD, and the proposal
         // is no longer pending.
-        let read = crate::commands::notes::read_body(&engine, &keys, &account, &note_id)
-            .await
-            .unwrap();
+        let read =
+            crate::commands::notes::read_body(&engine, &keys, dir.path(), &account, &note_id)
+                .await
+                .unwrap();
         assert_eq!(read.body, "the reviewed body");
 
         let resolved = engine.get_proposal(&account, &pid).await.unwrap().unwrap();
@@ -661,7 +696,7 @@ mod tests {
     /// original — the whole point of a review queue.
     #[tokio::test]
     async fn accepting_commits_the_edited_body_not_the_proposed_one() {
-        let (engine, keys, account, pairing) = fixture().await;
+        let (engine, keys, account, pairing, dir) = fixture().await;
         let pid =
             queue_new_note_proposal(&engine, &keys, &account, &pairing, "what the agent wrote")
                 .await;
@@ -669,6 +704,7 @@ mod tests {
         let note_id = accept_proposal(
             &engine,
             &keys,
+            dir.path(),
             &account,
             &pid,
             AcceptInput {
@@ -678,15 +714,16 @@ mod tests {
         .await
         .unwrap();
 
-        let read = crate::commands::notes::read_body(&engine, &keys, &account, &note_id)
-            .await
-            .unwrap();
+        let read =
+            crate::commands::notes::read_body(&engine, &keys, dir.path(), &account, &note_id)
+                .await
+                .unwrap();
         assert_eq!(read.body, "what the human decided");
     }
 
     #[tokio::test]
     async fn rejecting_resolves_the_proposal_without_committing_a_note() {
-        let (engine, keys, account, pairing) = fixture().await;
+        let (engine, keys, account, pairing, _dir) = fixture().await;
         let pid = queue_new_note_proposal(&engine, &keys, &account, &pairing, "no thanks").await;
 
         reject_proposal(&engine, &account, &pid).await.unwrap();

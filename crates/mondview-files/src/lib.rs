@@ -153,6 +153,30 @@ pub fn note_exists(root: &Path, note_path: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Move a note to a new path, refusing to land on a file that already exists.
+///
+/// Renaming a note in the app is renaming a file on the user's disk, so it
+/// takes the same care a file manager would: it never silently replaces
+/// something already there.
+pub fn rename_note(root: &Path, from: &str, to: &str) -> FileResult<()> {
+    let source = note_file_path(root, from)?;
+    let target = note_file_path(root, to)?;
+    if source == target {
+        return Ok(());
+    }
+    if !source.is_file() {
+        return Err(FileError::NotANote(from.to_string()));
+    }
+    if target.exists() {
+        return Err(FileError::NotANote(format!("{to} already exists")));
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(io(parent))?;
+    }
+    std::fs::rename(&source, &target).map_err(io(&target))?;
+    Ok(())
+}
+
 /// Move a note into the sidecar trash. Returns where it went.
 ///
 /// Deliberately a move. A note that turns out to have mattered is recoverable

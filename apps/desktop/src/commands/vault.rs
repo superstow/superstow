@@ -98,10 +98,43 @@ pub async fn list_notes(
 
 pub async fn update_metadata(
     engine: &Engine,
+    root: &std::path::Path,
     account_id: &str,
     note_id: &str,
     input: UpdateMetadataInput,
 ) -> Result<NoteMetadata, CommandError> {
+    // Metadata is a property of the file, so the file moves first and the
+    // index follows. Renaming a note is renaming the user's file; if that
+    // cannot be done the index must not claim otherwise.
+    let before = engine.get_note(account_id, note_id).await?;
+    let old_path = before.as_ref().and_then(|r| r.path.clone());
+
+    if let (Some(old), Some(Some(new_path))) = (old_path.as_deref(), input.path.as_ref()) {
+        if old != new_path {
+            mondview_files::rename_note(root, old, new_path).map_err(|e| {
+                CommandError::invalid_input(format!("could not move the note: {e}"))
+            })?;
+        }
+    }
+
+    // Frontmatter the app models is mirrored into the file; anything it does
+    // not model stays exactly where it was.
+    if let Some(serde_json::Value::Object(fields)) = input.frontmatter.as_ref() {
+        let path = input
+            .path
+            .as_ref()
+            .and_then(|p| p.clone())
+            .or(old_path.clone());
+        if let Some(path) = path {
+            if let Ok(mut file) = mondview_files::read_note(root, &path) {
+                file.frontmatter.apply_json(fields);
+                mondview_files::write_note(root, &path, &file).map_err(|e| {
+                    CommandError::invalid_input(format!("could not write the note: {e}"))
+                })?;
+            }
+        }
+    }
+
     let row = engine
         .patch_note_metadata(
             account_id,
@@ -121,9 +154,19 @@ pub async fn update_metadata(
 /// Soft-delete: the note moves to the trash and is recoverable.
 pub async fn delete_note(
     engine: &Engine,
+    root: &std::path::Path,
     account_id: &str,
     note_id: &str,
 ) -> Result<bool, CommandError> {
+    // Into the sidecar trash, not unlinked. A note that turns out to have
+    // mattered is recoverable with a file manager and no knowledge of this app.
+    if let Some(path) = engine
+        .get_note(account_id, note_id)
+        .await?
+        .and_then(|r| r.path)
+    {
+        let _ = mondview_files::trash_note(root, &path);
+    }
     Ok(engine.delete_note(account_id, note_id).await?)
 }
 
@@ -238,10 +281,10 @@ mod tests {
     use super::*;
     use mondview_db::pool::test_pool;
 
-    async fn fixture() -> (Engine, String) {
+    async fn fixture() -> (Engine, String, tempfile::TempDir) {
         let engine = Engine::without_sink(test_pool().await);
         let account = crate::test_support::new_account(&engine).await;
-        (engine, account)
+        (engine, account, tempfile::tempdir().expect("temp dir"))
     }
 
     /// Pins the wire shape against `crates/mondview-server/src/wire.rs`.
@@ -310,9 +353,16 @@ mod tests {
 
     /// A placeholder needs no key, which is what lets these run locked.
     /// Put a note at `path`, so a folder move has something to carry.
-    async fn file_note(engine: &Engine, account: &str, note_id: &str, path: &str) {
+    async fn file_note(
+        engine: &Engine,
+        root: &std::path::Path,
+        account: &str,
+        note_id: &str,
+        path: &str,
+    ) {
         update_metadata(
             engine,
+            root,
             account,
             note_id,
             UpdateMetadataInput {
@@ -350,11 +400,12 @@ mod tests {
 
     #[tokio::test]
     async fn filing_a_note_moves_it_and_unfiling_clears_the_path() {
-        let (engine, account) = fixture().await;
+        let (engine, account, dir) = fixture().await;
         let note_id = seed_note(&engine, &account).await;
 
         let filed = update_metadata(
             &engine,
+            dir.path(),
             &account,
             &note_id,
             UpdateMetadataInput {
@@ -371,6 +422,7 @@ mod tests {
         // An explicit null unfiles; an absent field would leave it alone.
         let unfiled = update_metadata(
             &engine,
+            dir.path(),
             &account,
             &note_id,
             UpdateMetadataInput {
@@ -389,11 +441,12 @@ mod tests {
     /// section structure never persisted and the `@`-reference picker saw none.
     #[tokio::test]
     async fn patching_structure_persists_it() {
-        let (engine, account) = fixture().await;
+        let (engine, account, dir) = fixture().await;
         let note_id = seed_note(&engine, &account).await;
 
         let updated = update_metadata(
             &engine,
+            dir.path(),
             &account,
             &note_id,
             UpdateMetadataInput {
@@ -429,10 +482,12 @@ mod tests {
 
     #[tokio::test]
     async fn trashing_hides_a_note_from_the_default_list_and_restoring_brings_it_back() {
-        let (engine, account) = fixture().await;
+        let (engine, account, dir) = fixture().await;
         let note_id = seed_note(&engine, &account).await;
 
-        assert!(delete_note(&engine, &account, &note_id).await.unwrap());
+        assert!(delete_note(&engine, dir.path(), &account, &note_id)
+            .await
+            .unwrap());
         let live = list_notes(&engine, &account, false).await.unwrap();
         assert!(live.is_empty(), "a trashed note is not live");
 
@@ -446,9 +501,11 @@ mod tests {
 
     #[tokio::test]
     async fn purging_is_permanent() {
-        let (engine, account) = fixture().await;
+        let (engine, account, dir) = fixture().await;
         let note_id = seed_note(&engine, &account).await;
-        delete_note(&engine, &account, &note_id).await.unwrap();
+        delete_note(&engine, dir.path(), &account, &note_id)
+            .await
+            .unwrap();
 
         assert!(purge_note(&engine, &account, &note_id).await.unwrap());
         let all = list_notes(&engine, &account, true).await.unwrap();
@@ -457,7 +514,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_declared_folder_survives_having_no_notes_in_it() {
-        let (engine, account) = fixture().await;
+        let (engine, account, _dir) = fixture().await;
         create_folder(&engine, &account, "projects").await.unwrap();
 
         let folders = list_folders(&engine, &account, false).await.unwrap();
@@ -475,10 +532,10 @@ mod tests {
     /// does not quietly lose the cascade.
     #[tokio::test]
     async fn moving_a_folder_carries_its_notes() {
-        let (engine, account) = fixture().await;
+        let (engine, account, dir) = fixture().await;
         create_folder(&engine, &account, "projects").await.unwrap();
         let note_id = seed_note(&engine, &account).await;
-        file_note(&engine, &account, &note_id, "projects/one.md").await;
+        file_note(&engine, dir.path(), &account, &note_id, "projects/one.md").await;
 
         let moved = move_folder(&engine, &account, "projects", "archive")
             .await
@@ -493,7 +550,7 @@ mod tests {
     /// an occupied path would silently interleave two trees.
     #[tokio::test]
     async fn moving_onto_an_occupied_path_is_refused() {
-        let (engine, account) = fixture().await;
+        let (engine, account, _dir) = fixture().await;
         create_folder(&engine, &account, "a").await.unwrap();
         create_folder(&engine, &account, "b").await.unwrap();
 
@@ -508,17 +565,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_folder_cannot_be_moved_into_its_own_subtree() {
-        let (engine, account) = fixture().await;
+        let (engine, account, _dir) = fixture().await;
         create_folder(&engine, &account, "a").await.unwrap();
         assert!(move_folder(&engine, &account, "a", "a/b").await.is_err());
     }
 
     #[tokio::test]
     async fn restoring_a_folder_brings_back_its_notes() {
-        let (engine, account) = fixture().await;
+        let (engine, account, dir) = fixture().await;
         create_folder(&engine, &account, "projects").await.unwrap();
         let note_id = seed_note(&engine, &account).await;
-        file_note(&engine, &account, &note_id, "projects/one.md").await;
+        file_note(&engine, dir.path(), &account, &note_id, "projects/one.md").await;
         delete_folder(&engine, &account, "projects").await.unwrap();
         assert!(list_notes(&engine, &account, false)
             .await
@@ -537,7 +594,7 @@ mod tests {
 
     #[tokio::test]
     async fn purging_a_folder_removes_the_marker_and_is_idempotent() {
-        let (engine, account) = fixture().await;
+        let (engine, account, _dir) = fixture().await;
         create_folder(&engine, &account, "projects").await.unwrap();
         delete_folder(&engine, &account, "projects").await.unwrap();
 

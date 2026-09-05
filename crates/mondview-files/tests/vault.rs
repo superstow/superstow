@@ -13,8 +13,12 @@ static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 /// A scratch vault under the test target directory.
 fn scratch() -> PathBuf {
+    // Both parts are needed. Under `cargo test` every test shares one process
+    // and the counter separates them; under `nextest` each test gets its own
+    // process, the counter restarts at zero in each, and only the pid does.
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("vault-{n}"));
+    let pid = std::process::id();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("vault-{pid}-{n}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     dir
@@ -175,4 +179,34 @@ fn every_note_in_a_real_vault_round_trips_unchanged() {
         &differed[..differed.len().min(20)]
     );
     eprintln!("{} notes round-tripped unchanged", notes.len());
+}
+
+#[test]
+fn renaming_a_note_moves_the_file_and_creates_missing_folders() {
+    let root = scratch();
+    write_note(&root, "a", &note("body\n")).unwrap();
+
+    rename_note(&root, "a", "folder/b").unwrap();
+
+    assert!(!root.join("a.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("folder/b.md")).unwrap(),
+        "body\n"
+    );
+}
+
+/// Renaming onto an occupied name would destroy whatever was there, which in a
+/// directory the user keeps their own work in is unacceptable.
+#[test]
+fn renaming_onto_an_existing_file_is_refused() {
+    let root = scratch();
+    write_note(&root, "a", &note("mine\n")).unwrap();
+    write_note(&root, "b", &note("theirs\n")).unwrap();
+
+    assert!(rename_note(&root, "a", "b").is_err());
+    assert_eq!(
+        std::fs::read_to_string(root.join("b.md")).unwrap(),
+        "theirs\n"
+    );
+    assert!(root.join("a.md").is_file(), "the source is left alone too");
 }

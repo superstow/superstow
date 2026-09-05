@@ -52,12 +52,13 @@ async fn first_run() -> (Engine, KeyHolder, String, tempfile::TempDir) {
 /// it. Offline, in one vault, through the same commands the UI invokes.
 #[tokio::test]
 async fn the_review_loop_runs_end_to_end_on_a_freshly_created_local_vault() {
-    let (engine, keys, account, _dir) = first_run().await;
+    let (engine, keys, account, dir) = first_run().await;
 
     // 1. The user writes a note.
     let created = notes::create_note(
         &engine,
         &keys,
+        dir.path(),
         &account,
         CreateNoteInput {
             note_type: "note".into(),
@@ -74,7 +75,7 @@ async fn the_review_loop_runs_end_to_end_on_a_freshly_created_local_vault() {
     assert!(!created.note_id.is_empty());
 
     // It reads back under the key the *first run* generated, not a test one.
-    let mine = notes::read_body(&engine, &keys, &account, &created.note_id)
+    let mine = notes::read_body(&engine, &keys, dir.path(), &account, &created.note_id)
         .await
         .expect("read back what was just written");
     assert_eq!(mine.body, "what I wrote myself");
@@ -116,6 +117,7 @@ async fn the_review_loop_runs_end_to_end_on_a_freshly_created_local_vault() {
     let note_id = proposals::accept_proposal(
         &engine,
         &keys,
+        dir.path(),
         &account,
         &proposal_id,
         AcceptInput {
@@ -126,7 +128,7 @@ async fn the_review_loop_runs_end_to_end_on_a_freshly_created_local_vault() {
     .expect("accept the proposal");
 
     // 6. The note holds the reviewed text, readable on the same vault.
-    let reviewed = notes::read_body(&engine, &keys, &account, &note_id)
+    let reviewed = notes::read_body(&engine, &keys, dir.path(), &account, &note_id)
         .await
         .expect("read the accepted note");
     assert_eq!(reviewed.body, "what the human decided");
@@ -160,11 +162,12 @@ async fn the_review_loop_runs_end_to_end_on_a_freshly_created_local_vault() {
 /// moment, so this is the state every read has to survive.
 #[tokio::test]
 async fn reads_refuse_once_the_vault_locks() {
-    let (engine, keys, account, _dir) = first_run().await;
+    let (engine, keys, account, dir) = first_run().await;
 
     let created = notes::create_note(
         &engine,
         &keys,
+        dir.path(),
         &account,
         CreateNoteInput {
             note_type: "note".into(),
@@ -178,7 +181,7 @@ async fn reads_refuse_once_the_vault_locks() {
 
     keys.lock();
 
-    let err = notes::read_body(&engine, &keys, &account, &created.note_id)
+    let err = notes::read_body(&engine, &keys, dir.path(), &account, &created.note_id)
         .await
         .expect_err("a locked vault must not return plaintext");
     assert!(
