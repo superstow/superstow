@@ -12,6 +12,7 @@ import { ApiErrorResponse, type DecryptedSnapshot, transport } from "@/lib/trans
 import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 import { DocumentSurface } from "./DocumentSurface";
 import { EditorToolbar } from "./EditorToolbar";
+import { PaperSheet } from "./PaperSheet";
 
 const SAVE_DEBOUNCE_MS = 1500;
 
@@ -218,9 +219,9 @@ export function NoteEditor(props: Props) {
         </div>
       </div>
 
-      {/* ── Scroll region: the document sits on a bordered paper sheet. ── */}
+      {/* ── Scroll region: the document sits on the shared paper sheet. ── */}
       <div class="flex-1 min-h-0 overflow-y-auto px-8 pt-2 pb-12">
-        <div class="mx-auto w-full max-w-[1000px] px-12 pt-12 pb-20">
+        <PaperSheet>
           <Show when={state() === "conflict"}>
             <Card elevation="flat" tone="danger" padding="sm" class="mb-6">
               <div class="flex items-start gap-3">
@@ -272,7 +273,7 @@ export function NoteEditor(props: Props) {
               data-testid="note-editor-surface"
             />
           </DocumentSurface>
-        </div>
+        </PaperSheet>
       </div>
     </div>
   );

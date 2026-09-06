@@ -10,6 +10,7 @@ import {
   onMount,
   Show,
 } from "solid-js";
+import { PaperSheet } from "@/components/notes/PaperSheet";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { CompositionSection } from "@/components/primitives/CompositionSection";
@@ -343,7 +344,7 @@ export function ComposerSurface(props: Props) {
       />
 
       <div class="flex-1 min-h-0 overflow-y-auto px-8 pt-2 pb-12">
-        <div class="mx-auto w-full max-w-[1000px] px-12 pt-12 pb-20">
+        <PaperSheet>
           <Show when={saveState() === "conflict"}>
             <Card elevation="flat" tone="danger" padding="sm" class="mb-6">
               <div class="flex items-start gap-3">
@@ -444,7 +445,7 @@ export function ComposerSurface(props: Props) {
               buildReferenceOnly={buildReferenceOnly}
             />
           </div>
-        </div>
+        </PaperSheet>
       </div>
     </div>
   );

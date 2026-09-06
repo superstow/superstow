@@ -1,5 +1,6 @@
 import { For, type JSX, Show } from "solid-js";
 import { DocumentSurface } from "@/components/notes/DocumentSurface";
+import { PaperSheet } from "@/components/notes/PaperSheet";
 import type { InlineSegment } from "@/lib/diff/inline";
 
 type Props = {
@@ -21,7 +22,7 @@ type Props = {
 export function SuggestionView(props: Props) {
   return (
     <div class="flex-1 min-h-0 overflow-y-auto px-8 pt-2 pb-12">
-      <div class="mx-auto w-full max-w-[1000px] bg-paper border border-hairline-2 rounded-lg shadow-paper px-12 pt-12 pb-20">
+      <PaperSheet>
         <Show when={props.meta}>
           <p class="font-mono text-[11px] text-fg-tertiary tracking-[0.02em] flex gap-[14px] mb-9">
             {props.meta}
@@ -55,7 +56,7 @@ export function SuggestionView(props: Props) {
             </For>
           </div>
         </DocumentSurface>
-      </div>
+      </PaperSheet>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { createSignal, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { DocumentSurface } from "@/components/notes/DocumentSurface";
 import { EditorToolbar } from "@/components/notes/EditorToolbar";
+import { PaperSheet } from "@/components/notes/PaperSheet";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
 import { createEditor, type EditorHandle, type EditorStateSnapshot } from "@/lib/editor/view";
 
@@ -63,7 +64,7 @@ export function ReviewEditor(props: Props) {
       </div>
 
       <div class="flex-1 min-h-0 overflow-y-auto px-8 pt-2 pb-12">
-        <div class="mx-auto w-full max-w-[1000px] bg-paper border border-hairline-2 rounded-lg shadow-paper px-12 pt-12 pb-20">
+        <PaperSheet>
           <Show when={props.title}>
             <div class="mb-2">{props.title}</div>
           </Show>
@@ -79,7 +80,7 @@ export function ReviewEditor(props: Props) {
               data-testid="review-editor-surface"
             />
           </DocumentSurface>
-        </div>
+        </PaperSheet>
       </div>
     </div>
   );
