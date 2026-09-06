@@ -88,6 +88,14 @@ export function SchemaFieldRow(props: {
  * drafting right-pane and the review-editor frontmatter rail so both render and
  * coerce values identically. `enum`/`boolean` render a select; everything else
  * an input typed by `inputTypeFor`. Tags take comma-separated text.
+ *
+ * `date`/`datetime` deliberately render as plain text inputs, not the native
+ * `type="date"` control: the desktop webview (WebKitGTK) has no calendar
+ * picker and its segmented field neither accepts typing nor reflects an
+ * invalid stored value (it is sanitised to empty — the reviewer couldn't see
+ * what was wrong). A text field shows the raw value, edits identically on
+ * every engine, and lets the validator's hard issue message carry the format
+ * contract.
  */
 export function FieldControl(props: {
   field: FrontmatterField;
@@ -132,7 +140,7 @@ export function FieldControl(props: {
             type={inputTypeFor(props.field.kind)}
             mono={props.field.kind === "date" || props.field.kind === "datetime"}
             value={display()}
-            placeholder={props.field.kind === "tags" ? "comma, separated" : props.field.placeholder}
+            placeholder={placeholderFor(props.field)}
             onInput={(e) => props.onChange(coerceFieldValue(props.field, e.currentTarget.value))}
             data-testid={`field-${props.field.key}`}
           />
@@ -224,13 +232,30 @@ function MultiRefControl(props: {
 
 export function inputTypeFor(kind: FrontmatterField["kind"]): string {
   switch (kind) {
+    // Native date/datetime controls are unusable in the desktop webview (no
+    // picker; segmented input that rejects typing and hides invalid values) —
+    // they ride the text path with a format placeholder instead.
     case "date":
-      return "date";
     case "datetime":
-      return "datetime-local";
+      return "text";
     case "integer":
       return "number";
     default:
       return "text";
+  }
+}
+
+/** Input placeholder for a field: the format contract for date kinds, the
+ *  schema's own placeholder for text, the tags convention otherwise. */
+function placeholderFor(field: FrontmatterField): string {
+  switch (field.kind) {
+    case "date":
+      return "YYYY-MM-DD";
+    case "datetime":
+      return "YYYY-MM-DDTHH:MM";
+    case "tags":
+      return "comma, separated";
+    default:
+      return field.placeholder ?? "";
   }
 }
