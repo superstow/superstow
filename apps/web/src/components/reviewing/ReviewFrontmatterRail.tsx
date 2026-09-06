@@ -12,11 +12,12 @@ import { createTypeRegistry } from "@/lib/notes/registry";
 import type { FrontmatterField } from "@/lib/notes/schemas";
 
 /**
- * Compact frontmatter editor for the review surface — the "Edit" affordance
- * beside Auto-normalise. Renders the proposed type (read-only; an accept doesn't
- * re-type) and each schema field, surfacing the live validation issue inline so
- * the reviewer can fix a hard violation in place. Reuses the drafting field
- * controls so values render/coerce identically.
+ * Frontmatter editor for the review surface — the "Edit" affordance beside
+ * Auto-normalise. Rendered inside the shell's right peel drawer (portal'd by
+ * the review editor panel, like the note/composer panes). Shows the proposed
+ * type (read-only; an accept doesn't re-type) and each schema field, surfacing
+ * the live validation issue inline so the reviewer can fix a hard violation in
+ * place. Reuses the drafting field controls so values render/coerce identically.
  */
 export function ReviewFrontmatterRail(props: {
   type: string;

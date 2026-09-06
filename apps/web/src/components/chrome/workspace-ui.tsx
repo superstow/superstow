@@ -8,8 +8,8 @@ import { type Accessor, createContext, type ParentProps, useContext } from "soli
  * `hasFrontmatter`), and the spine grabbers all share the same signals. The
  * provider lives in `WorkspaceShell`.
  *
- * The legacy `collapsed`/`infoOpen` names are kept so the composer/reviewing
- * surfaces (still using the in-surface pane until spec 07) keep working.
+ * The legacy `collapsed`/`infoOpen` names are kept from the era when the
+ * composer/reviewing surfaces drove an in-surface pane.
  */
 export type WorkspaceUi = {
   /** Explorer drawer tucked (true) or peeled (false). */

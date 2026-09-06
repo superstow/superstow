@@ -37,8 +37,8 @@ export function WorkspaceShell(props: Props) {
 
   // Drawer state. Default reading state = both tucked; we restore the user's
   // last peel state on mount (remember-last-state). `collapsed` = explorer
-  // tucked; `infoOpen` = frontmatter peeled. Names kept for the composer /
-  // reviewing surfaces that still drive an in-surface pane until spec 07.
+  // tucked; `infoOpen` = frontmatter peeled. Names kept from the era when the
+  // composer/reviewing surfaces drove an in-surface pane.
   const [collapsed, setCollapsed] = createSignal(true);
   const [infoOpen, setInfoOpen] = createSignal(false);
   const [hasFrontmatter, setHasFrontmatter] = createSignal(false);

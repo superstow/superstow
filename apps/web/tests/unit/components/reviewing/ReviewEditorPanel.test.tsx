@@ -16,6 +16,7 @@ import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { install } from "../../../support/fake-engine";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
+import { createWorkspaceUi, renderWithUi } from "../../../support/workspace-ui";
 
 function PanelAtParam(): JSX.Element {
   const params = useParams<{ id: string }>();
@@ -34,6 +35,23 @@ function renderAt(proposalId: string) {
       <Route path="/reviewing/edit/:id" component={PanelAtParam} />
     </MemoryRouter>
   ));
+}
+
+/** Like renderAt, but inside a WorkspaceUiProvider so the shell-drawer rail renders. */
+function renderAtInShell(proposalId: string) {
+  const ui = createWorkspaceUi();
+  const history = createMemoryHistory();
+  history.set({ value: `/reviewing/edit/${proposalId}` });
+  const utils = renderWithUi(ui, () => (
+    <MemoryRouter history={history}>
+      <Route
+        path="/reviewing"
+        component={(): JSX.Element => <div data-testid="queue-sentinel">QUEUE</div>}
+      />
+      <Route path="/reviewing/edit/:id" component={PanelAtParam} />
+    </MemoryRouter>
+  ));
+  return { ui, ...utils };
 }
 
 function renderMerge(proposalId: string, mergeInto: string) {
@@ -120,7 +138,7 @@ describe("ReviewEditorPanel — load + ribbon", () => {
       path: null,
       updatedAt: 1,
     });
-    renderAt("prop-002");
+    renderAtInShell("prop-002");
     await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
       timeout: 5000,
     });
@@ -365,7 +383,7 @@ describe("ReviewEditorPanel — schema actions", () => {
 
   it("Edit opens the frontmatter rail with the schema fields", async () => {
     await unlockForTest();
-    renderAt("prop-002");
+    renderAtInShell("prop-002");
     await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
       timeout: 5000,
     });
@@ -410,7 +428,7 @@ describe("ReviewEditorPanel — schema actions", () => {
       path: null,
       updatedAt: 1,
     });
-    renderAt("prop-002");
+    renderAtInShell("prop-002");
     await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
       timeout: 5000,
     });

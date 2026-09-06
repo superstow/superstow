@@ -9,6 +9,8 @@ import {
   Show,
   Switch,
 } from "solid-js";
+import { Portal } from "solid-js/web";
+import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { Frontmatter } from "@/lib/api/types";
@@ -242,6 +244,7 @@ function ReviewLoadFailure(props: { kind: LoadFail["kind"] }) {
 
 function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => void }) {
   const navigate = useNavigate();
+  const ui = useWorkspaceUi();
   const proposalId = props.loaded.item.proposal.proposal_id;
   const wcKey = props.loaded.wcKey;
 
@@ -256,14 +259,22 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // alongside the body, and materialised on accept. Mutated by Auto-normalise
   // and the Edit rail; every change re-validates (the schema memo) and persists.
   const [frontmatter, setFrontmatter] = createSignal<Frontmatter>(props.loaded.initialFrontmatter);
-  // Whether the frontmatter edit rail is open.
-  const [editing, setEditing] = createSignal(false);
   // True once the reviewer has changed the frontmatter, after which the schema
   // is recomputed client-side; before that the authoritative wire verdict shows.
   const [frontmatterEdited, setFrontmatterEdited] = createSignal(props.loaded.draftLoaded);
   // Set once the user has acknowledged unresolved hard schema issues, so a
   // second Accept click goes through. Reset whenever the frontmatter changes.
   const [confirmHard, setConfirmHard] = createSignal(false);
+
+  // Only new-note proposals carry a type (an edit's type lives on the target
+  // note), so only they have frontmatter to edit. Registering with the shell
+  // shows the right peel spine + enables the Mod+Shift+\ shortcut, exactly like
+  // the note/composer surfaces.
+  const hasSchema = () => props.loaded.item.proposal.type !== null;
+  onMount(() => {
+    if (hasSchema()) ui?.setHasFrontmatter(true);
+  });
+  onCleanup(() => ui?.setHasFrontmatter(false));
 
   // Live schema status of the proposed type + (possibly edited) frontmatter.
   // New-note proposals only — an edit's type lives on the target note. Recomputes
@@ -561,8 +572,8 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
                 variant="ghost"
                 size="sm"
                 disabled={busy()}
-                aria-pressed={editing()}
-                onClick={() => setEditing((e) => !e)}
+                aria-pressed={ui?.infoOpen()}
+                onClick={() => ui?.toggleInfo()}
                 data-testid="edit-frontmatter"
               >
                 Edit
@@ -588,17 +599,24 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
         </p>
       </Show>
 
-      <Show when={editing() && props.loaded.item.proposal.type}>
-        {(type) => (
-          <div class="border-b border-hairline-2 bg-surface-2">
-            <ReviewFrontmatterRail
-              type={type()}
-              frontmatter={frontmatter()}
-              issues={schema()?.issues ?? []}
-              onChange={onFrontmatterChange}
-              onClose={() => setEditing(false)}
-            />
-          </div>
+      {/* The frontmatter rail lives in the shell's right peel drawer (the shell
+          owns the peel animation + spine), portal'd in like the note/composer
+          panes so it stays in this surface's reactive scope. */}
+      <Show when={ui?.rightDrawerMount()}>
+        {(mount) => (
+          <Portal mount={mount()}>
+            <Show when={ui?.infoOpen() && hasSchema() && props.loaded.item.proposal.type}>
+              {(type) => (
+                <ReviewFrontmatterRail
+                  type={type()}
+                  frontmatter={frontmatter()}
+                  issues={schema()?.issues ?? []}
+                  onChange={onFrontmatterChange}
+                  onClose={() => ui?.setInfoOpen(false)}
+                />
+              )}
+            </Show>
+          </Portal>
         )}
       </Show>
 
