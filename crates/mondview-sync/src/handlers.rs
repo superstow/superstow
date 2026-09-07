@@ -1,7 +1,11 @@
-//! Apply routes. Auth is the caller's problem: the server inserts
-//! [`AccountId`] before these handlers run.
+//! Apply routes. Auth and tenant selection are the caller's problem: the
+//! server that mounts these routes decides who the caller is, opens that
+//! caller's tenant engine, and inserts [`AccountId`] **and** that
+//! [`Engine`](mondview_engine::Engine) into the request extensions before
+//! these handlers run. The handlers never see a bearer and never choose a
+//! database — whatever engine arrives is the only one they touch.
 
-use axum::extract::{Extension, Json, State};
+use axum::extract::{Extension, Json};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -18,13 +22,12 @@ use crate::wire::{
 #[derive(Clone, Debug)]
 pub struct AccountId(pub String);
 
-pub fn router(engine: Engine) -> Router {
+pub fn router() -> Router {
     Router::new()
         .route("/push", post(push))
         .route("/pull", get(pull))
         .route("/ack", post(ack))
         .route("/status", get(status))
-        .with_state(engine)
 }
 
 struct SyncError(StatusCode, String);
@@ -42,7 +45,7 @@ impl From<mondview_engine::EngineError> for SyncError {
 }
 
 async fn push(
-    State(engine): State<Engine>,
+    Extension(engine): Extension<Engine>,
     Extension(AccountId(account_id)): Extension<AccountId>,
     Json(req): Json<PushRequest>,
 ) -> Result<Json<PushResponse>, SyncError> {
@@ -78,7 +81,7 @@ async fn push(
 }
 
 async fn pull(
-    State(engine): State<Engine>,
+    Extension(engine): Extension<Engine>,
     Extension(AccountId(account_id)): Extension<AccountId>,
 ) -> Result<Json<PullResponse>, SyncError> {
     let rows = engine.pending_relay_proposals(&account_id).await?;
@@ -107,7 +110,7 @@ async fn pull(
 }
 
 async fn ack(
-    State(engine): State<Engine>,
+    Extension(engine): Extension<Engine>,
     Extension(AccountId(account_id)): Extension<AccountId>,
     Json(req): Json<AckRequest>,
 ) -> Result<Json<AckResponse>, SyncError> {
@@ -116,7 +119,7 @@ async fn ack(
 }
 
 async fn status(
-    State(engine): State<Engine>,
+    Extension(engine): Extension<Engine>,
     Extension(AccountId(account_id)): Extension<AccountId>,
 ) -> Result<Json<RelayStatus>, SyncError> {
     let as_of = engine.relay_as_of(&account_id).await?;
@@ -155,7 +158,7 @@ mod tests {
         }
     }
 
-    async fn app() -> axum::Router {
+    async fn app() -> (axum::Router, Engine) {
         let pool = test_pool().await;
         accounts::insert(
             &pool,
@@ -172,11 +175,12 @@ mod tests {
         )
         .await
         .unwrap();
-        router(Engine::without_sink(pool))
+        let engine = Engine::without_sink(pool);
+        (router(), engine)
     }
 
     async fn call(
-        app: axum::Router,
+        (app, engine): (axum::Router, Engine),
         method: &str,
         uri: &str,
         body: Option<Value>,
@@ -193,6 +197,7 @@ mod tests {
             })
             .unwrap();
         req.extensions_mut().insert(AccountId(account.into()));
+        req.extensions_mut().insert(engine);
         let res = app.oneshot(req).await.unwrap();
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
@@ -207,7 +212,7 @@ mod tests {
 
     #[tokio::test]
     async fn push_then_status_then_unshare() {
-        let app = app().await;
+        let (app, engine) = app().await;
         let notes = vec![
             note("n1", "work/plan", "s1", "CIPHER-PLAN"),
             note("n2", "work/salaries", "s2", "CIPHER-PAY"),
@@ -218,12 +223,26 @@ mod tests {
             "as_of": NOW,
             "notes": notes.iter().map(crate::wire::WireNote::from).collect::<Vec<_>>(),
         });
-        let (status, json) = call(app.clone(), "POST", "/push", Some(body), ACCOUNT).await;
+        let (status, json) = call(
+            (app.clone(), engine.clone()),
+            "POST",
+            "/push",
+            Some(body),
+            ACCOUNT,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json["outcome"], "applied");
         assert_eq!(json["notes"], 2);
 
-        let (status, json) = call(app.clone(), "GET", "/status", None, ACCOUNT).await;
+        let (status, json) = call(
+            (app.clone(), engine.clone()),
+            "GET",
+            "/status",
+            None,
+            ACCOUNT,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json["note_count"], 2);
         assert_eq!(json["as_of"], NOW);
@@ -234,37 +253,45 @@ mod tests {
             "as_of": "2026-09-08T00:00:00Z",
             "notes": remaining.iter().map(crate::wire::WireNote::from).collect::<Vec<_>>(),
         });
-        let (status, json) = call(app.clone(), "POST", "/push", Some(body), ACCOUNT).await;
+        let (status, json) = call(
+            (app.clone(), engine.clone()),
+            "POST",
+            "/push",
+            Some(body),
+            ACCOUNT,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json["outcome"], "applied");
 
-        let (status, json) = call(app, "GET", "/status", None, ACCOUNT).await;
+        let (status, json) = call((app, engine), "GET", "/status", None, ACCOUNT).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json["note_count"], 1);
     }
 
     #[tokio::test]
     async fn a_wrong_digest_is_refused() {
-        let app = app().await;
+        let (app, engine) = app().await;
         let notes = [note("n1", "work/plan", "s1", "X")];
         let body = json!({
             "digest": "not-the-digest",
             "as_of": NOW,
             "notes": notes.iter().map(crate::wire::WireNote::from).collect::<Vec<_>>(),
         });
-        let (status, _) = call(app, "POST", "/push", Some(body), ACCOUNT).await;
+        let (status, _) = call((app, engine), "POST", "/push", Some(body), ACCOUNT).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
     async fn pull_then_ack_does_not_duplicate() {
-        let app = app().await;
-        let (status, json) = call(app.clone(), "GET", "/pull", None, ACCOUNT).await;
+        let (app, engine) = app().await;
+        let (status, json) =
+            call((app.clone(), engine.clone()), "GET", "/pull", None, ACCOUNT).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json["proposals"].as_array().unwrap().len(), 0);
 
         let (status, json) = call(
-            app.clone(),
+            (app, engine),
             "POST",
             "/ack",
             Some(json!({ "ids": ["missing"] })),

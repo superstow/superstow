@@ -99,6 +99,11 @@ pub struct McpState {
     /// snapshots are plaintext. A loopback auto-accept writes the file as well
     /// as the index; the relay has no filesystem and holds `None`.
     pub notes_root: Option<std::path::PathBuf>,
+    /// How an agent's reads are scoped: by the account's folder rules (the
+    /// desktop loopback and the hosted server, which hold the whole vault) or
+    /// by the mirror guarantee (the relay, which holds only what was shared,
+    /// so everything it holds is readable).
+    pub agent_scope: mondview_engine::AgentScope,
 }
 
 impl McpState {
@@ -123,6 +128,7 @@ impl McpState {
             engine,
             payloads: PayloadMode::Sealed,
             notes_root: None,
+            agent_scope: mondview_engine::AgentScope::FolderRules,
             rate_limiter: Arc::new(McpRateLimiter::new()),
         }
     }
@@ -165,8 +171,21 @@ impl McpState {
             engine,
             payloads,
             notes_root,
+            agent_scope: mondview_engine::AgentScope::FolderRules,
             rate_limiter: Arc::new(McpRateLimiter::new()),
         }
+    }
+
+    /// Adopt a mirror engine — the relay, whose tenant file holds only what
+    /// the desktop pushed because it was shared. Everything held is readable;
+    /// the guarantee is absence, not a rules table this file does not have.
+    pub fn from_engine_mirror(
+        engine: mondview_engine::Engine,
+        embedding_worker: Option<Arc<mondview_embeddings::EmbeddingWorker>>,
+    ) -> Self {
+        let mut state = Self::from_engine(engine, embedding_worker);
+        state.agent_scope = mondview_engine::AgentScope::Mirror;
+        state
     }
 }
 
@@ -427,21 +446,46 @@ const DEFAULT_RATE_LIMIT_PER_MINUTE: usize = 60;
 
 // ── handler ───────────────────────────────────────────────────────────────────
 
-async fn mcp_handler(
-    State(state): State<McpState>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> impl IntoResponse {
+/// The methods that need no authenticated tenant: `initialize`, `ping`, and
+/// the method-not-found reply. Returns `None` for the tool methods, which the
+/// caller must resolve a tenant for first — the shared router authenticates a
+/// pairing against its own engine; the relay resolves the tenant and calls
+/// [`handle`] with that tenant's state.
+pub fn unauthenticated_response(body: &Value) -> Option<Value> {
+    let id = body.get("id").cloned().unwrap_or(Value::Null);
+    match body.get("method").and_then(|v| v.as_str()).unwrap_or("") {
+        "initialize" => Some(jrpc_ok(&id, initialize_result())),
+        "ping" => Some(jrpc_ok(&id, json!({}))),
+        "tools/list" | "tools/call" => None,
+        _ => Some(jrpc_err(&id, -32601, "method not found")),
+    }
+}
+
+/// The uniform authentication refusal, in JSON-RPC shape. One message for a
+/// missing, malformed, unknown, revoked or expired credential — naming which
+/// would tell an attacker which of their guesses was close. Public because the
+/// relay's identity edge answers with the same refusal.
+pub fn jrpc_auth_error(id: &Value) -> Value {
+    jrpc_err(id, -32001, "authentication failed")
+}
+
+/// Handle one JSON-RPC request against `state`. Public so the relay can call
+/// it with a per-tenant state after its own identity edge has run; over HTTP
+/// the tool methods are the only methods that reach here, because
+/// [`unauthenticated_response`] answers everything else.
+pub async fn handle(
+    state: &McpState,
+    headers: &HeaderMap,
+    body: Value,
+) -> axum::response::Response {
     let id = body.get("id").cloned().unwrap_or(Value::Null);
     let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
     let params = body.get("params").cloned().unwrap_or(json!({}));
 
     let response = match method {
-        "initialize" => jrpc_ok(&id, initialize_result()),
-        "ping" => jrpc_ok(&id, json!({})),
         // Auth-gated methods: check method is known before hitting the DB for auth.
         "tools/list" | "tools/call" => {
-            match authenticate(&state.engine, &headers, state.payloads).await {
+            match authenticate(&state.engine, headers, state.payloads).await {
                 Err((code, msg)) => jrpc_err(&id, code, msg),
                 Ok(auth) => {
                     if !state
@@ -450,7 +494,7 @@ async fn mcp_handler(
                     {
                         jrpc_rate_limited(&id)
                     } else {
-                        dispatch(&state, &auth, method, &params, &id).await
+                        dispatch(state, &auth, method, &params, &id).await
                     }
                 }
             }
@@ -471,7 +515,18 @@ async fn mcp_handler(
             out.insert(header::RETRY_AFTER, v);
         }
     }
-    (StatusCode::OK, out, Json(response))
+    (StatusCode::OK, out, Json(response)).into_response()
+}
+
+async fn mcp_handler(
+    State(state): State<McpState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    match unauthenticated_response(&body) {
+        Some(response) => (StatusCode::OK, Json(response)).into_response(),
+        None => handle(&state, &headers, body).await,
+    }
 }
 
 /// Whether an RFC3339 expiry has passed.
@@ -504,7 +559,12 @@ async fn dispatch(
             // so a tool cannot read outside the folders the user shared without
             // asking for the engine by name. Built once, here, so no dispatch
             // arm can forget it.
-            let agent = state.engine.as_agent(&auth.account_id);
+            let agent = match state.agent_scope {
+                mondview_engine::AgentScope::Mirror => {
+                    state.engine.as_mirror_agent(&auth.account_id)
+                }
+                mondview_engine::AgentScope::FolderRules => state.engine.as_agent(&auth.account_id),
+            };
             let propose = tools::ProposeCtx {
                 agent: &agent,
                 pairing_id: &auth.pairing_id,

@@ -11,6 +11,7 @@ pub mod rate_limit;
 pub mod relay;
 pub mod routes;
 pub mod state;
+pub mod tenants;
 pub mod wire;
 pub mod ws;
 
@@ -23,8 +24,9 @@ use axum::{
 };
 use tower_http::services::ServeDir;
 
-pub use relay::build_relay_router;
+pub use relay::{build_relay_router, RelayState};
 pub use state::AppState;
+pub use tenants::{TenantHandle, TenantMap};
 
 /// Build the API-only router. The integration tests use this directly via
 /// `tower::ServiceExt::oneshot`. Production callers should use

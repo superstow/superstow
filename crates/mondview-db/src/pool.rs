@@ -61,6 +61,16 @@ pub async fn run_migrations(pool: &DbPool) -> Result<(), DbError> {
     Ok(())
 }
 
+/// Run the control-plane migrations against `pool`. Idempotent.
+///
+/// The control plane is a separate database from any tenant's notes: its
+/// schema lives in `control_migrations/` and must never be applied to a
+/// tenant file (or vice versa — the two share no tables).
+pub async fn run_control_migrations(pool: &DbPool) -> Result<(), DbError> {
+    sqlx::migrate!("./control_migrations").run(pool).await?;
+    Ok(())
+}
+
 /// Create an in-memory pool with migrations applied. Intended for tests
 /// only — note that `max_connections=1` so all queries share the same
 /// underlying in-memory DB (separate connections to `:memory:` get
@@ -215,7 +225,22 @@ mod migration_immutability {
     }
 
     fn actual() -> BTreeMap<String, String> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        hashes_for("migrations")
+    }
+
+    /// The control plane's migrations, pinned under the same rule. A control
+    /// database runs a different schema from a tenant file, and the same
+    /// "previously applied but has been modified" trap applies to restoring
+    /// one from backup.
+    fn control_expected() -> BTreeMap<&'static str, &'static str> {
+        BTreeMap::from([(
+            "0001_control_plane.sql",
+            "c24b7e8ab4c9d22fbba73979ff977673014b815833763ce1cbd1b1864ce9f23f",
+        )])
+    }
+
+    fn hashes_for(dir: &str) -> BTreeMap<String, String> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
         std::fs::read_dir(&dir)
             .expect("migrations directory")
             .filter_map(Result::ok)
@@ -232,9 +257,15 @@ mod migration_immutability {
 
     #[test]
     fn migrations_are_append_only() {
-        let actual = actual();
-        let expected = expected();
+        assert_append_only(&expected(), &actual());
+    }
 
+    #[test]
+    fn control_migrations_are_append_only() {
+        assert_append_only(&control_expected(), &hashes_for("control_migrations"));
+    }
+
+    fn assert_append_only(expected: &BTreeMap<&str, &str>, actual: &BTreeMap<String, String>) {
         let missing: Vec<_> = expected
             .keys()
             .filter(|k| !actual.contains_key(**k))

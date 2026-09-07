@@ -104,9 +104,6 @@ async fn cmd_serve(
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
 
-    let db = mondview_db::connect(database_url).await?;
-    mondview_db::run_migrations(&db).await?;
-
     let embedding_worker = model_path.as_ref().and_then(|p| {
         EmbeddingWorker::try_new(Some(p.as_path()))
             .map_err(|e| eprintln!("warn: embedding model failed to load: {e}"))
@@ -116,17 +113,25 @@ async fn cmd_serve(
     let relay = relay
         || env::var("MONDVIEW_RELAY").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
 
-    let state = mondview_server::AppState::new(db.clone());
-    let event_bus = state.event_bus.clone();
-    let event_publisher: mondview_mcp::EventPublisher = Arc::new(move |account_id, payload| {
-        event_bus.publish(&account_id, payload);
-    });
-
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     if relay {
-        let mcp_state = mondview_mcp::McpState::from_engine(state.engine.clone(), embedding_worker);
-        let app = mondview_server::build_relay_router(state, mcp_state);
+        // The relay does not open DATABASE_URL: a hosted relay has no shared
+        // notes database. Two planes, laid out side by side: the control plane
+        // holds identity and billing; each tenant's notes live in their own
+        // file under RELAY_TENANTS_DIR. Files are created by checkout (or the
+        // one-tenant dogfood equivalent), never by a request.
+        let control_url = env::var("RELAY_CONTROL_URL")
+            .unwrap_or_else(|_| "sqlite://./data/control.db".to_string());
+        let tenants_dir =
+            env::var("RELAY_TENANTS_DIR").unwrap_or_else(|_| "./data/tenants".to_string());
+        let map =
+            mondview_server::TenantMap::open(&control_url, tenants_dir.clone(), embedding_worker)
+                .await?;
+        let app =
+            mondview_server::build_relay_router(mondview_server::RelayState { map: Arc::new(map) });
         println!("mondview relay listening on http://{bind_addr}");
+        println!("  control plane: {control_url}");
+        println!("  tenants:       {tenants_dir}/");
         axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -134,6 +139,14 @@ async fn cmd_serve(
         .await?;
         return Ok(());
     }
+
+    let db = mondview_db::connect(database_url).await?;
+    mondview_db::run_migrations(&db).await?;
+    let state = mondview_server::AppState::new(db.clone());
+    let event_bus = state.event_bus.clone();
+    let event_publisher: mondview_mcp::EventPublisher = Arc::new(move |account_id, payload| {
+        event_bus.publish(&account_id, payload);
+    });
 
     let mcp_state = mondview_mcp::McpState::new(db, event_publisher, embedding_worker);
     let app = mondview_server::build_router(state).merge(mondview_mcp::build_mcp_router(mcp_state));

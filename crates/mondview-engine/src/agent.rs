@@ -12,6 +12,19 @@
 //! reach by accident. Reaching one requires going back to the engine
 //! explicitly, which is visible in review.
 //!
+//! # Which deployment holds the data decides how scoping works
+//!
+//! Two shapes, named by [`AgentScope`]:
+//!
+//! - **The engine holds the whole vault** (desktop loopback, hosted server).
+//!   The sharing rules decide what an agent sees — [`AgentScope::FolderRules`].
+//! - **The engine is a mirror holding only what was shared** (the relay). The
+//!   desktop enforced the rules before anything was pushed, so everything the
+//!   mirror holds is readable and there are no rules to consult —
+//!   [`AgentScope::Mirror`]. Absence is the guarantee; asking the mirror to
+//!   re-derive sharing from a rules table it does not have would refuse every
+//!   read and tell agents nothing is shared.
+//!
 //! # Refusal is not absence
 //!
 //! Listing and searching omit unshared notes silently; asking for one by id is
@@ -30,6 +43,20 @@ use crate::error::{EngineError, EngineResult};
 use crate::input::NoteQuery;
 use crate::notes::RelatedNote;
 use crate::Engine;
+
+/// How an agent view decides what its account may read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentScope {
+    /// The engine holds the whole account's vault, so the account's sharing
+    /// rules decide what an agent sees. The desktop loopback and the hosted
+    /// server.
+    FolderRules,
+    /// The engine is a mirror holding only what was shared: everything it
+    /// holds is readable. The desktop enforced the sharing rules at push
+    /// time; the mirror never receives an unshared note, so there is nothing
+    /// here for rules to do.
+    Mirror,
+}
 
 /// Notes an agent may read, plus how many were held back.
 ///
@@ -61,7 +88,8 @@ pub struct SharingSummary {
 }
 
 /// An engine handle scoped to one account **and** to what a paired agent may
-/// read. Construct with [`Engine::as_agent`].
+/// read. Construct with [`Engine::as_agent`] (folder rules) or
+/// [`Engine::as_mirror_agent`] (everything held).
 ///
 /// Reads resolve the account's sharing rules on each call rather than caching
 /// them for the view's lifetime. A stale permission is the one kind of
@@ -71,16 +99,38 @@ pub struct SharingSummary {
 pub struct AgentView<'a> {
     engine: &'a Engine,
     account_id: &'a str,
+    scope: AgentScope,
 }
 
 impl Engine {
-    /// Scope this engine to what a paired agent may read for `account_id`.
+    /// Scope this engine to what a paired agent may read for `account_id`,
+    /// decided by the account's sharing rules. The desktop loopback and the
+    /// hosted server: the engine holds the whole vault.
     pub fn as_agent<'a>(&'a self, account_id: &'a str) -> AgentView<'a> {
         AgentView {
             engine: self,
             account_id,
+            scope: AgentScope::FolderRules,
         }
     }
+
+    /// Scope this engine for a **mirror** deployment that holds only what was
+    /// shared. Everything it holds is readable: the desktop enforced the
+    /// sharing rules before anything was pushed, and the mirror never
+    /// receives an unshared note.
+    pub fn as_mirror_agent<'a>(&'a self, account_id: &'a str) -> AgentView<'a> {
+        AgentView {
+            engine: self,
+            account_id,
+            scope: AgentScope::Mirror,
+        }
+    }
+}
+
+/// The top-level folder of a note path: `work/notes/x` is in `work`. A
+/// mirror's sharing summary is derived from the paths it actually holds.
+fn path_root(path: &str) -> String {
+    path.split('/').next().unwrap_or(path).to_string()
 }
 
 impl<'a> AgentView<'a> {
@@ -110,8 +160,12 @@ impl<'a> AgentView<'a> {
 
     /// Whether an agent may read notes at `path`. Exposed because the write
     /// side needs it too: proposing into a folder an agent cannot see would
-    /// create a note it could never read back.
+    /// create a note it could never read back. A mirror holds only what was
+    /// shared, so everything in it may be read.
     pub async fn may_read_path(&self, path: Option<&str>) -> EngineResult<bool> {
+        if self.scope == AgentScope::Mirror {
+            return Ok(true);
+        }
         Ok(folder_settings::resolve_agent_readable(
             path,
             &self.rules().await?,
@@ -119,7 +173,26 @@ impl<'a> AgentView<'a> {
     }
 
     /// What this agent may see, in the terms it should report to the user.
+    ///
+    /// A mirror derives its answer from what it actually holds — the top-level
+    /// folders of the notes it was sent — because there are no rules here to
+    /// ask: the desktop decided at push time, and what arrived is what was
+    /// shared. `can_read` on an empty mirror is then honestly false.
     pub async fn sharing_summary(&self) -> EngineResult<SharingSummary> {
+        if self.scope == AgentScope::Mirror {
+            let rows = self.engine.list_notes(self.account_id, false).await?;
+            let mut readable_folders: Vec<String> = rows
+                .iter()
+                .filter_map(|row| row.path.as_deref())
+                .map(path_root)
+                .collect();
+            readable_folders.sort();
+            readable_folders.dedup();
+            return Ok(SharingSummary {
+                readable_folders,
+                excluded_folders: 0,
+            });
+        }
         let rules = self.rules().await?;
         let mut readable_folders: Vec<String> = rules
             .iter()
@@ -133,20 +206,21 @@ impl<'a> AgentView<'a> {
         })
     }
 
-    /// Drop every row the agent may not read.
-    fn retain_readable(rows: Vec<NoteRow>, rules: &[AgentReadableRule]) -> Vec<NoteRow> {
-        rows.into_iter()
-            .filter(|row| folder_settings::resolve_agent_readable(row.path.as_deref(), rules))
-            .collect()
-    }
-
-    /// As [`Self::retain_readable`], keeping the count of what was removed.
-    fn scope(rows: Vec<NoteRow>, rules: &[AgentReadableRule]) -> ScopedNotes {
+    /// Narrow rows to what the agent may read, keeping the count of what was
+    /// removed. A mirror holds only what was shared, so nothing is removed
+    /// and nothing is counted as withheld.
+    fn scope_rows(&self, rows: Vec<NoteRow>, rules: &[AgentReadableRule]) -> ScopedNotes {
+        if self.scope == AgentScope::Mirror {
+            return ScopedNotes { rows, withheld: 0 };
+        }
         let before = rows.len();
-        let rows = Self::retain_readable(rows, rules);
+        let readable: Vec<NoteRow> = rows
+            .into_iter()
+            .filter(|row| folder_settings::resolve_agent_readable(row.path.as_deref(), rules))
+            .collect();
         ScopedNotes {
-            withheld: before - rows.len(),
-            rows,
+            withheld: before - readable.len(),
+            rows: readable,
         }
     }
 
@@ -192,14 +266,14 @@ impl<'a> AgentView<'a> {
             .engine
             .list_notes(self.account_id, include_deleted)
             .await?;
-        Ok(Self::scope(rows, &rules))
+        Ok(self.scope_rows(rows, &rules))
     }
 
     /// Notes matching a composed filter, then narrowed to the shared set.
     pub async fn query_notes(&self, query: &NoteQuery) -> EngineResult<ScopedNotes> {
         let rules = self.rules().await?;
         let rows = self.engine.query_notes(self.account_id, query).await?;
-        Ok(Self::scope(rows, &rules))
+        Ok(self.scope_rows(rows, &rules))
     }
 
     /// Batch-fetch by id. Unreadable ids are omitted rather than refused: a
@@ -210,7 +284,7 @@ impl<'a> AgentView<'a> {
             .engine
             .get_notes_by_ids(self.account_id, note_ids)
             .await?;
-        Ok(Self::retain_readable(rows, &rules))
+        Ok(self.scope_rows(rows, &rules).rows)
     }
 
     /// Metadata search, narrowed to the shared set.
@@ -231,7 +305,7 @@ impl<'a> AgentView<'a> {
             .engine
             .search_notes(self.account_id, query, note_type, limit)
             .await?;
-        Ok(Self::scope(rows, &rules))
+        Ok(self.scope_rows(rows, &rules))
     }
 
     /// Links and backlinks, narrowed to the shared set on both sides.
@@ -258,6 +332,9 @@ impl<'a> AgentView<'a> {
                 limit,
             )
             .await?;
+        if self.scope == AgentScope::Mirror {
+            return Ok(related);
+        }
         Ok(related
             .into_iter()
             .filter(|r| folder_settings::resolve_agent_readable(r.note.path.as_deref(), &rules))

@@ -1,9 +1,11 @@
 //! The relay wire: types, a client, and the apply routes.
 //!
-//! Auth and scheduling stay out. The server that mounts these routes decides
-//! who the caller is and inserts [`AccountId`]; the desktop decides when to
-//! push and pull. Both ends of the exchange are described here so they cannot
-//! drift into two readings of the same protocol.
+//! Auth, tenant selection and scheduling stay out. The server that mounts
+//! these routes decides who the caller is, opens that caller's tenant engine,
+//! and inserts [`AccountId`] and the [`Engine`](mondview_engine::Engine) into
+//! the request extensions; the desktop decides when to push and pull. Both
+//! ends of the exchange are described here so they cannot drift into two
+//! readings of the same protocol.
 
 #![forbid(unsafe_code)]
 
