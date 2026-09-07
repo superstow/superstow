@@ -3180,6 +3180,8 @@ dependencies = [
  "mondview-core",
  "mondview-db",
  "mondview-engine",
+ "mondview-mcp",
+ "mondview-sync",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
