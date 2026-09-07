@@ -185,6 +185,39 @@ pub async fn update_status(
     Ok(result.rows_affected() > 0)
 }
 
+/// Pending proposals for an account, oldest first. The desktop pulls this
+/// list and acknowledges ids after they land locally.
+pub async fn list_pending(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+) -> Result<Vec<ProposalRow>, DbError> {
+    let rows = sqlx::query_as::<_, ProposalRow>(
+        "SELECT * FROM proposals \
+         WHERE account_id = ? AND status = ? \
+         ORDER BY created_at ASC",
+    )
+    .bind(account_id)
+    .bind(ProposalStatus::Pending)
+    .fetch_all(executor)
+    .await?;
+    Ok(rows)
+}
+
+/// Delete one proposal, gated on `account_id`. A mismatched account is a
+/// no-op (zero rows) rather than a leak that the id exists elsewhere.
+pub async fn delete_id(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    proposal_id: &str,
+) -> Result<bool, DbError> {
+    let result = sqlx::query("DELETE FROM proposals WHERE proposal_id = ? AND account_id = ?")
+        .bind(proposal_id)
+        .bind(account_id)
+        .execute(executor)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 pub async fn set_hints(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
     proposal_id: &str,

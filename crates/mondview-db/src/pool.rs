@@ -207,6 +207,10 @@ mod migration_immutability {
                 "019_proposal_base_and_seal.sql",
                 "1535f32070f4051139e4f2f2281736df2935135445398045451a0d8b8c78543c",
             ),
+            (
+                "020_relay_state.sql",
+                "a15e1032a44db7e55c0286bd93f7fb983a8741715b8adcbdc33b3c07153e26dd",
+            ),
         ])
     }
 

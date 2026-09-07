@@ -32,6 +32,7 @@ pub mod ops;
 pub mod pairings;
 pub mod proposals;
 pub mod push;
+pub mod relay;
 pub mod validation;
 pub mod vault;
 
@@ -46,6 +47,8 @@ pub use input::{
 pub use notes::{RelatedNote, RelationKind};
 pub use ops::{build_op_rows, OpInput, OpProvenance, OwnedOpProvenance};
 pub use proposals::{ProposalStatusFilter, ProposalWithTarget};
+pub use push::{RelayPayload, SealedNote};
+pub use relay::ApplyOutcome;
 pub use vault::{EmbeddingStatus, VaultSummary};
 
 /// How many events per account the durable ring buffer retains for WS replay.

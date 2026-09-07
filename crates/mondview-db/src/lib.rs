@@ -45,6 +45,7 @@ pub mod ops;
 pub mod pairings;
 pub mod pool;
 pub mod proposals;
+pub mod relay;
 pub mod sessions;
 pub mod snapshots;
 pub mod trash;
