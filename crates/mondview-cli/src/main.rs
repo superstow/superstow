@@ -78,6 +78,11 @@ enum RelayAction {
         /// Days until the provision credential stops working. Omit for none.
         #[arg(long)]
         provision_ttl_days: Option<i64>,
+        /// The immutable numeric GitHub user id to allowlist for this
+        /// account (api.github.com/users/<login> -> "id", never the login).
+        /// Without it the account exists but no agent can OAuth to it.
+        #[arg(long)]
+        github_subject: Option<String>,
     },
 }
 
@@ -108,7 +113,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             RelayAction::AddTenant {
                 account,
                 provision_ttl_days,
-            } => cmd_relay_add_tenant(&account, provision_ttl_days).await?,
+                github_subject,
+            } => {
+                cmd_relay_add_tenant(&account, provision_ttl_days, github_subject.as_deref())
+                    .await?
+            }
         },
     }
 
@@ -549,6 +558,7 @@ fn relay_config_from_env() -> mondview_server::oauth::RelayConfig {
 async fn cmd_relay_add_tenant(
     account: &str,
     provision_ttl_days: Option<i64>,
+    github_subject: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let control_url =
         env::var("RELAY_CONTROL_URL").unwrap_or_else(|_| "sqlite://./data/control.db".to_string());
@@ -630,6 +640,13 @@ async fn cmd_relay_add_tenant(
     println!("  {credential}");
     if let Some(at) = expires_at {
         println!("  expires: {at}");
+    }
+
+    // The OAuth edge's allowlist: one immutable GitHub subject per account.
+    if let Some(subject) = github_subject {
+        mondview_db::control::allowlist_bind(map.control(), subject, account, &rfc3339_now())
+            .await?;
+        println!("relay: GitHub subject {subject} allowlisted for {account}");
     }
     Ok(())
 }

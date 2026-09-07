@@ -482,7 +482,7 @@ pub async fn callback(
             relay.config.github_api_base.trim_end_matches('/')
         ))
         .header(header::ACCEPT, "application/json")
-        .json(&serde_json::json!({
+        .form(&serde_json::json!({
             "client_id": relay.config.github_client_id,
             "client_secret": relay.config.github_client_secret,
             "code": github_code,

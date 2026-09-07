@@ -95,6 +95,16 @@ impl TenantMap {
         mondview_db::control::index_pairing(&self.control, pairing_id, account_id, created_at).await
     }
 
+    /// The OAuth half of the identity edge: which account an immutable
+    /// GitHub subject is allowlisted to. Consulted per request, so removing
+    /// a row kills a live token's access on its next use.
+    pub async fn allowlist_account(&self, subject: &str) -> Option<String> {
+        mondview_db::control::allowlist_account(&self.control, subject)
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// An account's provision credential, for the registration endpoint to
     /// verify. `None` means the account has none.
     pub async fn provision_credential(

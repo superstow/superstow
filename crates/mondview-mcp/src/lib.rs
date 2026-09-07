@@ -208,7 +208,9 @@ fn jrpc_ok(id: &Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-fn jrpc_err(id: &Value, code: i32, message: &str) -> Value {
+/// A JSON-RPC error body. Public because the relay's doors answer some
+/// failures at this level rather than at the HTTP level.
+pub fn jrpc_err(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
@@ -312,7 +314,8 @@ async fn respond(
 
 // ── authentication ────────────────────────────────────────────────────────────
 
-struct AuthContext {
+#[derive(Clone)]
+pub struct AuthContext {
     account_id: String,
     pairing_id: String,
     /// Zeroized on drop. Over HTTP this context lives for one request, so it
@@ -322,6 +325,27 @@ struct AuthContext {
     content_key: Zeroizing<[u8; 32]>,
     /// Per-pairing request ceiling (requests/minute); falls back to the default.
     rate_limit_per_minute: usize,
+}
+
+impl AuthContext {
+    /// Build a context for a credential the mounting server has already
+    /// verified. The relay's OAuth edge resolves a GitHub subject to an
+    /// account and unwraps that account's pairing material itself; the
+    /// loopback and stdio transports authenticate through
+    /// [`authenticate`](self) instead and never need this.
+    pub fn new(
+        account_id: String,
+        pairing_id: String,
+        content_key: Zeroizing<[u8; 32]>,
+        rate_limit_per_minute: usize,
+    ) -> Self {
+        Self {
+            account_id,
+            pairing_id,
+            content_key,
+            rate_limit_per_minute,
+        }
+    }
 }
 
 async fn authenticate(
@@ -442,7 +466,7 @@ async fn authenticate(
 }
 
 /// Fallback when a pairing has no explicit limit (older rows / NULL).
-const DEFAULT_RATE_LIMIT_PER_MINUTE: usize = 60;
+pub const DEFAULT_RATE_LIMIT_PER_MINUTE: usize = 60;
 
 // ── handler ───────────────────────────────────────────────────────────────────
 
@@ -527,6 +551,47 @@ async fn mcp_handler(
         Some(response) => (StatusCode::OK, Json(response)).into_response(),
         None => handle(&state, &headers, body).await,
     }
+}
+
+/// Handle a request whose credential the mounting server has already
+/// verified — the relay's OAuth edge and its pairing door both resolve the
+/// account and unwrap the key material themselves. Rate limiting still
+/// applies here, keyed by the pairing the credential resolved to.
+pub async fn handle_with_auth(
+    state: &McpState,
+    auth: AuthContext,
+    body: Value,
+) -> axum::response::Response {
+    let id = body.get("id").cloned().unwrap_or(Value::Null);
+    let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
+    let params = body.get("params").cloned().unwrap_or(json!({}));
+
+    let response = match method {
+        "tools/list" | "tools/call" => {
+            if !state
+                .rate_limiter
+                .check_and_record(&auth.pairing_id, auth.rate_limit_per_minute)
+            {
+                jrpc_rate_limited(&id)
+            } else {
+                dispatch(state, &auth, method, &params, &id).await
+            }
+        }
+        _ => jrpc_err(&id, -32601, "method not found"),
+    };
+
+    let mut out = HeaderMap::new();
+    if response
+        .get("error")
+        .and_then(|e| e.get("code"))
+        .and_then(Value::as_i64)
+        == Some(-32002)
+    {
+        if let Ok(v) = RATE_LIMIT_WINDOW_SECONDS.to_string().parse() {
+            out.insert(header::RETRY_AFTER, v);
+        }
+    }
+    (StatusCode::OK, out, Json(response)).into_response()
 }
 
 /// Whether an RFC3339 expiry has passed.

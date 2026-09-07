@@ -74,6 +74,12 @@ struct Harness {
     tenants_dir: PathBuf,
     token_a: String,
     token_b: String,
+    /// Relay-issued agent tokens (the OAuth door), one per allowlisted
+    /// subject: A's agent and B's agent.
+    agent_token_a: String,
+    agent_token_b: String,
+    #[allow(dead_code)] // kept: a test asserting per-client behaviour will need it
+    oauth_client_id: String,
 }
 
 /// The work checkout and provisioning do by hand, for two tenants: the
@@ -165,12 +171,116 @@ async fn harness() -> Harness {
         }
     }
 
+    // The OAuth edge: both subjects allowlisted, GitHub stubbed, one
+    // registered client, and an agent token per tenant.
+    let gh_subjects: std::collections::HashMap<String, i64> =
+        [("gh_A".to_string(), 111), ("gh_B".to_string(), 222)]
+            .into_iter()
+            .collect();
+    let (github_base, _gh) = stub_github_multi(gh_subjects).await;
+    let mut config = test_relay_config();
+    config.github_base = github_base.clone();
+    config.github_api_base = github_base;
+    control::allowlist_bind(map.control(), "111", ACCOUNT_A, NOW)
+        .await
+        .unwrap();
+    control::allowlist_bind(map.control(), "222", ACCOUNT_B, NOW)
+        .await
+        .unwrap();
+
     let app = build_relay_router(RelayState {
         map: Arc::new(map.clone()),
-        config: test_relay_config(),
+        config: config.clone(),
         provision_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
         oauth_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
     });
+
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/api/oauth/register",
+        Some(json!({
+            "client_name": "agents",
+            "redirect_uris": ["https://claude.example/oauth/callback"],
+            "token_endpoint_auth_method": "none",
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let oauth_client_id = body["client_id"].as_str().unwrap().to_string();
+
+    let verifier = "harness-verifier-0123456789-0123456789-0123456789-012";
+    let challenge = {
+        use base64::Engine as _;
+        use sha2::{Digest, Sha256};
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+    };
+
+    async fn agent_flow(
+        app: &axum::Router,
+        config: &mondview_server::oauth::RelayConfig,
+        client_id: &str,
+        verifier: &str,
+        challenge: &str,
+        gh_code: &str,
+    ) -> String {
+        let authorize = format!(
+            "/api/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&state=s1&code_challenge={}&code_challenge_method=S256&resource={}",
+            urlencoding_encode(client_id),
+            urlencoding_encode("https://claude.example/oauth/callback"),
+            urlencoding_encode(challenge),
+            urlencoding_encode(&config.resource()),
+        );
+        let res = send_raw(app, "GET", &authorize).await;
+        assert_eq!(res.status(), StatusCode::FOUND, "authorize redirects");
+        let state = location_param(&res, "state").expect("relay state on the GitHub hop");
+        let res = send_raw(
+            app,
+            "GET",
+            &format!("/api/oauth/callback?code={gh_code}&state={state}"),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::FOUND, "callback redirects");
+        let code = location_param(&res, "code").unwrap_or_else(|| {
+            panic!(
+                "allowlisted subject {gh_code} yields a code; got location={:?}",
+                location_of(&res)
+            )
+        });
+        let (status, body) = send_form(
+            app,
+            "/api/oauth/token",
+            &format!(
+                "grant_type=authorization_code&code={code}&code_verifier={}&redirect_uri={}&client_id={}",
+                urlencoding_encode(verifier),
+                urlencoding_encode("https://claude.example/oauth/callback"),
+                urlencoding_encode(client_id),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["access_token"].as_str().unwrap().to_string()
+    }
+
+    let agent_token_a = agent_flow(
+        &app,
+        &config,
+        &oauth_client_id,
+        verifier,
+        &challenge,
+        "gh_A",
+    )
+    .await;
+    let agent_token_b = agent_flow(
+        &app,
+        &config,
+        &oauth_client_id,
+        verifier,
+        &challenge,
+        "gh_B",
+    )
+    .await;
 
     Harness {
         _dir: dir,
@@ -179,6 +289,9 @@ async fn harness() -> Harness {
         tenants_dir,
         token_a,
         token_b,
+        agent_token_a,
+        agent_token_b,
+        oauth_client_id,
     }
 }
 
@@ -469,11 +582,13 @@ async fn a_token_cannot_pull_or_ack_bs_proposals() {
     assert_eq!(remaining[0].proposal_id, "prop_b");
 }
 
-/// Over MCP, A's bearer lists and reads only A's notes. Reading B's note id
-/// is answered from A's file — where it does not exist — and B's body never
-/// appears anywhere in the response.
+/// Over MCP, an OAuth agent for A lists and reads only A's notes. Reading
+/// B's note id is answered from A's file — where it does not exist — and
+/// B's body never appears anywhere in the response. This is the agent-level
+/// proof: the identity that reaches MCP is a GitHub subject via the
+/// allowlist, and it lands in exactly one tenant file.
 #[tokio::test]
-async fn a_pairing_bearer_cannot_mcp_read_the_other_tenant() {
+async fn an_oauth_agent_cannot_read_the_other_tenant() {
     let h = harness().await;
     let a = sealed_note("note_a", "work/plan-a", "PLAN A BODY", &CONTENT_KEY_A);
     let b = sealed_note("note_b", "work/plan-b", "B ONLY SECRET", &CONTENT_KEY_B);
@@ -496,23 +611,33 @@ async fn a_pairing_bearer_cannot_mcp_read_the_other_tenant() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // A can read its own note, decrypted through its own shared key.
-    let (status, body) =
-        mcp_call(&h, &h.token_a, "read_note", json!({ "note_id": "note_a" })).await;
-    assert_eq!(status, StatusCode::OK);
+    // A's agent reads A's own note, decrypted through A's shared key.
+    let (status, body) = mcp_call(
+        &h,
+        &h.agent_token_a,
+        "read_note",
+        json!({ "note_id": "note_a" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
         body.to_string().contains("PLAN A BODY"),
-        "A must read its own note: {body}"
+        "A's agent must read A's own note: {body}"
     );
 
-    // A cannot read B's note, and cannot even be told it exists.
-    let (status, body) =
-        mcp_call(&h, &h.token_a, "read_note", json!({ "note_id": "note_b" })).await;
-    assert_eq!(status, StatusCode::OK);
+    // A's agent cannot read B's note, and cannot even be told it exists.
+    let (status, body) = mcp_call(
+        &h,
+        &h.agent_token_a,
+        "read_note",
+        json!({ "note_id": "note_b" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let text = body.to_string();
     assert!(
         text.contains("note_not_found") || text.contains("note_not_permitted"),
-        "B's note must be absent or refused for A: {text}"
+        "B's note must be absent or refused for A's agent: {text}"
     );
     assert!(
         !text.contains("B ONLY SECRET"),
@@ -520,8 +645,8 @@ async fn a_pairing_bearer_cannot_mcp_read_the_other_tenant() {
     );
 
     // The listing is A's listing.
-    let (status, body) = mcp_call(&h, &h.token_a, "list_notes", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
+    let (status, body) = mcp_call(&h, &h.agent_token_a, "list_notes", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let text = body.to_string();
     assert!(
         text.contains("note_a"),
@@ -531,35 +656,136 @@ async fn a_pairing_bearer_cannot_mcp_read_the_other_tenant() {
         !text.contains("note_b") && !text.contains("B ONLY SECRET"),
         "the listing leaked the other tenant: {text}"
     );
+
+    // And B's agent sees the mirror image: B's note, never A's.
+    let (status, body) = mcp_call(
+        &h,
+        &h.agent_token_b,
+        "read_note",
+        json!({ "note_id": "note_b" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.to_string().contains("B ONLY SECRET"),
+        "B's agent reads B's note: {body}"
+    );
+    let (status, body) = mcp_call(
+        &h,
+        &h.agent_token_b,
+        "read_note",
+        json!({ "note_id": "note_a" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !body.to_string().contains("PLAN A BODY"),
+        "B's agent must not read A's note: {body}"
+    );
 }
 
-/// The MCP identity edge answers initialize without a credential (generic
-/// clients discover the server before authenticating) and refuses tool
-/// methods without one.
+/// The doors are strict in both directions: a pairing bearer is not an OAuth
+/// token, and an OAuth token is not a pairing bearer.
 #[tokio::test]
-async fn mcp_initialize_needs_no_credential_and_tools_need_one() {
+async fn each_door_refuses_the_other_credential() {
     let h = harness().await;
-    let (status, body) = send(
+    // A's pairing bearer at the OAuth door: refused, with a 401 that points
+    // a compliant client at the flow it should be running instead.
+    let (status, _) = send(
         &h.app,
         "POST",
         "/mcp",
-        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" })),
-        None,
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })),
+        Some(&h.token_a),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["result"]["serverInfo"]["name"], "mondview-mcp");
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // A's agent token at the pairing door: refused, bare.
+    let (status, _) = send(
+        &h.app,
+        "POST",
+        "/bearer/mcp",
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })),
+        Some(&h.agent_token_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// The pairing door serves the same tool surface: a pairing bearer lists,
+/// reads, and decrypts — the credential Mistral-class clients hold.
+#[tokio::test]
+async fn the_pairing_door_serves_the_full_tool_surface() {
+    let h = harness().await;
+    let a = sealed_note("note_a", "work/plan-a", "PLAN A BODY", &CONTENT_KEY_A);
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/v1/relay/push",
+        Some(push_body(&[a], NOW)),
+        Some(&h.token_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     let (status, body) = send(
         &h.app,
         "POST",
-        "/mcp",
-        Some(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })),
-        None,
+        "/bearer/mcp",
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })),
+        Some(&h.token_a),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["error"]["code"], -32001);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["result"]["tools"].as_array().unwrap().len() > 5);
+
+    let (status, body) = mcp_call_at(
+        &h.app,
+        "/bearer/mcp",
+        &h.token_a,
+        "read_note",
+        json!({ "note_id": "note_a" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.to_string().contains("PLAN A BODY"),
+        "the pairing door decrypts: {body}"
+    );
+}
+
+/// Revoking every active pairing cuts the OAuth agent off — revocation must
+/// mean something on both doors — with the one message that fixes it.
+#[tokio::test]
+async fn an_agent_with_no_active_pairing_is_refused_with_directions() {
+    let h = harness().await;
+    let db = existing_tenant_db(&h, ACCOUNT_A).await;
+    sqlx::query("UPDATE mcp_pairings SET revoked_at = ? WHERE account_id = ?")
+        .bind(NOW)
+        .bind(ACCOUNT_A)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let (status, body) = mcp_call(&h, &h.agent_token_a, "list_notes", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "the agent authenticated fine");
+    let text = body.to_string();
+    assert!(
+        text.contains("no active relay pairing"),
+        "the refusal must say what fixes it: {text}"
+    );
+
+    // The pairing door is equally dead.
+    let (status, _) = send(
+        &h.app,
+        "POST",
+        "/bearer/mcp",
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })),
+        Some(&h.token_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 // ── fail closed ──────────────────────────────────────────────────────────────
@@ -596,6 +822,9 @@ async fn a_pairing_unknown_to_the_control_plane_is_refused() {
     let (status, _) = send(&h.app, "GET", "/api/v1/relay/status", None, Some(&token)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
+    // Both agent doors refuse it: the OAuth door with a 401 pointing at the
+    // resource metadata (a pairing bearer is not an OAuth token), the
+    // pairing door with a bare 401.
     let (status, body) = send(
         &h.app,
         "POST",
@@ -604,8 +833,16 @@ async fn a_pairing_unknown_to_the_control_plane_is_refused() {
         Some(&token),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["error"]["code"], -32001);
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let (status, _) = send(
+        &h.app,
+        "POST",
+        "/bearer/mcp",
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 /// A control-plane account with no tenant file gets no pool: the request is
@@ -625,7 +862,7 @@ async fn a_control_account_without_a_tenant_file_is_refused_and_creates_no_file(
     let (status, _) = send(&h.app, "GET", "/api/v1/relay/status", None, Some(&token)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    let (status, body) = send(
+    let (status, _) = send(
         &h.app,
         "POST",
         "/mcp",
@@ -633,8 +870,7 @@ async fn a_control_account_without_a_tenant_file_is_refused_and_creates_no_file(
         Some(&token),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["error"]["code"], -32001);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     assert!(
         !h.tenants_dir.join(format!("{ghost}.db")).exists(),
@@ -663,11 +899,17 @@ async fn a_stray_tenant_file_without_a_control_row_serves_nobody() {
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-async fn mcp_call(h: &Harness, token: &str, tool: &str, args: Value) -> (StatusCode, Value) {
+async fn mcp_call_at(
+    app: &axum::Router,
+    path: &str,
+    token: &str,
+    tool: &str,
+    args: Value,
+) -> (StatusCode, Value) {
     send(
-        &h.app,
+        app,
         "POST",
-        "/mcp",
+        path,
         Some(json!({
             "jsonrpc": "2.0",
             "id": 7,
@@ -677,6 +919,10 @@ async fn mcp_call(h: &Harness, token: &str, tool: &str, args: Value) -> (StatusC
         Some(token),
     )
     .await
+}
+
+async fn mcp_call(h: &Harness, token: &str, tool: &str, args: Value) -> (StatusCode, Value) {
+    mcp_call_at(&h.app, "/mcp", token, tool, args).await
 }
 
 /// A pending proposal in a tenant file, sealed under that tenant's shared
@@ -1040,10 +1286,11 @@ async fn mcp_call_named(
     tool: &str,
     args: Value,
 ) -> (StatusCode, Value) {
+    // The provisioned pairing authenticates at the pairing door.
     send(
         app,
         "POST",
-        "/mcp",
+        "/bearer/mcp",
         Some(json!({
             "jsonrpc": "2.0",
             "id": 9,
@@ -1191,6 +1438,53 @@ async fn a_public_client_registers_and_confidential_claims_are_refused() {
 
 /// A stub GitHub standing in for the upstream identity provider: token
 /// exchange and /user, with the subject id the test chooses.
+/// A stub GitHub whose token exchange maps a code to a subject, so one
+/// server serves flows for several identities.
+async fn stub_github_multi(
+    subjects: std::collections::HashMap<String, i64>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use axum::extract::{Form, State};
+    use std::sync::Arc as StdArc;
+    let subjects = StdArc::new(subjects);
+    let app = axum::Router::new()
+        .route(
+            "/login/oauth/access_token",
+            axum::routing::post(
+                move |State(subjects): State<StdArc<std::collections::HashMap<String, i64>>>,
+                      Form(form): Form<std::collections::HashMap<String, String>>| async move {
+                    let subject = form
+                        .get("code")
+                        .and_then(|code| subjects.get(code))
+                        .copied()
+                        .unwrap_or(0);
+                    axum::Json(serde_json::json!({
+                        "access_token": format!("gho_{subject}"),
+                        "token_type": "bearer",
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/user",
+            axum::routing::get(|headers: axum::http::HeaderMap| async move {
+                let bearer = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer gho_"))
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .unwrap_or(0);
+                axum::Json(serde_json::json!({"id": bearer, "login": "tester"}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = app.with_state(subjects);
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{addr}"), handle)
+}
+
 async fn stub_github(subject: i64) -> (String, tokio::task::JoinHandle<()>) {
     let app = axum::Router::new()
         .route(

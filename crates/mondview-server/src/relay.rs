@@ -27,7 +27,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::Value;
 
-use crate::oauth::RelayConfig;
+use crate::oauth::{now_rfc3339, RelayConfig};
 use crate::provision::PROVISION_ATTEMPTS_PER_MINUTE;
 use crate::rate_limit::IpRateLimiter;
 use crate::tenants::{TenantHandle, TenantMap};
@@ -70,6 +70,7 @@ pub fn build_relay_router(state: RelayState) -> Router {
     Router::new()
         .route("/api/v1/health", get(health))
         .route("/mcp", post(relay_mcp))
+        .route("/bearer/mcp", post(relay_mcp_bearer))
         .route("/api/v1/relay/provision", post(crate::provision::provision))
         .route(
             "/.well-known/oauth-protected-resource/mcp",
@@ -117,6 +118,21 @@ async fn tenant_for_pairing(
     Some((handle, account))
 }
 
+/// The pairing row behind a pairing id, verified against the control
+/// plane's index: the two planes must agree on whose pairing this is, and a
+/// revoked row authenticates nothing. Shared by sync and the pairing door.
+async fn verified_pairing(
+    relay: &RelayState,
+    pairing_id: &str,
+) -> Option<(Arc<TenantHandle>, String, mondview_db::pairings::PairingRow)> {
+    let (handle, account) = tenant_for_pairing(relay, pairing_id).await?;
+    let row = handle.engine.resolve_pairing(pairing_id).await.ok()??;
+    if row.revoked_at.is_some() || row.account_id != account {
+        return None;
+    }
+    Some((handle, account, row))
+}
+
 /// The pairing half of a bearer: `id.secret`, split at the first dot.
 fn pairing_id_of(token: &str) -> Option<&str> {
     let dot = token.find('.')?;
@@ -139,19 +155,9 @@ async fn pairing_auth(
     let refused = || unauthorized();
 
     let pairing_id = pairing_id_of(token).ok_or_else(refused)?;
-    let (handle, account) = tenant_for_pairing(&relay, pairing_id)
+    let (handle, _account, row) = verified_pairing(&relay, pairing_id)
         .await
         .ok_or_else(refused)?;
-
-    let row = handle
-        .engine
-        .resolve_pairing(pairing_id)
-        .await
-        .map_err(|_| refused())?
-        .ok_or_else(refused)?;
-    if row.revoked_at.is_some() || row.account_id != account {
-        return Err(refused());
-    }
     let hash = row.bearer_token_hash.as_deref().ok_or_else(refused)?;
     if !mondview_core::verify_pairing_bearer(token, hash, pairing_id) {
         return Err(refused());
@@ -166,12 +172,13 @@ async fn pairing_auth(
     Ok(next.run(req).await)
 }
 
-/// MCP identity edge: resolve the tenant, then hand the request to the shared
-/// dispatch against that tenant's MCP state — which verifies the pairing row
-/// itself, unwraps the shared key under its own tag, and answers an expired
-/// credential with the one message that fixes it. `initialize`/`ping` and
-/// unknown methods are answered without a tenant, exactly as the loopback
-/// router does.
+/// The OAuth door. MCP clients that complete the spec flow authenticate with
+/// a relay-issued token; the subject resolves through the allowlist to an
+/// account, and the account's latest active pairing holds the shared key.
+/// A missing or bad credential is an **HTTP 401** carrying the protected-
+/// resource metadata URL — that is what starts (or restarts) a client's
+/// flow — and pairing bearers are refused here by the same 401: this door
+/// is OAuth only, and the bearer door exists for everything else.
 async fn relay_mcp(
     State(relay): State<RelayState>,
     headers: HeaderMap,
@@ -181,16 +188,216 @@ async fn relay_mcp(
         return (StatusCode::OK, Json(response)).into_response();
     }
 
-    let id = body.get("id").cloned().unwrap_or(Value::Null);
-    let pairing_id = bearer(&headers).and_then(pairing_id_of);
-    let resolved = match pairing_id {
-        Some(pairing_id) => tenant_for_pairing(&relay, pairing_id).await,
-        None => None,
-    };
-    match resolved {
-        Some((handle, _account)) => mondview_mcp::handle(&handle.mcp, &headers, body).await,
-        None => (StatusCode::OK, Json(mondview_mcp::jrpc_auth_error(&id))).into_response(),
+    if !relay.config.oauth_configured() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "OAuth is not configured on this relay",
+        )
+            .into_response();
     }
+
+    let Some(token) = bearer(&headers) else {
+        return unauthorized_oauth(&relay, false);
+    };
+    match resolve_oauth_agent(&relay, token).await {
+        AgentResolution::Authenticated(handle, auth) => {
+            mondview_mcp::handle_with_auth(&handle.mcp, auth, body).await
+        }
+        // Authenticated but unservable is not an auth failure: the token and
+        // allowlist are fine, so an HTTP 401 would send the client into a
+        // re-auth loop that fixes nothing. The JSON-RPC error is what the
+        // agent can read out and relay to its user.
+        AgentResolution::NoPairing(message) => {
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            (
+                StatusCode::OK,
+                Json(mondview_mcp::jrpc_err(&id, -32000, message)),
+            )
+                .into_response()
+        }
+        AgentResolution::Unauthenticated => unauthorized_oauth(&relay, true),
+    }
+}
+
+/// The pairing door: a relay pairing bearer instead of OAuth, for clients
+/// that cannot complete the flow (Mistral) and for scripts. The 401 carries
+/// a **bare** `WWW-Authenticate: Bearer` — no resource metadata, no
+/// discovery — so a client that auto-detects OAuth from the 401 falls back
+/// to its configured token instead of dropping it and half-starting a dance
+/// it cannot finish. OAuth tokens are refused here by the same 401.
+async fn relay_mcp_bearer(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(response) = mondview_mcp::unauthenticated_response(&body) {
+        return (StatusCode::OK, Json(response)).into_response();
+    }
+
+    match bearer(&headers) {
+        None => unauthorized_bare(),
+        Some(token) => match resolve_pairing_agent(&relay, token).await {
+            Some((handle, auth)) => mondview_mcp::handle_with_auth(&handle.mcp, auth, body).await,
+            None => unauthorized_bare(),
+        },
+    }
+}
+
+/// RFC 6750 / RFC 9728: the 401 that starts (or, with `invalid_token`,
+/// restarts) a client's OAuth flow.
+fn unauthorized_oauth(relay: &RelayState, invalid: bool) -> Response {
+    let meta = format!(
+        "{}/.well-known/oauth-protected-resource/mcp",
+        relay.config.issuer()
+    );
+    let value = if invalid {
+        format!("Bearer error=\"invalid_token\", resource_metadata=\"{meta}\"")
+    } else {
+        format!("Bearer resource_metadata=\"{meta}\"")
+    };
+    (
+        StatusCode::UNAUTHORIZED,
+        [(http::header::WWW_AUTHENTICATE, value)],
+    )
+        .into_response()
+}
+
+/// The pairing door's 401: deliberately bare. No resource metadata means no
+/// OAuth to discover, which is the whole point of this door.
+fn unauthorized_bare() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(http::header::WWW_AUTHENTICATE, "Bearer")],
+    )
+        .into_response()
+}
+
+/// What the OAuth edge decided about one request.
+enum AgentResolution {
+    /// Serve: the account's key material is in hand.
+    Authenticated(Arc<TenantHandle>, mondview_mcp::AuthContext),
+    /// The token, subject, account, or tenant file failed somewhere — a
+    /// genuine 401.
+    Unauthenticated,
+    /// The person is authenticated and their account is known, but no
+    /// active relay pairing holds usable key material. Not a 401: the
+    /// client would loop through re-auth fixing nothing.
+    NoPairing(&'static str),
+}
+
+const NO_PAIRING_MESSAGE: &str =
+    "this vault has no active relay pairing; enable the relay from the mondview desktop app";
+
+/// The OAuth-to-pairing bridge: a verified token names a subject; the
+/// allowlist names the account; the account's **latest active relay
+/// pairing** holds the shared key. Latest wins so re-provisioning rotates
+/// provenance to the current pairing; zero active pairings refuses, because
+/// a mirror that cannot unwrap anything must not serve a husk.
+async fn resolve_oauth_agent(relay: &RelayState, token: &str) -> AgentResolution {
+    let Some(subject) = crate::oauth::verify_agent_token(&relay.config, token) else {
+        return AgentResolution::Unauthenticated;
+    };
+    let Some(account) = relay.map.allowlist_account(&subject).await else {
+        return AgentResolution::Unauthenticated;
+    };
+    let Some(handle) = relay.map.handle_for(&account).await else {
+        return AgentResolution::Unauthenticated;
+    };
+
+    let Ok(rows) = handle.engine.list_pairings(&account).await else {
+        return AgentResolution::Unauthenticated;
+    };
+    let mut candidates: Vec<_> = rows
+        .into_iter()
+        .filter(|row| {
+            row.revoked_at.is_none()
+                && row.wrapped_content_key.is_some()
+                && row.pairing_key.is_some()
+                && !row.expires_at.as_deref().is_some_and(rfc3339_expired)
+        })
+        .collect();
+    candidates.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.pairing_id.cmp(&a.pairing_id))
+    });
+
+    for row in candidates {
+        // A corrupt wrap is skipped, not fatal: the next pairing serves.
+        let Some(material) = unwrap_shared_key(&account, &row) else {
+            continue;
+        };
+        let limit = row
+            .rate_limit_per_minute
+            .filter(|n| *n > 0)
+            .map(|n| n as usize)
+            .unwrap_or(mondview_mcp::DEFAULT_RATE_LIMIT_PER_MINUTE);
+        let _ = handle
+            .engine
+            .touch_pairing_used(&row.pairing_id, &now_rfc3339())
+            .await;
+        return AgentResolution::Authenticated(
+            handle,
+            mondview_mcp::AuthContext::new(account, row.pairing_id, material, limit),
+        );
+    }
+    AgentResolution::NoPairing(NO_PAIRING_MESSAGE)
+}
+
+/// Unwrap a relay pairing's shared key — the only material the relay holds
+/// that opens anything, bound under the shared-key wrap tag.
+fn unwrap_shared_key(
+    account: &str,
+    row: &mondview_db::pairings::PairingRow,
+) -> Option<zeroize::Zeroizing<[u8; 32]>> {
+    use base64::Engine as _;
+    let pairing_key_b64 = row.pairing_key.as_deref()?;
+    let wrapped = row.wrapped_content_key.as_deref()?;
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(pairing_key_b64)
+        .ok()?;
+    let pairing_key = zeroize::Zeroizing::new(<[u8; 32]>::try_from(raw.as_slice()).ok()?);
+    let opened = mondview_core::decrypt_envelope(
+        wrapped,
+        &pairing_key,
+        &mondview_core::ad_for_shared_key_wrap(account),
+    )
+    .ok()?;
+    let key = <[u8; 32]>::try_from(opened.as_slice()).ok()?;
+    Some(zeroize::Zeroizing::new(key))
+}
+
+/// The pairing door's resolution: verify the bearer against the tenant
+/// file's row, then unwrap its shared key — the same material the OAuth
+/// bridge ends up with, by a shorter road.
+async fn resolve_pairing_agent(
+    relay: &RelayState,
+    token: &str,
+) -> Option<(Arc<TenantHandle>, mondview_mcp::AuthContext)> {
+    let pairing_id = pairing_id_of(token)?;
+    let (handle, _account, row) = verified_pairing(relay, pairing_id).await?;
+    let hash = row.bearer_token_hash.as_deref()?;
+    if !mondview_core::verify_pairing_bearer(token, hash, pairing_id) {
+        return None;
+    }
+    if row.expires_at.as_deref().is_some_and(rfc3339_expired) {
+        return None;
+    }
+    let account = row.account_id.clone();
+    let material = unwrap_shared_key(&account, &row)?;
+    let limit = row
+        .rate_limit_per_minute
+        .filter(|n| *n > 0)
+        .map(|n| n as usize)
+        .unwrap_or(mondview_mcp::DEFAULT_RATE_LIMIT_PER_MINUTE);
+    let _ = handle
+        .engine
+        .touch_pairing_used(pairing_id, &now_rfc3339())
+        .await;
+    Some((
+        handle,
+        mondview_mcp::AuthContext::new(account, pairing_id.to_string(), material, limit),
+    ))
 }
 
 pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
