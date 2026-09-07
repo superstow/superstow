@@ -242,6 +242,10 @@ mod migration_immutability {
                 "0002_provision_credentials.sql",
                 "56a26182a070cd056c6c9554c80cbf33a610a6a2f40c154d21722ea24e7f3a40",
             ),
+            (
+                "0003_oauth_edge.sql",
+                "cb7995e42c30feb1918f197e750afdb509729036e5b927411c07655f05726e4f",
+            ),
         ])
     }
 

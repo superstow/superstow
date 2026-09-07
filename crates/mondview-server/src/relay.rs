@@ -27,6 +27,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::Value;
 
+use crate::oauth::RelayConfig;
 use crate::provision::PROVISION_ATTEMPTS_PER_MINUTE;
 use crate::rate_limit::IpRateLimiter;
 use crate::tenants::{TenantHandle, TenantMap};
@@ -35,21 +36,27 @@ use crate::tenants::{TenantHandle, TenantMap};
 #[derive(Clone)]
 pub struct RelayState {
     pub map: Arc<TenantMap>,
+    /// Deployment configuration for the OAuth edge.
+    pub config: RelayConfig,
     /// Bounds provisioning attempts per source IP. The provision credential
     /// is high-entropy, so this is brute-force damping, not the boundary.
     pub provision_limiter: Arc<IpRateLimiter>,
+    /// Bounds OAuth endpoint attempts (register, authorize, token) per IP.
+    pub oauth_limiter: Arc<IpRateLimiter>,
 }
 
 impl RelayState {
-    /// The production limiter. Tests build the struct directly with a
-    /// permissive one.
-    pub fn new(map: Arc<TenantMap>) -> Self {
+    /// The production shape. Tests build the struct directly with a
+    /// permissive limiter and a config of their choosing.
+    pub fn new(map: Arc<TenantMap>, config: RelayConfig) -> Self {
         Self {
             map,
+            config,
             provision_limiter: Arc::new(IpRateLimiter::new(
                 PROVISION_ATTEMPTS_PER_MINUTE,
                 std::time::Duration::from_secs(60),
             )),
+            oauth_limiter: crate::oauth::oauth_limiter(),
         }
     }
 }
@@ -64,6 +71,15 @@ pub fn build_relay_router(state: RelayState) -> Router {
         .route("/api/v1/health", get(health))
         .route("/mcp", post(relay_mcp))
         .route("/api/v1/relay/provision", post(crate::provision::provision))
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(crate::oauth::protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(crate::oauth::authorization_server_metadata),
+        )
+        .route("/api/oauth/register", post(crate::oauth::register))
         .with_state(state)
         .nest("/api/v1/relay", sync)
 }

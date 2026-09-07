@@ -153,11 +153,15 @@ async fn cmd_serve(
         let map =
             mondview_server::TenantMap::open(&control_url, tenants_dir.clone(), embedding_worker)
                 .await?;
-        let app =
-            mondview_server::build_relay_router(mondview_server::RelayState::new(Arc::new(map)));
+        let config = relay_config_from_env();
+        let app = mondview_server::build_relay_router(mondview_server::RelayState::new(
+            Arc::new(map),
+            config.clone(),
+        ));
         println!("mondview relay listening on http://{bind_addr}");
         println!("  control plane: {control_url}");
         println!("  tenants:       {tenants_dir}/");
+        println!("  oauth issuer:  {}", config.issuer());
         axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -511,6 +515,28 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
     println!("  mcp bearer:     {bearer_token}");
 
     Ok(())
+}
+
+/// The OAuth edge's deployment configuration, read once. An empty GitHub
+/// app (or a short token secret) leaves the OAuth door closed with a clear
+/// refusal while sync, the pairing door and provisioning keep working.
+fn relay_config_from_env() -> mondview_server::oauth::RelayConfig {
+    let base_url = env::var("RELAY_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
+    let jwt_secret = env::var("RELAY_JWT_SECRET").unwrap_or_default();
+    mondview_server::oauth::RelayConfig {
+        base_url,
+        github_base: env::var("RELAY_GITHUB_BASE").unwrap_or_else(|_| "https://github.com".into()),
+        github_api_base: env::var("RELAY_GITHUB_API_BASE")
+            .unwrap_or_else(|_| "https://api.github.com".into()),
+        github_client_id: env::var("GITHUB_CLIENT_ID").unwrap_or_default(),
+        github_client_secret: env::var("GITHUB_CLIENT_SECRET").unwrap_or_default(),
+        jwt_secret: zeroize::Zeroizing::new(jwt_secret.into_bytes()),
+        token_ttl_days: env::var("RELAY_TOKEN_TTL_DAYS")
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|d| (1..=365).contains(d))
+            .unwrap_or(7),
+    }
 }
 
 // ── relay: add-tenant ────────────────────────────────────────────────────────

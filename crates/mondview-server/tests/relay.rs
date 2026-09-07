@@ -52,6 +52,21 @@ fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
+/// A relay config with the OAuth door configured but pointed nowhere in
+/// particular; OAuth-flow tests override the GitHub origins to their stub.
+fn test_relay_config() -> mondview_server::oauth::RelayConfig {
+    use mondview_server::oauth::RelayConfig;
+    RelayConfig {
+        base_url: "https://relay.example".into(),
+        github_base: "https://github.example".into(),
+        github_api_base: "https://api.github.example".into(),
+        github_client_id: "Iv1_test".into(),
+        github_client_secret: "secret".into(),
+        jwt_secret: zeroize::Zeroizing::new(vec![0x77u8; 32]),
+        token_ttl_days: 7,
+    }
+}
+
 struct Harness {
     _dir: TempDir,
     app: axum::Router,
@@ -152,7 +167,9 @@ async fn harness() -> Harness {
 
     let app = build_relay_router(RelayState {
         map: Arc::new(map.clone()),
+        config: test_relay_config(),
         provision_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
+        oauth_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
     });
 
     Harness {
@@ -763,7 +780,9 @@ async fn provision_harness() -> ProvisionHarness {
 
     let app = build_relay_router(RelayState {
         map: Arc::new(map.clone()),
+        config: test_relay_config(),
         provision_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
+        oauth_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
     });
 
     ProvisionHarness {
@@ -1034,4 +1053,136 @@ async fn mcp_call_named(
         Some(token),
     )
     .await
+}
+
+// ── OAuth discovery + registration ───────────────────────────────────────────
+
+/// RFC 9728 protected-resource metadata, at the /mcp-scoped path only. The
+/// root alias is deliberately absent: on the prior art it is what sent a
+/// path-scoped client to the wrong conclusion and cost it its bearer.
+#[tokio::test]
+async fn the_mcp_resource_is_discoverable_and_the_root_alias_serves_nothing() {
+    let h = harness().await;
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/.well-known/oauth-protected-resource/mcp",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["resource"], "https://relay.example/mcp");
+    assert_eq!(body["authorization_servers"][0], "https://relay.example");
+    assert_eq!(body["bearer_methods_supported"][0], "header");
+
+    let (status, _) = send(
+        &h.app,
+        "GET",
+        "/.well-known/oauth-protected-resource",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "no root alias");
+}
+
+/// RFC 8414 metadata: the relay is its own authorization server, GitHub is
+/// only ever upstream.
+#[tokio::test]
+async fn the_authorization_server_metadata_advertises_the_whole_flow() {
+    let h = harness().await;
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/.well-known/oauth-authorization-server",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["issuer"], "https://relay.example");
+    assert_eq!(
+        body["registration_endpoint"],
+        "https://relay.example/api/oauth/register"
+    );
+    assert_eq!(
+        body["authorization_endpoint"],
+        "https://relay.example/api/oauth/authorize"
+    );
+    assert_eq!(
+        body["token_endpoint"],
+        "https://relay.example/api/oauth/token"
+    );
+    assert_eq!(body["code_challenge_methods_supported"][0], "S256");
+    assert_eq!(body["token_endpoint_auth_methods_supported"][0], "none");
+    assert_eq!(body["response_types_supported"][0], "code");
+}
+
+/// Dynamic registration mints a public client whose exact redirect URIs are
+/// stored. The metadata a client must not claim is refused, not normalized.
+#[tokio::test]
+async fn a_public_client_registers_and_confidential_claims_are_refused() {
+    let h = harness().await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/oauth/register",
+        Some(json!({
+            "client_name": "Claude",
+            "redirect_uris": ["https://claude.example/oauth/callback"],
+            "token_endpoint_auth_method": "none",
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let client_id = body["client_id"].as_str().unwrap().to_string();
+    assert!(client_id.starts_with("mcp_"));
+    assert_eq!(body["token_endpoint_auth_method"], "none");
+    assert_eq!(body["grant_types"][0], "authorization_code");
+
+    // The registration round-trips through the control plane.
+    let row = control::get_oauth_client(h.map.control(), &client_id)
+        .await
+        .unwrap()
+        .expect("registered client is stored");
+    assert!(row.redirect_uris.contains("claude.example"));
+
+    // A confidential client claim is refused, not silently accepted.
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/oauth/register",
+        Some(json!({
+            "redirect_uris": ["https://claude.example/oauth/callback"],
+            "token_endpoint_auth_method": "client_secret_basic",
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "invalid_client_metadata");
+
+    // So is an empty redirect list, and a non-loopback http redirect.
+    for bad in [
+        json!({ "redirect_uris": [] }),
+        json!({ "redirect_uris": ["http://evil.example/callback"] }),
+    ] {
+        let (status, _) = send(&h.app, "POST", "/api/oauth/register", Some(bad), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    // Loopback http and private-use schemes are legal for installed clients.
+    for good in ["http://127.0.0.1:8765/callback", "claude://oauth/callback"] {
+        let (status, _) = send(
+            &h.app,
+            "POST",
+            "/api/oauth/register",
+            Some(json!({ "redirect_uris": [good] })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{good} must register");
+    }
 }

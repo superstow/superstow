@@ -129,6 +129,216 @@ pub struct ProvisionCredentialRow {
     pub expires_at: Option<String>,
 }
 
+// ── OAuth edge ────────────────────────────────────────────────────────────────
+
+/// The account a GitHub subject is allowlisted to. `None` means unknown —
+/// the subject is refused. Consulted per request, so removing a row kills a
+/// live token's access on its next use.
+pub async fn allowlist_account(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    subject: &str,
+) -> Result<Option<String>, DbError> {
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT account_id FROM oauth_allowlist WHERE subject = ?")
+            .bind(subject)
+            .fetch_optional(executor)
+            .await?;
+    Ok(row.map(|(account_id,)| account_id))
+}
+
+/// Bind an immutable GitHub subject to an account, deliberately. The
+/// operator path seeds this for dogfood; checkout's claim flow will write
+/// the same rows.
+pub async fn allowlist_bind(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    subject: &str,
+    account_id: &str,
+    bound_at: &str,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO oauth_allowlist (subject, account_id, bound_at) VALUES (?, ?, ?)          ON CONFLICT(subject) DO UPDATE SET account_id = excluded.account_id,            bound_at = excluded.bound_at",
+    )
+    .bind(subject)
+    .bind(account_id)
+    .bind(bound_at)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// A dynamically registered OAuth client.
+#[derive(Debug, Clone, FromRow)]
+pub struct OAuthClientRow {
+    pub client_id: String,
+    /// JSON array of exact-match redirect URIs.
+    pub redirect_uris: String,
+    pub client_name: Option<String>,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+}
+
+pub async fn insert_oauth_client(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    row: &OAuthClientRow,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO oauth_clients (client_id, redirect_uris, client_name, created_at, last_used_at)          VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&row.client_id)
+    .bind(&row.redirect_uris)
+    .bind(&row.client_name)
+    .bind(&row.created_at)
+    .bind(&row.last_used_at)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+pub async fn get_oauth_client(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    client_id: &str,
+) -> Result<Option<OAuthClientRow>, DbError> {
+    let row = sqlx::query_as::<_, OAuthClientRow>(
+        "SELECT client_id, redirect_uris, client_name, created_at, last_used_at          FROM oauth_clients WHERE client_id = ?",
+    )
+    .bind(client_id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(row)
+}
+
+/// Stamp a client's last use. Best-effort bookkeeping.
+pub async fn touch_oauth_client(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    client_id: &str,
+    at: &str,
+) -> Result<(), DbError> {
+    sqlx::query("UPDATE oauth_clients SET last_used_at = ? WHERE client_id = ?")
+        .bind(at)
+        .bind(client_id)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
+/// One in-flight authorization: the relay's state on the GitHub hop, bound
+/// to everything the token endpoint will later need.
+#[derive(Debug, Clone, FromRow)]
+pub struct OAuthPendingRow {
+    pub state: String,
+    pub client_id: String,
+    pub redirect_uri: String,
+    pub client_state: String,
+    pub code_challenge: String,
+    pub code_challenge_method: String,
+    pub created_at: String,
+}
+
+pub async fn insert_oauth_pending(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    row: &OAuthPendingRow,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO oauth_pending (state, client_id, redirect_uri, client_state,          code_challenge, code_challenge_method, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&row.state)
+    .bind(&row.client_id)
+    .bind(&row.redirect_uri)
+    .bind(&row.client_state)
+    .bind(&row.code_challenge)
+    .bind(&row.code_challenge_method)
+    .bind(&row.created_at)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// Take a pending authorization out, consuming it. Returns `None` for an
+/// unknown, expired, or already-consumed state — the safe reading of all
+/// three is refusal.
+pub async fn take_oauth_pending(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    state: &str,
+    now: &str,
+) -> Result<Option<OAuthPendingRow>, DbError> {
+    let row = sqlx::query_as::<_, OAuthPendingRow>(
+        "DELETE FROM oauth_pending WHERE state = ? AND created_at > ?          RETURNING state, client_id, redirect_uri, client_state, code_challenge,            code_challenge_method, created_at",
+    )
+    .bind(state)
+    .bind(expiry_cutoff(now))
+    .fetch_optional(executor)
+    .await?;
+    Ok(row)
+}
+
+/// `now - 10 minutes`, lexicographic on RFC 3339: pending authorizations
+/// older than this are dead.
+fn expiry_cutoff(now: &str) -> String {
+    match time::OffsetDateTime::parse(now, &time::format_description::well_known::Rfc3339) {
+        Ok(at) => at
+            .checked_sub(time::Duration::minutes(10))
+            .unwrap_or(at)
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default(),
+        Err(_) => String::new(),
+    }
+}
+
+/// One issued authorization code, stored hashed.
+#[derive(Debug, Clone, FromRow)]
+pub struct OAuthCodeRow {
+    pub code_hash: String,
+    pub client_id: String,
+    pub redirect_uri: String,
+    pub subject: String,
+    pub account_id: String,
+    pub code_challenge: String,
+    pub code_challenge_method: String,
+    pub created_at: String,
+    pub expires_at: String,
+    pub used_at: Option<String>,
+}
+
+pub async fn insert_oauth_code(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    row: &OAuthCodeRow,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, subject, account_id,          code_challenge, code_challenge_method, created_at, expires_at, used_at)          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+    )
+    .bind(&row.code_hash)
+    .bind(&row.client_id)
+    .bind(&row.redirect_uri)
+    .bind(&row.subject)
+    .bind(&row.account_id)
+    .bind(&row.code_challenge)
+    .bind(&row.code_challenge_method)
+    .bind(&row.created_at)
+    .bind(&row.expires_at)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// Redeem an authorization code: exactly once, only while unexpired. The
+/// update and the read are one statement, so a replay racing a first use
+/// sees the code already consumed.
+pub async fn redeem_oauth_code(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    code_hash: &str,
+    now: &str,
+) -> Result<Option<OAuthCodeRow>, DbError> {
+    let row = sqlx::query_as::<_, OAuthCodeRow>(
+        "UPDATE oauth_codes SET used_at = ?          WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?          RETURNING code_hash, client_id, redirect_uri, subject, account_id,            code_challenge, code_challenge_method, created_at, expires_at, used_at",
+    )
+    .bind(now)
+    .bind(code_hash)
+    .bind(now)
+    .fetch_optional(executor)
+    .await?;
+    Ok(row)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,6 +462,187 @@ mod tests {
             .await
             .unwrap();
         assert!(provision_credential(&pool, "ACRN-GONE")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn the_allowlist_resolves_subjects_and_binds_deliberately() {
+        let pool = control().await;
+        insert_account(&pool, "ACRN-ONE", None, "2026-09-07T00:00:00Z")
+            .await
+            .unwrap();
+        assert_eq!(allowlist_account(&pool, "111").await.unwrap(), None);
+
+        allowlist_bind(&pool, "111", "ACRN-ONE", "2026-09-07T00:00:00Z")
+            .await
+            .unwrap();
+        assert_eq!(
+            allowlist_account(&pool, "111").await.unwrap().as_deref(),
+            Some("ACRN-ONE")
+        );
+
+        // Rebinding moves the subject, deliberately (a user re-linking).
+        insert_account(&pool, "ACRN-TWO", None, "2026-09-07T00:00:00Z")
+            .await
+            .unwrap();
+        allowlist_bind(&pool, "111", "ACRN-TWO", "2026-09-08T00:00:00Z")
+            .await
+            .unwrap();
+        assert_eq!(
+            allowlist_account(&pool, "111").await.unwrap().as_deref(),
+            Some("ACRN-TWO")
+        );
+
+        // Unknown subjects resolve to nothing.
+        assert_eq!(allowlist_account(&pool, "999").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn deleting_the_account_takes_its_allowlist_row_with_it() {
+        let pool = control().await;
+        insert_account(&pool, "ACRN-GONE", None, "2026-09-07T00:00:00Z")
+            .await
+            .unwrap();
+        allowlist_bind(&pool, "111", "ACRN-GONE", "2026-09-07T00:00:00Z")
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM control_accounts WHERE account_id = ?")
+            .bind("ACRN-GONE")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(allowlist_account(&pool, "111").await.unwrap(), None);
+    }
+
+    fn pending(state: &str) -> OAuthPendingRow {
+        OAuthPendingRow {
+            state: state.into(),
+            client_id: "mcp_test".into(),
+            redirect_uri: "https://claude.example/callback".into(),
+            client_state: "client-state".into(),
+            code_challenge: "challenge".into(),
+            code_challenge_method: "S256".into(),
+            created_at: "2026-09-07T00:00:00Z".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pending_authorization_is_taken_exactly_once_and_only_while_fresh() {
+        let pool = control().await;
+        insert_oauth_pending(&pool, &pending("st1")).await.unwrap();
+
+        let taken = take_oauth_pending(&pool, "st1", "2026-09-07T00:01:00Z")
+            .await
+            .unwrap()
+            .expect("fresh pending is consumable");
+        assert_eq!(taken.client_state, "client-state");
+
+        // Consumed: the second take is empty.
+        assert!(take_oauth_pending(&pool, "st1", "2026-09-07T00:01:00Z")
+            .await
+            .unwrap()
+            .is_none());
+
+        // Stale: never consumable.
+        insert_oauth_pending(&pool, &pending("st2")).await.unwrap();
+        assert!(take_oauth_pending(&pool, "st2", "2026-09-08T00:00:00Z")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_code_redeems_exactly_once_and_only_while_unexpired() {
+        let pool = control().await;
+        insert_oauth_code(
+            &pool,
+            &OAuthCodeRow {
+                code_hash: "hash1".into(),
+                client_id: "mcp_test".into(),
+                redirect_uri: "https://claude.example/callback".into(),
+                subject: "111".into(),
+                account_id: "ACRN-ONE".into(),
+                code_challenge: "challenge".into(),
+                code_challenge_method: "S256".into(),
+                created_at: "2026-09-07T00:00:00Z".into(),
+                expires_at: "2026-09-07T01:00:00Z".into(),
+                used_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let redeemed = redeem_oauth_code(&pool, "hash1", "2026-09-07T00:30:00Z")
+            .await
+            .unwrap()
+            .expect("unexpired code redeems once");
+        assert_eq!(redeemed.subject, "111");
+
+        // Replay: already used.
+        assert!(redeem_oauth_code(&pool, "hash1", "2026-09-07T00:30:00Z")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn an_expired_code_never_redeems() {
+        let pool = control().await;
+        insert_oauth_code(
+            &pool,
+            &OAuthCodeRow {
+                code_hash: "hash2".into(),
+                client_id: "mcp_test".into(),
+                redirect_uri: "https://claude.example/callback".into(),
+                subject: "111".into(),
+                account_id: "ACRN-ONE".into(),
+                code_challenge: "challenge".into(),
+                code_challenge_method: "S256".into(),
+                created_at: "2026-09-07T00:00:00Z".into(),
+                expires_at: "2026-09-07T01:00:00Z".into(),
+                used_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(redeem_oauth_code(&pool, "hash2", "2026-09-07T02:00:00Z")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn oauth_clients_round_trip() {
+        let pool = control().await;
+        insert_oauth_client(
+            &pool,
+            &OAuthClientRow {
+                client_id: "mcp_abc".into(),
+                redirect_uris: r#"["https://claude.example/callback"]"#.into(),
+                client_name: Some("Claude".into()),
+                created_at: "2026-09-07T00:00:00Z".into(),
+                last_used_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        let row = get_oauth_client(&pool, "mcp_abc").await.unwrap().unwrap();
+        assert_eq!(row.client_name.as_deref(), Some("Claude"));
+        touch_oauth_client(&pool, "mcp_abc", "2026-09-07T01:00:00Z")
+            .await
+            .unwrap();
+        assert_eq!(
+            get_oauth_client(&pool, "mcp_abc")
+                .await
+                .unwrap()
+                .unwrap()
+                .last_used_at
+                .as_deref(),
+            Some("2026-09-07T01:00:00Z")
+        );
+        assert!(get_oauth_client(&pool, "mcp_missing")
             .await
             .unwrap()
             .is_none());
