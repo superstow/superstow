@@ -48,7 +48,7 @@ pub use notes::{RelatedNote, RelationKind};
 pub use ops::{build_op_rows, OpInput, OpProvenance, OwnedOpProvenance};
 pub use proposals::{ProposalStatusFilter, ProposalWithTarget};
 pub use push::{RelayPayload, SealedNote};
-pub use relay::ApplyOutcome;
+pub use relay::{shared_set_digest, ApplyOutcome};
 pub use vault::{EmbeddingStatus, VaultSummary};
 
 /// How many events per account the durable ring buffer retains for WS replay.

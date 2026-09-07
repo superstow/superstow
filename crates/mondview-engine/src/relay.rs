@@ -132,6 +132,11 @@ impl Engine {
         Ok(relay::get(&self.db, account_id).await?.map(|s| s.as_of))
     }
 
+    /// How many live notes this account currently holds on the mirror.
+    pub async fn shared_note_count(&self, account_id: &str) -> EngineResult<usize> {
+        Ok(notes::list_ids(&self.db, account_id).await?.len())
+    }
+
     /// Pending proposals waiting to be collected. Oldest first, so a desktop
     /// that crashes mid-pull re-reads the same prefix.
     pub async fn pending_relay_proposals(

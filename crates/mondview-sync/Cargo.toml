@@ -1,0 +1,25 @@
+[package]
+name = "mondview-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Wire types, HTTP client, and apply routes for the always-on MCP relay."
+
+[dependencies]
+axum = { version = "0.7", default-features = false, features = ["json", "tokio"] }
+http = "1"
+mondview-db = { version = "0.0.0", path = "../mondview-db" }
+mondview-engine = { version = "0.0.0", path = "../mondview-engine" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+mondview-db = { version = "0.0.0", path = "../mondview-db", features = ["test-support"] }
+tower = { version = "0.5", features = ["util"] }

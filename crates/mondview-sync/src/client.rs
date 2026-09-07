@@ -1,0 +1,107 @@
+//! HTTP client the desktop uses to talk to a relay.
+
+use reqwest::{Client, StatusCode};
+use thiserror::Error;
+
+use crate::wire::{
+    AckRequest, AckResponse, PullResponse, PushRequest, PushResponse, RelayStatus, WireNote,
+};
+use mondview_engine::{shared_set_digest, SealedNote};
+
+#[derive(Debug, Error)]
+pub enum RelayClientError {
+    #[error("the relay refused the request ({0})")]
+    Refused(StatusCode),
+    #[error("the relay returned a malformed body")]
+    BadBody,
+    #[error(transparent)]
+    Transport(#[from] reqwest::Error),
+}
+
+/// A pairing-authenticated client. The bearer is the desktop's relay pairing;
+/// this type never sends an OAuth token.
+#[derive(Clone)]
+pub struct RelayClient {
+    http: Client,
+    base: String,
+    bearer: String,
+}
+
+impl RelayClient {
+    pub fn new(base: impl Into<String>, bearer: impl Into<String>) -> Self {
+        Self {
+            http: Client::new(),
+            base: base.into().trim_end_matches('/').to_string(),
+            bearer: bearer.into(),
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    /// Push the sealed shared set. Computes the digest here so a caller cannot
+    /// send a digest that disagrees with the notes.
+    pub async fn push(
+        &self,
+        notes: &[SealedNote],
+        as_of: &str,
+    ) -> Result<PushResponse, RelayClientError> {
+        let req = PushRequest {
+            digest: shared_set_digest(notes),
+            as_of: as_of.into(),
+            notes: notes.iter().map(WireNote::from).collect(),
+        };
+        let res = self
+            .http
+            .post(self.url("/push"))
+            .bearer_auth(&self.bearer)
+            .json(&req)
+            .send()
+            .await?;
+        if !res.status().is_success() {
+            return Err(RelayClientError::Refused(res.status()));
+        }
+        res.json().await.map_err(|_| RelayClientError::BadBody)
+    }
+
+    pub async fn pull(&self) -> Result<PullResponse, RelayClientError> {
+        let res = self
+            .http
+            .get(self.url("/pull"))
+            .bearer_auth(&self.bearer)
+            .send()
+            .await?;
+        if !res.status().is_success() {
+            return Err(RelayClientError::Refused(res.status()));
+        }
+        res.json().await.map_err(|_| RelayClientError::BadBody)
+    }
+
+    pub async fn ack(&self, ids: &[String]) -> Result<AckResponse, RelayClientError> {
+        let res = self
+            .http
+            .post(self.url("/ack"))
+            .bearer_auth(&self.bearer)
+            .json(&AckRequest { ids: ids.to_vec() })
+            .send()
+            .await?;
+        if !res.status().is_success() {
+            return Err(RelayClientError::Refused(res.status()));
+        }
+        res.json().await.map_err(|_| RelayClientError::BadBody)
+    }
+
+    pub async fn status(&self) -> Result<RelayStatus, RelayClientError> {
+        let res = self
+            .http
+            .get(self.url("/status"))
+            .bearer_auth(&self.bearer)
+            .send()
+            .await?;
+        if !res.status().is_success() {
+            return Err(RelayClientError::Refused(res.status()));
+        }
+        res.json().await.map_err(|_| RelayClientError::BadBody)
+    }
+}
