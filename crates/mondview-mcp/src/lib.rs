@@ -240,7 +240,7 @@ pub async fn run_stdio(state: McpState) -> std::io::Result<()> {
     }
     // Authenticate once; the result (Ok or the error code/msg) applies to every
     // auth-gated request for the life of the process.
-    let auth = authenticate(&state.engine, &headers).await;
+    let auth = authenticate(&state.engine, &headers, state.payloads).await;
 
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut stdout = tokio::io::stdout();
@@ -308,6 +308,7 @@ struct AuthContext {
 async fn authenticate(
     engine: &mondview_engine::Engine,
     headers: &HeaderMap,
+    payloads: PayloadMode,
 ) -> Result<AuthContext, (i32, &'static str)> {
     let auth_value = headers
         .get(header::AUTHORIZATION)
@@ -387,7 +388,13 @@ async fn authenticate(
     let mut pairing_key = Zeroizing::new([0u8; 32]);
     pairing_key.copy_from_slice(&pairing_key_bytes);
 
-    let ad = mondview_core::ad_for_mcp_wrapped_key(&row.account_id);
+    // A sealed deployment unwraps the derived shared key; loopback unwraps the
+    // vault's content key. The two wraps authenticate under different tags, so
+    // a pairing minted for one cannot be used on the other.
+    let ad = match payloads {
+        PayloadMode::Sealed => mondview_core::ad_for_shared_key_wrap(&row.account_id),
+        PayloadMode::Plaintext => mondview_core::ad_for_mcp_wrapped_key(&row.account_id),
+    };
     let ck_bytes = Zeroizing::new(
         mondview_core::decrypt_envelope(wrapped_ck, &pairing_key, &ad)
             .map_err(|_| (-32001, "authentication failed"))?,
@@ -433,19 +440,21 @@ async fn mcp_handler(
         "initialize" => jrpc_ok(&id, initialize_result()),
         "ping" => jrpc_ok(&id, json!({})),
         // Auth-gated methods: check method is known before hitting the DB for auth.
-        "tools/list" | "tools/call" => match authenticate(&state.engine, &headers).await {
-            Err((code, msg)) => jrpc_err(&id, code, msg),
-            Ok(auth) => {
-                if !state
-                    .rate_limiter
-                    .check_and_record(&auth.pairing_id, auth.rate_limit_per_minute)
-                {
-                    jrpc_rate_limited(&id)
-                } else {
-                    dispatch(&state, &auth, method, &params, &id).await
+        "tools/list" | "tools/call" => {
+            match authenticate(&state.engine, &headers, state.payloads).await {
+                Err((code, msg)) => jrpc_err(&id, code, msg),
+                Ok(auth) => {
+                    if !state
+                        .rate_limiter
+                        .check_and_record(&auth.pairing_id, auth.rate_limit_per_minute)
+                    {
+                        jrpc_rate_limited(&id)
+                    } else {
+                        dispatch(&state, &auth, method, &params, &id).await
+                    }
                 }
             }
-        },
+        }
         _ => jrpc_err(&id, -32601, "method not found"),
     };
 
@@ -536,12 +545,55 @@ async fn dispatch(
             };
 
             match result {
-                Ok(value) => jrpc_ok(id, value),
+                Ok(value) => {
+                    let value = stamp_as_of(state, &auth.account_id, name, value).await;
+                    jrpc_ok(id, value)
+                }
                 Err((code, msg)) => jrpc_err(id, code, &msg),
             }
         }
         _ => jrpc_err(id, -32601, "method not found"),
     }
+}
+
+/// Stamp `as_of` onto a successful read from a sealed deployment, so an agent
+/// can see it is reading Monday's notes on Thursday. Loopback is live and
+/// omits the field. Writes are not stamped.
+async fn stamp_as_of(state: &McpState, account_id: &str, tool: &str, mut value: Value) -> Value {
+    const READS: &[&str] = &[
+        "list_notes",
+        "read_note",
+        "vault_info",
+        "vault_search",
+        "vault_get_types",
+        "note_backlinks",
+        "note_related",
+        "account_status",
+    ];
+    if state.payloads != PayloadMode::Sealed || !READS.contains(&tool) {
+        return value;
+    }
+    let Ok(as_of) = state.engine.relay_as_of(account_id).await else {
+        return value;
+    };
+    let Some(text) = value
+        .pointer_mut("/content/0/text")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+    else {
+        return value;
+    };
+    let Ok(mut payload) = serde_json::from_str::<Value>(&text) else {
+        return value;
+    };
+    payload["as_of"] = match as_of {
+        Some(ts) => json!(ts),
+        None => Value::Null,
+    };
+    if let Some(slot) = value.pointer_mut("/content/0/text") {
+        *slot = json!(payload.to_string());
+    }
+    value
 }
 
 // ── tools schema ──────────────────────────────────────────────────────────────

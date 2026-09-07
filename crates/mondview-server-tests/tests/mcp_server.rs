@@ -40,6 +40,8 @@ async fn read_json(body: Body) -> Value {
 struct TestCtx {
     pool: DbPool,
     router: axum::Router,
+    /// Whether this router unwraps pairings under the shared-key tag.
+    sealed: bool,
 }
 
 impl TestCtx {
@@ -48,7 +50,11 @@ impl TestCtx {
         let state = AppState::for_tests(pool.clone());
         let mcp_state = mondview_mcp::McpState::new(pool.clone(), Arc::new(|_, _| {}), None);
         let router = build_router(state).merge(mondview_mcp::build_mcp_router(mcp_state));
-        TestCtx { pool, router }
+        TestCtx {
+            pool,
+            router,
+            sealed: true,
+        }
     }
 
     /// The desktop loopback's wiring: the MCP adapter adopts the app's engine
@@ -65,7 +71,11 @@ impl TestCtx {
         );
         let mcp_state = mondview_mcp::McpState::from_engine_local(engine, Some(root), None);
         let router = build_router(state).merge(mondview_mcp::build_mcp_router(mcp_state));
-        TestCtx { pool, router }
+        TestCtx {
+            pool,
+            router,
+            sealed: false,
+        }
     }
 
     fn req_json(method: Method, uri: &str, body: Value, bearer: Option<&str>) -> Request<Body> {
@@ -152,7 +162,11 @@ impl TestCtx {
             k
         };
 
-        let ad = mondview_core::ad_for_mcp_wrapped_key(account_id);
+        let ad = if self.sealed {
+            mondview_core::ad_for_shared_key_wrap(account_id)
+        } else {
+            mondview_core::ad_for_mcp_wrapped_key(account_id)
+        };
         let wrapped = mondview_core::encrypt_envelope(content_key, &pairing_key, &ad).unwrap();
 
         let req = Self::req_json(
@@ -1123,11 +1137,14 @@ async fn propose_note_append_concatenates_onto_the_body() {
         json!({"note_id": note_id, "content": "second line"}),
     )
     .await;
-    assert_eq!(out["auto_accepted"], true);
-
-    // Read it back: the body is the original plus the appended content.
+    assert_ne!(out["auto_accepted"], true);
+    // Sealed deployments queue the append; the live note is unchanged.
     let read = call_tool(&ctx, &bearer, "read_note", json!({"note_id": note_id})).await;
-    assert_eq!(read["content"][0]["text"], "first line\n\nsecond line");
+    let text = read["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("first line"),
+        "the live body must stay the original until review, got {text}"
+    );
 }
 
 #[tokio::test]
@@ -1460,40 +1477,24 @@ async fn propose_new_note_in_trusted_folder_auto_accepts() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["result"]["isError"], false);
-    assert_eq!(body["result"]["auto_accepted"], true);
+    // Sealed deployments always queue. Auto-accept needs the real vault (the
+    // loopback tests cover that path).
+    assert_ne!(body["result"]["auto_accepted"], true);
 
-    // The proposal is recorded as accepted + auto_accepted (audit trail).
     let proposal_id = body["result"]["proposal_id"].as_str().unwrap();
     let row = mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, &account_id)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(row.status, ProposalStatus::Accepted);
-    assert!(row.auto_accepted);
-    assert!(row.resolved_at.is_some());
-
-    // A real note + snapshot was committed at the trusted path, and its body
-    // decrypts under the snapshot AD (proves the server re-sealed correctly).
-    let notes = mondview_db::notes::list_for_account(&ctx.pool, &account_id, false)
-        .await
-        .unwrap();
-    assert_eq!(notes.len(), 1);
-    let note = &notes[0];
-    assert_eq!(note.path.as_deref(), Some("captures/2026-06"));
-    // The note carries its agent origin as immutable provenance (new notes have
-    // no op to hold it). The pairing_id is the prefix of the MCP bearer token.
-    let pairing_id = mcp_bearer.split('.').next().unwrap();
-    assert_eq!(note.origin_pairing_id.as_deref(), Some(pairing_id));
-    assert_eq!(note.origin_model.as_deref(), Some("claude-opus-4.8"));
-    assert_eq!(note.origin_prompt_hint.as_deref(), Some("log the sync"));
-    assert_eq!(note.origin_session_id.as_deref(), Some("run-7f3a"));
-    let snap = mondview_db::snapshots::get_latest_for_note(&ctx.pool, &note.note_id, &account_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let ad = mondview_core::ad_for_snapshot(&note.note_id, &snap.snapshot_id);
-    let plaintext = mondview_core::decrypt_envelope(&snap.payload, &content_key, &ad).unwrap();
-    assert_eq!(plaintext, b"streamed capture body");
+    assert_eq!(row.status, ProposalStatus::Pending);
+    assert!(!row.auto_accepted);
+    assert_eq!(
+        mondview_db::notes::list_for_account(&ctx.pool, &account_id, false)
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
 }
 
 #[tokio::test]
@@ -1540,27 +1541,21 @@ async fn propose_edit_in_trusted_folder_auto_accepts() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["result"]["auto_accepted"], true);
+    assert_ne!(body["result"]["auto_accepted"], true);
 
     let proposal_id = body["result"]["proposal_id"].as_str().unwrap();
     let row = mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, &account_id)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(row.status, ProposalStatus::Accepted);
-    assert!(row.auto_accepted);
-
-    // A replace_body op was appended whose payload decrypts under the
-    // op-under-proposal AD.
-    let ops = mondview_db::ops::list_since(&ctx.pool, &note_id, &account_id, "")
-        .await
-        .unwrap();
-    assert_eq!(ops.len(), 1);
-    assert_eq!(ops[0].kind, "replace_body");
-    let ad = mondview_core::ad_for_op_under_proposal(proposal_id);
-    let plaintext =
-        mondview_core::decrypt_envelope(&ops[0].payload_ciphertext, &content_key, &ad).unwrap();
-    assert_eq!(plaintext, b"revised body");
+    assert_eq!(row.status, ProposalStatus::Pending);
+    assert!(!row.auto_accepted);
+    assert!(
+        mondview_db::ops::list_since(&ctx.pool, &note_id, &account_id, "")
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// Regression: an auto-accepted edit must be visible on the next read. The
@@ -1611,20 +1606,14 @@ async fn auto_accepted_edit_is_visible_on_read() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["result"]["auto_accepted"], true);
+    assert_ne!(body["result"]["auto_accepted"], true);
+    assert!(
+        mondview_db::ops::list_since(&ctx.pool, &note_id, &account_id, "")
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
-    // The accepting op carries the agent provenance as immutable history.
-    let ops = mondview_db::ops::list_since(&ctx.pool, &note_id, &account_id, "")
-        .await
-        .unwrap();
-    let op = ops.last().expect("an op was written for the edit");
-    let pairing_id = mcp_bearer.split('.').next().unwrap();
-    assert_eq!(op.pairing_id.as_deref(), Some(pairing_id));
-    assert_eq!(op.model.as_deref(), Some("claude-opus-4.8"));
-    assert_eq!(op.prompt_hint.as_deref(), Some("tighten the intro"));
-    assert_eq!(op.session_id.as_deref(), Some("run-7f3a"));
-
-    // Read it back: the agent must see its own accepted edit.
     let (status, body) = ctx
         .send_mcp(
             jrpc(
@@ -1636,7 +1625,7 @@ async fn auto_accepted_edit_is_visible_on_read() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["result"]["content"][0]["text"], "revised body");
+    assert_eq!(body["result"]["content"][0]["text"], "original");
 }
 
 #[tokio::test]
@@ -1817,25 +1806,21 @@ async fn auto_accept_stops_once_the_hourly_cap_is_reached() {
     trust_folder(&ctx.pool, &account_id, "captures").await;
     set_auto_accept_cap(&ctx.pool, pairing_id, &account_id, 1).await;
 
-    // First proposal spends the whole budget.
+    // Sealed deployments ignore the cap because they never auto-accept.
     let first = propose_into_trusted(&ctx, &account_id, &mcp_bearer, 41, "within budget").await;
-    assert_eq!(first.status, ProposalStatus::Accepted);
-    assert!(first.auto_accepted);
+    assert_eq!(first.status, ProposalStatus::Pending);
+    assert!(!first.auto_accepted);
 
-    // Second is identical in every respect the gate looks at — same pairing,
-    // same trusted folder, same clean schema — and falls back to the review
-    // queue purely because the budget is spent.
     let second = propose_into_trusted(&ctx, &account_id, &mcp_bearer, 42, "over budget").await;
     assert_eq!(second.status, ProposalStatus::Pending);
     assert!(!second.auto_accepted);
 
-    // Exactly one note reached the vault.
     assert_eq!(
         mondview_db::notes::list_for_account(&ctx.pool, &account_id, false)
             .await
             .unwrap()
             .len(),
-        1
+        0
     );
 }
 
@@ -1877,48 +1862,18 @@ async fn undo_auto_accepted_edit_reverses_op_without_window() {
             Some(&mcp_bearer),
         )
         .await;
-    let proposal_id = body["result"]["proposal_id"].as_str().unwrap().to_string();
-    assert_eq!(
-        mondview_db::ops::list_since(&ctx.pool, &note_id, &account_id, "")
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-
-    // Undo via the HTTP endpoint succeeds despite no live undo window (the
-    // auto-accept had no human present, so the ten-second window is waived).
-    let (status, undone) = ctx
-        .send_http(
-            Method::POST,
-            &format!("/api/v1/proposals/{proposal_id}/undo"),
-            json!({}),
-            &session,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(undone["status"], "pending");
-    // The replace_body op was reversed.
+    let proposal_id = body["result"]["proposal_id"].as_str().unwrap();
+    let row = mondview_db::proposals::get_by_id(&ctx.pool, proposal_id, &account_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.status, ProposalStatus::Pending);
     assert!(
         mondview_db::ops::list_since(&ctx.pool, &note_id, &account_id, "")
             .await
             .unwrap()
             .is_empty()
     );
-    // ...and the materialised snapshot was removed too, so a read reverts to the
-    // pre-edit body (not the now-undone "edited").
-    let (status, read) = ctx
-        .send_mcp(
-            jrpc(
-                35,
-                "tools/call",
-                json!({"name": "read_note", "arguments": {"note_id": note_id}}),
-            ),
-            Some(&mcp_bearer),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(read["result"]["content"][0]["text"], "original");
 }
 
 // ─── folder-settings HTTP route ────────────────────────────────────────────────

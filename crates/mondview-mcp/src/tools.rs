@@ -858,10 +858,16 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
     } else {
         SchemaVerdict::Clean
     };
-    let auto_accept = engine
-        .auto_accept_decision(account_id, pairing_id, effective_path.as_deref(), verdict)
-        .await
-        .map_err(db_err)?;
+    // A remote copy has no files and no reviewer in front of it. Trusted-folder
+    // auto-accept needs the real vault, so sealed deployments always queue.
+    let auto_accept = if *payloads == crate::PayloadMode::Sealed {
+        false
+    } else {
+        engine
+            .auto_accept_decision(account_id, pairing_id, effective_path.as_deref(), verdict)
+            .await
+            .map_err(db_err)?
+    };
 
     if auto_accept {
         return auto_accept_proposal(
@@ -1581,12 +1587,24 @@ mod propose_tests {
     /// engine, so it has to outlive the context and therefore has to live in
     /// the test's own scope.
     fn ctx<'a>(agent: &'a AgentView<'a>, key: &'a [u8; 32]) -> ProposeCtx<'a> {
+        ctx_mode(agent, key, crate::PayloadMode::Plaintext)
+    }
+
+    fn ctx_sealed<'a>(agent: &'a AgentView<'a>, key: &'a [u8; 32]) -> ProposeCtx<'a> {
+        ctx_mode(agent, key, crate::PayloadMode::Sealed)
+    }
+
+    fn ctx_mode<'a>(
+        agent: &'a AgentView<'a>,
+        key: &'a [u8; 32],
+        payloads: crate::PayloadMode,
+    ) -> ProposeCtx<'a> {
         ProposeCtx {
             agent,
             pairing_id: "pair-t",
             content_key: key,
             embedding_worker: &None,
-            payloads: crate::PayloadMode::Sealed,
+            payloads,
             notes_root: None,
         }
     }
@@ -1729,6 +1747,43 @@ mod propose_tests {
             .unwrap()
             .unwrap();
         assert!(row.frontmatter_json.unwrap().contains("date"));
+    }
+
+    #[tokio::test]
+    async fn sealed_mode_never_auto_accepts_even_into_a_trusted_folder() {
+        let (engine, db, key) = harness().await;
+        let agent = engine.as_agent("ACRN-T");
+        mondview_db::folder_settings::upsert(
+            &db,
+            "ACRN-T",
+            "captures",
+            true,
+            "2026-01-01T00:00:00Z",
+        )
+        .await
+        .unwrap();
+        share(&db, "captures").await;
+        let args = json!({
+            "type": "capture",
+            "path": "captures/x.md",
+            "body": "b",
+            "frontmatter": { "date": "2026-01-01" }
+        });
+        let res = propose_note(&ctx_sealed(&agent, &key), &args)
+            .await
+            .unwrap();
+        assert_eq!(response_text(&res)["status"], "pending");
+        assert!(res.get("auto_accepted").and_then(Value::as_bool) != Some(true));
+        let pid = res["proposal_id"].as_str().unwrap();
+        let row = mondview_db::proposals::get_by_id(&db, pid, "ACRN-T")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!row.auto_accepted);
+        assert_eq!(
+            row.sealed_under,
+            mondview_db::proposals::SEALED_UNDER_SHARED
+        );
     }
 
     #[tokio::test]
@@ -2019,7 +2074,9 @@ mod propose_tests {
         .unwrap();
 
         let args = json!({ "target_note_id": "note-edit-base", "body": "tuesday edit" });
-        let res = propose_note(&ctx(&agent, &key), &args).await.unwrap();
+        let res = propose_note(&ctx_sealed(&agent, &key), &args)
+            .await
+            .unwrap();
         let pid = res["proposal_id"].as_str().unwrap();
         let row = mondview_db::proposals::get_by_id(&db, pid, "ACRN-T")
             .await
