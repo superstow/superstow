@@ -83,6 +83,30 @@ impl TenantMap {
             .flatten()
     }
 
+    /// Record that a pairing belongs to an account. Provisioning calls this
+    /// after the pairing row exists in the tenant file; this index is what
+    /// makes the pairing live on the identity edge.
+    pub async fn index_pairing(
+        &self,
+        pairing_id: &str,
+        account_id: &str,
+        created_at: &str,
+    ) -> Result<(), mondview_db::DbError> {
+        mondview_db::control::index_pairing(&self.control, pairing_id, account_id, created_at).await
+    }
+
+    /// An account's provision credential, for the registration endpoint to
+    /// verify. `None` means the account has none.
+    pub async fn provision_credential(
+        &self,
+        account_id: &str,
+    ) -> Option<mondview_db::control::ProvisionCredentialRow> {
+        mondview_db::control::provision_credential(&self.control, account_id)
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// The data plane: the handle for an account's tenant file, opening it if
     /// this is the first request since boot.
     ///
@@ -143,8 +167,9 @@ impl TenantMap {
 /// file name is built from them, so the check is defence in depth against a
 /// corrupted or hostile row rather than against untrusted input. Anything
 /// outside letters, digits and dashes (including path separators and `..`)
-/// is refused before a path is ever constructed.
-fn is_safe_account_id(account_id: &str) -> bool {
+/// is refused before a path is ever constructed. The operator CLI uses the
+/// same check, so the operator path and the request path agree on the shape.
+pub fn is_safe_account_id(account_id: &str) -> bool {
     !account_id.is_empty()
         && account_id.len() <= 64
         && account_id

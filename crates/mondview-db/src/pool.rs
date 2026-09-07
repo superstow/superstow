@@ -233,10 +233,16 @@ mod migration_immutability {
     /// "previously applied but has been modified" trap applies to restoring
     /// one from backup.
     fn control_expected() -> BTreeMap<&'static str, &'static str> {
-        BTreeMap::from([(
-            "0001_control_plane.sql",
-            "c24b7e8ab4c9d22fbba73979ff977673014b815833763ce1cbd1b1864ce9f23f",
-        )])
+        BTreeMap::from([
+            (
+                "0001_control_plane.sql",
+                "c24b7e8ab4c9d22fbba73979ff977673014b815833763ce1cbd1b1864ce9f23f",
+            ),
+            (
+                "0002_provision_credentials.sql",
+                "56a26182a070cd056c6c9554c80cbf33a610a6a2f40c154d21722ea24e7f3a40",
+            ),
+        ])
     }
 
     fn hashes_for(dir: &str) -> BTreeMap<String, String> {

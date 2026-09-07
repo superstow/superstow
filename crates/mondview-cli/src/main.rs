@@ -59,6 +59,26 @@ enum Command {
     QueueStats,
     /// Print embedding model status (Phase 7 placeholder).
     ModelStatus,
+    /// Operator actions on the relay's control plane.
+    Relay {
+        #[command(subcommand)]
+        action: RelayAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum RelayAction {
+    /// Register a tenant: the control-plane account row, an empty tenant
+    /// file, and a per-account provision credential, printed once. Adding a
+    /// tenant is a deliberate act; nothing here creates one as a side effect.
+    AddTenant {
+        /// The vault's own account id (every key wrap binds it).
+        #[arg(long)]
+        account: String,
+        /// Days until the provision credential stops working. Omit for none.
+        #[arg(long)]
+        provision_ttl_days: Option<i64>,
+    },
 }
 
 // ── entry point ───────────────────────────────────────────────────────────────
@@ -84,6 +104,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::ModelStatus => {
             println!("model-status: embedding model not yet loaded (Phase 7)");
         }
+        Command::Relay { action } => match action {
+            RelayAction::AddTenant {
+                account,
+                provision_ttl_days,
+            } => cmd_relay_add_tenant(&account, provision_ttl_days).await?,
+        },
     }
 
     Ok(())
@@ -128,7 +154,7 @@ async fn cmd_serve(
             mondview_server::TenantMap::open(&control_url, tenants_dir.clone(), embedding_worker)
                 .await?;
         let app =
-            mondview_server::build_relay_router(mondview_server::RelayState { map: Arc::new(map) });
+            mondview_server::build_relay_router(mondview_server::RelayState::new(Arc::new(map)));
         println!("mondview relay listening on http://{bind_addr}");
         println!("  control plane: {control_url}");
         println!("  tenants:       {tenants_dir}/");
@@ -484,6 +510,101 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
     println!("  session bearer: sess-dev-001");
     println!("  mcp bearer:     {bearer_token}");
 
+    Ok(())
+}
+
+// ── relay: add-tenant ────────────────────────────────────────────────────────
+
+/// Register one tenant deliberately: the control-plane account row, an empty
+/// tenant file, and a per-account provision credential. Safe to re-run — a
+/// partial registration (control row without file, say) is completed rather
+/// than duplicated. Polar checkout will perform these same writes when the
+/// buy surface lands; this command is the operator path until then.
+async fn cmd_relay_add_tenant(
+    account: &str,
+    provision_ttl_days: Option<i64>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let control_url =
+        env::var("RELAY_CONTROL_URL").unwrap_or_else(|_| "sqlite://./data/control.db".to_string());
+    let tenants_dir =
+        env::var("RELAY_TENANTS_DIR").unwrap_or_else(|_| "./data/tenants".to_string());
+
+    let map = mondview_server::TenantMap::open(&control_url, &tenants_dir, None).await?;
+
+    // The map never creates anything on the request path; the operator path
+    // is where the directory comes from in the first place.
+    std::fs::create_dir_all(&tenants_dir)?;
+
+    if !mondview_server::tenants::is_safe_account_id(account) {
+        return Err(format!(
+            "account id {account:?} cannot be used as a file name; expected \
+             letters, digits and dashes"
+        )
+        .into());
+    }
+
+    // The control-plane row that makes the account real.
+    if !mondview_db::control::account_exists(map.control(), account).await? {
+        mondview_db::control::insert_account(map.control(), account, None, &rfc3339_now()).await?;
+        println!("relay: control-plane account {account} created");
+    } else {
+        println!("relay: control-plane account {account} already exists");
+    }
+
+    // The empty tenant file, with the account row its own foreign keys
+    // require. The vault's real account row stays on the desktop; this copy
+    // carries only the id and an active marker.
+    let tenant_path = std::path::Path::new(&tenants_dir).join(format!("{account}.db"));
+    if !tenant_path.exists() {
+        let db = mondview_db::connect(&format!("sqlite://{}", tenant_path.display())).await?;
+        mondview_db::run_migrations(&db).await?;
+        mondview_db::accounts::insert(
+            &db,
+            &AccountRow {
+                account_id: account.to_string(),
+                passphrase_hash: "relay-managed".to_string(),
+                kdf_params: "{}".to_string(),
+                status: AccountStatus::Active,
+                paid_through_at: None,
+                last_login_at: None,
+                polar_customer_id: None,
+                created_at: rfc3339_now(),
+            },
+        )
+        .await?;
+        println!("relay: tenant file {}", tenant_path.display());
+    } else {
+        println!(
+            "relay: tenant file {} already exists",
+            tenant_path.display()
+        );
+    }
+
+    // The per-account provision credential. Keyed by account, so there is no
+    // server-wide bootstrap credential to leak.
+    let (credential, secret_hash) = mondview_core::generate_pairing_bearer(account);
+    let expires_at = match provision_ttl_days {
+        Some(days) => Some(
+            (time::OffsetDateTime::now_utc() + time::Duration::days(days))
+                .format(&time::format_description::well_known::Rfc3339)
+                .map_err(|_| "could not compute an expiry")?,
+        ),
+        None => None,
+    };
+    mondview_db::control::set_provision_credential(
+        map.control(),
+        account,
+        &secret_hash,
+        expires_at.as_deref(),
+        &rfc3339_now(),
+    )
+    .await?;
+
+    println!("relay: provision credential minted for {account} (shown once):");
+    println!("  {credential}");
+    if let Some(at) = expires_at {
+        println!("  expires: {at}");
+    }
     Ok(())
 }
 

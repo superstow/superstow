@@ -27,12 +27,31 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::Value;
 
+use crate::provision::PROVISION_ATTEMPTS_PER_MINUTE;
+use crate::rate_limit::IpRateLimiter;
 use crate::tenants::{TenantHandle, TenantMap};
 
 /// Everything the relay's routes need. Cloned per request.
 #[derive(Clone)]
 pub struct RelayState {
     pub map: Arc<TenantMap>,
+    /// Bounds provisioning attempts per source IP. The provision credential
+    /// is high-entropy, so this is brute-force damping, not the boundary.
+    pub provision_limiter: Arc<IpRateLimiter>,
+}
+
+impl RelayState {
+    /// The production limiter. Tests build the struct directly with a
+    /// permissive one.
+    pub fn new(map: Arc<TenantMap>) -> Self {
+        Self {
+            map,
+            provision_limiter: Arc::new(IpRateLimiter::new(
+                PROVISION_ATTEMPTS_PER_MINUTE,
+                std::time::Duration::from_secs(60),
+            )),
+        }
+    }
 }
 
 /// API-only router for a remote copy: health + sync + MCP. No notes HTTP,
@@ -44,6 +63,7 @@ pub fn build_relay_router(state: RelayState) -> Router {
     Router::new()
         .route("/api/v1/health", get(health))
         .route("/mcp", post(relay_mcp))
+        .route("/api/v1/relay/provision", post(crate::provision::provision))
         .with_state(state)
         .nest("/api/v1/relay", sync)
 }
@@ -154,7 +174,7 @@ async fn relay_mcp(
     }
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(http::header::AUTHORIZATION)?
         .to_str()
@@ -167,7 +187,7 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// Whether an RFC3339 timestamp has passed. An unparseable value counts as
 /// expired: the column is written only by this codebase, so a value that
 /// cannot be read is a corrupted row rather than an old format.
-fn rfc3339_expired(expires_at: &str) -> bool {
+pub(crate) fn rfc3339_expired(expires_at: &str) -> bool {
     match time::OffsetDateTime::parse(expires_at, &time::format_description::well_known::Rfc3339) {
         Ok(at) => at <= time::OffsetDateTime::now_utc(),
         Err(_) => true,

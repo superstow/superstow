@@ -113,3 +113,29 @@ pub struct RelayStatus {
     pub as_of: Option<String>,
     pub note_count: usize,
 }
+
+/// What the desktop sends to register a relay pairing, presenting its
+/// account's provision credential. The pairing key is the desktop-minted
+/// key that will unwrap the shared key; `wrapped_shared_key` is the shared
+/// key sealed under it with the shared-key wrap tag — never the vault's
+/// content key.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProvisionRequest {
+    pub label: String,
+    /// Base64 of the desktop's pairing key (32 bytes).
+    pub pairing_key: String,
+    /// The wrapped shared key, as `wrap_shared_key_for_pairing` produces.
+    pub wrapped_shared_key: String,
+    /// How long the returned bearer stays valid. `None` never expires.
+    #[serde(default)]
+    pub ttl_days: Option<i64>,
+}
+
+/// What a successful registration returns. The bearer token is shown once;
+/// only its hash is stored.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProvisionResponse {
+    pub pairing_id: String,
+    pub bearer_token: String,
+    pub account_id: String,
+}

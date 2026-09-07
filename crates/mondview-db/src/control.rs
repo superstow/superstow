@@ -5,7 +5,7 @@
 //! account exist, and which account owns this pairing id. Everything else
 //! about a tenant lives in that tenant's own file.
 
-use sqlx::Executor;
+use sqlx::{Executor, FromRow};
 
 use crate::error::DbError;
 
@@ -76,6 +76,59 @@ pub async fn index_pairing(
     Ok(())
 }
 
+/// Store (or rotate) an account's provision credential. The secret itself is
+/// never stored — only its hash — and the credential is keyed by account, so
+/// no server-wide bootstrap credential can exist in this table.
+pub async fn set_provision_credential(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    secret_hash: &str,
+    expires_at: Option<&str>,
+    created_at: &str,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO provision_credentials (account_id, secret_hash, expires_at, created_at) \
+         VALUES (?, ?, ?, ?) \
+         ON CONFLICT(account_id) DO UPDATE SET \
+           secret_hash = excluded.secret_hash, \
+           expires_at = excluded.expires_at, \
+           created_at = excluded.created_at",
+    )
+    .bind(account_id)
+    .bind(secret_hash)
+    .bind(expires_at)
+    .bind(created_at)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// An account's provision credential: the stored hash and, when set, the
+/// time it stops working. `None` means the account has no credential —
+/// provisioning is refused, not invited to guess.
+pub async fn provision_credential(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+) -> Result<Option<ProvisionCredentialRow>, DbError> {
+    let row = sqlx::query_as::<_, ProvisionCredentialRow>(
+        "SELECT account_id, secret_hash, expires_at FROM provision_credentials \
+         WHERE account_id = ?",
+    )
+    .bind(account_id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(row)
+}
+
+/// The stored half of a provision credential. The secret is presented on
+/// each provisioning request and verified against `secret_hash`.
+#[derive(Debug, Clone, FromRow)]
+pub struct ProvisionCredentialRow {
+    pub account_id: String,
+    pub secret_hash: String,
+    pub expires_at: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +189,71 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn a_provision_credential_is_stored_rotated_and_absent_for_strangers() {
+        let pool = control().await;
+        insert_account(&pool, "ACRN-ONE", None, "2026-09-07T00:00:00Z")
+            .await
+            .unwrap();
+
+        assert!(provision_credential(&pool, "ACRN-ONE")
+            .await
+            .unwrap()
+            .is_none());
+
+        set_provision_credential(&pool, "ACRN-ONE", "hash-v1", None, "2026-09-07T00:00:00Z")
+            .await
+            .unwrap();
+        let row = provision_credential(&pool, "ACRN-ONE")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.secret_hash, "hash-v1");
+        assert_eq!(row.expires_at, None);
+
+        // Rotation replaces the hash; there is still exactly one credential.
+        set_provision_credential(
+            &pool,
+            "ACRN-ONE",
+            "hash-v2",
+            Some("2027-01-01T00:00:00Z"),
+            "2026-09-08T00:00:00Z",
+        )
+        .await
+        .unwrap();
+        let row = provision_credential(&pool, "ACRN-ONE")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.secret_hash, "hash-v2");
+        assert_eq!(row.expires_at.as_deref(), Some("2027-01-01T00:00:00Z"));
+
+        // An unknown account has nothing to verify against.
+        assert!(provision_credential(&pool, "ACRN-GHOST")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn deleting_the_account_takes_its_provision_credential_with_it() {
+        let pool = control().await;
+        insert_account(&pool, "ACRN-GONE", None, "2026-09-07T00:00:00Z")
+            .await
+            .unwrap();
+        set_provision_credential(&pool, "ACRN-GONE", "hash", None, "2026-09-07T00:00:00Z")
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM control_accounts WHERE account_id = ?")
+            .bind("ACRN-GONE")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(provision_credential(&pool, "ACRN-GONE")
+            .await
+            .unwrap()
+            .is_none());
     }
 }

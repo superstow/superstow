@@ -8,13 +8,16 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{header, Request, StatusCode};
 use base64::Engine as _;
 use http_body_util::BodyExt;
 use mondview_core::{
-    ad_for_proposal, derive_shared_key, encrypt_envelope, generate_pairing_bearer, snapshot_id_for,
+    ad_for_mcp_wrapped_key, ad_for_proposal, ad_for_shared_key_wrap, decrypt_envelope,
+    derive_shared_key, encrypt_envelope, generate_pairing_bearer, snapshot_id_for,
 };
 use mondview_db::accounts::AccountRow;
 use mondview_db::{
@@ -23,8 +26,11 @@ use mondview_db::{
 };
 use mondview_engine::push::{seal_for_relay, wrap_shared_key_for_pairing, PushNote, PushSet};
 use mondview_engine::{shared_set_digest, SealedNote};
+use mondview_server::rate_limit::IpRateLimiter;
+use mondview_server::tenants::is_safe_account_id;
 use mondview_server::{build_relay_router, RelayState, TenantMap};
 use serde_json::{json, Value};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -146,6 +152,7 @@ async fn harness() -> Harness {
 
     let app = build_relay_router(RelayState {
         map: Arc::new(map.clone()),
+        provision_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
     });
 
     Harness {
@@ -186,12 +193,16 @@ async fn send(
     if let Some(t) = token {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {t}"));
     }
-    let req = builder
+    let mut req = builder
         .body(
             body.map(|v| Body::from(v.to_string()))
                 .unwrap_or_else(|| Body::from(Vec::new())),
         )
         .unwrap();
+    req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+        12345,
+    )));
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
@@ -694,4 +705,333 @@ async fn seed_pending_proposal(h: &Harness, account: &str, proposal_id: &str, pa
     )
     .await
     .unwrap();
+}
+
+// ── provisioning ─────────────────────────────────────────────────────────────
+
+struct ProvisionHarness {
+    _dir: TempDir,
+    app: axum::Router,
+    map: TenantMap,
+    tenants_dir: PathBuf,
+    account: String,
+    /// The provision credential, as the operator CLI prints it once.
+    credential: String,
+    content_key: [u8; 32],
+    pairing_key: [u8; 32],
+}
+
+/// What `relay add-tenant` (and, later, checkout) does, for one tenant: the
+/// control-plane account row, an empty tenant file with the account row its
+/// foreign keys require, and a per-account provision credential.
+async fn provision_harness() -> ProvisionHarness {
+    let dir = tempfile::tempdir().unwrap();
+    let control_url = format!("sqlite://{}/control.db", dir.path().display());
+    let tenants_dir = dir.path().join("tenants");
+    std::fs::create_dir_all(&tenants_dir).unwrap();
+
+    let account = "ACRN-PROVISION-0001".to_string();
+    let content_key = [0x51u8; 32];
+
+    let map = TenantMap::open(&control_url, &tenants_dir, None)
+        .await
+        .unwrap();
+    control::insert_account(map.control(), &account, None, NOW)
+        .await
+        .unwrap();
+    let db = tenant_file_at(&tenants_dir, &account).await;
+    accounts::insert(
+        &db,
+        &AccountRow {
+            account_id: account.clone(),
+            passphrase_hash: "relay-managed".into(),
+            kdf_params: "{}".into(),
+            status: AccountStatus::Active,
+            paid_through_at: None,
+            last_login_at: None,
+            polar_customer_id: None,
+            created_at: NOW.into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let (credential, secret_hash) = generate_pairing_bearer(&account);
+    control::set_provision_credential(map.control(), &account, &secret_hash, None, NOW)
+        .await
+        .unwrap();
+
+    let app = build_relay_router(RelayState {
+        map: Arc::new(map.clone()),
+        provision_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
+    });
+
+    ProvisionHarness {
+        _dir: dir,
+        app,
+        map,
+        tenants_dir,
+        account,
+        credential,
+        content_key,
+        pairing_key: [0x61u8; 32],
+    }
+}
+
+impl ProvisionHarness {
+    fn shared_key(&self) -> [u8; 32] {
+        shared_key(&self.content_key)
+    }
+
+    /// The desktop's half of the registration: wrap the derived shared key
+    /// under the pairing key, with the shared-key wrap tag.
+    fn wrapped_shared_key(&self) -> String {
+        mondview_engine::push::wrap_shared_key_for_pairing(
+            &self.shared_key(),
+            &self.pairing_key,
+            &self.account,
+        )
+        .unwrap()
+    }
+
+    fn request(&self, label: &str) -> Value {
+        json!({
+            "label": label,
+            "pairing_key": b64(&self.pairing_key),
+            "wrapped_shared_key": self.wrapped_shared_key(),
+        })
+    }
+
+    async fn provision(&self, body: Value, credential: &str) -> (StatusCode, Value) {
+        send(
+            &self.app,
+            "POST",
+            "/api/v1/relay/provision",
+            Some(body),
+            Some(credential),
+        )
+        .await
+    }
+
+    async fn pairing_rows(&self) -> Vec<String> {
+        let db = existing_tenant_db_for(&self.tenants_dir, &self.account).await;
+        pairings::list_for_account(&db, &self.account)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.pairing_id)
+            .collect()
+    }
+}
+
+async fn existing_tenant_db_for(tenants_dir: &Path, account: &str) -> DbPool {
+    let path = tenants_dir.join(format!("{account}.db"));
+    assert!(
+        path.exists(),
+        "{account}.db must exist before this assertion"
+    );
+    connect(&format!("sqlite://{}", path.display()))
+        .await
+        .unwrap()
+}
+
+/// The full desktop story in one flow: present the provision credential,
+/// receive a pairing bearer, push the shared set, and read it back over MCP.
+#[tokio::test]
+async fn a_provision_credential_registers_a_working_relay_pairing() {
+    let h = provision_harness().await;
+    let (status, body) = h.provision(h.request("desktop"), &h.credential).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["account_id"], h.account.as_str());
+    assert!(body["pairing_id"].as_str().unwrap().starts_with("pair_"));
+    let bearer = body["bearer_token"].as_str().unwrap().to_string();
+
+    // The registered pairing reaches sync and MCP: push, then read back.
+    let note = sealed_note("note_p", "work/plan", "PROVISIONED", &h.content_key);
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/v1/relay/push",
+        Some(push_body(&[note], NOW)),
+        Some(&bearer),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) =
+        mcp_call_named(&h.app, &bearer, "read_note", json!({ "note_id": "note_p" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.to_string().contains("PROVISIONED"),
+        "the provisioned pairing must read what it pushed: {body}"
+    );
+}
+
+/// A desktop-minted pairing wraps the shared key under the pairing key, and
+/// the stored wrap opens under the shared-key tag — the content key's wrap
+/// tag refuses. The relay ends up holding the derived key alone.
+#[tokio::test]
+async fn the_provisioned_pairing_stores_a_shared_key_wrap_under_its_own_tag() {
+    let h = provision_harness().await;
+    let (status, body) = h.provision(h.request("desktop"), &h.credential).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pairing_id = body["pairing_id"].as_str().unwrap().to_string();
+
+    let db = existing_tenant_db_for(&h.tenants_dir, &h.account).await;
+    let row = pairings::get_by_id(&db, &pairing_id, &h.account)
+        .await
+        .unwrap()
+        .unwrap();
+    let wrapped = row.wrapped_content_key.unwrap();
+
+    // Opens as the shared key under the shared-key tag...
+    let opened = decrypt_envelope(
+        &wrapped,
+        &h.pairing_key,
+        &ad_for_shared_key_wrap(&h.account),
+    )
+    .unwrap();
+    assert_eq!(opened, h.shared_key());
+    // ...and the content key's own wrap tag does not authenticate it.
+    assert!(decrypt_envelope(
+        &wrapped,
+        &h.pairing_key,
+        &ad_for_mcp_wrapped_key(&h.account)
+    )
+    .is_err());
+}
+
+/// The classic provisioning mistake — wrapping the vault's content key the
+/// way a loopback pairing is minted — is refused at registration, before it
+/// can become a pairing that can never be read through.
+#[tokio::test]
+async fn a_wrap_under_the_content_key_tag_is_refused() {
+    let h = provision_harness().await;
+    let wrong_wrap = encrypt_envelope(
+        &h.shared_key(),
+        &h.pairing_key,
+        &ad_for_mcp_wrapped_key(&h.account),
+    )
+    .unwrap();
+    let mut body = h.request("desktop");
+    body["wrapped_shared_key"] = json!(wrong_wrap);
+
+    let (status, _) = h.provision(body, &h.credential).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(h.pairing_rows().await.is_empty(), "nothing was stored");
+}
+
+/// A wrong secret authenticates nothing, and stores nothing.
+#[tokio::test]
+async fn a_wrong_provision_secret_is_refused() {
+    let h = provision_harness().await;
+    let (token, _) = generate_pairing_bearer(&h.account); // right shape, wrong secret
+    let (status, _) = h.provision(h.request("desktop"), &token).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(h.pairing_rows().await.is_empty());
+}
+
+/// An expired credential is refused even when the secret matches.
+#[tokio::test]
+async fn an_expired_provision_credential_is_refused() {
+    let h = provision_harness().await;
+    control::set_provision_credential(
+        h.map.control(),
+        &h.account,
+        &credential_hash(&h.credential),
+        Some("2026-01-01T00:00:00Z"),
+        NOW,
+    )
+    .await
+    .unwrap();
+
+    let (status, _) = h.provision(h.request("desktop"), &h.credential).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// The no-god-token proof: a credential is keyed by account, so one
+/// account's secret cannot provision another account, even claiming it.
+#[tokio::test]
+async fn one_accounts_credential_cannot_provision_another() {
+    let h = provision_harness().await;
+    // Account A's secret, claiming account B: the lookup is by the claimed
+    // account, where this secret has never been registered.
+    let other = "ACRN-PROVISION-0002";
+    control::insert_account(h.map.control(), other, None, NOW)
+        .await
+        .unwrap();
+    let db = connect(&format!("sqlite://{}/{other}.db", h.tenants_dir.display()))
+        .await
+        .unwrap();
+    run_migrations(&db).await.unwrap();
+
+    let claimed = format!("{other}.{}", h.credential.split_once('.').unwrap().1);
+    let (status, _) = h.provision(h.request("desktop"), &claimed).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// A credential for an account whose tenant file was never created is
+/// refused — the relay is not ready — and no file is created to satisfy it.
+#[tokio::test]
+async fn provision_without_a_tenant_file_refuses_and_creates_no_file() {
+    let h = provision_harness().await;
+    let ghost = "ACRN-PROVISION-0003";
+    control::insert_account(h.map.control(), ghost, None, NOW)
+        .await
+        .unwrap();
+    let (credential, secret_hash) = generate_pairing_bearer(ghost);
+    control::set_provision_credential(h.map.control(), ghost, &secret_hash, None, NOW)
+        .await
+        .unwrap();
+
+    let body = h.request("desktop");
+    let (status, resp) = send(
+        &h.app,
+        "POST",
+        "/api/v1/relay/provision",
+        Some(body),
+        Some(&credential),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{resp}");
+    assert!(
+        !h.tenants_dir.join(format!("{ghost}.db")).exists(),
+        "provisioning must not create the tenant file it asked about"
+    );
+}
+
+/// The operator and the request path agree on what an account id may be:
+/// the same shape check, and a bad id never becomes a file name.
+#[test]
+fn the_operator_path_rejects_unsafe_account_ids() {
+    assert!(is_safe_account_id("ACRN-A3F2-7B7C-4D6E-2F2C"));
+    assert!(!is_safe_account_id("../escape"));
+}
+
+/// SHA-256 of the secret half, the way the credential's hash is stored.
+fn credential_hash(credential: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let secret = credential.split_once('.').unwrap().1;
+    hex::encode(Sha256::digest(secret.as_bytes()))
+}
+
+async fn mcp_call_named(
+    app: &axum::Router,
+    token: &str,
+    tool: &str,
+    args: Value,
+) -> (StatusCode, Value) {
+    send(
+        app,
+        "POST",
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": { "name": tool, "arguments": args }
+        })),
+        Some(token),
+    )
+    .await
 }

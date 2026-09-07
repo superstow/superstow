@@ -7,6 +7,7 @@
 pub mod auth;
 pub mod error;
 pub mod event_bus;
+pub mod provision;
 pub mod rate_limit;
 pub mod relay;
 pub mod routes;
