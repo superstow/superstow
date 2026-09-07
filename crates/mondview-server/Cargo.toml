@@ -29,6 +29,8 @@ time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 mondview-core = { version = "0.0.0", path = "../mondview-core" }
 mondview-db = { version = "0.0.0", path = "../mondview-db" }
 mondview-engine = { version = "0.0.0", path = "../mondview-engine" }
+mondview-mcp = { version = "0.0.0", path = "../mondview-mcp" }
+mondview-sync = { version = "0.0.0", path = "../mondview-sync" }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

@@ -8,6 +8,7 @@ pub mod auth;
 pub mod error;
 pub mod event_bus;
 pub mod rate_limit;
+pub mod relay;
 pub mod routes;
 pub mod state;
 pub mod wire;
@@ -22,6 +23,7 @@ use axum::{
 };
 use tower_http::services::ServeDir;
 
+pub use relay::build_relay_router;
 pub use state::AppState;
 
 /// Build the API-only router. The integration tests use this directly via

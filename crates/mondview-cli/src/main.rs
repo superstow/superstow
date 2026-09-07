@@ -32,6 +32,10 @@ enum Command {
         /// When provided the embedding worker is loaded on startup.
         #[arg(long)]
         model_path: Option<std::path::PathBuf>,
+        /// Serve the remote-copy surface only: health, sync, and MCP. No notes
+        /// HTTP, no login, no frontend bundle.
+        #[arg(long)]
+        relay: bool,
     },
     /// Apply (or verify) database migrations.
     Migrate {
@@ -68,7 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://./data/mondview.db".to_string());
 
     match cli.command {
-        Command::Serve { model_path } => cmd_serve(&database_url, model_path).await?,
+        Command::Serve { model_path, relay } => cmd_serve(&database_url, model_path, relay).await?,
         Command::McpStdio => cmd_mcp_stdio(&database_url).await?,
         Command::Migrate { check } => cmd_migrate(&database_url, check).await?,
         Command::Seed { dev: _ } => cmd_seed(&database_url).await?,
@@ -90,6 +94,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn cmd_serve(
     database_url: &str,
     model_path: Option<std::path::PathBuf>,
+    relay: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let bind_addr: SocketAddr = env::var("BIND_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:3000".to_string())
@@ -108,13 +113,29 @@ async fn cmd_serve(
             .ok()
     });
 
+    let relay = relay
+        || env::var("MONDVIEW_RELAY").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+
     let state = mondview_server::AppState::new(db.clone());
     let event_bus = state.event_bus.clone();
     let event_publisher: mondview_mcp::EventPublisher = Arc::new(move |account_id, payload| {
         event_bus.publish(&account_id, payload);
     });
-    let mcp_state = mondview_mcp::McpState::new(db, event_publisher, embedding_worker);
 
+    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
+    if relay {
+        let mcp_state = mondview_mcp::McpState::from_engine(state.engine.clone(), embedding_worker);
+        let app = mondview_server::build_relay_router(state, mcp_state);
+        println!("mondview relay listening on http://{bind_addr}");
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await?;
+        return Ok(());
+    }
+
+    let mcp_state = mondview_mcp::McpState::new(db, event_publisher, embedding_worker);
     let app = mondview_server::build_router(state).merge(mondview_mcp::build_mcp_router(mcp_state));
     let app = match assets_path {
         None => app,
@@ -123,7 +144,6 @@ async fn cmd_serve(
         ),
     };
 
-    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     println!("mondview listening on http://{bind_addr}");
     axum::serve(
         listener,
