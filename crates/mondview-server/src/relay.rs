@@ -80,6 +80,9 @@ pub fn build_relay_router(state: RelayState) -> Router {
             get(crate::oauth::authorization_server_metadata),
         )
         .route("/api/oauth/register", post(crate::oauth::register))
+        .route("/api/oauth/authorize", get(crate::oauth::authorize))
+        .route("/api/oauth/callback", get(crate::oauth::callback))
+        .route("/api/oauth/token", post(crate::oauth::token))
         .with_state(state)
         .nest("/api/v1/relay", sync)
 }

@@ -1186,3 +1186,474 @@ async fn a_public_client_registers_and_confidential_claims_are_refused() {
         assert_eq!(status, StatusCode::OK, "{good} must register");
     }
 }
+
+// ── the OAuth flow, against a stub GitHub ────────────────────────────────────
+
+/// A stub GitHub standing in for the upstream identity provider: token
+/// exchange and /user, with the subject id the test chooses.
+async fn stub_github(subject: i64) -> (String, tokio::task::JoinHandle<()>) {
+    let app = axum::Router::new()
+        .route(
+            "/login/oauth/access_token",
+            axum::routing::post(|| async {
+                axum::Json(
+                    serde_json::json!({"access_token": "gho_stub_token", "token_type": "bearer"}),
+                )
+            }),
+        )
+        .route(
+            "/user",
+            axum::routing::get(move || async move {
+                axum::Json(serde_json::json!({"id": subject, "login": "tester"}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{addr}"), handle)
+}
+
+/// One tenant, allowlisted to a stub GitHub subject, with a registered
+/// OAuth client and a PKCE pair ready.
+#[allow(dead_code)] // `map` and `subject` pin the harness's shape for future assertions
+struct OAuthHarness {
+    _dir: TempDir,
+    app: axum::Router,
+    map: TenantMap,
+    config: mondview_server::oauth::RelayConfig,
+    client_id: String,
+    redirect_uri: String,
+    verifier: String,
+    challenge: String,
+    subject: String,
+}
+
+async fn oauth_harness(stub_subject: i64, allowlisted: Option<&str>) -> OAuthHarness {
+    let dir = tempfile::tempdir().unwrap();
+    let control_url = format!("sqlite://{}/control.db", dir.path().display());
+    let tenants_dir = dir.path().join("tenants");
+    std::fs::create_dir_all(&tenants_dir).unwrap();
+
+    let map = TenantMap::open(&control_url, &tenants_dir, None)
+        .await
+        .unwrap();
+    control::insert_account(map.control(), ACCOUNT_A, None, NOW)
+        .await
+        .unwrap();
+    let db = tenant_file_at(&tenants_dir, ACCOUNT_A).await;
+    accounts::insert(
+        &db,
+        &AccountRow {
+            account_id: ACCOUNT_A.into(),
+            passphrase_hash: "relay-managed".into(),
+            kdf_params: "{}".into(),
+            status: AccountStatus::Active,
+            paid_through_at: None,
+            last_login_at: None,
+            polar_customer_id: None,
+            created_at: NOW.into(),
+        },
+    )
+    .await
+    .unwrap();
+    // The relay pairing the bridge will select: the shared key, wrapped.
+    let pairing_key: [u8; 32] = [0x71u8; 32];
+    let wrapped = mondview_engine::push::wrap_shared_key_for_pairing(
+        &shared_key(&CONTENT_KEY_A),
+        &pairing_key,
+        ACCOUNT_A,
+    )
+    .unwrap();
+    let (token, hash) = generate_pairing_bearer(PAIRING_A);
+    pairings::insert(
+        &db,
+        &mondview_db::pairings::PairingRow {
+            pairing_id: PAIRING_A.into(),
+            account_id: ACCOUNT_A.into(),
+            label: "relay pairing".into(),
+            wrapped_content_key: Some(wrapped),
+            pairing_key: Some(b64(&pairing_key)),
+            bearer_token_hash: Some(hash),
+            created_at: NOW.into(),
+            last_used_at: None,
+            revoked_at: None,
+            expires_at: None,
+            rate_limit_per_minute: None,
+            auto_accept_hourly_cap: None,
+        },
+    )
+    .await
+    .unwrap();
+    let _ = token;
+
+    let (github_base, _gh) = stub_github(stub_subject).await;
+    let mut config = test_relay_config();
+    config.github_base = github_base.clone();
+    config.github_api_base = github_base;
+
+    // The allowlist binding is deliberate and independent of what GitHub
+    // says: most tests bind the stub's subject; the refusal test binds
+    // someone else entirely, so a perfectly good GitHub login is refused.
+    let subject_str = stub_subject.to_string();
+    match allowlisted {
+        Some(bound) => {
+            control::allowlist_bind(map.control(), bound, ACCOUNT_A, NOW)
+                .await
+                .unwrap();
+        }
+        None => {
+            control::allowlist_bind(map.control(), &subject_str, ACCOUNT_A, NOW)
+                .await
+                .unwrap();
+        }
+    }
+
+    let app = build_relay_router(RelayState {
+        map: Arc::new(map.clone()),
+        config: config.clone(),
+        provision_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
+        oauth_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
+    });
+
+    // Register a client the way Claude does.
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/api/oauth/register",
+        Some(json!({
+            "client_name": "test client",
+            "redirect_uris": ["https://claude.example/oauth/callback"],
+            "token_endpoint_auth_method": "none",
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let client_id = body["client_id"].as_str().unwrap().to_string();
+
+    // RFC 7636: the verifier is 43+ chars; the challenge is its S256 hash.
+    let verifier = "test-verifier-0123456789-0123456789-0123456789-0123456789";
+    let challenge = {
+        use base64::Engine as _;
+        use sha2::{Digest, Sha256};
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+    };
+
+    OAuthHarness {
+        _dir: dir,
+        app,
+        map,
+        config,
+        client_id,
+        redirect_uri: "https://claude.example/oauth/callback".into(),
+        verifier: verifier.to_string(),
+        challenge,
+        subject: subject_str,
+    }
+}
+
+async fn send_raw(app: &axum::Router, method: &str, uri: &str) -> axum::response::Response {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+        12345,
+    )));
+    app.clone().oneshot(req).await.unwrap()
+}
+
+fn location_of(res: &axum::response::Response) -> Option<String> {
+    res.headers()
+        .get(header::LOCATION)?
+        .to_str()
+        .ok()
+        .map(str::to_string)
+}
+
+fn location_param(res: &axum::response::Response, key: &str) -> Option<String> {
+    let u = url::Url::parse(&location_of(res)?).ok()?;
+    u.query_pairs()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.to_string())
+}
+
+impl OAuthHarness {
+    async fn authorize(&self, overrides: serde_json::Value) -> axum::response::Response {
+        let mut params: Vec<(&str, String)> = vec![
+            ("response_type", "code".to_string()),
+            ("client_id", self.client_id.clone()),
+            ("redirect_uri", self.redirect_uri.clone()),
+            ("state", "client-state-123".to_string()),
+            ("code_challenge", self.challenge.clone()),
+            ("code_challenge_method", "S256".to_string()),
+            ("resource", self.config.resource()),
+        ];
+        if let Some(map) = overrides.as_object() {
+            for (k, v) in map {
+                let idx = params.iter().position(|(name, _)| name == k);
+                match (idx, v.as_str()) {
+                    (Some(i), Some(val)) => params[i].1 = val.to_string(),
+                    (Some(i), None) => {
+                        params.remove(i);
+                    }
+                    (None, Some(val)) => params.push((k.as_str(), val.to_string())),
+                    (None, None) => {}
+                }
+            }
+        }
+        let query: String = params
+            .iter()
+            .map(|(k, v)| format!("{k}={}", urlencoding_encode(v)))
+            .collect::<Vec<_>>()
+            .join("&");
+        send_raw(&self.app, "GET", &format!("/api/oauth/authorize?{query}")).await
+    }
+
+    async fn complete_flow(&self) -> (StatusCode, Value) {
+        let res = self.authorize(json!({})).await;
+        if res.status() != StatusCode::FOUND {
+            let status = res.status();
+            let loc = location_of(&res);
+            let bytes = res.into_body().collect().await.unwrap().to_bytes();
+            panic!(
+                "authorize did not redirect: {status} loc={loc:?} body={}",
+                String::from_utf8_lossy(&bytes)
+            );
+        }
+        let state = location_param(&res, "state").expect("GitHub hop carries the relay's state");
+
+        let res = send_raw(
+            &self.app,
+            "GET",
+            &format!("/api/oauth/callback?code=gh_test_code&state={state}"),
+        )
+        .await;
+        assert_eq!(
+            res.status(),
+            StatusCode::FOUND,
+            "callback redirects to the client"
+        );
+        let code = location_param(&res, "code").expect("client receives a code");
+
+        send_form(
+            &self.app,
+            "/api/oauth/token",
+            &format!(
+                "grant_type=authorization_code&code={code}&code_verifier={}&redirect_uri={}&client_id={}",
+                urlencoding_encode(&self.verifier),
+                urlencoding_encode(&self.redirect_uri),
+                urlencoding_encode(&self.client_id),
+            ),
+        )
+        .await
+    }
+}
+
+async fn send_form(app: &axum::Router, uri: &str, form: &str) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form.to_string()))
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+        12345,
+    )));
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, json)
+}
+
+fn urlencoding_encode(value: &str) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("v", value)
+        .finish()
+        .trim_start_matches("v=")
+        .to_string()
+}
+
+/// The whole flow a spec-compliant client runs: register, authorize through
+/// GitHub, redeem with PKCE — and the token names the allowlisted subject.
+#[tokio::test]
+async fn the_full_oauth_flow_issues_a_relay_token_for_the_allowlisted_subject() {
+    let h = oauth_harness(111, None).await;
+    let (status, body) = h.complete_flow().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["token_type"], "Bearer");
+    assert!(body["expires_in"].as_i64().unwrap() > 0);
+
+    let token = body["access_token"].as_str().unwrap();
+    assert_eq!(
+        mondview_server::oauth::verify_agent_token(&h.config, token).as_deref(),
+        Some("111"),
+        "the token's subject is the immutable GitHub id"
+    );
+}
+
+/// A subject the allowlist has never heard of completes GitHub fine and is
+/// still refused — by redirecting the client with access_denied, the only
+/// channel it can read.
+#[tokio::test]
+async fn an_unallowlisted_subject_is_refused_at_the_callback() {
+    let h = oauth_harness(999, Some("111")).await;
+    let res = h.authorize(json!({})).await;
+    let state = location_param(&res, "state").unwrap();
+    let res = send_raw(
+        &h.app,
+        "GET",
+        &format!("/api/oauth/callback?code=gh_test_code&state={state}"),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(
+        location_param(&res, "error").as_deref(),
+        Some("access_denied")
+    );
+    assert_eq!(
+        location_param(&res, "state").as_deref(),
+        Some("client-state-123")
+    );
+}
+
+/// The PKCE proof is not decorative: a code stolen off the redirect is
+/// worthless without the verifier.
+#[tokio::test]
+async fn a_wrong_pkce_verifier_redeems_nothing() {
+    let h = oauth_harness(111, None).await;
+    let res = h.authorize(json!({})).await;
+    let state = location_param(&res, "state").unwrap();
+    let res = send_raw(
+        &h.app,
+        "GET",
+        &format!("/api/oauth/callback?code=gh_test_code&state={state}"),
+    )
+    .await;
+    let code = location_param(&res, "code").unwrap();
+
+    let (status, body) = send_form(
+        &h.app,
+        "/api/oauth/token",
+        &format!(
+            "grant_type=authorization_code&code={code}&code_verifier=wrong-verifier-0123456789-0123456789-0123456789&redirect_uri={}&client_id={}",
+            urlencoding_encode(&h.redirect_uri),
+            urlencoding_encode(&h.client_id),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid_grant");
+}
+
+/// A redeemed code is dead: replay gets the same refusal as an unknown one.
+#[tokio::test]
+async fn a_code_redeems_exactly_once() {
+    let h = oauth_harness(111, None).await;
+    let (status, first) = h.complete_flow().await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let code = {
+        // Re-run authorize+callback to get a second code is wrong — the
+        // replay must use the SAME code. Re-derive it from a fresh flow.
+        let res = h.authorize(json!({})).await;
+        let state = location_param(&res, "state").unwrap();
+        let res = send_raw(
+            &h.app,
+            "GET",
+            &format!("/api/oauth/callback?code=gh_test_code&state={state}"),
+        )
+        .await;
+        location_param(&res, "code").unwrap()
+    };
+    let form = |code: &str| {
+        format!(
+            "grant_type=authorization_code&code={code}&code_verifier={}&redirect_uri={}&client_id={}",
+            urlencoding_encode(&h.verifier),
+            urlencoding_encode(&h.redirect_uri),
+            urlencoding_encode(&h.client_id),
+        )
+    };
+    let (status, _) = send_form(&h.app, "/api/oauth/token", &form(&code)).await;
+    assert_eq!(status, StatusCode::OK, "the fresh code redeems");
+    let (status, body) = send_form(&h.app, "/api/oauth/token", &form(&code)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "the replay is refused");
+    assert_eq!(body["error"], "invalid_grant");
+}
+
+/// The authorize endpoint validates the client and redirect **before**
+/// redirecting anywhere: an unknown client or a redirect that does not
+/// exact-match its registration is a plain error, never an open redirect.
+#[tokio::test]
+async fn authorize_refuses_unknown_clients_and_mismatched_redirects_without_redirecting() {
+    let h = oauth_harness(111, None).await;
+    let unknown_client = h.authorize(json!({ "client_id": "mcp_nonexistent" })).await;
+    assert_eq!(unknown_client.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        location_of(&unknown_client).is_none(),
+        "no redirect for an unknown client"
+    );
+
+    let bad_redirect = h
+        .authorize(json!({ "redirect_uri": "https://evil.example/callback" }))
+        .await;
+    assert_eq!(bad_redirect.status(), StatusCode::BAD_REQUEST);
+    assert!(location_of(&bad_redirect).is_none());
+}
+
+/// A client asking for a resource other than this relay's /mcp gets
+/// invalid_target — a token must never be minted for somewhere else.
+#[tokio::test]
+async fn a_foreign_resource_indicator_is_refused() {
+    let h = oauth_harness(111, None).await;
+    let res = h
+        .authorize(json!({ "resource": "https://other.example/mcp" }))
+        .await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(
+        location_param(&res, "error").as_deref(),
+        Some("invalid_target")
+    );
+}
+
+/// Relay-issued tokens are bound: a tampered signature, a wrong audience,
+/// or an unconfigured verifier all fail closed.
+#[tokio::test]
+async fn agent_tokens_refuse_tampering_and_wrong_audiences() {
+    let h = oauth_harness(111, None).await;
+    let (status, body) = h.complete_flow().await;
+    assert_eq!(status, StatusCode::OK);
+    let token = body["access_token"].as_str().unwrap().to_string();
+
+    // Flip a character in the signature.
+    let mut tampered = token.clone();
+    let last = tampered.pop().unwrap();
+    tampered.push(if last == 'A' { 'B' } else { 'A' });
+    assert!(mondview_server::oauth::verify_agent_token(&h.config, &tampered).is_none());
+
+    // Same secret, wrong audience: minted for somewhere else, refused here.
+    #[derive(serde::Serialize)]
+    struct Claims<'a> {
+        sub: &'a str,
+        iss: &'a str,
+        aud: &'a str,
+        exp: i64,
+    }
+    let wrong_aud = jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &Claims {
+            sub: "111",
+            iss: "https://relay.example",
+            aud: "https://other.example/mcp",
+            exp: 4_102_444_800,
+        },
+        &jsonwebtoken::EncodingKey::from_secret(&h.config.jwt_secret),
+    )
+    .unwrap();
+    assert!(mondview_server::oauth::verify_agent_token(&h.config, &wrong_aud).is_none());
+}

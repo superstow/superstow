@@ -20,11 +20,14 @@
 
 use std::sync::Arc;
 
+use base64::Engine as _;
+
 use axum::extract::{ConnectInfo, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::rate_limit::IpRateLimiter;
@@ -249,4 +252,479 @@ pub(crate) fn oauth_error(status: StatusCode, code: &str, message: &str) -> Resp
         Json(serde_json::json!({ "error": code, "error_description": message })),
     )
         .into_response()
+}
+
+// ── authorization code flow ──────────────────────────────────────────────────
+
+use axum::extract::Query;
+use axum::http::header;
+use serde::Serialize;
+
+#[derive(Debug, Deserialize)]
+pub struct AuthorizeQuery {
+    pub response_type: Option<String>,
+    pub client_id: Option<String>,
+    pub redirect_uri: Option<String>,
+    pub state: Option<String>,
+    pub code_challenge: Option<String>,
+    pub code_challenge_method: Option<String>,
+    pub resource: Option<String>,
+}
+
+/// The authorize endpoint. Client and redirect are validated **before** any
+/// redirect happens — an unknown client or a mismatched redirect gets a
+/// plain error page, never a redirect to an unvalidated URI. Everything
+/// after that is answered by redirecting to the client with an `error`
+/// parameter, because that is the only channel it can read.
+pub async fn authorize(
+    State(relay): State<RelayState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    Query(q): Query<AuthorizeQuery>,
+) -> Response {
+    if !relay.oauth_limiter.check(addr.ip()) {
+        return oauth_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "slow_down",
+            "too many requests",
+        );
+    }
+    if !relay.config.oauth_configured() {
+        return oauth_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            "OAuth is not configured on this relay",
+        );
+    }
+
+    let Some(client_id) = q.client_id.as_deref() else {
+        return oauth_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "client_id is required",
+        );
+    };
+    let Ok(client) = mondview_db::control::get_oauth_client(relay.map.control(), client_id).await
+    else {
+        return oauth_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            "lookup failed",
+        );
+    };
+    let Some(client) = client else {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request", "unknown client");
+    };
+    let registered: Vec<String> = serde_json::from_str(&client.redirect_uris).unwrap_or_default();
+    let Some(redirect_uri) = q.redirect_uri.as_deref() else {
+        return oauth_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "redirect_uri is required",
+        );
+    };
+    if !registered.iter().any(|r| r == redirect_uri) {
+        return oauth_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "redirect_uri does not match the registration exactly",
+        );
+    }
+    let redirect_with = |error: &str| {
+        let mut location = url::Url::parse(redirect_uri).expect("registered redirect is a URL");
+        {
+            let mut pairs = location.query_pairs_mut();
+            pairs.append_pair("error", error);
+            if let Some(state) = q.state.as_deref() {
+                pairs.append_pair("state", state);
+            }
+        }
+        redirect(location.to_string())
+    };
+
+    if q.response_type.as_deref() != Some("code") {
+        return redirect_with("unsupported_response_type");
+    }
+    // PKCE S256 is mandatory: every registered client is public, so a code
+    // intercepted on the redirect is worthless without the verifier.
+    if q.code_challenge_method.as_deref() != Some("S256")
+        || q.code_challenge.as_deref().is_none_or(|c| c.is_empty())
+    {
+        return redirect_with("invalid_request");
+    }
+    // RFC 8707: an explicitly requested resource that is not this relay's
+    // /mcp must not yield a token minted for something else.
+    if q.resource
+        .as_deref()
+        .is_some_and(|r| r != relay.config.resource())
+    {
+        return redirect_with("invalid_target");
+    }
+
+    let pending = mondview_db::control::OAuthPendingRow {
+        state: mondview_core::new_oauth_state(),
+        client_id: client_id.to_string(),
+        redirect_uri: redirect_uri.to_string(),
+        client_state: q.state.clone().unwrap_or_default(),
+        code_challenge: q.code_challenge.clone().expect("checked above"),
+        code_challenge_method: "S256".into(),
+        created_at: now_rfc3339(),
+    };
+    if let Err(e) = mondview_db::control::insert_oauth_pending(relay.map.control(), &pending).await
+    {
+        tracing_or_log(&e);
+        return redirect_with("server_error");
+    }
+
+    let location = format!(
+        "{}/login/oauth/authorize?client_id={}&redirect_uri={}&state={}&scope=read:user",
+        relay.config.github_base.trim_end_matches('/'),
+        urlencoding(&relay.config.github_client_id),
+        urlencoding(&format!("{}/api/oauth/callback", relay.config.issuer())),
+        urlencoding(&pending.state),
+    );
+    redirect(location)
+}
+
+fn urlencoding(value: &str) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("v", value)
+        .finish()
+        .trim_start_matches("v=")
+        .to_string()
+}
+
+fn redirect(location: String) -> Response {
+    (StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CallbackQuery {
+    pub code: Option<String>,
+    pub state: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubTokenResponse {
+    access_token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubUser {
+    id: i64,
+}
+
+/// GitHub returns here. Consume the pending authorization, swap the code for
+/// a GitHub token, resolve the subject, allowlist it, and send the client a
+/// relay code. GitHub's own failures and refusals all land as an
+/// `error=access_denied`-style redirect to the client — the client is the
+/// only one that can show the user anything.
+pub async fn callback(
+    State(relay): State<RelayState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    Query(q): Query<CallbackQuery>,
+) -> Response {
+    if !relay.oauth_limiter.check(addr.ip()) {
+        return oauth_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "slow_down",
+            "too many requests",
+        );
+    }
+    if !relay.config.oauth_configured() {
+        return oauth_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            "OAuth is not configured on this relay",
+        );
+    }
+    let Some(state) = q.state.as_deref() else {
+        return oauth_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "state is required",
+        );
+    };
+    let now = now_rfc3339();
+    // Consumed on read: an unknown, expired, or replayed state is the same
+    // refusal, and none of them may redirect anywhere.
+    let Some(pending) = mondview_db::control::take_oauth_pending(relay.map.control(), state, &now)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return oauth_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "unknown, expired, or already-used authorization",
+        );
+    };
+    let redirect_with = |error: &str| {
+        let mut location = url::Url::parse(&pending.redirect_uri).expect("registered redirect");
+        {
+            let mut pairs = location.query_pairs_mut();
+            pairs.append_pair("error", error);
+            if !pending.client_state.is_empty() {
+                pairs.append_pair("state", &pending.client_state);
+            }
+        }
+        redirect(location.to_string())
+    };
+
+    let Some(github_code) = q.code.as_deref() else {
+        return redirect_with(q.error.as_deref().unwrap_or("access_denied"));
+    };
+
+    let http = reqwest::Client::new();
+    let token: GitHubTokenResponse = match http
+        .post(format!(
+            "{}/login/oauth/access_token",
+            relay.config.github_api_base.trim_end_matches('/')
+        ))
+        .header(header::ACCEPT, "application/json")
+        .json(&serde_json::json!({
+            "client_id": relay.config.github_client_id,
+            "client_secret": relay.config.github_client_secret,
+            "code": github_code,
+            "redirect_uri": format!("{}/api/oauth/callback", relay.config.issuer()),
+        }))
+        .send()
+        .await
+    {
+        Ok(res) => match res.json().await {
+            Ok(token) => token,
+            Err(_) => return redirect_with("server_error"),
+        },
+        Err(_) => return redirect_with("server_error"),
+    };
+    let Some(github_token) = token.access_token else {
+        return redirect_with("access_denied");
+    };
+
+    let user: GitHubUser = match http
+        .get(format!(
+            "{}/user",
+            relay.config.github_api_base.trim_end_matches('/')
+        ))
+        .header(header::ACCEPT, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {github_token}"))
+        .send()
+        .await
+    {
+        Ok(res) if res.status().is_success() => match res.json().await {
+            Ok(user) => user,
+            Err(_) => return redirect_with("server_error"),
+        },
+        _ => return redirect_with("server_error"),
+    };
+    // The immutable numeric id — never the login, never an email.
+    let subject = user.id.to_string();
+
+    match mondview_db::control::allowlist_account(relay.map.control(), &subject).await {
+        Ok(Some(account_id)) => {
+            let code = mondview_core::new_oauth_code();
+            let expires_at = time::OffsetDateTime::now_utc()
+                .checked_add(time::Duration::minutes(10))
+                .unwrap_or_else(time::OffsetDateTime::now_utc)
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap_or_default();
+            let row = mondview_db::control::OAuthCodeRow {
+                code_hash: sha256_hex(&code),
+                client_id: pending.client_id.clone(),
+                redirect_uri: pending.redirect_uri.clone(),
+                subject: subject.clone(),
+                account_id,
+                code_challenge: pending.code_challenge.clone(),
+                code_challenge_method: "S256".into(),
+                created_at: now.clone(),
+                expires_at,
+                used_at: None,
+            };
+            if let Err(e) = mondview_db::control::insert_oauth_code(relay.map.control(), &row).await
+            {
+                tracing_or_log(&e);
+                return redirect_with("server_error");
+            }
+            let _ = mondview_db::control::touch_oauth_client(
+                relay.map.control(),
+                &pending.client_id,
+                &now,
+            )
+            .await;
+            let mut location = url::Url::parse(&pending.redirect_uri).expect("registered redirect");
+            {
+                let mut pairs = location.query_pairs_mut();
+                pairs.append_pair("code", &code);
+                if !pending.client_state.is_empty() {
+                    pairs.append_pair("state", &pending.client_state);
+                }
+            }
+            redirect(location.to_string())
+        }
+        Ok(None) => {
+            eprintln!("oauth: GitHub subject {subject} is not allowlisted; refusing");
+            redirect_with("access_denied")
+        }
+        Err(e) => {
+            tracing_or_log(&e);
+            redirect_with("server_error")
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TokenRequest {
+    pub grant_type: Option<String>,
+    pub code: Option<String>,
+    pub code_verifier: Option<String>,
+    pub redirect_uri: Option<String>,
+    pub client_id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct AgentTokenClaims {
+    sub: String,
+    iss: String,
+    aud: String,
+    iat: i64,
+    exp: i64,
+    jti: String,
+}
+
+/// Verify a relay-issued agent token, returning its subject. Signature,
+/// expiry, issuer and audience are all checked; the caller resolves the
+/// subject through the allowlist per request.
+pub fn verify_agent_token(config: &RelayConfig, token: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Claims {
+        sub: String,
+    }
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+    validation.set_audience(&[config.resource()]);
+    validation.set_issuer(&[config.issuer()]);
+    validation.leeway = 30;
+    let key = jsonwebtoken::DecodingKey::from_secret(&config.jwt_secret);
+    let data = jsonwebtoken::decode::<Claims>(token, &key, &validation).ok()?;
+    Some(data.claims.sub)
+}
+
+/// The token endpoint: redeem the code once, prove possession of the PKCE
+/// verifier, and mint a relay token for the code's subject.
+pub async fn token(
+    State(relay): State<RelayState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    axum::Form(form): axum::Form<TokenRequest>,
+) -> Response {
+    if !relay.oauth_limiter.check(addr.ip()) {
+        return oauth_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "slow_down",
+            "too many requests",
+        );
+    }
+    if !relay.config.oauth_configured() {
+        return oauth_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            "OAuth is not configured on this relay",
+        );
+    }
+    if form.grant_type.as_deref() != Some("authorization_code") {
+        return oauth_error(
+            StatusCode::BAD_REQUEST,
+            "unsupported_grant_type",
+            "only authorization_code is supported",
+        );
+    }
+    let (Some(code), Some(verifier), Some(redirect_uri), Some(client_id)) = (
+        form.code.as_deref(),
+        form.code_verifier.as_deref(),
+        form.redirect_uri.as_deref(),
+        form.client_id.as_deref(),
+    ) else {
+        return oauth_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "missing parameters",
+        );
+    };
+
+    let now = now_rfc3339();
+    let redeemed =
+        match mondview_db::control::redeem_oauth_code(relay.map.control(), &sha256_hex(code), &now)
+            .await
+        {
+            Ok(row) => row,
+            Err(e) => {
+                tracing_or_log(&e);
+                return oauth_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "server_error",
+                    "redeem failed",
+                );
+            }
+        };
+    let Some(row) = redeemed else {
+        return oauth_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+            "unknown, expired, or already-used code",
+        );
+    };
+    if row.client_id != client_id || row.redirect_uri != redirect_uri {
+        return oauth_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+            "client or redirect mismatch",
+        );
+    }
+    if row.code_challenge_method != "S256" || pkce_s256(verifier) != row.code_challenge {
+        return oauth_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+            "PKCE verification failed",
+        );
+    }
+
+    let now_unix = now_unix();
+    let claims = AgentTokenClaims {
+        sub: row.subject,
+        iss: relay.config.issuer(),
+        aud: relay.config.resource(),
+        iat: now_unix,
+        exp: now_unix + relay.config.token_ttl_days * 86_400,
+        jti: mondview_core::new_oauth_state(),
+    };
+    let token = match jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(&relay.config.jwt_secret),
+    ) {
+        Ok(token) => token,
+        Err(_) => {
+            return oauth_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                "mint failed",
+            )
+        }
+    };
+    let _ = mondview_db::control::touch_oauth_client(relay.map.control(), client_id, &now).await;
+
+    Json(serde_json::json!({
+        "access_token": token,
+        "token_type": "Bearer",
+        "expires_in": relay.config.token_ttl_days * 86_400,
+    }))
+    .into_response()
+}
+
+fn sha256_hex(value: &str) -> String {
+    use sha2::Digest;
+    hex::encode(Sha256::digest(value.as_bytes()))
+}
+
+/// PKCE S256: BASE64URL(SHA256(verifier)), unpadded, per RFC 7636.
+pub(crate) fn pkce_s256(verifier: &str) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }

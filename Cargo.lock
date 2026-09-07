@@ -3203,6 +3203,7 @@ dependencies = [
  "mondview-engine",
  "mondview-mcp",
  "mondview-sync",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2",
