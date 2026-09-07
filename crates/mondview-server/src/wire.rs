@@ -310,6 +310,9 @@ pub struct Proposal {
     pub summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Snapshot the agent had read. Absent on a new-note proposal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_snapshot_id: Option<String>,
 }
 
 /* ─────────────────────── Folder settings ─────────────────────── */

@@ -47,6 +47,7 @@ fn proposal_from_row(row: &ProposalRow) -> Proposal {
         prompt_hint: row.prompt_hint.clone(),
         summary: row.summary.clone(),
         session_id: row.session_id.clone(),
+        base_snapshot_id: row.base_snapshot_id.clone(),
     }
 }
 

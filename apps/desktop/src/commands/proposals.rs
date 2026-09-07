@@ -485,6 +485,8 @@ pub async fn seed_proposal(
                 prompt_hint: Some("seeded for local review testing".into()),
                 summary: None,
                 session_id: None,
+                base_snapshot_id: None,
+                sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
             },
         )
         .await?;
@@ -597,6 +599,8 @@ mod tests {
             prompt_hint: None,
             summary: None,
             session_id: None,
+            base_snapshot_id: None,
+            sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
         };
         engine.create_proposal(account, &row).await.unwrap();
         proposal_id
@@ -652,6 +656,8 @@ mod tests {
             prompt_hint: None,
             summary: None,
             session_id: None,
+            base_snapshot_id: None,
+            sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
         };
         let value = serde_json::to_value(ProposalWire::from(&row)).unwrap();
         let mut keys: Vec<&str> = value

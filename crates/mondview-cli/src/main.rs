@@ -438,6 +438,8 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
                 prompt_hint: None,
                 summary: None,
                 session_id: None,
+                base_snapshot_id: None,
+                sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
             },
         )
         .await?;

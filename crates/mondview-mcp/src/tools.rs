@@ -798,8 +798,10 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
         .unwrap_or(Value::Null);
 
     // If a target_note_id is given, verify the note exists and belongs to this
-    // account, and capture its (plaintext) path for the trust check.
+    // account, capture its path for the trust check, and remember the snapshot
+    // the agent was reading so a later review can say when that copy is stale.
     let mut target_path: Option<String> = None;
+    let mut base_snapshot_id: Option<String> = None;
     if let Some(ref nid) = target_note_id {
         let note = engine
             .get_note(account_id, nid)
@@ -807,7 +809,16 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
             .map_err(|_| (-32000, "database error".to_string()))?
             .ok_or((-32602i32, "target_note_id not found".to_string()))?;
         target_path = note.path;
+        base_snapshot_id = engine
+            .get_head_snapshot(account_id, nid)
+            .await
+            .map_err(db_err)?
+            .map(|s| s.snapshot_id);
     }
+    let sealed_under = match payloads {
+        crate::PayloadMode::Sealed => mondview_db::proposals::SEALED_UNDER_SHARED,
+        crate::PayloadMode::Plaintext => mondview_db::proposals::SEALED_UNDER_CONTENT,
+    };
 
     let proposal_id = mondview_core::new_proposal_id();
     let now_dt = OffsetDateTime::now_utc();
@@ -871,6 +882,8 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
             body,
             &body_ciphertext,
             &now,
+            base_snapshot_id.as_deref(),
+            sealed_under,
         )
         .await;
     }
@@ -898,6 +911,8 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
         prompt_hint: prov.prompt_hint.clone(),
         summary: prov.summary.clone(),
         session_id: prov.session_id.clone(),
+        base_snapshot_id,
+        sealed_under: sealed_under.into(),
     };
 
     engine
@@ -1222,6 +1237,8 @@ async fn auto_accept_proposal(
     body: &str,
     proposal_body_ciphertext: &str,
     now: &str,
+    base_snapshot_id: Option<&str>,
+    sealed_under: &str,
 ) -> Result<Value, (i32, String)> {
     // Materialise what the engine will persist. On the relay the SAME plaintext
     // is re-sealed under the committed AD (a fresh snapshot for a new note,
@@ -1374,6 +1391,8 @@ async fn auto_accept_proposal(
         prompt_hint: prov.prompt_hint.clone(),
         summary: prov.summary.clone(),
         session_id: prov.session_id.clone(),
+        base_snapshot_id: base_snapshot_id.map(str::to_string),
+        sealed_under: sealed_under.to_string(),
     };
     // Persist the materialisation + the accepted proposal + both events in one
     // transaction. MCP's minted ids are used verbatim (they bind the sealed AD).
@@ -1957,5 +1976,73 @@ mod propose_tests {
         let res = propose_note(&ctx(&agent, &key), &args).await.unwrap();
         // No type proposed for an edit → no server verdict.
         assert!(response_text(&res)["schema_status"].is_null());
+    }
+
+    #[tokio::test]
+    async fn edit_proposal_records_the_snapshot_it_was_written_against() {
+        let (engine, db, key) = harness().await;
+        let agent = engine.as_agent("ACRN-T");
+        share(&db, "work").await;
+        mondview_db::notes::insert(
+            &db,
+            &mondview_db::notes::NoteRow {
+                note_id: "note-edit-base".into(),
+                account_id: "ACRN-T".into(),
+                note_type: NoteType::new("capture"),
+                path: Some("work/plan".into()),
+                frontmatter: "{}".into(),
+                structure: None,
+                created_at: "2026-01-01T00:00:00Z".into(),
+                updated_at: "2026-01-01T00:00:00Z".into(),
+                deleted_at: None,
+                origin_pairing_id: None,
+                origin_model: None,
+                origin_prompt_hint: None,
+                origin_session_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        mondview_db::snapshots::insert(
+            &db,
+            &mondview_db::snapshots::SnapshotRow {
+                snapshot_id: "snap_monday".into(),
+                note_id: "note-edit-base".into(),
+                payload: "the monday body".into(),
+                nonce: String::new(),
+                associated_data: String::new(),
+                op_count: 0,
+                created_at: "2026-01-01T00:00:00Z".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let args = json!({ "target_note_id": "note-edit-base", "body": "tuesday edit" });
+        let res = propose_note(&ctx(&agent, &key), &args).await.unwrap();
+        let pid = res["proposal_id"].as_str().unwrap();
+        let row = mondview_db::proposals::get_by_id(&db, pid, "ACRN-T")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.base_snapshot_id.as_deref(), Some("snap_monday"));
+        assert_eq!(
+            row.sealed_under,
+            mondview_db::proposals::SEALED_UNDER_SHARED
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_note_proposal_has_no_base_snapshot() {
+        let (engine, db, key) = harness().await;
+        let agent = engine.as_agent("ACRN-T");
+        let args = json!({ "body": "a thought", "type": "capture" });
+        let res = propose_note(&ctx(&agent, &key), &args).await.unwrap();
+        let pid = res["proposal_id"].as_str().unwrap();
+        let row = mondview_db::proposals::get_by_id(&db, pid, "ACRN-T")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(row.base_snapshot_id.is_none());
     }
 }

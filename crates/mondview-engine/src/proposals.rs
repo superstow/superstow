@@ -693,6 +693,8 @@ mod tests {
                 prompt_hint: None,
                 summary: None,
                 session_id: None,
+                base_snapshot_id: None,
+                sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
             },
         )
         .await
@@ -744,6 +746,8 @@ mod tests {
             prompt_hint: None,
             summary: None,
             session_id: None,
+            base_snapshot_id: None,
+            sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
         };
 
         let err = engine.create_proposal(ACCOUNT, &row).await.unwrap_err();

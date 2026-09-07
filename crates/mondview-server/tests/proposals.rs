@@ -145,6 +145,8 @@ impl TestApp {
                 prompt_hint: None,
                 summary: None,
                 session_id: None,
+                base_snapshot_id: None,
+                sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
             },
         )
         .await
@@ -387,6 +389,8 @@ async fn accept_proposal_conflict_409() {
             prompt_hint: None,
             summary: None,
             session_id: None,
+            base_snapshot_id: None,
+            sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
         },
     )
     .await
@@ -446,6 +450,8 @@ async fn accept_with_edited_ops_inserts_ops() {
             prompt_hint: Some("tighten the intro".to_string()),
             summary: None,
             session_id: Some("run-7f3a".to_string()),
+            base_snapshot_id: None,
+            sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
         },
     )
     .await
@@ -528,6 +534,8 @@ async fn accept_rejects_oversized_materialized_snapshot() {
             prompt_hint: None,
             summary: None,
             session_id: None,
+            base_snapshot_id: None,
+            sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
         },
     )
     .await
@@ -936,6 +944,8 @@ async fn stale_read_hint_when_note_updated() {
             prompt_hint: None,
             summary: None,
             session_id: None,
+            base_snapshot_id: None,
+            sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
         },
     )
     .await
@@ -1064,6 +1074,8 @@ async fn stored_hints_are_merged_and_the_stale_hint_appended_last() {
             prompt_hint: None,
             summary: None,
             session_id: None,
+            base_snapshot_id: None,
+            sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
         },
     )
     .await

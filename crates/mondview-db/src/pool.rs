@@ -203,6 +203,10 @@ mod migration_immutability {
                 "018_snapshot_payload_column.sql",
                 "7e979d544f9e6899543948a441ef6e7777267546e7f15cf50e0280287119114e",
             ),
+            (
+                "019_proposal_base_and_seal.sql",
+                "1535f32070f4051139e4f2f2281736df2935135445398045451a0d8b8c78543c",
+            ),
         ])
     }
 

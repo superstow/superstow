@@ -44,7 +44,19 @@ pub struct ProposalRow {
     /// Opaque, agent-minted id for the run that produced this proposal. Carried
     /// so the reviewed-accept path can stamp it onto the accepting op.
     pub session_id: Option<String>,
+    /// The snapshot the agent had read when it wrote this. `None` for a
+    /// new-note proposal (there is no base) and for rows minted before the
+    /// column existed.
+    pub base_snapshot_id: Option<String>,
+    /// Which key `body_ciphertext` opens under. `"content"` on the local
+    /// loopback; `"shared"` for a body that arrived from a relay.
+    pub sealed_under: String,
 }
+
+/// Loopback proposals, and every row that predates the column.
+pub const SEALED_UNDER_CONTENT: &str = "content";
+/// Bodies sealed under the derived shared key, i.e. ones a relay held.
+pub const SEALED_UNDER_SHARED: &str = "shared";
 
 pub async fn insert(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
@@ -55,8 +67,9 @@ pub async fn insert(
          (proposal_id, account_id, target_note_id, pairing_id, body_ciphertext, \
           nonce, associated_data, status, resolution_reason_ciphertext, \
           created_at, resolved_at, auto_accepted, note_type, frontmatter_json, \
-          schema_status, issues_json, model, prompt_hint, summary, session_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          schema_status, issues_json, model, prompt_hint, summary, session_id, \
+          base_snapshot_id, sealed_under) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.proposal_id)
     .bind(&row.account_id)
@@ -78,6 +91,8 @@ pub async fn insert(
     .bind(&row.prompt_hint)
     .bind(&row.summary)
     .bind(&row.session_id)
+    .bind(&row.base_snapshot_id)
+    .bind(&row.sealed_under)
     .execute(executor)
     .await?;
     Ok(())
@@ -218,6 +233,8 @@ mod tests {
             prompt_hint: None,
             summary: None,
             session_id: None,
+            base_snapshot_id: None,
+            sealed_under: SEALED_UNDER_CONTENT.into(),
         }
     }
 
@@ -243,6 +260,24 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(got.status, ProposalStatus::Pending);
+        assert_eq!(got.sealed_under, SEALED_UNDER_CONTENT);
+        assert!(got.base_snapshot_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn round_trips_base_snapshot_and_sealed_under() {
+        let pool = setup_with_pairing().await;
+        let mut row = proposal_sample("prop_base", "ACRN-PROP", "pair_p", ProposalStatus::Pending);
+        row.target_note_id = Some("note_target".into());
+        row.base_snapshot_id = Some("snap_monday".into());
+        row.sealed_under = SEALED_UNDER_SHARED.into();
+        insert(&pool, &row).await.unwrap();
+        let got = get_by_id(&pool, "prop_base", "ACRN-PROP")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.base_snapshot_id.as_deref(), Some("snap_monday"));
+        assert_eq!(got.sealed_under, SEALED_UNDER_SHARED);
     }
 
     #[tokio::test]
