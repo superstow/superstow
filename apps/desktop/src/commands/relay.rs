@@ -764,55 +764,65 @@ mod tests {
             let proposals_state = proposals.clone();
             let revoked_state = revoked.clone();
 
-            let app = axum::Router::new()
-                .route(
-                    "/push",
-                    axum::routing::post(move |body: axum::Json<serde_json::Value>| async move {
-                        pushed_state.lock().unwrap().push(body.0);
-                        axum::Json(serde_json::json!({
-                            "outcome": "applied", "as_of": "2026-09-07T00:00:00Z",
-                            "digest": "x", "notes": 1,
-                        }))
-                    }),
-                )
-                .route(
-                    "/pull",
-                    axum::routing::get(move || {
-                        let proposals_state = proposals_state.clone();
-                        async move {
-                            let proposals = proposals_state.lock().unwrap().clone();
-                            axum::Json(serde_json::json!({ "proposals": proposals }))
-                        }
-                    }),
-                )
-                .route(
-                    "/ack",
-                    axum::routing::post(move |body: axum::Json<serde_json::Value>| async move {
-                        let ids: Vec<String> = body
-                            .0
-                            .get("ids")
-                            .and_then(|v| v.as_array())
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|v| v.as_str().map(str::to_string))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let n = ids.len() as u64;
-                        acked_state.lock().unwrap().extend(ids);
-                        axum::Json(serde_json::json!({ "deleted": n }))
-                    }),
-                )
-                .route(
-                    "/revoke",
-                    axum::routing::post(move || {
-                        let revoked_state = revoked_state.clone();
-                        async move {
-                            revoked_state.lock().unwrap().push(());
-                            axum::Json(serde_json::json!({ "revoked": true }))
-                        }
-                    }),
-                );
+            // Same topology as the real relay: the sync routes live under
+            // /api/v1/relay, and the stub's url stays the bare origin, so a
+            // stub that answers at the wrong path can never pass.
+            let app = axum::Router::new().nest(
+                "/api/v1/relay",
+                axum::Router::new()
+                    .route(
+                        "/push",
+                        axum::routing::post(
+                            move |body: axum::Json<serde_json::Value>| async move {
+                                pushed_state.lock().unwrap().push(body.0);
+                                axum::Json(serde_json::json!({
+                                    "outcome": "applied", "as_of": "2026-09-07T00:00:00Z",
+                                    "digest": "x", "notes": 1,
+                                }))
+                            },
+                        ),
+                    )
+                    .route(
+                        "/pull",
+                        axum::routing::get(move || {
+                            let proposals_state = proposals_state.clone();
+                            async move {
+                                let proposals = proposals_state.lock().unwrap().clone();
+                                axum::Json(serde_json::json!({ "proposals": proposals }))
+                            }
+                        }),
+                    )
+                    .route(
+                        "/ack",
+                        axum::routing::post(
+                            move |body: axum::Json<serde_json::Value>| async move {
+                                let ids: Vec<String> = body
+                                    .0
+                                    .get("ids")
+                                    .and_then(|v| v.as_array())
+                                    .map(|a| {
+                                        a.iter()
+                                            .filter_map(|v| v.as_str().map(str::to_string))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                let n = ids.len() as u64;
+                                acked_state.lock().unwrap().extend(ids);
+                                axum::Json(serde_json::json!({ "deleted": n }))
+                            },
+                        ),
+                    )
+                    .route(
+                        "/revoke",
+                        axum::routing::post(move || {
+                            let revoked_state = revoked_state.clone();
+                            async move {
+                                revoked_state.lock().unwrap().push(());
+                                axum::Json(serde_json::json!({ "revoked": true }))
+                            }
+                        }),
+                    ),
+            );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let handle = tokio::spawn(async move {

@@ -38,7 +38,12 @@ impl RelayClient {
     }
 
     fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.base)
+        // `base` is the relay's origin as the user typed it into the card --
+        // e.g. https://relay.example.com -- not a scoped path. The client
+        // scopes itself, the same convention the one-shot provision call
+        // already follows, so a stored connection survives a relay whose
+        // route prefix changes.
+        format!("{}/api/v1/relay{path}", self.base)
     }
 
     /// Push the sealed shared set. Computes the digest here so a caller cannot
