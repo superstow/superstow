@@ -1,6 +1,6 @@
 # mondview
 
-A calm, encrypted memory layer for working with AI.
+A thoughtful, encrypted memory layer for working with AI.
 
 mondview is a vault that agents read from and propose writes into, with a triage queue between agent output and the knowledge base. Not a note-taking app with an AI sidebar. Not a chat client. The substrate that sits between a sophisticated user and the multiple model clients they work with — Claude Code, Claude.ai, Cursor, ChatGPT, Hermes, anything else with MCP support.
 

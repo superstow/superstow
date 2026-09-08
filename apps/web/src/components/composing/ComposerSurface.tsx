@@ -73,7 +73,7 @@ type Props = {
 /**
  * The v6.1 composing surface: a structured body of editor-only
  * description, a managed References list, and a Custom-instructions
- * ProseMirror editor, on the calm paper sheet. Owns the composer body
+ * ProseMirror editor, on the thoughtful paper sheet. Owns the composer body
  * state, the encrypt → PATCH save pipeline, content resolution for the
  * managed refs, the live token estimate, and the copy/export terminus.
  */

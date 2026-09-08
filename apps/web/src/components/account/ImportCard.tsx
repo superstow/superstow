@@ -28,7 +28,7 @@ type Stage =
 
 /**
  * Settings → Import. The owner path (warnings, never blocks; nothing rejected):
- * bring a folder or .zip of markdown notes, preview what parsed, then a calm
+ * bring a folder or .zip of markdown notes, preview what parsed, then a thoughtful
  * serial apply. Bodies are encrypted in the browser before upload. A markdown
  * importer first; rich-markdown vaults are the best-supported case, not the boundary.
  */

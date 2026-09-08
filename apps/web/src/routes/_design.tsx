@@ -75,7 +75,7 @@ const ALL_COLOR_TOKENS = [
 
 const TYPE_SAMPLES: Array<{ token: string; sample: string; family: string }> = [
   { token: "--type-hero", sample: "mondview", family: "serif" },
-  { token: "--type-display", sample: "A calm memory layer", family: "serif" },
+  { token: "--type-display", sample: "A thoughtful memory layer", family: "serif" },
   { token: "--type-h1", sample: "Document title", family: "serif" },
   { token: "--type-h2", sample: "Section header", family: "serif" },
   { token: "--type-h3", sample: "Subsection", family: "serif" },
@@ -904,7 +904,7 @@ function DesignPage() {
       {/* ===== COMPOSER BODY PRIMITIVES ===== */}
       <GroupHeader
         title="Composer body primitives"
-        note="Building blocks of the composing surface body. Shares the editor's calm aesthetic — same serif, same hairlines — with composer-specific structures."
+        note="Building blocks of the composing surface body. Shares the editor's thoughtful aesthetic — same serif, same hairlines — with composer-specific structures."
       />
 
       <Spec

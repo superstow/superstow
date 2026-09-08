@@ -31,7 +31,7 @@ export default function WelcomeRoute() {
     <div class="mx-auto w-full max-w-3xl flex flex-col gap-12 px-8 py-16">
       <PageHeader
         eyebrow="Welcome"
-        title="A calm place for your notes."
+        title="A thoughtful place for your notes."
         description="Open a note from the sidebar to get started. Here's what you'll find in each part of the app."
       />
 

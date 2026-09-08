@@ -14,7 +14,7 @@ import { transport } from "@/lib/transport";
  * route change.
  *
  * Hidden entirely when the queue is clear — the sidebar is meant to
- * stay calm; a permanent "0 pending" row would just add noise.
+ * stay thoughtful; a permanent "0 pending" row would just add noise.
  */
 
 /**

@@ -24,7 +24,7 @@
     "active": true,
     "targets": ["appimage", "deb"],
     "category": "Productivity",
-    "shortDescription": "A calm, encrypted memory layer for working with AI.",
+    "shortDescription": "A thoughtful, encrypted memory layer for working with AI.",
     "linux": {
       "appimage": {
         "bundleMediaFramework": false
