@@ -97,6 +97,26 @@ impl Engine {
         account_id: &str,
         input: PairingCreateInput,
     ) -> EngineResult<(PairingRow, String)> {
+        let pairing_id = new_pairing_id();
+        self.create_pairing_with_id(account_id, &pairing_id, input)
+            .await
+    }
+
+    /// Create a pairing under a caller-minted id.
+    ///
+    /// The normal path mints the id internally. The relay's provision path
+    /// is the one caller that needs the id *before* the row exists: it
+    /// seals the pairing's key material under the server's at-rest key with
+    /// an associated-data binding to `(account, pairing)`, so the seal has
+    /// to know the id first. Like [`Engine::create_proposal`], the caller
+    /// mints and the engine still enforces scope — the row lands under
+    /// `account_id` or not at all, whatever id was handed in.
+    pub async fn create_pairing_with_id(
+        &self,
+        account_id: &str,
+        pairing_id: &str,
+        input: PairingCreateInput,
+    ) -> EngineResult<(PairingRow, String)> {
         if input.label.is_empty() || input.label.len() > 64 {
             return Err(EngineError::invalid_input("label must be 1–64 characters"));
         }
@@ -110,13 +130,12 @@ impl Engine {
         }
 
         let expires_at = expiry_from_ttl(input.ttl_days)?;
-        let pairing_id = new_pairing_id();
-        let (bearer_token, bearer_token_hash) = generate_pairing_bearer(&pairing_id);
+        let (bearer_token, bearer_token_hash) = generate_pairing_bearer(pairing_id);
 
         pairings::insert(
             &self.db,
             &PairingRow {
-                pairing_id: pairing_id.clone(),
+                pairing_id: pairing_id.to_string(),
                 account_id: account_id.to_string(),
                 label: input.label,
                 wrapped_content_key: Some(input.wrapped_content_key),
@@ -132,7 +151,7 @@ impl Engine {
         )
         .await?;
 
-        let row = pairings::get_by_id(&self.db, &pairing_id, account_id)
+        let row = pairings::get_by_id(&self.db, pairing_id, account_id)
             .await?
             .ok_or_else(|| EngineError::not_found("pairing not found after insert"))?;
         Ok((row, bearer_token))

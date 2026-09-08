@@ -63,6 +63,8 @@ fn test_relay_config() -> mondview_server::oauth::RelayConfig {
         github_client_id: "Iv1_test".into(),
         github_client_secret: "secret".into(),
         jwt_secret: zeroize::Zeroizing::new(vec![0x77u8; 32]),
+        at_rest_key: mondview_server::at_rest::derive_at_rest_key("test-at-rest-secret")
+            .expect("non-empty secret derives"),
         token_ttl_days: 7,
     }
 }
@@ -136,14 +138,28 @@ async fn harness() -> Harness {
         let wrapped =
             wrap_shared_key_for_pairing(&shared_key(&content_key), &pairing_key, account).unwrap();
         let (token, hash) = generate_pairing_bearer(pairing_id);
+        // The relay stores pairing material sealed under its at-rest key,
+        // bound to (account, pairing) -- seed the fixture the way the
+        // provision endpoint writes it, not in the clear.
+        let at_rest = test_relay_config().at_rest_key;
+        let sealed_key = mondview_server::at_rest::seal_at_rest(
+            &at_rest,
+            account,
+            pairing_id,
+            &b64(&pairing_key),
+        )
+        .unwrap();
+        let sealed_wrap =
+            mondview_server::at_rest::seal_at_rest(&at_rest, account, pairing_id, &wrapped)
+                .unwrap();
         pairings::insert(
             &db,
             &mondview_db::pairings::PairingRow {
                 pairing_id: pairing_id.into(),
                 account_id: account.into(),
                 label: "relay pairing".into(),
-                wrapped_content_key: Some(wrapped),
-                pairing_key: Some(b64(&pairing_key)),
+                wrapped_content_key: Some(sealed_wrap),
+                pairing_key: Some(sealed_key),
                 bearer_token_hash: Some(hash),
                 created_at: NOW.into(),
                 last_used_at: None,
@@ -1147,9 +1163,25 @@ async fn the_provisioned_pairing_stores_a_shared_key_wrap_under_its_own_tag() {
         .await
         .unwrap()
         .unwrap();
-    let wrapped = row.wrapped_content_key.unwrap();
+    let stored = row.wrapped_content_key.unwrap();
+    let stored_key = row.pairing_key.unwrap();
 
-    // Opens as the shared key under the shared-key tag...
+    // The stored columns are sealed under the server's at-rest key, bound
+    // to (account, pairing) -- opening one under a foreign pairing refuses.
+    let at_rest = test_relay_config().at_rest_key;
+    let wrapped =
+        mondview_server::at_rest::open_at_rest(&at_rest, &h.account, &pairing_id, &stored)
+            .expect("the stored wrap is an at-rest envelope for this pairing");
+    let pairing_key_b64 =
+        mondview_server::at_rest::open_at_rest(&at_rest, &h.account, &pairing_id, &stored_key)
+            .expect("the stored pairing key is sealed too");
+    assert_ne!(
+        stored, wrapped,
+        "the wrap must not sit in the file in the clear"
+    );
+
+    // Inside the seal, the wrap opens as the shared key under the
+    // shared-key tag...
     let opened = decrypt_envelope(
         &wrapped,
         &h.pairing_key,
@@ -1157,6 +1189,7 @@ async fn the_provisioned_pairing_stores_a_shared_key_wrap_under_its_own_tag() {
     )
     .unwrap();
     assert_eq!(opened, h.shared_key());
+    assert_eq!(pairing_key_b64, b64(&h.pairing_key));
     // ...and the content key's own wrap tag does not authenticate it.
     assert!(decrypt_envelope(
         &wrapped,

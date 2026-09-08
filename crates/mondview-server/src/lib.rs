@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod at_rest;
 pub mod auth;
 pub mod error;
 pub mod event_bus;

@@ -48,6 +48,10 @@ pub struct RelayConfig {
     pub github_client_secret: String,
     /// HMAC key for relay-issued agent tokens.
     pub jwt_secret: Zeroizing<Vec<u8>>,
+    /// Sealing key for pairing material at rest in tenant files. Derived
+    /// from the deployment's sops secret; relay mode refuses to start
+    /// without one rather than writing plaintext pairing material.
+    pub at_rest_key: Zeroizing<[u8; 32]>,
     /// Agent token lifetime. Re-auth is near-silent with a GitHub session;
     /// the bound stays tight rather than minting month-long tokens.
     pub token_ttl_days: i64,

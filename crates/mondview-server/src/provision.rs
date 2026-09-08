@@ -90,14 +90,37 @@ pub async fn provision(
         return Err(bad_wrap());
     }
 
+    // Pairing material goes into the tenant file sealed under the server's
+    // at-rest key, bound to (account, pairing id) so a value cannot be
+    // transplanted between rows or tenant files. The id is needed for the
+    // binding before the row exists, so it is minted here rather than read
+    // back — `create_pairing` accepts a caller-minted id and this is the
+    // only place that can know it in advance.
+    let pairing_id = mondview_core::new_pairing_id();
+    let sealed_pairing_key = crate::at_rest::seal_at_rest(
+        &relay.config.at_rest_key,
+        claimed_account,
+        &pairing_id,
+        &req.pairing_key,
+    )
+    .map_err(|_| internal_error())?;
+    let sealed_shared_wrap = crate::at_rest::seal_at_rest(
+        &relay.config.at_rest_key,
+        claimed_account,
+        &pairing_id,
+        &req.wrapped_shared_key,
+    )
+    .map_err(|_| internal_error())?;
+
     let (row, bearer_token) = handle
         .engine
-        .create_pairing(
+        .create_pairing_with_id(
             claimed_account,
+            &pairing_id,
             PairingCreateInput {
                 label: req.label,
-                wrapped_content_key: req.wrapped_shared_key,
-                pairing_key: req.pairing_key,
+                wrapped_content_key: sealed_shared_wrap,
+                pairing_key: sealed_pairing_key,
                 ttl_days: req.ttl_days,
             },
         )

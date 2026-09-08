@@ -324,7 +324,7 @@ async fn resolve_oauth_agent(relay: &RelayState, token: &str) -> AgentResolution
 
     for row in candidates {
         // A corrupt wrap is skipped, not fatal: the next pairing serves.
-        let Some(material) = unwrap_shared_key(&account, &row) else {
+        let Some(material) = unwrap_shared_key(&relay.config, &account, &row) else {
             continue;
         };
         let limit = row
@@ -345,20 +345,32 @@ async fn resolve_oauth_agent(relay: &RelayState, token: &str) -> AgentResolution
 }
 
 /// Unwrap a relay pairing's shared key — the only material the relay holds
-/// that opens anything, bound under the shared-key wrap tag.
+/// that opens anything. The stored columns are sealed under the server's
+/// at-rest key first (this is what makes a stolen backup or disk image
+/// cost an attacker nothing usable); they are opened here, then the
+/// pairing key opens the shared-key wrap under the shared-key tag.
 fn unwrap_shared_key(
+    config: &RelayConfig,
     account: &str,
     row: &mondview_db::pairings::PairingRow,
 ) -> Option<zeroize::Zeroizing<[u8; 32]>> {
     use base64::Engine as _;
-    let pairing_key_b64 = row.pairing_key.as_deref()?;
-    let wrapped = row.wrapped_content_key.as_deref()?;
+    let sealed_pairing_key = row.pairing_key.as_deref()?;
+    let sealed_wrap = row.wrapped_content_key.as_deref()?;
+    let pairing_key_b64 = crate::at_rest::open_at_rest(
+        &config.at_rest_key,
+        account,
+        &row.pairing_id,
+        sealed_pairing_key,
+    )?;
+    let wrapped =
+        crate::at_rest::open_at_rest(&config.at_rest_key, account, &row.pairing_id, sealed_wrap)?;
     let raw = base64::engine::general_purpose::STANDARD
         .decode(pairing_key_b64)
         .ok()?;
     let pairing_key = zeroize::Zeroizing::new(<[u8; 32]>::try_from(raw.as_slice()).ok()?);
     let opened = mondview_core::decrypt_envelope(
-        wrapped,
+        &wrapped,
         &pairing_key,
         &mondview_core::ad_for_shared_key_wrap(account),
     )
@@ -384,7 +396,7 @@ async fn resolve_pairing_agent(
         return None;
     }
     let account = row.account_id.clone();
-    let material = unwrap_shared_key(&account, &row)?;
+    let material = unwrap_shared_key(&relay.config, &account, &row)?;
     let limit = row
         .rate_limit_per_minute
         .filter(|n| *n > 0)

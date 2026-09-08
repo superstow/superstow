@@ -532,6 +532,19 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
 fn relay_config_from_env() -> mondview_server::oauth::RelayConfig {
     let base_url = env::var("RELAY_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
     let jwt_secret = env::var("RELAY_JWT_SECRET").unwrap_or_default();
+    // Pairing material is sealed in the tenant files under this. A relay
+    // started without it would write the only key material it holds in the
+    // clear, so relay mode refuses rather than degrading.
+    let at_rest_key = mondview_server::at_rest::derive_at_rest_key(
+        &env::var("RELAY_AT_REST_KEY").unwrap_or_default(),
+    )
+    .unwrap_or_else(|| {
+        eprintln!(
+            "RELAY_AT_REST_KEY is not set: refusing to serve pairing material unsealed at rest. \
+             Provision it from sops (any non-empty secret; it is HKDF-derived before use)."
+        );
+        std::process::exit(2);
+    });
     mondview_server::oauth::RelayConfig {
         base_url,
         github_base: env::var("RELAY_GITHUB_BASE").unwrap_or_else(|_| "https://github.com".into()),
@@ -540,6 +553,7 @@ fn relay_config_from_env() -> mondview_server::oauth::RelayConfig {
         github_client_id: env::var("GITHUB_CLIENT_ID").unwrap_or_default(),
         github_client_secret: env::var("GITHUB_CLIENT_SECRET").unwrap_or_default(),
         jwt_secret: zeroize::Zeroizing::new(jwt_secret.into_bytes()),
+        at_rest_key,
         token_ttl_days: env::var("RELAY_TOKEN_TTL_DAYS")
             .ok()
             .and_then(|s| s.parse::<i64>().ok())

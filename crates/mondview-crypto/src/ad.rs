@@ -8,6 +8,8 @@ const TAG_MCP_WRAPPED: u8 = 0x05;
 const TAG_EMBEDDING: u8 = 0x06;
 const TAG_WORKING_COPY: u8 = 0x07;
 const TAG_SHARED_KEY_WRAP: u8 = 0x08;
+/// Server-side at-rest envelope for a relay's pairing material.
+const TAG_RELAY_AT_REST: u8 = 0x09;
 
 /// AD for a note snapshot.
 ///
@@ -172,6 +174,27 @@ pub fn ad_for_shared_key_wrap(account_id: &str) -> Vec<u8> {
     out
 }
 
+/// AD for pairing material a relay stores in its tenant file.
+///
+/// The relay keeps each pairing's key material — the pairing key and the
+/// shared-key wrap — sealed under a server-wide at-rest key so a stolen
+/// backup, disk or image does not hand over usable pairing material. This
+/// AD binds a sealed blob to `(account_id, pairing_id)`, so a value cannot
+/// be transplanted into another row or another tenant's file and still
+/// open. A running host holds the key either way: this defends storage at
+/// rest, not live root.
+///
+/// Encoding: `UTF-8(account_id) ‖ UTF-8(pairing_id) ‖ 0x09`. Both ids carry
+/// the crate's fixed-length prefixes, keeping the delimiter-free scheme
+/// unambiguous.
+pub fn ad_for_relay_at_rest(account_id: &str, pairing_id: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(account_id.len() + pairing_id.len() + 1);
+    out.extend_from_slice(account_id.as_bytes());
+    out.extend_from_slice(pairing_id.as_bytes());
+    out.push(TAG_RELAY_AT_REST);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +235,7 @@ mod tests {
             TAG_EMBEDDING,
             TAG_WORKING_COPY,
             TAG_SHARED_KEY_WRAP,
+            TAG_RELAY_AT_REST,
         ];
         let mut seen = tags.to_vec();
         seen.sort_unstable();
@@ -229,6 +253,27 @@ mod tests {
     fn proposal_ad_layout() {
         let ad = ad_for_proposal("prop-001", "pair-001");
         assert_eq!(ad, b"prop-001pair-001\x04".as_ref());
+    }
+
+    #[test]
+    fn relay_at_rest_ad_layout() {
+        let ad = ad_for_relay_at_rest("ACRN-001", "pair-001");
+        assert_eq!(ad, b"ACRN-001pair-001\x09".as_ref());
+    }
+
+    /// Transplant resistance is the point of binding the pairing id: a blob
+    /// sealed for one pairing must not open in another row, even in the same
+    /// account.
+    #[test]
+    fn relay_at_rest_ad_binds_the_pairing() {
+        assert_ne!(
+            ad_for_relay_at_rest("ACRN-001", "pair-001"),
+            ad_for_relay_at_rest("ACRN-001", "pair-002")
+        );
+        assert_ne!(
+            ad_for_relay_at_rest("ACRN-001", "pair-001"),
+            ad_for_relay_at_rest("ACRN-002", "pair-001")
+        );
     }
 
     #[test]
