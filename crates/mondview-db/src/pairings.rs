@@ -48,23 +48,55 @@ pub async fn update_limits(
     Ok(result.rows_affected() > 0)
 }
 
+/// The full column list, shared by both insert forms so a new column cannot
+/// be added to the row struct and missed by one of them. The two limit
+/// columns are written explicitly (NULL when unset) rather than omitted —
+/// same result, one shape to keep in step.
+const INSERT_COLUMNS: &str = "(pairing_id, account_id, label, wrapped_content_key, pairing_key, \
+     bearer_token_hash, created_at, last_used_at, revoked_at, expires_at, \
+     rate_limit_per_minute, auto_accept_hourly_cap)";
+
+fn bind_row<'q>(
+    query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
+    row: &'q PairingRow,
+) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
+    query
+        .bind(&row.pairing_id)
+        .bind(&row.account_id)
+        .bind(&row.label)
+        .bind(&row.wrapped_content_key)
+        .bind(&row.pairing_key)
+        .bind(&row.bearer_token_hash)
+        .bind(&row.created_at)
+        .bind(&row.last_used_at)
+        .bind(&row.revoked_at)
+        .bind(&row.expires_at)
+        .bind(row.rate_limit_per_minute)
+        .bind(row.auto_accept_hourly_cap)
+}
+
 pub async fn insert(pool: &DbPool, row: &PairingRow) -> Result<(), DbError> {
-    sqlx::query(
-        "INSERT INTO mcp_pairings \
-         (pairing_id, account_id, label, wrapped_content_key, pairing_key, \
-          bearer_token_hash, created_at, last_used_at, revoked_at, expires_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    bind_row(
+        sqlx::query(&format!(
+            "INSERT INTO mcp_pairings {INSERT_COLUMNS} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        )),
+        row,
     )
-    .bind(&row.pairing_id)
-    .bind(&row.account_id)
-    .bind(&row.label)
-    .bind(&row.wrapped_content_key)
-    .bind(&row.pairing_key)
-    .bind(&row.bearer_token_hash)
-    .bind(&row.created_at)
-    .bind(&row.last_used_at)
-    .bind(&row.revoked_at)
-    .bind(&row.expires_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Insert, or replace an existing row with the same id. The relay's desktop
+/// pairing record is written idempotently — a re-provision after a crash
+/// must overwrite, not fail on the primary key.
+pub async fn insert_or_replace(pool: &DbPool, row: &PairingRow) -> Result<(), DbError> {
+    bind_row(
+        sqlx::query(&format!(
+            "INSERT OR REPLACE INTO mcp_pairings {INSERT_COLUMNS} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        )),
+        row,
+    )
     .execute(pool)
     .await?;
     Ok(())

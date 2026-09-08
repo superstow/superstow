@@ -155,19 +155,17 @@ pub async fn list_proposals(
         .iter()
         .map(|item| {
             let mut wire = ProposalWire::from(&item.proposal);
-            // Mirror the hosted route's hint projection: the engine derived
-            // the verdict (the snapshot the agent read is no longer the
-            // note's head); the note_path it carries is ours to project.
-            // The review queue badges on this hint, so a stale proposal must
-            // not look clean just because nothing stored one.
-            if let Some(note) = item.stale_target() {
+            // The same hint the hosted route projects: the engine derives
+            // verdict and payload; this is only the wire shape. The review
+            // queue badges on it, so a stale proposal must not look clean
+            // just because nothing stored one.
+            if let Some(hint) = item.stale_read_hint() {
                 wire.hints = Some({
                     let mut hints = wire.hints.unwrap_or_default();
                     hints.push(serde_json::json!({
                         "kind": "stale_read",
-                        "note_id": note.note_id,
-                        "note_path": note.path.clone().unwrap_or_default(),
-                        "changed_paragraph_id": "",
+                        "note_id": hint.note_id,
+                        "note_path": hint.note_path,
                     }));
                     hints
                 });
@@ -198,13 +196,23 @@ pub async fn read_proposal_body(
     // content key, a relayed one under the derived shared key. The AD binds
     // ids, never keys, so it is the same envelope shape either way -- this is
     // the read half of the key transition accepting one performs.
-    let decrypted = if row.sealed_under == mondview_db::proposals::SEALED_UNDER_SHARED {
-        keys.with_key(|key| {
+    let decrypted = match row.sealed_under() {
+        Some(mondview_db::proposals::SealedUnder::Shared) => keys.with_key(|key| {
             let shared = mondview_core::derive_shared_key(key);
             decrypt_envelope(&row.body_ciphertext, &shared, &ad)
-        })?
-    } else {
-        keys.with_key(|key| decrypt_envelope(&row.body_ciphertext, key, &ad))?
+        })?,
+        // Loopback proposals — and every row that predates the column —
+        // open under the vault key.
+        Some(mondview_db::proposals::SealedUnder::Content) => {
+            keys.with_key(|key| decrypt_envelope(&row.body_ciphertext, key, &ad))?
+        }
+        // A stored seal this vault does not recognise is corrupt data, not
+        // a key to try: it renders as unreadable, like a tampered row.
+        None => {
+            return Ok(ProposalBody::DecryptError {
+                decrypt_error: "unknown seal on this proposal".into(),
+            })
+        }
     };
     match decrypted {
         Ok(plaintext) => match String::from_utf8(plaintext) {
@@ -1015,7 +1023,7 @@ mod tests {
         assert!(
             stale_hints
                 .iter()
-                .any(|h| h["kind"] == "stale_read" && h["changed_paragraph_id"] == ""),
+                .any(|h| h["kind"] == "stale_read" && h.get("changed_paragraph_id").is_none()),
             "stale proposal must carry the whole-note stale_read hint"
         );
         // A fresh proposal carries no hint at all -- not even an empty array,

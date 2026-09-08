@@ -98,6 +98,62 @@ pub struct PullResponse {
     pub proposals: Vec<WireProposal>,
 }
 
+impl WireProposal {
+    /// The wire view of a stored proposal row — what the relay's pull serves.
+    pub fn from_row(row: mondview_db::proposals::ProposalRow) -> Self {
+        Self {
+            proposal_id: row.proposal_id,
+            target_note_id: row.target_note_id,
+            pairing_id: row.pairing_id,
+            body_ciphertext: row.body_ciphertext,
+            created_at: row.created_at,
+            note_type: row.note_type,
+            frontmatter_json: row.frontmatter_json,
+            schema_status: row.schema_status,
+            issues_json: row.issues_json,
+            model: row.model,
+            prompt_hint: row.prompt_hint,
+            summary: row.summary,
+            session_id: row.session_id,
+            base_snapshot_id: row.base_snapshot_id,
+            sealed_under: row.sealed_under,
+        }
+    }
+
+    /// The stored row a pulled proposal becomes: exactly as received, sealed
+    /// under whatever the wire says (the engine's ingest validates that it is
+    /// the shared-key seal), pending, with nothing resolved and no hints —
+    /// those are computed after the fact, and the agent's provenance fields
+    /// ride along untouched.
+    pub fn into_row(self, account_id: &str) -> mondview_db::proposals::ProposalRow {
+        mondview_db::proposals::ProposalRow {
+            proposal_id: self.proposal_id,
+            account_id: account_id.to_string(),
+            target_note_id: self.target_note_id,
+            pairing_id: self.pairing_id,
+            body_ciphertext: self.body_ciphertext,
+            nonce: String::new(),
+            associated_data: String::new(),
+            status: mondview_db::ProposalStatus::Pending,
+            resolution_reason_ciphertext: None,
+            created_at: self.created_at,
+            resolved_at: None,
+            hints_json: None,
+            auto_accepted: false,
+            note_type: self.note_type,
+            frontmatter_json: self.frontmatter_json,
+            schema_status: self.schema_status,
+            issues_json: self.issues_json,
+            model: self.model,
+            prompt_hint: self.prompt_hint,
+            summary: self.summary,
+            session_id: self.session_id,
+            base_snapshot_id: self.base_snapshot_id,
+            sealed_under: self.sealed_under,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AckRequest {
     pub ids: Vec<String>,

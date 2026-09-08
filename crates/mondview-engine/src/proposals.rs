@@ -128,6 +128,25 @@ impl ProposalWithTarget {
             None
         }
     }
+
+    /// The stale-read hint's payload, derived once here so every surface
+    /// that projects it — the hosted route and the desktop queue — names
+    /// the same note and agrees on when the hint exists at all.
+    pub fn stale_read_hint(&self) -> Option<StaleReadHint> {
+        self.stale_target().map(|note| StaleReadHint {
+            note_id: note.note_id.clone(),
+            note_path: note.path.clone().unwrap_or_default(),
+        })
+    }
+}
+
+/// The payload of a stale-read hint: the note the agent read, and where it
+/// lives. The verdict itself (`stale_read`) is the engine's; this carries
+/// only what a projection needs to say it.
+#[derive(Debug, Clone)]
+pub struct StaleReadHint {
+    pub note_id: String,
+    pub note_path: String,
 }
 
 impl Engine {

@@ -53,10 +53,47 @@ pub struct ProposalRow {
     pub sealed_under: String,
 }
 
+/// Which key a proposal's body opens under — the two-value fact the
+/// `sealed_under` column records as a string. An enum at the comparison
+/// sites so a typo'd literal cannot silently mean "decrypt under the wrong
+/// key"; unknown stored values are refused by [`ProposalRow::sealed_under`]
+/// rather than guessed at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SealedUnder {
+    Content,
+    Shared,
+}
+
+impl SealedUnder {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            SealedUnder::Content => "content",
+            SealedUnder::Shared => "shared",
+        }
+    }
+
+    pub fn from_value(value: &str) -> Option<Self> {
+        match value {
+            "content" => Some(SealedUnder::Content),
+            "shared" => Some(SealedUnder::Shared),
+            _ => None,
+        }
+    }
+}
+
 /// Loopback proposals, and every row that predates the column.
-pub const SEALED_UNDER_CONTENT: &str = "content";
+pub const SEALED_UNDER_CONTENT: &str = SealedUnder::Content.as_str();
 /// Bodies sealed under the derived shared key, i.e. ones a relay held.
-pub const SEALED_UNDER_SHARED: &str = "shared";
+pub const SEALED_UNDER_SHARED: &str = SealedUnder::Shared.as_str();
+
+impl ProposalRow {
+    /// The stored value, parsed. `None` for a stored string that is neither
+    /// seal — corrupt data, not a key this vault recognises; callers refuse
+    /// rather than guess.
+    pub fn sealed_under(&self) -> Option<SealedUnder> {
+        SealedUnder::from_value(&self.sealed_under)
+    }
+}
 
 pub async fn insert(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,

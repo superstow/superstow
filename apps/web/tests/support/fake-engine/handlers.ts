@@ -373,7 +373,6 @@ const proposalHandlers = {
                   kind: "stale_read",
                   note_id: p.target_note_id ?? "",
                   note_path: store.notes.get(p.target_note_id ?? "")?.path ?? "",
-                  changed_paragraph_id: "",
                 },
               ]
             : p.hints,
@@ -693,12 +692,16 @@ const accountHandlers = {
   },
 };
 
+/** The folders the relay would send, as the sharing rules resolve them. */
+function sharedFolders(): string[] {
+  return [...store.folderSettings.values()]
+    .filter((f) => f.agent_readable === true)
+    .map((f) => f.folder_path)
+    .sort();
+}
+
 const relayHandlers = {
   relay_status() {
-    const folders = [...store.folderSettings.values()]
-      .filter((f) => f.agent_readable === true)
-      .map((f) => f.folder_path)
-      .sort();
     return {
       enabled: store.relay !== null,
       url: store.relay?.url ?? null,
@@ -706,7 +709,7 @@ const relayHandlers = {
       provisioned_at: store.relay?.provisioned_at ?? null,
       last_push_at: store.relay?.last_push_at ?? null,
       last_pull_at: store.relay?.last_pull_at ?? null,
-      shared_folders: folders,
+      shared_folders: sharedFolders(),
     };
   },
   relay_provision(args: Args) {
@@ -742,10 +745,7 @@ const relayHandlers = {
       provisioned_at: store.relay.provisioned_at,
       last_push_at: null,
       last_pull_at: null,
-      shared_folders: [...store.folderSettings.values()]
-        .filter((f) => f.agent_readable === true)
-        .map((f) => f.folder_path)
-        .sort(),
+      shared_folders: sharedFolders(),
     };
   },
   relay_push() {

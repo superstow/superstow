@@ -27,6 +27,18 @@ function shareJournal(): void {
 
 const CREDENTIAL = `${SEED_ACCOUNT_ID}.provision-secret`;
 
+/** An enabled connection, as relay.json holds it, with sensible defaults. */
+function connected(overrides: Partial<NonNullable<typeof store.relay>> = {}): void {
+  store.relay = {
+    url: "https://relay.example.com",
+    pairing_id: "pair_00000042",
+    provisioned_at: new Date().toISOString(),
+    last_push_at: null,
+    last_pull_at: null,
+    ...overrides,
+  };
+}
+
 describe("RelayCard", () => {
   beforeEach(async () => {
     install();
@@ -67,13 +79,7 @@ describe("RelayCard", () => {
   /// leaving an empty list to imply the relay is doing nothing.
   it("lists the shared folders, and says when nothing is shared", async () => {
     shareJournal();
-    store.relay = {
-      url: "https://relay.example.com",
-      pairing_id: "pair_00000042",
-      provisioned_at: new Date().toISOString(),
-      last_push_at: null,
-      last_pull_at: null,
-    };
+    connected();
 
     const { unmount } = render(() => <RelayCard />);
     expect(await screen.findByText("journal")).toBeInTheDocument();
@@ -87,13 +93,7 @@ describe("RelayCard", () => {
   /// Push is the moment bytes leave; the result names what went and when.
   it("pushes on demand and reports the outcome", async () => {
     shareJournal();
-    store.relay = {
-      url: "https://relay.example.com",
-      pairing_id: "pair_00000042",
-      provisioned_at: new Date().toISOString(),
-      last_push_at: null,
-      last_pull_at: null,
-    };
+    connected();
 
     render(() => <RelayCard />);
     await userEvent.click(await screen.findByRole("button", { name: /push now/i }));
@@ -105,13 +105,7 @@ describe("RelayCard", () => {
   /// Pull with an empty queue says so plainly -- "nothing waiting" is the
   /// normal case and must not read like a failure.
   it("pulls and says the queue is current when nothing is waiting", async () => {
-    store.relay = {
-      url: "https://relay.example.com",
-      pairing_id: "pair_00000042",
-      provisioned_at: new Date().toISOString(),
-      last_push_at: null,
-      last_pull_at: null,
-    };
+    connected();
 
     render(() => <RelayCard />);
     await userEvent.click(await screen.findByRole("button", { name: /pull now/i }));
@@ -124,13 +118,7 @@ describe("RelayCard", () => {
   /// and the connection record with it, because a card that says "disabled"
   /// above a still-configured bearer would be lying about what is held.
   it("disables and returns to the enable form", async () => {
-    store.relay = {
-      url: "https://relay.example.com",
-      pairing_id: "pair_00000042",
-      provisioned_at: new Date().toISOString(),
-      last_push_at: null,
-      last_pull_at: null,
-    };
+    connected();
 
     render(() => <RelayCard />);
     await userEvent.click(await screen.findByRole("button", { name: /disable the relay/i }));

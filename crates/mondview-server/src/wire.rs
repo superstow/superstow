@@ -257,7 +257,12 @@ pub enum ProposalHint {
     StaleRead {
         note_id: String,
         note_path: String,
-        changed_paragraph_id: String,
+        /// The paragraph the agent read that moved, when the verdict is
+        /// paragraph-level. The snapshot-based derivation is whole-note, so
+        /// producers currently omit this; the field survives for the
+        /// finer-grained hint it once carried.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changed_paragraph_id: Option<String>,
     },
     RefsDeleted {
         deleted_note_paths: Vec<String>,

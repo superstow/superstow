@@ -51,8 +51,9 @@ describe("ProposalHint — stale_read", () => {
 
   /// The relay derivation is whole-note, not paragraph-level: the engine
   /// compares the snapshot the agent read against the note's current head,
-  /// so there is no paragraph to name. The empty id is the signal, and the
-  /// copy must say what the relay decision promised the reviewer would see.
+  /// so there is no paragraph to name. The absent field is the signal, and
+  /// the copy must say what the relay decision promised the reviewer would
+  /// see.
   it("says the proposal was written against an older version when no paragraph is named", () => {
     render(() => (
       <ProposalHint
@@ -60,7 +61,6 @@ describe("ProposalHint — stale_read", () => {
           kind: "stale_read",
           note_id: "note-002",
           note_path: "decisions/mock-layer",
-          changed_paragraph_id: "",
         }}
       />
     ));

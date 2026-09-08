@@ -16,8 +16,6 @@
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use mondview_core::derive_shared_key;
-use mondview_db::proposals::{ProposalRow, SEALED_UNDER_SHARED};
-use mondview_db::ProposalStatus;
 use mondview_engine::push::seal_for_relay;
 use mondview_engine::Engine;
 use mondview_sync::{PullResponse, RelayClient};
@@ -38,7 +36,6 @@ const RELAY_LABEL: &str = "mondview desktop (relay)";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RelayConnection {
     pub url: String,
-    pub account_id: String,
     pub pairing_id: String,
     pub bearer: String,
     pub provisioned_at: String,
@@ -192,7 +189,6 @@ pub async fn provision(
 
     let conn = RelayConnection {
         url: url.trim_end_matches('/').to_string(),
-        account_id: account_id.to_string(),
         pairing_id: response.pairing_id,
         bearer: response.bearer_token,
         provisioned_at: now_rfc3339(),
@@ -276,31 +272,7 @@ pub async fn pull(
     let mut duplicates = 0usize;
     let mut collected: Vec<String> = Vec::with_capacity(received.len());
     for wire in &received {
-        let row = ProposalRow {
-            proposal_id: wire.proposal_id.clone(),
-            account_id: account_id.to_string(),
-            target_note_id: wire.target_note_id.clone(),
-            pairing_id: wire.pairing_id.clone(),
-            body_ciphertext: wire.body_ciphertext.clone(),
-            nonce: String::new(),
-            associated_data: String::new(),
-            status: ProposalStatus::Pending,
-            resolution_reason_ciphertext: None,
-            created_at: wire.created_at.clone(),
-            resolved_at: None,
-            hints_json: None,
-            auto_accepted: false,
-            note_type: wire.note_type.clone(),
-            frontmatter_json: wire.frontmatter_json.clone(),
-            schema_status: wire.schema_status.clone(),
-            issues_json: wire.issues_json.clone(),
-            model: wire.model.clone(),
-            prompt_hint: wire.prompt_hint.clone(),
-            summary: wire.summary.clone(),
-            session_id: wire.session_id.clone(),
-            base_snapshot_id: wire.base_snapshot_id.clone(),
-            sealed_under: SEALED_UNDER_SHARED.into(),
-        };
+        let row = wire.clone().into_row(account_id);
         match engine.ingest_relay_proposal(account_id, row).await {
             Ok(true) => {
                 ingested += 1;
@@ -342,6 +314,9 @@ pub async fn pull(
 
 #[cfg(test)]
 mod tests {
+    use mondview_db::proposals::ProposalRow;
+    use mondview_db::{proposals::SEALED_UNDER_SHARED, ProposalStatus};
+
     use super::*;
     use crate::commands::proposals::{read_proposal_body, ProposalBody};
     use mondview_core::{ad_for_proposal, derive_shared_key as derive_shared, encrypt_envelope};
@@ -352,6 +327,43 @@ mod tests {
 
     /// The local record of a relay pairing, as provisioning leaves it: a
     /// row relayed proposals can reference.
+    /// A pending relay-shaped proposal row, sealed under the shared key —
+    /// the shape `WireProposal::into_row` produces, built directly for the
+    /// cases that arrange queue state by hand.
+    fn relay_row(
+        account: &str,
+        pairing_id: &str,
+        proposal_id: &str,
+        body_ciphertext: String,
+        created_at: String,
+    ) -> ProposalRow {
+        ProposalRow {
+            proposal_id: proposal_id.into(),
+            account_id: account.into(),
+            target_note_id: None,
+            pairing_id: pairing_id.into(),
+            body_ciphertext,
+            nonce: String::new(),
+            associated_data: String::new(),
+            status: ProposalStatus::Pending,
+            resolution_reason_ciphertext: None,
+            created_at,
+            resolved_at: None,
+            hints_json: None,
+            auto_accepted: false,
+            note_type: None,
+            frontmatter_json: None,
+            schema_status: None,
+            issues_json: None,
+            model: None,
+            prompt_hint: None,
+            summary: None,
+            session_id: None,
+            base_snapshot_id: None,
+            sealed_under: SEALED_UNDER_SHARED.into(),
+        }
+    }
+
     async fn record_pairing(engine: &Engine, account: &str, pairing_id: &str) {
         engine
             .record_relay_pairing(
@@ -467,29 +479,8 @@ mod tests {
             .ingest_relay_proposal(
                 &account,
                 ProposalRow {
-                    proposal_id: "prop_r".into(),
-                    account_id: account.clone(),
-                    target_note_id: None,
-                    pairing_id: "pair_relay".into(),
-                    body_ciphertext: ciphertext,
-                    nonce: String::new(),
-                    associated_data: String::new(),
-                    status: ProposalStatus::Pending,
-                    resolution_reason_ciphertext: None,
-                    created_at: now_rfc3339(),
-                    resolved_at: None,
-                    hints_json: None,
-                    auto_accepted: false,
                     note_type: Some("capture".into()),
-                    frontmatter_json: None,
-                    schema_status: None,
-                    issues_json: None,
-                    model: None,
-                    prompt_hint: None,
-                    summary: None,
-                    session_id: None,
-                    base_snapshot_id: None,
-                    sealed_under: SEALED_UNDER_SHARED.into(),
+                    ..relay_row(&account, "pair_relay", "prop_r", ciphertext, now_rfc3339())
                 },
             )
             .await
@@ -520,31 +511,13 @@ mod tests {
         engine
             .ingest_relay_proposal(
                 &account,
-                ProposalRow {
-                    proposal_id: "prop_r".into(),
-                    account_id: account.clone(),
-                    target_note_id: None,
-                    pairing_id: "pair_relay".into(),
-                    body_ciphertext: ciphertext.clone(),
-                    nonce: String::new(),
-                    associated_data: String::new(),
-                    status: ProposalStatus::Pending,
-                    resolution_reason_ciphertext: None,
-                    created_at: now_rfc3339(),
-                    resolved_at: None,
-                    hints_json: None,
-                    auto_accepted: false,
-                    note_type: None,
-                    frontmatter_json: None,
-                    schema_status: None,
-                    issues_json: None,
-                    model: None,
-                    prompt_hint: None,
-                    summary: None,
-                    session_id: None,
-                    base_snapshot_id: None,
-                    sealed_under: SEALED_UNDER_SHARED.into(),
-                },
+                relay_row(
+                    &account,
+                    "pair_relay",
+                    "prop_r",
+                    ciphertext.clone(),
+                    now_rfc3339(),
+                ),
             )
             .await
             .unwrap();
@@ -679,10 +652,9 @@ mod tests {
             }
         }
 
-        fn connection(&self, account: &str) -> RelayConnection {
+        fn connection(&self) -> RelayConnection {
             RelayConnection {
                 url: self.url.clone(),
-                account_id: account.to_string(),
                 pairing_id: "pair_stub".into(),
                 bearer: "pair_stub.stubsecret".into(),
                 provisioned_at: now_rfc3339(),
@@ -715,7 +687,7 @@ mod tests {
         let db_url = format!("sqlite://{}/index.db", dir.path().display());
         vault_with_shared_folders(&engine, &db_url, &account).await;
         let stub = StubRelay::start(vec![]).await;
-        super::store_connection(dir.path(), &stub.connection(&account)).unwrap();
+        super::store_connection(dir.path(), &stub.connection()).unwrap();
 
         let result = super::push(&engine, &keys, dir.path(), &account)
             .await
@@ -769,31 +741,13 @@ mod tests {
         // prop_dup is already in the queue: a previous pull wrote it and
         // crashed before acknowledging.
         let dup = pending_proposal_json("prop_dup", "arrived twice, stored once").await;
-        let row = ProposalRow {
-            proposal_id: "prop_dup".into(),
-            account_id: account.clone(),
-            target_note_id: None,
-            pairing_id: "pair_stub".into(),
-            body_ciphertext: dup["body_ciphertext"].as_str().unwrap().to_string(),
-            nonce: String::new(),
-            associated_data: String::new(),
-            status: ProposalStatus::Pending,
-            resolution_reason_ciphertext: None,
-            created_at: "2026-09-07T00:00:00Z".into(),
-            resolved_at: None,
-            hints_json: None,
-            auto_accepted: false,
-            note_type: None,
-            frontmatter_json: None,
-            schema_status: None,
-            issues_json: None,
-            model: None,
-            prompt_hint: None,
-            summary: None,
-            session_id: None,
-            base_snapshot_id: None,
-            sealed_under: SEALED_UNDER_SHARED.into(),
-        };
+        let row = relay_row(
+            &account,
+            "pair_stub",
+            "prop_dup",
+            dup["body_ciphertext"].as_str().unwrap().to_string(),
+            "2026-09-07T00:00:00Z".into(),
+        );
         engine.ingest_relay_proposal(&account, row).await.unwrap();
 
         let stub = StubRelay::start(vec![
@@ -801,7 +755,7 @@ mod tests {
             pending_proposal_json("prop_dup", "arrived twice, stored once").await,
         ])
         .await;
-        super::store_connection(dir.path(), &stub.connection(&account)).unwrap();
+        super::store_connection(dir.path(), &stub.connection()).unwrap();
 
         let result = super::pull(&engine, dir.path(), &account).await.unwrap();
         assert_eq!(result["received"], 2);
@@ -834,7 +788,7 @@ mod tests {
         let (engine, _keys, dir) = fixture().await;
         let account = crate::test_support::new_account(&engine).await;
         let stub = StubRelay::start(vec![]).await;
-        super::store_connection(dir.path(), &stub.connection(&account)).unwrap();
+        super::store_connection(dir.path(), &stub.connection()).unwrap();
 
         let result = super::pull(&engine, dir.path(), &account).await.unwrap();
         assert_eq!(result["received"], 0);

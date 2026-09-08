@@ -28,14 +28,13 @@ export function RelayCard() {
     return s;
   };
 
-  async function enable() {
-    const relayUrl = url().trim();
-    const cred = credential().trim();
-    if (!relayUrl || !cred) return;
+  /// Every action on this card is the same shape: say it is busy, do the
+  /// thing, say what happened (or what went wrong), stop being busy. The
+  /// actions differ only in what they do and what they say.
+  async function run(what: () => Promise<string>) {
     setBusy(true);
     try {
-      await show(await transport.relay.provision(relayUrl, cred));
-      setMessage("Connected. This machine's pairing is registered with the relay.");
+      setMessage(await what());
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -43,50 +42,38 @@ export function RelayCard() {
     }
   }
 
-  async function push() {
-    setBusy(true);
-    try {
+  const enable = () =>
+    run(async () => {
+      const relayUrl = url().trim();
+      const cred = credential().trim();
+      if (!relayUrl || !cred) return "A relay URL and a provision credential are both needed.";
+      await transport.relay.provision(relayUrl, cred);
+      show(await transport.relay.status());
+      return "Connected. This machine's pairing is registered with the relay.";
+    });
+
+  const push = () =>
+    run(async () => {
       const result = await transport.relay.push();
-      setMessage(
-        `Pushed ${result.pushed} note${result.pushed === 1 ? "" : "s"} as of ${result.as_of}.`,
-      );
       void refetch();
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
+      return `Pushed ${result.pushed} note${result.pushed === 1 ? "" : "s"} as of ${result.as_of}.`;
+    });
 
-  async function pull() {
-    setBusy(true);
-    try {
+  const pull = () =>
+    run(async () => {
       const result = await transport.relay.pull();
-      setMessage(
-        result.received === 0
-          ? "Nothing waiting. The queue is current."
-          : `Collected ${result.ingested} proposal${result.ingested === 1 ? "" : "s"} into the review queue.`,
-      );
       void refetch();
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
+      return result.received === 0
+        ? "Nothing waiting. The queue is current."
+        : `Collected ${result.ingested} proposal${result.ingested === 1 ? "" : "s"} into the review queue.`;
+    });
 
-  async function disable() {
-    setBusy(true);
-    try {
+  const disable = () =>
+    run(async () => {
       await transport.relay.disable();
-      await show(await transport.relay.status());
-      setMessage("Disabled. This machine no longer talks to the relay.");
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
+      show(await transport.relay.status());
+      return "Disabled. This machine no longer talks to the relay.";
+    });
 
   const fmt = (ts: string | null) => (ts ? new Date(ts).toLocaleString() : "never");
 

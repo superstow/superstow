@@ -175,7 +175,7 @@ impl Engine {
                 "a proposal without a body is not a proposal",
             ));
         }
-        if row.sealed_under != mondview_db::proposals::SEALED_UNDER_SHARED {
+        if row.sealed_under() != Some(mondview_db::proposals::SealedUnder::Shared) {
             return Err(EngineError::invalid_input(
                 "a relay proposal must arrive sealed under the shared key",
             ));
@@ -199,24 +199,7 @@ impl Engine {
                 "a relay pairing claimed a different account",
             ));
         }
-        sqlx::query(
-            "INSERT OR REPLACE INTO mcp_pairings              (pairing_id, account_id, label, wrapped_content_key, pairing_key,               bearer_token_hash, created_at, last_used_at, revoked_at, expires_at,               rate_limit_per_minute, auto_accept_hourly_cap)              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&row.pairing_id)
-        .bind(&row.account_id)
-        .bind(&row.label)
-        .bind(&row.wrapped_content_key)
-        .bind(&row.pairing_key)
-        .bind(&row.bearer_token_hash)
-        .bind(&row.created_at)
-        .bind(&row.last_used_at)
-        .bind(&row.revoked_at)
-        .bind(&row.expires_at)
-        .bind(row.rate_limit_per_minute)
-        .bind(row.auto_accept_hourly_cap)
-        .execute(&self.db)
-        .await
-        .map_err(DbError::from)?;
+        mondview_db::pairings::insert_or_replace(&self.db, &row).await?;
         Ok(())
     }
 

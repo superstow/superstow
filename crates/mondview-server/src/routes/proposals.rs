@@ -85,13 +85,13 @@ fn proposal_with_hints(item: &ProposalWithTarget) -> Proposal {
         }
     }
 
-    // stale_read: appended AFTER the stored hints. The engine derived the
-    // verdict; the note_path it carries is still ours to project.
-    if let Some(note) = item.stale_target() {
+    // stale_read: appended AFTER the stored hints. The engine derives both
+    // the verdict and the payload; this is only the wire projection.
+    if let Some(hint) = item.stale_read_hint() {
         hints.push(ProposalHint::StaleRead {
-            note_id: note.note_id.clone(),
-            note_path: note.path.clone().unwrap_or_default(),
-            changed_paragraph_id: String::new(),
+            note_id: hint.note_id,
+            note_path: hint.note_path,
+            changed_paragraph_id: None,
         });
     }
 

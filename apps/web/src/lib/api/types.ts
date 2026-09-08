@@ -274,7 +274,9 @@ export type ProposalHint =
       readonly kind: "stale_read";
       readonly note_id: string;
       readonly note_path: string;
-      readonly changed_paragraph_id: string;
+      /** The paragraph that moved, when the verdict is paragraph-level.
+       *  Absent for the whole-note verdict the snapshot comparison gives. */
+      readonly changed_paragraph_id?: string;
     }
   | {
       readonly kind: "refs_deleted";
