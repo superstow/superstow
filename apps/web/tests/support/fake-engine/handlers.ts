@@ -354,7 +354,31 @@ const proposalHandlers = {
         if (status === "resolved") return p.status !== "pending";
         return true;
       })
-      .map(proposalWire);
+      .map((p) => {
+        // The stale-read verdict, derived the way the engine derives it: a
+        // recorded base that is no longer the note's head. Resolved
+        // proposals carry no hints; a pending one gains the hint here (not
+        // in proposalWire) so resolved rows stay clean.
+        const stale =
+          p.status === "pending" &&
+          p.target_note_id != null &&
+          p.base_snapshot_id != null &&
+          store.notes.get(p.target_note_id)?.snapshot_id !== p.base_snapshot_id;
+        return proposalWire({
+          ...p,
+          hints: stale
+            ? [
+                ...(p.hints ?? []),
+                {
+                  kind: "stale_read",
+                  note_id: p.target_note_id ?? "",
+                  note_path: store.notes.get(p.target_note_id ?? "")?.path ?? "",
+                  changed_paragraph_id: "",
+                },
+              ]
+            : p.hints,
+        });
+      });
   },
 
   read_proposal_body(args: Args) {

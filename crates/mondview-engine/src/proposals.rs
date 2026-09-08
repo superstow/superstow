@@ -100,7 +100,12 @@ pub struct ProposalWithTarget {
     /// a target that has since been purged.
     pub target: Option<NoteRow>,
     /// The target changed after the proposal was created, so the agent's read is
-    /// stale. Always `false` for resolved proposals, which carry no hints.
+    /// stale. When the proposal records the snapshot the agent read
+    /// (`base_snapshot_id`), staleness is that base against the note's
+    /// current head snapshot — exact, and blind to metadata-only touches.
+    /// Without a recorded base it falls back to the note's `updated_at`
+    /// moving past the proposal's creation. Always `false` for resolved
+    /// proposals, which carry no hints.
     ///
     /// Implies `target.is_some()` — prefer [`Self::stale_target`] over reading
     /// this alongside `target`, so callers don't re-derive the pairing.
@@ -515,6 +520,18 @@ impl Engine {
             .map(|n| (n.note_id.clone(), n))
             .collect();
 
+        // One batched lookup of every target's head snapshot id. When a
+        // proposal records the snapshot the agent read (the relay always
+        // does — the MCP create path captures it), staleness is exact: the
+        // note's current head differs from the base the agent read. A
+        // content change always materialises a snapshot, so this cannot
+        // miss an edit; conversely a metadata-only touch (frontmatter fix
+        // by reconcile) does not move the head, so it cannot cry wolf the
+        // way an `updated_at` comparison does.
+        let target_ids_for_heads: Vec<&str> = targets.keys().map(String::as_str).collect();
+        let head_snapshots =
+            snapshots::latest_snapshot_ids(&self.db, account_id, &target_ids_for_heads).await?;
+
         Ok(filtered
             .into_iter()
             .map(|proposal| {
@@ -527,9 +544,20 @@ impl Engine {
                 } else {
                     None
                 };
-                let stale_read = target
-                    .as_ref()
-                    .is_some_and(|note| note.updated_at > proposal.created_at);
+                let stale_read = match (proposal.base_snapshot_id.as_deref(), target.as_ref()) {
+                    // The agent named the version it read: compare against
+                    // the note's current head. A missing head snapshot for a
+                    // note that exists is itself evidence of something
+                    // having changed — warn rather than hide.
+                    (Some(base), Some(note)) => head_snapshots
+                        .get(&note.note_id)
+                        .is_none_or(|head| head != base),
+                    // No recorded base (new-note proposals, or rows that
+                    // predate the column): the creation timestamp is all
+                    // there is, and a note touched since may have moved.
+                    (None, Some(note)) => note.updated_at > proposal.created_at,
+                    _ => false,
+                };
                 ProposalWithTarget {
                     proposal,
                     target,
@@ -668,6 +696,16 @@ mod tests {
         status: ProposalStatus,
         created_at: &str,
     ) -> String {
+        insert_proposal_with_base(engine, target, status, created_at, None).await
+    }
+
+    async fn insert_proposal_with_base(
+        engine: &Engine,
+        target: Option<&str>,
+        status: ProposalStatus,
+        created_at: &str,
+        base_snapshot_id: Option<&str>,
+    ) -> String {
         let id = new_proposal_id();
         proposals::insert(
             &engine.db,
@@ -693,13 +731,32 @@ mod tests {
                 prompt_hint: None,
                 summary: None,
                 session_id: None,
-                base_snapshot_id: None,
+                base_snapshot_id: base_snapshot_id.map(str::to_string),
                 sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
             },
         )
         .await
         .unwrap();
         id
+    }
+
+    /// A content snapshot for `note_id`, as every content mutation leaves
+    /// behind one. `created_at` orders it against the note's other snapshots.
+    async fn insert_snapshot(engine: &Engine, note_id: &str, snapshot_id: &str, created_at: &str) {
+        snapshots::insert(
+            &engine.db,
+            &SnapshotRow {
+                snapshot_id: snapshot_id.into(),
+                note_id: note_id.into(),
+                payload: "p".into(),
+                nonce: String::new(),
+                associated_data: String::new(),
+                op_count: 0,
+                created_at: created_at.into(),
+            },
+        )
+        .await
+        .unwrap();
     }
 
     /// The MCP overlap-hint path only runs when an embedding worker is present,
@@ -880,6 +937,91 @@ mod tests {
             .await
             .unwrap();
         assert!(!queue[0].stale_read);
+    }
+
+    #[tokio::test]
+    async fn a_recorded_base_snapshot_makes_staleness_exact() {
+        // The relay always records the snapshot the agent read. Staleness is
+        // then that base against the note's current head -- so an edit AFTER
+        // the read is stale even though the note's updated_at predates the
+        // proposal (the host clock says one thing, the content another), and
+        // a metadata-only touch that moved updated_at but not the head does
+        // NOT flag.
+        let engine = queue_fixture().await;
+        let moved_since_read = new_note_id();
+        let metadata_touch_only = new_note_id();
+        let still_current = new_note_id();
+        insert_note(&engine, &moved_since_read, LATE).await;
+        insert_note(&engine, &metadata_touch_only, LATE).await;
+        insert_note(&engine, &still_current, LATE).await;
+        // Heads at the time the agent read.
+        insert_snapshot(&engine, &moved_since_read, "snap_base_moved", EARLY).await;
+        insert_snapshot(&engine, &metadata_touch_only, "snap_base_touch", EARLY).await;
+        insert_snapshot(&engine, &still_current, "snap_base_current", EARLY).await;
+        // Content moved on for one note after the read.
+        insert_snapshot(&engine, &moved_since_read, "snap_head_moved", LATE).await;
+
+        insert_proposal_with_base(
+            &engine,
+            Some(&moved_since_read),
+            ProposalStatus::Pending,
+            LATE,
+            Some("snap_base_moved"),
+        )
+        .await;
+        insert_proposal_with_base(
+            &engine,
+            Some(&metadata_touch_only),
+            ProposalStatus::Pending,
+            LATE,
+            Some("snap_base_touch"),
+        )
+        .await;
+        insert_proposal_with_base(
+            &engine,
+            Some(&still_current),
+            ProposalStatus::Pending,
+            LATE,
+            Some("snap_base_current"),
+        )
+        .await;
+
+        let queue = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Pending)
+            .await
+            .unwrap();
+        assert_eq!(queue.len(), 3);
+        for item in &queue {
+            let target = item.target.as_ref().unwrap().note_id.clone();
+            if target == moved_since_read {
+                assert!(item.stale_read, "head moved past the base the agent read");
+            } else {
+                assert!(!item.stale_read, "head still equals the base");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_base_whose_note_lost_its_snapshots_counts_as_stale() {
+        // A target that exists but has no head snapshot at all is not
+        // evidence of freshness -- warn rather than hide.
+        let engine = queue_fixture().await;
+        let note = new_note_id();
+        insert_note(&engine, &note, LATE).await;
+        insert_proposal_with_base(
+            &engine,
+            Some(&note),
+            ProposalStatus::Pending,
+            LATE,
+            Some("snap_gone"),
+        )
+        .await;
+
+        let queue = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Pending)
+            .await
+            .unwrap();
+        assert!(queue[0].stale_read);
     }
 
     #[tokio::test]

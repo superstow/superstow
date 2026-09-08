@@ -101,6 +101,18 @@ function OverlapDetail(props: {
 }
 
 function StaleReadDetail(props: { hint: Extract<Hint, { kind: "stale_read" }> }) {
+  // Two producers share this hint. A paragraph id names the exact spot that
+  // moved; its absence means the verdict is whole-note -- the version the
+  // agent read (recorded at proposal time) is no longer the note's head.
+  if (!props.hint.changed_paragraph_id) {
+    return (
+      <p>
+        Written against an older version of{" "}
+        <span class="font-mono text-fg-secondary">{props.hint.note_path}</span> — the note has
+        changed since the agent read it.
+      </p>
+    );
+  }
   return (
     <p>
       Paragraph <span class="font-mono text-fg-secondary">{props.hint.changed_paragraph_id}</span>{" "}

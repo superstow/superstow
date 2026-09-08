@@ -48,6 +48,29 @@ describe("ProposalHint — stale_read", () => {
     expect(screen.getByText("para-007")).toBeInTheDocument();
     expect(screen.getByText("decisions/mock-layer")).toBeInTheDocument();
   });
+
+  /// The relay derivation is whole-note, not paragraph-level: the engine
+  /// compares the snapshot the agent read against the note's current head,
+  /// so there is no paragraph to name. The empty id is the signal, and the
+  /// copy must say what the relay decision promised the reviewer would see.
+  it("says the proposal was written against an older version when no paragraph is named", () => {
+    render(() => (
+      <ProposalHint
+        hint={{
+          kind: "stale_read",
+          note_id: "note-002",
+          note_path: "decisions/mock-layer",
+          changed_paragraph_id: "",
+        }}
+      />
+    ));
+    expect(screen.getByText(/Stale read/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Stale read/ }));
+    expect(screen.getByText(/Written against an older version/)).toBeInTheDocument();
+    expect(screen.getByText("decisions/mock-layer")).toBeInTheDocument();
+    // The paragraph sentence must not leak an empty placeholder.
+    expect(screen.queryByText(/^Paragraph/)).not.toBeInTheDocument();
+  });
 });
 
 describe("ProposalHint — refs_deleted", () => {

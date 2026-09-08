@@ -44,6 +44,12 @@ export type FakeProposal = {
   frontmatter?: import("@/lib/api/types").Frontmatter;
   /** Stored review hints (overlap etc.), as the wire carries them. */
   hints?: import("@/lib/api/types").ProposalHint[];
+  /**
+   * The snapshot id of the note version the agent read, exactly as the
+   * engine records it at proposal time. The review list derives the
+   * stale-read verdict from this against the note's current head.
+   */
+  base_snapshot_id?: string | null;
   /** Test fixture knobs, not wire fields. */
   force_decrypt_error?: boolean;
   force_conflict_on_accept?: boolean;

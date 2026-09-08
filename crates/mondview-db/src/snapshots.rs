@@ -67,6 +67,43 @@ pub async fn get_latest_for_note(
     Ok(row)
 }
 
+/// The head snapshot **id** for every note in `note_ids` (which must belong to
+/// `account_id` — rows under another account are excluded, mirroring
+/// `get_latest_for_note`), returned as a map. Batched because the review list
+/// asks for the head of every pending target at once; the per-note query
+/// ordered by `created_at DESC, rowid DESC`, and this preserves that ordering
+/// per note so "latest" means the same thing in both.
+pub async fn latest_snapshot_ids(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    note_ids: &[&str],
+) -> Result<std::collections::HashMap<String, String>, DbError> {
+    if note_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let placeholders = std::iter::repeat_n("?", note_ids.len())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT s.note_id, s.snapshot_id \
+         FROM snapshots s \
+         JOIN notes n ON s.note_id = n.note_id \
+         WHERE n.account_id = ? AND s.note_id IN ({placeholders}) \
+         ORDER BY s.note_id, s.created_at DESC, s.rowid DESC"
+    );
+    let mut query = sqlx::query_as::<_, (String, String)>(&sql).bind(account_id);
+    for id in note_ids {
+        query = query.bind(id);
+    }
+    let rows = query.fetch_all(executor).await?;
+    // Rows arrive grouped per note, latest first; keep each note's first row.
+    let mut heads: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (note_id, snapshot_id) in rows {
+        heads.entry(note_id).or_insert(snapshot_id);
+    }
+    Ok(heads)
+}
+
 /// Delete snapshots for a note created at exactly `at`. Used by proposal-undo to
 /// remove the snapshot an accept materialised (mirrors `ops::delete_for_note_at`),
 /// so undo restores the prior snapshot as the head. Account-scoped (defence in
@@ -177,5 +214,59 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn latest_snapshot_ids_batches_heads_and_gates_on_account() {
+        let pool = pool_with_two_accounts().await;
+        notes::insert(&pool, &notes::tests::note_sample("note_b1", "ACRN-OWN"))
+            .await
+            .unwrap();
+        notes::insert(&pool, &notes::tests::note_sample("note_b2", "ACRN-OWN"))
+            .await
+            .unwrap();
+        notes::insert(&pool, &notes::tests::note_sample("note_b3", "ACRN-OTHER"))
+            .await
+            .unwrap();
+        // Two snapshots for one note: the later one wins, per the same
+        // created_at-then-rowid order the per-note query uses.
+        insert(
+            &pool,
+            &snap_sample("snap_b1_old", "note_b1", "2026-05-23T00:00:00Z", 0),
+        )
+        .await
+        .unwrap();
+        insert(
+            &pool,
+            &snap_sample("snap_b1_new", "note_b1", "2026-05-24T00:00:00Z", 1),
+        )
+        .await
+        .unwrap();
+        insert(
+            &pool,
+            &snap_sample("snap_b2", "note_b2", "2026-05-24T00:00:00Z", 0),
+        )
+        .await
+        .unwrap();
+        // A snapshot under a foreign account: invisible to this account.
+        insert(
+            &pool,
+            &snap_sample("snap_b3", "note_b3", "2026-05-24T00:00:00Z", 0),
+        )
+        .await
+        .unwrap();
+
+        let heads = latest_snapshot_ids(&pool, "ACRN-OWN", &["note_b1", "note_b2", "note_b3"])
+            .await
+            .unwrap();
+        assert_eq!(heads.len(), 2);
+        assert_eq!(heads.get("note_b1").unwrap(), "snap_b1_new");
+        assert_eq!(heads.get("note_b2").unwrap(), "snap_b2");
+
+        // An empty request is an empty map, not a query with no placeholders.
+        assert!(latest_snapshot_ids(&pool, "ACRN-OWN", &[])
+            .await
+            .unwrap()
+            .is_empty());
     }
 }

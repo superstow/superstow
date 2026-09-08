@@ -153,7 +153,27 @@ pub async fn list_proposals(
         .await?;
     Ok(rows
         .iter()
-        .map(|item| ProposalWire::from(&item.proposal))
+        .map(|item| {
+            let mut wire = ProposalWire::from(&item.proposal);
+            // Mirror the hosted route's hint projection: the engine derived
+            // the verdict (the snapshot the agent read is no longer the
+            // note's head); the note_path it carries is ours to project.
+            // The review queue badges on this hint, so a stale proposal must
+            // not look clean just because nothing stored one.
+            if let Some(note) = item.stale_target() {
+                wire.hints = Some({
+                    let mut hints = wire.hints.unwrap_or_default();
+                    hints.push(serde_json::json!({
+                        "kind": "stale_read",
+                        "note_id": note.note_id,
+                        "note_path": note.path.clone().unwrap_or_default(),
+                        "changed_paragraph_id": "",
+                    }));
+                    hints
+                });
+            }
+            wire
+        })
         .collect())
 }
 
@@ -582,6 +602,30 @@ mod tests {
         target_note_id: Option<&str>,
         frontmatter_json: Option<serde_json::Value>,
     ) -> String {
+        queue_proposal_with_base(
+            engine,
+            keys,
+            account,
+            pairing_id,
+            body,
+            target_note_id,
+            frontmatter_json,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn queue_proposal_with_base(
+        engine: &Engine,
+        keys: &KeyHolder,
+        account: &str,
+        pairing_id: &str,
+        body: &str,
+        target_note_id: Option<&str>,
+        frontmatter_json: Option<serde_json::Value>,
+        base_snapshot_id: Option<&str>,
+    ) -> String {
         let proposal_id = mondview_core::new_proposal_id();
         let ad = ad_for_proposal(&proposal_id, pairing_id);
         let ciphertext = keys
@@ -610,7 +654,7 @@ mod tests {
             prompt_hint: None,
             summary: None,
             session_id: None,
-            base_snapshot_id: None,
+            base_snapshot_id: base_snapshot_id.map(str::to_string),
             sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
         };
         engine.create_proposal(account, &row).await.unwrap();
@@ -886,6 +930,97 @@ mod tests {
         // The stamp rides along: agent-created notes are stamped from the
         // first byte, and the index mirrors the file that carries it.
         assert!(indexed.get("mondview-id").is_some());
+    }
+
+    /// A stale proposal reaches the queue with the stale-read hint attached,
+    /// and a fresh one arrives clean: the verdict rides the same hint shape
+    /// the hosted route projected, so the queue's "conflicted" badge and the
+    /// body's warning line light up on the desktop path too.
+    #[tokio::test]
+    async fn list_proposals_projects_the_stale_read_verdict() {
+        let (engine, keys, account, pairing, dir) = fixture().await;
+        let meta = crate::commands::notes::create_note(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            crate::commands::notes::CreateNoteInput {
+                note_type: "capture".into(),
+                body: Some("the agent read this".into()),
+                path: None,
+                frontmatter: None,
+            },
+        )
+        .await
+        .unwrap();
+        // The head the agent read at proposal time.
+        let head_at_read = engine
+            .get_head_snapshot(&account, &meta.note_id)
+            .await
+            .unwrap()
+            .expect("a created note has a head snapshot");
+        let stale = queue_proposal_with_base(
+            &engine,
+            &keys,
+            &account,
+            &pairing,
+            "built on the old copy",
+            Some(&meta.note_id),
+            None,
+            Some(&head_at_read.snapshot_id),
+        )
+        .await;
+        // Content moves on -- the editor's save path materialises a new head.
+        crate::commands::notes::patch_body(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            &meta.note_id,
+            crate::commands::notes::PatchBodyInput {
+                body: "edited after the agent read".into(),
+                previous_snapshot_id: head_at_read.snapshot_id.clone(),
+                op_count: head_at_read.op_count,
+                force: false,
+            },
+        )
+        .await
+        .unwrap();
+        let head_now = engine
+            .get_head_snapshot(&account, &meta.note_id)
+            .await
+            .unwrap()
+            .expect("the edit materialised a new head");
+        assert_ne!(head_now.snapshot_id, head_at_read.snapshot_id);
+        // A second proposal recorded against the CURRENT head: fresh.
+        let fresh = queue_proposal_with_base(
+            &engine,
+            &keys,
+            &account,
+            &pairing,
+            "built on the current copy",
+            Some(&meta.note_id),
+            None,
+            Some(&head_now.snapshot_id),
+        )
+        .await;
+
+        let queue = list_proposals(&engine, &account, Some("pending"))
+            .await
+            .unwrap();
+        let stale_wire = queue.iter().find(|p| p.proposal_id == stale).unwrap();
+        let fresh_wire = queue.iter().find(|p| p.proposal_id == fresh).unwrap();
+
+        let stale_hints = stale_wire.hints.clone().unwrap();
+        assert!(
+            stale_hints
+                .iter()
+                .any(|h| h["kind"] == "stale_read" && h["changed_paragraph_id"] == ""),
+            "stale proposal must carry the whole-note stale_read hint"
+        );
+        // A fresh proposal carries no hint at all -- not even an empty array,
+        // which the surface reads as "checked, nothing found".
+        assert!(fresh_wire.hints.is_none());
     }
 
     /// On an edit, the reviewer's frontmatter merges over what the file holds:
