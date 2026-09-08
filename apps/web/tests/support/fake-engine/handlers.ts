@@ -709,6 +709,7 @@ const relayHandlers = {
       provisioned_at: store.relay?.provisioned_at ?? null,
       last_push_at: store.relay?.last_push_at ?? null,
       last_pull_at: store.relay?.last_pull_at ?? null,
+      bearer: store.relay?.bearer ?? null,
       shared_folders: sharedFolders(),
     };
   },
@@ -734,6 +735,7 @@ const relayHandlers = {
     store.relay = {
       url,
       pairing_id,
+      bearer: fakeBearer(pairing_id),
       provisioned_at: nowIso(),
       last_push_at: null,
       last_pull_at: null,
@@ -745,6 +747,7 @@ const relayHandlers = {
       provisioned_at: store.relay.provisioned_at,
       last_push_at: null,
       last_pull_at: null,
+      bearer: store.relay.bearer,
       shared_folders: sharedFolders(),
     };
   },

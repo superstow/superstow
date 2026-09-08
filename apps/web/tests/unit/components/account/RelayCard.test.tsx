@@ -32,6 +32,7 @@ function connected(overrides: Partial<NonNullable<typeof store.relay>> = {}): vo
   store.relay = {
     url: "https://relay.example.com",
     pairing_id: "pair_00000042",
+    bearer: "pair_00000042.SECRETBASE32",
     provisioned_at: new Date().toISOString(),
     last_push_at: null,
     last_pull_at: null,
@@ -143,5 +144,34 @@ describe("RelayCard", () => {
     expect(await screen.findByText(/belongs to a different vault/i)).toBeInTheDocument();
     expect(credential).toHaveValue("ACRN-OTHER-VAULT.wrong");
     expect(store.relay).toBeNull();
+  });
+
+  /// The connector details are the product: the two urls and the bearer sit
+  /// on the card with copy actions, the token masked until shown, so nobody
+  /// has to open a connection file to point an agent at the relay.
+  it("shows the connector urls and the masked bearer with copy actions", async () => {
+    connected();
+    shareJournal();
+    render(() => <RelayCard />);
+
+    await waitFor(() => expect(screen.getByText(/connect an agent/i)).toBeInTheDocument());
+    expect(screen.getByDisplayValue("https://relay.example.com/mcp")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("https://relay.example.com/bearer/mcp")).toBeInTheDocument();
+    const token = screen.getByDisplayValue("pair_00000042.SECRETBASE32") as HTMLInputElement;
+    expect(token.type).toBe("password");
+
+    await userEvent.click(screen.getByRole("button", { name: /show/i }));
+    const revealed = screen.getByDisplayValue("pair_00000042.SECRETBASE32") as HTMLInputElement;
+    expect(revealed.type).toBe("text");
+
+    const written: string[] = [];
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async (t: string) => written.push(t) },
+      configurable: true,
+    });
+    const copyButtons = screen.getAllByRole("button", { name: /copy/i });
+    expect(copyButtons.length).toBeGreaterThan(0);
+    await userEvent.click(copyButtons[0] as HTMLElement);
+    expect(written).toContain("https://relay.example.com/mcp");
   });
 });

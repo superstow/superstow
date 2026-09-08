@@ -106,6 +106,7 @@ export type Store = {
   relay: {
     url: string;
     pairing_id: string;
+    bearer: string;
     provisioned_at: string;
     last_push_at: string | null;
     last_pull_at: string | null;

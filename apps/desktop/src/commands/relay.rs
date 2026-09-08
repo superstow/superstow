@@ -85,6 +85,11 @@ pub struct RelayStatusWire {
     pub provisioned_at: Option<String>,
     pub last_push_at: Option<String>,
     pub last_pull_at: Option<String>,
+    /// The pairing bearer, so the card can put it in front of the user.
+    /// Header-auth agents (Grok, Mistral) need it pasted as
+    /// `Authorization: Bearer <token>` — a token that lives only in a
+    /// connection file no user will ever open is a token nobody can use.
+    pub bearer: Option<String>,
     /// The folders the next push would send — the same rules the read tools
     /// resolve, so what the card says and what leaves cannot disagree.
     pub shared_folders: Vec<String>,
@@ -104,6 +109,7 @@ pub async fn status(
         provisioned_at: conn.as_ref().map(|c| c.provisioned_at.clone()),
         last_push_at: conn.as_ref().and_then(|c| c.last_push_at.clone()),
         last_pull_at: conn.as_ref().and_then(|c| c.last_pull_at.clone()),
+        bearer: conn.as_ref().map(|c| c.bearer.clone()),
         shared_folders: summary.readable_folders,
     })
 }

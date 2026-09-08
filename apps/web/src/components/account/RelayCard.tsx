@@ -1,4 +1,4 @@
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Input } from "@/components/primitives/Input";
@@ -79,6 +79,54 @@ export function RelayCard() {
 
   const fmt = (ts: string | null) => (ts ? new Date(ts).toLocaleString() : "never");
 
+  /**
+   * A value the user is meant to paste elsewhere, with a copy action. The
+   * token variant is masked by default -- it is re-readable from the
+   * connection file, so this is shoulder-surfing defence, not a one-shot
+   * reveal -- and Show/Hide sits beside Copy.
+   */
+  function CopyValue(props: { value: string; masked?: boolean }) {
+    const [revealed, setRevealed] = createSignal(false);
+    const [copied, setCopied] = createSignal(false);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    onCleanup(() => {
+      if (timer) clearTimeout(timer);
+    });
+
+    const copy = async () => {
+      try {
+        await navigator.clipboard.writeText(props.value);
+        setCopied(true);
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          setCopied(false);
+          timer = null;
+        }, 1500);
+      } catch {
+        // Best-effort -- the value stays selectable in the field.
+      }
+    };
+
+    return (
+      <div class="flex items-center gap-2">
+        <Input
+          type={props.masked && !revealed() ? "password" : "text"}
+          readonly
+          value={props.value}
+        />
+        <Show when={props.masked}>
+          <Button variant="ghost" onClick={() => setRevealed(!revealed())}>
+            {revealed() ? "Hide" : "Show"}
+          </Button>
+        </Show>
+        <Button variant="ghost" onClick={copy}>
+          {copied() ? "Copied" : "Copy"}
+        </Button>
+      </div>
+    );
+  }
+
   return (
     <Card>
       <div class="flex flex-col gap-4">
@@ -128,6 +176,29 @@ export function RelayCard() {
             <span>Pairing: {status()?.pairing_id}</span>
             <span>Last push: {fmt(status()?.last_push_at ?? null)}</span>
             <span>Last pull: {fmt(status()?.last_pull_at ?? null)}</span>
+          </div>
+
+          <div class="flex flex-col gap-3">
+            <span class="eyebrow-label">Connect an agent</span>
+            <div class="flex flex-col gap-1">
+              <p class="font-sans text-caption text-fg-secondary">
+                Claude and ChatGPT sign in themselves: add a custom connector with this URL -- in
+                Claude, pick "Required when the server asks".
+              </p>
+              <CopyValue value={`${status()?.url ?? ""}/mcp`} />
+            </div>
+            <div class="flex flex-col gap-1">
+              <p class="font-sans text-caption text-fg-secondary">
+                Grok and Mistral take this URL plus a header: add a request header named
+                Authorization whose value is Bearer, a space, then the token.
+              </p>
+              <CopyValue value={`${status()?.url ?? ""}/bearer/mcp`} />
+              <CopyValue value={status()?.bearer ?? ""} masked />
+            </div>
+            <p class="font-sans text-caption text-fg-tertiary">
+              One pairing serves every agent. It is listed under MCP clients -- revoking it
+              disconnects them all.
+            </p>
           </div>
 
           <div class="flex flex-col gap-1">

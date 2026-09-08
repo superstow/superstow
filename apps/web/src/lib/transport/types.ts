@@ -273,6 +273,10 @@ export interface RelayStatus {
   provisioned_at: string | null;
   last_push_at: string | null;
   last_pull_at: string | null;
+  /** The pairing bearer, for header-auth agents (Grok, Mistral). The card
+   *  shows it masked with a copy action — it is re-readable from the
+   *  connection file, so unlike a minted pairing it is not shown once. */
+  bearer: string | null;
   /** The folders the next push would send -- the same rules the read tools
    *  resolve, so what the card says and what leaves cannot disagree. */
   shared_folders: string[];
