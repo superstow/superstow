@@ -29,12 +29,23 @@ pub struct AccountId(pub String);
 #[derive(Clone, Debug)]
 pub struct PairingId(pub String);
 
+/// The largest body a sync route accepts.
+///
+/// Push is whole-set by design — a retry after a network failure is safe,
+/// and un-sharing is expressed by absence — so the payload scales with the
+/// shared set, not with a per-request page. Axum's default body limit is
+/// 2 MiB, which a real vault's sealed set crosses immediately. 64 MiB sits
+/// well under Cloudflare's 100 MB free-tier upload cap, so the proxy never
+/// becomes the smaller of the two limits.
+const BODY_LIMIT: usize = 64 * 1024 * 1024;
+
 pub fn router() -> Router {
     Router::new()
         .route("/push", post(push))
         .route("/pull", get(pull))
         .route("/ack", post(ack))
         .route("/status", get(status))
+        .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))
 }
 
 struct SyncError(StatusCode, String);
@@ -196,6 +207,33 @@ mod tests {
                 .unwrap_or(Value::String(String::from_utf8_lossy(&bytes).into_owned()))
         };
         (status, json)
+    }
+
+    /// A shared set bigger than axum's default 2 MiB body limit must still
+    /// push: whole-set is the design, so the limit is ours to raise, and a
+    /// regression here ships as a 413 the user sees at the push button.
+    #[tokio::test]
+    async fn a_push_past_the_default_body_limit_is_accepted() {
+        let (app, engine) = app().await;
+        // ~3 MiB of ciphertext: enough that the request body alone crosses
+        // the 2 MiB default long before the seal cost matters.
+        let big = "CIPHER-".to_string() + &"x".repeat(3 * 1024 * 1024);
+        let notes = vec![note("n-big", "work/big", "s-big", &big)];
+        let body = json!({
+            "digest": shared_set_digest(&notes),
+            "as_of": NOW,
+            "notes": notes.iter().map(crate::wire::WireNote::from).collect::<Vec<_>>(),
+        });
+        let (status, json) = call(
+            (app.clone(), engine.clone()),
+            "POST",
+            "/push",
+            Some(body),
+            ACCOUNT,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["notes"], 1);
     }
 
     #[tokio::test]
