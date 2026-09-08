@@ -1,11 +1,12 @@
 /**
  * Integration test: render the AccountPanel against the seeded fake engine and
- * exercise the identity card and the MCP-clients list.
+ * exercise the identity card.
  *
- * The sessions flows from the hosted mock are gone: a local vault is one
- * process holding one key, so the desktop build folds the sessions card away
- * (the transport refuses the domain outright). Sessions are a retired subject
- * here, not a hidden empty state.
+ * The paired-MCP-clients list moved to the Settings page's MCP section; the
+ * composition lives with SettingsPanel. The sessions flows from the hosted
+ * mock are gone: a local vault is one process holding one key, so the desktop
+ * build folds the sessions card away (the transport refuses the domain
+ * outright). Sessions are a retired subject here, not a hidden empty state.
  */
 
 import { MemoryRouter, Route } from "@solidjs/router";
@@ -63,14 +64,5 @@ describe("AccountPanel", () => {
       timeout: 3000,
     });
     expect(screen.queryByText("Sessions")).not.toBeInTheDocument();
-  });
-
-  it("renders the MCP-clients list with the seeded pairing and an Add button", async () => {
-    renderRouted(() => <AccountPanel />);
-    await waitFor(() => expect(screen.getByText("Claude Code (dev)")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    const addBtn = screen.getByRole("button", { name: /Add MCP client/ });
-    expect(addBtn).toBeEnabled();
   });
 });

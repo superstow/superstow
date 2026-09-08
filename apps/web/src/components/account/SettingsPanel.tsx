@@ -3,6 +3,7 @@ import { AccountPanel } from "./AccountPanel";
 import { AppearanceCard } from "./AppearanceCard";
 import { ExportCard } from "./ExportCard";
 import { ImportCard } from "./ImportCard";
+import { McpClientsList } from "./McpClientsList";
 import { NotesFolderCard } from "./NotesFolderCard";
 import { NoteTypesCard } from "./NoteTypesCard";
 import { RelayCard } from "./RelayCard";
@@ -30,7 +31,7 @@ export function SettingsPanel() {
       <PageHeader
         eyebrow="Settings"
         title="Settings"
-        description="Appearance, note types, and your account."
+        description="Appearance, note types, MCP access, and your account."
       />
 
       <section class="flex flex-col gap-4">
@@ -51,6 +52,17 @@ export function SettingsPanel() {
         <div class="flex flex-col gap-6">
           <SharedFoldersCard />
           <TrustedFoldersCard />
+        </div>
+      </section>
+
+      {/* Both answers to "who can reach the machine over MCP": the paired
+          clients that hold keys today, and the relay that keeps the door
+          open when the machine sleeps. One section, so pricing a relay
+          never reads as a separate product from pairing a client. */}
+      <section class="flex flex-col gap-4">
+        <span class="eyebrow-label">MCP</span>
+        <div class="flex flex-col gap-6">
+          <McpClientsList />
           {/* The relay is a machine pairing only a desktop build can hold: a
               browser cannot keep a bearer beside a vault it cannot see. Folded
               out of the web bundle for the same reason the folder card is. */}

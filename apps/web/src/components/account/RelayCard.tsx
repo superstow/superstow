@@ -85,9 +85,10 @@ export function RelayCard() {
         <div>
           <p class="font-serif text-[20px] mb-1">Always-on relay</p>
           <p class="font-sans text-caption text-fg-secondary">
-            Lets agents read the folders you shared and propose while your computer is off. Only
-            shared folders ever leave this machine -- nothing is shared by default -- and the relay
-            serves them as of your last push.
+            Lets agents read the folders you shared and propose while your computer is off. Run your
+            own relay -- the server is free software -- or subscribe and use mondview's hosted
+            relay. Only shared folders ever leave this machine -- nothing is shared by default --
+            and the relay serves them as of your last push.
           </p>
         </div>
 
@@ -102,7 +103,7 @@ export function RelayCard() {
                 id="relay-url"
                 value={url()}
                 onInput={(e) => setUrl((e.currentTarget as HTMLInputElement).value)}
-                placeholder="https://relay.example.com"
+                placeholder="https://relay.dparksy.com"
               />
               <label for="relay-credential" class="eyebrow-label">
                 Provision credential
@@ -111,7 +112,7 @@ export function RelayCard() {
                 id="relay-credential"
                 value={credential()}
                 onInput={(e) => setCredential((e.currentTarget as HTMLInputElement).value)}
-                placeholder="shown once by the relay's operator"
+                placeholder="shown once when your relay is set up"
                 type="password"
               />
               <div>
