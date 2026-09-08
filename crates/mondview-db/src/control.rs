@@ -76,6 +76,20 @@ pub async fn index_pairing(
     Ok(())
 }
 
+/// Forget that a pairing belongs to an account. Written when the pairing is
+/// revoked: an indexed pairing that no longer authenticates must not keep
+/// resolving to its tenant, or a stale bearer keeps a live door.
+pub async fn remove_pairing_index(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    pairing_id: &str,
+) -> Result<u64, DbError> {
+    let result = sqlx::query("DELETE FROM relay_pairings WHERE pairing_id = ?")
+        .bind(pairing_id)
+        .execute(executor)
+        .await?;
+    Ok(result.rows_affected())
+}
+
 /// Store (or rotate) an account's provision credential. The secret itself is
 /// never stored — only its hash — and the credential is keyed by account, so
 /// no server-wide bootstrap credential can exist in this table.

@@ -1199,7 +1199,91 @@ async fn the_provisioned_pairing_stores_a_shared_key_wrap_under_its_own_tag() {
     .is_err());
 }
 
-/// The classic provisioning mistake — wrapping the vault's content key the
+/// Disabling from the desktop — `POST /revoke` with the pairing bearer —
+/// revokes the pairing (its key material is NULLed), retires the index row
+/// that makes it live, and deletes the account's copy: the pushed notes and
+/// the proposals awaiting collection. A bearer that never belonged to the
+/// pairing authenticates nothing, and a revoked pairing cannot revoke again.
+#[tokio::test]
+async fn revoke_deletes_the_pairing_and_the_copy() {
+    let h = harness().await;
+    let a = sealed_note("note_a", "work/plan-a", "PLAN A", &CONTENT_KEY_A);
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/v1/relay/push",
+        Some(push_body(&[a], NOW)),
+        Some(&h.token_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    seed_pending_proposal(&h, ACCOUNT_A, "prop_a", PAIRING_A).await;
+    assert_eq!(note_ids_in(&h, ACCOUNT_A).await, ["note_a"]);
+
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/v1/relay/revoke",
+        None,
+        Some(&h.token_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["revoked"], true);
+
+    // The copy is gone: notes (with their snapshots and ops) and proposals.
+    assert!(note_ids_in(&h, ACCOUNT_A).await.is_empty());
+    let db = existing_tenant_db(&h, ACCOUNT_A).await;
+    let remaining: Vec<String> = sqlx::query_scalar("SELECT proposal_id FROM proposals")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert!(
+        remaining.is_empty(),
+        "proposals must be purged: {remaining:?}"
+    );
+
+    // The pairing row survives for audit, revoked, with its key material
+    // NULLed per the revocation invariant.
+    let row = pairings::get_by_id(&db, PAIRING_A, ACCOUNT_A)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row.revoked_at.is_some());
+    assert!(row.wrapped_content_key.is_none());
+    assert!(row.pairing_key.is_none());
+
+    // The index row is gone: the pairing resolves to no account any more.
+    assert_eq!(h.map.pairing_account(PAIRING_A).await, None);
+
+    // The door is dead: the same bearer authenticates nothing now.
+    let (status, _) = send(
+        &h.app,
+        "POST",
+        "/api/v1/relay/revoke",
+        None,
+        Some(&h.token_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// A bearer the relay does not know is refused before anything is touched.
+#[tokio::test]
+async fn revoke_refuses_an_unknown_bearer() {
+    let h = harness().await;
+    let (status, _) = send(
+        &h.app,
+        "POST",
+        "/api/v1/relay/revoke",
+        None,
+        Some("pair-ghost.nosecret"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// The classic provisioning mistake — wrapping the vault's content key the/// The classic provisioning mistake — wrapping the vault's content key the
 /// way a loopback pairing is minted — is refused at registration, before it
 /// can become a pairing that can never be read through.
 #[tokio::test]

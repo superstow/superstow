@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
+use axum::extract::{Extension, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -66,12 +66,20 @@ impl RelayState {
 pub fn build_relay_router(state: RelayState) -> Router {
     let sync = mondview_sync::router()
         .route_layer(middleware::from_fn_with_state(state.clone(), pairing_auth));
+    // Revocation rides the same pairing auth but lives on the outer router:
+    // it is the one sync action that must also reach the control plane, to
+    // retire the index row that makes the pairing live.
+    let revoke = Router::new()
+        .route("/revoke", post(relay_revoke))
+        .route_layer(middleware::from_fn_with_state(state.clone(), pairing_auth))
+        .with_state(state.clone());
 
     Router::new()
         .route("/api/v1/health", get(health))
         .route("/mcp", post(relay_mcp))
         .route("/bearer/mcp", post(relay_mcp_bearer))
         .route("/api/v1/relay/provision", post(crate::provision::provision))
+        .nest("/api/v1/relay", revoke)
         .route(
             "/.well-known/oauth-protected-resource/mcp",
             get(crate::oauth::protected_resource_metadata),
@@ -167,7 +175,9 @@ async fn pairing_auth(
     }
 
     req.extensions_mut()
-        .insert(mondview_sync::AccountId(row.account_id));
+        .insert(mondview_sync::AccountId(row.account_id.clone()));
+    req.extensions_mut()
+        .insert(mondview_sync::PairingId(row.pairing_id.clone()));
     req.extensions_mut().insert(handle.engine.clone());
     Ok(next.run(req).await)
 }
@@ -410,6 +420,37 @@ async fn resolve_pairing_agent(
         handle,
         mondview_mcp::AuthContext::new(account, pairing_id.to_string(), material, limit),
     ))
+}
+
+/// The desktop telling the relay it is done with a pairing: revoke the
+/// row (its key material is NULLed per the revocation invariant), retire
+/// the control-plane index that makes it live, and delete the account's
+/// copy — the pushed shared set and the proposals awaiting collection.
+/// "Stop using the relay and have its copy deleted" ends here.
+///
+/// A crash between the steps degrades safely: the pairing dies first, so a
+/// partially-purged tenant file holds nothing that can authenticate or be
+/// read through a live door.
+async fn relay_revoke(
+    State(relay): State<RelayState>,
+    Extension(mondview_sync::AccountId(account_id)): Extension<mondview_sync::AccountId>,
+    Extension(mondview_sync::PairingId(pairing_id)): Extension<mondview_sync::PairingId>,
+    Extension(engine): Extension<mondview_engine::Engine>,
+) -> Result<Json<serde_json::Value>, Response> {
+    engine
+        .revoke_pairing(&account_id, &pairing_id)
+        .await
+        .map_err(|_| crate::provision::internal_error_response())?;
+    relay
+        .map
+        .remove_pairing_index(&pairing_id)
+        .await
+        .map_err(|_| crate::provision::internal_error_response())?;
+    engine
+        .purge_pushed_data(&account_id)
+        .await
+        .map_err(|_| crate::provision::internal_error_response())?;
+    Ok(Json(serde_json::json!({ "revoked": true })))
 }
 
 pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {

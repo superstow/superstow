@@ -295,6 +295,19 @@ pub async fn delete_id(
     Ok(result.rows_affected() > 0)
 }
 
+/// Delete every proposal for an account — the relay's copies awaiting
+/// collection, when the whole copy is being retired.
+pub async fn purge_account(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+) -> Result<u64, DbError> {
+    let result = sqlx::query("DELETE FROM proposals WHERE account_id = ?")
+        .bind(account_id)
+        .execute(executor)
+        .await?;
+    Ok(result.rows_affected())
+}
+
 pub async fn set_hints(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
     proposal_id: &str,

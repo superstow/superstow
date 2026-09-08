@@ -199,12 +199,46 @@ pub async fn provision(
     status(engine, vault_dir, account_id).await
 }
 
-/// Stop using the relay. The pairing stays on the relay (revocation there is
-/// the operator's action); this vault simply stops talking to it and forgets
-/// the bearer.
-pub fn disable(vault_dir: &Path) -> Result<(), CommandError> {
+/// Stop using the relay — and have its copy deleted. The connection is
+/// cleared either way (the user asked to stop, and the pairing record here
+/// is dead the moment they did); the relay is told first, best effort, so
+/// its row is revoked and its copy purged when it can be reached. When it
+/// cannot, the answer says so rather than implying the copy is gone: it
+/// keeps serving the last pushed set until this machine reconnects or the
+/// operator purges it.
+pub async fn disable(vault_dir: &Path) -> Result<serde_json::Value, CommandError> {
+    let relay_reached = match load_connection(vault_dir) {
+        Some(conn) => revoke_on_relay(&conn).await.is_ok(),
+        None => false,
+    };
     clear_connection(vault_dir);
-    Ok(())
+    Ok(serde_json::json!({ "relay_reached": relay_reached }))
+}
+
+/// Tell the relay the connection's pairing is finished. Errors are returned,
+/// not swallowed, so the caller can say whether the copy was actually
+/// deleted.
+async fn revoke_on_relay(conn: &RelayConnection) -> Result<(), CommandError> {
+    let client = RelayClient::new(conn.url.clone(), conn.bearer.clone());
+    client.revoke().await.map_err(relay_error)
+}
+
+/// Revoke a pairing that happens to be this vault's relay pairing: the relay
+/// hears it from here, and the now-dead connection is forgotten. Called from
+/// the pairings surface, where the user does not know (and need not know)
+/// that one pairing carries the push link. Returns whether the relay was
+/// reached — `false` when there was no connection, or it could not be
+/// contacted.
+pub(crate) async fn revoke_on_relay_if_relay_pairing(vault_dir: &Path, pairing_id: &str) -> bool {
+    let Some(conn) = load_connection(vault_dir) else {
+        return false;
+    };
+    if conn.pairing_id != pairing_id {
+        return false;
+    }
+    let reached = revoke_on_relay(&conn).await.is_ok();
+    clear_connection(vault_dir);
+    reached
 }
 
 /// Push the shared set: what the sharing rules resolve, sealed under the
@@ -231,7 +265,9 @@ pub async fn push(
         .await
         .map_err(relay_error)?;
 
-    conn.last_push_at = Some(as_of);
+    // The relay answers with the as-of it applied; that, not this machine's
+    // clock, is the truth the card should show about what the relay holds.
+    conn.last_push_at = Some(response.as_of.clone());
     store_connection(vault_dir, &conn)?;
 
     Ok(serde_json::json!({
@@ -240,6 +276,50 @@ pub async fn push(
         "pushed": response.notes,
         "withheld": set.withheld,
     }))
+}
+
+/// Keep the mirror honest without anyone pressing buttons: the loop the
+/// spec's "push on wake and periodically" story asks for. The launch is the
+/// wake — the first pass runs shortly after boot — and every tick after
+/// that pushes the shared set and pulls the queue.
+///
+/// Pull runs even while the vault is locked (ingest stores ciphertext; the
+/// review surface decrypts when the vault opens), so the queue fills while
+/// the user is away. Push needs the content key to derive the shared key,
+/// so it waits for an unlock. Every failure is logged and retried on the
+/// next tick: the loop must never die because the relay was briefly
+/// unreachable.
+pub fn spawn_background_sync(engine: Engine, keys: std::sync::Arc<KeyHolder>, vault_dir: PathBuf) {
+    tauri::async_runtime::spawn(async move {
+        // Boot is busy (index reconcile, MCP serve); give it a moment.
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        loop {
+            sync_once(&engine, &keys, &vault_dir).await;
+            tokio::time::sleep(std::time::Duration::from_secs(15 * 60)).await;
+        }
+    });
+}
+
+/// One pass of the background sync. Separate from the loop so it is
+/// testable, and so the loop stays dumb about scheduling.
+async fn sync_once(engine: &Engine, keys: &KeyHolder, vault_dir: &Path) {
+    let Some(account_id) = crate::identity::stored_account_id(vault_dir) else {
+        // No vault yet; nothing to sync. Re-checked next tick.
+        return;
+    };
+    if load_connection(vault_dir).is_none() {
+        return;
+    }
+    // Pull first: what arrives is what the user came back to.
+    if let Err(e) = pull(engine, vault_dir, &account_id).await {
+        eprintln!("[relay] background pull failed (retried next tick): {e}");
+    }
+    // Push needs the content key to derive the shared key; locked waits.
+    if keys.is_unlocked() {
+        if let Err(e) = push(engine, keys, vault_dir, &account_id).await {
+            eprintln!("[relay] background push failed (retried next tick): {e}");
+        }
+    }
 }
 
 fn not_enabled() -> CommandError {
@@ -562,7 +642,87 @@ mod tests {
         );
     }
 
-    /// A malformed credential is refused with the paste-it-again hint.
+    /// The card's "last push" is the relay's own as-of — the server clock
+    /// says what the relay holds, not this machine's clock. The stub answers
+    /// a fixed as-of, so the stamp must equal it, not `now`.
+    #[tokio::test]
+    async fn push_stamps_the_connection_with_the_relays_as_of() {
+        let (engine, keys, dir) = fixture().await;
+        let account = crate::test_support::new_account(&engine).await;
+        record_pairing(&engine, &account, "pair_stub").await;
+        let stub = StubRelay::start(vec![]).await;
+        super::store_connection(dir.path(), &stub.connection()).unwrap();
+
+        super::push(&engine, &keys, dir.path(), &account)
+            .await
+            .unwrap();
+
+        let conn = super::load_connection(dir.path()).unwrap();
+        assert_eq!(conn.last_push_at.as_deref(), Some("2026-09-07T00:00:00Z"));
+    }
+
+    /// Disabling tells the relay first    /// Disabling tells the relay first — its pairing is revoked and its copy
+    /// deleted — then forgets the connection, and says whether the relay was
+    /// reached. When the relay cannot be contacted the local connection is
+    /// still cleared (the user asked to stop), but the answer says the copy
+    /// persists rather than implying deletion.
+    #[tokio::test]
+    async fn disable_revokes_on_the_relay_and_reports_honestly() {
+        let (engine, _keys, dir) = fixture().await;
+        let account = crate::test_support::new_account(&engine).await;
+        record_pairing(&engine, &account, "pair_stub").await;
+        let stub = StubRelay::start(vec![]).await;
+        super::store_connection(dir.path(), &stub.connection()).unwrap();
+
+        let result = super::disable(dir.path()).await.unwrap();
+        assert_eq!(result["relay_reached"], true);
+        assert_eq!(stub.revoked.lock().unwrap().len(), 1);
+        assert!(super::load_connection(dir.path()).is_none());
+    }
+
+    /// An unreachable relay cannot be told. The local stop still happens;
+    /// the report is honest about the copy.
+    #[tokio::test]
+    async fn disable_on_an_unreachable_relay_stops_locally_and_admits_it() {
+        let (_engine, _keys, dir) = fixture().await;
+        let conn = RelayConnection {
+            url: "http://127.0.0.1:1".into(),
+            pairing_id: "pair_stub".into(),
+            bearer: "pair_stub.stubsecret".into(),
+            provisioned_at: now_rfc3339(),
+            last_push_at: None,
+            last_pull_at: None,
+        };
+        super::store_connection(dir.path(), &conn).unwrap();
+
+        let result = super::disable(dir.path()).await.unwrap();
+        assert_eq!(result["relay_reached"], false);
+        assert!(super::load_connection(dir.path()).is_none());
+    }
+
+    /// Revoking the relay pairing through the pairings surface reaches the
+    /// relay and clears the dead connection; revoking any other pairing
+    /// leaves the relay link alone.
+    #[tokio::test]
+    async fn revoking_the_relay_pairing_propagates_to_the_relay() {
+        let (_engine, _keys, dir) = fixture().await;
+        let stub = StubRelay::start(vec![]).await;
+        super::store_connection(dir.path(), &stub.connection()).unwrap();
+
+        let reached = super::revoke_on_relay_if_relay_pairing(dir.path(), "pair_stub").await;
+        assert!(reached);
+        assert_eq!(stub.revoked.lock().unwrap().len(), 1);
+        assert!(super::load_connection(dir.path()).is_none());
+
+        // A different pairing: nothing to propagate, nothing to clear.
+        super::store_connection(dir.path(), &stub.connection()).unwrap();
+        let reached = super::revoke_on_relay_if_relay_pairing(dir.path(), "pair_other").await;
+        assert!(!reached);
+        assert_eq!(stub.revoked.lock().unwrap().len(), 1);
+        assert!(super::load_connection(dir.path()).is_some());
+    }
+
+    /// A malformed credential is refused with the paste-it-again hint.    /// A malformed credential is refused with the paste-it-again hint.
     #[tokio::test]
     async fn provision_refuses_a_malformed_credential() {
         let (engine, keys, dir) = fixture().await;
@@ -588,6 +748,8 @@ mod tests {
         url: String,
         pushed: Arc<Mutex<Vec<serde_json::Value>>>,
         acked: Arc<Mutex<Vec<String>>>,
+        /// Counted, not stored: the test only asks "was the relay told?".
+        revoked: Arc<Mutex<Vec<()>>>,
         _handle: tokio::task::JoinHandle<()>,
     }
 
@@ -595,10 +757,12 @@ mod tests {
         async fn start(initial_proposals: Vec<serde_json::Value>) -> Self {
             let pushed = Arc::new(Mutex::new(Vec::new()));
             let acked = Arc::new(Mutex::new(Vec::new()));
+            let revoked = Arc::new(Mutex::new(Vec::new()));
             let proposals = Arc::new(Mutex::new(initial_proposals));
             let pushed_state = pushed.clone();
             let acked_state = acked.clone();
             let proposals_state = proposals.clone();
+            let revoked_state = revoked.clone();
 
             let app = axum::Router::new()
                 .route(
@@ -638,6 +802,16 @@ mod tests {
                         acked_state.lock().unwrap().extend(ids);
                         axum::Json(serde_json::json!({ "deleted": n }))
                     }),
+                )
+                .route(
+                    "/revoke",
+                    axum::routing::post(move || {
+                        let revoked_state = revoked_state.clone();
+                        async move {
+                            revoked_state.lock().unwrap().push(());
+                            axum::Json(serde_json::json!({ "revoked": true }))
+                        }
+                    }),
                 );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
@@ -648,6 +822,7 @@ mod tests {
                 url: format!("http://{addr}"),
                 pushed,
                 acked,
+                revoked,
                 _handle: handle,
             }
         }

@@ -103,14 +103,14 @@ pub async fn provision(
         &pairing_id,
         &req.pairing_key,
     )
-    .map_err(|_| internal_error())?;
+    .map_err(|_| internal_error_response())?;
     let sealed_shared_wrap = crate::at_rest::seal_at_rest(
         &relay.config.at_rest_key,
         claimed_account,
         &pairing_id,
         &req.wrapped_shared_key,
     )
-    .map_err(|_| internal_error())?;
+    .map_err(|_| internal_error_response())?;
 
     let (row, bearer_token) = handle
         .engine
@@ -137,7 +137,7 @@ pub async fn provision(
         .map
         .index_pairing(&row.pairing_id, claimed_account, &now)
         .await
-        .map_err(|_| internal_error())?;
+        .map_err(|_| internal_error_response())?;
 
     Ok(Json(mondview_sync::ProvisionResponse {
         pairing_id: row.pairing_id,
@@ -191,6 +191,6 @@ fn unauthorized() -> Response {
     (StatusCode::UNAUTHORIZED, "unauthorized").into_response()
 }
 
-fn internal_error() -> Response {
+pub(crate) fn internal_error_response() -> Response {
     (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
 }

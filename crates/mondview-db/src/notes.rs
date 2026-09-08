@@ -387,6 +387,19 @@ pub async fn purge(
     Ok(result.rows_affected() > 0)
 }
 
+/// Delete every note for an account; snapshots and ops follow the foreign
+/// keys. The account-scoped form of [`purge`], for retiring a whole copy.
+pub async fn purge_account(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+) -> Result<u64, DbError> {
+    let result = sqlx::query("DELETE FROM notes WHERE account_id = ?")
+        .bind(account_id)
+        .execute(executor)
+        .await?;
+    Ok(result.rows_affected())
+}
+
 /// Live note ids for an account. Used by a whole-set apply to find rows the
 /// incoming set no longer contains.
 pub async fn list_ids(

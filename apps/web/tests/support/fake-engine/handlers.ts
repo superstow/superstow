@@ -765,8 +765,10 @@ const relayHandlers = {
     store.relay.last_pull_at = nowIso();
     return { received: 0, ingested: 0, duplicates: 0, acknowledged: 0 };
   },
-  relay_disable(): void {
+  relay_disable() {
+    const reached = store.relay !== null;
     store.relay = null;
+    return { relay_reached: reached };
   },
 };
 

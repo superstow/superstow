@@ -22,6 +22,13 @@ use crate::wire::{
 #[derive(Clone, Debug)]
 pub struct AccountId(pub String);
 
+/// The pairing id the request's bearer named, inserted by the relay's
+/// pairing-auth middleware. A handler that acts on the pairing itself —
+/// self-revocation is the one — needs it, and taking it from the verified
+/// extension rather than re-reading the header keeps the two in step.
+#[derive(Clone, Debug)]
+pub struct PairingId(pub String);
+
 pub fn router() -> Router {
     Router::new()
         .route("/push", post(push))

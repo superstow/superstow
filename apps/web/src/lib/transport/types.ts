@@ -292,6 +292,14 @@ export interface RelayPullResult {
   acknowledged: number;
 }
 
+export interface RelayDisableResult {
+  /** Whether the relay was reached to revoke the pairing and delete its
+   *  copy. `false` means the local connection is gone but the relay could
+   *  not be told -- it keeps serving the last pushed set until this machine
+   *  reconnects or the operator purges it. */
+  relay_reached: boolean;
+}
+
 export interface RelayGateway {
   status(): Promise<RelayStatus>;
   /** Point this vault at a relay and register its pairing with the
@@ -300,7 +308,7 @@ export interface RelayGateway {
   provision(url: string, credential: string): Promise<RelayStatus>;
   push(): Promise<RelayPushResult>;
   pull(): Promise<RelayPullResult>;
-  disable(): Promise<void>;
+  disable(): Promise<RelayDisableResult>;
 }
 
 export interface Transport {

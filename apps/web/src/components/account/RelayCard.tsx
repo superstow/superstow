@@ -70,9 +70,11 @@ export function RelayCard() {
 
   const disable = () =>
     run(async () => {
-      await transport.relay.disable();
+      const result = await transport.relay.disable();
       show(await transport.relay.status());
-      return "Disabled. This machine no longer talks to the relay.";
+      return result.relay_reached
+        ? "Disabled. The relay's copy of your shared folders has been deleted."
+        : "Disabled. The relay could not be reached to delete its copy -- it keeps serving the last pushed set until this machine reconnects or the relay's operator purges it.";
     });
 
   const fmt = (ts: string | null) => (ts ? new Date(ts).toLocaleString() : "never");

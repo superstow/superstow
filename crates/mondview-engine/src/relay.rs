@@ -189,6 +189,22 @@ impl Engine {
     /// the row the relay holds; `REPLACE` makes re-provisioning idempotent.
     /// The material is the shared-key wrap exactly as it was registered: this
     /// row is a record, not a second credential.
+    /// Delete everything the relay holds for an account: the pushed shared
+    /// set (notes, whose snapshots and ops follow the foreign keys) and the
+    /// proposals awaiting collection. "Stop using the relay and have its
+    /// copy deleted" ends here — a copy that survives the pairing that
+    /// carried it is a copy that outlives the user's decision.
+    ///
+    /// One transaction: a half-purged tenant file is a torn view, the same
+    /// class of fault a half-applied push would be.
+    pub async fn purge_pushed_data(&self, account_id: &str) -> EngineResult<()> {
+        let mut tx = self.begin().await?;
+        mondview_db::notes::purge_account(&mut *tx, account_id).await?;
+        mondview_db::proposals::purge_account(&mut *tx, account_id).await?;
+        tx.commit().await.map_err(DbError::from)?;
+        Ok(())
+    }
+
     pub async fn record_relay_pairing(
         &self,
         account_id: &str,

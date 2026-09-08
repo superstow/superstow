@@ -14,7 +14,7 @@ pub mod handlers;
 pub mod wire;
 
 pub use client::{RelayClient, RelayClientError};
-pub use handlers::{router, AccountId};
+pub use handlers::{router, AccountId, PairingId};
 pub use wire::{
     AckRequest, AckResponse, ProvisionRequest, ProvisionResponse, PullResponse, PushRequest,
     PushResponse, RelayStatus, WireNote,

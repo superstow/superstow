@@ -98,6 +98,12 @@ impl TenantMap {
     /// The OAuth half of the identity edge: which account an immutable
     /// GitHub subject is allowlisted to. Consulted per request, so removing
     /// a row kills a live token's access on its next use.
+    /// Forget a pairing's index row, when the pairing is revoked.
+    pub async fn remove_pairing_index(&self, pairing_id: &str) -> Result<(), mondview_db::DbError> {
+        mondview_db::control::remove_pairing_index(&self.control, pairing_id).await?;
+        Ok(())
+    }
+
     pub async fn allowlist_account(&self, subject: &str) -> Option<String> {
         mondview_db::control::allowlist_account(&self.control, subject)
             .await

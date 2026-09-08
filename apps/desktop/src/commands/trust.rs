@@ -274,13 +274,19 @@ pub async fn create_pairing(
     })
 }
 
-/// Revoke a pairing, so a bearer that has leaked stops working.
+/// Revoke a pairing, so a bearer that has leaked stops working. When the
+/// pairing happens to be this vault's relay pairing, the relay hears it
+/// from here — its row and its copy must not outlive the revocation just
+/// because the user pressed the button in the pairings list rather than on
+/// the relay card.
 pub async fn revoke_pairing(
     engine: &Engine,
+    vault_dir: &std::path::Path,
     account_id: &str,
     pairing_id: &str,
 ) -> Result<(), CommandError> {
     engine.revoke_pairing(account_id, pairing_id).await?;
+    crate::commands::relay::revoke_on_relay_if_relay_pairing(vault_dir, pairing_id).await;
     Ok(())
 }
 

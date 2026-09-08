@@ -112,6 +112,24 @@ impl RelayClient {
     /// once, and receive the pairing bearer this client will use for every
     /// later call. A one-shot, not a client method — the credential and the
     /// bearer never coexist, and the bearer is only knowable at mint time.
+    /// Tell the relay this pairing is finished: revoke it and delete the
+    /// account's copy. Self-revocation is authenticated by the bearer
+    /// itself — possession of the bearer is exactly what revocation defends
+    /// against having leaked, so proving it is authority enough to end it.
+    pub async fn revoke(&self) -> Result<(), RelayClientError> {
+        let res = self
+            .http
+            .post(self.url("/revoke"))
+            .bearer_auth(&self.bearer)
+            .send()
+            .await?;
+        if res.status().is_success() {
+            Ok(())
+        } else {
+            Err(RelayClientError::Refused(res.status()))
+        }
+    }
+
     pub async fn provision(
         base: impl Into<String>,
         credential: impl Into<String>,

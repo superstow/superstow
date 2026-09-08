@@ -66,7 +66,9 @@ fn configured_idle_timeout() -> std::time::Duration {
 /// reach around it.
 struct AppState {
     engine: Engine,
-    keys: KeyHolder,
+    /// Shared so the background relay sync observes unlocks and locks as
+    /// they happen rather than mirroring them.
+    keys: std::sync::Arc<KeyHolder>,
     session: Session,
     vault_dir: PathBuf,
     /// Where the markdown lives. Separate from `vault_dir`, which holds the
@@ -608,8 +610,8 @@ async fn relay_provision(
 }
 
 #[tauri::command]
-async fn relay_disable(state: State<'_, AppState>) -> Result<(), CommandError> {
-    relay_cmds::disable(&state.vault_dir)
+async fn relay_disable(state: State<'_, AppState>) -> Result<serde_json::Value, CommandError> {
+    relay_cmds::disable(&state.vault_dir).await
 }
 
 /// Push the shared set. Whole-set, so a retry is safe and un-sharing is
@@ -647,7 +649,13 @@ async fn revoke_pairing(
     state: State<'_, AppState>,
     pairing_id: String,
 ) -> Result<(), CommandError> {
-    trust_cmds::revoke_pairing(&state.engine, &state.account()?, &pairing_id).await
+    trust_cmds::revoke_pairing(
+        &state.engine,
+        &state.vault_dir,
+        &state.account()?,
+        &pairing_id,
+    )
+    .await
 }
 
 /// Where an agent should point its MCP client, or `None` if the endpoint did
@@ -1010,12 +1018,19 @@ fn main() {
             // paths still reconcile.
             watcher::spawn(engine.clone(), dir.clone(), notes_root.clone());
 
+            let keys = std::sync::Arc::new(KeyHolder::new());
+
+            // The relay's background sync: on launch (the wake) and every
+            // interval after, push the shared set and pull the queue, so the
+            // mirror stays honest without anyone pressing buttons.
+            commands::relay::spawn_background_sync(engine.clone(), keys.clone(), dir.clone());
+
             let boot_engine = engine.clone();
             let started = std::time::Instant::now();
             app.manage(AppState {
                 engine,
                 mcp,
-                keys: KeyHolder::new(),
+                keys,
                 session: Session::new(),
                 vault_dir: dir.clone(),
                 notes_root: notes_root.clone(),

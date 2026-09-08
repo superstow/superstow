@@ -125,6 +125,10 @@ describe("RelayCard", () => {
 
     expect(await screen.findByLabelText(/relay url/i)).toBeInTheDocument();
     expect(store.relay).toBeNull();
+    // The fake relay answers, so the card can say the copy was deleted.
+    expect(
+      await screen.findByText(/copy of your shared folders has been deleted/i),
+    ).toBeInTheDocument();
   });
 
   /// A credential naming another vault is the expected refusal: the message
