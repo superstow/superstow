@@ -1,0 +1,843 @@
+//! The relay surface: pointing this vault at an always-on relay, pushing the
+//! shared set, and collecting what agents proposed while the machine was
+//! shut.
+//!
+//! The connection lives in one file beside the vault's index (`relay.json`),
+//! never in the notes directory: it is app state, not the user's documents.
+//! Its bearer is a relay pairing — per-account, expiring, revocable from the
+//! relay's operator path — and it is the only secret stored here, which is
+//! the same posture the local MCP endpoint file already has.
+//!
+//! Push is whole-set and idempotent by construction; pull ingests
+//! idempotently on the proposal id and acknowledges only after the queue
+//! write is durable, so a crash between the two costs a duplicate the id
+//! absorbs, never a loss.
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
+use mondview_core::derive_shared_key;
+use mondview_db::proposals::{ProposalRow, SEALED_UNDER_SHARED};
+use mondview_db::ProposalStatus;
+use mondview_engine::push::seal_for_relay;
+use mondview_engine::Engine;
+use mondview_sync::{PullResponse, RelayClient};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+use crate::commands::CommandError;
+use crate::keyholder::KeyHolder;
+
+/// The connection file, beside the vault's index.
+const RELAY_FILE: &str = "relay.json";
+
+/// The relay pairing label, so the operator's list shows what it is.
+const RELAY_LABEL: &str = "mondview desktop (relay)";
+
+/// The desktop's side of the relay connection: where the relay is, and the
+/// pairing credentials it runs under.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayConnection {
+    pub url: String,
+    pub account_id: String,
+    pub pairing_id: String,
+    pub bearer: String,
+    pub provisioned_at: String,
+    #[serde(default)]
+    pub last_push_at: Option<String>,
+    #[serde(default)]
+    pub last_pull_at: Option<String>,
+}
+
+fn relay_file(vault_dir: &Path) -> PathBuf {
+    vault_dir.join(RELAY_FILE)
+}
+
+/// The stored connection, if this vault has one. A missing, corrupt, or
+/// unwritable file reads as "not enabled" — the user can always re-provision,
+/// and a half-written file must never look like a working connection.
+pub fn load_connection(vault_dir: &Path) -> Option<RelayConnection> {
+    let bytes = std::fs::read(relay_file(vault_dir)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn store_connection(vault_dir: &Path, conn: &RelayConnection) -> Result<(), CommandError> {
+    let bytes =
+        serde_json::to_vec_pretty(conn).map_err(|e| CommandError::internal(e.to_string()))?;
+    std::fs::write(relay_file(vault_dir), bytes).map_err(|e| {
+        CommandError::internal(format!("could not store the relay connection: {e}"))
+    })?;
+    Ok(())
+}
+
+fn clear_connection(vault_dir: &Path) {
+    let _ = std::fs::remove_file(relay_file(vault_dir));
+}
+
+fn now_rfc3339() -> String {
+    time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default()
+}
+
+/// What the settings card renders.
+#[derive(Debug, Serialize)]
+pub struct RelayStatusWire {
+    pub enabled: bool,
+    pub url: Option<String>,
+    pub pairing_id: Option<String>,
+    pub provisioned_at: Option<String>,
+    pub last_push_at: Option<String>,
+    pub last_pull_at: Option<String>,
+    /// The folders the next push would send — the same rules the read tools
+    /// resolve, so what the card says and what leaves cannot disagree.
+    pub shared_folders: Vec<String>,
+}
+
+pub async fn status(
+    engine: &Engine,
+    vault_dir: &Path,
+    account_id: &str,
+) -> Result<RelayStatusWire, CommandError> {
+    let conn = load_connection(vault_dir);
+    let summary = engine.as_agent(account_id).sharing_summary().await?;
+    Ok(RelayStatusWire {
+        enabled: conn.is_some(),
+        url: conn.as_ref().map(|c| c.url.clone()),
+        pairing_id: conn.as_ref().map(|c| c.pairing_id.clone()),
+        provisioned_at: conn.as_ref().map(|c| c.provisioned_at.clone()),
+        last_push_at: conn.as_ref().and_then(|c| c.last_push_at.clone()),
+        last_pull_at: conn.as_ref().and_then(|c| c.last_pull_at.clone()),
+        shared_folders: summary.readable_folders,
+    })
+}
+
+/// Point this vault at a relay and register its pairing in one step.
+///
+/// The desktop mints the pairing key and wraps the **derived shared key**
+/// under it — never the content key. The provision credential is the
+/// account's own, and the account it names must be this vault's: a
+/// credential for another vault is refused here rather than at the relay,
+/// where the same refusal would be slower and less explainable.
+pub async fn provision(
+    engine: &Engine,
+    keys: &KeyHolder,
+    vault_dir: &Path,
+    account_id: &str,
+    url: &str,
+    credential: &str,
+) -> Result<RelayStatusWire, CommandError> {
+    let (credential_account, _secret) = credential
+        .split_once('.')
+        .filter(|(a, s)| !a.is_empty() && !s.is_empty())
+        .ok_or_else(|| {
+            CommandError::invalid_input(
+                "the provision credential looks like <account>.<secret>; paste the whole thing",
+            )
+        })?;
+    if credential_account != account_id {
+        return Err(CommandError::invalid_input(
+            "this provision credential belongs to a different vault",
+        ));
+    }
+
+    // The pairing key is minted here and never leaves this process except
+    // base64-encoded as the wrap's opening half — the same invariant the
+    // loopback pairings hold.
+    let mut pairing_key = zeroize::Zeroizing::new([0u8; 32]);
+    getrandom::fill(pairing_key.as_mut_slice())
+        .map_err(|e| CommandError::internal(format!("could not generate a pairing key: {e}")))?;
+
+    let wrapped_shared_key = keys.with_key(|content_key| {
+        let shared = derive_shared_key(content_key);
+        mondview_engine::push::wrap_shared_key_for_pairing(&shared, &pairing_key, account_id)
+    })??;
+
+    let response = RelayClient::provision(
+        url,
+        credential,
+        &mondview_sync::ProvisionRequest {
+            label: RELAY_LABEL.to_string(),
+            pairing_key: B64.encode(pairing_key.as_slice()),
+            wrapped_shared_key: wrapped_shared_key.clone(),
+            ttl_days: None,
+        },
+    )
+    .await
+    .map_err(relay_error)?;
+
+    // Record the pairing locally too: relayed proposals reference its id,
+    // the queue's foreign key needs a row to point at, and the always-on
+    // story says this pairing is listed on the same screen as every other
+    // one. The bearer is NOT stored here -- it lives in the connection file
+    // and the relay holds the hash.
+    engine
+        .record_relay_pairing(
+            account_id,
+            mondview_db::pairings::PairingRow {
+                pairing_id: response.pairing_id.clone(),
+                account_id: account_id.to_string(),
+                label: RELAY_LABEL.to_string(),
+                wrapped_content_key: Some(wrapped_shared_key),
+                pairing_key: Some(B64.encode(pairing_key.as_slice())),
+                bearer_token_hash: None,
+                created_at: now_rfc3339(),
+                last_used_at: None,
+                revoked_at: None,
+                expires_at: None,
+                rate_limit_per_minute: None,
+                auto_accept_hourly_cap: None,
+            },
+        )
+        .await?;
+
+    let conn = RelayConnection {
+        url: url.trim_end_matches('/').to_string(),
+        account_id: account_id.to_string(),
+        pairing_id: response.pairing_id,
+        bearer: response.bearer_token,
+        provisioned_at: now_rfc3339(),
+        last_push_at: None,
+        last_pull_at: None,
+    };
+    store_connection(vault_dir, &conn)?;
+    status(engine, vault_dir, account_id).await
+}
+
+/// Stop using the relay. The pairing stays on the relay (revocation there is
+/// the operator's action); this vault simply stops talking to it and forgets
+/// the bearer.
+pub fn disable(vault_dir: &Path) -> Result<(), CommandError> {
+    clear_connection(vault_dir);
+    Ok(())
+}
+
+/// Push the shared set: what the sharing rules resolve, sealed under the
+/// shared key. Whole-set, so a retry after a network failure is safe and
+/// un-sharing is expressed by absence.
+pub async fn push(
+    engine: &Engine,
+    keys: &KeyHolder,
+    vault_dir: &Path,
+    account_id: &str,
+) -> Result<serde_json::Value, CommandError> {
+    let mut conn = load_connection(vault_dir).ok_or_else(not_enabled)?;
+    let content_key = keys.with_key(|k| *k)?;
+    let shared = derive_shared_key(&content_key);
+    // What leaves is what the read tools would serve: the same sharing rules,
+    // resolved here, then sealed under the shared key on the way out.
+    let set = engine.as_agent(account_id).push_set(&content_key).await?;
+    let payload = seal_for_relay(&set, &shared)?;
+
+    let client = RelayClient::new(conn.url.clone(), conn.bearer.clone());
+    let as_of = now_rfc3339();
+    let response = client
+        .push(&payload.notes, &as_of)
+        .await
+        .map_err(relay_error)?;
+
+    conn.last_push_at = Some(as_of);
+    store_connection(vault_dir, &conn)?;
+
+    Ok(serde_json::json!({
+        "outcome": response.outcome,
+        "as_of": response.as_of,
+        "pushed": response.notes,
+        "withheld": set.withheld,
+    }))
+}
+
+fn not_enabled() -> CommandError {
+    CommandError::invalid_input(
+        "the relay is not enabled; add a relay and a provision credential first",
+    )
+}
+
+fn relay_error(e: mondview_sync::RelayClientError) -> CommandError {
+    CommandError::internal(format!("the relay refused: {e}"))
+}
+
+/// Collect what agents proposed while this machine was off: ingest into the
+/// review queue (idempotent on the proposal id), then acknowledge what is
+/// durably here. A proposal arrives sealed under the shared key and is
+/// stored exactly as received — it decrypts at read time, in the review
+/// surface, like every other proposal.
+pub async fn pull(
+    engine: &Engine,
+    vault_dir: &Path,
+    account_id: &str,
+) -> Result<serde_json::Value, CommandError> {
+    let mut conn = load_connection(vault_dir).ok_or_else(not_enabled)?;
+    let client = RelayClient::new(conn.url.clone(), conn.bearer.clone());
+    let PullResponse {
+        proposals: received,
+    } = client.pull().await.map_err(relay_error)?;
+
+    let mut ingested = 0usize;
+    let mut duplicates = 0usize;
+    let mut collected: Vec<String> = Vec::with_capacity(received.len());
+    for wire in &received {
+        let row = ProposalRow {
+            proposal_id: wire.proposal_id.clone(),
+            account_id: account_id.to_string(),
+            target_note_id: wire.target_note_id.clone(),
+            pairing_id: wire.pairing_id.clone(),
+            body_ciphertext: wire.body_ciphertext.clone(),
+            nonce: String::new(),
+            associated_data: String::new(),
+            status: ProposalStatus::Pending,
+            resolution_reason_ciphertext: None,
+            created_at: wire.created_at.clone(),
+            resolved_at: None,
+            hints_json: None,
+            auto_accepted: false,
+            note_type: wire.note_type.clone(),
+            frontmatter_json: wire.frontmatter_json.clone(),
+            schema_status: wire.schema_status.clone(),
+            issues_json: wire.issues_json.clone(),
+            model: wire.model.clone(),
+            prompt_hint: wire.prompt_hint.clone(),
+            summary: wire.summary.clone(),
+            session_id: wire.session_id.clone(),
+            base_snapshot_id: wire.base_snapshot_id.clone(),
+            sealed_under: SEALED_UNDER_SHARED.into(),
+        };
+        match engine.ingest_relay_proposal(account_id, row).await {
+            Ok(true) => {
+                ingested += 1;
+                collected.push(wire.proposal_id.clone());
+            }
+            Ok(false) => {
+                // Already in the queue from a pull that crashed before it
+                // could acknowledge. Acknowledge it now — durable either way.
+                duplicates += 1;
+                collected.push(wire.proposal_id.clone());
+            }
+            Err(e) => {
+                // This one is not durably here, so it must NOT be
+                // acknowledged: the next pull reads it again.
+                return Err(CommandError::internal(format!(
+                    "could not store proposal {}: {e}",
+                    wire.proposal_id
+                )));
+            }
+        }
+    }
+
+    let deleted = if collected.is_empty() {
+        0
+    } else {
+        client.ack(&collected).await.map_err(relay_error)?.deleted
+    };
+
+    conn.last_pull_at = Some(now_rfc3339());
+    store_connection(vault_dir, &conn)?;
+
+    Ok(serde_json::json!({
+        "received": received.len(),
+        "ingested": ingested,
+        "duplicates": duplicates,
+        "acknowledged": deleted,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::proposals::{read_proposal_body, ProposalBody};
+    use mondview_core::{ad_for_proposal, derive_shared_key as derive_shared, encrypt_envelope};
+    use mondview_engine::NoteCreateInput;
+    use std::sync::{Arc, Mutex};
+
+    const CONTENT_KEY: [u8; 32] = [0x41u8; 32];
+
+    /// The local record of a relay pairing, as provisioning leaves it: a
+    /// row relayed proposals can reference.
+    async fn record_pairing(engine: &Engine, account: &str, pairing_id: &str) {
+        engine
+            .record_relay_pairing(
+                account,
+                mondview_db::pairings::PairingRow {
+                    pairing_id: pairing_id.into(),
+                    account_id: account.into(),
+                    label: "mondview desktop (relay)".into(),
+                    wrapped_content_key: Some("w".into()),
+                    pairing_key: Some("k".into()),
+                    bearer_token_hash: None,
+                    created_at: now_rfc3339(),
+                    last_used_at: None,
+                    revoked_at: None,
+                    expires_at: None,
+                    rate_limit_per_minute: None,
+                    auto_accept_hourly_cap: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    /// A file-backed vault (the desktop's real shape) in a tempdir: the
+    /// folder settings are written through a second pool on the same file,
+    /// exactly as a second connection would in the app.
+    async fn fixture() -> (Engine, KeyHolder, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let db_url = format!("sqlite://{}/index.db", dir.path().display());
+        let pool = mondview_db::connect(&db_url).await.unwrap();
+        mondview_db::run_migrations(&pool).await.unwrap();
+        let keys = KeyHolder::new();
+        keys.adopt(zeroize::Zeroizing::new(CONTENT_KEY));
+        (Engine::without_sink(pool), keys, dir)
+    }
+
+    /// One shared folder, one withheld inside it, one folder nobody shared.
+    async fn vault_with_shared_folders(engine: &Engine, db_url: &str, account: &str) {
+        for (id, path, body) in [
+            ("note_shared_0000", Some("work/plan"), "the shared plan"),
+            ("note_withheld_00", Some("work/salaries"), "PAY BANDS"),
+            ("note_private_000", Some("personal/diary"), "DEAR DIARY"),
+        ] {
+            engine
+                .create_note(
+                    account,
+                    NoteCreateInput {
+                        note_id: Some(id.to_string()),
+                        note_type: mondview_db::NoteType::capture(),
+                        initial_snapshot: mondview_engine::InitialSnapshotInput {
+                            snapshot_id: Some(format!("snap_{id}")),
+                            payload: Some(body.to_string()),
+                            nonce: String::new(),
+                            associated_data: String::new(),
+                            op_count: 0,
+                        },
+                        initial_ops: vec![],
+                    },
+                )
+                .await
+                .unwrap();
+            if let Some(path) = path {
+                engine
+                    .patch_note_metadata(
+                        account,
+                        id,
+                        mondview_engine::NoteMetadataPatchInput {
+                            path: Some(Some(path.to_string())),
+                            ..Default::default()
+                        },
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+        let settings_pool = mondview_db::connect(db_url).await.unwrap();
+        mondview_db::folder_settings::set_agent_readable(
+            &settings_pool,
+            account,
+            "work",
+            Some(true),
+            &now_rfc3339(),
+        )
+        .await
+        .unwrap();
+        mondview_db::folder_settings::set_agent_readable(
+            &settings_pool,
+            account,
+            "work/salaries",
+            Some(false),
+            &now_rfc3339(),
+        )
+        .await
+        .unwrap();
+    }
+
+    // ── the key transition, read half ────────────────────────────────────
+
+    /// A proposal the relay held decrypts under the derived shared key, with
+    /// the same proposal AD -- and the content key does not open it. The two
+    /// halves of that are the whole point of the derived key.
+    #[tokio::test]
+    async fn a_relayed_proposal_reads_through_the_shared_key() {
+        let (engine, keys, _dir) = fixture().await;
+        let account = crate::test_support::new_account(&engine).await;
+        record_pairing(&engine, &account, "pair_relay").await;
+
+        let shared = keys.with_key(|k| *derive_shared(k)).unwrap();
+        let ad = ad_for_proposal("prop_r", "pair_relay");
+        let ciphertext = encrypt_envelope(b"an agent's overnight work", &shared, &ad).unwrap();
+        engine
+            .ingest_relay_proposal(
+                &account,
+                ProposalRow {
+                    proposal_id: "prop_r".into(),
+                    account_id: account.clone(),
+                    target_note_id: None,
+                    pairing_id: "pair_relay".into(),
+                    body_ciphertext: ciphertext,
+                    nonce: String::new(),
+                    associated_data: String::new(),
+                    status: ProposalStatus::Pending,
+                    resolution_reason_ciphertext: None,
+                    created_at: now_rfc3339(),
+                    resolved_at: None,
+                    hints_json: None,
+                    auto_accepted: false,
+                    note_type: Some("capture".into()),
+                    frontmatter_json: None,
+                    schema_status: None,
+                    issues_json: None,
+                    model: None,
+                    prompt_hint: None,
+                    summary: None,
+                    session_id: None,
+                    base_snapshot_id: None,
+                    sealed_under: SEALED_UNDER_SHARED.into(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let body = read_proposal_body(&engine, &keys, &account, "prop_r")
+            .await
+            .unwrap();
+        match body {
+            ProposalBody::Body { body } => assert_eq!(body, "an agent's overnight work"),
+            other => panic!("the shared key must open a relayed proposal: {other:?}"),
+        }
+    }
+
+    /// A loopback proposal is sealed under the content key; a relayed one
+    /// under the shared key. The content key does not open what the relay
+    /// held -- which is the property the derived key exists to provide.
+    #[tokio::test]
+    async fn the_content_key_does_not_open_a_relayed_proposal() {
+        let (engine, keys, _dir) = fixture().await;
+        let account = crate::test_support::new_account(&engine).await;
+        record_pairing(&engine, &account, "pair_relay").await;
+        let shared = keys.with_key(|k| *derive_shared(k)).unwrap();
+        let content = keys.with_key(|k| *k).unwrap();
+        let ad = ad_for_proposal("prop_r", "pair_relay");
+        let ciphertext = encrypt_envelope(b"from the relay", &shared, &ad).unwrap();
+
+        engine
+            .ingest_relay_proposal(
+                &account,
+                ProposalRow {
+                    proposal_id: "prop_r".into(),
+                    account_id: account.clone(),
+                    target_note_id: None,
+                    pairing_id: "pair_relay".into(),
+                    body_ciphertext: ciphertext.clone(),
+                    nonce: String::new(),
+                    associated_data: String::new(),
+                    status: ProposalStatus::Pending,
+                    resolution_reason_ciphertext: None,
+                    created_at: now_rfc3339(),
+                    resolved_at: None,
+                    hints_json: None,
+                    auto_accepted: false,
+                    note_type: None,
+                    frontmatter_json: None,
+                    schema_status: None,
+                    issues_json: None,
+                    model: None,
+                    prompt_hint: None,
+                    summary: None,
+                    session_id: None,
+                    base_snapshot_id: None,
+                    sealed_under: SEALED_UNDER_SHARED.into(),
+                },
+            )
+            .await
+            .unwrap();
+
+        // The shared key opens it (read path)...
+        match read_proposal_body(&engine, &keys, &account, "prop_r")
+            .await
+            .unwrap()
+        {
+            ProposalBody::Body { body } => assert_eq!(body, "from the relay"),
+            other => panic!("the shared key must open a relayed proposal: {other:?}"),
+        }
+        // ...and the vault's own key does not.
+        assert!(
+            mondview_core::decrypt_envelope(&ciphertext, &content, &ad).is_err(),
+            "the content key must not open what the relay held"
+        );
+    }
+
+    // ── provisioning ─────────────────────────────────────────────────────
+
+    /// The provision credential names its account; a credential for another
+    /// vault is refused before anything is minted or stored.
+    #[tokio::test]
+    async fn provision_refuses_a_credential_for_another_vault() {
+        let (engine, keys, dir) = fixture().await;
+        let account = crate::test_support::new_account(&engine).await;
+
+        let err = super::provision(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            "https://relay.example",
+            "ACRN-OTHER-VAULT.somesecret",
+        )
+        .await;
+        assert!(err.is_err(), "a foreign credential must be refused");
+        assert!(
+            super::load_connection(dir.path()).is_none(),
+            "a refused provisioning must store nothing"
+        );
+    }
+
+    /// A malformed credential is refused with the paste-it-again hint.
+    #[tokio::test]
+    async fn provision_refuses_a_malformed_credential() {
+        let (engine, keys, dir) = fixture().await;
+        let account = crate::test_support::new_account(&engine).await;
+        assert!(super::provision(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            "https://relay.example",
+            "no-dot-here"
+        )
+        .await
+        .is_err());
+        assert!(super::load_connection(dir.path()).is_none());
+    }
+
+    // ── push and pull against a stub relay ───────────────────────────────
+
+    /// A stub relay standing in for the real router: captures the push body,
+    /// answers pull with proposals, records acknowledgements.
+    struct StubRelay {
+        url: String,
+        pushed: Arc<Mutex<Vec<serde_json::Value>>>,
+        acked: Arc<Mutex<Vec<String>>>,
+        _handle: tokio::task::JoinHandle<()>,
+    }
+
+    impl StubRelay {
+        async fn start(initial_proposals: Vec<serde_json::Value>) -> Self {
+            let pushed = Arc::new(Mutex::new(Vec::new()));
+            let acked = Arc::new(Mutex::new(Vec::new()));
+            let proposals = Arc::new(Mutex::new(initial_proposals));
+            let pushed_state = pushed.clone();
+            let acked_state = acked.clone();
+            let proposals_state = proposals.clone();
+
+            let app = axum::Router::new()
+                .route(
+                    "/push",
+                    axum::routing::post(move |body: axum::Json<serde_json::Value>| async move {
+                        pushed_state.lock().unwrap().push(body.0);
+                        axum::Json(serde_json::json!({
+                            "outcome": "applied", "as_of": "2026-09-07T00:00:00Z",
+                            "digest": "x", "notes": 1,
+                        }))
+                    }),
+                )
+                .route(
+                    "/pull",
+                    axum::routing::get(move || {
+                        let proposals_state = proposals_state.clone();
+                        async move {
+                            let proposals = proposals_state.lock().unwrap().clone();
+                            axum::Json(serde_json::json!({ "proposals": proposals }))
+                        }
+                    }),
+                )
+                .route(
+                    "/ack",
+                    axum::routing::post(move |body: axum::Json<serde_json::Value>| async move {
+                        let ids: Vec<String> = body
+                            .0
+                            .get("ids")
+                            .and_then(|v| v.as_array())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|v| v.as_str().map(str::to_string))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let n = ids.len() as u64;
+                        acked_state.lock().unwrap().extend(ids);
+                        axum::Json(serde_json::json!({ "deleted": n }))
+                    }),
+                );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            Self {
+                url: format!("http://{addr}"),
+                pushed,
+                acked,
+                _handle: handle,
+            }
+        }
+
+        fn connection(&self, account: &str) -> RelayConnection {
+            RelayConnection {
+                url: self.url.clone(),
+                account_id: account.to_string(),
+                pairing_id: "pair_stub".into(),
+                bearer: "pair_stub.stubsecret".into(),
+                provisioned_at: now_rfc3339(),
+                last_push_at: None,
+                last_pull_at: None,
+            }
+        }
+    }
+
+    async fn pending_proposal_json(id: &str, body: &str) -> serde_json::Value {
+        let shared = derive_shared(&CONTENT_KEY);
+        let ad = mondview_core::ad_for_proposal(id, "pair_stub");
+        let ciphertext = encrypt_envelope(body.as_bytes(), &shared, &ad).unwrap();
+        serde_json::json!({
+            "proposal_id": id,
+            "target_note_id": null,
+            "pairing_id": "pair_stub",
+            "body_ciphertext": ciphertext,
+            "created_at": "2026-09-07T00:00:00Z",
+            "sealed_under": "shared",
+        })
+    }
+
+    /// The push sends what the sharing rules resolve, sealed under the
+    /// shared key, and nothing from a withheld folder appears anywhere.
+    #[tokio::test]
+    async fn push_sends_the_shared_set_sealed_under_the_shared_key() {
+        let (engine, keys, dir) = fixture().await;
+        let account = crate::test_support::new_account(&engine).await;
+        let db_url = format!("sqlite://{}/index.db", dir.path().display());
+        vault_with_shared_folders(&engine, &db_url, &account).await;
+        let stub = StubRelay::start(vec![]).await;
+        super::store_connection(dir.path(), &stub.connection(&account)).unwrap();
+
+        let result = super::push(&engine, &keys, dir.path(), &account)
+            .await
+            .unwrap();
+        assert_eq!(result["pushed"], 1, "only the shared note leaves");
+        assert_eq!(result["withheld"], 2);
+
+        let pushed = stub.pushed.lock().unwrap().clone();
+        assert_eq!(pushed.len(), 1);
+        let rendered = format!("{:?}", pushed[0]);
+        for secret in ["PAY BANDS", "DEAR DIARY", "salaries", "personal"] {
+            assert!(!rendered.contains(secret), "the push leaked {secret:?}");
+        }
+
+        // And what arrived is the shared note, openable only by the shared key.
+        let notes = pushed[0]["notes"].as_array().unwrap();
+        let shared = derive_shared(&CONTENT_KEY);
+        let content: [u8; 32] = CONTENT_KEY;
+        for note in notes {
+            let ad = mondview_core::ad_for_snapshot(
+                note["note_id"].as_str().unwrap(),
+                note["snapshot_id"].as_str().unwrap(),
+            );
+            let opened =
+                mondview_core::decrypt_envelope(note["ciphertext"].as_str().unwrap(), &shared, &ad)
+                    .unwrap();
+            assert_eq!(String::from_utf8(opened).unwrap(), "the shared plan");
+            assert!(
+                mondview_core::decrypt_envelope(
+                    note["ciphertext"].as_str().unwrap(),
+                    &content,
+                    &ad
+                )
+                .is_err(),
+                "the pushed copy must not open under the vault key"
+            );
+        }
+
+        // The connection file records the push.
+        let conn = super::load_connection(dir.path()).unwrap();
+        assert!(conn.last_push_at.is_some());
+    }
+
+    /// Pull ingests idempotently and acknowledges everything it received,
+    /// including a duplicate from a pull that crashed before acknowledging.
+    #[tokio::test]
+    async fn pull_ingests_idempotently_and_acks_what_is_durable() {
+        let (engine, _keys, dir) = fixture().await;
+        let account = crate::test_support::new_account(&engine).await;
+        record_pairing(&engine, &account, "pair_stub").await;
+        // prop_dup is already in the queue: a previous pull wrote it and
+        // crashed before acknowledging.
+        let dup = pending_proposal_json("prop_dup", "arrived twice, stored once").await;
+        let row = ProposalRow {
+            proposal_id: "prop_dup".into(),
+            account_id: account.clone(),
+            target_note_id: None,
+            pairing_id: "pair_stub".into(),
+            body_ciphertext: dup["body_ciphertext"].as_str().unwrap().to_string(),
+            nonce: String::new(),
+            associated_data: String::new(),
+            status: ProposalStatus::Pending,
+            resolution_reason_ciphertext: None,
+            created_at: "2026-09-07T00:00:00Z".into(),
+            resolved_at: None,
+            hints_json: None,
+            auto_accepted: false,
+            note_type: None,
+            frontmatter_json: None,
+            schema_status: None,
+            issues_json: None,
+            model: None,
+            prompt_hint: None,
+            summary: None,
+            session_id: None,
+            base_snapshot_id: None,
+            sealed_under: SEALED_UNDER_SHARED.into(),
+        };
+        engine.ingest_relay_proposal(&account, row).await.unwrap();
+
+        let stub = StubRelay::start(vec![
+            pending_proposal_json("prop_new", "a fresh proposal").await,
+            pending_proposal_json("prop_dup", "arrived twice, stored once").await,
+        ])
+        .await;
+        super::store_connection(dir.path(), &stub.connection(&account)).unwrap();
+
+        let result = super::pull(&engine, dir.path(), &account).await.unwrap();
+        assert_eq!(result["received"], 2);
+        assert_eq!(result["ingested"], 1, "only the fresh one writes");
+        assert_eq!(result["duplicates"], 1, "the re-read is counted");
+        assert_eq!(result["acknowledged"], 2, "both are collected");
+
+        let acked = stub.acked.lock().unwrap().clone();
+        assert!(acked.contains(&"prop_new".to_string()));
+        assert!(acked.contains(&"prop_dup".to_string()));
+        drop(acked);
+
+        // The queue holds both, once, sealed under the shared key.
+        let queue = engine
+            .list_proposals(&account, Some(ProposalStatus::Pending))
+            .await
+            .unwrap();
+        let mut ids: Vec<&str> = queue.iter().map(|p| p.proposal_id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["prop_dup", "prop_new"]);
+
+        let conn = super::load_connection(dir.path()).unwrap();
+        assert!(conn.last_pull_at.is_some());
+    }
+
+    /// A second pull of the same proposals finds nothing new and acks
+    /// nothing the relay no longer has.
+    #[tokio::test]
+    async fn a_second_pull_after_ack_finds_an_empty_relay() {
+        let (engine, _keys, dir) = fixture().await;
+        let account = crate::test_support::new_account(&engine).await;
+        let stub = StubRelay::start(vec![]).await;
+        super::store_connection(dir.path(), &stub.connection(&account)).unwrap();
+
+        let result = super::pull(&engine, dir.path(), &account).await.unwrap();
+        assert_eq!(result["received"], 0);
+        assert_eq!(result["acknowledged"], 0);
+    }
+}

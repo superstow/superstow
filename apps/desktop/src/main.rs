@@ -30,7 +30,8 @@ use tauri::{Emitter, Manager, State};
 
 use commands::{
     drafts as draft_cmds, notes as note_cmds, proposals as proposal_cmds, reindex as reindex_cmds,
-    search as search_cmds, trust as trust_cmds, vault as vault_cmds, CommandError,
+    relay as relay_cmds, search as search_cmds, trust as trust_cmds, vault as vault_cmds,
+    CommandError,
 };
 use identity::Session;
 use keychain::{IdleLock, SecretStore, SystemKeychain, UnlockRoute};
@@ -575,6 +576,62 @@ async fn create_pairing(
     .await
 }
 
+/// The relay surface. `relay.json` beside the vault's index holds the
+/// connection; every command re-reads it, so disabling from another window
+/// takes effect immediately.
+
+#[tauri::command]
+async fn relay_status(
+    state: State<'_, AppState>,
+) -> Result<relay_cmds::RelayStatusWire, CommandError> {
+    relay_cmds::status(&state.engine, &state.vault_dir, &state.account()?).await
+}
+
+/// Point this vault at a relay and register its pairing: the desktop mints
+/// the pairing key and wraps the derived shared key under it -- the content
+/// key itself never crosses the wire.
+#[tauri::command]
+async fn relay_provision(
+    state: State<'_, AppState>,
+    url: String,
+    credential: String,
+) -> Result<relay_cmds::RelayStatusWire, CommandError> {
+    relay_cmds::provision(
+        &state.engine,
+        &state.keys,
+        &state.vault_dir,
+        &state.account()?,
+        &url,
+        &credential,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn relay_disable(state: State<'_, AppState>) -> Result<(), CommandError> {
+    relay_cmds::disable(&state.vault_dir)
+}
+
+/// Push the shared set. Whole-set, so a retry is safe and un-sharing is
+/// expressed by absence.
+#[tauri::command]
+async fn relay_push(state: State<'_, AppState>) -> Result<serde_json::Value, CommandError> {
+    relay_cmds::push(
+        &state.engine,
+        &state.keys,
+        &state.vault_dir,
+        &state.account()?,
+    )
+    .await
+}
+
+/// Collect what agents proposed while this machine was off: ingest, then
+/// acknowledge what is durably here.
+#[tauri::command]
+async fn relay_pull(state: State<'_, AppState>) -> Result<serde_json::Value, CommandError> {
+    relay_cmds::pull(&state.engine, &state.vault_dir, &state.account()?).await
+}
+
 /// Rotate a pairing's bearer without disturbing the pairing.
 #[tauri::command]
 async fn remint_pairing(
@@ -821,6 +878,11 @@ fn main() {
         create_pairing,
         remint_pairing,
         revoke_pairing,
+        relay_status,
+        relay_provision,
+        relay_disable,
+        relay_push,
+        relay_pull,
         mcp_endpoint,
         list_proposals,
         read_proposal_body,
@@ -874,6 +936,11 @@ fn main() {
         create_pairing,
         remint_pairing,
         revoke_pairing,
+        relay_status,
+        relay_provision,
+        relay_disable,
+        relay_push,
+        relay_pull,
         mcp_endpoint,
         list_proposals,
         read_proposal_body,

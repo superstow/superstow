@@ -174,7 +174,18 @@ pub async fn read_proposal_body(
         .ok_or_else(|| CommandError::not_found("proposal not found"))?;
 
     let ad = ad_for_proposal(proposal_id, &row.pairing_id);
-    let decrypted = keys.with_key(|key| decrypt_envelope(&row.body_ciphertext, key, &ad))?;
+    // The key follows the seal: a loopback proposal is sealed under the
+    // content key, a relayed one under the derived shared key. The AD binds
+    // ids, never keys, so it is the same envelope shape either way -- this is
+    // the read half of the key transition accepting one performs.
+    let decrypted = if row.sealed_under == mondview_db::proposals::SEALED_UNDER_SHARED {
+        keys.with_key(|key| {
+            let shared = mondview_core::derive_shared_key(key);
+            decrypt_envelope(&row.body_ciphertext, &shared, &ad)
+        })?
+    } else {
+        keys.with_key(|key| decrypt_envelope(&row.body_ciphertext, key, &ad))?
+    };
     match decrypted {
         Ok(plaintext) => match String::from_utf8(plaintext) {
             Ok(body) => Ok(ProposalBody::Body { body }),

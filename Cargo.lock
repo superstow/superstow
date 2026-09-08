@@ -3114,6 +3114,7 @@ dependencies = [
  "mondview-engine",
  "mondview-files",
  "mondview-mcp",
+ "mondview-sync",
  "notify",
  "reqwest 0.12.28",
  "serde",

@@ -15,7 +15,7 @@ use mondview_db::proposals::ProposalRow;
 use mondview_db::snapshots::SnapshotRow;
 use mondview_db::{notes, proposals, relay, snapshots, DbError, NoteType};
 
-use crate::error::EngineResult;
+use crate::error::{EngineError, EngineResult};
 use crate::push::SealedNote;
 use crate::Engine;
 
@@ -144,6 +144,80 @@ impl Engine {
         account_id: &str,
     ) -> EngineResult<Vec<ProposalRow>> {
         Ok(proposals::list_pending(&self.db, account_id).await?)
+    }
+
+    /// Store a proposal collected from the relay, idempotently on its id.
+    ///
+    /// The row arrives sealed under the shared key and is stored exactly as
+    /// received — it decrypts at read time, in the review surface, like every
+    /// other proposal. The row's account must be the caller's: a proposal
+    /// whose row claims another account is a corrupted relay response, not a
+    /// queue entry. Returns whether a new row was written; `false` means the
+    /// id was already here (a pull that crashed before acknowledging), which
+    /// the caller still acknowledges upstream.
+    pub async fn ingest_relay_proposal(
+        &self,
+        account_id: &str,
+        row: ProposalRow,
+    ) -> EngineResult<bool> {
+        if row.account_id != account_id {
+            return Err(EngineError::invalid_input(
+                "a relay proposal claimed a different account",
+            ));
+        }
+        if row.proposal_id.is_empty() || row.proposal_id.len() > 128 {
+            return Err(EngineError::invalid_input(
+                "proposal_id is missing or malformed",
+            ));
+        }
+        if row.body_ciphertext.is_empty() {
+            return Err(EngineError::invalid_input(
+                "a proposal without a body is not a proposal",
+            ));
+        }
+        if row.sealed_under != mondview_db::proposals::SEALED_UNDER_SHARED {
+            return Err(EngineError::invalid_input(
+                "a relay proposal must arrive sealed under the shared key",
+            ));
+        }
+        Ok(mondview_db::proposals::insert_idempotent(&self.db, &row).await?)
+    }
+
+    /// Record a relay pairing locally, so relayed proposals (which reference
+    /// its id) satisfy the queue's foreign key and the pairing shows in the
+    /// same list as every other pairing. Written at provision time, next to
+    /// the row the relay holds; `REPLACE` makes re-provisioning idempotent.
+    /// The material is the shared-key wrap exactly as it was registered: this
+    /// row is a record, not a second credential.
+    pub async fn record_relay_pairing(
+        &self,
+        account_id: &str,
+        row: mondview_db::pairings::PairingRow,
+    ) -> EngineResult<()> {
+        if row.account_id != account_id {
+            return Err(EngineError::invalid_input(
+                "a relay pairing claimed a different account",
+            ));
+        }
+        sqlx::query(
+            "INSERT OR REPLACE INTO mcp_pairings              (pairing_id, account_id, label, wrapped_content_key, pairing_key,               bearer_token_hash, created_at, last_used_at, revoked_at, expires_at,               rate_limit_per_minute, auto_accept_hourly_cap)              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&row.pairing_id)
+        .bind(&row.account_id)
+        .bind(&row.label)
+        .bind(&row.wrapped_content_key)
+        .bind(&row.pairing_key)
+        .bind(&row.bearer_token_hash)
+        .bind(&row.created_at)
+        .bind(&row.last_used_at)
+        .bind(&row.revoked_at)
+        .bind(&row.expires_at)
+        .bind(row.rate_limit_per_minute)
+        .bind(row.auto_accept_hourly_cap)
+        .execute(&self.db)
+        .await
+        .map_err(DbError::from)?;
+        Ok(())
     }
 
     /// Remove collected proposals from the remote copy. Ids that do not belong
