@@ -59,6 +59,7 @@ import {
 import { validatePath } from "@/lib/notes/validate";
 import { realtime } from "@/lib/realtime";
 import { sessionStore } from "@/lib/session";
+import { applyExpandedFolders, getExpandedFolders } from "@/lib/theme";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
@@ -252,16 +253,43 @@ export function Sidebar(props: Props) {
   // Resolve leaves against the full live set; filtered leaves are always a
   // subset of it, so this is a safe superset for lookup.
   const notesById = createMemo(() => new Map(liveNotes().map((n) => [n.note_id, n])));
-  // Folder collapse state, keyed by folder path.
-  const [collapsedFolders, setCollapsedFolders] = createSignal<ReadonlySet<string>>(new Set());
+  // Folder open state, keyed by folder path, persisted across launches. A
+  // folder is open only when its path is in the set — the thoughtful default is
+  // collapsed — and the active note's folder chain reveals itself, so opening
+  // the app never hides where you are.
+  const [openFolders, setOpenFolders] = createSignal<ReadonlySet<string>>(new Set());
+  onMount(() => setOpenFolders(new Set(getExpandedFolders())));
   function toggleFolder(path: string) {
-    setCollapsedFolders((prev) => {
+    setOpenFolders((prev) => {
       const next = new Set(prev);
       if (next.has(path)) next.delete(path);
       else next.add(path);
+      applyExpandedFolders(next);
       return next;
     });
   }
+  function openFolder(path: string) {
+    setOpenFolders((prev) => {
+      if (prev.has(path)) return prev;
+      const next = new Set(prev);
+      next.add(path);
+      applyExpandedFolders(next);
+      return next;
+    });
+  }
+  // Reveal the folder chain of the note being opened (including on launch,
+  // when the last route is restored). Pure add — a manual collapse of an
+  // unrelated folder is never touched.
+  createEffect(() => {
+    const id = activeNoteId();
+    const path = id ? (notesById().get(id)?.path ?? null) : null;
+    if (!path) return;
+    let folder = parentFolder(path);
+    while (folder !== null && folder.length > 0) {
+      openFolder(folder);
+      folder = parentFolder(folder);
+    }
+  });
 
   /* ─── Composer creation ─── */
 
@@ -337,14 +365,7 @@ export function Sidebar(props: Props) {
   // expanded so the new row is visible immediately.
   function startCreateFolder(parentPath: string | null) {
     setNewFolder({ parentPath });
-    if (parentPath !== null) {
-      setCollapsedFolders((prev) => {
-        if (!prev.has(parentPath)) return prev;
-        const next = new Set(prev);
-        next.delete(parentPath);
-        return next;
-      });
-    }
+    if (parentPath !== null) openFolder(parentPath);
   }
 
   async function commitCreateFolder(raw: string) {
@@ -930,7 +951,7 @@ export function Sidebar(props: Props) {
           node={node()}
           depth={0}
           notesById={notesById()}
-          collapsed={collapsedFolders()}
+          openFolders={openFolders()}
           onToggleFolder={toggleFolder}
           activeId={activeNoteId()}
           editing={editing()}
@@ -1307,7 +1328,8 @@ type ProjectTreeNodeProps = {
   /** Nesting level (0 = top). Drives the indent rail + guides. */
   depth: number;
   notesById: ReadonlyMap<string, NoteMetadata>;
-  collapsed: ReadonlySet<string>;
+  /** Folder paths currently open; a folder not in the set renders collapsed. */
+  openFolders: ReadonlySet<string>;
   onToggleFolder: (path: string) => void;
   activeId: string | null;
   editing: MenuTarget | null;
@@ -1362,7 +1384,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
           <TypeGroup
             name={f().name}
             depth={props.depth}
-            open={!props.collapsed.has(f().path)}
+            open={props.openFolders.has(f().path)}
             onToggle={() => props.onToggleFolder(f().path)}
             onAdd={(e) => props.onCreate(e, f().path)}
             onContextMenu={(e) => props.onOpenMenu(e, { kind: "folder", folderPath: f().path })}

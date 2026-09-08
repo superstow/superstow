@@ -80,6 +80,12 @@ export type UiPrefs = {
   sidebarCollapsed?: boolean;
   /** Right-hand info drawer open in the workspace shell. */
   infoPanelOpen?: boolean;
+  /**
+   * Folder paths the explorer holds open. A folder not listed renders
+   * collapsed — the thoughtful default — so a vault with many directories doesn't
+   * open as a wall of expanded trees.
+   */
+  expandedFolders?: string[];
 };
 
 function readPrefs(): UiPrefs {
@@ -154,6 +160,18 @@ export function applySidebarCollapsed(collapsed: boolean): void {
 export function applyInfoPanelOpen(open: boolean): void {
   const prefs = readPrefs();
   prefs.infoPanelOpen = open;
+  writePrefs(prefs);
+}
+
+/** Read the explorer's persisted open-folder set. */
+export function getExpandedFolders(): ReadonlyArray<string> {
+  return readPrefs().expandedFolders ?? [];
+}
+
+/** Persist the explorer's open-folder set. */
+export function applyExpandedFolders(paths: ReadonlySet<string>): void {
+  const prefs = readPrefs();
+  prefs.expandedFolders = [...paths];
   writePrefs(prefs);
 }
 

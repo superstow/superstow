@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
+import { applyExpandedFolders } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { install, store } from "../../../support/fake-engine";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
@@ -32,6 +33,9 @@ beforeEach(async () => {
   sessionStore.signOut();
   install();
   _resetNotesStoreForTests();
+  // The explorer defaults to collapsed folders; most tests interact with
+  // leaves, so seed the persisted open set with the seed vault's folders.
+  applyExpandedFolders(new Set(["captures", "decisions", "projects"]));
   await unlockForTest();
 });
 
@@ -54,7 +58,7 @@ describe("Sidebar", () => {
     });
     expect(screen.getByText("captures")).toBeInTheDocument();
     expect(screen.getByText("projects")).toBeInTheDocument();
-    // Folders are expanded by default → leaves are visible without a click.
+    // Folders seeded open → leaves are visible without a click.
     expect(screen.getByText("mock-layer")).toBeInTheDocument();
     expect(screen.getByText("2026-05-16")).toBeInTheDocument();
     // No pivot anywhere (folders-only).
@@ -227,6 +231,9 @@ describe("Sidebar", () => {
   it("renders a composer inline in the tree and navigates it to /composing/[id]", async () => {
     const created = await transport.notes.createNote({ type: "composer", body: null });
     await transport.notes.updateMetadata(created.note_id, { path: "composers/my-prompt" });
+    // The composer's folder isn't in the seeded open set — add it (the inline
+    // render + navigation is what's under test, not expansion).
+    applyExpandedFolders(new Set(["captures", "decisions", "projects", "composers"]));
     const { history } = renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("my-prompt")).toBeInTheDocument(), {
       timeout: 3000,
@@ -617,5 +624,63 @@ describe("Sidebar", () => {
     const folders = await transport.folders.dirs.list();
     expect(folders.find((f) => f.folder_path === "decisions")).toBeDefined();
     expect(folders.find((f) => f.folder_path === "sub")).toBeUndefined();
+  });
+});
+
+describe("Sidebar — folder expansion default + persistence", () => {
+  beforeEach(async () => {
+    sessionStore.signOut();
+    install();
+    _resetNotesStoreForTests();
+    // This suite exercises the cold default: no persisted open set.
+    applyExpandedFolders(new Set());
+    await unlockForTest();
+  });
+
+  function persistedOpen(): ReadonlyArray<string> {
+    const raw = localStorage.getItem("mv-ui");
+    return raw ? ((JSON.parse(raw).expandedFolders as string[]) ?? []) : [];
+  }
+
+  it("opens with every folder collapsed (the calm default)", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    // The folders render; their leaves stay hidden until opened.
+    expect(screen.getByText("captures")).toBeInTheDocument();
+    expect(screen.queryByText("mock-layer")).toBeNull();
+    expect(screen.queryByText("2026-05-16")).toBeNull();
+  });
+
+  it("opening a folder persists it; the set survives a fresh render", async () => {
+    const { unmount } = renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    expect(persistedOpen()).toEqual([]);
+
+    fireEvent.click(screen.getByText("decisions"));
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+    expect(persistedOpen()).toEqual(["decisions"]);
+
+    // A fresh mount (an app relaunch) restores the open folder.
+    unmount();
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    // The other folders stay collapsed.
+    expect(screen.queryByText("2026-05-16")).toBeNull();
+  });
+
+  it("opening a note reveals its folder chain (launch never hides where you are)", async () => {
+    // Route straight at a note the way a restored session does.
+    renderAt("/notes/note-002", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    // The revealed chain was persisted too.
+    expect(persistedOpen()).toContain("decisions");
   });
 });
