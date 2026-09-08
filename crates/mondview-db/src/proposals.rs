@@ -98,6 +98,46 @@ pub async fn insert(
     Ok(())
 }
 
+/// Insert a proposal, treating an existing row with the same id as success.
+///
+/// Ingesting a relay proposal is idempotent on the id by design: a desktop
+/// that crashes between pulling and acknowledging re-reads the same
+/// proposals, and the second ingest must leave one queue entry, not fail on
+/// the primary key. Returns whether a new row was written.
+pub async fn insert_idempotent(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    row: &ProposalRow,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "INSERT OR IGNORE INTO proposals          (proposal_id, account_id, target_note_id, pairing_id, body_ciphertext,           nonce, associated_data, status, resolution_reason_ciphertext,           created_at, resolved_at, auto_accepted, note_type, frontmatter_json,           schema_status, issues_json, model, prompt_hint, summary, session_id,           base_snapshot_id, sealed_under)          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&row.proposal_id)
+    .bind(&row.account_id)
+    .bind(&row.target_note_id)
+    .bind(&row.pairing_id)
+    .bind(&row.body_ciphertext)
+    .bind(&row.nonce)
+    .bind(&row.associated_data)
+    .bind(row.status)
+    .bind(&row.resolution_reason_ciphertext)
+    .bind(&row.created_at)
+    .bind(&row.resolved_at)
+    .bind(row.auto_accepted)
+    .bind(&row.note_type)
+    .bind(&row.frontmatter_json)
+    .bind(&row.schema_status)
+    .bind(&row.issues_json)
+    .bind(&row.model)
+    .bind(&row.prompt_hint)
+    .bind(&row.summary)
+    .bind(&row.session_id)
+    .bind(&row.base_snapshot_id)
+    .bind(&row.sealed_under)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 /// Count proposals auto-accepted for a pairing with `resolved_at >= since`.
 /// Feeds the per-pairing auto-accept rate budget: past the cap, further
 /// trusted-folder proposals fall back to the pending queue instead of being
@@ -277,6 +317,25 @@ mod tests {
             .await
             .unwrap();
         pool
+    }
+
+    #[tokio::test]
+    async fn insert_idempotent_writes_once_and_keeps_the_first_row() {
+        let pool = setup_with_pairing().await;
+        let row = proposal_sample("prop_idem", "ACRN-PROP", "pair_p", ProposalStatus::Pending);
+
+        assert!(insert_idempotent(&pool, &row).await.unwrap());
+        // The re-read (a desktop that crashed between pull and ack) writes
+        // nothing and leaves the first row exactly as it was.
+        let mut again = row.clone();
+        again.body_ciphertext = "a-different-envelope".into();
+        assert!(!insert_idempotent(&pool, &again).await.unwrap());
+
+        let stored = get_by_id(&pool, "prop_idem", "ACRN-PROP")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.body_ciphertext, "envelope");
     }
 
     #[tokio::test]

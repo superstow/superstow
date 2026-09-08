@@ -4,7 +4,8 @@ use reqwest::{Client, StatusCode};
 use thiserror::Error;
 
 use crate::wire::{
-    AckRequest, AckResponse, PullResponse, PushRequest, PushResponse, RelayStatus, WireNote,
+    AckRequest, AckResponse, ProvisionResponse, PullResponse, PushRequest, PushResponse,
+    RelayStatus, WireNote,
 };
 use mondview_engine::{shared_set_digest, SealedNote};
 
@@ -97,6 +98,33 @@ impl RelayClient {
             .http
             .get(self.url("/status"))
             .bearer_auth(&self.bearer)
+            .send()
+            .await?;
+        if !res.status().is_success() {
+            return Err(RelayClientError::Refused(res.status()));
+        }
+        res.json().await.map_err(|_| RelayClientError::BadBody)
+    }
+}
+
+impl RelayClient {
+    /// Register a relay pairing: present the account's provision credential
+    /// once, and receive the pairing bearer this client will use for every
+    /// later call. A one-shot, not a client method — the credential and the
+    /// bearer never coexist, and the bearer is only knowable at mint time.
+    pub async fn provision(
+        base: impl Into<String>,
+        credential: impl Into<String>,
+        req: &crate::wire::ProvisionRequest,
+    ) -> Result<ProvisionResponse, RelayClientError> {
+        let http = Client::new();
+        let res = http
+            .post(format!(
+                "{}/api/v1/relay/provision",
+                base.into().trim_end_matches('/')
+            ))
+            .bearer_auth(credential.into())
+            .json(req)
             .send()
             .await?;
         if !res.status().is_success() {

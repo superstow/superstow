@@ -119,7 +119,7 @@ pub struct RelayStatus {
 /// key that will unwrap the shared key; `wrapped_shared_key` is the shared
 /// key sealed under it with the shared-key wrap tag — never the vault's
 /// content key.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProvisionRequest {
     pub label: String,
     /// Base64 of the desktop's pairing key (32 bytes).
@@ -133,7 +133,7 @@ pub struct ProvisionRequest {
 
 /// What a successful registration returns. The bearer token is shown once;
 /// only its hash is stored.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProvisionResponse {
     pub pairing_id: String,
     pub bearer_token: String,
