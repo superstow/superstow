@@ -17,6 +17,10 @@ FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+# The desktop crate is a workspace member, so its manifest must exist for
+# cargo to load the workspace at all -- but only the manifest: the relay
+# builds mondview-cli, never the shell.
+COPY apps/desktop/Cargo.toml ./apps/desktop/Cargo.toml
 RUN cargo build --release -p mondview-cli
 # Output: /src/target/release/mondview-cli
 
