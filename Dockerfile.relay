@@ -37,6 +37,8 @@ ENV BIND_ADDR=127.0.0.1:8091 \
     RELAY_TENANTS_DIR=/data/tenants
 
 VOLUME ["/data"]
-EXPOSE 8091
+# No EXPOSE: the listener binds loopback inside a host-network container,
+# where EXPOSE documents a port the host never sees. Cloudflared, sharing
+# the network namespace, is the only path in.
 
 ENTRYPOINT ["mondview", "serve", "--relay"]
