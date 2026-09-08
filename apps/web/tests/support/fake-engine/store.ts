@@ -96,6 +96,14 @@ export type Store = {
     }
   >;
   notesRoot: { path: string; chosen: boolean };
+  /** The relay connection, exactly as relay.json beside the vault holds it. */
+  relay: {
+    url: string;
+    pairing_id: string;
+    provisioned_at: string;
+    last_push_at: string | null;
+    last_pull_at: string | null;
+  } | null;
   /** Monotonic id source, reset on seed so fixtures are stable within a file. */
   nextId: number;
   /** What the OS keychain offers this vault, for the desktop-entry suites. */
@@ -122,6 +130,7 @@ function freshStore(): Store {
     pairings: new Map(),
     drafts: new Map(),
     notesRoot: { ...EMPTY_ROOT },
+    relay: null,
     nextId: 1,
     keychain: "empty",
     keyringBackend: "available",

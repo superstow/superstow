@@ -264,6 +264,45 @@ export interface SiteConfigGateway {
   get(): Promise<SiteConfig>;
 }
 
+/** The desktop's connection to an always-on relay. Absent from any hosted
+ *  surface: this is a machine pairing the user provisions from the desktop. */
+export interface RelayStatus {
+  enabled: boolean;
+  url: string | null;
+  pairing_id: string | null;
+  provisioned_at: string | null;
+  last_push_at: string | null;
+  last_pull_at: string | null;
+  /** The folders the next push would send -- the same rules the read tools
+   *  resolve, so what the card says and what leaves cannot disagree. */
+  shared_folders: string[];
+}
+
+export interface RelayPushResult {
+  outcome: string;
+  as_of: string;
+  pushed: number;
+  withheld: number;
+}
+
+export interface RelayPullResult {
+  received: number;
+  ingested: number;
+  duplicates: number;
+  acknowledged: number;
+}
+
+export interface RelayGateway {
+  status(): Promise<RelayStatus>;
+  /** Point this vault at a relay and register its pairing with the
+   *  account's provision credential (used once; the returned bearer is what
+   *  the app holds afterwards). */
+  provision(url: string, credential: string): Promise<RelayStatus>;
+  push(): Promise<RelayPushResult>;
+  pull(): Promise<RelayPullResult>;
+  disable(): Promise<void>;
+}
+
 export interface Transport {
   readonly notes: NotesGateway;
   readonly vaultLocation: VaultLocationGateway;
@@ -272,6 +311,7 @@ export interface Transport {
   readonly folders: FoldersGateway;
   readonly sessions: SessionsGateway;
   readonly pairings: PairingsGateway;
+  readonly relay: RelayGateway;
   readonly account: AccountGateway;
   readonly auth: AuthGateway;
   readonly billing: BillingGateway;

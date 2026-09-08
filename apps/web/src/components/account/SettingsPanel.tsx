@@ -5,6 +5,7 @@ import { ExportCard } from "./ExportCard";
 import { ImportCard } from "./ImportCard";
 import { NotesFolderCard } from "./NotesFolderCard";
 import { NoteTypesCard } from "./NoteTypesCard";
+import { RelayCard } from "./RelayCard";
 import { SharedFoldersCard } from "./SharedFoldersCard";
 import { TrustedFoldersCard } from "./TrustedFoldersCard";
 
@@ -50,6 +51,10 @@ export function SettingsPanel() {
         <div class="flex flex-col gap-6">
           <SharedFoldersCard />
           <TrustedFoldersCard />
+          {/* The relay is a machine pairing only a desktop build can hold: a
+              browser cannot keep a bearer beside a vault it cannot see. Folded
+              out of the web bundle for the same reason the folder card is. */}
+          {HAS_A_NOTES_FOLDER ? <RelayCard /> : null}
         </div>
       </section>
 
