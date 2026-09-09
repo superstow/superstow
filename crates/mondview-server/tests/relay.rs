@@ -755,6 +755,44 @@ async fn a_get_probe_meets_the_doors_auth_signal() {
     );
 }
 
+/// The initialize probe is the one that matters: a client that sends an
+/// unauthenticated initialize and gets a 200 reads "open server" and never
+/// starts discovery -- a phantom connection with no tools and no popup. The
+/// doors answer it like every other unauthenticated request: 401 with the
+/// door's auth signal. With a credential, initialize is served as before.
+#[tokio::test]
+async fn an_unauthenticated_initialize_is_refused_at_both_doors() {
+    let h = harness().await;
+    let init = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": { "name": "probe", "version": "0" }
+        }
+    });
+
+    let (status, body) = send(&h.app, "POST", "/mcp", Some(init.clone()), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+    let (status, body) = send(&h.app, "POST", "/bearer/mcp", Some(init.clone()), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+    let (status, body) = send(&h.app, "POST", "/mcp", Some(init), Some(&h.agent_token_a)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["result"]["protocolVersion"].is_string(), "{body}");
+
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/bearer/mcp",
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" })),
+        Some(&h.token_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["result"]["protocolVersion"].is_string(), "{body}");
+}
+
 /// The pairing door serves the same tool surface: a pairing bearer lists,
 /// reads, and decrypts — the credential Mistral-class clients hold.
 #[tokio::test]

@@ -6,10 +6,13 @@
 //!
 //! - **Sync** (`/api/v1/relay/*`): a pairing bearer. The desktop's machine
 //!   credential; an OAuth token is refused here.
-//! - **MCP** (`/mcp`): the same pairing resolution for now; agents moving to
-//!   GitHub OAuth is a later layer in front of this route, and when it lands
-//!   the pairing path here goes away. `initialize` and `ping` are answered
-//!   without a credential, as MCP clients expect.
+//! - **MCP** (`/mcp`, `/bearer/mcp`): an OAuth token at the former, a
+//!   pairing bearer at the latter. Nothing is served without a credential —
+//!   including `initialize` and `ping`. An unauthenticated probe must meet
+//!   the 401 that starts discovery, not a success a client would read as
+//!   "open server, no auth"; that reading is how a connector ends up
+//!   phantom-connected with no tools and no popup. The loopback server
+//!   keeps its open-initialize: locally the vault's key is the authority.
 //!
 //! Both edges resolve identity first — pairing id, via the control plane —
 //! and only then look up the data-plane engine. A request never names its own
@@ -197,10 +200,6 @@ async fn relay_mcp(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    if let Some(response) = mondview_mcp::unauthenticated_response(&body) {
-        return (StatusCode::OK, Json(response)).into_response();
-    }
-
     if !relay.config.oauth_configured() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -243,10 +242,6 @@ async fn relay_mcp_bearer(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    if let Some(response) = mondview_mcp::unauthenticated_response(&body) {
-        return (StatusCode::OK, Json(response)).into_response();
-    }
-
     match bearer(&headers) {
         None => unauthorized_bare(),
         Some(token) => match resolve_pairing_agent(&relay, token).await {

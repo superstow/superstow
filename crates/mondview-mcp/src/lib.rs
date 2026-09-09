@@ -494,9 +494,10 @@ pub fn jrpc_auth_error(id: &Value) -> Value {
 }
 
 /// Handle one JSON-RPC request against `state`. Public so the relay can call
-/// it with a per-tenant state after its own identity edge has run; over HTTP
-/// the tool methods are the only methods that reach here, because
-/// [`unauthenticated_response`] answers everything else.
+/// it with a per-tenant state after its own identity edge has run. The relay
+/// authenticates first, so initialize and ping arrive here authenticated and
+/// are answered above; the loopback surface answers them before this call,
+/// so on that path only the tool methods reach here.
 pub async fn handle(
     state: &McpState,
     headers: &HeaderMap,
@@ -567,6 +568,12 @@ pub async fn handle_with_auth(
     let params = body.get("params").cloned().unwrap_or(json!({}));
 
     let response = match method {
+        // Identity-independent methods, served the same way the shared
+        // router serves them unauthenticated: capabilities and liveness
+        // touch no tenant state, so an authenticated client that
+        // re-initializes or pings is answered rather than refused.
+        "initialize" => jrpc_ok(&id, initialize_result()),
+        "ping" => jrpc_ok(&id, json!({})),
         "tools/list" | "tools/call" => {
             if !state
                 .rate_limiter
