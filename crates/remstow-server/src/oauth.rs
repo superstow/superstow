@@ -144,6 +144,7 @@ pub async fn register(
     Json(req): Json<RegistrationRequest>,
 ) -> Response {
     if !relay.oauth_limiter.check(addr.ip()) {
+        tracing::warn!(endpoint = "register", "rate limited");
         return oauth_error(
             StatusCode::TOO_MANY_REQUESTS,
             "slow_down",
@@ -288,6 +289,7 @@ pub async fn authorize(
     Query(q): Query<AuthorizeQuery>,
 ) -> Response {
     if !relay.oauth_limiter.check(addr.ip()) {
+        tracing::warn!(endpoint = "authorize", "rate limited");
         return oauth_error(
             StatusCode::TOO_MANY_REQUESTS,
             "slow_down",
@@ -424,6 +426,10 @@ pub struct CallbackQuery {
 #[derive(Debug, Deserialize)]
 struct GitHubTokenResponse {
     access_token: Option<String>,
+    /// GitHub answers `200` with an error body for a bad or spent code;
+    /// surfacing it beats a bare "no token".
+    error: Option<String>,
+    error_description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -442,6 +448,7 @@ pub async fn callback(
     Query(q): Query<CallbackQuery>,
 ) -> Response {
     if !relay.oauth_limiter.check(addr.ip()) {
+        tracing::warn!(endpoint = "callback", "rate limited");
         return oauth_error(
             StatusCode::TOO_MANY_REQUESTS,
             "slow_down",
@@ -496,7 +503,16 @@ pub async fn callback(
         return redirect_with(q.error.as_deref().unwrap_or("access_denied"));
     };
 
-    let http = reqwest::Client::new();
+    let http = match reqwest::Client::builder()
+        .user_agent(concat!("remstow-relay/", env!("CARGO_PKG_VERSION")))
+        .build()
+    {
+        Ok(http) => http,
+        Err(e) => {
+            tracing::warn!(error = %e, "callback: http client failed to build");
+            return redirect_with("server_error");
+        }
+    };
     let token: GitHubTokenResponse = match http
         .post(format!(
             "{}/login/oauth/access_token",
@@ -512,14 +528,25 @@ pub async fn callback(
         .send()
         .await
     {
-        Ok(res) => match res.json().await {
-            Ok(token) => token,
-            Err(_) => return redirect_with("server_error"),
-        },
-        Err(_) => return redirect_with("server_error"),
+        Ok(res) => {
+            let status = res.status();
+            match res.json().await {
+                Ok(token) => token,
+                Err(e) => {
+                    tracing::warn!(status = %status, error = %e,
+                        "callback: github token exchange returned an unreadable body");
+                    return redirect_with("server_error");
+                }
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "callback: github token exchange request failed");
+            return redirect_with("server_error");
+        }
     };
     let Some(github_token) = token.access_token else {
-        tracing::warn!("callback: github did not return an access token");
+        tracing::warn!(github_error = ?token.error, description = ?token.error_description,
+            "callback: github refused the token exchange");
         return redirect_with("access_denied");
     };
 
@@ -535,9 +562,19 @@ pub async fn callback(
     {
         Ok(res) if res.status().is_success() => match res.json().await {
             Ok(user) => user,
-            Err(_) => return redirect_with("server_error"),
+            Err(e) => {
+                tracing::warn!(error = %e, "callback: github user response unreadable");
+                return redirect_with("server_error");
+            }
         },
-        _ => return redirect_with("server_error"),
+        Ok(res) => {
+            tracing::warn!(status = %res.status(), "callback: github user fetch failed");
+            return redirect_with("server_error");
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "callback: github user fetch request failed");
+            return redirect_with("server_error");
+        }
     };
     // The immutable numeric id — never the login, never an email.
     let subject = user.id.to_string();
@@ -640,6 +677,7 @@ pub async fn token(
     axum::Form(form): axum::Form<TokenRequest>,
 ) -> Response {
     if !relay.oauth_limiter.check(addr.ip()) {
+        tracing::warn!(endpoint = "token", "rate limited");
         return oauth_error(
             StatusCode::TOO_MANY_REQUESTS,
             "slow_down",
