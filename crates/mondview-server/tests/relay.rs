@@ -729,6 +729,32 @@ async fn each_door_refuses_the_other_credential() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
+/// A client that probes a door with a GET before committing to the flow
+/// must meet the same 401 a POST-without-auth meets: with metadata at the
+/// OAuth door so discovery starts, bare at the pairing door so OAuth
+/// auto-detection does not half-fire. Answering axum's bare 405 taught
+/// probe-first clients there was no auth surface at all -- no popup, a
+/// phantom "connected", an empty tool list.
+#[tokio::test]
+async fn a_get_probe_meets_the_doors_auth_signal() {
+    let h = harness().await;
+    let res = send_raw(&h.app, "GET", "/mcp").await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let wa = res.headers()[header::WWW_AUTHENTICATE].to_str().unwrap();
+    assert!(
+        wa.contains("resource_metadata=")
+            && wa.contains("/.well-known/oauth-protected-resource/mcp"),
+        "unexpected www-authenticate: {wa}"
+    );
+
+    let res = send_raw(&h.app, "GET", "/bearer/mcp").await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        res.headers()[header::WWW_AUTHENTICATE].to_str().unwrap(),
+        "Bearer"
+    );
+}
+
 /// The pairing door serves the same tool surface: a pairing bearer lists,
 /// reads, and decrypts — the credential Mistral-class clients hold.
 #[tokio::test]

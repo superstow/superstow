@@ -23,7 +23,7 @@ use axum::extract::{Extension, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, MethodFilter};
 use axum::{Json, Router};
 use serde_json::Value;
 
@@ -76,8 +76,11 @@ pub fn build_relay_router(state: RelayState) -> Router {
 
     Router::new()
         .route("/api/v1/health", get(health))
-        .route("/mcp", post(relay_mcp))
-        .route("/bearer/mcp", post(relay_mcp_bearer))
+        .route("/mcp", post(relay_mcp).on(MethodFilter::GET, oauth_probe))
+        .route(
+            "/bearer/mcp",
+            post(relay_mcp_bearer).on(MethodFilter::GET, bearer_probe),
+        )
         .route("/api/v1/relay/provision", post(crate::provision::provision))
         .nest("/api/v1/relay", revoke)
         .route(
@@ -280,6 +283,23 @@ fn unauthorized_bare() -> Response {
         [(http::header::WWW_AUTHENTICATE, "Bearer")],
     )
         .into_response()
+}
+
+/// Anything but a proper POST to the OAuth door. A client probing the
+/// endpoint — a GET before it commits to the flow, whatever its discovery
+/// actually sends — must still meet the 401-with-metadata the MCP auth spec
+/// promises. Answering axum's bare 405 taught probe-first clients there is
+/// no OAuth here at all: no popup, a phantom "connected", an empty tool
+/// list. The door is the door whatever the method.
+async fn oauth_probe(State(relay): State<RelayState>) -> Response {
+    unauthorized_oauth(&relay, false)
+}
+
+/// The same for the pairing door: the bare 401 that says "a bearer goes
+/// here" without tripping OAuth auto-detection, whatever method the probe
+/// used.
+async fn bearer_probe() -> Response {
+    unauthorized_bare()
 }
 
 /// What the OAuth edge decided about one request.
