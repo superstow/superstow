@@ -1,6 +1,6 @@
-# Developing mondview
+# Developing remstow
 
-For contributors building from source. If you want to run mondview as a user, see [`self-hosting.md`](./self-hosting.md) instead.
+For contributors building from source. If you want to run remstow as a user, see [`self-hosting.md`](./self-hosting.md) instead.
 
 ## Prerequisites
 
@@ -20,10 +20,10 @@ cp .env.example .env
 mkdir -p data
 
 # 3. Run migrations — .env is loaded automatically
-cargo run -p mondview-cli -- migrate
+cargo run -p remstow-cli -- migrate
 
 # 4. Seed the dev fixture account
-MONDVIEW_ALLOW_SEED=1 cargo run -p mondview-cli -- seed
+REMSTOW_ALLOW_SEED=1 cargo run -p remstow-cli -- seed
 
 # 5. Install frontend dependencies
 cd apps/web && bun install && cd ../..
@@ -40,7 +40,7 @@ Open `http://127.0.0.1:3001`. Sign in with the dev account — see [Dev credenti
 
 ```sh
 cd apps/web && bun run build && cd ../..
-ASSETS_PATH=apps/web/.output/public cargo run -p mondview-cli -- serve
+ASSETS_PATH=apps/web/.output/public cargo run -p remstow-cli -- serve
 # Open http://127.0.0.1:3000
 ```
 
@@ -67,18 +67,18 @@ just test    # cargo nextest + bun test
 
 | Variable | Default | Description |
 |---|---|---|
-| `DATABASE_URL` | `sqlite://./data/mondview.db` | SQLite path. File is created on first run; parent directory must exist. |
+| `DATABASE_URL` | `sqlite://./data/remstow.db` | SQLite path. File is created on first run; parent directory must exist. |
 | `BIND_ADDR` | `127.0.0.1:3000` | Host and port to listen on. |
 | `ASSETS_PATH` | _(unset)_ | Path to the built frontend (`apps/web/.output/public`). When unset the server runs API-only. |
 | `BILLING_ENABLED` | `false` | Enables billing enforcement. Leave false during development. |
-| `MONDVIEW_ALLOW_SEED` | _(unset)_ | Set to `1` to allow the `seed` command. Guards against accidental use on real data. |
-| `MONDVIEW_MODEL_PATH` | _(unset)_ | Directory for the BGE-small embedding model cache. Defaults to a temp directory. |
+| `REMSTOW_ALLOW_SEED` | _(unset)_ | Set to `1` to allow the `seed` command. Guards against accidental use on real data. |
+| `REMSTOW_MODEL_PATH` | _(unset)_ | Directory for the BGE-small embedding model cache. Defaults to a temp directory. |
 
 The binary loads `.env` automatically if the file exists in the working directory.
 
 ## CLI reference
 
-All commands: `cargo run -p mondview-cli -- <command>` during development, or `./mondview-cli <command>` from a release binary.
+All commands: `cargo run -p remstow-cli -- <command>` during development, or `./remstow-cli <command>` from a release binary.
 
 ### `serve`
 
@@ -88,7 +88,7 @@ Start the HTTP + MCP server.
 serve [--model-path <PATH>]
 ```
 
-`--model-path` overrides `MONDVIEW_MODEL_PATH`. All other configuration is via env vars or `.env`.
+`--model-path` overrides `REMSTOW_MODEL_PATH`. All other configuration is via env vars or `.env`.
 
 ### `migrate`
 
@@ -102,7 +102,7 @@ migrate [--check]
 
 ### `seed`
 
-Insert the dev fixture account. Requires `MONDVIEW_ALLOW_SEED=1`. Idempotent.
+Insert the dev fixture account. Requires `REMSTOW_ALLOW_SEED=1`. Idempotent.
 
 ### `queue-stats`
 

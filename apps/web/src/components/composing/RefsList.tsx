@@ -26,7 +26,7 @@ export function reorderList<T>(list: ReadonlyArray<T>, from: number, to: number)
 
 /** A managed reference, resolved for display in the list. */
 export type RefRowItem = {
-  /** Display path, already `@`-prefixed (e.g. `@projects/mondview/index`). */
+  /** Display path, already `@`-prefixed (e.g. `@projects/remstow/index`). */
   path: string;
   /** Section anchor, or null for a whole-note reference. */
   section: string | null;
@@ -121,7 +121,7 @@ export function RefsList(props: Props) {
           <Show when={dragIndex() !== null}>
             {/* biome-ignore lint/a11y/noStaticElementInteractions: drop target for native pointer DnD; reorder is pointer-only by design. */}
             <div
-              class={`h-[6px] rounded-full transition-colors duration-fast ease-mondview ${
+              class={`h-[6px] rounded-full transition-colors duration-fast ease-remstow ${
                 dropIndex() === count() ? "bg-accent" : "bg-transparent"
               }`}
               data-testid="composer-refs-tail-drop"

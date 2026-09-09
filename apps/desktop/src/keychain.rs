@@ -58,7 +58,7 @@ impl SystemKeychain {
     pub fn new(account_id: &str) -> Self {
         Self {
             // Scoped to this application so other applications cannot read it.
-            service: "com.mondview.desktop".to_string(),
+            service: "com.remstow.desktop".to_string(),
             account: account_id.to_string(),
         }
     }
@@ -403,7 +403,7 @@ mod tests {
 /// touching this file:
 ///
 /// ```sh
-/// cargo test -p mondview-desktop -- --ignored --nocapture system_keychain
+/// cargo test -p remstow-desktop -- --ignored --nocapture system_keychain
 /// ```
 #[cfg(test)]
 mod system_backend {

@@ -24,7 +24,7 @@ function isVisuallyEmpty(state: EditorState): boolean {
  * Marker class the plugin stamps on the editor's DOM so the CSS rule
  * can scope its `position: relative` + `::before` placeholder to ONLY
  * editors that opted in. Without this, a global selector like
- * `.mondview-editor .ProseMirror` would also apply to the drafting
+ * `.remstow-editor .ProseMirror` would also apply to the drafting
  * editor (which shares the class) — establishing a positioning context
  * on a surface that didn't ask for one.
  */

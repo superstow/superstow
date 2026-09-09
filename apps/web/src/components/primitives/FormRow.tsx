@@ -85,7 +85,7 @@ export function FormSelect(props: FormSelectProps) {
         <select
           value={props.value}
           onChange={(e) => props.onChange?.(e.currentTarget.value)}
-          class={`w-full bg-transparent text-fg font-mono text-[12px] h-[30px] ${controlBorder(props.bare)} appearance-none pr-7 cursor-pointer outline-none transition-colors duration-fast ease-mondview ${props.class ?? ""}`}
+          class={`w-full bg-transparent text-fg font-mono text-[12px] h-[30px] ${controlBorder(props.bare)} appearance-none pr-7 cursor-pointer outline-none transition-colors duration-fast ease-remstow ${props.class ?? ""}`}
           data-testid={props["data-testid"]}
         >
           <For each={props.options}>
@@ -117,7 +117,7 @@ export function FormInput(props: FormInputProps) {
     <input
       {...rest}
       class={[
-        "w-full bg-transparent text-fg font-sans text-[13px] h-[30px] transition-colors duration-fast ease-mondview focus:outline-none",
+        "w-full bg-transparent text-fg font-sans text-[13px] h-[30px] transition-colors duration-fast ease-remstow focus:outline-none",
         controlBorder(local.bare),
         local.mono ? "font-mono text-[12px]" : "",
         local.locked ? "text-fg-tertiary cursor-not-allowed" : "",

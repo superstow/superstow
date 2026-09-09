@@ -12,7 +12,7 @@ import { displayName, IMPORT_RAW_KEY, IMPORTED_TYPE } from "@/lib/notes/markdown
  */
 
 const REF_FIELDS: ReadonlySet<string> = new Set(["project", "parent", "supersedes", "related"]);
-/** Reserved keys that are mondview-internal and never written to the export. */
+/** Reserved keys that are remstow-internal and never written to the export. */
 const INTERNAL_KEYS: ReadonlySet<string> = new Set([IMPORT_RAW_KEY, "_legacy", "type"]);
 
 export type ExportNote = {

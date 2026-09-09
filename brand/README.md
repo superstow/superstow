@@ -1,4 +1,4 @@
-# mondview brand assets
+# remstow brand assets
 
 All assets in this directory are generated from `source/IBMPlexMono-Medium.ttf`
 by `scripts/build-brand.py`. Do not hand-edit the SVGs or PNGs — re-run the
@@ -17,7 +17,7 @@ The script declares its Python dependencies inline (PEP 723), so `uv` resolves
 |---|---|
 | `source/IBMPlexMono-Medium.ttf` | Vendored upstream font (IBM Plex Mono Medium, OFL). Used at build time only. |
 | `source/IBMPlexMono-OFL.txt` | The OFL licence — required redistribution by the font's terms. |
-| `wordmark-{dark,light}.svg` | Lowercase `mondview` with the achromatic strike on `mond`. Text-as-paths so the file has no font dependency at view time. |
+| `wordmark-{dark,light}.svg` | Lowercase `remstow` with the achromatic strike on `mond`. Text-as-paths so the file has no font dependency at view time. |
 | `wordmark-{dark,light}@2x.png` | High-res raster of the wordmark (2400px wide) for press, README, etc. |
 | `favicon.svg` | Brand favicon — `mv` monogram on the near-black raised brand surface, achromatic strike on `m`, sharp corners. |
 | `favicon-light.svg` | Light variant (off-white canvas, near-black mark, achromatic strike). Supplementary; the dark canvas is the spec default and reads cleanly against either light or dark browser chrome. |

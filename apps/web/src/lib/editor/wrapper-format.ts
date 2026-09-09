@@ -12,7 +12,7 @@ import type { ComposerReference } from "./composer-serialise";
 /**
  * The four content-inlining wrapper formats. Each wraps every resolved
  * `ref` in the prompt at copy/export time; the user picks whichever
- * shape suits their target model. mondview holds no opinion about which
+ * shape suits their target model. remstow holds no opinion about which
  * model prefers which format — the choice is the user's.
  *
  * Distinct from the reference-only breadcrumb form (`docToPrompt`),

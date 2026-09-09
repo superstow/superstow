@@ -10,7 +10,7 @@ import { transport } from "@/lib/transport";
  * Settings → Export. Builds a markdown-per-note zip (YAML frontmatter + body)
  * with an id/path manifest, entirely client-side: bodies are fetched as
  * ciphertext and decrypted here, so the server never sees plaintext. The export
- * round-trips back into mondview (or any markdown editor) — your notes are yours.
+ * round-trips back into remstow (or any markdown editor) — your notes are yours.
  */
 export function ExportCard() {
   const store = createNotesStore();
@@ -84,7 +84,7 @@ function downloadZip(zip: Uint8Array): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = "mondview-export.zip";
+  a.download = "remstow-export.zip";
   document.body.appendChild(a);
   a.click();
   a.remove();

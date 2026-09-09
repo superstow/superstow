@@ -1,6 +1,6 @@
 # MCP setup
 
-mondview exposes a JSON-RPC MCP server at `POST /mcp`. Any MCP-compatible client — Claude Code, Cursor, a custom agent — can connect to it using a pairing bearer token you generate from the web UI.
+remstow exposes a JSON-RPC MCP server at `POST /mcp`. Any MCP-compatible client — Claude Code, Cursor, a custom agent — can connect to it using a pairing bearer token you generate from the web UI.
 
 ## How it works
 
@@ -8,7 +8,7 @@ Pairing creates a one-time bearer token bound to a specific MCP client. The serv
 
 ## Create a pairing
 
-1. Sign in to mondview.
+1. Sign in to remstow.
 2. Go to **Settings → MCP Pairings**.
 3. Click **New pairing**, give it a name (e.g. `claude-code-local`).
 4. Copy the displayed bearer token — it will not be shown again.
@@ -24,7 +24,7 @@ Edit `~/.claude/settings.json` and add a `mcpServers` key:
 ```json
 {
   "mcpServers": {
-    "mondview": {
+    "remstow": {
       "type": "http",
       "url": "http://127.0.0.1:3000/mcp",
       "headers": {
@@ -41,7 +41,7 @@ Create `.mcp.json` at the project root (the server definitions are top-level, no
 
 ```json
 {
-  "mondview": {
+  "remstow": {
     "type": "http",
     "url": "http://127.0.0.1:3000/mcp",
     "headers": {
@@ -53,7 +53,7 @@ Create `.mcp.json` at the project root (the server definitions are top-level, no
 
 Replace `<your-pairing-token>` with the token you copied. Replace `127.0.0.1:3000` with your server address if running remotely.
 
-Restart Claude Code after saving. The `mondview` server will appear in your MCP server list.
+Restart Claude Code after saving. The `remstow` server will appear in your MCP server list.
 
 ## Available tools
 
@@ -90,7 +90,7 @@ propose_note(
 )
 ```
 
-The proposal appears in the mondview triage queue for you to review, accept, or reject.
+The proposal appears in the remstow triage queue for you to review, accept, or reject.
 
 ## Rate limits
 

@@ -38,7 +38,7 @@ export function AuthFrame(props: {
               <A
                 href={href()}
                 class="inline-block no-underline focus-ring rounded-sm mb-9"
-                aria-label="mondview home"
+                aria-label="remstow home"
               >
                 <Wordmark size="lg" />
               </A>

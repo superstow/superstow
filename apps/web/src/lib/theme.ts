@@ -10,7 +10,7 @@
  * Components never reference theme ids. They reference role tokens only.
  */
 
-export type ThemeFamily = "mondview" | "nord" | "catppuccin";
+export type ThemeFamily = "remstow" | "nord" | "catppuccin";
 export type ThemeMode = "light" | "dark";
 
 export type ThemeMeta = {
@@ -20,21 +20,21 @@ export type ThemeMeta = {
   readonly displayName: string;
 };
 
-export type ThemeId = "mondview-light" | "mondview-dark";
+export type ThemeId = "remstow-light" | "remstow-dark";
 
-/** The set of themes shipped with this build. v1 ships mondview-native only. */
+/** The set of themes shipped with this build. v1 ships remstow-native only. */
 export const THEMES: Record<ThemeId, ThemeMeta> = {
-  "mondview-light": {
-    id: "mondview-light",
-    family: "mondview",
+  "remstow-light": {
+    id: "remstow-light",
+    family: "remstow",
     mode: "light",
-    displayName: "Mondview Light",
+    displayName: "Light",
   },
-  "mondview-dark": {
-    id: "mondview-dark",
-    family: "mondview",
+  "remstow-dark": {
+    id: "remstow-dark",
+    family: "remstow",
     mode: "dark",
-    displayName: "Mondview Dark",
+    displayName: "Dark",
   },
 };
 
@@ -42,9 +42,9 @@ export const THEME_IDS = Object.keys(THEMES) as readonly ThemeId[];
 
 /**
  * The family whose light/dark variants `system` resolves to. Stays at
- * "mondview" until a different family becomes the product's default.
+ * "remstow" until a different family becomes the product's default.
  */
-const SYSTEM_FAMILY: ThemeFamily = "mondview";
+const SYSTEM_FAMILY: ThemeFamily = "remstow";
 
 export type ThemePreference = "system" | ThemeId;
 
@@ -63,7 +63,7 @@ export function resolveTheme(pref: ThemePreference): ThemeId {
     }
   }
   // Fallback (cannot happen given the registry guarantees, but keeps TS happy).
-  return "mondview-dark";
+  return "remstow-dark";
 }
 
 const STORAGE_KEY = "mv-ui";

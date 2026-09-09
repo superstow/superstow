@@ -1,5 +1,5 @@
 //! The reviewing surface: the triage queue between an agent's output and the
-//! vault. This is mondview's central loop, so its crypto lives here on the
+//! vault. This is remstow's central loop, so its crypto lives here on the
 //! Rust side of the boundary like every other note-body operation.
 //!
 //! Two things need the content key: reading a proposal's body (sealed under the
@@ -8,13 +8,13 @@
 //! re-key ciphertext under E2EE, so the accepting client must). Everything else
 //! — listing, rejecting, dismissing, undoing — moves no body and passes through.
 
-use mondview_core::{
+use remstow_core::{
     ad_for_op_under_proposal, ad_for_proposal, decrypt_envelope, encrypt_envelope, new_note_id,
     new_snapshot_id,
 };
-use mondview_db::proposals::ProposalRow;
-use mondview_db::{NoteType, ProposalStatus};
-use mondview_engine::{
+use remstow_db::proposals::ProposalRow;
+use remstow_db::{NoteType, ProposalStatus};
+use remstow_engine::{
     Engine, InitialSnapshotInput, MaterializedSnapshotInput, NoteCreateInput,
     NoteMetadataPatchInput, OpInput, ProposalAcceptInput, ProposalStatusFilter,
 };
@@ -28,7 +28,7 @@ use crate::keyholder::KeyHolder;
 /// body (the frontend asks for the plaintext separately, so a list does not
 /// decrypt N bodies it may never show).
 ///
-/// **Field names are the wire contract** — `crates/mondview-server/src/wire.rs`'s
+/// **Field names are the wire contract** — `crates/remstow-server/src/wire.rs`'s
 /// `Proposal`. snake_case, and `note_type` serialises as `type`, exactly as the
 /// server does; the frontend reads `proposal_id`/`target_note_id`/`auto_accepted`
 /// directly. A `rename_all = "camelCase"` here made every one of those
@@ -197,13 +197,13 @@ pub async fn read_proposal_body(
     // ids, never keys, so it is the same envelope shape either way -- this is
     // the read half of the key transition accepting one performs.
     let decrypted = match row.sealed_under() {
-        Some(mondview_db::proposals::SealedUnder::Shared) => keys.with_key(|key| {
-            let shared = mondview_core::derive_shared_key(key);
+        Some(remstow_db::proposals::SealedUnder::Shared) => keys.with_key(|key| {
+            let shared = remstow_core::derive_shared_key(key);
             decrypt_envelope(&row.body_ciphertext, &shared, &ad)
         })?,
         // Loopback proposals — and every row that predates the column —
         // open under the vault key.
-        Some(mondview_db::proposals::SealedUnder::Content) => {
+        Some(remstow_db::proposals::SealedUnder::Content) => {
             keys.with_key(|key| decrypt_envelope(&row.body_ciphertext, key, &ad))?
         }
         // A stored seal this vault does not recognise is corrupt data, not
@@ -482,7 +482,7 @@ pub async fn seed_proposal(
             engine
                 .create_pairing(
                     account_id,
-                    mondview_engine::PairingCreateInput {
+                    remstow_engine::PairingCreateInput {
                         label: "local development".into(),
                         wrapped_content_key: "dev".into(),
                         pairing_key: "dev".into(),
@@ -495,7 +495,7 @@ pub async fn seed_proposal(
         }
     };
 
-    let proposal_id = mondview_core::new_proposal_id();
+    let proposal_id = remstow_core::new_proposal_id();
     let ad = ad_for_proposal(&proposal_id, &pairing_id);
     let body_ciphertext = keys.with_key(|k| encrypt_envelope(body.as_bytes(), k, &ad))??;
 
@@ -525,7 +525,7 @@ pub async fn seed_proposal(
                 summary: None,
                 session_id: None,
                 base_snapshot_id: None,
-                sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
+                sealed_under: remstow_db::proposals::SEALED_UNDER_CONTENT.into(),
             },
         )
         .await?;
@@ -536,7 +536,7 @@ pub async fn seed_proposal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mondview_db::pool::test_pool;
+    use remstow_db::pool::test_pool;
 
     /// An unlocked vault with one account and one MCP pairing (a proposal's
     /// `pairing_id` is an FK, so the pairing has to exist to seed one).
@@ -546,7 +546,7 @@ mod tests {
         let (pairing, _bearer) = engine
             .create_pairing(
                 &account,
-                mondview_engine::PairingCreateInput {
+                remstow_engine::PairingCreateInput {
                     label: "test".into(),
                     wrapped_content_key: "x".into(),
                     pairing_key: "y".into(),
@@ -634,7 +634,7 @@ mod tests {
         frontmatter_json: Option<serde_json::Value>,
         base_snapshot_id: Option<&str>,
     ) -> String {
-        let proposal_id = mondview_core::new_proposal_id();
+        let proposal_id = remstow_core::new_proposal_id();
         let ad = ad_for_proposal(&proposal_id, pairing_id);
         let ciphertext = keys
             .with_key(|k| encrypt_envelope(body.as_bytes(), k, &ad))
@@ -663,7 +663,7 @@ mod tests {
             summary: None,
             session_id: None,
             base_snapshot_id: base_snapshot_id.map(str::to_string),
-            sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
+            sealed_under: remstow_db::proposals::SEALED_UNDER_CONTENT.into(),
         };
         engine.create_proposal(account, &row).await.unwrap();
         proposal_id
@@ -691,7 +691,7 @@ mod tests {
         assert!(bad.get("body").is_none());
     }
 
-    /// Pins the wire shape against `crates/mondview-server/src/wire.rs`'s
+    /// Pins the wire shape against `crates/remstow-server/src/wire.rs`'s
     /// `Proposal`. See the note on `NoteMetadata` in `commands/vault.rs`: these
     /// are two definitions of one contract, and camelCase here made every
     /// `proposal_id` in the review queue `undefined`.
@@ -720,7 +720,7 @@ mod tests {
             summary: None,
             session_id: None,
             base_snapshot_id: None,
-            sealed_under: mondview_db::proposals::SEALED_UNDER_CONTENT.into(),
+            sealed_under: remstow_db::proposals::SEALED_UNDER_CONTENT.into(),
         };
         let value = serde_json::to_value(ProposalWire::from(&row)).unwrap();
         let mut keys: Vec<&str> = value
@@ -922,7 +922,7 @@ mod tests {
             .await
             .unwrap();
         assert!(path.contains("human title"), "file named {path}");
-        let file = mondview_files::read_note(dir.path(), &path).unwrap();
+        let file = remstow_files::read_note(dir.path(), &path).unwrap();
         assert_eq!(
             file.frontmatter.get("tags").unwrap(),
             serde_json::json!(["human"])
@@ -937,7 +937,7 @@ mod tests {
         assert_eq!(indexed["type"], "capture");
         // The stamp rides along: agent-created notes are stamped from the
         // first byte, and the index mirrors the file that carries it.
-        assert!(indexed.get("mondview-id").is_some());
+        assert!(indexed.get("remstow-id").is_some());
     }
 
     /// A stale proposal reaches the queue with the stale-read hint attached,
@@ -1079,7 +1079,7 @@ mod tests {
         let path = crate::commands::notes::note_path_for(&engine, &account, &meta.note_id)
             .await
             .unwrap();
-        let file = mondview_files::read_note(dir.path(), &path).unwrap();
+        let file = remstow_files::read_note(dir.path(), &path).unwrap();
         assert_eq!(
             file.frontmatter.get("tags").unwrap(),
             serde_json::json!(["reviewed"])
@@ -1148,7 +1148,7 @@ mod tests {
         let path = crate::commands::notes::note_path_for(&engine, &account, &meta.note_id)
             .await
             .unwrap();
-        let file = mondview_files::read_note(dir.path(), &path).unwrap();
+        let file = remstow_files::read_note(dir.path(), &path).unwrap();
         assert_eq!(
             file.frontmatter.get("tags").unwrap(),
             serde_json::json!(["keep-me"])

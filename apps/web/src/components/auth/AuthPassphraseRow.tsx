@@ -20,7 +20,7 @@ export function AuthPassphraseRow(props: Props) {
   const [visible, setVisible] = createSignal(false);
   return (
     <div
-      class={`flex items-center gap-2 border-0 border-b pb-2 transition-colors duration-fast ease-mondview ${
+      class={`flex items-center gap-2 border-0 border-b pb-2 transition-colors duration-fast ease-remstow ${
         props.invalid ? "border-danger" : "border-hairline-2 focus-within:border-hairline-1"
       }`}
     >
@@ -41,7 +41,7 @@ export function AuthPassphraseRow(props: Props) {
         onClick={() => setVisible(!visible())}
         aria-label={visible() ? "Hide passphrase" : "Show passphrase"}
         aria-pressed={visible()}
-        class="shrink-0 inline-flex items-center justify-center p-1 bg-transparent border-none text-fg-tertiary hover:text-fg transition-colors duration-fast ease-mondview cursor-pointer focus-ring rounded-sm"
+        class="shrink-0 inline-flex items-center justify-center p-1 bg-transparent border-none text-fg-tertiary hover:text-fg transition-colors duration-fast ease-remstow cursor-pointer focus-ring rounded-sm"
       >
         <span
           aria-hidden="true"
@@ -52,7 +52,7 @@ export function AuthPassphraseRow(props: Props) {
         type="submit"
         disabled={props.disabled}
         aria-label={props.submitLabel}
-        class="shrink-0 inline-flex items-center justify-center p-1 bg-transparent border-none text-fg-tertiary hover:text-fg transition-colors duration-fast ease-mondview cursor-pointer focus-ring rounded-sm disabled:opacity-40 disabled:cursor-not-allowed"
+        class="shrink-0 inline-flex items-center justify-center p-1 bg-transparent border-none text-fg-tertiary hover:text-fg transition-colors duration-fast ease-remstow cursor-pointer focus-ring rounded-sm disabled:opacity-40 disabled:cursor-not-allowed"
       >
         <svg viewBox="0 0 24 24" class="w-[18px] h-[18px]" aria-hidden="true">
           <title>{props.submitLabel}</title>

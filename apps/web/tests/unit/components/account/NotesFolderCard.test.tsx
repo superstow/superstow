@@ -35,7 +35,7 @@ describe("NotesFolderCard", () => {
   /// default case says so rather than leaving the user to guess.
   it("says the default is a default, and that an existing folder can be used", async () => {
     vi.spyOn(transport.vaultLocation, "root").mockResolvedValue({
-      path: "/var/lib/mondview/notes",
+      path: "/var/lib/remstow/notes",
       chosen: false,
     });
 

@@ -15,7 +15,7 @@ import type { WsEvent } from "@/lib/api/types";
 import type { RealtimeBackend } from "./types";
 
 /** Must match the event name the Rust side emits. */
-const DOMAIN_EVENT = "mondview://event";
+const DOMAIN_EVENT = "remstow://event";
 
 /**
  * Tauri's `listen` resolves an unlisten function asynchronously, but the seam

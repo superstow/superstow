@@ -27,12 +27,12 @@ describe("recovery card", () => {
 
   it("warns that recovery is impossible if both factors are lost", () => {
     const text = formatRecoveryCard(TEST_ACCOUNT, TEST_TIMESTAMP);
-    expect(text).toContain("mondview does not retain a way to recover");
+    expect(text).toContain("remstow does not retain a way to recover");
     expect(text).toContain("unrecoverable");
   });
 
   it("derives filename from the last four chars, lowercased", () => {
-    expect(recoveryCardFilename(TEST_ACCOUNT)).toBe("mondview-account-2f2c.txt");
+    expect(recoveryCardFilename(TEST_ACCOUNT)).toBe("remstow-account-2f2c.txt");
   });
 
   it("extracts the account number from arbitrary surrounding text", () => {
@@ -56,7 +56,7 @@ describe("recovery card", () => {
   });
 
   it("extracts a Crockford number containing 0/1/8/9 from surrounding text", () => {
-    const text = `mondview account recovery card\nAccount number:   ${DIGITS_SAMPLE}\nblah`;
+    const text = `remstow account recovery card\nAccount number:   ${DIGITS_SAMPLE}\nblah`;
     expect(extractAccountNumber(text)).toBe(DIGITS_SAMPLE);
   });
 });

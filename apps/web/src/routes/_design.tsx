@@ -74,7 +74,7 @@ const ALL_COLOR_TOKENS = [
 ] as const;
 
 const TYPE_SAMPLES: Array<{ token: string; sample: string; family: string }> = [
-  { token: "--type-hero", sample: "mondview", family: "serif" },
+  { token: "--type-hero", sample: "remstow", family: "serif" },
   { token: "--type-display", sample: "A thoughtful memory layer", family: "serif" },
   { token: "--type-h1", sample: "Document title", family: "serif" },
   { token: "--type-h2", sample: "Section header", family: "serif" },
@@ -130,7 +130,7 @@ function ThemeSwitcher() {
     <label class="inline-flex flex-col gap-1">
       <span class="eyebrow-label">Theme</span>
       <select
-        class="font-sans text-ui bg-surface-2 text-fg border border-hairline-2 rounded-sm px-2 h-8 cursor-pointer transition-colors duration-fast ease-mondview hover:border-hairline-1 focus:outline-none focus:border-accent"
+        class="font-sans text-ui bg-surface-2 text-fg border border-hairline-2 rounded-sm px-2 h-8 cursor-pointer transition-colors duration-fast ease-remstow hover:border-hairline-1 focus:outline-none focus:border-accent"
         value={current()}
         onChange={handleChange}
       >
@@ -566,7 +566,7 @@ function DesignPage() {
             </li>
             <li>
               <ListRow depth={1} tone="secondary">
-                <span class="flex-1 min-w-0 truncate">mondview</span>
+                <span class="flex-1 min-w-0 truncate">remstow</span>
               </ListRow>
             </li>
             <li>
@@ -821,7 +821,7 @@ function DesignPage() {
       >
         <div class="bg-surface-2 border border-hairline-3 rounded-md p-7">
           <p class="font-serif text-[1.0625rem] leading-[1.85] text-fg-secondary m-0">
-            Inline ref: <RefChip path="@projects/mondview/index" />. With section:{" "}
+            Inline ref: <RefChip path="@projects/remstow/index" />. With section:{" "}
             <RefChip path="@decisions/styling-guide" section="decision" />. Anchor not found:{" "}
             <RefChip path="@specs/data-model" section="missing" variant="warn" />. Deleted:{" "}
             <RefChip path="@deleted/note" variant="danger" />.
@@ -887,7 +887,7 @@ function DesignPage() {
                 <FormInput mono value="decisions/sidebar-nav" readOnly />
               </FormRow>
               <FormRow label="project">
-                <FormInput value="mondview" readOnly />
+                <FormInput value="remstow" readOnly />
               </FormRow>
             </FormDisclosure>
           </div>
@@ -897,7 +897,7 @@ function DesignPage() {
 
       <Spec name="FormTags" desc="Tag chips with dashed '+ tag' add affordance.">
         <div class="max-w-[320px] px-[18px] py-[14px] bg-sidebar border border-hairline-3 rounded-md">
-          <FormTags tags={["mondview", "data-model", "design-system"]} />
+          <FormTags tags={["remstow", "data-model", "design-system"]} />
         </div>
       </Spec>
 
@@ -922,8 +922,8 @@ function DesignPage() {
       >
         <div class="bg-surface-2 border border-hairline-3 rounded-md p-7">
           <ComposeDescription>
-            A reusable bundle for drafting new ADRs against the mondview canon — pulls the index,
-            the styling-and-icon decisions, the data model spec, and recent build-plan notes.
+            A reusable bundle for drafting new ADRs against the remstow canon — pulls the index, the
+            styling-and-icon decisions, the data model spec, and recent build-plan notes.
           </ComposeDescription>
         </div>
       </Spec>
@@ -934,7 +934,7 @@ function DesignPage() {
       >
         <div class="bg-surface-2 border border-hairline-3 rounded-md p-7">
           <div class="flex flex-col gap-1">
-            <RefRow path="@projects/mondview/index" tokens={312} />
+            <RefRow path="@projects/remstow/index" tokens={312} />
             <RefRow path="@specs/data-model" section="blob-types" tokens={684} />
           </div>
         </div>

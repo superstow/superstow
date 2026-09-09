@@ -14,10 +14,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-use mondview_core::kdf::{compute_passphrase_hash, derive_kek};
-use mondview_core::{ad_for_key_wrap, decrypt_envelope, encrypt_envelope};
-use mondview_db::key_wraps::WrapMethod;
-use mondview_engine::{Engine, KdfParams, LoginInput, SignupInput};
+use remstow_core::kdf::{compute_passphrase_hash, derive_kek};
+use remstow_core::{ad_for_key_wrap, decrypt_envelope, encrypt_envelope};
+use remstow_db::key_wraps::WrapMethod;
+use remstow_engine::{Engine, KdfParams, LoginInput, SignupInput};
 use serde::{Deserialize, Serialize};
 
 use crate::keyholder::KeyHolder;
@@ -125,7 +125,7 @@ const DEVICE_SECRET_BYTES: usize = 32;
 
 /// Placeholder entry name used only to ask whether a keyring backend answers,
 /// before an account exists to scope the real entry to.
-pub const KEYCHAIN_PROBE_ACCOUNT: &str = "mondview-probe";
+pub const KEYCHAIN_PROBE_ACCOUNT: &str = "remstow-probe";
 
 /// Mint the secret that protects a keychain-backed vault.
 ///
@@ -417,7 +417,7 @@ pub async fn unlock(
 mod tests {
     use super::*;
     use crate::test_support::FakeStore;
-    use mondview_db::pool::test_pool;
+    use remstow_db::pool::test_pool;
 
     async fn fixture() -> (Engine, KeyHolder, Session, tempfile::TempDir) {
         (
@@ -471,7 +471,7 @@ mod tests {
         // nobody could ever open.
         let doors = engine.list_key_wraps(&account_id).await.unwrap();
         assert_eq!(doors.len(), 1);
-        assert_eq!(doors[0].method, mondview_db::key_wraps::WrapMethod::Keyring);
+        assert_eq!(doors[0].method, remstow_db::key_wraps::WrapMethod::Keyring);
     }
 
     /// Without a keyring the generated secret exists nowhere else, so creating

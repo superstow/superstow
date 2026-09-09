@@ -1,4 +1,4 @@
-# Production image for the mondview RELAY: the same `mondview-cli` binary as
+# Production image for the remstow RELAY: the same `remstow-cli` binary as
 # the main server, run API-only (`serve --relay`). No SPA bundle is baked in
 # and none is served: the relay is identity, sync and MCP for tenants — the
 # desktop app is the front door, not a website.
@@ -19,10 +19,10 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 # The desktop crate is a workspace member, so its manifest must exist for
 # cargo to load the workspace at all -- but only the manifest: the relay
-# builds mondview-cli, never the shell.
+# builds remstow-cli, never the shell.
 COPY apps/desktop/Cargo.toml ./apps/desktop/Cargo.toml
-RUN cargo build --release -p mondview-cli
-# Output: /src/target/release/mondview-cli
+RUN cargo build --release -p remstow-cli
+# Output: /src/target/release/remstow-cli
 
 # ── Stage 2: runtime ─────────────────────────────────────────────────────────
 FROM debian:bookworm-slim AS runtime
@@ -31,7 +31,7 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
-COPY --from=build /src/target/release/mondview-cli /usr/local/bin/mondview
+COPY --from=build /src/target/release/remstow-cli /usr/local/bin/remstow
 
 # The relay layout: control plane and tenants side by side on the mounted
 # volume. BIND_ADDR stays loopback inside the container — the host network
@@ -45,4 +45,4 @@ VOLUME ["/data"]
 # where EXPOSE documents a port the host never sees. Cloudflared, sharing
 # the network namespace, is the only path in.
 
-ENTRYPOINT ["mondview", "serve", "--relay"]
+ENTRYPOINT ["remstow", "serve", "--relay"]

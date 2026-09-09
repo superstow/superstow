@@ -10,8 +10,8 @@
 import { dispatch } from "./handlers";
 import { seed } from "./seed";
 
-const PREV = Symbol.for("mondview.fakeEngine.prevTauriInternals");
-const MARKER = Symbol.for("mondview.fakeEngine.installed");
+const PREV = Symbol.for("remstow.fakeEngine.prevTauriInternals");
+const MARKER = Symbol.for("remstow.fakeEngine.installed");
 
 type TauriWindow = Window & { __TAURI_INTERNALS__?: unknown };
 

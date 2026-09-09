@@ -37,12 +37,12 @@ set -uo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 scenario="${1:-$repo_root/scripts/ui/acceptance.ts}"
-app="$repo_root/target/debug/mondview-desktop"
-vault="${MONDVIEW_UI_VAULT:-$(mktemp -d -t mondview-ui-XXXXXX)}"
+app="$repo_root/target/debug/remstow-desktop"
+vault="${REMSTOW_UI_VAULT:-$(mktemp -d -t remstow-ui-XXXXXX)}"
 driver_port=4444
 web_port=3006
 
-log="$(mktemp -d -t mondview-ui-logs-XXXXXX)"
+log="$(mktemp -d -t remstow-ui-logs-XXXXXX)"
 
 port_pids() { ss -lptnH "sport = :$1" 2>/dev/null | grep -oP 'pid=\K[0-9]+' | sort -u; }
 
@@ -52,7 +52,7 @@ cleanup() {
     "http://localhost:$driver_port/session/$session" > /dev/null 2>&1
   pkill -x tauri-driver 2>/dev/null
   pkill -x WebKitWebDriver 2>/dev/null
-  # -f, not -x: "mondview-desktop" is 16 characters and pkill -x silently
+  # -f, not -x: "remstow-desktop" is 16 characters and pkill -x silently
   # matches nothing past 15, so this cleanup was leaving the app running.
   pkill -f "$app" 2>/dev/null
   # Kill the dev server by port: the recorded pid is the subshell, not the
@@ -62,7 +62,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-[ -x "$app" ] || { echo "no debug binary at $app - run: cargo build -p mondview-desktop" >&2; exit 1; }
+[ -x "$app" ] || { echo "no debug binary at $app - run: cargo build -p remstow-desktop" >&2; exit 1; }
 command -v tauri-driver > /dev/null || { echo "tauri-driver not installed - see the header" >&2; exit 1; }
 command -v WebKitWebDriver > /dev/null || { echo "WebKitWebDriver not installed - see the header" >&2; exit 1; }
 
@@ -81,7 +81,7 @@ curl -sf -o /dev/null "http://localhost:$web_port" || {
   echo "dev server never came up:" >&2; tail -20 "$log/web.log" >&2; exit 1; }
 
 echo "==> tauri-driver"
-export MONDVIEW_VAULT_DIR="$vault"
+export REMSTOW_VAULT_DIR="$vault"
 setsid tauri-driver --port $driver_port > "$log/driver.log" 2>&1 < /dev/null &
 sleep 3
 pgrep -x tauri-driver > /dev/null || {
@@ -119,7 +119,7 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
 PYEOF
 
 echo "==> $(basename "$scenario")"
-MONDVIEW_UI_SESSION="http://localhost:$driver_port/session/$SESSION_ID" \
-MONDVIEW_UI_VAULT_DIR="$vault" \
-MONDVIEW_UI_IMPORT_ZIP="$fixture" \
+REMSTOW_UI_SESSION="http://localhost:$driver_port/session/$SESSION_ID" \
+REMSTOW_UI_VAULT_DIR="$vault" \
+REMSTOW_UI_IMPORT_ZIP="$fixture" \
   bun "$scenario"

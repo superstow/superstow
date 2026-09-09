@@ -1,15 +1,15 @@
 [package]
-name = "mondview-desktop"
+name = "remstow-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "mondview desktop shell: a local-first vault over the shared domain engine."
+description = "remstow desktop shell: a local-first vault over the shared domain engine."
 
 [[bin]]
-name = "mondview-desktop"
+name = "remstow-desktop"
 path = "src/main.rs"
 
 [build-dependencies]
@@ -19,12 +19,12 @@ tauri-build = { version = "2", features = [] }
 base64 = "0.22"
 getrandom = "0.3"
 keyring = { version = "3", features = ["sync-secret-service"] }
-mondview-core = { version = "0.0.0", path = "../../crates/mondview-core" }
-mondview-db = { version = "0.0.0", path = "../../crates/mondview-db" }
-mondview-engine = { version = "0.0.0", path = "../../crates/mondview-engine" }
-mondview-files = { version = "0.0.0", path = "../../crates/mondview-files" }
-mondview-mcp = { version = "0.0.0", path = "../../crates/mondview-mcp" }
-mondview-sync = { version = "0.0.0", path = "../../crates/mondview-sync" }
+remstow-core = { version = "0.0.0", path = "../../crates/remstow-core" }
+remstow-db = { version = "0.0.0", path = "../../crates/remstow-db" }
+remstow-engine = { version = "0.0.0", path = "../../crates/remstow-engine" }
+remstow-files = { version = "0.0.0", path = "../../crates/remstow-files" }
+remstow-mcp = { version = "0.0.0", path = "../../crates/remstow-mcp" }
+remstow-sync = { version = "0.0.0", path = "../../crates/remstow-sync" }
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio"] }
 # Loopback only, so no TLS stack: the stdio proxy talks to 127.0.0.1.
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
@@ -38,5 +38,5 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-std
 notify = "8"
 
 [dev-dependencies]
-mondview-db = { version = "0.0.0", path = "../../crates/mondview-db", features = ["test-support"] }
+remstow-db = { version = "0.0.0", path = "../../crates/remstow-db", features = ["test-support"] }
 tempfile = "3"

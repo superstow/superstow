@@ -1,0 +1,29 @@
+[package]
+name = "remstow-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "MCP server implementation."
+
+[dependencies]
+axum = { version = "0.7", features = ["ws"] }
+dashmap = "6"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = { version = "0.3", features = ["formatting"] }
+base64 = "0.22"
+remstow-files = { version = "0.0.0", path = "../remstow-files" }
+remstow-core = { version = "0.0.0", path = "../remstow-core" }
+remstow-db = { version = "0.0.0", path = "../remstow-db" }
+remstow-embeddings = { version = "0.0.0", path = "../remstow-embeddings" }
+remstow-engine = { version = "0.0.0", path = "../remstow-engine" }
+tracing = "0.1"
+zeroize = "1"
+
+[dev-dependencies]
+# Re-declared with test-support so propose_note tests can use pool::test_pool().
+remstow-db = { version = "0.0.0", path = "../remstow-db", features = ["test-support"] }

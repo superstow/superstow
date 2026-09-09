@@ -10,10 +10,10 @@
 # of `default-members`. This checks that arrangement still holds.
 set -euo pipefail
 
-default_members="$(cargo tree --depth 0 2>/dev/null | grep -oE '^mondview-[a-z-]+' | sort -u)"
+default_members="$(cargo tree --depth 0 2>/dev/null | grep -oE '^remstow-[a-z-]+' | sort -u)"
 
-if grep -qx "mondview-desktop" <<<"$default_members"; then
-  echo "headless-build-guard: mondview-desktop is in the default workspace build." >&2
+if grep -qx "remstow-desktop" <<<"$default_members"; then
+  echo "headless-build-guard: remstow-desktop is in the default workspace build." >&2
   echo "  Keep it in [workspace] members but out of default-members." >&2
   exit 1
 fi

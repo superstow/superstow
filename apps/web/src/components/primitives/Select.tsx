@@ -37,7 +37,7 @@ export function Select(props: Props) {
         aria-label={props["aria-label"]}
         data-testid={props["data-testid"]}
         onChange={(e) => props.onChange(e.currentTarget.value)}
-        class={`appearance-none bg-surface-2 text-fg-secondary border border-hairline-2 rounded-sm h-9 pl-2 pr-7 outline-none focus-ring cursor-pointer transition-colors duration-fast ease-mondview hover:border-hairline-1 focus:border-accent ${props.class ?? ""}`}
+        class={`appearance-none bg-surface-2 text-fg-secondary border border-hairline-2 rounded-sm h-9 pl-2 pr-7 outline-none focus-ring cursor-pointer transition-colors duration-fast ease-remstow hover:border-hairline-1 focus:border-accent ${props.class ?? ""}`}
       >
         {props.children}
       </select>

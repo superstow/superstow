@@ -16,7 +16,7 @@ pub mod search;
 pub mod trust;
 pub mod vault;
 
-use mondview_engine::EngineError;
+use remstow_engine::EngineError;
 use serde::Serialize;
 #[cfg(debug_assertions)]
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -126,8 +126,8 @@ impl From<EngineError> for CommandError {
     }
 }
 
-impl From<mondview_core::EnvelopeError> for CommandError {
-    fn from(e: mondview_core::EnvelopeError) -> Self {
+impl From<remstow_core::EnvelopeError> for CommandError {
+    fn from(e: remstow_core::EnvelopeError) -> Self {
         // The envelope error codes describe *why* a decrypt failed (wrong key,
         // tampered ciphertext, malformed input) and the review UI already
         // renders them, so the code is preserved rather than flattened.

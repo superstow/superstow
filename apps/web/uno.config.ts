@@ -1,7 +1,7 @@
 import { defineConfig, presetIcons, presetWind3 } from "unocss";
 
 /**
- * UnoCSS configuration. UnoCSS is the ergonomic surface on top of mondview's
+ * UnoCSS configuration. UnoCSS is the ergonomic surface on top of remstow's
  * existing token system; the role-token contract (declared in
  * tokens-roles.css and supplied by themes/*.css) is unchanged. This file
  * maps utility-class names to `var(--token)` references.
@@ -135,7 +135,7 @@ export default defineConfig({
       slow: "var(--motion-slow)",
     },
     transitionTimingFunction: {
-      mondview: "var(--motion-easing)",
+      remstow: "var(--motion-easing)",
     },
   },
   shortcuts: {
@@ -143,10 +143,10 @@ export default defineConfig({
     "focus-ring":
       "focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2",
     /** Token-aware hover surface for interactive rows/buttons. */
-    "hover-surface": "hover:bg-surface transition-colors duration-fast ease-mondview",
+    "hover-surface": "hover:bg-surface transition-colors duration-fast ease-remstow",
     /** Compose: a left-aligned interactive row (sidebar items, list entries). */
     "interactive-row":
-      "flex items-center gap-2 rounded-sm hover-surface focus-ring transition-colors duration-fast ease-mondview",
+      "flex items-center gap-2 rounded-sm hover-surface focus-ring transition-colors duration-fast ease-remstow",
     /** Uppercase, tracked, tertiary label used for section eyebrows. */
     "eyebrow-label": "font-mono text-eyebrow text-fg-tertiary uppercase",
     /** Frosted, sticky top-of-page chrome. */
@@ -160,7 +160,7 @@ export default defineConfig({
      * class-string interpolation which UnoCSS cannot statically extract.
      */
     "btn-base":
-      "inline-flex items-center justify-center gap-2 font-sans leading-none border border-solid rounded-md transition-colors duration-fast ease-mondview cursor-pointer focus-ring disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap",
+      "inline-flex items-center justify-center gap-2 font-sans leading-none border border-solid rounded-md transition-colors duration-fast ease-remstow cursor-pointer focus-ring disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap",
     /** Inset hairline used for the selected pill in `SegmentedControl`. */
     "shadow-seg-on": "shadow-[inset_0_0_0_1px_var(--hairline-2)]",
     /** Showcase chrome — mono · accent · letter-tracked, used for spec headings on `/_design`. */

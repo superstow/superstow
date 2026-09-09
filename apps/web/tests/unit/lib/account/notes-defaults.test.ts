@@ -40,7 +40,7 @@ describe("notes-defaults (notes.defaultType profile slot)", () => {
   });
 
   it("falls back when the stored blob is corrupt", () => {
-    localStorage.setItem("mondview.notes-defaults.v1", "{not json");
+    localStorage.setItem("remstow.notes-defaults.v1", "{not json");
     expect(readDefaultType()).toBe("capture");
   });
 });

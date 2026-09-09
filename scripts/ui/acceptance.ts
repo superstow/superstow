@@ -29,7 +29,7 @@ import {
   waitHittable,
 } from "./webdriver";
 
-const VAULT = process.env.MONDVIEW_UI_VAULT_DIR ?? "(unknown)";
+const VAULT = process.env.REMSTOW_UI_VAULT_DIR ?? "(unknown)";
 
 // Wait for the condition, not the clock: a fixed sleep passes on an idle
 // machine and fails under load, and the failure reads as a broken app.
@@ -109,7 +109,7 @@ check(
 // adoption path: point the app at a folder that already has notes in it.
 await Bun.write(
   `${notesRoot.path}/inbox/from another editor.md`,
-  "---\ntype: capture\ntags:\n  - external\n---\nwritten without mondview\n",
+  "---\ntype: capture\ntags:\n  - external\n---\nwritten without remstow\n",
 );
 const reindexed = await invoke<{ added: number; known: number }>("reindex_vault");
 check(
@@ -314,7 +314,7 @@ console.log("\nbackup");
 // the page, hand it to the webview to save. Silent failure here loses the user's
 // only escape route from the app, so it is worth a live check.
 //
-// NB this writes ~/Downloads/mondview-export.zip, the same file the app itself
+// NB this writes ~/Downloads/remstow-export.zip, the same file the app itself
 // would write. The status line is what is asserted; the file is a side effect.
 await click("//button[contains(., 'Download my notes')]");
 await waitForText("Exported", 20_000);
@@ -546,8 +546,8 @@ console.log("\nimport");
 // and titled by their raw ids -- and every layer below was green, because the
 // unit tests' fake store adopted whatever id the caller handed it while the
 // real store mints its own. Only driving the real thing sees that.
-const importZip = process.env.MONDVIEW_UI_IMPORT_ZIP ?? "";
-check("an import fixture was built", !!importZip, "MONDVIEW_UI_IMPORT_ZIP unset");
+const importZip = process.env.REMSTOW_UI_IMPORT_ZIP ?? "";
+check("an import fixture was built", !!importZip, "REMSTOW_UI_IMPORT_ZIP unset");
 
 await click("//button[contains(., 'Settings')]");
 await waitForRoute("/settings");

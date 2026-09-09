@@ -30,13 +30,13 @@
 # process and never the window is one that certifies a blank screen.
 #
 #   Usage: scripts/ui/production-smoke.sh
-#   Needs: scripts/build-desktop.sh (or cargo build --release -p mondview-desktop)
+#   Needs: scripts/build-desktop.sh (or cargo build --release -p remstow-desktop)
 set -uo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-app="$root/target/release/mondview-desktop"
-vault="$(mktemp -d -t mondview-prod-XXXXXX)"
-logs="$(mktemp -d -t mondview-prod-logs-XXXXXX)"
+app="$root/target/release/remstow-desktop"
+vault="$(mktemp -d -t remstow-prod-XXXXXX)"
+logs="$(mktemp -d -t remstow-prod-logs-XXXXXX)"
 pass=0
 fail=0
 
@@ -65,7 +65,7 @@ check() { # name, condition-exit-status, detail
 # but a naive "did it exec" check would not.
 launch() { # log-file, hold-seconds
   local log="$1" hold="$2"
-  MONDVIEW_VAULT_DIR="$vault" "$app" > "$log" 2>&1 &
+  REMSTOW_VAULT_DIR="$vault" "$app" > "$log" 2>&1 &
   local pid=$!
   sleep "$hold"
   if kill -0 "$pid" 2>/dev/null; then
@@ -95,7 +95,7 @@ check "it published a loopback MCP endpoint" $? "$(grep -i mcp "$logs/first.log"
 ! grep -qiE "panicked|could not migrate" "$logs/first.log"
 check "nothing panicked" $? "$(grep -iE 'panicked|could not migrate' "$logs/first.log" | head -1)"
 
-[ -f "$vault/mondview.db" ]
+[ -f "$vault/remstow.db" ]
 check "a database was created" $?
 
 # Does the app dial the dev-server port? A binary built with plain cargo points

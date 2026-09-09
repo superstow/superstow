@@ -83,7 +83,7 @@ describe("RemintPairingModal", () => {
   it("surfaces a refusal rather than pretending the token changed", async () => {
     // desktop wire: the OLD arrangement (revoke the pairing, then re-mint)
     // cannot stand — the real engine refuses a revoked pairing with
-    // not_found (crates/mondview-engine pairings.rs), but the fake's
+    // not_found (crates/remstow-engine pairings.rs), but the fake's
     // remint_pairing handler does not model that check and would quietly
     // un-revoke instead. An unknown id exercises the same refusal surface
     // without leaning on the fake's divergence.

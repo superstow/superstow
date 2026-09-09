@@ -46,7 +46,7 @@ export function PendingProposalsRow() {
     try {
       setProposals(await transport.proposals.list("pending"));
     } catch (err) {
-      console.warn("[mondview] pending proposals list failed", err);
+      console.warn("[remstow] pending proposals list failed", err);
     }
   }
 

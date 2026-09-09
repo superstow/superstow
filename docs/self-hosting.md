@@ -1,18 +1,18 @@
-# Self-hosting mondview
+# Self-hosting remstow
 
-mondview is designed to be self-hosted. A single binary serves the API, the MCP endpoint, and the frontend — no separate runtime or database server required.
+remstow is designed to be self-hosted. A single binary serves the API, the MCP endpoint, and the frontend — no separate runtime or database server required.
 
 ## Status
 
 Pre-built binaries are not yet available. The first release will be tagged once the hosted version reaches a stable baseline. When it ships, this document will cover the full installation procedure.
 
-If you want to run mondview today, see [`developing.md`](./developing.md) for the build-from-source instructions.
+If you want to run remstow today, see [`developing.md`](./developing.md) for the build-from-source instructions.
 
 ## What the deployment looks like
 
-A production mondview instance is:
+A production remstow instance is:
 
-- **One binary** — `mondview-cli serve` handles HTTP, the MCP endpoint, and serves the frontend
+- **One binary** — `remstow-cli serve` handles HTTP, the MCP endpoint, and serves the frontend
 - **One SQLite file** — all data lives in a single file you own and can back up with `cp`
 - **A reverse proxy** — Caddy or nginx terminates TLS; the binary runs plain HTTP on localhost
 - **No external services** — no Redis, no message queue, no managed database
@@ -23,25 +23,25 @@ All configuration is via environment variables or a `.env` file in the working d
 
 | Variable | Default | Description |
 |---|---|---|
-| `DATABASE_URL` | `sqlite://./data/mondview.db` | Path to the SQLite database. The parent directory must exist. |
+| `DATABASE_URL` | `sqlite://./data/remstow.db` | Path to the SQLite database. The parent directory must exist. |
 | `BIND_ADDR` | `127.0.0.1:3000` | Address the HTTP server binds to. |
 | `ASSETS_PATH` | _(unset)_ | Path to the directory containing the frontend bundle. Set to wherever you extract the release archive's `public/` directory. |
 | `BILLING_ENABLED` | `false` | Set to `true` to enable subscription enforcement. |
-| `MONDVIEW_MODEL_PATH` | _(unset)_ | Cache directory for the BGE-small embedding model (~33 MB, downloaded on first use). |
+| `REMSTOW_MODEL_PATH` | _(unset)_ | Cache directory for the BGE-small embedding model (~33 MB, downloaded on first use). |
 
 ## Systemd unit
 
 ```ini
 [Unit]
-Description=mondview
+Description=remstow
 After=network.target
 
 [Service]
 Type=simple
-User=mondview
-WorkingDirectory=/opt/mondview
-EnvironmentFile=/opt/mondview/.env
-ExecStart=/opt/mondview/mondview-cli serve
+User=remstow
+WorkingDirectory=/opt/remstow
+EnvironmentFile=/opt/remstow/.env
+ExecStart=/opt/remstow/remstow-cli serve
 Restart=on-failure
 RestartSec=5
 
@@ -49,7 +49,7 @@ RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/mondview
+ReadWritePaths=/var/lib/remstow
 ProtectHome=true
 CapabilityBoundingSet=
 
@@ -64,7 +64,7 @@ The session cookie requires HTTPS (`Secure` flag). TLS should be terminated at t
 **Caddy:**
 
 ```
-mondview.example.com {
+remstow.example.com {
     reverse_proxy 127.0.0.1:3000
 }
 ```
@@ -79,7 +79,7 @@ map $http_upgrade $connection_upgrade {
 
 server {
     listen 443 ssl;
-    server_name mondview.example.com;
+    server_name remstow.example.com;
 
     location / {
         proxy_pass http://127.0.0.1:3000;
@@ -97,5 +97,5 @@ server {
 The entire database is a single SQLite file. Back it up with any file-copy tool. For point-in-time consistency while the server is running:
 
 ```sh
-sqlite3 /var/lib/mondview/mondview.db ".backup /path/to/backup.db"
+sqlite3 /var/lib/remstow/remstow.db ".backup /path/to/backup.db"
 ```

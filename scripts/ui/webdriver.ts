@@ -7,8 +7,8 @@
  * passes the session URL in, so this only speaks to an already-open session.
  */
 
-const base = process.env.MONDVIEW_UI_SESSION;
-if (!base) throw new Error("MONDVIEW_UI_SESSION is not set — run via scripts/ui/drive.sh");
+const base = process.env.REMSTOW_UI_SESSION;
+if (!base) throw new Error("REMSTOW_UI_SESSION is not set — run via scripts/ui/drive.sh");
 
 async function send(method: string, path: string, body?: unknown): Promise<unknown> {
   const res = await fetch(`${base}${path}`, {

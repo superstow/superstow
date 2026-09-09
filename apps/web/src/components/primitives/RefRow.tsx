@@ -32,7 +32,7 @@ export function RefRow(props: RefRowProps) {
     // biome-ignore lint/a11y/noStaticElementInteractions: native drag-and-drop reorder on the grip handle; reorder is pointer-only by design (not keyboard-interactive).
     <div
       class={[
-        "relative flex items-center gap-[10px] py-[10px] px-3 border border-hairline-3 rounded-sm bg-surface-2 transition-opacity duration-fast ease-mondview",
+        "relative flex items-center gap-[10px] py-[10px] px-3 border border-hairline-3 rounded-sm bg-surface-2 transition-opacity duration-fast ease-remstow",
         props.dragging ? "opacity-40" : "",
         props.dropBefore
           ? "before:absolute before:-top-[3px] before:left-2 before:right-2 before:h-[2px] before:bg-accent before:rounded-full"
@@ -69,7 +69,7 @@ export function RefRow(props: RefRowProps) {
       </Show>
       <button
         type="button"
-        class="inline-flex p-[3px] rounded-[3px] bg-transparent border-none text-fg-tertiary cursor-pointer transition-colors duration-fast ease-mondview hover:text-danger hover:bg-danger-soft focus-ring shrink-0"
+        class="inline-flex p-[3px] rounded-[3px] bg-transparent border-none text-fg-tertiary cursor-pointer transition-colors duration-fast ease-remstow hover:text-danger hover:bg-danger-soft focus-ring shrink-0"
         aria-label="Remove reference"
         onClick={props.onRemove}
       >

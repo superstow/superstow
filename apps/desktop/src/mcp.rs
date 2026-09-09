@@ -2,7 +2,7 @@
 //!
 //! The hosted product answers MCP over the public server. A local vault has no
 //! server, so the app hosts the same router itself on loopback and agents talk
-//! to that. It is the *same* `mondview-mcp` router, over the *same* engine the
+//! to that. It is the *same* `remstow-mcp` router, over the *same* engine the
 //! UI uses — not a second implementation — so an agent's writes land in the
 //! review queue the user is already looking at, and fan out over the same event
 //! sink that refreshes it.
@@ -20,7 +20,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use mondview_engine::Engine;
+use remstow_engine::Engine;
 
 /// The file the running app leaves its endpoint URL in, beside the vault.
 ///
@@ -62,8 +62,8 @@ pub async fn serve(
     // notes root rides along because a loopback auto-accept must write the
     // file as well as the index — an index row with no file is a note a
     // rescan would tombstone.
-    let state = mondview_mcp::McpState::from_engine_local(engine, Some(notes_root), None);
-    let router = mondview_mcp::build_mcp_router(state);
+    let state = remstow_mcp::McpState::from_engine_local(engine, Some(notes_root), None);
+    let router = remstow_mcp::build_mcp_router(state);
 
     // Loopback, explicitly. See the module note.
     let listener =
@@ -72,7 +72,7 @@ pub async fn serve(
 
     tauri::async_runtime::spawn(async move {
         if let Err(e) = axum::serve(listener, router).await {
-            eprintln!("[mondview] the local MCP endpoint stopped: {e}");
+            eprintln!("[remstow] the local MCP endpoint stopped: {e}");
         }
     });
 
@@ -93,14 +93,14 @@ pub fn publish(vault_dir: &Path, endpoint: &McpEndpoint) {
 /// open, rather than opening a second engine over the same database — which
 /// would work, but its writes would never reach the window the user is watching.
 ///
-/// The bearer comes from `MONDVIEW_MCP_TOKEN`, the same variable the crate's own
+/// The bearer comes from `REMSTOW_MCP_TOKEN`, the same variable the crate's own
 /// stdio transport uses, so an agent config written for one works for the other.
 pub async fn run_stdio_proxy(vault_dir: &Path) -> std::io::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let published = std::fs::read_to_string(endpoint_file(vault_dir)).map_err(|_| {
         std::io::Error::other(
-            "mondview does not appear to be running: no MCP endpoint was published",
+            "remstow does not appear to be running: no MCP endpoint was published",
         )
     })?;
     // Refuse anything that is not loopback before the bearer is attached.
@@ -116,7 +116,7 @@ pub async fn run_stdio_proxy(vault_dir: &Path) -> std::io::Result<()> {
             "the published MCP endpoint is not a loopback address; refusing to send credentials",
         )
     })?;
-    let token = std::env::var("MONDVIEW_MCP_TOKEN").unwrap_or_default();
+    let token = std::env::var("REMSTOW_MCP_TOKEN").unwrap_or_default();
     let client = reqwest::Client::new();
 
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -172,7 +172,7 @@ fn rpc_error(message: &str) -> String {
     serde_json::json!({
         "jsonrpc": "2.0",
         "id": serde_json::Value::Null,
-        "error": { "code": -32000, "message": format!("mondview proxy: {message}") }
+        "error": { "code": -32000, "message": format!("remstow proxy: {message}") }
     })
     .to_string()
 }

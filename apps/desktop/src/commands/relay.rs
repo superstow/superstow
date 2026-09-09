@@ -15,10 +15,10 @@
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
-use mondview_core::derive_shared_key;
-use mondview_engine::push::seal_for_relay;
-use mondview_engine::Engine;
-use mondview_sync::{PullResponse, RelayClient};
+use remstow_core::derive_shared_key;
+use remstow_engine::push::seal_for_relay;
+use remstow_engine::Engine;
+use remstow_sync::{PullResponse, RelayClient};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -29,7 +29,7 @@ use crate::keyholder::KeyHolder;
 const RELAY_FILE: &str = "relay.json";
 
 /// The relay pairing label, so the operator's list shows what it is.
-const RELAY_LABEL: &str = "mondview desktop (relay)";
+const RELAY_LABEL: &str = "remstow desktop (relay)";
 
 /// The desktop's side of the relay connection: where the relay is, and the
 /// pairing credentials it runs under.
@@ -152,13 +152,13 @@ pub async fn provision(
 
     let wrapped_shared_key = keys.with_key(|content_key| {
         let shared = derive_shared_key(content_key);
-        mondview_engine::push::wrap_shared_key_for_pairing(&shared, &pairing_key, account_id)
+        remstow_engine::push::wrap_shared_key_for_pairing(&shared, &pairing_key, account_id)
     })??;
 
     let response = RelayClient::provision(
         url,
         credential,
-        &mondview_sync::ProvisionRequest {
+        &remstow_sync::ProvisionRequest {
             label: RELAY_LABEL.to_string(),
             pairing_key: B64.encode(pairing_key.as_slice()),
             wrapped_shared_key: wrapped_shared_key.clone(),
@@ -176,7 +176,7 @@ pub async fn provision(
     engine
         .record_relay_pairing(
             account_id,
-            mondview_db::pairings::PairingRow {
+            remstow_db::pairings::PairingRow {
                 pairing_id: response.pairing_id.clone(),
                 account_id: account_id.to_string(),
                 label: RELAY_LABEL.to_string(),
@@ -334,7 +334,7 @@ fn not_enabled() -> CommandError {
     )
 }
 
-fn relay_error(e: mondview_sync::RelayClientError) -> CommandError {
+fn relay_error(e: remstow_sync::RelayClientError) -> CommandError {
     CommandError::internal(format!("the relay refused: {e}"))
 }
 
@@ -400,13 +400,13 @@ pub async fn pull(
 
 #[cfg(test)]
 mod tests {
-    use mondview_db::proposals::ProposalRow;
-    use mondview_db::{proposals::SEALED_UNDER_SHARED, ProposalStatus};
+    use remstow_db::proposals::ProposalRow;
+    use remstow_db::{proposals::SEALED_UNDER_SHARED, ProposalStatus};
 
     use super::*;
     use crate::commands::proposals::{read_proposal_body, ProposalBody};
-    use mondview_core::{ad_for_proposal, derive_shared_key as derive_shared, encrypt_envelope};
-    use mondview_engine::NoteCreateInput;
+    use remstow_core::{ad_for_proposal, derive_shared_key as derive_shared, encrypt_envelope};
+    use remstow_engine::NoteCreateInput;
     use std::sync::{Arc, Mutex};
 
     const CONTENT_KEY: [u8; 32] = [0x41u8; 32];
@@ -454,10 +454,10 @@ mod tests {
         engine
             .record_relay_pairing(
                 account,
-                mondview_db::pairings::PairingRow {
+                remstow_db::pairings::PairingRow {
                     pairing_id: pairing_id.into(),
                     account_id: account.into(),
-                    label: "mondview desktop (relay)".into(),
+                    label: "remstow desktop (relay)".into(),
                     wrapped_content_key: Some("w".into()),
                     pairing_key: Some("k".into()),
                     bearer_token_hash: None,
@@ -479,8 +479,8 @@ mod tests {
     async fn fixture() -> (Engine, KeyHolder, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let db_url = format!("sqlite://{}/index.db", dir.path().display());
-        let pool = mondview_db::connect(&db_url).await.unwrap();
-        mondview_db::run_migrations(&pool).await.unwrap();
+        let pool = remstow_db::connect(&db_url).await.unwrap();
+        remstow_db::run_migrations(&pool).await.unwrap();
         let keys = KeyHolder::new();
         keys.adopt(zeroize::Zeroizing::new(CONTENT_KEY));
         (Engine::without_sink(pool), keys, dir)
@@ -498,8 +498,8 @@ mod tests {
                     account,
                     NoteCreateInput {
                         note_id: Some(id.to_string()),
-                        note_type: mondview_db::NoteType::capture(),
-                        initial_snapshot: mondview_engine::InitialSnapshotInput {
+                        note_type: remstow_db::NoteType::capture(),
+                        initial_snapshot: remstow_engine::InitialSnapshotInput {
                             snapshot_id: Some(format!("snap_{id}")),
                             payload: Some(body.to_string()),
                             nonce: String::new(),
@@ -516,7 +516,7 @@ mod tests {
                     .patch_note_metadata(
                         account,
                         id,
-                        mondview_engine::NoteMetadataPatchInput {
+                        remstow_engine::NoteMetadataPatchInput {
                             path: Some(Some(path.to_string())),
                             ..Default::default()
                         },
@@ -526,8 +526,8 @@ mod tests {
                     .unwrap();
             }
         }
-        let settings_pool = mondview_db::connect(db_url).await.unwrap();
-        mondview_db::folder_settings::set_agent_readable(
+        let settings_pool = remstow_db::connect(db_url).await.unwrap();
+        remstow_db::folder_settings::set_agent_readable(
             &settings_pool,
             account,
             "work",
@@ -536,7 +536,7 @@ mod tests {
         )
         .await
         .unwrap();
-        mondview_db::folder_settings::set_agent_readable(
+        remstow_db::folder_settings::set_agent_readable(
             &settings_pool,
             account,
             "work/salaries",
@@ -618,7 +618,7 @@ mod tests {
         }
         // ...and the vault's own key does not.
         assert!(
-            mondview_core::decrypt_envelope(&ciphertext, &content, &ad).is_err(),
+            remstow_core::decrypt_envelope(&ciphertext, &content, &ad).is_err(),
             "the content key must not open what the relay held"
         );
     }
@@ -857,7 +857,7 @@ mod tests {
 
     async fn pending_proposal_json(id: &str, body: &str) -> serde_json::Value {
         let shared = derive_shared(&CONTENT_KEY);
-        let ad = mondview_core::ad_for_proposal(id, "pair_stub");
+        let ad = remstow_core::ad_for_proposal(id, "pair_stub");
         let ciphertext = encrypt_envelope(body.as_bytes(), &shared, &ad).unwrap();
         serde_json::json!({
             "proposal_id": id,
@@ -898,21 +898,17 @@ mod tests {
         let shared = derive_shared(&CONTENT_KEY);
         let content: [u8; 32] = CONTENT_KEY;
         for note in notes {
-            let ad = mondview_core::ad_for_snapshot(
+            let ad = remstow_core::ad_for_snapshot(
                 note["note_id"].as_str().unwrap(),
                 note["snapshot_id"].as_str().unwrap(),
             );
             let opened =
-                mondview_core::decrypt_envelope(note["ciphertext"].as_str().unwrap(), &shared, &ad)
+                remstow_core::decrypt_envelope(note["ciphertext"].as_str().unwrap(), &shared, &ad)
                     .unwrap();
             assert_eq!(String::from_utf8(opened).unwrap(), "the shared plan");
             assert!(
-                mondview_core::decrypt_envelope(
-                    note["ciphertext"].as_str().unwrap(),
-                    &content,
-                    &ad
-                )
-                .is_err(),
+                remstow_core::decrypt_envelope(note["ciphertext"].as_str().unwrap(), &content, &ad)
+                    .is_err(),
                 "the pushed copy must not open under the vault key"
             );
         }

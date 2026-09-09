@@ -1067,13 +1067,13 @@ export function Sidebar(props: Props) {
     >
       {/* ── Brand row ── */}
       <div class="flex items-center justify-between px-4 pt-[14px] pb-2">
-        <A href="/" class="no-underline focus-ring rounded-sm" aria-label="mondview home">
+        <A href="/" class="no-underline focus-ring rounded-sm" aria-label="remstow home">
           <Wordmark size={18} />
         </A>
         <div class="flex gap-0.5">
           <button
             type="button"
-            class="inline-flex p-[5px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent"
+            class="inline-flex p-[5px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-remstow focus-ring border-none bg-transparent"
             title="Create"
             aria-label="Create"
             aria-haspopup="menu"
@@ -1084,7 +1084,7 @@ export function Sidebar(props: Props) {
           </button>
           <button
             type="button"
-            class="inline-flex p-[5px] rounded-sm transition-colors duration-fast ease-mondview focus-ring border-none bg-transparent hover:bg-[rgba(234,236,238,0.05)]"
+            class="inline-flex p-[5px] rounded-sm transition-colors duration-fast ease-remstow focus-ring border-none bg-transparent hover:bg-[rgba(234,236,238,0.05)]"
             classList={{
               "text-fg": typeFilter().size > 0,
               "text-fg-tertiary hover:text-fg": typeFilter().size === 0,

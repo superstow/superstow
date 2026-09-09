@@ -19,7 +19,7 @@
 
 use std::path::{Path, PathBuf};
 
-use mondview_core::{ad_for_working_copy, decrypt_envelope, encrypt_envelope};
+use remstow_core::{ad_for_working_copy, decrypt_envelope, encrypt_envelope};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::CommandError;
@@ -47,7 +47,7 @@ fn drafts_dir(vault_dir: &Path) -> PathBuf {
 /// One file per proposal.
 ///
 /// The id is validated rather than escaped: proposal ids are minted by
-/// `mondview_core` as `prop_` plus base32, so anything containing a path
+/// `remstow_core` as `prop_` plus base32, so anything containing a path
 /// separator or `..` did not come from us and must not be turned into a path.
 fn draft_path(vault_dir: &Path, proposal_id: &str) -> Result<PathBuf, CommandError> {
     let safe = !proposal_id.is_empty()

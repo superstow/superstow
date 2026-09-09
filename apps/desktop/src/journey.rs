@@ -22,8 +22,8 @@ use crate::commands::vault;
 use crate::identity::{self, Session};
 use crate::keyholder::KeyHolder;
 use crate::test_support::FakeStore;
-use mondview_db::pool::test_pool;
-use mondview_engine::Engine;
+use remstow_db::pool::test_pool;
+use remstow_engine::Engine;
 
 /// The first run, exactly as `create_local_vault` performs it: no passphrase is
 /// asked for, and the key lands in the keyring.

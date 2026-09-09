@@ -248,7 +248,7 @@ export function NoteRightPane(props: Props) {
                   {(note) => (
                     <button
                       type="button"
-                      class="w-full text-left px-3 py-[5px] font-sans text-[12.5px] text-fg-secondary cursor-pointer bg-transparent transition-colors duration-fast ease-mondview hover:text-fg hover:bg-surface focus-ring"
+                      class="w-full text-left px-3 py-[5px] font-sans text-[12.5px] text-fg-secondary cursor-pointer bg-transparent transition-colors duration-fast ease-remstow hover:text-fg hover:bg-surface focus-ring"
                       onClick={() => navigate(`/notes/${note.note_id}`)}
                       data-testid="referenced-by-row"
                     >

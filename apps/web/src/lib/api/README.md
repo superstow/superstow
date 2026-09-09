@@ -16,7 +16,7 @@ The HTTP client and the mock server that used to live here are gone with the
 browser client. Transport is IPC only: the frontend speaks Tauri commands to
 the local engine, and the authoritative wire shapes are the Rust command
 layer's structs (`apps/desktop/src/commands/*.rs`), pinned by key-set tests
-against `crates/mondview-server/src/wire.rs`.
+against `crates/remstow-server/src/wire.rs`.
 
 Surfaces call the transport (`@/lib/transport`), never the wire directly:
 

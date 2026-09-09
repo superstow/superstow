@@ -113,10 +113,10 @@ jobs:
       # here first — and the web app needs the crypto wasm.
       - name: build crypto wasm
         run: |
-          wasm-pack build crates/mondview-crypto-wasm \
+          wasm-pack build crates/remstow-crypto-wasm \
             --target bundler \
             --out-dir "$(pwd)/packages/crypto-wasm/pkg" \
-            --out-name mondview_crypto \
+            --out-name remstow_crypto \
             --no-pack
 
       - name: bun install
@@ -126,13 +126,13 @@ jobs:
         run: bun run --cwd apps/web build
 
       - name: cargo clippy (desktop)
-        run: cargo clippy -p mondview-desktop --all-targets -- -D warnings
+        run: cargo clippy -p remstow-desktop --all-targets -- -D warnings
 
       # dbus-run-session gives the keyring crate a session bus to talk to.
       # Without one, anything touching the OS keychain fails on a headless
       # runner for reasons unrelated to the code under test.
       - name: cargo nextest (desktop)
-        run: dbus-run-session -- cargo nextest run -p mondview-desktop --no-tests=pass
+        run: dbus-run-session -- cargo nextest run -p remstow-desktop --no-tests=pass
 
   frontend:
     name: frontend (biome, tsc, test)
@@ -165,10 +165,10 @@ jobs:
       # produces). Pinned wasm-bindgen via wasm-pack keeps the output stable.
       - name: build crypto wasm
         run: |
-          wasm-pack build crates/mondview-crypto-wasm \
+          wasm-pack build crates/remstow-crypto-wasm \
             --target bundler \
             --out-dir "$(pwd)/packages/crypto-wasm/pkg" \
-            --out-name mondview_crypto \
+            --out-name remstow_crypto \
             --no-pack
 
       - name: bun install

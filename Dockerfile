@@ -1,4 +1,4 @@
-# Production image for the mondview server: one binary serving the HTTP API,
+# Production image for the remstow server: one binary serving the HTTP API,
 # the MCP endpoint, and the client-rendered SPA, backed by a SQLite file.
 #
 # Three stages: build the SPA (Bun), build the Rust binary (cargo), then a
@@ -28,8 +28,8 @@ FROM rust:1-bookworm AS server
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN cargo build --release -p mondview-cli
-# Output: /src/target/release/mondview-cli
+RUN cargo build --release -p remstow-cli
+# Output: /src/target/release/remstow-cli
 
 # ── Stage 3: runtime ────────────────────────────────────────────────────────
 FROM debian:bookworm-slim AS runtime
@@ -38,7 +38,7 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
-COPY --from=server /src/target/release/mondview-cli /usr/local/bin/mondview
+COPY --from=server /src/target/release/remstow-cli /usr/local/bin/remstow
 COPY --from=web /app/apps/web/.output/public /app/web
 
 # `serve` reads these; BIND_ADDR and DATABASE_URL are overridden by the host
@@ -46,12 +46,12 @@ COPY --from=web /app/apps/web/.output/public /app/web
 # points at the SPA baked into this image.
 ENV ASSETS_PATH=/app/web \
     BIND_ADDR=127.0.0.1:8091 \
-    DATABASE_URL=sqlite:///data/mondview.db
+    DATABASE_URL=sqlite:///data/remstow.db
 
 # SQLite lives on a mounted volume; `serve` runs migrations on startup and
 # sqlx creates the file (create_if_missing) under this directory.
 VOLUME ["/data"]
 EXPOSE 8091
 
-ENTRYPOINT ["mondview"]
+ENTRYPOINT ["remstow"]
 CMD ["serve"]

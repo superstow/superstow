@@ -11,7 +11,7 @@
  * import) — see `resolveDefaultType`.
  */
 
-const STORAGE_KEY = "mondview.notes-defaults.v1";
+const STORAGE_KEY = "remstow.notes-defaults.v1";
 
 /** The fixed fallback default — always a valid built-in type. */
 export const FALLBACK_DEFAULT_TYPE = "capture";

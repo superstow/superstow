@@ -1,7 +1,7 @@
 //! Note bodies, which live in files.
 //!
 //! The markdown file is the note. Everything the index holds about a body is a
-//! record of what the file said last time mondview looked, kept so that a later
+//! record of what the file said last time remstow looked, kept so that a later
 //! change can be diffed against it, and rebuildable by rescanning if it is
 //! lost. Reads come from the file, because anything else would mean showing the
 //! user something other than what is on their disk.
@@ -20,12 +20,12 @@
 
 use std::path::Path;
 
-use mondview_core::{new_note_id, new_snapshot_id};
-use mondview_db::NoteType;
-use mondview_engine::{
+use remstow_core::{new_note_id, new_snapshot_id};
+use remstow_db::NoteType;
+use remstow_engine::{
     Engine, InitialSnapshotInput, NoteCreateInput, NotePatchInput, PatchSnapshotInput,
 };
-use mondview_files::{FileError, Frontmatter, NoteFile};
+use remstow_files::{FileError, Frontmatter, NoteFile};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::CommandError;
@@ -108,12 +108,12 @@ pub(crate) async fn note_path_for(
 /// Silently overwriting a file that is already there would be the worst
 /// possible failure in a directory the user keeps their own work in.
 fn free_note_path(root: &Path, desired: &str) -> String {
-    if !mondview_files::note_exists(root, desired) {
+    if !remstow_files::note_exists(root, desired) {
         return desired.to_string();
     }
     for n in 2..10_000 {
         let candidate = format!("{desired} {n}");
-        if !mondview_files::note_exists(root, &candidate) {
+        if !remstow_files::note_exists(root, &candidate) {
             return candidate;
         }
     }
@@ -161,7 +161,7 @@ pub fn write_new_note_file(
     if let Some(note_id) = stamp {
         file.stamp_id(note_id);
     }
-    mondview_files::write_note(root, &path, &file)
+    remstow_files::write_note(root, &path, &file)
         .map_err(|e| CommandError::invalid_input(format!("could not write the note: {e}")))?;
     Ok((path, serde_json::Value::Object(file.frontmatter.to_json())))
 }
@@ -180,14 +180,14 @@ pub async fn apply_frontmatter_to_file(
     supplied: &serde_json::Value,
 ) -> Result<serde_json::Value, CommandError> {
     let path = note_path_for(engine, account_id, note_id).await?;
-    let mut file = mondview_files::read_note(root, &path)
+    let mut file = remstow_files::read_note(root, &path)
         .map_err(|e| CommandError::invalid_input(format!("could not read the note: {e}")))?;
     if let Some(map) = supplied.as_object() {
         for (key, value) in map {
             file.frontmatter.set(key, value.clone());
         }
     }
-    mondview_files::write_note(root, &path, &file)
+    remstow_files::write_note(root, &path, &file)
         .map_err(|e| CommandError::invalid_input(format!("could not write the note: {e}")))?;
     Ok(serde_json::Value::Object(file.frontmatter.to_json()))
 }
@@ -276,7 +276,7 @@ pub async fn write_body_reconciled(
     // file that has vanished under us is a conflict, not a blank page: saving
     // must not quietly resurrect what the user deleted, so the decision is
     // put to them (or `force` states it explicitly).
-    let mut file = match mondview_files::read_note(root, &path) {
+    let mut file = match remstow_files::read_note(root, &path) {
         Ok(file) => file,
         Err(FileError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
             if force {
@@ -299,12 +299,12 @@ pub async fn write_body_reconciled(
     let resolved = if force || on_disk == base {
         body.to_string()
     } else {
-        match mondview_files::merge3(&base, body, &on_disk) {
-            mondview_files::Merge::Clean(merged) => merged,
-            mondview_files::Merge::Conflict { base, ours, theirs } => {
+        match remstow_files::merge3(&base, body, &on_disk) {
+            remstow_files::Merge::Clean(merged) => merged,
+            remstow_files::Merge::Conflict { base, ours, theirs } => {
                 return Err(CommandError::Conflict {
                     message: format!(
-                        "{path} changed outside mondview in the same place as this edit"
+                        "{path} changed outside remstow in the same place as this edit"
                     ),
                     details: serde_json::json!({
                         "path": path,
@@ -318,7 +318,7 @@ pub async fn write_body_reconciled(
     };
 
     file.body = resolved.clone();
-    mondview_files::write_note(root, &path, &file)
+    remstow_files::write_note(root, &path, &file)
         .map_err(|e| CommandError::invalid_input(format!("could not write the note: {e}")))?;
     Ok(resolved)
 }
@@ -336,14 +336,14 @@ pub async fn stamp_note_id(
     note_id: &str,
 ) -> Result<(), CommandError> {
     let path = note_path_for(engine, account_id, note_id).await?;
-    let Ok(mut file) = mondview_files::read_note(root, &path) else {
+    let Ok(mut file) = remstow_files::read_note(root, &path) else {
         return Ok(()); // nothing on disk to stamp; a rescan will notice
     };
     if file.stamped_id().as_deref() == Some(note_id) {
         return Ok(());
     }
     file.stamp_id(note_id);
-    mondview_files::write_note(root, &path, &file)
+    remstow_files::write_note(root, &path, &file)
         .map_err(|e| CommandError::invalid_input(format!("could not write the note: {e}")))
 }
 
@@ -366,7 +366,7 @@ pub async fn read_body(
         .await?
         .ok_or_else(|| CommandError::not_found("note has no snapshot"))?;
 
-    let file = mondview_files::read_note(root, &path)
+    let file = remstow_files::read_note(root, &path)
         .map_err(|e| CommandError::not_found(format!("note file is missing: {e}")))?;
 
     Ok(DecryptedSnapshot {
@@ -394,7 +394,7 @@ pub async fn read_composer_body(
         .await?
         .ok_or_else(|| CommandError::not_found("note has no snapshot"))?;
 
-    let body = match mondview_files::read_note(root, &path) {
+    let body = match remstow_files::read_note(root, &path) {
         Ok(file) => file.body,
         Err(_) if snapshot.op_count == 0 => String::new(),
         Err(e) => {
@@ -436,7 +436,7 @@ pub async fn create_note(
         frontmatter,
         body: body.clone(),
     };
-    mondview_files::write_note(root, &path, &file)
+    remstow_files::write_note(root, &path, &file)
         .map_err(|e| CommandError::invalid_input(format!("could not write the note: {e}")))?;
 
     let row = engine
@@ -466,7 +466,7 @@ pub async fn create_note(
         .patch_note_metadata(
             account_id,
             &row.note_id,
-            mondview_engine::NoteMetadataPatchInput {
+            remstow_engine::NoteMetadataPatchInput {
                 path: Some(Some(path)),
                 // Mirrored from the file, so the index says what the disk says.
                 frontmatter: Some(serde_json::Value::Object(file.frontmatter.to_json())),
@@ -545,7 +545,7 @@ pub async fn patch_body(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mondview_db::pool::test_pool;
+    use remstow_db::pool::test_pool;
 
     /// A vault with one account and a directory to keep notes in.
     async fn fixture() -> (Engine, KeyHolder, String, tempfile::TempDir) {
@@ -697,10 +697,10 @@ mod tests {
         );
     }
 
-    /// Editing a body must not cost the user frontmatter mondview does not
+    /// Editing a body must not cost the user frontmatter remstow does not
     /// model. A vault is full of keys another tool put there.
     #[tokio::test]
-    async fn patching_a_body_keeps_frontmatter_mondview_does_not_understand() {
+    async fn patching_a_body_keeps_frontmatter_remstow_does_not_understand() {
         let (engine, keys, account, dir) = fixture().await;
         let meta = create_note(
             &engine,

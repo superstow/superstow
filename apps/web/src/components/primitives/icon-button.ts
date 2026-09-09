@@ -7,7 +7,7 @@ import { cva } from "@/lib/variants";
  * its "active" is an accent-coloured toggle, a different semantic.)
  */
 export const iconButton = cva(
-  "inline-flex items-center justify-center shrink-0 no-underline focus-ring transition-colors duration-fast ease-mondview",
+  "inline-flex items-center justify-center shrink-0 no-underline focus-ring transition-colors duration-fast ease-remstow",
   {
     variants: {
       size: { sm: "w-7 h-7 rounded-sm", md: "w-9 h-9 rounded-md" },

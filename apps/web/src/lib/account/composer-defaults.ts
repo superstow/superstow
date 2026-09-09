@@ -23,7 +23,7 @@ import {
  * back), so extending the schema when those consumers land is additive.
  */
 
-const STORAGE_KEY = "mondview.composer-defaults.v1";
+const STORAGE_KEY = "remstow.composer-defaults.v1";
 
 /**
  * Reads the stored profile defaults, falling back to the hardcoded

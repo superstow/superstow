@@ -24,7 +24,7 @@ out="$web/.output"
 DESKTOP_MARKERS=(
   "preparing your vault"
   "create_local_vault"
-  "mondview://event"
+  "remstow://event"
   "Where your notes live"
 )
 
@@ -35,7 +35,7 @@ DESKTOP_MARKERS=(
 WEB_CLIENT_MARKERS=(
   "there is no notes directory on the web"
   "/api/v1/"
-  "[mondview] mock API installed"
+  "[remstow] mock API installed"
 )
 
 fail=0

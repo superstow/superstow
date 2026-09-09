@@ -42,7 +42,7 @@ export function SegmentedControl<T extends string>(props: Props<T>) {
           return (
             <label
               data-selected={selected() ? "" : undefined}
-              class={`inline-flex items-center gap-1.5 ${optionClass()} font-sans rounded-sm cursor-pointer transition-colors duration-fast ease-mondview select-none focus-within:focus-ring ${
+              class={`inline-flex items-center gap-1.5 ${optionClass()} font-sans rounded-sm cursor-pointer transition-colors duration-fast ease-remstow select-none focus-within:focus-ring ${
                 selected()
                   ? "bg-surface-raised text-fg shadow-seg-on"
                   : "text-fg-secondary hover:text-fg"

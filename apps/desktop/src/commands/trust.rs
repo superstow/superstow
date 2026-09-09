@@ -12,13 +12,13 @@
 //! phase, and there is nothing local to create yet.
 //!
 //! Field names are the wire contract, and the contract is
-//! `crates/mondview-server/src/wire.rs`. See the note on `NoteMetadata`.
+//! `crates/remstow-server/src/wire.rs`. See the note on `NoteMetadata`.
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use mondview_core::{ad_for_mcp_wrapped_key, encrypt_envelope};
-use mondview_db::accounts::AccountRow;
-use mondview_db::pairings::PairingRow;
-use mondview_engine::Engine;
+use remstow_core::{ad_for_mcp_wrapped_key, encrypt_envelope};
+use remstow_db::accounts::AccountRow;
+use remstow_db::pairings::PairingRow;
+use remstow_engine::Engine;
 use serde::Serialize;
 
 use crate::commands::CommandError;
@@ -38,8 +38,8 @@ pub struct FolderSetting {
     pub agent_readable: Option<bool>,
 }
 
-impl From<&mondview_db::folder_settings::FolderSettingRow> for FolderSetting {
-    fn from(row: &mondview_db::folder_settings::FolderSettingRow) -> Self {
+impl From<&remstow_db::folder_settings::FolderSettingRow> for FolderSetting {
+    fn from(row: &remstow_db::folder_settings::FolderSettingRow) -> Self {
         Self {
             folder_path: row.folder_path.clone(),
             auto_accept: row.auto_accept,
@@ -88,7 +88,7 @@ impl From<&PairingRow> for McpPairing {
 #[derive(Debug, Serialize)]
 pub struct Account {
     pub account_id: String,
-    pub status: mondview_db::types::AccountStatus,
+    pub status: remstow_db::types::AccountStatus,
     pub paid_through_at: Option<String>,
     pub last_login_at: Option<String>,
     pub created_at: String,
@@ -260,7 +260,7 @@ pub async fn create_pairing(
     let (row, bearer_token) = engine
         .create_pairing(
             account_id,
-            mondview_engine::PairingCreateInput {
+            remstow_engine::PairingCreateInput {
                 label: label.to_string(),
                 wrapped_content_key,
                 pairing_key,
@@ -307,7 +307,7 @@ pub async fn list_pairings(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mondview_db::pool::test_pool;
+    use remstow_db::pool::test_pool;
 
     async fn fixture() -> (Engine, String) {
         let engine = Engine::without_sink(test_pool().await);
@@ -508,7 +508,7 @@ mod tests {
         engine
             .create_pairing(
                 &other,
-                mondview_engine::PairingCreateInput {
+                remstow_engine::PairingCreateInput {
                     label: "someone else".into(),
                     wrapped_content_key: "x".into(),
                     pairing_key: "y".into(),
@@ -548,7 +548,7 @@ mod tests {
             account_id: "ACRN-1".into(),
             passphrase_hash: "h".into(),
             kdf_params: "{}".into(),
-            status: mondview_db::types::AccountStatus::ClosedPending,
+            status: remstow_db::types::AccountStatus::ClosedPending,
             paid_through_at: None,
             last_login_at: None,
             polar_customer_id: None,

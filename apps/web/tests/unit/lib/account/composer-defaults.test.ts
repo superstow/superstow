@@ -6,7 +6,7 @@ import {
 } from "@/lib/account/composer-defaults";
 import { HARDCODED_DEFAULTS } from "@/lib/editor/composer-settings";
 
-const STORAGE_KEY = "mondview.composer-defaults.v1";
+const STORAGE_KEY = "remstow.composer-defaults.v1";
 
 describe("composer-defaults profile store", () => {
   beforeEach(() => {

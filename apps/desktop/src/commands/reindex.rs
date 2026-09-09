@@ -22,9 +22,9 @@
 
 use std::path::Path;
 
-use mondview_core::{new_note_id, new_snapshot_id};
-use mondview_db::NoteType;
-use mondview_engine::{
+use remstow_core::{new_note_id, new_snapshot_id};
+use remstow_db::NoteType;
+use remstow_engine::{
     Engine, InitialSnapshotInput, NoteCreateInput, NoteMetadataPatchInput, NotePatchInput, OpInput,
     PatchSnapshotInput,
 };
@@ -90,13 +90,13 @@ fn removals_are_plausible(missing: usize, total: usize) -> bool {
 /// Whether a file's frontmatter differs from what the index recorded. The
 /// type is part of the frontmatter (`type:` key), so it is covered by the same
 /// comparison.
-fn metadata_diverged(row: &mondview_db::notes::NoteRow, file: &mondview_files::NoteFile) -> bool {
+fn metadata_diverged(row: &remstow_db::notes::NoteRow, file: &remstow_files::NoteFile) -> bool {
     let indexed: serde_json::Value =
         serde_json::from_str(&row.frontmatter).unwrap_or(serde_json::json!({}));
     indexed != serde_json::Value::Object(file.frontmatter.to_json())
 }
 
-fn declared_type(file: &mondview_files::NoteFile) -> String {
+fn declared_type(file: &remstow_files::NoteFile) -> String {
     file.frontmatter
         .get("type")
         .and_then(|v| v.as_str().map(str::to_string))
@@ -111,7 +111,7 @@ pub const EXTERNAL_OP: &str = "external_edit";
 async fn index_new_note(
     engine: &Engine,
     account_id: &str,
-    found: &mondview_files::ScannedNote,
+    found: &remstow_files::ScannedNote,
 ) -> Result<(), CommandError> {
     let row = engine
         .create_note(
@@ -161,7 +161,7 @@ async fn record_external_change(
     engine: &Engine,
     account_id: &str,
     note_id: &str,
-    found: &mondview_files::ScannedNote,
+    found: &remstow_files::ScannedNote,
 ) -> Result<(), CommandError> {
     let previous = engine
         .get_head_snapshot(account_id, note_id)
@@ -204,16 +204,16 @@ pub async fn reconcile(
     root: &Path,
     account_id: &str,
 ) -> Result<ReindexReport, CommandError> {
-    let scanned = mondview_files::scan(root)
+    let scanned = remstow_files::scan(root)
         .map_err(|e| CommandError::invalid_input(format!("could not read the vault: {e}")))?;
-    let mut on_disk: std::collections::BTreeMap<String, mondview_files::ScannedNote> = scanned
+    let mut on_disk: std::collections::BTreeMap<String, remstow_files::ScannedNote> = scanned
         .into_iter()
         .map(|n| (n.note_path.clone(), n))
         .collect();
 
     // Path -> the indexed row, so a present-in-both file can be compared on
     // every field the index derives from the file, not just the body.
-    let mut indexed: std::collections::BTreeMap<String, mondview_db::notes::NoteRow> =
+    let mut indexed: std::collections::BTreeMap<String, remstow_db::notes::NoteRow> =
         std::collections::BTreeMap::new();
     for row in engine.list_notes(account_id, false).await? {
         if let Some(path) = row.path.clone() {
@@ -329,7 +329,7 @@ pub async fn reconcile(
             Ok(StepOutcome::Missing) => missing.push((path.clone(), note_id.clone())),
             Err(e) => {
                 report.skipped += 1;
-                eprintln!("[mondview] {} could not be reconciled: {e:?}", path);
+                eprintln!("[remstow] {} could not be reconciled: {e:?}", path);
             }
         }
     }
@@ -367,7 +367,7 @@ pub async fn reconcile(
                     Ok(_) => report.moved += 1,
                     Err(e) => {
                         report.skipped += 1;
-                        eprintln!("[mondview] {path} could not follow its move: {e:?}");
+                        eprintln!("[remstow] {path} could not follow its move: {e:?}");
                     }
                 }
             }
@@ -383,7 +383,7 @@ pub async fn reconcile(
             Ok(()) => report.added += 1,
             Err(e) => {
                 report.skipped += 1;
-                eprintln!("[mondview] {} could not be indexed: {e:?}", found.note_path);
+                eprintln!("[remstow] {} could not be indexed: {e:?}", found.note_path);
             }
         }
     }
@@ -397,7 +397,7 @@ pub async fn reconcile(
                 Ok(_) => report.removed += 1,
                 Err(e) => {
                     report.skipped += 1;
-                    eprintln!("[mondview] a removed note could not be tombstoned: {e:?}");
+                    eprintln!("[remstow] a removed note could not be tombstoned: {e:?}");
                 }
             }
         }
@@ -412,7 +412,7 @@ pub async fn reconcile(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mondview_db::pool::test_pool;
+    use remstow_db::pool::test_pool;
 
     async fn fixture() -> (Engine, String, tempfile::TempDir) {
         let engine = Engine::without_sink(test_pool().await);
@@ -486,11 +486,11 @@ mod tests {
 
     /// Reconcile a real, human-sized vault (one with frontmatter a stranger
     /// would not write) into a throwaway engine. Set
-    /// `MONDVIEW_RECONCILE_REAL_VAULT=/path/to/notes` to run; skipped when
+    /// `REMSTOW_RECONCILE_REAL_VAULT=/path/to/notes` to run; skipped when
     /// unset so the suite never depends on anything outside itself.
     #[tokio::test]
     async fn reconcile_a_real_vault() {
-        let Ok(root) = std::env::var("MONDVIEW_RECONCILE_REAL_VAULT") else {
+        let Ok(root) = std::env::var("REMSTOW_RECONCILE_REAL_VAULT") else {
             return;
         };
         let root = std::path::PathBuf::from(root);
@@ -778,7 +778,7 @@ mod tests {
         put(
             dir.path(),
             "folder/b.md",
-            &format!("---\ntype: capture\nmondview-id: {note_id}\n---\nrewritten\n"),
+            &format!("---\ntype: capture\nremstow-id: {note_id}\n---\nrewritten\n"),
         );
 
         let report = reconcile(&engine, dir.path(), &account).await.unwrap();

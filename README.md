@@ -1,8 +1,8 @@
-# mondview
+# remstow
 
 A thoughtful, encrypted memory layer for working with AI.
 
-mondview is a vault that agents read from and propose writes into, with a triage queue between agent output and the knowledge base. Not a note-taking app with an AI sidebar. Not a chat client. The substrate that sits between a sophisticated user and the multiple model clients they work with — Claude Code, Claude.ai, Cursor, ChatGPT, Hermes, anything else with MCP support.
+remstow is a vault that agents read from and propose writes into, with a triage queue between agent output and the knowledge base. Not a note-taking app with an AI sidebar. Not a chat client. The substrate that sits between a sophisticated user and the multiple model clients they work with — Claude Code, Claude.ai, Cursor, ChatGPT, Hermes, anything else with MCP support.
 
 ## Self-hosting
 
@@ -10,12 +10,12 @@ Pre-built binaries are not yet available — the first release is in progress. S
 
 ## MCP setup
 
-Connect Claude Code or any MCP-compatible client to your mondview instance. Create a pairing in **Settings → MCP Pairings**, then add to `~/.claude/settings.json`:
+Connect Claude Code or any MCP-compatible client to your remstow instance. Create a pairing in **Settings → MCP Pairings**, then add to `~/.claude/settings.json`:
 
 ```json
 {
   "mcpServers": {
-    "mondview": {
+    "remstow": {
       "type": "http",
       "url": "http://127.0.0.1:3000/mcp",
       "headers": { "Authorization": "Bearer <pairing-token>" }
@@ -30,10 +30,10 @@ See [`docs/mcp-setup.md`](./docs/mcp-setup.md) for the full pairing guide, proje
 
 ```sh
 cp .env.example .env && mkdir -p data
-cargo run -p mondview-cli -- migrate
-MONDVIEW_ALLOW_SEED=1 cargo run -p mondview-cli -- seed
+cargo run -p remstow-cli -- migrate
+REMSTOW_ALLOW_SEED=1 cargo run -p remstow-cli -- seed
 cd apps/web && bun install && bun run build && cd ../..
-ASSETS_PATH=apps/web/.output/public cargo run -p mondview-cli -- serve
+ASSETS_PATH=apps/web/.output/public cargo run -p remstow-cli -- serve
 ```
 
 Open `http://127.0.0.1:3000/signin`. See [`docs/developing.md`](./docs/developing.md) for the full contributor runbook.
@@ -51,4 +51,4 @@ See [`SECURITY.md`](./SECURITY.md) for the disclosure process and threat model.
 
 ## License
 
-[AGPL-3.0-or-later](./LICENSE). mondview is free software; you may redistribute and modify it under the terms of the GNU Affero General Public License.
+[AGPL-3.0-or-later](./LICENSE). remstow is free software; you may redistribute and modify it under the terms of the GNU Affero General Public License.

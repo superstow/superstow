@@ -28,7 +28,7 @@ export function SearchInput(props: SearchInputProps) {
         type="search"
         class={`w-full font-sans text-caption bg-surface-2 border border-hairline-2 rounded-sm h-9 ${
           showIcon() ? "pl-8" : "pl-2"
-        } pr-2 text-fg placeholder:text-fg-tertiary transition-colors duration-fast ease-mondview hover:border-hairline-1 focus:outline-none focus:border-accent`}
+        } pr-2 text-fg placeholder:text-fg-tertiary transition-colors duration-fast ease-remstow hover:border-hairline-1 focus:outline-none focus:border-accent`}
         {...rest}
       />
     </label>

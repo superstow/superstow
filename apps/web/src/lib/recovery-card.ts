@@ -10,7 +10,7 @@
 /**
  * Account-number character set: **Crockford base32** — digits 0-9 and
  * uppercase A-Z excluding I, L, O, U. This is the single source of truth for
- * the alphabet; it MUST match the backend generator (mondview-core
+ * the alphabet; it MUST match the backend generator (remstow-core
  * `crockford::ALPHABET`) and the mock generator. A mismatch silently rejects
  * valid account numbers at signup-verify and login — which is exactly what
  * happened when this was RFC 4648 (`[A-Z2-7]`) and dropped 0/1/8/9.
@@ -30,10 +30,10 @@ export const ACCOUNT_NUMBER_CHAR = new RegExp(`[${ACCOUNT_NUMBER_ALPHABET}]`);
 
 /**
  * Public origin of this instance. The recovery card embeds it so a
- * self-hoster's downloaded card points at their domain, not mondview.com.
+ * self-hoster's downloaded card points at their domain, not remstow.com.
  * Falls back to the canonical domain for the rare SSR / test path.
  */
-const CANONICAL_ORIGIN = "https://mondview.com";
+const CANONICAL_ORIGIN = "https://remstow.com";
 function instanceOrigin(): string {
   if (typeof window !== "undefined" && window.location?.origin) return window.location.origin;
   return CANONICAL_ORIGIN;
@@ -46,7 +46,7 @@ function instanceOrigin(): string {
 export function formatRecoveryCard(accountNumber: string, generatedAt: Date = new Date()): string {
   const generated = formatTimestamp(generatedAt);
   const origin = instanceOrigin();
-  return `mondview account recovery card
+  return `remstow account recovery card
 Generated ${generated} UTC
 
 Account number:   ${accountNumber}
@@ -60,7 +60,7 @@ To sign in:
 
 Important:
   Both your account number AND your passphrase are required
-  to access your data. mondview does not retain a way to recover
+  to access your data. remstow does not retain a way to recover
   either. This is the trade for end-to-end encryption.
 
   Keep this file somewhere you can find it later. If you lose
@@ -83,7 +83,7 @@ ${origin} · ${origin}/security
  */
 export function recoveryCardFilename(accountNumber: string): string {
   const last4 = accountNumber.slice(-4).toLowerCase();
-  return `mondview-account-${last4}.txt`;
+  return `remstow-account-${last4}.txt`;
 }
 
 /**

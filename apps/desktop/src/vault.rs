@@ -6,15 +6,15 @@
 
 use std::path::{Path, PathBuf};
 
-use mondview_engine::{AuthPolicy, Engine, FnEventSink};
+use remstow_engine::{AuthPolicy, Engine, FnEventSink};
 use std::sync::Arc;
 
 /// Overrides the vault directory. For tests, and for a user who keeps their
 /// vault on removable media or a synced folder.
-pub const VAULT_DIR_ENV: &str = "MONDVIEW_VAULT_DIR";
+pub const VAULT_DIR_ENV: &str = "REMSTOW_VAULT_DIR";
 
 /// Overrides where the notes themselves live.
-pub const NOTES_DIR_ENV: &str = "MONDVIEW_NOTES_DIR";
+pub const NOTES_DIR_ENV: &str = "REMSTOW_NOTES_DIR";
 
 /// Records the chosen notes directory, in the application data directory rather
 /// than in the notes directory itself -- a pointer cannot live inside the thing
@@ -26,11 +26,11 @@ const DEFAULT_NOTES_DIRNAME: &str = "notes";
 
 /// Must match `identifier` in `tauri.conf.json`, or the stdio proxy and the app
 /// would resolve different vaults.
-const APP_IDENTIFIER: &str = "com.mondview.desktop";
+const APP_IDENTIFIER: &str = "com.remstow.desktop";
 
 /// The database filename inside the vault directory. Fixed, so that pointing a
 /// backup tool at the directory is sufficient.
-const DB_FILENAME: &str = "mondview.db";
+const DB_FILENAME: &str = "remstow.db";
 
 /// Why the vault could not be opened. Startup treats every variant as fatal:
 /// a vault that silently appears empty is worse than one that refuses to open,
@@ -103,10 +103,10 @@ where
     // `?mode=rwc` creates the file on first launch; without it sqlx refuses to
     // open a database that does not exist yet, which is every first run.
     let url = format!("sqlite://{}?mode=rwc", dir.join(DB_FILENAME).display());
-    let db = mondview_db::connect(&url)
+    let db = remstow_db::connect(&url)
         .await
         .map_err(|e| VaultError::Open(e.to_string()))?;
-    mondview_db::run_migrations(&db)
+    remstow_db::run_migrations(&db)
         .await
         .map_err(|e| VaultError::Migrate(e.to_string()))?;
 
@@ -153,9 +153,9 @@ mod tests {
         let engine = open_vault(dir, |_, _| {}).await.unwrap();
         engine
             .signup(
-                mondview_engine::SignupInput {
+                remstow_engine::SignupInput {
                     passphrase_hash: "a".repeat(64),
-                    kdf_params: mondview_engine::KdfParams {
+                    kdf_params: remstow_engine::KdfParams {
                         algorithm: "argon2id".into(),
                         v: 19,
                         t: 2,
@@ -242,7 +242,7 @@ pub fn notes_root(app_data_dir: &Path) -> PathBuf {
 
 /// Record which directory the notes live in, and make sure it exists.
 ///
-/// The directory is not required to be empty. Pointing mondview at a folder that
+/// The directory is not required to be empty. Pointing remstow at a folder that
 /// already holds markdown is the intended way in, not an edge case: the notes
 /// already there become the vault, and nothing is rewritten to admit them.
 pub fn set_notes_root(app_data_dir: &Path, root: &Path) -> Result<(), VaultError> {

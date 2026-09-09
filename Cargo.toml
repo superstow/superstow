@@ -1,7 +1,7 @@
 [workspace]
 # The desktop shell is a member so it shares this lockfile and target dir, but is
 # NOT a default member: a bare `cargo build`/`cargo test` and CI must never pull
-# GTK/webkit. Build it explicitly with `-p mondview-desktop`.
+# GTK/webkit. Build it explicitly with `-p remstow-desktop`.
 members = ["crates/*", "apps/desktop"]
 default-members = ["crates/*"]
 resolver = "2"
@@ -10,8 +10,8 @@ resolver = "2"
 version = "0.0.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
-repository = "https://github.com/dparksy/mondview"
-authors = ["mondview contributors"]
+repository = "https://github.com/dparksy/remstow"
+authors = ["remstow contributors"]
 # Verified, not aspirational: CI builds and tests at exactly this version, so a
 # dependency that raises the floor fails there rather than silently making this
 # a false claim. Today the binding constraints are image and time, both 1.88.

@@ -5,8 +5,8 @@ import "virtual:uno.css";
 import "./styles/reset.css";
 import "./styles/tokens-primitive.css";
 import "./styles/tokens-roles.css";
-import "./styles/themes/mondview-dark.css";
-import "./styles/themes/mondview-light.css";
+import "./styles/themes/remstow-dark.css";
+import "./styles/themes/remstow-light.css";
 import "./styles/global.css";
 import "./styles/shell.css";
 
@@ -16,7 +16,7 @@ export default function App() {
     // attribute directly rather than via applyTheme() so we don't persist over
     // a stored preference — the theme machinery stays in lib/theme for when
     // light mode ships.
-    document.documentElement.dataset.theme = "mondview-dark";
+    document.documentElement.dataset.theme = "remstow-dark";
   });
 
   return (

@@ -56,8 +56,8 @@ export function seed(): void {
     {
       note_id: "note-003",
       type: "project",
-      title: "Mondview MVP",
-      path: "projects/mondview-mvp",
+      title: "Remstow MVP",
+      path: "projects/remstow-mvp",
       frontmatter: { status: "active", owner: "maintainer", due: "2026-09-01" },
     },
   ];

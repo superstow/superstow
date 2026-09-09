@@ -3037,239 +3037,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mondview-billing"
-version = "0.0.0"
-
-[[package]]
-name = "mondview-cli"
-version = "0.0.0"
-dependencies = [
- "argon2",
- "axum",
- "base64 0.22.1",
- "clap",
- "dotenvy",
- "hex",
- "mondview-core",
- "mondview-db",
- "mondview-embeddings",
- "mondview-mcp",
- "mondview-server",
- "serde_json",
- "sqlx",
- "time",
- "tokio",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "zeroize",
-]
-
-[[package]]
-name = "mondview-core"
-version = "0.0.0"
-dependencies = [
- "mondview-crypto",
-]
-
-[[package]]
-name = "mondview-crypto"
-version = "0.0.0"
-dependencies = [
- "argon2",
- "base64 0.22.1",
- "chacha20poly1305",
- "getrandom 0.2.17",
- "hex",
- "hkdf",
- "rand 0.8.6",
- "sha2",
- "subtle",
- "thiserror 2.0.18",
- "zeroize",
-]
-
-[[package]]
-name = "mondview-crypto-wasm"
-version = "0.0.0"
-dependencies = [
- "base64 0.22.1",
- "mondview-crypto",
- "wasm-bindgen",
-]
-
-[[package]]
-name = "mondview-db"
-version = "0.0.0"
-dependencies = [
- "hex",
- "serde",
- "serde_json",
- "sha2",
- "sqlx",
- "thiserror 2.0.18",
- "time",
- "tokio",
-]
-
-[[package]]
-name = "mondview-desktop"
-version = "0.0.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "getrandom 0.3.4",
- "keyring",
- "mondview-core",
- "mondview-db",
- "mondview-engine",
- "mondview-files",
- "mondview-mcp",
- "mondview-sync",
- "notify",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tempfile",
- "thiserror 2.0.18",
- "time",
- "tokio",
- "zeroize",
-]
-
-[[package]]
-name = "mondview-embeddings"
-version = "0.0.0"
-dependencies = [
- "base64 0.22.1",
- "fastembed",
- "mondview-core",
- "serde_json",
- "thiserror 2.0.18",
- "time",
- "tokio",
-]
-
-[[package]]
-name = "mondview-engine"
-version = "0.0.0"
-dependencies = [
- "hex",
- "mondview-core",
- "mondview-db",
- "serde",
- "serde_json",
- "sha2",
- "sqlx",
- "thiserror 2.0.18",
- "time",
- "tokio",
-]
-
-[[package]]
-name = "mondview-files"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "mondview-mcp"
-version = "0.0.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "dashmap",
- "mondview-core",
- "mondview-db",
- "mondview-embeddings",
- "mondview-engine",
- "mondview-files",
- "serde",
- "serde_json",
- "time",
- "tokio",
- "tracing",
- "zeroize",
-]
-
-[[package]]
-name = "mondview-server"
-version = "0.0.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "dashmap",
- "futures-util",
- "hex",
- "hkdf",
- "http",
- "http-body-util",
- "jsonwebtoken",
- "mondview-core",
- "mondview-db",
- "mondview-embeddings",
- "mondview-engine",
- "mondview-mcp",
- "mondview-sync",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2",
- "sqlx",
- "tempfile",
- "thiserror 2.0.18",
- "time",
- "tokio",
- "tokio-tungstenite 0.21.0",
- "tower",
- "tower-http",
- "tracing",
- "url",
- "zeroize",
-]
-
-[[package]]
-name = "mondview-server-tests"
-version = "0.0.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "http-body-util",
- "mondview-core",
- "mondview-db",
- "mondview-engine",
- "mondview-mcp",
- "mondview-server",
- "serde_json",
- "sqlx",
- "tempfile",
- "tokio",
- "tower",
-]
-
-[[package]]
-name = "mondview-sync"
-version = "0.0.0"
-dependencies = [
- "axum",
- "http",
- "http-body-util",
- "mondview-db",
- "mondview-engine",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "tokio",
- "tower",
-]
-
-[[package]]
 name = "monostate"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4598,6 +4365,239 @@ name = "regex-syntax"
 version = "0.8.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
+
+[[package]]
+name = "remstow-billing"
+version = "0.0.0"
+
+[[package]]
+name = "remstow-cli"
+version = "0.0.0"
+dependencies = [
+ "argon2",
+ "axum",
+ "base64 0.22.1",
+ "clap",
+ "dotenvy",
+ "hex",
+ "remstow-core",
+ "remstow-db",
+ "remstow-embeddings",
+ "remstow-mcp",
+ "remstow-server",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
+name = "remstow-core"
+version = "0.0.0"
+dependencies = [
+ "remstow-crypto",
+]
+
+[[package]]
+name = "remstow-crypto"
+version = "0.0.0"
+dependencies = [
+ "argon2",
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "getrandom 0.2.17",
+ "hex",
+ "hkdf",
+ "rand 0.8.6",
+ "sha2",
+ "subtle",
+ "thiserror 2.0.18",
+ "zeroize",
+]
+
+[[package]]
+name = "remstow-crypto-wasm"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "remstow-crypto",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "remstow-db"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "thiserror 2.0.18",
+ "time",
+ "tokio",
+]
+
+[[package]]
+name = "remstow-desktop"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "keyring",
+ "notify",
+ "remstow-core",
+ "remstow-db",
+ "remstow-engine",
+ "remstow-files",
+ "remstow-mcp",
+ "remstow-sync",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tempfile",
+ "thiserror 2.0.18",
+ "time",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "remstow-embeddings"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "fastembed",
+ "remstow-core",
+ "serde_json",
+ "thiserror 2.0.18",
+ "time",
+ "tokio",
+]
+
+[[package]]
+name = "remstow-engine"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "remstow-core",
+ "remstow-db",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "thiserror 2.0.18",
+ "time",
+ "tokio",
+]
+
+[[package]]
+name = "remstow-files"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "remstow-mcp"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "dashmap",
+ "remstow-core",
+ "remstow-db",
+ "remstow-embeddings",
+ "remstow-engine",
+ "remstow-files",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "remstow-server"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "dashmap",
+ "futures-util",
+ "hex",
+ "hkdf",
+ "http",
+ "http-body-util",
+ "jsonwebtoken",
+ "remstow-core",
+ "remstow-db",
+ "remstow-embeddings",
+ "remstow-engine",
+ "remstow-mcp",
+ "remstow-sync",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.18",
+ "time",
+ "tokio",
+ "tokio-tungstenite 0.21.0",
+ "tower",
+ "tower-http",
+ "tracing",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "remstow-server-tests"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "http-body-util",
+ "remstow-core",
+ "remstow-db",
+ "remstow-engine",
+ "remstow-mcp",
+ "remstow-server",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "remstow-sync"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "http",
+ "http-body-util",
+ "remstow-db",
+ "remstow-engine",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "tower",
+]
 
 [[package]]
 name = "reqwest"

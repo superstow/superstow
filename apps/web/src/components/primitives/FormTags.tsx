@@ -18,7 +18,7 @@ export function FormTags(props: FormTagsProps) {
       </For>
       <button
         type="button"
-        class="py-[1px] px-[7px] rounded-[3px] border border-dashed border-hairline-2 font-mono text-[11px] text-fg-tertiary cursor-pointer bg-transparent transition-colors duration-fast ease-mondview hover:text-fg hover:border-hairline-1 focus-ring"
+        class="py-[1px] px-[7px] rounded-[3px] border border-dashed border-hairline-2 font-mono text-[11px] text-fg-tertiary cursor-pointer bg-transparent transition-colors duration-fast ease-remstow hover:text-fg hover:border-hairline-1 focus-ring"
         onClick={props.onAdd}
       >
         + tag

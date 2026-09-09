@@ -1,0 +1,82 @@
+//! wasm-bindgen bindings for `remstow-crypto`, consumed by the web app to
+//! replace `hash-wasm` (KDF) and `@noble/ciphers` (envelope). One Rust
+//! implementation backs both the server (native) and the browser (wasm), so
+//! ciphertext is byte-identical across languages.
+//!
+//! Decrypt/encrypt errors are surfaced with the same string codes the
+//! TypeScript `EnvelopeError` uses (`version_mismatch` / `ad_mismatch` /
+//! `decrypt_failed` / `malformed`) so existing call sites are unchanged.
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use remstow_crypto::envelope::EnvelopeError;
+use remstow_crypto::{decrypt_envelope, encrypt_envelope, kdf};
+use wasm_bindgen::prelude::*;
+
+/// Map a core envelope error to the TypeScript `EnvelopeErrorCode` string.
+fn envelope_error_code(e: &EnvelopeError) -> &'static str {
+    match e {
+        EnvelopeError::BadVersion(_) => "version_mismatch",
+        EnvelopeError::AdMismatch => "ad_mismatch",
+        EnvelopeError::DecryptionFailed => "decrypt_failed",
+        EnvelopeError::Malformed(_) | EnvelopeError::AdTooLong(_) => "malformed",
+    }
+}
+
+fn key32(key: &[u8]) -> Result<[u8; 32], JsError> {
+    key.try_into()
+        .map_err(|_| JsError::new("malformed: key must be 32 bytes"))
+}
+
+fn decode_salt(salt_b64: &str) -> Result<Vec<u8>, JsError> {
+    STANDARD
+        .decode(salt_b64)
+        .map_err(|_| JsError::new("malformed: salt is not valid base64"))
+}
+
+/// Derive the 32 byte content key. Mirrors `deriveContentKey` in `kdf.ts`.
+#[wasm_bindgen(js_name = deriveContentKey)]
+pub fn derive_kek(
+    passphrase: &str,
+    salt_b64: &str,
+    t: u32,
+    m: u32,
+    p: u32,
+) -> Result<Vec<u8>, JsError> {
+    let salt = decode_salt(salt_b64)?;
+    let key = kdf::derive_kek(passphrase.as_bytes(), &salt, t, m, p)
+        .map_err(|e| JsError::new(&e.to_string()))?;
+    // Crossing the wasm boundary requires an owned copy; wasm-bindgen frees the
+    // wasm-side buffer without zeroizing it. This is unavoidable here and the
+    // caller (the browser) holds the raw key by design, so the marginal
+    // exposure over the native path's Zeroizing return is negligible.
+    Ok(key.to_vec())
+}
+
+/// Compute the hex passphrase hash. Mirrors `computePassphraseHash` in `kdf.ts`.
+#[wasm_bindgen(js_name = computePassphraseHash)]
+pub fn compute_passphrase_hash(
+    passphrase: &str,
+    salt_b64: &str,
+    t: u32,
+    m: u32,
+    p: u32,
+) -> Result<String, JsError> {
+    let salt = decode_salt(salt_b64)?;
+    kdf::compute_passphrase_hash(passphrase.as_bytes(), &salt, t, m, p)
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// Encrypt an envelope. Mirrors `encryptEnvelope` in `envelope.ts`.
+#[wasm_bindgen(js_name = encryptEnvelope)]
+pub fn encrypt_envelope_js(plaintext: &[u8], key: &[u8], ad: &[u8]) -> Result<String, JsError> {
+    let key = key32(key)?;
+    encrypt_envelope(plaintext, &key, ad).map_err(|e| JsError::new(envelope_error_code(&e)))
+}
+
+/// Decrypt an envelope. Mirrors `decryptEnvelope` in `envelope.ts`; the thrown
+/// error's message is the `EnvelopeErrorCode`.
+#[wasm_bindgen(js_name = decryptEnvelope)]
+pub fn decrypt_envelope_js(envelope_b64: &str, key: &[u8], ad: &[u8]) -> Result<Vec<u8>, JsError> {
+    let key = key32(key)?;
+    decrypt_envelope(envelope_b64, &key, ad).map_err(|e| JsError::new(envelope_error_code(&e)))
+}

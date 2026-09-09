@@ -375,7 +375,7 @@ function PreviewState(props: {
                 aria-label="Importing notes"
               >
                 <div
-                  class="h-full bg-fg-tertiary transition-[width] duration-fast ease-mondview"
+                  class="h-full bg-fg-tertiary transition-[width] duration-fast ease-remstow"
                   style={{ width: `${p().total === 0 ? 0 : (p().done / p().total) * 100}%` }}
                 />
               </div>

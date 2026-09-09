@@ -9,8 +9,8 @@
 //! Every function here is a thin projection of an engine method. The engine owns
 //! the domain rules; this layer only names things the way the frontend does.
 
-use mondview_db::notes::NoteRow;
-use mondview_engine::{Engine, NoteMetadataPatchInput};
+use remstow_db::notes::NoteRow;
+use remstow_engine::{Engine, NoteMetadataPatchInput};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::CommandError;
@@ -19,7 +19,7 @@ use crate::commands::CommandError;
 /// frontmatter are what the explorer, search and filters run on.
 ///
 /// **Field names are the wire contract, and the contract is
-/// `crates/mondview-server/src/wire.rs`.** The frontend types in
+/// `crates/remstow-server/src/wire.rs`.** The frontend types in
 /// `apps/web/src/lib/api/types.ts` are snake_case because the HTTP server is, so
 /// a `rename_all = "camelCase"` here would hand the explorer notes whose
 /// `note_id` is `undefined`. Do not add one; the test below pins the key set.
@@ -111,7 +111,7 @@ pub async fn update_metadata(
 
     if let (Some(old), Some(Some(new_path))) = (old_path.as_deref(), input.path.as_ref()) {
         if old != new_path {
-            mondview_files::rename_note(root, old, new_path).map_err(|e| {
+            remstow_files::rename_note(root, old, new_path).map_err(|e| {
                 CommandError::invalid_input(format!("could not move the note: {e}"))
             })?;
         }
@@ -126,9 +126,9 @@ pub async fn update_metadata(
             .and_then(|p| p.clone())
             .or(old_path.clone());
         if let Some(path) = path {
-            if let Ok(mut file) = mondview_files::read_note(root, &path) {
+            if let Ok(mut file) = remstow_files::read_note(root, &path) {
                 file.frontmatter.apply_json(fields);
-                mondview_files::write_note(root, &path, &file).map_err(|e| {
+                remstow_files::write_note(root, &path, &file).map_err(|e| {
                     CommandError::invalid_input(format!("could not write the note: {e}"))
                 })?;
             }
@@ -140,7 +140,7 @@ pub async fn update_metadata(
             account_id,
             note_id,
             NoteMetadataPatchInput {
-                note_type: input.note_type.map(mondview_db::NoteType),
+                note_type: input.note_type.map(remstow_db::NoteType),
                 path: input.path,
                 frontmatter: input.frontmatter,
                 structure: input.structure.map(Some),
@@ -165,7 +165,7 @@ pub async fn delete_note(
         .await?
         .and_then(|r| r.path)
     {
-        let _ = mondview_files::trash_note(root, &path);
+        let _ = remstow_files::trash_note(root, &path);
     }
     Ok(engine.delete_note(account_id, note_id).await?)
 }
@@ -279,7 +279,7 @@ pub async fn purge_folder(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mondview_db::pool::test_pool;
+    use remstow_db::pool::test_pool;
 
     async fn fixture() -> (Engine, String, tempfile::TempDir) {
         let engine = Engine::without_sink(test_pool().await);
@@ -287,7 +287,7 @@ mod tests {
         (engine, account, tempfile::tempdir().expect("temp dir"))
     }
 
-    /// Pins the wire shape against `crates/mondview-server/src/wire.rs`.
+    /// Pins the wire shape against `crates/remstow-server/src/wire.rs`.
     ///
     /// The desktop adapter and the HTTP server are two independent definitions
     /// of one contract, and the frontend types match the server. A
@@ -299,7 +299,7 @@ mod tests {
         let row = NoteRow {
             note_id: "n1".into(),
             account_id: "a".into(),
-            note_type: mondview_db::NoteType("capture".into()),
+            note_type: remstow_db::NoteType("capture".into()),
             path: Some("captures/x".into()),
             frontmatter: "{}".into(),
             structure: None,
@@ -380,10 +380,10 @@ mod tests {
         let row = engine
             .create_note(
                 account,
-                mondview_engine::NoteCreateInput {
+                remstow_engine::NoteCreateInput {
                     note_id: None,
-                    note_type: mondview_db::NoteType("capture".into()),
-                    initial_snapshot: mondview_engine::InitialSnapshotInput {
+                    note_type: remstow_db::NoteType("capture".into()),
+                    initial_snapshot: remstow_engine::InitialSnapshotInput {
                         snapshot_id: None,
                         payload: None,
                         nonce: String::new(),

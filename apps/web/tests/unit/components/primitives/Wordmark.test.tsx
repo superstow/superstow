@@ -6,13 +6,13 @@ describe("Wordmark", () => {
   it("renders the brand text", () => {
     const { container } = render(() => <Wordmark />);
     const root = container.querySelector('[data-component="wordmark"]');
-    expect(root).toHaveTextContent("mondview");
+    expect(root).toHaveTextContent("remstow");
   });
 
-  it("renders 'mond' inside the strike span", () => {
-    const { container } = render(() => <Wordmark />);
-    const strike = container.querySelector('[data-component="wordmark-strike"]');
-    expect(strike).toHaveTextContent("mond");
+  it("renders the rs monogram", () => {
+    const { container } = render(() => <Wordmark variant="monogram" />);
+    const root = container.querySelector('[data-component="wordmark"]');
+    expect(root).toHaveTextContent("rs");
   });
 
   it("applies size prop as inline font-size", () => {

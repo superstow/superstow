@@ -15,9 +15,8 @@ type WordmarkProps = {
    */
   size?: WordmarkSize | number;
   /**
-   * `full` (default) renders the "mondview" wordmark. `monogram` renders a
-   * compact "m̶v" mark — the same accent-strike motif condensed for the icon
-   * rail, where the full wordmark won't fit.
+   * `full` (default) renders the "remstow" wordmark. `monogram` renders `rs`
+   * for the icon rail, where the full wordmark will not fit.
    */
   variant?: "full" | "monogram";
   class?: string;
@@ -39,16 +38,7 @@ export function Wordmark(props: WordmarkProps) {
       class={`inline-block select-none font-mono font-medium text-fg leading-none tracking-[-0.01em] ${props.class ?? ""}`}
       style={{ "font-size": `${px()}px` }}
     >
-      <span
-        data-component="wordmark-strike"
-        // The one earned mark: a hairline strike over `mond` (`m` on the
-        // monogram), ~40% via --t3 so it reads as a quiet rule, not an accent.
-        // Slightly thicker on the monogram so it survives at icon sizes.
-        class={`line-through decoration-fg-tertiary ${monogram() ? "decoration-[0.06em]" : "decoration-[0.045em]"}`}
-      >
-        {monogram() ? "m" : "mond"}
-      </span>
-      {monogram() ? "v" : "view"}
+      {monogram() ? "rs" : "remstow"}
     </span>
   );
 }

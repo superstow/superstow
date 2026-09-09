@@ -5,7 +5,7 @@ import type { ImportFile } from "@/lib/notes/markdown-import";
 /**
  * Turn an uploaded archive or folder into the `ImportFile`s the planner wants.
  * Pure given bytes/strings — the component owns the File/zip plumbing. A
- * mondview export's `manifest.json` is extracted (when present) so a re-import
+ * remstow export's `manifest.json` is extracted (when present) so a re-import
  * stays idempotent.
  */
 

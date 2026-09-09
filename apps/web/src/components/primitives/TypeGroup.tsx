@@ -37,7 +37,7 @@ export function TypeGroup(props: TypeGroupProps) {
   return (
     <div class={props.class}>
       <div
-        class="group flex items-stretch transition-colors duration-fast ease-mondview hover:bg-[rgba(255,255,255,0.04)]"
+        class="group flex items-stretch transition-colors duration-fast ease-remstow hover:bg-[rgba(255,255,255,0.04)]"
         classList={{ "bg-accent-soft-2": props.dropActive }}
       >
         <button

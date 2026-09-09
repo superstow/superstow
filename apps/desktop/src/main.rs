@@ -1,11 +1,11 @@
-//! mondview desktop — a local-first vault over the shared domain engine.
+//! remstow desktop — a local-first vault over the shared domain engine.
 //!
 //! The composition root and the IPC surface. It opens the local vault, runs
 //! migrations, builds the engine, and exposes the plaintext commands the
 //! webview calls. Every seal and unseal happens on this side; the webview holds
 //! plaintext and never key bytes.
 //!
-//! Mirrors `mondview-cli`'s wiring deliberately: same order, same engine
+//! Mirrors `remstow-cli`'s wiring deliberately: same order, same engine
 //! construction, same event-sink adaptation. One recognisable shape for every
 //! adapter.
 
@@ -25,7 +25,7 @@ mod watcher;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mondview_engine::Engine;
+use remstow_engine::Engine;
 use tauri::{Emitter, Manager, State};
 
 use commands::{
@@ -39,21 +39,21 @@ use keyholder::KeyHolder;
 
 /// Default minutes without interaction before the vault locks itself. Forgetting
 /// to lock should not be catastrophic. Overridable at startup by
-/// `MONDVIEW_IDLE_MINUTES` and at runtime by the `set_idle_timeout` command.
+/// `REMSTOW_IDLE_MINUTES` and at runtime by the `set_idle_timeout` command.
 const DEFAULT_IDLE_MINUTES: u64 = 15;
 
 /// Read the configured idle timeout: the env override if valid, else the
 /// default. Zero or unparseable falls back rather than disabling the lock.
 /// The port the local MCP endpoint binds. `0` (the default) takes any free one.
 fn configured_mcp_port() -> u16 {
-    std::env::var("MONDVIEW_MCP_PORT")
+    std::env::var("REMSTOW_MCP_PORT")
         .ok()
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(0)
 }
 
 fn configured_idle_timeout() -> std::time::Duration {
-    let minutes = std::env::var("MONDVIEW_IDLE_MINUTES")
+    let minutes = std::env::var("REMSTOW_IDLE_MINUTES")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|m| *m > 0)
@@ -109,7 +109,7 @@ impl AppState {
 
 /// The Tauri event name carrying engine domain events to the webview. Must match
 /// the frontend's realtime backend.
-const DOMAIN_EVENT: &str = "mondview://event";
+const DOMAIN_EVENT: &str = "remstow://event";
 
 /* ─────────────────────────── identity ─────────────────────────── */
 
@@ -167,7 +167,7 @@ async fn signup(state: State<'_, AppState>, passphrase: String) -> Result<String
     // there the first time this vault was opened. Reported and not fatal, since
     // a stale index still beats refusing to open the vault.
     if let Err(e) = reindex_cmds::reconcile(&state.engine, &state.notes_root, &account_id).await {
-        eprintln!("[mondview] could not index the notes directory: {e:?}");
+        eprintln!("[remstow] could not index the notes directory: {e:?}");
     }
     Ok(account_id)
 }
@@ -199,7 +199,7 @@ async fn create_local_vault(state: State<'_, AppState>) -> Result<String, Comman
     // there the first time this vault was opened. Reported and not fatal, since
     // a stale index still beats refusing to open the vault.
     if let Err(e) = reindex_cmds::reconcile(&state.engine, &state.notes_root, &account_id).await {
-        eprintln!("[mondview] could not index the notes directory: {e:?}");
+        eprintln!("[remstow] could not index the notes directory: {e:?}");
     }
     Ok(account_id)
 }
@@ -221,7 +221,7 @@ async fn unlock(state: State<'_, AppState>, passphrase: String) -> Result<String
     // there the first time this vault was opened. Reported and not fatal, since
     // a stale index still beats refusing to open the vault.
     if let Err(e) = reindex_cmds::reconcile(&state.engine, &state.notes_root, &account_id).await {
-        eprintln!("[mondview] could not index the notes directory: {e:?}");
+        eprintln!("[remstow] could not index the notes directory: {e:?}");
     }
     Ok(account_id)
 }
@@ -822,19 +822,19 @@ fn main() {
         let dir = match vault::vault_dir_without_handle() {
             Ok(dir) => dir,
             Err(e) => {
-                eprintln!("[mondview] could not locate the vault: {e}");
+                eprintln!("[remstow] could not locate the vault: {e}");
                 std::process::exit(1);
             }
         };
         let runtime = match tokio::runtime::Runtime::new() {
             Ok(rt) => rt,
             Err(e) => {
-                eprintln!("[mondview] could not start a runtime: {e}");
+                eprintln!("[remstow] could not start a runtime: {e}");
                 std::process::exit(1);
             }
         };
         if let Err(e) = runtime.block_on(mcp::run_stdio_proxy(&dir)) {
-            eprintln!("[mondview] mcp stdio proxy: {e}");
+            eprintln!("[remstow] mcp stdio proxy: {e}");
             std::process::exit(1);
         }
         return;
@@ -992,7 +992,7 @@ fn main() {
             // a loopback auto-accept writes the file as well as the index.
             let notes_root = vault::notes_root(&dir);
             if let Err(e) = std::fs::create_dir_all(&notes_root) {
-                eprintln!("[mondview] could not create the notes directory: {e}");
+                eprintln!("[remstow] could not create the notes directory: {e}");
             }
 
             let mcp = match tauri::async_runtime::block_on(mcp::serve(
@@ -1001,18 +1001,18 @@ fn main() {
                 configured_mcp_port(),
             )) {
                 Ok(endpoint) => {
-                    println!("mondview MCP endpoint at {}", endpoint.url());
+                    println!("remstow MCP endpoint at {}", endpoint.url());
                     // So a stdio proxy launched later can find the ephemeral port.
                     mcp::publish(&dir, &endpoint);
                     Some(endpoint)
                 }
                 Err(e) => {
-                    eprintln!("[mondview] the local MCP endpoint could not start: {e}");
+                    eprintln!("[remstow] the local MCP endpoint could not start: {e}");
                     None
                 }
             };
 
-            // Live updates: other apps write to these files while mondview is
+            // Live updates: other apps write to these files while remstow is
             // open, and the explorer should say so without waiting for an
             // unlock. Failure is non-fatal — the unlock and manual rescan
             // paths still reconcile.
@@ -1050,18 +1050,18 @@ fn main() {
                     &notes_root,
                     &account_id,
                 )) {
-                    eprintln!("[mondview] could not index the notes directory: {e:?}");
+                    eprintln!("[remstow] could not index the notes directory: {e:?}");
                 }
             }
 
-            // Live updates: other apps write to these files while mondview is
+            // Live updates: other apps write to these files while remstow is
             // open, and the explorer should say so without waiting for an
             // unlock. Failure is non-fatal — the unlock and manual rescan
             // paths still reconcile.
-            println!("mondview vault ready at {}", dir.display());
-            println!("mondview notes at {}", notes_root.display());
+            println!("remstow vault ready at {}", dir.display());
+            println!("remstow notes at {}", notes_root.display());
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("mondview desktop failed to start");
+        .expect("remstow desktop failed to start");
 }

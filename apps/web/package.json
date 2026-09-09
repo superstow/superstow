@@ -1,5 +1,5 @@
 {
-  "name": "@mondview/web",
+  "name": "@remstow/web",
   "private": true,
   "type": "module",
   "scripts": {
@@ -23,7 +23,7 @@
     "@zxcvbn-ts/language-common": "3.0.4",
     "@zxcvbn-ts/language-en": "3.0.2",
     "fflate": "0.8.3",
-    "mondview-crypto-wasm": "workspace:*",
+    "remstow-crypto-wasm": "workspace:*",
     "prosemirror-commands": "1.7.1",
     "prosemirror-history": "1.5.0",
     "prosemirror-inputrules": "1.5.1",

@@ -7,18 +7,14 @@
 Generate brand assets from a single source: brand/source/IBMPlexMono-Medium.ttf.
 
 Outputs (under brand/):
-  wordmark-dark.svg      lowercase 'mondview' in IBM Plex Mono, achromatic strike
-                         on 'mond', text-as-paths, on near-black canvas
-  wordmark-light.svg     same, achromatic strike, on off-white canvas
-  favicon.svg            'mv' monogram on raised surface, achromatic strike on 'm'
+  wordmark-dark.svg      lowercase 'remstow' in IBM Plex Mono, text-as-paths,
+                         on near-black canvas
+  wordmark-light.svg     same, on off-white canvas
+  favicon.svg            'rs' monogram on raised surface
   favicon-16.png         16x16 raster
   favicon-32.png         32x32 raster
   apple-touch-icon.png   180x180 raster
-  safari-pinned-tab.svg  single-colour 'mv' mask, no strike, no canvas
-
-The wordmark and favicon both honour the rule from the design spec: the struck
-half (mond / m) is the encrypted register, the plain half (view / v) is the
-legible surface.
+  safari-pinned-tab.svg  single-colour 'rs' mask, no canvas
 
 Run:  python scripts/build-brand.py
 """
@@ -33,14 +29,14 @@ from pathlib import Path
 from fontTools.pens.svgPathPen import SVGPathPen  # type: ignore[import-not-found]
 from fontTools.ttLib import TTFont  # type: ignore[import-not-found]
 
-# Tokens — mirror the role values supplied by the active mondview-* theme
+# Tokens — mirror the role values supplied by the active remstow-* theme
 # CSS files at apps/web/src/styles/themes/. Kept inline so this script is one
 # source of truth for the rendered asset palette (raster outputs can't read
 # CSS custom properties at build time).
 # Achromatic monochrome-instrument palette (mirrors the redesign tokens in
-# apps/web/src/styles/themes/). The strike is a neutral rule, never a tint.
-ACCENT_DARK = "#8a8a8e"   # achromatic strike on dark canvas (~40% white, opaque)
-ACCENT_LIGHT = "#76767a"  # achromatic strike on light canvas
+# apps/web/src/styles/themes/).
+ACCENT_DARK = "#8a8a8e"
+ACCENT_LIGHT = "#76767a"
 TEXT_DARK = "#f4f4f5"     # --t1, near-white text on dark
 TEXT_LIGHT = "#18181b"    # near-black text on light
 SURFACE_DARK = "#1c1c1f"  # --raised, favicon canvas
@@ -49,7 +45,6 @@ BG_LIGHT = "#f7f7f8"      # off-white page
 
 # Wordmark typographic settings (matches the redesign typography spec).
 LETTER_SPACING_EM = -0.01
-STRIKE_THICKNESS_EM = 0.045  # the one earned mark — a hairline rule over 'mond'/'m'
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FONT_PATH = REPO_ROOT / "brand" / "source" / "IBMPlexMono-Medium.ttf"
@@ -69,12 +64,6 @@ class GlyphRun:
     def width_at_size(self, size: float) -> float:
         return self.total_advance * size / self.upem
 
-    def prefix_width_at_size(self, prefix_glyphs: int, size: float) -> float:
-        """Width through the end of the n-th glyph (advance after glyph n-1)."""
-        if prefix_glyphs >= len(self.x_offsets):
-            return self.width_at_size(size)
-        return self.x_offsets[prefix_glyphs] * size / self.upem
-
     def ink_height_at_size(self, size: float) -> float:
         return (self.ink_y_max - self.ink_y_min) * size / self.upem
 
@@ -85,7 +74,7 @@ class GlyphRun:
 def layout(font: TTFont, text: str) -> GlyphRun:
     """Lay out `text` with simple advance-width spacing plus letter-spacing tracking.
 
-    Skips OpenType kerning — for `mondview` and `mv` in IBM Plex Mono the difference
+    Skips OpenType kerning — for `remstow` and `rs` in IBM Plex Mono the difference
     is negligible at brand sizes, and the spec's tracking is already a deliberate
     -0.012em pull. Glyph paths are emitted in a flipped-Y space (SVG y is down,
     font y is up), so we build them with a 'matrix(1 0 0 -1 ...)' wrapper later.
@@ -152,31 +141,24 @@ def render_text(run: GlyphRun, size: float, fill: str, x: float, y_baseline: flo
 
 
 def wordmark_svg(font: TTFont, *, accent: str, text_fill: str, bg: str | None) -> str:
-    """The 'mondview' wordmark with a hairline strike over 'mond'."""
-    text = "mondview"
+    """The lowercase remstow wordmark. `accent` is unused (kept for call-site stability)."""
+    del accent
+    text = "remstow"
     size = 96.0  # design size; the SVG scales freely via viewBox
     pad_x = 24.0
     pad_y = 28.0
 
     run = layout(font, text)
     width = run.width_at_size(size)
-    mond_width = run.prefix_width_at_size(4, size)
 
     ink_h = run.ink_height_at_size(size)
     ink_top = run.ink_top_above_baseline_at_size(size)
-    x_height = font["OS/2"].sxHeight * size / font["head"].unitsPerEm
 
     canvas_w = width + pad_x * 2
     canvas_h = size + pad_y * 2
     # Centre on the actual ink bounds (union of glyph yMin/yMax) rather than
     # font metrics — accounts for d's ascender, v's apex overshoot, etc.
     baseline_y = (canvas_h + ink_h) / 2 - (ink_h - ink_top)
-
-    # Strike sits at mid-x-height — independent of any ascender in the
-    # struck range, so 'mond' reads as struck-through-the-x rather than
-    # struck-through-the-d.
-    strike_y = baseline_y - x_height / 2
-    strike_h = max(1.0, size * STRIKE_THICKNESS_EM)
 
     canvas_rect = (
         f'<rect width="{canvas_w:.3f}" height="{canvas_h:.3f}" fill="{bg}"/>'
@@ -191,8 +173,6 @@ def wordmark_svg(font: TTFont, *, accent: str, text_fill: str, bg: str | None) -
         f'viewBox="0 0 {canvas_w:.3f} {canvas_h:.3f}">'
         f"{canvas_rect}"
         f"{render_text(run, size, text_fill, pad_x, baseline_y)}"
-        f'<rect x="{pad_x:.3f}" y="{strike_y - strike_h / 2:.3f}" '
-        f'width="{mond_width:.3f}" height="{strike_h:.3f}" fill="{accent}"/>'
         "</svg>\n"
     )
 
@@ -206,31 +186,22 @@ def favicon_svg(
     text_fill: str = TEXT_DARK,
     accent: str = ACCENT_DARK,
 ) -> str:
-    """The 'mv' monogram. with_canvas=True for the rounded brand favicon;
+    """The 'rs' monogram. with_canvas=True for the brand favicon;
     with_canvas=False with mono_fill for the safari pinned-tab mask."""
-    text = "mv"
+    del accent
+    text = "rs"
     size = 64.0
     canvas = 96.0  # square viewBox; lots of headroom for visual centring
 
     run = layout(font, text)
     width = run.width_at_size(size)
-    m_width = run.prefix_width_at_size(1, size)
 
-    # Optical centring on actual ink bounds (not font metrics), so v's apex
-    # overshoot is accounted for and the mark sits true on the canvas.
     ink_h = run.ink_height_at_size(size)
     ink_top = run.ink_top_above_baseline_at_size(size)
-    x_height = font["OS/2"].sxHeight * size / font["head"].unitsPerEm
     text_x = (canvas - width) / 2
     baseline_y = (canvas + ink_h) / 2 - (ink_h - ink_top)
 
-    strike_y = baseline_y - x_height / 2
-    strike_h = max(1.5, size * STRIKE_THICKNESS_EM * 1.4)  # heavier at favicon scale
-
     if mono_fill is not None:
-        # Single-colour mask: no canvas fill, no strike. Encryption semantic
-        # drops at this scale because a rule across an 'm' glyph won't read
-        # in a tab strip.
         return (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             f'<svg xmlns="http://www.w3.org/2000/svg" '
@@ -253,14 +224,12 @@ def favicon_svg(
         f'width="{canvas}" height="{canvas}" viewBox="0 0 {canvas} {canvas}">'
         f"{bg_rect}"
         f"{render_text(run, size, text_fill, text_x, baseline_y)}"
-        f'<rect x="{text_x:.3f}" y="{strike_y - strike_h / 2:.3f}" '
-        f'width="{m_width:.3f}" height="{strike_h:.3f}" fill="{accent}"/>'
         "</svg>\n"
     )
 
 
 def pwa_icon_svg(font: TTFont, *, maskable: bool) -> str:
-    """Square 'mv' on a full-bleed canvas. Two flavours:
+    """Square 'rs' on a full-bleed canvas. Two flavours:
 
     - Standard PWA icon (maskable=False): full canvas, mark sized like the
       favicon. Used as android-chrome-192/512 source.
@@ -269,7 +238,7 @@ def pwa_icon_svg(font: TTFont, *, maskable: bool) -> str:
       arbitrary mask never clips the glyphs. The full canvas is the brand
       surface — no rounded corners, since the OS applies the mask.
     """
-    text = "mv"
+    text = "rs"
     canvas = 512.0  # native size for android-chrome-512
     # Standard icon matches favicon proportions; maskable shrinks so the
     # mark fits in a centred 80%-diameter circle.
@@ -279,13 +248,9 @@ def pwa_icon_svg(font: TTFont, *, maskable: bool) -> str:
     text_w = run.width_at_size(size)
     ink_h = run.ink_height_at_size(size)
     ink_top = run.ink_top_above_baseline_at_size(size)
-    x_height = font["OS/2"].sxHeight * size / font["head"].unitsPerEm
-    m_width = run.prefix_width_at_size(1, size)
 
     text_x = (canvas - text_w) / 2
     baseline_y = (canvas + ink_h) / 2 - (ink_h - ink_top)
-    strike_y = baseline_y - x_height / 2
-    strike_h = max(2.0, size * STRIKE_THICKNESS_EM * 1.4)
 
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -293,8 +258,6 @@ def pwa_icon_svg(font: TTFont, *, maskable: bool) -> str:
         f'width="{canvas}" height="{canvas}" viewBox="0 0 {canvas} {canvas}">'
         f'<rect width="{canvas}" height="{canvas}" fill="{SURFACE_DARK}"/>'
         f"{render_text(run, size, TEXT_DARK, text_x, baseline_y)}"
-        f'<rect x="{text_x:.3f}" y="{strike_y - strike_h / 2:.3f}" '
-        f'width="{m_width:.3f}" height="{strike_h:.3f}" fill="{ACCENT_DARK}"/>'
         "</svg>\n"
     )
 
@@ -321,8 +284,7 @@ def desktop_icon_svg(font: TTFont) -> str:
     reads there as a hole rather than as a mark, which is the opposite of what
     the dark canvas achieves inside the app.
 
-    The identity is otherwise unchanged: achromatic surface, struck 'm' as the
-    encrypted register, plain 'v' as the legible surface.
+    The identity is otherwise unchanged: achromatic surface, `rs` monogram.
     """
     canvas = 512.0
     tile = canvas * 0.80
@@ -330,19 +292,15 @@ def desktop_icon_svg(font: TTFont) -> str:
     radius = tile * 0.2237
     size = tile * 0.42
 
-    run = layout(font, "mv")
+    run = layout(font, "rs")
     text_w = run.width_at_size(size)
     ink_h = run.ink_height_at_size(size)
     ink_top = run.ink_top_above_baseline_at_size(size)
-    x_height = font["OS/2"].sxHeight * size / font["head"].unitsPerEm
-    m_width = run.prefix_width_at_size(1, size)
 
     # Centred on the tile, not the canvas, and on ink bounds rather than font
-    # metrics so the v's apex overshoot does not push the mark visually high.
+    # metrics so the s's overshoot does not push the mark visually high.
     text_x = origin + (tile - text_w) / 2
     baseline_y = origin + (tile + ink_h) / 2 - (ink_h - ink_top)
-    strike_y = baseline_y - x_height / 2
-    strike_h = max(2.0, size * STRIKE_THICKNESS_EM * 1.4)
 
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -351,8 +309,6 @@ def desktop_icon_svg(font: TTFont) -> str:
         f'<rect x="{origin:.3f}" y="{origin:.3f}" width="{tile:.3f}" height="{tile:.3f}" '
         f'rx="{radius:.3f}" ry="{radius:.3f}" fill="{BG_LIGHT}"/>'
         f"{render_text(run, size, TEXT_LIGHT, text_x, baseline_y)}"
-        f'<rect x="{text_x:.3f}" y="{strike_y - strike_h / 2:.3f}" '
-        f'width="{m_width:.3f}" height="{strike_h:.3f}" fill="{ACCENT_LIGHT}"/>'
         "</svg>\n"
     )
 
@@ -380,10 +336,10 @@ def social_svg(
     # Mark scale: lock to a fraction of the short edge so the mark feels the
     # same density on every aspect ratio. Generous whitespace, per the brief.
     if mark == "wordmark":
-        text = "mondview"
+        text = "remstow"
         size = short_edge * (0.16 if not is_square else 0.13)
     elif mark == "monogram":
-        text = "mv"
+        text = "rs"
         size = short_edge * 0.42
     else:
         raise ValueError(f"unknown mark: {mark!r}")
@@ -392,16 +348,9 @@ def social_svg(
     text_w = run.width_at_size(size)
     ink_h = run.ink_height_at_size(size)
     ink_top = run.ink_top_above_baseline_at_size(size)
-    x_height = font["OS/2"].sxHeight * size / font["head"].unitsPerEm
 
     text_x = (width - text_w) / 2
     baseline_y = (height + ink_h) / 2 - (ink_h - ink_top)
-
-    # Strike — only on the prefix (mond / m), at mid-x-height.
-    prefix_glyphs = 4 if mark == "wordmark" else 1
-    prefix_w = run.prefix_width_at_size(prefix_glyphs, size)
-    strike_y = baseline_y - x_height / 2
-    strike_h = max(2.0, size * STRIKE_THICKNESS_EM)
 
     eyebrow_svg = ""
     if eyebrow:
@@ -423,8 +372,6 @@ def social_svg(
         f'<rect width="{width}" height="{height}" fill="{bg}"/>'
         f"{eyebrow_svg}"
         f"{render_text(run, size, text_fill, text_x, baseline_y)}"
-        f'<rect x="{text_x:.3f}" y="{strike_y - strike_h / 2:.3f}" '
-        f'width="{prefix_w:.3f}" height="{strike_h:.3f}" fill="{accent}"/>'
         "</svg>\n"
     )
 
@@ -583,8 +530,8 @@ def main() -> int:
     # for the address-bar tint on mobile. background_color is what the OS
     # shows during PWA splash before the app paints.
     manifest = {
-        "name": "mondview",
-        "short_name": "mondview",
+        "name": "remstow",
+        "short_name": "remstow",
         "start_url": "/",
         "display": "standalone",
         "background_color": BG_DARK,

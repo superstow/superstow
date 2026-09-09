@@ -15,7 +15,7 @@
 //! guarantee for a speed-up no local vault needs yet. If that ever changes it
 //! belongs in memory, rebuilt per session — never in a file.
 
-use mondview_engine::Engine;
+use remstow_engine::Engine;
 
 use crate::commands::vault::NoteMetadata;
 use crate::commands::CommandError;
@@ -92,7 +92,7 @@ pub async fn search_everything(
 mod tests {
     use super::*;
     use crate::commands::notes::{create_note, CreateNoteInput};
-    use mondview_db::pool::test_pool;
+    use remstow_db::pool::test_pool;
 
     async fn fixture() -> (Engine, KeyHolder, String, tempfile::TempDir) {
         let engine = Engine::without_sink(test_pool().await);

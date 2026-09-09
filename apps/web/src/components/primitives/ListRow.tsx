@@ -40,7 +40,7 @@ const rowClass = cva(
   // border-left width+color set via inline style to avoid UnoCSS ordering issues
   // (border-l-transparent was generated after border-l-accent in the stylesheet,
   // causing transparent to always win regardless of which class was applied last).
-  "flex items-center gap-[9px] w-full h-[34px] pr-3 font-sans text-[0.8125rem] leading-none no-underline text-left cursor-pointer transition-colors duration-fast ease-mondview hover:bg-hairline-3 focus-ring pl-[calc(12px+var(--depth,0)*16px)]",
+  "flex items-center gap-[9px] w-full h-[34px] pr-3 font-sans text-[0.8125rem] leading-none no-underline text-left cursor-pointer transition-colors duration-fast ease-remstow hover:bg-hairline-3 focus-ring pl-[calc(12px+var(--depth,0)*16px)]",
   {
     variants: {
       tone: {

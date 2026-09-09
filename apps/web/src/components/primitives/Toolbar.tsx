@@ -132,7 +132,7 @@ export function ToolbarCta(props: ToolbarCtaProps) {
   return (
     <button
       type="button"
-      class={`inline-flex items-center gap-[6px] bg-accent text-page border-none py-[6px] px-[14px] rounded-md text-[13px] font-medium cursor-pointer transition-all duration-fast ease-mondview hover:brightness-110 focus-ring ${local.class ?? ""}`}
+      class={`inline-flex items-center gap-[6px] bg-accent text-page border-none py-[6px] px-[14px] rounded-md text-[13px] font-medium cursor-pointer transition-all duration-fast ease-remstow hover:brightness-110 focus-ring ${local.class ?? ""}`}
       {...rest}
     >
       {local.children}

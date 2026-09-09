@@ -724,7 +724,7 @@ const relayHandlers = {
     const pairing_id = mintId("pair");
     store.pairings.set(pairing_id, {
       pairing_id,
-      label: "mondview desktop (relay)",
+      label: "remstow desktop (relay)",
       created_at: nowIso(),
       last_used_at: null,
       revoked_at: null,

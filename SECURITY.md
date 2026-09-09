@@ -6,17 +6,17 @@
 | ------- | --------- |
 | latest  | ✅        |
 
-mondview is pre-1.0 and follows a rolling-latest support window. Older builds are unsupported.
+remstow is pre-1.0 and follows a rolling-latest support window. Older builds are unsupported.
 
 ## Threat model
 
-Notes are plaintext Markdown files in a folder on your machine — that is the point: your tools, your files. What protects them at rest is your operating system's disk encryption and file permissions, the same things that protect any local document. mondview adds no second layer on your own disk, because a second key you never type duplicates full-disk encryption while making your notes unreadable to everything else.
+Notes are plaintext Markdown files in a folder on your machine — that is the point: your tools, your files. What protects them at rest is your operating system's disk encryption and file permissions, the same things that protect any local document. remstow adds no second layer on your own disk, because a second key you never type duplicates full-disk encryption while making your notes unreadable to everything else.
 
 What does leave the machine is sealed. Sync and the agent relay are the only paths off the device, and both carry ciphertext under keys the server never holds: the relay stores note bodies encrypted (metadata such as paths and timestamps is plaintext, because search and review need it) and embeddings are stored encrypted. Unshared folders are absent from the relay entirely rather than filtered there. Desktop-side embedding generation over local files happens in-process and persists only an encrypted vector.
 
-**mondview does not accept security reports by email.** No email channel exists anywhere in v1.
+**remstow does not accept security reports by email.** No email channel exists anywhere in v1.
 
-**mondview does not accept security reports by email.** No email channel exists anywhere in v1.
+**remstow does not accept security reports by email.** No email channel exists anywhere in v1.
 
 ## Reporting a vulnerability
 

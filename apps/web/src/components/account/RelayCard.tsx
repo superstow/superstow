@@ -134,9 +134,9 @@ export function RelayCard() {
           <p class="font-serif text-[20px] mb-1">Always-on relay</p>
           <p class="font-sans text-caption text-fg-secondary">
             Lets agents read the folders you shared and propose while your computer is off. Run your
-            own relay -- the server is free software -- or subscribe and use mondview's hosted
-            relay. Only shared folders ever leave this machine -- nothing is shared by default --
-            and the relay serves them as of your last push.
+            own relay -- the server is free software -- or subscribe and use remstow's hosted relay.
+            Only shared folders ever leave this machine -- nothing is shared by default -- and the
+            relay serves them as of your last push.
           </p>
         </div>
 

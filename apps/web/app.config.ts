@@ -8,7 +8,7 @@ const includeDesignRoute = process.env.VITE_INCLUDE_DESIGN_ROUTE !== "false";
 // In dev mode the Rust API server runs separately on port 3000.
 // The Vite dev server runs on 3001 and proxies /api + /mcp there,
 // including WebSocket upgrades for /api/v1/ws.
-const API_ORIGIN = process.env.MONDVIEW_API_ORIGIN ?? "http://127.0.0.1:3000";
+const API_ORIGIN = process.env.REMSTOW_API_ORIGIN ?? "http://127.0.0.1:3000";
 
 export default defineConfig({
   ssr: false,

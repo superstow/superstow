@@ -1,7 +1,7 @@
-# mondview desktop
+# remstow desktop
 
 A local-first vault: the frontend from `apps/web` in a webview, over the shared
-`mondview-engine` and a local SQLite database. No server, no network.
+`remstow-engine` and a local SQLite database. No server, no network.
 
 ## Prerequisites
 
@@ -19,7 +19,7 @@ The desktop shell loads the frontend from the dev server, so start that first
 (from `apps/web`), then:
 
 ```sh
-cargo run -p mondview-desktop
+cargo run -p remstow-desktop
 ```
 
 The dev URL is configured in `tauri.conf.json` and must match the port the
@@ -31,7 +31,7 @@ The desktop crate is **not** part of the default workspace build, so the usual
 `cargo test` / `cargo nextest run` does not cover it. Run it explicitly:
 
 ```sh
-cargo nextest run -p mondview-desktop
+cargo nextest run -p remstow-desktop
 ```
 
 ## Why it is not in the default build
@@ -70,7 +70,7 @@ updating is a file replacement and notes survive it.
 The platform application-data directory, with a fixed database filename inside
 it, so pointing a backup tool at the directory is enough.
 
-Set `MONDVIEW_VAULT_DIR` to override the location — used by tests, and useful for
+Set `REMSTOW_VAULT_DIR` to override the location — used by tests, and useful for
 keeping a vault on removable media or running more than one profile.
 
 Startup is deliberately fatal on failure: if the database cannot be opened or

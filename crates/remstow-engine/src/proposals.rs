@@ -1,0 +1,1090 @@
+//! Proposal review operations — accept, reject, dismiss, undo. Each resolves a
+//! proposal in a single transaction covering its domain writes plus the durable
+//! event insert, then fans the event out live after commit.
+//!
+//! The emitted event embeds a transport-shaped proposal DTO, which the engine
+//! deliberately does not know about. Callers pass an `event_builder` closure
+//! that projects the resolved [`ProposalRow`] into the event payload; the engine
+//! owns *when* (in-tx, post-commit) and *whether* it fires, the caller owns the
+//! payload *shape*. The resolved row handed to the builder is constructed
+//! in-memory from the same values written to the row, so it is byte-identical to
+//! a re-read without the extra round-trip.
+
+use remstow_db::{
+    events, notes,
+    notes::NoteRow,
+    ops,
+    proposals::{self, ProposalRow},
+    snapshots::{self, SnapshotRow},
+    DbError, ProposalStatus,
+};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+use crate::error::{EngineError, EngineResult};
+use crate::input::ProposalAcceptInput;
+use crate::ops::{build_op_rows, OpProvenance};
+use crate::{now_iso, Engine};
+
+/// Ceiling for a materialised snapshot's ciphertext. A legitimate value is the
+/// base64 of a 1 MiB plaintext body plus envelope overhead (~1.33 MiB); 1.5 MiB
+/// gives headroom while sitting below axum's 2 MiB request-body limit, so this is
+/// a tighter, semantic bound (clean 400 + reason) rather than a raw 413.
+const MAX_SNAPSHOT_CIPHERTEXT_BYTES: usize = 1536 * 1024;
+
+/// The proposal row as it stands after a status transition, built in-memory from
+/// `base` with exactly the columns `proposals::update_status` writes. Matches a
+/// post-write re-read (nothing else on the row changes during a resolve).
+fn resolved_row(
+    base: &ProposalRow,
+    status: ProposalStatus,
+    resolved_at: Option<String>,
+    reason: Option<String>,
+) -> ProposalRow {
+    ProposalRow {
+        status,
+        resolved_at,
+        resolution_reason_ciphertext: reason,
+        ..base.clone()
+    }
+}
+
+/// Which slice of the review queue to read. `Resolved` means "any status other
+/// than pending", which the db layer's single-status filter can't express, so
+/// the predicate lives here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProposalStatusFilter {
+    Pending,
+    Resolved,
+    #[default]
+    All,
+}
+
+impl ProposalStatusFilter {
+    /// Map a transport's optional `status` value onto the filter.
+    ///
+    /// Lives here rather than in each adapter because the fallback is
+    /// load-bearing: anything unrecognised — a missing param, an empty string,
+    /// or a wrong-cased `"PENDING"` — means **All**, matching the HTTP
+    /// endpoint's long-standing behaviour. An adapter that reasonably guessed
+    /// `Pending` for unknown input would silently hide resolved proposals.
+    pub fn from_query(status: Option<&str>) -> Self {
+        match status {
+            Some("pending") => Self::Pending,
+            Some("resolved") => Self::Resolved,
+            _ => Self::All,
+        }
+    }
+}
+
+/// A proposal paired with the note it targets, plus the derived staleness
+/// verdict — the shape the review queue reads.
+///
+/// Not a wire DTO (no serde, no wire field names): it is a read model composed
+/// of `remstow_db` rows, so each adapter still projects its own transport
+/// shape. It exists because the queue read is genuinely composite — resolving
+/// targets per-proposal would be an N+1.
+///
+/// **What the adapter still owns**, since none of it is represented here:
+/// merging the stored `proposal.hints_json` into its hint list; carrying
+/// `target.path` into a stale-read hint; the hint ORDER (the stale hint is
+/// appended *after* the stored ones); and the hints-field shape (the HTTP wire
+/// emits `Some(vec)` for pending — even when empty — and `None` for resolved,
+/// so emitting `Some` unconditionally would flip `null` to `[]`).
+#[derive(Debug, Clone)]
+pub struct ProposalWithTarget {
+    pub proposal: ProposalRow,
+    /// The targeted note, when the proposal is pending and edits an existing
+    /// note that still exists. `None` for new-note proposals, resolved ones, or
+    /// a target that has since been purged.
+    pub target: Option<NoteRow>,
+    /// The target changed after the proposal was created, so the agent's read is
+    /// stale. When the proposal records the snapshot the agent read
+    /// (`base_snapshot_id`), staleness is that base against the note's
+    /// current head snapshot — exact, and blind to metadata-only touches.
+    /// Without a recorded base it falls back to the note's `updated_at`
+    /// moving past the proposal's creation. Always `false` for resolved
+    /// proposals, which carry no hints.
+    ///
+    /// Implies `target.is_some()` — prefer [`Self::stale_target`] over reading
+    /// this alongside `target`, so callers don't re-derive the pairing.
+    pub stale_read: bool,
+}
+
+impl ProposalWithTarget {
+    /// The target note **only when it is stale** — the one combination a
+    /// caller building a stale-read hint actually wants.
+    ///
+    /// `stale_read` and `target` encode four states but only three are
+    /// reachable (stale-without-a-target is impossible, since staleness is
+    /// derived from the target). This hands back the reachable pair directly so
+    /// a caller can't accidentally write a guard that silently drops the hint if
+    /// that derivation ever changes.
+    pub fn stale_target(&self) -> Option<&NoteRow> {
+        if self.stale_read {
+            self.target.as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// The stale-read hint's payload, derived once here so every surface
+    /// that projects it — the hosted route and the desktop queue — names
+    /// the same note and agrees on when the hint exists at all.
+    pub fn stale_read_hint(&self) -> Option<StaleReadHint> {
+        self.stale_target().map(|note| StaleReadHint {
+            note_id: note.note_id.clone(),
+            note_path: note.path.clone().unwrap_or_default(),
+        })
+    }
+}
+
+/// The payload of a stale-read hint: the note the agent read, and where it
+/// lives. The verdict itself (`stale_read`) is the engine's; this carries
+/// only what a projection needs to say it.
+#[derive(Debug, Clone)]
+pub struct StaleReadHint {
+    pub note_id: String,
+    pub note_path: String,
+}
+
+impl Engine {
+    /// Accept a proposal: optionally apply the reviewer's edited ops (stamped
+    /// with the proposal's agent provenance) and materialise a fresh head
+    /// snapshot, then flip the proposal to `Accepted`. Emits `proposal.resolved`.
+    /// Only edits (a `target_note_id`) are supported; new-note acceptance with
+    /// ops is rejected.
+    pub async fn accept_proposal<F>(
+        &self,
+        account_id: &str,
+        proposal_id: &str,
+        input: ProposalAcceptInput,
+        event_builder: F,
+    ) -> EngineResult<ProposalRow>
+    where
+        F: FnOnce(&ProposalRow) -> Value,
+    {
+        let now = now_iso();
+
+        // Everything — the pending re-check, the target-note conflict detection,
+        // and the writes — runs in one transaction (BEGIN IMMEDIATE takes the
+        // write lock up front). This makes the accept atomic: a concurrent
+        // accept or note edit can't land between the "still pending / note
+        // unchanged" checks and this accept's writes. Early returns drop `tx`,
+        // rolling back cleanly, so a rejected accept leaves nothing written.
+        let mut tx = self.begin().await?;
+
+        let proposal = proposals::get_by_id(&mut *tx, proposal_id, account_id)
+            .await?
+            .ok_or_else(|| EngineError::not_found("proposal not found"))?;
+        if proposal.status != ProposalStatus::Pending {
+            return Err(EngineError::invalid_input("proposal is not pending"));
+        }
+
+        if let Some(note_id) = &proposal.target_note_id {
+            let note = notes::get_by_id(&mut *tx, note_id, account_id)
+                .await?
+                .ok_or_else(|| EngineError::not_found("target note not found"))?;
+
+            // Conflict: the note was updated after this proposal was created.
+            if note.updated_at > proposal.created_at {
+                let latest_ops = ops::list_since(&mut *tx, note_id, account_id, "").await?;
+                let current_head_op_id = latest_ops
+                    .last()
+                    .map(|o| o.op_id.clone())
+                    .unwrap_or_default();
+                return Err(EngineError::conflict(
+                    "target note has been updated since this proposal was created",
+                    json!({
+                        "current_head_op_id": current_head_op_id,
+                        "changed_paragraphs": [],
+                    }),
+                ));
+            }
+
+            if let Some(snap) = &input.materialized_snapshot {
+                if snap.snapshot_id.trim().is_empty() || snap.snapshot_id.len() > 128 {
+                    return Err(EngineError::invalid_input(
+                        "materialized_snapshot.snapshot_id is missing or malformed",
+                    ));
+                }
+                if snap.payload.len() > MAX_SNAPSHOT_CIPHERTEXT_BYTES {
+                    return Err(EngineError::invalid_input(
+                        "materialized_snapshot.payload exceeds the size limit",
+                    ));
+                }
+            }
+        } else if input.edited_ops.as_ref().is_some_and(|v| !v.is_empty()) {
+            return Err(EngineError::invalid_input(
+                "edited_ops requires a target_note_id; new-note acceptance is not yet supported",
+            ));
+        }
+
+        if let Some(note_id) = &proposal.target_note_id {
+            // Accepted ops carry the proposal's agent provenance so the change's
+            // origin persists as immutable note history ("proposed by", not
+            // "typed by") even if the reviewer tweaked the body before accepting.
+            if let Some(ops_input) = &input.edited_ops {
+                if !ops_input.is_empty() {
+                    let prov = OpProvenance {
+                        pairing_id: Some(proposal.pairing_id.as_str()),
+                        model: proposal.model.as_deref(),
+                        prompt_hint: proposal.prompt_hint.as_deref(),
+                        session_id: proposal.session_id.as_deref(),
+                    };
+                    let op_rows = build_op_rows(ops_input, note_id, account_id, &now, &prov);
+                    ops::insert_batch(&mut *tx, &op_rows).await?;
+                    notes::touch_updated_at(&mut *tx, note_id, account_id, &now).await?;
+                }
+            }
+            // Materialise the edit into a fresh head snapshot (same timestamp as
+            // the ops, so undo reverts them together). Sealed by the client under
+            // the snapshot AD.
+            if let Some(snap) = &input.materialized_snapshot {
+                let snapshot_row = SnapshotRow {
+                    snapshot_id: snap.snapshot_id.clone(),
+                    note_id: note_id.to_string(),
+                    payload: snap.payload.clone(),
+                    nonce: String::new(),
+                    associated_data: String::new(),
+                    op_count: 0,
+                    created_at: now.clone(),
+                };
+                snapshots::insert(&mut *tx, &snapshot_row).await?;
+                notes::touch_updated_at(&mut *tx, note_id, account_id, &now).await?;
+            }
+        }
+        proposals::update_status(
+            &mut *tx,
+            proposal_id,
+            account_id,
+            ProposalStatus::Accepted,
+            Some(&now),
+            None,
+        )
+        .await?;
+
+        let updated = resolved_row(&proposal, ProposalStatus::Accepted, Some(now.clone()), None);
+        let payload_str = serde_json::to_string(&event_builder(&updated))?;
+        events::insert(
+            &mut *tx,
+            account_id,
+            "proposal.resolved",
+            &payload_str,
+            &now,
+        )
+        .await?;
+        tx.commit().await.map_err(DbError::from)?;
+
+        self.emit_committed(account_id, payload_str).await;
+        Ok(updated)
+    }
+
+    /// Reject a pending proposal (optionally recording a sealed reason). Emits
+    /// `proposal.resolved`.
+    pub async fn reject_proposal<F>(
+        &self,
+        account_id: &str,
+        proposal_id: &str,
+        reason_ciphertext: Option<&str>,
+        event_builder: F,
+    ) -> EngineResult<ProposalRow>
+    where
+        F: FnOnce(&ProposalRow) -> Value,
+    {
+        self.resolve_pending(
+            account_id,
+            proposal_id,
+            ProposalStatus::Rejected,
+            reason_ciphertext,
+            "proposal.resolved",
+            event_builder,
+        )
+        .await
+    }
+
+    /// Dismiss a pending proposal (no reason). Emits `proposal.resolved`.
+    pub async fn dismiss_proposal<F>(
+        &self,
+        account_id: &str,
+        proposal_id: &str,
+        event_builder: F,
+    ) -> EngineResult<ProposalRow>
+    where
+        F: FnOnce(&ProposalRow) -> Value,
+    {
+        self.resolve_pending(
+            account_id,
+            proposal_id,
+            ProposalStatus::Dismissed,
+            None,
+            "proposal.resolved",
+            event_builder,
+        )
+        .await
+    }
+
+    /// Shared body for the single-write resolves (reject/dismiss): flip a pending
+    /// proposal to `status` and emit its resolution event in one transaction.
+    async fn resolve_pending<F>(
+        &self,
+        account_id: &str,
+        proposal_id: &str,
+        status: ProposalStatus,
+        reason_ciphertext: Option<&str>,
+        event_type: &str,
+        event_builder: F,
+    ) -> EngineResult<ProposalRow>
+    where
+        F: FnOnce(&ProposalRow) -> Value,
+    {
+        let proposal = proposals::get_by_id(&self.db, proposal_id, account_id)
+            .await?
+            .ok_or_else(|| EngineError::not_found("proposal not found"))?;
+        if proposal.status != ProposalStatus::Pending {
+            return Err(EngineError::invalid_input("proposal is not pending"));
+        }
+
+        let now = now_iso();
+
+        let mut tx = self.begin().await?;
+        proposals::update_status(
+            &mut *tx,
+            proposal_id,
+            account_id,
+            status,
+            Some(&now),
+            reason_ciphertext,
+        )
+        .await?;
+
+        let updated = resolved_row(
+            &proposal,
+            status,
+            Some(now.clone()),
+            reason_ciphertext.map(str::to_string),
+        );
+        let payload_str = serde_json::to_string(&event_builder(&updated))?;
+        events::insert(&mut *tx, account_id, event_type, &payload_str, &now).await?;
+        tx.commit().await.map_err(DbError::from)?;
+
+        self.emit_committed(account_id, payload_str).await;
+        Ok(updated)
+    }
+
+    /// Undo a resolved proposal: reverse the ops/snapshot an accept materialised
+    /// (by their shared resolve timestamp), restore the note's `updated_at`, and
+    /// re-open the proposal as `Pending`. Emits `proposal.created`. Idempotent
+    /// when already pending (returns it unchanged, no event). Auto-accepted
+    /// new-note proposals cannot be undone this way (the note is a normal note
+    /// now — delete it instead). Interactive accepts have a ten-second window.
+    pub async fn undo_proposal<F>(
+        &self,
+        account_id: &str,
+        proposal_id: &str,
+        event_builder: F,
+    ) -> EngineResult<ProposalRow>
+    where
+        F: FnOnce(&ProposalRow) -> Value,
+    {
+        let proposal = proposals::get_by_id(&self.db, proposal_id, account_id)
+            .await?
+            .ok_or_else(|| EngineError::not_found("proposal not found"))?;
+
+        // Already pending is idempotent — no state change, no event.
+        if proposal.status == ProposalStatus::Pending {
+            return Ok(proposal);
+        }
+
+        // An auto-accepted *new* note is a normal note now; reversing it means
+        // deleting that note, not re-queuing the proposal.
+        if proposal.auto_accepted && proposal.target_note_id.is_none() {
+            return Err(EngineError::invalid_input(
+                "this auto-accepted note is a normal note now — delete it from the vault to remove it",
+            ));
+        }
+
+        let resolved_at = proposal
+            .resolved_at
+            .as_deref()
+            .ok_or_else(|| EngineError::invalid_input("proposal has no resolved_at timestamp"))?;
+
+        // The ten-second undo window applies only to interactive accepts;
+        // auto-accepts had no human present, so the wall-clock window is
+        // meaningless there (they stay reversible from History).
+        if !proposal.auto_accepted {
+            let resolved = OffsetDateTime::parse(resolved_at, &Rfc3339)
+                .map_err(|_| EngineError::invalid_input("invalid resolved_at timestamp"))?;
+            let window = OffsetDateTime::now_utc() - resolved;
+            if window.whole_seconds() > 10 {
+                return Err(EngineError::invalid_input(
+                    "undo window has expired (10 seconds)",
+                ));
+            }
+        }
+
+        let now = now_iso();
+
+        let mut tx = self.begin().await?;
+        // Reverse the accept's ops + materialised snapshot (both stamped with
+        // `resolved_at`) so reads revert together, then restore `updated_at` to
+        // the latest surviving op/snapshot.
+        if proposal.status == ProposalStatus::Accepted {
+            if let Some(note_id) = &proposal.target_note_id {
+                ops::delete_for_note_at(&mut *tx, note_id, account_id, resolved_at).await?;
+                snapshots::delete_for_note_at(&mut *tx, note_id, account_id, resolved_at).await?;
+
+                let remaining = ops::list_since(&mut *tx, note_id, account_id, "").await?;
+                let snap = snapshots::get_latest_for_note(&mut *tx, note_id, account_id).await?;
+                let snap_at = snap.as_ref().map(|s| s.created_at.as_str()).unwrap_or("");
+                let op_at = remaining
+                    .last()
+                    .map(|o| o.created_at.as_str())
+                    .unwrap_or("");
+                let restored_at = if op_at > snap_at { op_at } else { snap_at };
+                if !restored_at.is_empty() {
+                    notes::touch_updated_at(&mut *tx, note_id, account_id, restored_at).await?;
+                }
+            }
+        }
+        proposals::update_status(
+            &mut *tx,
+            proposal_id,
+            account_id,
+            ProposalStatus::Pending,
+            None,
+            None,
+        )
+        .await?;
+
+        let updated = resolved_row(&proposal, ProposalStatus::Pending, None, None);
+        let payload_str = serde_json::to_string(&event_builder(&updated))?;
+        events::insert(&mut *tx, account_id, "proposal.created", &payload_str, &now).await?;
+        tx.commit().await.map_err(DbError::from)?;
+
+        self.emit_committed(account_id, payload_str).await;
+        Ok(updated)
+    }
+
+    /* ───────────────────────────── reads ───────────────────────────── */
+
+    /// One proposal by id, or `None` when it doesn't exist or belongs to
+    /// another account.
+    pub async fn get_proposal(
+        &self,
+        account_id: &str,
+        proposal_id: &str,
+    ) -> EngineResult<Option<ProposalRow>> {
+        Ok(proposals::get_by_id(&self.db, proposal_id, account_id).await?)
+    }
+
+    /// Proposals for the account, optionally narrowed to one exact status.
+    /// Pass `None` for every status.
+    pub async fn list_proposals(
+        &self,
+        account_id: &str,
+        status: Option<ProposalStatus>,
+    ) -> EngineResult<Vec<ProposalRow>> {
+        Ok(proposals::list_for_account(&self.db, account_id, status).await?)
+    }
+
+    /// How many proposals this pairing has auto-accepted since `since`.
+    /// Pairing-scoped, not account-scoped: the cap is a property of the pairing.
+    pub async fn count_auto_accepted_since(
+        &self,
+        pairing_id: &str,
+        since: &str,
+    ) -> EngineResult<i64> {
+        Ok(proposals::count_auto_accepted_since(&self.db, pairing_id, since).await?)
+    }
+
+    /// Read the review queue: proposals for the account, narrowed by
+    /// `filter`, each paired with its target note and a staleness verdict.
+    ///
+    /// Moved from the HTTP handler verbatim, including the shape that matters
+    /// for cost: target notes are collected into a set and fetched in ONE batch
+    /// query, never per-proposal. Targets are resolved only for pending
+    /// proposals — resolved ones carry no hints — so `target`/`stale_read` are
+    /// always empty/false for them.
+    pub async fn list_proposals_with_targets(
+        &self,
+        account_id: &str,
+        filter: ProposalStatusFilter,
+    ) -> EngineResult<Vec<ProposalWithTarget>> {
+        // Fetch every status, then apply the predicate here: "resolved" is
+        // "not pending", which the db's single-status filter can't express.
+        let all = proposals::list_for_account(&self.db, account_id, None).await?;
+        let filtered: Vec<ProposalRow> = all
+            .into_iter()
+            .filter(|row| match filter {
+                ProposalStatusFilter::Pending => row.status == ProposalStatus::Pending,
+                ProposalStatusFilter::Resolved => row.status != ProposalStatus::Pending,
+                ProposalStatusFilter::All => true,
+            })
+            .collect();
+
+        // One batched lookup for every distinct pending target — not an N+1.
+        let target_ids: Vec<&str> = filtered
+            .iter()
+            .filter(|r| r.status == ProposalStatus::Pending)
+            .filter_map(|r| r.target_note_id.as_deref())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let targets: HashMap<String, NoteRow> = self
+            .get_notes_by_ids(account_id, &target_ids)
+            .await?
+            .into_iter()
+            .map(|n| (n.note_id.clone(), n))
+            .collect();
+
+        // One batched lookup of every target's head snapshot id. When a
+        // proposal records the snapshot the agent read (the relay always
+        // does — the MCP create path captures it), staleness is exact: the
+        // note's current head differs from the base the agent read. A
+        // content change always materialises a snapshot, so this cannot
+        // miss an edit; conversely a metadata-only touch (frontmatter fix
+        // by reconcile) does not move the head, so it cannot cry wolf the
+        // way an `updated_at` comparison does.
+        let target_ids_for_heads: Vec<&str> = targets.keys().map(String::as_str).collect();
+        let head_snapshots =
+            snapshots::latest_snapshot_ids(&self.db, account_id, &target_ids_for_heads).await?;
+
+        Ok(filtered
+            .into_iter()
+            .map(|proposal| {
+                let target = if proposal.status == ProposalStatus::Pending {
+                    proposal
+                        .target_note_id
+                        .as_deref()
+                        .and_then(|id| targets.get(id))
+                        .cloned()
+                } else {
+                    None
+                };
+                let stale_read = match (proposal.base_snapshot_id.as_deref(), target.as_ref()) {
+                    // The agent named the version it read: compare against
+                    // the note's current head. A missing head snapshot for a
+                    // note that exists is itself evidence of something
+                    // having changed — warn rather than hide.
+                    (Some(base), Some(note)) => head_snapshots
+                        .get(&note.note_id)
+                        .is_none_or(|head| head != base),
+                    // No recorded base (new-note proposals, or rows that
+                    // predate the column): the creation timestamp is all
+                    // there is, and a note touched since may have moved.
+                    (None, Some(note)) => note.updated_at > proposal.created_at,
+                    _ => false,
+                };
+                ProposalWithTarget {
+                    proposal,
+                    target,
+                    stale_read,
+                }
+            })
+            .collect())
+    }
+
+    /// Persist a caller-built proposal row into the review queue.
+    ///
+    /// Unlike the resolve operations above, this takes the row whole: the
+    /// adapter has already sealed the body (the engine never encrypts) and
+    /// minted the ids, so there is no domain decision left to make.
+    ///
+    /// `account_id` is the caller's authenticated scope and is checked against
+    /// the row rather than taken from it. Every other write on this seam derives
+    /// its scope from a parameter (see
+    /// [`Engine::commit_auto_accepted`](crate::Engine::commit_auto_accepted),
+    /// which performs the same check); a row-carried account id would be the one
+    /// write where an adapter's mistake reaches storage unchallenged. The engine
+    /// is meant to be the backstop, not to trust its callers.
+    ///
+    /// **`proposals::insert` does not persist `hints_json`.** That is not a
+    /// problem here, because hints are computed *after* the insert (they depend
+    /// on the stored row) and written by [`Engine::set_proposal_hints`]. But a
+    /// caller that sets `hints_json` on the row it passes will find the value
+    /// silently dropped.
+    pub async fn create_proposal(&self, account_id: &str, row: &ProposalRow) -> EngineResult<()> {
+        if row.account_id != account_id {
+            return Err(EngineError::not_authorized(
+                "proposal account does not match the scoped account",
+            ));
+        }
+        Ok(proposals::insert(&self.db, row).await?)
+    }
+
+    /// Attach computed review hints to a pending proposal. Account-scoped in
+    /// SQL, so a mismatched account is a no-op rather than a cross-account
+    /// write.
+    ///
+    /// Callers treat this as best-effort: hints are a review aid, and failing to
+    /// store them must not fail a proposal that is already queued.
+    pub async fn set_proposal_hints(
+        &self,
+        account_id: &str,
+        proposal_id: &str,
+        hints_json: &str,
+    ) -> EngineResult<()> {
+        proposals::set_hints(&self.db, proposal_id, account_id, hints_json).await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use remstow_core::{new_note_id, new_proposal_id};
+    use remstow_db::{
+        accounts::{self, AccountRow},
+        pairings::{self, PairingRow},
+        pool::test_pool,
+        AccountStatus, NoteType,
+    };
+
+    const ACCOUNT: &str = "ACRN-QUEUE-TEST-0001";
+    const EARLY: &str = "2026-07-21T10:00:00Z";
+    const LATE: &str = "2026-07-21T12:00:00Z";
+
+    async fn queue_fixture() -> Engine {
+        let engine = Engine::without_sink(test_pool().await);
+        accounts::insert(
+            &engine.db,
+            &AccountRow {
+                account_id: ACCOUNT.into(),
+                passphrase_hash: "h".into(),
+                kdf_params: "{}".into(),
+                status: AccountStatus::Active,
+                paid_through_at: None,
+                last_login_at: None,
+                polar_customer_id: None,
+                created_at: EARLY.into(),
+            },
+        )
+        .await
+        .unwrap();
+        // proposals.pairing_id carries an FK onto mcp_pairings.
+        pairings::insert(
+            &engine.db,
+            &PairingRow {
+                pairing_id: "pair-q".into(),
+                account_id: ACCOUNT.into(),
+                label: "t".into(),
+                wrapped_content_key: None,
+                pairing_key: None,
+                bearer_token_hash: None,
+                created_at: EARLY.into(),
+                last_used_at: None,
+                revoked_at: None,
+                expires_at: None,
+                rate_limit_per_minute: None,
+                auto_accept_hourly_cap: None,
+            },
+        )
+        .await
+        .unwrap();
+        engine
+    }
+
+    async fn insert_note(engine: &Engine, note_id: &str, updated_at: &str) {
+        notes::insert(
+            &engine.db,
+            &NoteRow {
+                note_id: note_id.into(),
+                account_id: ACCOUNT.into(),
+                note_type: NoteType::capture(),
+                path: Some("captures/x".into()),
+                frontmatter: "{}".into(),
+                structure: None,
+                created_at: EARLY.into(),
+                updated_at: updated_at.into(),
+                deleted_at: None,
+                origin_pairing_id: None,
+                origin_model: None,
+                origin_prompt_hint: None,
+                origin_session_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn insert_proposal(
+        engine: &Engine,
+        target: Option<&str>,
+        status: ProposalStatus,
+        created_at: &str,
+    ) -> String {
+        insert_proposal_with_base(engine, target, status, created_at, None).await
+    }
+
+    async fn insert_proposal_with_base(
+        engine: &Engine,
+        target: Option<&str>,
+        status: ProposalStatus,
+        created_at: &str,
+        base_snapshot_id: Option<&str>,
+    ) -> String {
+        let id = new_proposal_id();
+        proposals::insert(
+            &engine.db,
+            &ProposalRow {
+                proposal_id: id.clone(),
+                account_id: ACCOUNT.into(),
+                target_note_id: target.map(str::to_string),
+                pairing_id: "pair-q".into(),
+                body_ciphertext: "c".into(),
+                nonce: String::new(),
+                associated_data: String::new(),
+                status,
+                resolution_reason_ciphertext: None,
+                created_at: created_at.into(),
+                resolved_at: None,
+                hints_json: None,
+                auto_accepted: false,
+                note_type: Some("capture".into()),
+                frontmatter_json: None,
+                schema_status: None,
+                issues_json: None,
+                model: None,
+                prompt_hint: None,
+                summary: None,
+                session_id: None,
+                base_snapshot_id: base_snapshot_id.map(str::to_string),
+                sealed_under: remstow_db::proposals::SEALED_UNDER_CONTENT.into(),
+            },
+        )
+        .await
+        .unwrap();
+        id
+    }
+
+    /// A content snapshot for `note_id`, as every content mutation leaves
+    /// behind one. `created_at` orders it against the note's other snapshots.
+    async fn insert_snapshot(engine: &Engine, note_id: &str, snapshot_id: &str, created_at: &str) {
+        snapshots::insert(
+            &engine.db,
+            &SnapshotRow {
+                snapshot_id: snapshot_id.into(),
+                note_id: note_id.into(),
+                payload: "p".into(),
+                nonce: String::new(),
+                associated_data: String::new(),
+                op_count: 0,
+                created_at: created_at.into(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The MCP overlap-hint path only runs when an embedding worker is present,
+    /// and every MCP test constructs the server without one — so this write has
+    /// no coverage there. Cover it at the engine instead.
+    #[tokio::test]
+    async fn hints_round_trip_onto_a_proposal() {
+        let engine = queue_fixture().await;
+        let id = insert_proposal(&engine, None, ProposalStatus::Pending, EARLY).await;
+
+        let hints = r#"[{"kind":"overlap","similar_notes":[]}]"#;
+        engine
+            .set_proposal_hints(ACCOUNT, &id, hints)
+            .await
+            .unwrap();
+
+        let stored = engine.get_proposal(ACCOUNT, &id).await.unwrap().unwrap();
+        assert_eq!(stored.hints_json.as_deref(), Some(hints));
+    }
+
+    #[tokio::test]
+    async fn a_proposal_cannot_be_queued_into_another_account() {
+        let engine = queue_fixture().await;
+        let row = ProposalRow {
+            proposal_id: new_proposal_id(),
+            // The row claims a different account than the caller's scope.
+            account_id: "ACRN-SOMEONE-ELSE-0001".into(),
+            target_note_id: None,
+            pairing_id: "pair-q".into(),
+            body_ciphertext: "c".into(),
+            nonce: String::new(),
+            associated_data: String::new(),
+            status: ProposalStatus::Pending,
+            resolution_reason_ciphertext: None,
+            created_at: EARLY.into(),
+            resolved_at: None,
+            hints_json: None,
+            auto_accepted: false,
+            note_type: Some("capture".into()),
+            frontmatter_json: None,
+            schema_status: None,
+            issues_json: None,
+            model: None,
+            prompt_hint: None,
+            summary: None,
+            session_id: None,
+            base_snapshot_id: None,
+            sealed_under: remstow_db::proposals::SEALED_UNDER_CONTENT.into(),
+        };
+
+        let err = engine.create_proposal(ACCOUNT, &row).await.unwrap_err();
+        assert!(
+            matches!(err, EngineError::NotAuthorized(_)),
+            "expected NotAuthorized, got {err:?}"
+        );
+        assert!(
+            engine
+                .list_proposals(ACCOUNT, None)
+                .await
+                .unwrap()
+                .is_empty(),
+            "nothing may be written when the scope check fails"
+        );
+    }
+
+    #[tokio::test]
+    async fn hints_cannot_be_written_across_accounts() {
+        let engine = queue_fixture().await;
+        let id = insert_proposal(&engine, None, ProposalStatus::Pending, EARLY).await;
+
+        // A mismatched account is a silent no-op, not a cross-account write.
+        engine
+            .set_proposal_hints("ACRN-SOMEONE-ELSE-0001", &id, r#"[{"kind":"overlap"}]"#)
+            .await
+            .unwrap();
+
+        let stored = engine.get_proposal(ACCOUNT, &id).await.unwrap().unwrap();
+        assert!(
+            stored.hints_json.is_none(),
+            "another account must not be able to attach hints"
+        );
+    }
+
+    #[tokio::test]
+    async fn filter_splits_pending_from_resolved() {
+        let engine = queue_fixture().await;
+        insert_proposal(&engine, None, ProposalStatus::Pending, EARLY).await;
+        insert_proposal(&engine, None, ProposalStatus::Accepted, EARLY).await;
+        insert_proposal(&engine, None, ProposalStatus::Rejected, EARLY).await;
+
+        let pending = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Pending)
+            .await
+            .unwrap();
+        assert_eq!(pending.len(), 1);
+
+        // "Resolved" is every non-pending status, not just Accepted.
+        let resolved = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Resolved)
+            .await
+            .unwrap();
+        assert_eq!(resolved.len(), 2);
+
+        let all = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::All)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn stale_read_is_set_when_the_target_moved_on() {
+        let engine = queue_fixture().await;
+        let fresh = new_note_id();
+        let moved = new_note_id();
+        // `fresh` last changed before its proposal; `moved` changed after.
+        insert_note(&engine, &fresh, EARLY).await;
+        insert_note(&engine, &moved, LATE).await;
+        insert_proposal(&engine, Some(&fresh), ProposalStatus::Pending, LATE).await;
+        insert_proposal(&engine, Some(&moved), ProposalStatus::Pending, EARLY).await;
+
+        let queue = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Pending)
+            .await
+            .unwrap();
+        assert_eq!(queue.len(), 2);
+        for item in queue {
+            let target = item.target.expect("pending edit resolves its target");
+            if target.note_id == moved {
+                assert!(item.stale_read, "target updated after the proposal");
+            } else {
+                assert!(!item.stale_read, "target untouched since the proposal");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn resolved_proposals_resolve_no_target() {
+        let engine = queue_fixture().await;
+        let note = new_note_id();
+        insert_note(&engine, &note, LATE).await;
+        insert_proposal(&engine, Some(&note), ProposalStatus::Accepted, EARLY).await;
+
+        let resolved = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Resolved)
+            .await
+            .unwrap();
+        // Resolved proposals carry no hints, so their target is never resolved
+        // and staleness stays false even though the note is newer.
+        assert!(resolved[0].target.is_none());
+        assert!(!resolved[0].stale_read);
+    }
+
+    #[tokio::test]
+    async fn a_purged_target_leaves_the_proposal_without_one() {
+        let engine = queue_fixture().await;
+        insert_proposal(&engine, Some("note_gone"), ProposalStatus::Pending, EARLY).await;
+        let queue = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Pending)
+            .await
+            .unwrap();
+        assert_eq!(queue.len(), 1);
+        assert!(queue[0].target.is_none());
+        assert!(!queue[0].stale_read);
+    }
+
+    #[tokio::test]
+    async fn staleness_is_strict_equal_timestamps_are_not_stale() {
+        // A note last touched at the exact instant the proposal was created is
+        // NOT stale; an accidental `>=` would silently flag every fresh edit.
+        let engine = queue_fixture().await;
+        let note = new_note_id();
+        insert_note(&engine, &note, EARLY).await;
+        insert_proposal(&engine, Some(&note), ProposalStatus::Pending, EARLY).await;
+
+        let queue = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Pending)
+            .await
+            .unwrap();
+        assert!(!queue[0].stale_read);
+    }
+
+    #[tokio::test]
+    async fn a_recorded_base_snapshot_makes_staleness_exact() {
+        // The relay always records the snapshot the agent read. Staleness is
+        // then that base against the note's current head -- so an edit AFTER
+        // the read is stale even though the note's updated_at predates the
+        // proposal (the host clock says one thing, the content another), and
+        // a metadata-only touch that moved updated_at but not the head does
+        // NOT flag.
+        let engine = queue_fixture().await;
+        let moved_since_read = new_note_id();
+        let metadata_touch_only = new_note_id();
+        let still_current = new_note_id();
+        insert_note(&engine, &moved_since_read, LATE).await;
+        insert_note(&engine, &metadata_touch_only, LATE).await;
+        insert_note(&engine, &still_current, LATE).await;
+        // Heads at the time the agent read.
+        insert_snapshot(&engine, &moved_since_read, "snap_base_moved", EARLY).await;
+        insert_snapshot(&engine, &metadata_touch_only, "snap_base_touch", EARLY).await;
+        insert_snapshot(&engine, &still_current, "snap_base_current", EARLY).await;
+        // Content moved on for one note after the read.
+        insert_snapshot(&engine, &moved_since_read, "snap_head_moved", LATE).await;
+
+        insert_proposal_with_base(
+            &engine,
+            Some(&moved_since_read),
+            ProposalStatus::Pending,
+            LATE,
+            Some("snap_base_moved"),
+        )
+        .await;
+        insert_proposal_with_base(
+            &engine,
+            Some(&metadata_touch_only),
+            ProposalStatus::Pending,
+            LATE,
+            Some("snap_base_touch"),
+        )
+        .await;
+        insert_proposal_with_base(
+            &engine,
+            Some(&still_current),
+            ProposalStatus::Pending,
+            LATE,
+            Some("snap_base_current"),
+        )
+        .await;
+
+        let queue = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Pending)
+            .await
+            .unwrap();
+        assert_eq!(queue.len(), 3);
+        for item in &queue {
+            let target = item.target.as_ref().unwrap().note_id.clone();
+            if target == moved_since_read {
+                assert!(item.stale_read, "head moved past the base the agent read");
+            } else {
+                assert!(!item.stale_read, "head still equals the base");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_base_whose_note_lost_its_snapshots_counts_as_stale() {
+        // A target that exists but has no head snapshot at all is not
+        // evidence of freshness -- warn rather than hide.
+        let engine = queue_fixture().await;
+        let note = new_note_id();
+        insert_note(&engine, &note, LATE).await;
+        insert_proposal_with_base(
+            &engine,
+            Some(&note),
+            ProposalStatus::Pending,
+            LATE,
+            Some("snap_gone"),
+        )
+        .await;
+
+        let queue = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Pending)
+            .await
+            .unwrap();
+        assert!(queue[0].stale_read);
+    }
+
+    #[tokio::test]
+    async fn two_proposals_can_share_one_target() {
+        // The case the HashSet dedup and the per-proposal clone exist for.
+        let engine = queue_fixture().await;
+        let note = new_note_id();
+        insert_note(&engine, &note, LATE).await;
+        insert_proposal(&engine, Some(&note), ProposalStatus::Pending, EARLY).await;
+        insert_proposal(&engine, Some(&note), ProposalStatus::Pending, EARLY).await;
+
+        let queue = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Pending)
+            .await
+            .unwrap();
+        assert_eq!(queue.len(), 2);
+        // Both resolve the same target independently, and both see it as stale.
+        for item in &queue {
+            assert_eq!(item.target.as_ref().unwrap().note_id, note);
+            assert!(item.stale_read);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_note_proposal_has_no_target() {
+        let engine = queue_fixture().await;
+        insert_proposal(&engine, None, ProposalStatus::Pending, EARLY).await;
+        let queue = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Pending)
+            .await
+            .unwrap();
+        assert!(queue[0].target.is_none());
+        assert!(!queue[0].stale_read);
+    }
+
+    #[tokio::test]
+    async fn the_queue_is_account_scoped() {
+        let engine = queue_fixture().await;
+        insert_proposal(&engine, None, ProposalStatus::Pending, EARLY).await;
+        // A different account sees none of it.
+        let other = engine
+            .list_proposals_with_targets("ACRN-SOMEONE-ELSE-0002", ProposalStatusFilter::All)
+            .await
+            .unwrap();
+        assert!(other.is_empty());
+    }
+}

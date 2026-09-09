@@ -14,7 +14,7 @@ export function ReviewRow(props: ReviewRowProps) {
       type="button"
       data-active={local.active ? "" : undefined}
       class={[
-        "flex items-center justify-between py-[7px] px-[10px] text-fg text-[13px] font-medium cursor-pointer border-none bg-transparent w-full text-left transition-colors duration-fast ease-mondview focus-ring hover:bg-[rgba(255,255,255,0.05)]",
+        "flex items-center justify-between py-[7px] px-[10px] text-fg text-[13px] font-medium cursor-pointer border-none bg-transparent w-full text-left transition-colors duration-fast ease-remstow focus-ring hover:bg-[rgba(255,255,255,0.05)]",
         local.class ?? "",
       ]
         .filter(Boolean)

@@ -10,8 +10,8 @@ default:
 dev:
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo build -p mondview-cli
-    ASSETS_PATH= cargo run -p mondview-cli -- serve &
+    cargo build -p remstow-cli
+    ASSETS_PATH= cargo run -p remstow-cli -- serve &
     RUST_PID=$!
     trap "kill $RUST_PID 2>/dev/null || true; wait $RUST_PID 2>/dev/null || true" EXIT INT TERM
     sleep 1  # let the DB open before the first proxied request
@@ -29,10 +29,10 @@ dev:
 # seeding command is `#[cfg(debug_assertions)]` and is genuinely absent from a
 # release binary, so the review loop can only be exercised here.
 #
-# MONDVIEW_VAULT_DIR keeps this off your real vault. MONDVIEW_IDLE_MINUTES makes
+# REMSTOW_VAULT_DIR keeps this off your real vault. REMSTOW_IDLE_MINUTES makes
 # the idle lock testable without waiting the default quarter of an hour.
 [doc("Run the desktop app (debug) against a desktop-flavoured dev server")]
-dev-desktop vault_dir="/tmp/mondview-dev-vault" idle_minutes="1":
+dev-desktop vault_dir="/tmp/remstow-dev-vault" idle_minutes="1":
     #!/usr/bin/env bash
     set -euo pipefail
     # A web dev server already on this port is the trap: the readiness check
@@ -48,8 +48,8 @@ dev-desktop vault_dir="/tmp/mondview-dev-vault" idle_minutes="1":
     trap "kill $WEB_PID 2>/dev/null || true; wait $WEB_PID 2>/dev/null || true" EXIT INT TERM
     until curl -sf -o /dev/null http://localhost:3006; do sleep 0.5; done
     cd apps/desktop && \
-        MONDVIEW_VAULT_DIR={{vault_dir}} \
-        MONDVIEW_IDLE_MINUTES={{idle_minutes}} \
+        REMSTOW_VAULT_DIR={{vault_dir}} \
+        REMSTOW_IDLE_MINUTES={{idle_minutes}} \
         cargo tauri dev
 
 # Drive the real desktop app through WebDriver and assert the acceptance.
@@ -60,7 +60,7 @@ dev-desktop vault_dir="/tmp/mondview-dev-vault" idle_minutes="1":
 # package; see the header of scripts/ui/drive.sh.
 [doc("Drive the real desktop app through WebDriver and assert the acceptance")]
 ui-acceptance:
-    cargo build -p mondview-desktop
+    cargo build -p remstow-desktop
     scripts/ui/drive.sh
 
 # Boot the shipped binary for real, twice, against one vault.
@@ -79,18 +79,18 @@ ui-production:
 
 # Run only the Rust API server (API-only, no frontend bundle).
 serve-api:
-    cargo run -p mondview-cli -- serve
+    cargo run -p remstow-cli -- serve
 
 # Build the wasm crypto package consumed by the web app. The output under
 # packages/crypto-wasm (JS/wasm/.d.ts) is generated, not committed — run this
-# once on a fresh clone and after any change to mondview-crypto(-wasm), before
+# once on a fresh clone and after any change to remstow-crypto(-wasm), before
 # building or testing the web app. `--no-pack` preserves the tracked
 # package.json.
 build-crypto-wasm:
-    wasm-pack build crates/mondview-crypto-wasm \
+    wasm-pack build crates/remstow-crypto-wasm \
         --target bundler \
         --out-dir "$(pwd)/packages/crypto-wasm/pkg" \
-        --out-name mondview_crypto \
+        --out-name remstow_crypto \
         --no-pack
 
 build:
@@ -130,7 +130,7 @@ test:
     fi
 
 migrate *args:
-    cargo run -p mondview-cli -- migrate {{ args }}
+    cargo run -p remstow-cli -- migrate {{ args }}
 
 release version:
     @echo "TBC release {{ version }}: cargo build --release; cosign sign; cargo cyclonedx; git tag; git push --tags"

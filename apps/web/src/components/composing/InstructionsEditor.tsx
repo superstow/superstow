@@ -459,7 +459,7 @@ export function InstructionsEditor(props: Props) {
     <>
       <div
         ref={containerRef}
-        class="mondview-editor outline-none focus:outline-none"
+        class="remstow-editor outline-none focus:outline-none"
         data-testid="composer-instructions-surface"
       />
 

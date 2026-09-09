@@ -66,7 +66,7 @@ a:hover {
 /* Composer placeholder. The plugin (composerPlaceholderPlugin) adds the
  * `composer-placeholder-host` class to the editor's DOM so this rule
  * scopes to ONLY editors that opted in — the drafting editor shares
- * `.mondview-editor` and shouldn't inherit a positioning context it
+ * `.remstow-editor` and shouldn't inherit a positioning context it
  * didn't ask for. `data-placeholder` is set only while the doc is
  * visually empty; the pseudo-element reads the text from the attribute
  * so the placeholder is not part of the doc and cannot be selected,
@@ -107,61 +107,61 @@ a:hover {
  * (the wrapper); these rules style the block structure ProseMirror generates at
  * runtime, which is why they live in CSS rather than as UnoCSS child utilities.
  * Role tokens only — no hard-coded colour. */
-.mondview-editor .ProseMirror {
+.remstow-editor .ProseMirror {
   outline: none;
 }
-.mondview-editor .ProseMirror > :first-child {
+.remstow-editor .ProseMirror > :first-child {
   margin-top: 0;
 }
-.mondview-editor .ProseMirror > :last-child {
+.remstow-editor .ProseMirror > :last-child {
   margin-bottom: 0;
 }
-.mondview-editor .ProseMirror h1,
-.mondview-editor .ProseMirror h2,
-.mondview-editor .ProseMirror h3 {
+.remstow-editor .ProseMirror h1,
+.remstow-editor .ProseMirror h2,
+.remstow-editor .ProseMirror h3 {
   font-family: var(--body-font);
   font-weight: 600;
   line-height: 1.2;
   margin: 1.4em 0 0.5em;
 }
-.mondview-editor .ProseMirror h1 {
+.remstow-editor .ProseMirror h1 {
   font-size: var(--type-h1);
   letter-spacing: -0.012em;
 }
-.mondview-editor .ProseMirror h2 {
+.remstow-editor .ProseMirror h2 {
   font-size: var(--type-h2);
   letter-spacing: -0.008em;
 }
-.mondview-editor .ProseMirror h3 {
+.remstow-editor .ProseMirror h3 {
   font-size: var(--type-h3);
 }
-.mondview-editor .ProseMirror ul,
-.mondview-editor .ProseMirror ol {
+.remstow-editor .ProseMirror ul,
+.remstow-editor .ProseMirror ol {
   margin: 0.75em 0;
   padding-left: 1.5em;
 }
-.mondview-editor .ProseMirror ul {
+.remstow-editor .ProseMirror ul {
   list-style: disc;
 }
-.mondview-editor .ProseMirror ol {
+.remstow-editor .ProseMirror ol {
   list-style: decimal;
 }
-.mondview-editor .ProseMirror li {
+.remstow-editor .ProseMirror li {
   margin: 0.25em 0;
 }
-.mondview-editor .ProseMirror li > p {
+.remstow-editor .ProseMirror li > p {
   margin: 0;
 }
 /* Task-list items (GFM checkboxes). The box is contenteditable=false; a view
  * plugin toggles the `checked` attr on click. */
-.mondview-editor .ProseMirror li.mv-task {
+.remstow-editor .ProseMirror li.mv-task {
   list-style: none;
   display: flex;
   align-items: baseline;
   gap: 0.5em;
   margin-left: -1.25em;
 }
-.mondview-editor .ProseMirror li.mv-task .mv-task-box {
+.remstow-editor .ProseMirror li.mv-task .mv-task-box {
   flex: none;
   width: 0.95em;
   height: 0.95em;
@@ -171,11 +171,11 @@ a:hover {
   position: relative;
   top: 0.1em;
 }
-.mondview-editor .ProseMirror li.mv-task[data-checked="true"] .mv-task-box {
+.remstow-editor .ProseMirror li.mv-task[data-checked="true"] .mv-task-box {
   background: var(--color-accent);
   border-color: var(--color-accent);
 }
-.mondview-editor .ProseMirror li.mv-task[data-checked="true"] .mv-task-box::after {
+.remstow-editor .ProseMirror li.mv-task[data-checked="true"] .mv-task-box::after {
   content: "";
   position: absolute;
   left: 0.3em;
@@ -186,29 +186,29 @@ a:hover {
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(45deg);
 }
-.mondview-editor .ProseMirror li.mv-task[data-checked="true"] .mv-task-body {
+.remstow-editor .ProseMirror li.mv-task[data-checked="true"] .mv-task-body {
   color: var(--color-text-secondary);
   text-decoration: line-through;
 }
-.mondview-editor .ProseMirror li.mv-task .mv-task-body {
+.remstow-editor .ProseMirror li.mv-task .mv-task-body {
   min-width: 0;
 }
 /* Highlight mark — a soft tint rather than the browser-default yellow. */
-.mondview-editor .ProseMirror mark {
+.remstow-editor .ProseMirror mark {
   background: var(--color-accent-soft);
   color: inherit;
   border-radius: var(--radius-sm);
   padding: 0 0.15em;
 }
 /* Math and footnotes render as raw markup (minimal, not typeset). */
-.mondview-editor .ProseMirror .mv-math-inline,
-.mondview-editor .ProseMirror .mv-footnote-ref {
+.remstow-editor .ProseMirror .mv-math-inline,
+.remstow-editor .ProseMirror .mv-footnote-ref {
   font-family: var(--font-mono);
   font-size: var(--type-code);
   color: var(--color-text-secondary);
 }
-.mondview-editor .ProseMirror .mv-math-block,
-.mondview-editor .ProseMirror .mv-footnote-def {
+.remstow-editor .ProseMirror .mv-math-block,
+.remstow-editor .ProseMirror .mv-footnote-def {
   font-family: var(--font-mono);
   font-size: var(--type-code);
   white-space: pre-wrap;
@@ -219,12 +219,12 @@ a:hover {
   margin: 1em 0;
 }
 /* Wikilinks render link-like; embeds stay raw (not resolved/previewed). */
-.mondview-editor .ProseMirror .mv-wikilink {
+.remstow-editor .ProseMirror .mv-wikilink {
   color: var(--color-accent);
   border-bottom: 1px solid var(--color-accent-soft);
   cursor: default;
 }
-.mondview-editor .ProseMirror .mv-embed {
+.remstow-editor .ProseMirror .mv-embed {
   font-family: var(--font-mono);
   font-size: var(--type-code);
   color: var(--color-text-secondary);
@@ -232,75 +232,75 @@ a:hover {
 /* Callout blocks. A thin left border + low-alpha tint in the type colour; the
  * body stays in the document font so a callout reads as prose, not loud chrome.
  * Type maps to a semantic group; an unknown type falls back to neutral. */
-.mondview-editor .ProseMirror .mv-callout {
+.remstow-editor .ProseMirror .mv-callout {
   margin: 1em 0;
   padding: 11px 14px;
   border-radius: var(--radius-md);
   border-left: 2px solid var(--hairline-1);
   background: var(--color-surface-2);
 }
-.mondview-editor .ProseMirror .mv-callout__h {
+.remstow-editor .ProseMirror .mv-callout__h {
   font-family: var(--font-sans);
   font-size: 12.5px;
   font-weight: 500;
   margin-bottom: 5px;
   color: var(--color-text-secondary);
 }
-.mondview-editor .ProseMirror .mv-callout[data-fold="+"] .mv-callout__h::after,
-.mondview-editor .ProseMirror .mv-callout[data-fold="-"] .mv-callout__h::after {
+.remstow-editor .ProseMirror .mv-callout[data-fold="+"] .mv-callout__h::after,
+.remstow-editor .ProseMirror .mv-callout[data-fold="-"] .mv-callout__h::after {
   content: "›";
   margin-left: 6px;
   color: var(--color-text-tertiary);
 }
-.mondview-editor .ProseMirror .mv-callout__b > :first-child {
+.remstow-editor .ProseMirror .mv-callout__b > :first-child {
   margin-top: 0;
 }
-.mondview-editor .ProseMirror .mv-callout__b > :last-child {
+.remstow-editor .ProseMirror .mv-callout__b > :last-child {
   margin-bottom: 0;
 }
-.mondview-editor .ProseMirror .mv-callout--note {
+.remstow-editor .ProseMirror .mv-callout--note {
   border-left-color: var(--color-accent);
   background: var(--color-accent-soft);
 }
-.mondview-editor .ProseMirror .mv-callout--note .mv-callout__h {
+.remstow-editor .ProseMirror .mv-callout--note .mv-callout__h {
   color: var(--color-accent);
 }
-.mondview-editor .ProseMirror .mv-callout--success {
+.remstow-editor .ProseMirror .mv-callout--success {
   border-left-color: var(--color-success);
   background: var(--color-success-soft);
 }
-.mondview-editor .ProseMirror .mv-callout--success .mv-callout__h {
+.remstow-editor .ProseMirror .mv-callout--success .mv-callout__h {
   color: var(--color-success);
 }
-.mondview-editor .ProseMirror .mv-callout--warning {
+.remstow-editor .ProseMirror .mv-callout--warning {
   border-left-color: var(--color-warning);
   background: var(--color-warning-soft);
 }
-.mondview-editor .ProseMirror .mv-callout--warning .mv-callout__h {
+.remstow-editor .ProseMirror .mv-callout--warning .mv-callout__h {
   color: var(--color-warning);
 }
-.mondview-editor .ProseMirror .mv-callout--danger {
+.remstow-editor .ProseMirror .mv-callout--danger {
   border-left-color: var(--color-danger);
   background: var(--color-danger-soft);
 }
-.mondview-editor .ProseMirror .mv-callout--danger .mv-callout__h {
+.remstow-editor .ProseMirror .mv-callout--danger .mv-callout__h {
   color: var(--color-danger);
 }
-.mondview-editor .ProseMirror blockquote {
+.remstow-editor .ProseMirror blockquote {
   margin: 1em 0;
   padding-left: 1em;
   border-left: 2px solid var(--color-accent-soft);
   color: var(--color-text-secondary);
   font-style: italic;
 }
-.mondview-editor .ProseMirror code {
+.remstow-editor .ProseMirror code {
   font-family: var(--font-mono);
   font-size: var(--type-code);
   background: var(--color-surface-2);
   padding: 0.1em 0.35em;
   border-radius: var(--radius-sm);
 }
-.mondview-editor .ProseMirror pre {
+.remstow-editor .ProseMirror pre {
   font-family: var(--font-mono);
   font-size: var(--type-code);
   line-height: 1.5;
@@ -310,12 +310,12 @@ a:hover {
   overflow-x: auto;
   margin: 1em 0;
 }
-.mondview-editor .ProseMirror pre code {
+.remstow-editor .ProseMirror pre code {
   background: none;
   padding: 0;
   border-radius: 0;
 }
-.mondview-editor .ProseMirror hr {
+.remstow-editor .ProseMirror hr {
   border: none;
   border-top: 1px solid var(--hairline-2);
   margin: 1.75em 0;

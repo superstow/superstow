@@ -9,7 +9,7 @@ import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
  * drives the create calls and resolves frontmatter wikilinks to ids.
  *
  * Two-tier frontmatter: scalar and string-list values map straight onto the
- * mondview frontmatter (modeled fields get schema treatment downstream, the
+ * remstow frontmatter (modeled fields get schema treatment downstream, the
  * rest are preserved as-is). Values the wire shape can't hold (nested objects,
  * mixed-type lists) are preserved verbatim as JSON under the reserved
  * `_import_raw` key and re-expanded on export, so nothing is dropped.
@@ -54,7 +54,7 @@ export type PendingRef = {
 };
 
 export type PlannedNote = {
-  /** mondview note path (folders preserved, trailing `.md` stripped). */
+  /** remstow note path (folders preserved, trailing `.md` stripped). */
   readonly path: string;
   readonly type: string;
   /** Frontmatter with `type` set; ref fields with wikilinks are deferred. */
@@ -112,7 +112,7 @@ function mapValue(value: unknown): { value: FrontmatterValue } | { complex: unkn
   return { complex: value };
 }
 
-/** Map a vault file path to a mondview note path (strip a trailing `.md`). */
+/** Map a vault file path to a remstow note path (strip a trailing `.md`). */
 function toNotePath(filePath: string): string | null {
   const trimmed = filePath.replace(/^\/+/, "").replace(/\/+$/, "");
   const path = trimmed.replace(/\.(md|markdown)$/i, "");

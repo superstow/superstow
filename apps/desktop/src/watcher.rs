@@ -1,7 +1,7 @@
 //! A live watcher over the notes directory.
 //!
 //! Files-first made the notes the user's: other apps write to them while
-//! mondview is open, and until now those writes were only noticed on unlock or
+//! remstow is open, and until now those writes were only noticed on unlock or
 //! an explicit rescan — long enough that the explorer could show a stale world
 //! next to an editor that was already up to date. This module watches the tree
 //! and reconciles the index when it settles.
@@ -10,10 +10,10 @@
 //!
 //! - **Debounced.** Editors and sync tools write in bursts; every burst is one
 //!   reconcile after a quiet period, not one per event.
-//! - **Filtered.** Only markdown and directory events matter. Mondview's own
-//!   scratch files (`.tmp` atomics) and the `.mondview` sidecar are ignored —
+//! - **Filtered.** Only markdown and directory events matter. Remstow's own
+//!   scratch files (`.tmp` atomics) and the `.remstow` sidecar are ignored —
 //!   the watcher must never react to the trash moving.
-//! - **Self-neutral.** Mondview's own writes update the index a moment after
+//! - **Self-neutral.** Remstow's own writes update the index a moment after
 //!   the file, so a debounced reconcile that runs after the burst finds file
 //!   and index already agreeing and counts everything as known. The quiet
 //!   period is longer than a normal commit for exactly that reason.
@@ -38,16 +38,16 @@ const MIN_INTERVAL: Duration = Duration::from_secs(2);
 /// Spawn the watcher thread. Non-fatal on failure: a watcher that cannot start
 /// (watch limits, exotic filesystems) costs the user the live updates, not the
 /// vault — the unlock and manual rescan paths still reconcile.
-pub fn spawn(engine: mondview_engine::Engine, vault_dir: PathBuf, notes_root: PathBuf) {
+pub fn spawn(engine: remstow_engine::Engine, vault_dir: PathBuf, notes_root: PathBuf) {
     let result = std::thread::Builder::new()
         .name("notes-watcher".into())
         .spawn(move || watch_loop(engine, vault_dir, notes_root));
     if let Err(e) = result {
-        eprintln!("[mondview] the notes watcher could not start: {e}");
+        eprintln!("[remstow] the notes watcher could not start: {e}");
     }
 }
 
-fn watch_loop(engine: mondview_engine::Engine, vault_dir: PathBuf, notes_root: PathBuf) {
+fn watch_loop(engine: remstow_engine::Engine, vault_dir: PathBuf, notes_root: PathBuf) {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut watcher =
         match notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
@@ -61,12 +61,12 @@ fn watch_loop(engine: mondview_engine::Engine, vault_dir: PathBuf, notes_root: P
         }) {
             Ok(w) => w,
             Err(e) => {
-                eprintln!("[mondview] the notes watcher is unavailable: {e}");
+                eprintln!("[remstow] the notes watcher is unavailable: {e}");
                 return;
             }
         };
     if let Err(e) = watcher.watch(&notes_root, RecursiveMode::Recursive) {
-        eprintln!("[mondview] could not watch {}: {e}", notes_root.display());
+        eprintln!("[remstow] could not watch {}: {e}", notes_root.display());
         return;
     }
 
@@ -100,7 +100,7 @@ fn drain_until_quiet(rx: &Receiver<()>) -> usize {
     drained
 }
 
-fn reconcile_quietly(engine: &mondview_engine::Engine, vault_dir: &Path, notes_root: &Path) {
+fn reconcile_quietly(engine: &remstow_engine::Engine, vault_dir: &Path, notes_root: &Path) {
     // Re-read per reconcile: on a first run the account may not exist yet, and
     // the watcher must survive that quietly.
     let Some(account_id) = crate::identity::stored_account_id(vault_dir) else {
@@ -111,13 +111,13 @@ fn reconcile_quietly(engine: &mondview_engine::Engine, vault_dir: &Path, notes_r
         notes_root,
         &account_id,
     )) {
-        eprintln!("[mondview] could not reconcile the notes: {e:?}");
+        eprintln!("[remstow] could not reconcile the notes: {e:?}");
     }
 }
 
 /// Whether an event is one the index could care about: a markdown file or a
 /// directory (create/remove/rename of a folder changes many notes at once).
-/// Mondview's own scratch (`.tmp` atomics) and the `.mondview` sidecar are
+/// Remstow's own scratch (`.tmp` atomics) and the `.remstow` sidecar are
 /// noise the watcher must ignore — the trash moving is not a vault change.
 fn event_wants_reconcile(event: &notify::Event) -> bool {
     use notify::event::EventKind;
@@ -168,7 +168,7 @@ mod tests {
     fn sidecars_and_scratch_files_are_noise() {
         use notify::event::{CreateKind, EventKind};
         // The trash moving is not a vault change.
-        let mut trash = event_with(&["vault/.mondview/trash/123/a.md"]);
+        let mut trash = event_with(&["vault/.remstow/trash/123/a.md"]);
         trash.kind = EventKind::Create(CreateKind::File);
         assert!(!event_wants_reconcile(&trash));
 

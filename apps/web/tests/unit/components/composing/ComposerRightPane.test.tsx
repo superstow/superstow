@@ -8,7 +8,7 @@ function setup(overrides: Partial<Parameters<typeof ComposerRightPane>[0]> = {})
     wrapperFormat: "xml" as const,
     contextWindow: 200000,
     tokenBudgetWarnAt: 80,
-    tags: ["mondview", "adr"],
+    tags: ["remstow", "spec"],
     onWrapperFormatChange: vi.fn(),
     onTargetModelChange: vi.fn(),
     onContextWindowChange: vi.fn(),
@@ -37,7 +37,7 @@ describe("ComposerRightPane", () => {
     );
     expect((screen.getByTestId("composer-field-warn-at") as HTMLInputElement).value).toBe("80");
     expect((screen.getByTestId("composer-field-tags") as HTMLInputElement).value).toBe(
-      "mondview, adr",
+      "remstow, spec",
     );
   });
 

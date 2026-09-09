@@ -34,6 +34,6 @@ export async function bootDesktopVault(): Promise<void> {
     }
   } catch (err) {
     // Deliberately swallowed: see the note above.
-    console.error("[mondview] could not resolve the vault at boot", err);
+    console.error("[remstow] could not resolve the vault at boot", err);
   }
 }

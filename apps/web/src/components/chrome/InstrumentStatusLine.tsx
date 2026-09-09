@@ -26,7 +26,7 @@ type Props = {
  */
 export function InstrumentStatusLine(props: Props) {
   const navItem =
-    "inline-flex items-center gap-2 py-[7px] px-[10px] rounded-sm bg-transparent border-none font-sans text-[12.5px] cursor-pointer transition-colors duration-fast ease-mondview hover:bg-[rgba(255,255,255,0.04)] hover:text-fg focus-ring";
+    "inline-flex items-center gap-2 py-[7px] px-[10px] rounded-sm bg-transparent border-none font-sans text-[12.5px] cursor-pointer transition-colors duration-fast ease-remstow hover:bg-[rgba(255,255,255,0.04)] hover:text-fg focus-ring";
 
   return (
     <div class="mt-auto">
