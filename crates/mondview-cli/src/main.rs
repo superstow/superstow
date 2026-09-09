@@ -92,6 +92,18 @@ enum RelayAction {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Load .env if present; silently ignored if the file doesn't exist.
     dotenvy::dotenv().ok();
+    // The relay's identity edges are exactly where an integration fails
+    // invisibly: a connector's probe never reaches the database and no row
+    // ever appears. Log through tracing so RUST_LOG controls the noise, and
+    // default to info — the edges log refusals at warn and successes at
+    // info, which is one line per OAuth interaction.
+    use tracing_subscriber::EnvFilter;
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .with_target(false)
+        .init();
     let cli = Cli::parse();
     let database_url =
         env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://./data/mondview.db".to_string());

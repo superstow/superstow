@@ -30,3 +30,5 @@ tokio = { version = "1", features = ["full"] }
 zeroize = "1"
 tower-http = { version = "0.6", features = ["fs"] }
 sqlx = { version = "0.8", features = ["sqlite", "runtime-tokio"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

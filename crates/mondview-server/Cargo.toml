@@ -40,6 +40,7 @@ mondview-embeddings = { version = "0.0.0", path = "../mondview-embeddings" }
 mondview-engine = { version = "0.0.0", path = "../mondview-engine" }
 mondview-mcp = { version = "0.0.0", path = "../mondview-mcp" }
 mondview-sync = { version = "0.0.0", path = "../mondview-sync" }
+tracing = "0.1.44"
 
 [dev-dependencies]
 sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }

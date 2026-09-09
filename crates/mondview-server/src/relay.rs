@@ -200,7 +200,13 @@ async fn relay_mcp(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    let method = body
+        .get("method")
+        .and_then(|v| v.as_str())
+        .unwrap_or("(none)")
+        .to_string();
     if !relay.config.oauth_configured() {
+        tracing::warn!(door = "oauth", method = %method, "503: oauth not configured");
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "OAuth is not configured on this relay",
@@ -209,6 +215,7 @@ async fn relay_mcp(
     }
 
     let Some(token) = bearer(&headers) else {
+        tracing::info!(door = "oauth", method = %method, "401: no credential");
         return unauthorized_oauth(&relay, false);
     };
     match resolve_oauth_agent(&relay, token).await {
@@ -242,11 +249,22 @@ async fn relay_mcp_bearer(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    let method = body
+        .get("method")
+        .and_then(|v| v.as_str())
+        .unwrap_or("(none)")
+        .to_string();
     match bearer(&headers) {
-        None => unauthorized_bare(),
+        None => {
+            tracing::info!(door = "bearer", method = %method, "401: no credential");
+            unauthorized_bare()
+        }
         Some(token) => match resolve_pairing_agent(&relay, token).await {
             Some((handle, auth)) => mondview_mcp::handle_with_auth(&handle.mcp, auth, body).await,
-            None => unauthorized_bare(),
+            None => {
+                tracing::info!(door = "bearer", method = %method, "401: credential not resolved");
+                unauthorized_bare()
+            }
         },
     }
 }

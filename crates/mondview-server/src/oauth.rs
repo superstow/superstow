@@ -204,6 +204,8 @@ pub async fn register(
         );
     }
 
+    tracing::info!(client = %client_id, redirect = ?req.redirect_uris.first(),
+        "dcr: client registered");
     let issued_at = now_unix();
     Json(serde_json::json!({
         "client_id": client_id,
@@ -316,10 +318,12 @@ pub async fn authorize(
         );
     };
     let Some(client) = client else {
+        tracing::warn!(client = %client_id, "authorize refused: unknown client");
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request", "unknown client");
     };
     let registered: Vec<String> = serde_json::from_str(&client.redirect_uris).unwrap_or_default();
     let Some(redirect_uri) = q.redirect_uri.as_deref() else {
+        tracing::warn!(client = %client_id, "authorize refused: no redirect_uri");
         return oauth_error(
             StatusCode::BAD_REQUEST,
             "invalid_request",
@@ -327,6 +331,8 @@ pub async fn authorize(
         );
     };
     if !registered.iter().any(|r| r == redirect_uri) {
+        tracing::warn!(client = %client_id, redirect = %redirect_uri,
+            registered = ?registered, "authorize refused: redirect_uri mismatch");
         return oauth_error(
             StatusCode::BAD_REQUEST,
             "invalid_request",
@@ -346,6 +352,8 @@ pub async fn authorize(
     };
 
     if q.response_type.as_deref() != Some("code") {
+        tracing::warn!(client = %client_id, redirect = %redirect_uri,
+            response_type = ?q.response_type, "authorize refused: unsupported_response_type");
         return redirect_with("unsupported_response_type");
     }
     // PKCE S256 is mandatory: every registered client is public, so a code
@@ -353,6 +361,8 @@ pub async fn authorize(
     if q.code_challenge_method.as_deref() != Some("S256")
         || q.code_challenge.as_deref().is_none_or(|c| c.is_empty())
     {
+        tracing::warn!(client = %client_id, redirect = %redirect_uri,
+            method = ?q.code_challenge_method, "authorize refused: missing or plain pkce");
         return redirect_with("invalid_request");
     }
     // RFC 8707: an explicitly requested resource that is not this relay's
@@ -361,6 +371,8 @@ pub async fn authorize(
         .as_deref()
         .is_some_and(|r| r != relay.config.resource())
     {
+        tracing::warn!(client = %client_id, resource = ?q.resource,
+            expected = %relay.config.resource(), "authorize refused: invalid_target");
         return redirect_with("invalid_target");
     }
 
@@ -386,6 +398,8 @@ pub async fn authorize(
         urlencoding(&format!("{}/api/oauth/callback", relay.config.issuer())),
         urlencoding(&pending.state),
     );
+    tracing::info!(client = %client_id, redirect = %redirect_uri,
+        resource = ?q.resource, "authorize accepted; redirecting to github");
     redirect(location)
 }
 
@@ -443,6 +457,7 @@ pub async fn callback(
         );
     }
     let Some(state) = q.state.as_deref() else {
+        tracing::warn!("callback refused: no state");
         return oauth_error(
             StatusCode::BAD_REQUEST,
             "invalid_request",
@@ -457,12 +472,15 @@ pub async fn callback(
         .ok()
         .flatten()
     else {
+        tracing::warn!(client = ?q.state.as_deref().map(|s| s.len()), "callback refused: unknown, expired, or used state");
         return oauth_error(
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "unknown, expired, or already-used authorization",
         );
     };
+    tracing::info!(client = %pending.client_id, redirect = %pending.redirect_uri,
+        "callback: state accepted; github code present = {}", q.code.is_some());
     let redirect_with = |error: &str| {
         let mut location = url::Url::parse(&pending.redirect_uri).expect("registered redirect");
         {
@@ -502,6 +520,7 @@ pub async fn callback(
         Err(_) => return redirect_with("server_error"),
     };
     let Some(github_token) = token.access_token else {
+        tracing::warn!("callback: github did not return an access token");
         return redirect_with("access_denied");
     };
 
@@ -555,6 +574,7 @@ pub async fn callback(
                 &now,
             )
             .await;
+            tracing::info!(client = %pending.client_id, subject = %subject, "callback: relay code minted; redirecting to client");
             let mut location = url::Url::parse(&pending.redirect_uri).expect("registered redirect");
             {
                 let mut pairs = location.query_pairs_mut();
@@ -567,6 +587,7 @@ pub async fn callback(
         }
         Ok(None) => {
             eprintln!("oauth: GitHub subject {subject} is not allowlisted; refusing");
+            tracing::warn!(subject = %subject, client = %pending.client_id, "callback refused: subject not allowlisted");
             redirect_with("access_denied")
         }
         Err(e) => {
@@ -669,6 +690,7 @@ pub async fn token(
             }
         };
     let Some(row) = redeemed else {
+        tracing::warn!(client = ?client_id, "token refused: unknown, expired, or already-used code");
         return oauth_error(
             StatusCode::BAD_REQUEST,
             "invalid_grant",
@@ -676,6 +698,7 @@ pub async fn token(
         );
     };
     if row.client_id != client_id || row.redirect_uri != redirect_uri {
+        tracing::warn!(client = %client_id, expected = %row.client_id, "token refused: client or redirect mismatch");
         return oauth_error(
             StatusCode::BAD_REQUEST,
             "invalid_grant",
@@ -683,6 +706,7 @@ pub async fn token(
         );
     }
     if row.code_challenge_method != "S256" || pkce_s256(verifier) != row.code_challenge {
+        tracing::warn!(client = %client_id, "token refused: pkce verification failed");
         return oauth_error(
             StatusCode::BAD_REQUEST,
             "invalid_grant",
@@ -692,7 +716,7 @@ pub async fn token(
 
     let now_unix = now_unix();
     let claims = AgentTokenClaims {
-        sub: row.subject,
+        sub: row.subject.clone(),
         iss: relay.config.issuer(),
         aud: relay.config.resource(),
         iat: now_unix,
@@ -714,6 +738,7 @@ pub async fn token(
         }
     };
     let _ = mondview_db::control::touch_oauth_client(relay.map.control(), client_id, &now).await;
+    tracing::info!(client = %client_id, subject = %row.subject, "token issued");
 
     Json(serde_json::json!({
         "access_token": token,
