@@ -151,7 +151,7 @@ export function RelayCard() {
                 id="relay-url"
                 value={url()}
                 onInput={(e) => setUrl((e.currentTarget as HTMLInputElement).value)}
-                placeholder="https://relay.dparksy.com"
+                placeholder="https://mcp.remstow.com"
               />
               <label for="relay-credential" class="eyebrow-label">
                 Provision credential
