@@ -20,14 +20,17 @@
 //! against that account's engine and no other. Unknown pairing, unknown
 //! account, missing file, revoked or expired row: the same refusal.
 
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::extract::{Extension, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, MethodFilter};
+use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::stream;
 use serde_json::Value;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
@@ -80,11 +83,8 @@ pub fn build_relay_router(state: RelayState) -> Router {
 
     Router::new()
         .route("/api/v1/health", get(health))
-        .route("/mcp", post(relay_mcp).on(MethodFilter::GET, oauth_probe))
-        .route(
-            "/bearer/mcp",
-            post(relay_mcp_bearer).on(MethodFilter::GET, bearer_probe),
-        )
+        .route("/mcp", post(relay_mcp).get(oauth_get))
+        .route("/bearer/mcp", post(relay_mcp_bearer).get(bearer_get))
         .route("/api/v1/relay/provision", post(crate::provision::provision))
         .nest("/api/v1/relay", revoke)
         .route(
@@ -281,6 +281,7 @@ async fn relay_mcp(
     };
     match resolve_oauth_agent(&relay, token).await {
         AgentResolution::Authenticated(handle, auth) => {
+            tracing::info!(door = "oauth", method = %method, pairing = %auth.pairing_id(), "serving");
             remstow_mcp::handle_with_auth(&handle.mcp, auth, body).await
         }
         // Authenticated but unservable is not an auth failure: the token and
@@ -288,6 +289,7 @@ async fn relay_mcp(
         // re-auth loop that fixes nothing. The JSON-RPC error is what the
         // agent can read out and relay to its user.
         AgentResolution::NoPairing(message) => {
+            tracing::info!(door = "oauth", method = %method, "no pairing");
             let id = body.get("id").cloned().unwrap_or(Value::Null);
             (
                 StatusCode::OK,
@@ -295,7 +297,10 @@ async fn relay_mcp(
             )
                 .into_response()
         }
-        AgentResolution::Unauthenticated => unauthorized_oauth(&relay, true),
+        AgentResolution::Unauthenticated => {
+            tracing::info!(door = "oauth", method = %method, "401: invalid token");
+            unauthorized_oauth(&relay, true)
+        }
     }
 }
 
@@ -321,9 +326,17 @@ async fn relay_mcp_bearer(
             unauthorized_bare()
         }
         Some(token) => match resolve_pairing_agent(&relay, token).await {
-            Some((handle, auth)) => remstow_mcp::handle_with_auth(&handle.mcp, auth, body).await,
+            Some((handle, auth)) => {
+                tracing::info!(door = "bearer", method = %method, pairing = %auth.pairing_id(), "serving");
+                remstow_mcp::handle_with_auth(&handle.mcp, auth, body).await
+            }
             None => {
-                tracing::info!(door = "bearer", method = %method, "401: credential not resolved");
+                tracing::info!(
+                    door = "bearer",
+                    method = %method,
+                    kind = token_kind(token),
+                    "401: credential not resolved"
+                );
                 unauthorized_bare()
             }
         },
@@ -359,21 +372,74 @@ fn unauthorized_bare() -> Response {
         .into_response()
 }
 
-/// Anything but a proper POST to the OAuth door. A client probing the
-/// endpoint — a GET before it commits to the flow, whatever its discovery
-/// actually sends — must still meet the 401-with-metadata the MCP auth spec
-/// promises. Answering axum's bare 405 taught probe-first clients there is
-/// no OAuth here at all: no popup, a phantom "connected", an empty tool
-/// list. The door is the door whatever the method.
-async fn oauth_probe(State(relay): State<RelayState>) -> Response {
-    unauthorized_oauth(&relay, false)
+/// Streamable HTTP GET. Unauthenticated probes still 401 so discovery
+/// starts. A valid credential must **not** 401: that is how a client that
+/// completed OAuth ends up "connected" with an empty tool list — it GETs
+/// to open the SSE channel, we ignored the token, and it never POSTed
+/// `tools/list`. We do not send events, but the stream has to stay open.
+async fn oauth_get(State(relay): State<RelayState>, headers: HeaderMap) -> Response {
+    match bearer(&headers) {
+        None => {
+            tracing::info!(door = "oauth", method = "GET", "401: no credential");
+            unauthorized_oauth(&relay, false)
+        }
+        Some(token) => match resolve_oauth_agent(&relay, token).await {
+            AgentResolution::Authenticated(_, auth) => {
+                tracing::info!(door = "oauth", method = "GET", pairing = %auth.pairing_id(), "sse");
+                mcp_sse()
+            }
+            AgentResolution::NoPairing(_) => {
+                tracing::info!(door = "oauth", method = "GET", "sse (no pairing)");
+                mcp_sse()
+            }
+            AgentResolution::Unauthenticated => {
+                tracing::info!(door = "oauth", method = "GET", "401: invalid token");
+                unauthorized_oauth(&relay, true)
+            }
+        },
+    }
 }
 
-/// The same for the pairing door: the bare 401 that says "a bearer goes
-/// here" without tripping OAuth auto-detection, whatever method the probe
-/// used.
-async fn bearer_probe() -> Response {
-    unauthorized_bare()
+async fn bearer_get(State(relay): State<RelayState>, headers: HeaderMap) -> Response {
+    match bearer(&headers) {
+        None => {
+            tracing::info!(door = "bearer", method = "GET", "401: no credential");
+            unauthorized_bare()
+        }
+        Some(token) => match resolve_pairing_agent(&relay, token).await {
+            Some((_, auth)) => {
+                tracing::info!(door = "bearer", method = "GET", pairing = %auth.pairing_id(), "sse");
+                mcp_sse()
+            }
+            None => {
+                tracing::info!(
+                    door = "bearer",
+                    method = "GET",
+                    kind = token_kind(token),
+                    "401: credential not resolved"
+                );
+                unauthorized_bare()
+            }
+        },
+    }
+}
+
+fn mcp_sse() -> Response {
+    Sse::new(stream::pending::<Result<Event, Infallible>>())
+        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(15)))
+        .into_response()
+}
+
+/// Pairing tokens are `pair_….secret` (one dot). Relay JWTs have two.
+/// Anything else is a pasted GitHub PAT or a mangled header.
+fn token_kind(token: &str) -> &'static str {
+    if token.starts_with("pair_") {
+        "pairing"
+    } else if token.matches('.').count() == 2 {
+        "jwt"
+    } else {
+        "other"
+    }
 }
 
 /// What the OAuth edge decided about one request.

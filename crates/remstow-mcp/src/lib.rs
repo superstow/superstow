@@ -237,8 +237,12 @@ fn jrpc_rate_limited(id: &Value) -> Value {
 
 /// The `initialize` result, shared by the HTTP and stdio transports.
 fn initialize_result() -> Value {
+    initialize_result_with("2025-11-25")
+}
+
+fn initialize_result_with(protocol_version: &str) -> Value {
     json!({
-        "protocolVersion": "2025-11-25",
+        "protocolVersion": protocol_version,
         "capabilities": {"tools": {}},
         "serverInfo": {
             "name": "remstow-mcp",
@@ -345,6 +349,10 @@ impl AuthContext {
             content_key,
             rate_limit_per_minute,
         }
+    }
+
+    pub fn pairing_id(&self) -> &str {
+        &self.pairing_id
     }
 }
 
@@ -567,12 +575,22 @@ pub async fn handle_with_auth(
     let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
     let params = body.get("params").cloned().unwrap_or(json!({}));
 
+    if method.starts_with("notifications/") {
+        return StatusCode::ACCEPTED.into_response();
+    }
+
     let response = match method {
         // Identity-independent methods, served the same way the shared
         // router serves them unauthenticated: capabilities and liveness
         // touch no tenant state, so an authenticated client that
         // re-initializes or pings is answered rather than refused.
-        "initialize" => jrpc_ok(&id, initialize_result()),
+        "initialize" => {
+            let version = params
+                .get("protocolVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or("2025-11-25");
+            jrpc_ok(&id, initialize_result_with(version))
+        }
         "ping" => jrpc_ok(&id, json!({})),
         "tools/list" | "tools/call" => {
             if !state

@@ -755,6 +755,58 @@ async fn a_get_probe_meets_the_doors_auth_signal() {
     );
 }
 
+/// Streamable HTTP opens the SSE channel with GET after OAuth. Ignoring the
+/// token on that GET 401s a connected client and it never POSTs tools/list —
+/// phantom "connected", empty catalogue.
+#[tokio::test]
+async fn an_authenticated_get_opens_the_sse_channel() {
+    let h = harness().await;
+    let res = send_raw_with(
+        &h.app,
+        "GET",
+        "/mcp",
+        &[("authorization", &format!("Bearer {}", h.agent_token_a))],
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK, "must not 401 a valid token");
+    let ct = res.headers()[header::CONTENT_TYPE].to_str().unwrap();
+    assert!(
+        ct.starts_with("text/event-stream"),
+        "unexpected content-type: {ct}"
+    );
+
+    let res = send_raw_with(
+        &h.app,
+        "GET",
+        "/bearer/mcp",
+        &[("authorization", &format!("Bearer {}", h.token_a))],
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let ct = res.headers()[header::CONTENT_TYPE].to_str().unwrap();
+    assert!(ct.starts_with("text/event-stream"), "{ct}");
+}
+
+/// MCP notifications have no id and must not get a JSON-RPC error. A
+/// `method not found` on `notifications/initialized` is how a client
+/// finishes OAuth, then drops the session before tools/list.
+#[tokio::test]
+async fn notifications_are_accepted_without_a_jsonrpc_error() {
+    let h = harness().await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        })),
+        Some(&h.agent_token_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+}
+
 /// The initialize probe is the one that matters: a client that sends an
 /// unauthenticated initialize and gets a 200 reads "open server" and never
 /// starts discovery -- a phantom connection with no tools and no popup. The
