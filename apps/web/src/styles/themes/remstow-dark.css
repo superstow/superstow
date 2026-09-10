@@ -3,8 +3,9 @@
  * Family: remstow (the project's native palette)
  * Mode:   dark — the canonical mode for v1.
  *
- * Achromatic instrument palette. Emphasis comes from weight, size, space,
- * and hairlines, never from a tint. The flat tokens below (--base, --skin,
+ * Instrument palette on the brand slate. Emphasis comes from weight, size,
+ * space, and hairlines, never from a tint: text and hairlines stay
+ * achromatic, surfaces carry the single blue-black hue of the brand canvas. The flat tokens below (--base, --skin,
  * --raised, --t1..--t4, --hair, --warn) are the canonical source of truth;
  * the legacy --color-* role tokens are aliased onto them so existing
  * components keep working while the per-surface specs migrate class names.
@@ -15,10 +16,14 @@
 
 :root,
 [data-theme="remstow-dark"] {
-  /* ── Canonical achromatic palette ──────────────────────────── */
-  --base: #0b0b0c; /* app background, drawers */
-  --skin: #151517; /* editor skin — the canvas the drawers peel from */
-  --raised: #1c1c1f; /* popovers, menus, raised surfaces */
+  /* ── Canonical palette ─────────────────────────────────────── */
+  /* Surfaces sit on the brand slate (the dark concept tile, adopted from
+     brand/concept/): one hue at ~206°, saturating down as surfaces lighten.
+     --base is the app background; --skin and --raised keep the same hue so
+     the elevation ladder reads as depth, not as a different colour. */
+  --base: #121b22; /* app background, drawers — the brand dark canvas */
+  --skin: #1b262f; /* editor skin — the canvas the drawers peel from */
+  --raised: #212e38; /* popovers, menus, raised surfaces */
 
   --t1: #f4f4f5; /* primary text */
   --t2: rgba(255, 255, 255, 0.72); /* secondary text, active labels */

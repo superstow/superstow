@@ -53,7 +53,7 @@ export function AuthFrame(props: {
         class="hidden lg:block w-1/2 shrink-0"
         style={{
           background:
-            "radial-gradient(120% 70% at 52% 4%, rgba(255,255,255,0.07), transparent 52%), linear-gradient(90deg, transparent 30%, rgba(255,255,255,0.04) 50%, transparent 70%), #0b0b0c",
+            "radial-gradient(120% 70% at 52% 4%, rgba(255,255,255,0.07), transparent 52%), linear-gradient(90deg, transparent 30%, rgba(255,255,255,0.04) 50%, transparent 70%), var(--base)",
         }}
         aria-hidden="true"
       />
