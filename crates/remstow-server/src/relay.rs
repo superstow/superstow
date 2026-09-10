@@ -495,6 +495,10 @@ async fn resolve_oauth_agent(relay: &RelayState, token: &str) -> AgentResolution
     for row in candidates {
         // A corrupt wrap is skipped, not fatal: the next pairing serves.
         let Some(material) = unwrap_shared_key(&relay.config, &account, &row) else {
+            tracing::warn!(
+                pairing = %row.pairing_id,
+                "oauth: pairing row exists but shared-key unwrap failed"
+            );
             continue;
         };
         let limit = row
@@ -566,7 +570,16 @@ async fn resolve_pairing_agent(
         return None;
     }
     let account = row.account_id.clone();
-    let material = unwrap_shared_key(&relay.config, &account, &row)?;
+    let material = match unwrap_shared_key(&relay.config, &account, &row) {
+        Some(material) => material,
+        None => {
+            tracing::warn!(
+                pairing = %pairing_id,
+                "bearer: token verified but shared-key unwrap failed"
+            );
+            return None;
+        }
+    };
     let limit = row
         .rate_limit_per_minute
         .filter(|n| *n > 0)
