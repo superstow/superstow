@@ -47,12 +47,11 @@ pub struct RelayConfig {
     /// GitHub API origin for `/user` after the token exchange. Overridable
     /// in tests.
     pub github_api_base: String,
-    /// Hostname served only to clients that cannot complete OAuth (Mistral).
-    /// Empty disables the gate. On this Host, OAuth discovery 404s and a
-    /// 401 is a bare `Bearer`, so the configured pairing token is not
-    /// discarded. Same authentication, hidden discovery — the shape the
-    /// vault MCP already uses on `mistral.dparksy.com`.
-    pub mistral_host: String,
+    /// Hostname for the pairing-bearer door. Empty disables the gate. On
+    /// this Host, OAuth discovery 404s and a 401 is a bare `Bearer`, so a
+    /// configured pairing token is not discarded by a client that probes
+    /// for an authorization server. Same authentication, hidden discovery.
+    pub bearer_host: String,
     pub github_client_id: String,
     pub github_client_secret: String,
     /// HMAC key for relay-issued agent tokens.

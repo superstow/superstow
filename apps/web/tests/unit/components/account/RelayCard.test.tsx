@@ -155,6 +155,9 @@ describe("RelayCard", () => {
     render(() => <RelayCard />);
 
     await waitFor(() => expect(screen.getByText(/connect an agent/i)).toBeInTheDocument());
+    expect(screen.getByText(/supports oauth and a pairing bearer/i)).toBeInTheDocument();
+    expect(screen.getByText(/depending on your client, choose one/i)).toBeInTheDocument();
+    expect(screen.queryByText(/claude|chatgpt|grok|mistral/i)).not.toBeInTheDocument();
     expect(screen.getByDisplayValue("https://relay.example.com/mcp")).toBeInTheDocument();
     expect(screen.getByDisplayValue("https://relay.example.com/bearer/mcp")).toBeInTheDocument();
     const token = screen.getByDisplayValue("pair_00000042.SECRETBASE32") as HTMLInputElement;
@@ -173,5 +176,17 @@ describe("RelayCard", () => {
     expect(copyButtons.length).toBeGreaterThan(0);
     await userEvent.click(copyButtons[0] as HTMLElement);
     expect(written).toContain("https://relay.example.com/mcp");
+  });
+
+  /// A hosted relay's OAuth door is on mcp.; the pairing-bearer door is the
+  /// sibling bearer. host so OAuth discovery is not visible on the same origin.
+  it("points the bearer door at the sibling hostname when the relay is on mcp.", async () => {
+    connected({ url: "https://mcp.remstow.com" });
+    render(() => <RelayCard />);
+
+    await waitFor(() =>
+      expect(screen.getByDisplayValue("https://mcp.remstow.com/mcp")).toBeInTheDocument(),
+    );
+    expect(screen.getByDisplayValue("https://bearer.remstow.com/bearer/mcp")).toBeInTheDocument();
   });
 });

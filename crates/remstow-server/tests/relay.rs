@@ -62,7 +62,7 @@ fn test_relay_config() -> remstow_server::oauth::RelayConfig {
         github_api_base: "https://api.github.example".into(),
         github_client_id: "Iv1_test".into(),
         github_client_secret: "secret".into(),
-        mistral_host: "mistral.example".into(),
+        bearer_host: "bearer.example".into(),
         jwt_secret: zeroize::Zeroizing::new(vec![0x77u8; 32]),
         at_rest_key: remstow_server::at_rest::derive_at_rest_key("test-at-rest-secret")
             .expect("non-empty secret derives"),
@@ -2254,19 +2254,20 @@ async fn oauth_endpoints_advertise_cors_for_browser_clients() {
     );
 }
 
-/// Mistral probes root OAuth discovery on whatever host it was given. A 200
-/// there makes it drop the pairing bearer. The dedicated host 404s discovery
-/// and strips resource_metadata off the 401 so the bearer survives.
+/// A client that cannot complete OAuth probes root discovery on whatever
+/// host it was given. A 200 there makes it drop the pairing bearer. The
+/// dedicated host 404s discovery and strips resource_metadata off the 401
+/// so the bearer survives.
 #[tokio::test]
-async fn oauth_discovery_is_hidden_on_the_mistral_host() {
+async fn oauth_discovery_is_hidden_on_the_bearer_host() {
     let h = harness().await;
-    let mistral = &[("host", "mistral.example")];
+    let bearer = &[("host", "bearer.example")];
 
     let res = send_raw_with(
         &h.app,
         "GET",
         "/.well-known/oauth-authorization-server",
-        mistral,
+        bearer,
     )
     .await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
@@ -2275,23 +2276,23 @@ async fn oauth_discovery_is_hidden_on_the_mistral_host() {
         &h.app,
         "GET",
         "/.well-known/oauth-protected-resource/mcp",
-        mistral,
+        bearer,
     )
     .await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 
-    let res = send_raw_with(&h.app, "POST", "/api/oauth/register", mistral).await;
+    let res = send_raw_with(&h.app, "POST", "/api/oauth/register", bearer).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 
-    // The public host is unchanged: Claude still finds the AS.
+    // The public host is unchanged: OAuth clients still find the AS.
     let res = send_raw(&h.app, "GET", "/.well-known/oauth-authorization-server").await;
     assert_eq!(res.status(), StatusCode::OK);
 
-    let res = send_raw_with(&h.app, "GET", "/mcp", mistral).await;
+    let res = send_raw_with(&h.app, "GET", "/mcp", bearer).await;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
         res.headers()[header::WWW_AUTHENTICATE].to_str().unwrap(),
         "Bearer",
-        "mistral host 401s must not advertise resource_metadata"
+        "bearer host 401s must not advertise resource_metadata"
     );
 }

@@ -86,9 +86,9 @@ pub struct RelayStatusWire {
     pub last_push_at: Option<String>,
     pub last_pull_at: Option<String>,
     /// The pairing bearer, so the card can put it in front of the user.
-    /// Header-auth agents (Grok, Mistral) need it pasted as
-    /// `Authorization: Bearer <token>` — a token that lives only in a
-    /// connection file no user will ever open is a token nobody can use.
+    /// Header-auth clients need it pasted as `Authorization: Bearer <token>`
+    /// — a token that lives only in a connection file no user will ever
+    /// open is a token nobody can use.
     pub bearer: Option<String>,
     /// The folders the next push would send — the same rules the read tools
     /// resolve, so what the card says and what leaves cannot disagree.

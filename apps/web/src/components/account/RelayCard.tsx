@@ -5,6 +5,32 @@ import { Input } from "@/components/primitives/Input";
 import { transport } from "@/lib/transport";
 import type { RelayStatus } from "@/lib/transport/types";
 
+function trimSlash(url: string): string {
+  return url.replace(/\/+$/, "");
+}
+
+/** The OAuth door lives on the relay URL the desktop provisioned. */
+export function oauthConnectorUrl(relayUrl: string): string {
+  return `${trimSlash(relayUrl)}/mcp`;
+}
+
+/**
+ * The pairing-bearer door. Hosted relays serve it on a sibling
+ * `bearer.` hostname so OAuth discovery is not visible on the same
+ * origin; anything else keeps the provisioned origin.
+ */
+export function bearerConnectorUrl(relayUrl: string): string {
+  try {
+    const parsed = new URL(relayUrl);
+    if (parsed.hostname.startsWith("mcp.")) {
+      parsed.hostname = `bearer.${parsed.hostname.slice("mcp.".length)}`;
+    }
+    return `${parsed.origin}/bearer/mcp`;
+  } catch {
+    return `${trimSlash(relayUrl)}/bearer/mcp`;
+  }
+}
+
 /**
  * Settings → the always-on relay.
  *
@@ -180,19 +206,21 @@ export function RelayCard() {
 
           <div class="flex flex-col gap-3">
             <span class="eyebrow-label">Connect an agent</span>
+            <p class="font-sans text-caption text-fg-secondary">
+              The relay supports OAuth and a pairing bearer. Depending on your client, choose one.
+            </p>
             <div class="flex flex-col gap-1">
               <p class="font-sans text-caption text-fg-secondary">
-                Claude and ChatGPT sign in themselves: add a custom connector with this URL -- in
-                Claude, pick "Required when the server asks".
+                OAuth -- add a custom connector with this URL. The client signs in itself.
               </p>
-              <CopyValue value={`${status()?.url ?? ""}/mcp`} />
+              <CopyValue value={oauthConnectorUrl(status()?.url ?? "")} />
             </div>
             <div class="flex flex-col gap-1">
               <p class="font-sans text-caption text-fg-secondary">
-                Grok and Mistral take this URL plus a header: add a request header named
-                Authorization whose value is Bearer, a space, then the token.
+                Bearer -- this URL plus a request header named Authorization whose value is Bearer,
+                a space, then the token.
               </p>
-              <CopyValue value={`${status()?.url ?? ""}/bearer/mcp`} />
+              <CopyValue value={bearerConnectorUrl(status()?.url ?? "")} />
               <CopyValue value={status()?.bearer ?? ""} masked />
             </div>
             <p class="font-sans text-caption text-fg-tertiary">

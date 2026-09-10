@@ -101,15 +101,15 @@ pub fn build_relay_router(state: RelayState) -> Router {
         .route("/api/oauth/token", post(crate::oauth::token))
         .with_state(state.clone())
         .nest("/api/v1/relay", sync)
-        // Host gate before CORS so a Mistral 404 still carries ACAO; CORS
+        // Host gate before CORS so a bearer-host 404 still carries ACAO; CORS
         // last so browser preflight never hits a 405 from the method filter.
-        .layer(middleware::from_fn_with_state(state, mistral_host_gate))
+        .layer(middleware::from_fn_with_state(state, bearer_host_gate))
         .layer(cors_layer())
 }
 
-/// Browser MCP clients (Claude.ai, Grok web) DCR and redeem tokens from a
-/// page origin. FastMCP answers those with `Access-Control-Allow-Origin: *`;
-/// without it the preflight 405s and the popup never starts.
+/// Browser MCP clients DCR and redeem tokens from a page origin. FastMCP
+/// answers those with `Access-Control-Allow-Origin: *`; without it the
+/// preflight 405s and the popup never starts.
 fn cors_layer() -> CorsLayer {
     CorsLayer::new()
         .allow_origin(AllowOrigin::any())
@@ -124,15 +124,14 @@ fn cors_layer() -> CorsLayer {
         .max_age(std::time::Duration::from_secs(600))
 }
 
-/// On the Mistral-only hostname, hide every trace of OAuth. Mistral's
-/// connector probes root `/.well-known/oauth-authorization-server`; a 200
-/// there makes it discard the configured bearer and never send
-/// `Authorization` again. Claude still needs that document on the public
-/// host, so the split is the Host header — same authentication, hidden
-/// discovery.
-async fn mistral_host_gate(State(relay): State<RelayState>, req: Request, next: Next) -> Response {
-    let mistral = relay.config.mistral_host.trim();
-    if mistral.is_empty() {
+/// On the pairing-bearer hostname, hide every trace of OAuth. Some
+/// connectors probe root `/.well-known/oauth-authorization-server`; a 200
+/// there makes them discard the configured bearer and never send
+/// `Authorization` again. The OAuth host still needs that document, so the
+/// split is the Host header — same authentication, hidden discovery.
+async fn bearer_host_gate(State(relay): State<RelayState>, req: Request, next: Next) -> Response {
+    let bearer_host = relay.config.bearer_host.trim();
+    if bearer_host.is_empty() {
         return next.run(req).await;
     }
     let host = req
@@ -141,7 +140,7 @@ async fn mistral_host_gate(State(relay): State<RelayState>, req: Request, next: 
         .and_then(|v| v.to_str().ok())
         .map(host_without_port)
         .unwrap_or_default();
-    if !host.eq_ignore_ascii_case(mistral) {
+    if !host.eq_ignore_ascii_case(bearer_host) {
         return next.run(req).await;
     }
     let path = req.uri().path();
