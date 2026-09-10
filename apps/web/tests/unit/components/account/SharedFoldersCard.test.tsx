@@ -11,6 +11,10 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SharedFoldersCard } from "@/components/account/SharedFoldersCard";
+import {
+  _resetFolderSettingsStoreForTests,
+  refreshFolderSettings,
+} from "@/lib/folders/settings-store";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
@@ -20,6 +24,7 @@ beforeEach(() => {
   sessionStore.signOut();
   install();
   _resetNotesStoreForTests();
+  _resetFolderSettingsStoreForTests();
   enableNotesOnClient();
   refetchNotes();
 });
@@ -105,5 +110,31 @@ describe("SharedFoldersCard", () => {
       { timeout: 3000 },
     );
     expect(caveat).toBeInTheDocument();
+  });
+
+  /**
+   * The reported bug: unshare in the explorer while the settings page is open
+   * and the card kept showing the folder as shared — each surface fetched the
+   * settings once and only refetched after its OWN writes. The card must
+   * follow a write made anywhere (the module store's bump refetches every
+   * mounted instance), and in both directions.
+   */
+  it("reflects an unshare made outside the card, without its own action", async () => {
+    await transport.folders.settings.setAgentReadable("captures", true);
+    render(() => <SharedFoldersCard />);
+    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    // The explorer's write: the same transport call the sidebar's
+    // "Stop sharing with agents" makes, followed by the store bump.
+    await transport.folders.settings.setAgentReadable("captures", null);
+    refreshFolderSettings();
+
+    await waitFor(() => expect(screen.getByText(/^Nothing is shared\./i)).toBeInTheDocument());
+    // Gone from the shared list — though it reappears (correctly) as an
+    // option in the add-folder select now that it is shareable again.
+    expect(screen.queryByText("captures", { selector: "span" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop sharing" })).not.toBeInTheDocument();
   });
 });

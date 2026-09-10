@@ -7,6 +7,7 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { TrustedFoldersCard } from "@/components/account/TrustedFoldersCard";
+import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
@@ -16,6 +17,7 @@ beforeEach(() => {
   sessionStore.signOut();
   install();
   _resetNotesStoreForTests();
+  _resetFolderSettingsStoreForTests();
   enableNotesOnClient();
   refetchNotes();
 });

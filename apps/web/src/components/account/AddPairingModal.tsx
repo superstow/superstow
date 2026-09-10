@@ -1,7 +1,11 @@
-import { createEffect, createResource, createSignal, Show } from "solid-js";
+import { createEffect, createSignal, onMount, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
+import {
+  createFolderSettingsStore,
+  enableFolderSettingsOnClient,
+} from "@/lib/folders/settings-store";
 import { rulesFrom } from "@/lib/folders/sharing";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { BearerReveal } from "./BearerReveal";
@@ -31,7 +35,8 @@ export function AddPairingModal(props: Props) {
   // much as one who shared a full one, and asking them again because the folder
   // happens to hold no notes would be the interface forgetting what it was
   // told.
-  const [sharingSettings] = createResource(() => transport.folders.settings.list());
+  const sharingSettings = createFolderSettingsStore().resource;
+  onMount(() => enableFolderSettingsOnClient());
   const nothingShared = () => !rulesFrom(sharingSettings.latest ?? []).some((r) => r.agentReadable);
   // Until that answer is in, the next step is unknown, so Continue waits rather
   // than guessing. Guessing either way is worse than a moment's delay: guessing

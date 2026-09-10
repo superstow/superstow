@@ -1,8 +1,13 @@
-import { createMemo, createResource, createSignal, For, Show } from "solid-js";
+import { createMemo, createResource, createSignal, For, onMount, Show } from "solid-js";
 import { ShareFolderDialog } from "@/components/chrome/ShareFolderDialog";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { ModalBody, ModalFooter } from "@/components/primitives/Modal";
+import {
+  createFolderSettingsStore,
+  enableFolderSettingsOnClient,
+  refreshFolderSettings,
+} from "@/lib/folders/settings-store";
 import {
   isAgentReadable,
   needsShareConfirmation,
@@ -41,9 +46,7 @@ type Props = {
  */
 export function PairingSharingStep(props: Props) {
   const store = createNotesStore();
-  const [settings, { refetch: refetchSettings }] = createResource(() =>
-    transport.folders.settings.list(),
-  );
+  const settings = createFolderSettingsStore().resource;
   const [dirs, { refetch: refetchDirs }] = createResource(() => transport.folders.dirs.list());
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -51,6 +54,8 @@ export function PairingSharingStep(props: Props) {
   const [confirm, setConfirm] = createSignal<{ folderPath: string; noteCount: number } | null>(
     null,
   );
+
+  onMount(() => enableFolderSettingsOnClient());
 
   /** Live notes under a folder prefix, for the large-share warning. */
   const countUnder = (folderPath: string) =>
@@ -84,7 +89,7 @@ export function PairingSharingStep(props: Props) {
         folderPath,
         share ? true : writeToStopSharing(folderPath, rules()),
       );
-      await refetchSettings();
+      refreshFolderSettings();
     } catch (err) {
       setError(
         err instanceof ApiErrorResponse ? err.message : "Couldn't update what agents can read.",
@@ -115,7 +120,8 @@ export function PairingSharingStep(props: Props) {
       await transport.folders.dirs.create(path);
       await transport.folders.settings.setAgentReadable(path, true);
       setNewFolder("");
-      await Promise.all([refetchDirs(), refetchSettings()]);
+      await refetchDirs();
+      refreshFolderSettings();
     } catch (err) {
       err instanceof ApiErrorResponse
         ? setError(err.message)

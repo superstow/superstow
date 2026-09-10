@@ -148,7 +148,7 @@ function ToastView(props: ViewProps) {
         aria-label="Dismiss"
         onClick={props.onDismiss}
       >
-        <span aria-hidden="true" class="i-iconoir-x icon-sm inline-block" />
+        <span aria-hidden="true" class="i-iconoir-xmark icon-sm inline-block" />
       </button>
     </div>
   );

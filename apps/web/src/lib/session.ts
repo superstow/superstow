@@ -11,6 +11,7 @@
  */
 
 import { clientIdStore } from "./client-id";
+import { resetFolderSettingsStore } from "./folders/settings-store";
 import { resetNotesStore } from "./notes/store";
 import {
   createTestSessionStore,
@@ -33,5 +34,6 @@ export function endSession(): void {
   sessionStore.signOut();
   transport.lock();
   resetNotesStore();
+  resetFolderSettingsStore();
   clientIdStore.reset();
 }

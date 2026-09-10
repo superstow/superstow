@@ -15,7 +15,7 @@ export function ModalCloseButton(props: ModalCloseButtonProps) {
       class={`absolute top-3 right-3 inline-flex items-center justify-center p-1.5 rounded-sm bg-transparent border-none text-fg-tertiary hover:text-fg hover:bg-surface transition-colors duration-fast ease-remstow cursor-pointer focus-ring ${local.class ?? ""}`}
       {...rest}
     >
-      <span aria-hidden="true" class="i-iconoir-x w-4 h-4" />
+      <span aria-hidden="true" class="i-iconoir-xmark w-4 h-4" />
       {local.children}
     </button>
   );

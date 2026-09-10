@@ -11,6 +11,7 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
+import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { applyExpandedFolders } from "@/lib/theme";
@@ -33,6 +34,7 @@ beforeEach(async () => {
   sessionStore.signOut();
   install();
   _resetNotesStoreForTests();
+  _resetFolderSettingsStoreForTests();
   // The explorer defaults to collapsed folders; most tests interact with
   // leaves, so seed the persisted open set with the seed vault's folders.
   applyExpandedFolders(new Set(["captures", "decisions", "projects"]));

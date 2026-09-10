@@ -417,7 +417,7 @@ function TypeEditor(props: {
                     aria-label="Remove field"
                     onClick={() => removeField(i())}
                   >
-                    <span aria-hidden="true" class="i-iconoir-x icon-sm" />
+                    <span aria-hidden="true" class="i-iconoir-xmark icon-sm" />
                   </button>
                 </Show>
               </div>

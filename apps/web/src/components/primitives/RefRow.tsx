@@ -73,7 +73,7 @@ export function RefRow(props: RefRowProps) {
         aria-label="Remove reference"
         onClick={props.onRemove}
       >
-        <span class="i-iconoir-x w-[13px] h-[13px]" aria-hidden="true" />
+        <span class="i-iconoir-xmark w-[13px] h-[13px]" aria-hidden="true" />
       </button>
     </div>
   );

@@ -1,8 +1,13 @@
-import { createMemo, createResource, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import { ShareFolderDialog } from "@/components/chrome/ShareFolderDialog";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Select } from "@/components/primitives/Select";
+import {
+  createFolderSettingsStore,
+  enableFolderSettingsOnClient,
+  refreshFolderSettings,
+} from "@/lib/folders/settings-store";
 import {
   isAgentReadable,
   needsShareConfirmation,
@@ -29,13 +34,15 @@ import { ApiErrorResponse, transport } from "@/lib/transport";
  */
 export function SharedFoldersCard() {
   const store = createNotesStore();
-  const [settings, { refetch }] = createResource(() => transport.folders.settings.list());
+  const settings = createFolderSettingsStore().resource;
   const [error, setError] = createSignal<string | null>(null);
   const [pending, setPending] = createSignal<string | null>(null);
   const [toAdd, setToAdd] = createSignal("");
   const [confirm, setConfirm] = createSignal<{ folderPath: string; noteCount: number } | null>(
     null,
   );
+
+  onMount(() => enableFolderSettingsOnClient());
 
   /** Live notes that sit under a folder prefix, for the large-share warning. */
   const countUnder = (folderPath: string) =>
@@ -69,7 +76,9 @@ export function SharedFoldersCard() {
     setPending(folderPath);
     try {
       await transport.folders.settings.setAgentReadable(folderPath, value);
-      await refetch();
+      // Every mounted surface (explorer badges, the trust card, the pairing
+      // flow) refetches with this one bump — never a stale view of sharing.
+      refreshFolderSettings();
     } catch (err) {
       setError(
         err instanceof ApiErrorResponse ? err.message : "Couldn't update what agents can read.",

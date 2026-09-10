@@ -1,7 +1,12 @@
-import { createMemo, createResource, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Select } from "@/components/primitives/Select";
+import {
+  createFolderSettingsStore,
+  enableFolderSettingsOnClient,
+  refreshFolderSettings,
+} from "@/lib/folders/settings-store";
 import { isAgentReadable, rulesFrom } from "@/lib/folders/sharing";
 import { createNotesStore } from "@/lib/notes/store";
 import { folderPaths } from "@/lib/notes/tree";
@@ -22,10 +27,12 @@ import { ApiErrorResponse, transport } from "@/lib/transport";
  */
 export function TrustedFoldersCard() {
   const store = createNotesStore();
-  const [settings, { refetch }] = createResource(() => transport.folders.settings.list());
+  const settings = createFolderSettingsStore().resource;
   const [error, setError] = createSignal<string | null>(null);
   const [pending, setPending] = createSignal<string | null>(null);
   const [toAdd, setToAdd] = createSignal("");
+
+  onMount(() => enableFolderSettingsOnClient());
 
   // The folders the user has trusted, sorted. Unsharing takes precedence:
   // a leftover auto_accept on a folder agents cannot see is not listed.
@@ -58,7 +65,9 @@ export function TrustedFoldersCard() {
     try {
       if (next) await transport.folders.settings.upsert(folderPath, true);
       else await transport.folders.settings.delete(folderPath);
-      await refetch();
+      // The explorer's trust badges (and every other surface) refetch with
+      // this bump — trust made here is visible there instantly.
+      refreshFolderSettings();
     } catch (err) {
       setError(
         err instanceof ApiErrorResponse ? err.message : "Couldn't update the folder's settings.",

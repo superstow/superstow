@@ -12,6 +12,7 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AddPairingModal } from "@/components/account/AddPairingModal";
+import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
@@ -31,6 +32,7 @@ beforeEach(async () => {
   sessionStore.signOut();
   install();
   _resetNotesStoreForTests();
+  _resetFolderSettingsStoreForTests();
   // Creating a pairing requires the vault open (the engine wraps keys on mint).
   await unlockForTest();
 });

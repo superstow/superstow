@@ -40,7 +40,7 @@ export function SaveStatus(props: Props) {
           <span class="text-fg">Conflict</span>
         </Match>
         <Match when={props.state === "error"}>
-          <span aria-hidden="true" class="i-iconoir-x w-3.5 h-3.5 text-danger" />
+          <span aria-hidden="true" class="i-iconoir-xmark w-3.5 h-3.5 text-danger" />
           <span class="text-fg">Save failed</span>
         </Match>
       </Switch>

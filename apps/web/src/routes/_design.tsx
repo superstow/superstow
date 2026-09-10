@@ -481,7 +481,7 @@ function DesignPage() {
                 class="absolute top-3 right-3 text-fg-tertiary hover:text-fg p-1.5 rounded-sm"
                 aria-label="Close"
               >
-                <span class="i-iconoir-x block w-4 h-4" aria-hidden="true" />
+                <span class="i-iconoir-xmark block w-4 h-4" aria-hidden="true" />
               </button>
               <div class="px-7 pt-6 pb-7">
                 <h3 class="font-serif text-[1.25rem] text-fg m-0 mb-[10px]">Add MCP client</h3>

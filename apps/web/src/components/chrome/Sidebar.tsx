@@ -22,6 +22,11 @@ import { Wordmark } from "@/components/primitives/Wordmark";
 import { resolveDefaultType } from "@/lib/account/notes-defaults";
 import type { NoteMetadata, NoteType } from "@/lib/api/types";
 import {
+  createFolderSettingsStore,
+  enableFolderSettingsOnClient,
+  refreshFolderSettings,
+} from "@/lib/folders/settings-store";
+import {
   isAgentReadable,
   needsShareConfirmation,
   rulesFrom,
@@ -112,6 +117,7 @@ export function Sidebar(props: Props) {
   onMount(() => {
     setHydrated(true);
     enableNotesOnClient();
+    enableFolderSettingsOnClient();
   });
 
   const location = useLocation();
@@ -197,13 +203,12 @@ export function Sidebar(props: Props) {
     () => transport.folders.dirs.list({ include_deleted: true }),
     { initialValue: [] },
   );
-  // Per-folder trust (auto-accept) settings, for the "Trust this folder" menu
-  // action. Read via `.latest` (the explorer-reactivity guardrail) so a refetch
-  // never suspends the root <Suspense>.
-  const [folderSettings, { refetch: refetchFolderSettings }] = createResource(
-    () => transport.folders.settings.list(),
-    { initialValue: [] },
-  );
+  // Per-folder trust (auto-accept) + sharing settings, shared with the
+  // settings cards and pairing flow via the module store — a share or unshare
+  // made here is visible there the moment it lands, and vice versa. Read via
+  // `.latest` (the explorer-reactivity guardrail) so a refetch never suspends
+  // the root <Suspense>.
+  const folderSettings = createFolderSettingsStore().resource;
   const trustedPaths = createMemo<ReadonlySet<string>>(() => {
     const rows = folderSettings.latest ?? [];
     const rules = rulesFrom(rows);
@@ -707,7 +712,7 @@ export function Sidebar(props: Props) {
       } else {
         await transport.folders.settings.upsert(folderPath, true);
       }
-      void refetchFolderSettings();
+      refreshFolderSettings();
     } catch (err) {
       setMutationError(messageFor(err, "Couldn't update the folder's trust setting."));
     }
@@ -730,7 +735,7 @@ export function Sidebar(props: Props) {
         folderPath,
         share ? true : writeToStopSharing(folderPath, sharingRules()),
       );
-      void refetchFolderSettings();
+      refreshFolderSettings();
     } catch (err) {
       setMutationError(messageFor(err, "Couldn't update what agents can read."));
     }
