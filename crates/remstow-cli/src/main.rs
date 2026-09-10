@@ -562,6 +562,7 @@ fn relay_config_from_env() -> remstow_server::oauth::RelayConfig {
         github_base: env::var("RELAY_GITHUB_BASE").unwrap_or_else(|_| "https://github.com".into()),
         github_api_base: env::var("RELAY_GITHUB_API_BASE")
             .unwrap_or_else(|_| "https://api.github.com".into()),
+        mistral_host: env::var("RELAY_MISTRAL_HOST").unwrap_or_default(),
         github_client_id: env::var("GITHUB_CLIENT_ID").unwrap_or_default(),
         github_client_secret: env::var("GITHUB_CLIENT_SECRET").unwrap_or_default(),
         jwt_secret: zeroize::Zeroizing::new(jwt_secret.into_bytes()),

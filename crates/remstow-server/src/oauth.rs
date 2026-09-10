@@ -39,11 +39,20 @@ pub struct RelayConfig {
     /// Public base URL of this relay, no trailing slash — the issuer, the
     /// resource identifier's origin, and where GitHub returns to.
     pub base_url: String,
-    /// GitHub origin for the authorize redirect. Overridable in tests.
+    /// GitHub origin for the authorize redirect **and** the token
+    /// exchange (`/login/oauth/access_token`). That endpoint lives on
+    /// `github.com`, not `api.github.com` — posting the code to the API
+    /// origin 404s and the callback looks like GitHub refused.
     pub github_base: String,
-    /// GitHub API origin for the token exchange and `/user`. Overridable in
-    /// tests.
+    /// GitHub API origin for `/user` after the token exchange. Overridable
+    /// in tests.
     pub github_api_base: String,
+    /// Hostname served only to clients that cannot complete OAuth (Mistral).
+    /// Empty disables the gate. On this Host, OAuth discovery 404s and a
+    /// 401 is a bare `Bearer`, so the configured pairing token is not
+    /// discarded. Same authentication, hidden discovery — the shape the
+    /// vault MCP already uses on `mistral.dparksy.com`.
+    pub mistral_host: String,
     pub github_client_id: String,
     pub github_client_secret: String,
     /// HMAC key for relay-issued agent tokens.
@@ -513,23 +522,34 @@ pub async fn callback(
             return redirect_with("server_error");
         }
     };
+    // Token exchange is on github.com, not api.github.com. The API origin
+    // 404s `/login/oauth/access_token` with a JSON `{message: Not Found}`
+    // that has no `error` field, which used to be logged as a silent
+    // refusal and sent the client `access_denied`.
+    let token_url = format!(
+        "{}/login/oauth/access_token",
+        relay.config.github_base.trim_end_matches('/')
+    );
+    let github_redirect = format!("{}/api/oauth/callback", relay.config.issuer());
     let token: GitHubTokenResponse = match http
-        .post(format!(
-            "{}/login/oauth/access_token",
-            relay.config.github_api_base.trim_end_matches('/')
-        ))
+        .post(&token_url)
         .header(header::ACCEPT, "application/json")
-        .form(&serde_json::json!({
-            "client_id": relay.config.github_client_id,
-            "client_secret": relay.config.github_client_secret,
-            "code": github_code,
-            "redirect_uri": format!("{}/api/oauth/callback", relay.config.issuer()),
-        }))
+        .form(&[
+            ("client_id", relay.config.github_client_id.as_str()),
+            ("client_secret", relay.config.github_client_secret.as_str()),
+            ("code", github_code),
+            ("redirect_uri", github_redirect.as_str()),
+        ])
         .send()
         .await
     {
         Ok(res) => {
             let status = res.status();
+            if !status.is_success() {
+                tracing::warn!(status = %status, url = %token_url,
+                    "callback: github token exchange returned a non-success status");
+                return redirect_with("server_error");
+            }
             match res.json().await {
                 Ok(token) => token,
                 Err(e) => {
@@ -540,7 +560,7 @@ pub async fn callback(
             }
         }
         Err(e) => {
-            tracing::warn!(error = %e, "callback: github token exchange request failed");
+            tracing::warn!(error = %e, url = %token_url, "callback: github token exchange request failed");
             return redirect_with("server_error");
         }
     };

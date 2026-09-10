@@ -62,6 +62,7 @@ fn test_relay_config() -> remstow_server::oauth::RelayConfig {
         github_api_base: "https://api.github.example".into(),
         github_client_id: "Iv1_test".into(),
         github_client_secret: "secret".into(),
+        mistral_host: "mistral.example".into(),
         jwt_secret: zeroize::Zeroizing::new(vec![0x77u8; 32]),
         at_rest_key: remstow_server::at_rest::derive_at_rest_key("test-at-rest-secret")
             .expect("non-empty secret derives"),
@@ -192,10 +193,10 @@ async fn harness() -> Harness {
         [("gh_A".to_string(), 111), ("gh_B".to_string(), 222)]
             .into_iter()
             .collect();
-    let (github_base, _gh) = stub_github_multi(gh_subjects).await;
+    let (github_base, github_api, _gh_web, _gh_api) = stub_github_multi(gh_subjects).await;
     let mut config = test_relay_config();
-    config.github_base = github_base.clone();
-    config.github_api_base = github_base;
+    config.github_base = github_base;
+    config.github_api_base = github_api;
     control::allowlist_bind(map.control(), "111", ACCOUNT_A, NOW)
         .await
         .unwrap();
@@ -1617,15 +1618,21 @@ async fn a_public_client_registers_and_confidential_claims_are_refused() {
 
 /// A stub GitHub standing in for the upstream identity provider: token
 /// exchange and /user, with the subject id the test chooses.
-/// A stub GitHub whose token exchange maps a code to a subject, so one
-/// server serves flows for several identities.
+/// Production GitHub is two origins: `github.com` does authorize + token
+/// exchange; `api.github.com` does `/user`. A single stub hid the bug
+/// where the relay posted the code to the API origin and GitHub 404'd.
 async fn stub_github_multi(
     subjects: std::collections::HashMap<String, i64>,
-) -> (String, tokio::task::JoinHandle<()>) {
+) -> (
+    String,
+    String,
+    tokio::task::JoinHandle<()>,
+    tokio::task::JoinHandle<()>,
+) {
     use axum::extract::{Form, State};
     use std::sync::Arc as StdArc;
     let subjects = StdArc::new(subjects);
-    let app = axum::Router::new()
+    let web = axum::Router::new()
         .route(
             "/login/oauth/access_token",
             axum::routing::post(
@@ -1643,6 +1650,22 @@ async fn stub_github_multi(
                 },
             ),
         )
+        .with_state(subjects);
+    // The API origin 404s the token path the way api.github.com does, so a
+    // relay that posts the code here cannot complete the flow.
+    let api = axum::Router::new()
+        .route(
+            "/login/oauth/access_token",
+            axum::routing::post(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(serde_json::json!({
+                        "message": "Not Found",
+                        "status": "404",
+                    })),
+                )
+            }),
+        )
         .route(
             "/user",
             axum::routing::get(|headers: axum::http::HeaderMap| async move {
@@ -1655,22 +1678,50 @@ async fn stub_github_multi(
                 axum::Json(serde_json::json!({"id": bearer, "login": "tester"}))
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = app.with_state(subjects);
-    let handle = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
+    let web_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let web_addr = web_listener.local_addr().unwrap();
+    let api_addr = api_listener.local_addr().unwrap();
+    let web_handle = tokio::spawn(async move {
+        axum::serve(web_listener, web).await.unwrap();
     });
-    (format!("http://{addr}"), handle)
+    let api_handle = tokio::spawn(async move {
+        axum::serve(api_listener, api).await.unwrap();
+    });
+    (
+        format!("http://{web_addr}"),
+        format!("http://{api_addr}"),
+        web_handle,
+        api_handle,
+    )
 }
 
-async fn stub_github(subject: i64) -> (String, tokio::task::JoinHandle<()>) {
-    let app = axum::Router::new()
+async fn stub_github(
+    subject: i64,
+) -> (
+    String,
+    String,
+    tokio::task::JoinHandle<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let web = axum::Router::new().route(
+        "/login/oauth/access_token",
+        axum::routing::post(|| async {
+            axum::Json(
+                serde_json::json!({"access_token": "gho_stub_token", "token_type": "bearer"}),
+            )
+        }),
+    );
+    let api = axum::Router::new()
         .route(
             "/login/oauth/access_token",
             axum::routing::post(|| async {
-                axum::Json(
-                    serde_json::json!({"access_token": "gho_stub_token", "token_type": "bearer"}),
+                (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(serde_json::json!({
+                        "message": "Not Found",
+                        "status": "404",
+                    })),
                 )
             }),
         )
@@ -1680,12 +1731,22 @@ async fn stub_github(subject: i64) -> (String, tokio::task::JoinHandle<()>) {
                 axum::Json(serde_json::json!({"id": subject, "login": "tester"}))
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
+    let web_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let web_addr = web_listener.local_addr().unwrap();
+    let api_addr = api_listener.local_addr().unwrap();
+    let web_handle = tokio::spawn(async move {
+        axum::serve(web_listener, web).await.unwrap();
     });
-    (format!("http://{addr}"), handle)
+    let api_handle = tokio::spawn(async move {
+        axum::serve(api_listener, api).await.unwrap();
+    });
+    (
+        format!("http://{web_addr}"),
+        format!("http://{api_addr}"),
+        web_handle,
+        api_handle,
+    )
 }
 
 /// One tenant, allowlisted to a stub GitHub subject, with a registered
@@ -1761,10 +1822,10 @@ async fn oauth_harness(stub_subject: i64, allowlisted: Option<&str>) -> OAuthHar
     .unwrap();
     let _ = token;
 
-    let (github_base, _gh) = stub_github(stub_subject).await;
+    let (github_base, github_api, _gh_web, _gh_api) = stub_github(stub_subject).await;
     let mut config = test_relay_config();
-    config.github_base = github_base.clone();
-    config.github_api_base = github_base;
+    config.github_base = github_base;
+    config.github_api_base = github_api;
 
     // The allowlist binding is deliberate and independent of what GitHub
     // says: most tests bind the stub's subject; the refusal test binds
@@ -2129,4 +2190,108 @@ async fn agent_tokens_refuse_tampering_and_wrong_audiences() {
     )
     .unwrap();
     assert!(remstow_server::oauth::verify_agent_token(&h.config, &wrong_aud).is_none());
+}
+
+async fn send_raw_with(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    extra: &[(&str, &str)],
+) -> axum::response::Response {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (k, v) in extra {
+        builder = builder.header(*k, *v);
+    }
+    let mut req = builder.body(Body::empty()).unwrap();
+    req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+        12345,
+    )));
+    app.clone().oneshot(req).await.unwrap()
+}
+
+/// Browser clients preflight DCR and token. A 405 here is why Claude.ai
+/// and Grok never reach the GitHub popup even when the rest of the AS works.
+#[tokio::test]
+async fn oauth_endpoints_advertise_cors_for_browser_clients() {
+    let h = harness().await;
+    let origin = "https://claude.ai";
+    let res = send_raw_with(
+        &h.app,
+        "OPTIONS",
+        "/api/oauth/register",
+        &[
+            ("origin", origin),
+            ("access-control-request-method", "POST"),
+            ("access-control-request-headers", "content-type"),
+        ],
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK, "preflight must not 405");
+    assert_eq!(
+        res.headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("*")
+    );
+
+    let res = send_raw_with(
+        &h.app,
+        "POST",
+        "/api/oauth/token",
+        &[
+            ("origin", origin),
+            ("content-type", "application/x-www-form-urlencoded"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        res.headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("*"),
+        "the token response itself must be readable from the browser"
+    );
+}
+
+/// Mistral probes root OAuth discovery on whatever host it was given. A 200
+/// there makes it drop the pairing bearer. The dedicated host 404s discovery
+/// and strips resource_metadata off the 401 so the bearer survives.
+#[tokio::test]
+async fn oauth_discovery_is_hidden_on_the_mistral_host() {
+    let h = harness().await;
+    let mistral = &[("host", "mistral.example")];
+
+    let res = send_raw_with(
+        &h.app,
+        "GET",
+        "/.well-known/oauth-authorization-server",
+        mistral,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    let res = send_raw_with(
+        &h.app,
+        "GET",
+        "/.well-known/oauth-protected-resource/mcp",
+        mistral,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    let res = send_raw_with(&h.app, "POST", "/api/oauth/register", mistral).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // The public host is unchanged: Claude still finds the AS.
+    let res = send_raw(&h.app, "GET", "/.well-known/oauth-authorization-server").await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = send_raw_with(&h.app, "GET", "/mcp", mistral).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        res.headers()[header::WWW_AUTHENTICATE].to_str().unwrap(),
+        "Bearer",
+        "mistral host 401s must not advertise resource_metadata"
+    );
 }

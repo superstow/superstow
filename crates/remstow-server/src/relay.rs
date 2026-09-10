@@ -23,12 +23,13 @@
 use std::sync::Arc;
 
 use axum::extract::{Extension, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, MethodFilter};
 use axum::{Json, Router};
 use serde_json::Value;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::oauth::{now_rfc3339, RelayConfig};
 use crate::provision::PROVISION_ATTEMPTS_PER_MINUTE;
@@ -98,8 +99,69 @@ pub fn build_relay_router(state: RelayState) -> Router {
         .route("/api/oauth/authorize", get(crate::oauth::authorize))
         .route("/api/oauth/callback", get(crate::oauth::callback))
         .route("/api/oauth/token", post(crate::oauth::token))
-        .with_state(state)
+        .with_state(state.clone())
         .nest("/api/v1/relay", sync)
+        // Host gate before CORS so a Mistral 404 still carries ACAO; CORS
+        // last so browser preflight never hits a 405 from the method filter.
+        .layer(middleware::from_fn_with_state(state, mistral_host_gate))
+        .layer(cors_layer())
+}
+
+/// Browser MCP clients (Claude.ai, Grok web) DCR and redeem tokens from a
+/// page origin. FastMCP answers those with `Access-Control-Allow-Origin: *`;
+/// without it the preflight 405s and the popup never starts.
+fn cors_layer() -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::any())
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers([
+            header::ACCEPT,
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            HeaderName::from_static("mcp-protocol-version"),
+        ])
+        .expose_headers([header::WWW_AUTHENTICATE])
+        .max_age(std::time::Duration::from_secs(600))
+}
+
+/// On the Mistral-only hostname, hide every trace of OAuth. Mistral's
+/// connector probes root `/.well-known/oauth-authorization-server`; a 200
+/// there makes it discard the configured bearer and never send
+/// `Authorization` again. Claude still needs that document on the public
+/// host, so the split is the Host header — same authentication, hidden
+/// discovery.
+async fn mistral_host_gate(State(relay): State<RelayState>, req: Request, next: Next) -> Response {
+    let mistral = relay.config.mistral_host.trim();
+    if mistral.is_empty() {
+        return next.run(req).await;
+    }
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(host_without_port)
+        .unwrap_or_default();
+    if !host.eq_ignore_ascii_case(mistral) {
+        return next.run(req).await;
+    }
+    let path = req.uri().path();
+    if path.starts_with("/.well-known/") || path.starts_with("/api/oauth/") {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "not_found" })),
+        )
+            .into_response();
+    }
+    let mut res = next.run(req).await;
+    if res.status() == StatusCode::UNAUTHORIZED {
+        res.headers_mut()
+            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    }
+    res
+}
+
+fn host_without_port(host: &str) -> &str {
+    host.rsplit_once(':').map(|(name, _)| name).unwrap_or(host)
 }
 
 /// Liveness without credentials: the control plane must answer, since every
