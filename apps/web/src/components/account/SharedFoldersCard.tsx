@@ -48,7 +48,9 @@ export function SharedFoldersCard() {
   const countUnder = (folderPath: string) =>
     store.liveNotes().filter((n) => isUnderPath(n.path, folderPath)).length;
 
-  const rules = createMemo(() => rulesFrom(settings() ?? []));
+  // `.latest`, not `settings()` — a refetch must not suspend the tree under
+  // the root <Suspense> (same guardrail as the notes store).
+  const rules = createMemo(() => rulesFrom(settings.latest ?? []));
 
   const shared = createMemo<ReadonlyArray<string>>(() =>
     rules()

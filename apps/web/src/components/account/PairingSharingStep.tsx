@@ -61,7 +61,9 @@ export function PairingSharingStep(props: Props) {
   const countUnder = (folderPath: string) =>
     store.liveNotes().filter((n) => isUnderPath(n.path, folderPath)).length;
 
-  const rules = createMemo(() => rulesFrom(settings() ?? []));
+  // `.latest`, not `settings()` — a refetch must not suspend the tree under
+  // the root <Suspense> (same guardrail as the notes store).
+  const rules = createMemo(() => rulesFrom(settings.latest ?? []));
 
   /** Every folder that exists, whether or not it holds notes. */
   const allFolders = createMemo<ReadonlyArray<string>>(() =>

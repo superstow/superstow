@@ -36,8 +36,10 @@ export function TrustedFoldersCard() {
 
   // The folders the user has trusted, sorted. Unsharing takes precedence:
   // a leftover auto_accept on a folder agents cannot see is not listed.
+  // `.latest`, not `settings()` — a refetch must not suspend the tree under
+  // the root <Suspense> (same guardrail as the notes store).
   const trusted = createMemo<ReadonlyArray<string>>(() => {
-    const rows = settings() ?? [];
+    const rows = settings.latest ?? [];
     const rules = rulesFrom(rows);
     return rows
       .filter((s) => s.auto_accept && isAgentReadable(s.folder_path, rules))
@@ -48,7 +50,7 @@ export function TrustedFoldersCard() {
   // Existing folders not yet trusted — the options for the add control.
   const untrusted = createMemo<ReadonlyArray<string>>(() => {
     const trustedSet = new Set(trusted());
-    const rules = rulesFrom(settings() ?? []);
+    const rules = rulesFrom(settings.latest ?? []);
     return (
       [...new Set(folderPaths(store.liveNotes()))]
         .filter((p) => !trustedSet.has(p))
