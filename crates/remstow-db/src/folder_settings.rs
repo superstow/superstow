@@ -4,9 +4,10 @@
 //!   targeting the folder is committed without landing in the pending queue).
 //! - `agent_readable` — whether a paired agent may read the folder at all.
 //!
-//! They are deliberately unrelated: a folder can be shared and reviewed, shared
-//! and trusted, or unshared. Only one combination is incoherent — trusting a
-//! folder no agent can see — and that is refused a layer up rather than here.
+//! They are independent while a folder stays readable. Trusting a folder no
+//! agent can see is refused a layer up; unsharing a folder turns trust off
+//! there too, because a leftover auto-accept on an unreadable folder still
+//! showed in the trusted list.
 //!
 //! Folder paths are plaintext server-side (the `notes.path` column is not
 //! encrypted), so both are plain indexed lookups on the hot propose path.
@@ -102,6 +103,12 @@ pub async fn is_path_trusted(
     let Some(path) = path else {
         return Ok(false);
     };
+    // Unsharing takes precedence: a leftover auto_accept row on a folder
+    // agents cannot see must not auto-accept.
+    let rules = list_agent_readable_rules(pool, account_id).await?;
+    if !resolve_agent_readable(Some(path), &rules) {
+        return Ok(false);
+    }
     let trusted: Vec<String> = sqlx::query_scalar(
         "SELECT folder_path FROM folder_settings \
          WHERE account_id = ? AND auto_accept = 1",
@@ -439,6 +446,21 @@ mod tests {
         upsert(&pool, "ACRN-FS", "captures", true, "2026-06-13T00:02:00Z")
             .await
             .unwrap();
+        assert!(
+            !is_path_trusted(&pool, "ACRN-FS", Some("captures/x"))
+                .await
+                .unwrap(),
+            "trust without sharing does not auto-accept"
+        );
+        set_agent_readable(
+            &pool,
+            "ACRN-FS",
+            "captures",
+            Some(true),
+            "2026-06-13T00:02:00Z",
+        )
+        .await
+        .unwrap();
         assert!(is_path_trusted(&pool, "ACRN-FS", Some("captures/x"))
             .await
             .unwrap());

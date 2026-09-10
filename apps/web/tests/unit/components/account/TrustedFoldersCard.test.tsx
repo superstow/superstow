@@ -78,6 +78,17 @@ describe("TrustedFoldersCard", () => {
     ]);
   });
 
+  it("drops a trusted folder from the list when it is unshared", async () => {
+    await share("captures");
+    await transport.folders.settings.upsert("captures", true);
+    await transport.folders.settings.setAgentReadable("captures", null);
+    render(() => <TrustedFoldersCard />);
+    await waitFor(() => expect(screen.getByText(/No trusted folders/i)).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    expect(screen.queryByRole("button", { name: "Untrust" })).not.toBeInTheDocument();
+  });
+
   it("lists an already-trusted folder and untrusts it", async () => {
     await share("decisions");
     await transport.folders.settings.upsert("decisions", true);

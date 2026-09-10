@@ -464,8 +464,8 @@ mod tests {
             .unwrap();
         assert_eq!(cleared.agent_readable, None);
         assert!(
-            cleared.auto_accept,
-            "un-sharing leaves trust alone rather than silently clearing it"
+            !cleared.auto_accept,
+            "unsharing takes precedence: a folder agents cannot see cannot stay trusted"
         );
     }
 

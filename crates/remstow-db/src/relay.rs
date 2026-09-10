@@ -43,6 +43,20 @@ pub async fn upsert(
     Ok(())
 }
 
+/// Drop the stored digest with the copy. A purge that leaves the digest
+/// makes the next apply of the same set a no-op, so a re-provisioned
+/// desktop pushes and the relay stays empty.
+pub async fn delete(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+) -> Result<(), DbError> {
+    sqlx::query("DELETE FROM relay_state WHERE account_id = ?")
+        .bind(account_id)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,6 +76,17 @@ mod tests {
         let got = get(&pool, "ACRN-RLY").await.unwrap().unwrap();
         assert_eq!(got.as_of, "2026-01-02T00:00:00Z");
         assert_eq!(got.digest, "bbb");
+    }
+
+    #[tokio::test]
+    async fn delete_drops_the_digest() {
+        let pool = test_pool().await;
+        accounts::insert(&pool, &sample("ACRN-RLY")).await.unwrap();
+        upsert(&pool, "ACRN-RLY", "2026-01-01T00:00:00Z", "aaa")
+            .await
+            .unwrap();
+        delete(&pool, "ACRN-RLY").await.unwrap();
+        assert!(get(&pool, "ACRN-RLY").await.unwrap().is_none());
     }
 
     #[tokio::test]

@@ -204,10 +204,15 @@ export function Sidebar(props: Props) {
     () => transport.folders.settings.list(),
     { initialValue: [] },
   );
-  const trustedPaths = createMemo<ReadonlySet<string>>(
-    () =>
-      new Set((folderSettings.latest ?? []).filter((s) => s.auto_accept).map((s) => s.folder_path)),
-  );
+  const trustedPaths = createMemo<ReadonlySet<string>>(() => {
+    const rows = folderSettings.latest ?? [];
+    const rules = rulesFrom(rows);
+    return new Set(
+      rows
+        .filter((s) => s.auto_accept && isAgentReadable(s.folder_path, rules))
+        .map((s) => s.folder_path),
+    );
+  });
   // The folders the user has shared with agents, as rules the client resolves
   // for labelling. The engine resolves its own copy for anything that guards
   // data; a wrong answer here is a wrong label, never a disclosure.

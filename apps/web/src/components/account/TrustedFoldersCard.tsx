@@ -27,13 +27,16 @@ export function TrustedFoldersCard() {
   const [pending, setPending] = createSignal<string | null>(null);
   const [toAdd, setToAdd] = createSignal("");
 
-  // The folders the user has trusted, sorted.
-  const trusted = createMemo<ReadonlyArray<string>>(() =>
-    (settings() ?? [])
-      .filter((s) => s.auto_accept)
+  // The folders the user has trusted, sorted. Unsharing takes precedence:
+  // a leftover auto_accept on a folder agents cannot see is not listed.
+  const trusted = createMemo<ReadonlyArray<string>>(() => {
+    const rows = settings() ?? [];
+    const rules = rulesFrom(rows);
+    return rows
+      .filter((s) => s.auto_accept && isAgentReadable(s.folder_path, rules))
       .map((s) => s.folder_path)
-      .sort((a, b) => a.localeCompare(b)),
-  );
+      .sort((a, b) => a.localeCompare(b));
+  });
 
   // Existing folders not yet trusted — the options for the add control.
   const untrusted = createMemo<ReadonlyArray<string>>(() => {
@@ -82,7 +85,8 @@ export function TrustedFoldersCard() {
         Every other folder still routes through review. Auto-accepted writes appear in{" "}
         <span class="text-fg-secondary">History</span>, where you can undo them. Deletes are never
         auto-accepted. A folder has to be shared with agents before it can be trusted: an agent that
-        cannot read a folder cannot propose into it either.
+        cannot read a folder cannot propose into it either. Unsharing a folder removes it from this
+        list.
       </p>
 
       <Show

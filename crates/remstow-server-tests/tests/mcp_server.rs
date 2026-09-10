@@ -1939,8 +1939,8 @@ async fn folder_settings_crud_roundtrip() {
         .await;
     assert!(cleared["agent_readable"].is_null());
     assert_eq!(
-        cleared["auto_accept"], true,
-        "un-sharing leaves trust alone rather than silently clearing it"
+        cleared["auto_accept"], false,
+        "unsharing takes precedence: a folder agents cannot see cannot stay trusted"
     );
 
     let (_, list) = ctx

@@ -18,6 +18,7 @@
  * the way the engine emits domain events for every write.
  */
 
+import { isAgentReadable } from "@/lib/folders/sharing";
 import { publish } from "@/lib/realtime/bus";
 import { type FakeNote, type FakeProposal, mintId, nowIso, store } from "./store";
 
@@ -612,13 +613,30 @@ const folderSettingHandlers = {
   set_folder_agent_readable(args: Args) {
     const folderPath = String(args.folderPath);
     const existing = store.folderSettings.get(folderPath);
-    const setting = {
+    const agentReadable = (args.agentReadable ?? null) as boolean | null;
+    store.folderSettings.set(folderPath, {
       folder_path: folderPath,
       auto_accept: existing?.auto_accept ?? false,
-      agent_readable: (args.agentReadable ?? null) as boolean | null,
-    };
-    store.folderSettings.set(folderPath, setting);
-    return setting;
+      agent_readable: agentReadable,
+    });
+    // Mirror the engine: a folder agents cannot see cannot stay trusted.
+    const rules = [...store.folderSettings.values()]
+      .filter((s) => s.agent_readable !== null)
+      .map((s) => ({ folderPath: s.folder_path, agentReadable: s.agent_readable === true }));
+    for (const [path, s] of store.folderSettings) {
+      if (!s.auto_accept) continue;
+      const readable = isAgentReadable(path, rules);
+      if (!readable) {
+        store.folderSettings.set(path, { ...s, auto_accept: false });
+      }
+    }
+    return (
+      store.folderSettings.get(folderPath) ?? {
+        folder_path: folderPath,
+        auto_accept: false,
+        agent_readable: agentReadable,
+      }
+    );
   },
   delete_folder_setting(args: Args): void {
     store.folderSettings.delete(String(args.folderPath));

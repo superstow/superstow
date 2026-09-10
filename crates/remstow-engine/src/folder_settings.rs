@@ -18,11 +18,9 @@ impl Engine {
     /// something that can never happen. Worse, it reads as a grant: a user
     /// looking at a trusted folder reasonably believes agents are working in it.
     ///
-    /// Turning trust *off* is always allowed, and un-sharing a folder leaves any
-    /// existing trust in place rather than silently clearing it. Inert either
-    /// way, since nothing can be proposed into a folder an agent cannot see, and
-    /// re-sharing then restores what the user last chose instead of having
-    /// quietly discarded it.
+    /// Turning trust *off* is always allowed. Un-sharing a folder that is no
+    /// longer readable also turns trust off: a folder agents cannot see
+    /// cannot stay on the trusted list.
     pub async fn upsert_folder_setting(
         &self,
         account_id: &str,
@@ -62,8 +60,9 @@ impl Engine {
     /// whole reason the column is a tri-state, so this signature does not
     /// collapse them into a bool.
     ///
-    /// Independent of `auto_accept`: a folder can be shared and reviewed,
-    /// shared and trusted, or unshared.
+    /// Independent of `auto_accept` while the folder stays readable. Once it
+    /// is not, trust is cleared — unsharing takes precedence, including on
+    /// descendants that only inherited the share.
     pub async fn set_folder_agent_readable(
         &self,
         account_id: &str,
@@ -79,6 +78,26 @@ impl Engine {
             &now_iso(),
         )
         .await?;
+        self.drop_trust_where_unreadable(account_id).await?;
+        Ok(())
+    }
+
+    /// Any leftover `auto_accept` on a folder agents cannot see is turned
+    /// off. Called after a sharing write so the trusted list cannot disagree
+    /// with what agents can actually reach.
+    async fn drop_trust_where_unreadable(&self, account_id: &str) -> EngineResult<()> {
+        let rules = folder_settings::list_agent_readable_rules(&self.db, account_id).await?;
+        let rows = folder_settings::list_for_account(&self.db, account_id).await?;
+        let now = now_iso();
+        for row in rows {
+            if !row.auto_accept {
+                continue;
+            }
+            if folder_settings::resolve_agent_readable(Some(&row.folder_path), &rules) {
+                continue;
+            }
+            folder_settings::upsert(&self.db, account_id, &row.folder_path, false, &now).await?;
+        }
         Ok(())
     }
 
@@ -191,6 +210,73 @@ mod tests {
             .upsert_folder_setting(ACCOUNT, "work/salaries", true)
             .await
             .is_err());
+    }
+
+    /// Unsharing a trusted folder takes it off the trusted list. A folder
+    /// agents cannot see cannot stay trusted.
+    #[tokio::test]
+    async fn unsharing_a_trusted_folder_clears_trust() {
+        let engine = engine().await;
+        engine
+            .set_folder_agent_readable(ACCOUNT, "captures", Some(true))
+            .await
+            .unwrap();
+        engine
+            .upsert_folder_setting(ACCOUNT, "captures", true)
+            .await
+            .unwrap();
+        engine
+            .set_folder_agent_readable(ACCOUNT, "captures", None)
+            .await
+            .unwrap();
+
+        let rows = engine.list_folder_settings(ACCOUNT).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].auto_accept);
+        assert!(!engine
+            .is_path_trusted(ACCOUNT, Some("captures/x"))
+            .await
+            .unwrap());
+    }
+
+    /// Trusting a parent, then withholding a child, must not leave the child
+    /// auto-accepting through the parent's prefix.
+    #[tokio::test]
+    async fn withholding_a_child_of_a_trusted_folder_clears_the_childs_trust() {
+        let engine = engine().await;
+        engine
+            .set_folder_agent_readable(ACCOUNT, "work", Some(true))
+            .await
+            .unwrap();
+        engine
+            .upsert_folder_setting(ACCOUNT, "work", true)
+            .await
+            .unwrap();
+        engine
+            .upsert_folder_setting(ACCOUNT, "work/inbox", true)
+            .await
+            .unwrap();
+        engine
+            .set_folder_agent_readable(ACCOUNT, "work/inbox", Some(false))
+            .await
+            .unwrap();
+
+        let inbox = engine
+            .list_folder_settings(ACCOUNT)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.folder_path == "work/inbox")
+            .unwrap();
+        assert!(!inbox.auto_accept);
+        assert!(!engine
+            .is_path_trusted(ACCOUNT, Some("work/inbox/x"))
+            .await
+            .unwrap());
+        assert!(engine
+            .is_path_trusted(ACCOUNT, Some("work/other"))
+            .await
+            .unwrap());
     }
 
     /// Turning trust off is always allowed. Refusing it would strand a folder

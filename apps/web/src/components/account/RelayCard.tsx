@@ -162,7 +162,8 @@ export function RelayCard() {
             Lets agents read the folders you shared and propose while your computer is off. Run your
             own relay -- the server is free software -- or subscribe and use remstow's hosted relay.
             Only shared folders ever leave this machine -- nothing is shared by default -- and the
-            relay serves them as of your last push.
+            relay serves them as of your last push. Re-enabling keeps the folders you already
+            shared; they are sent on the next push. You do not have to share them again.
           </p>
         </div>
 

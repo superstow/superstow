@@ -201,6 +201,7 @@ impl Engine {
         let mut tx = self.begin().await?;
         remstow_db::notes::purge_account(&mut *tx, account_id).await?;
         remstow_db::proposals::purge_account(&mut *tx, account_id).await?;
+        relay::delete(&mut *tx, account_id).await?;
         tx.commit().await.map_err(DbError::from)?;
         Ok(())
     }
@@ -369,6 +370,29 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(keep.payload, "KEEP2");
+    }
+
+    /// Disable/re-enable must not skip the next push. The digest describes
+    /// the copy; once the copy is gone the digest has to go with it, or
+    /// applying the same set is Unchanged against empty notes.
+    #[tokio::test]
+    async fn a_purged_copy_is_applied_again_not_skipped() {
+        let engine = engine().await;
+        let set = [sealed("note_a", "work/a", "snap_a", "BODY")];
+        engine.apply_shared_set(ACCOUNT, &set, NOW).await.unwrap();
+        engine.purge_pushed_data(ACCOUNT).await.unwrap();
+        assert!(notes::list_ids(&engine.db, ACCOUNT)
+            .await
+            .unwrap()
+            .is_empty());
+        match engine.apply_shared_set(ACCOUNT, &set, LATER).await.unwrap() {
+            ApplyOutcome::Applied { notes: 1, .. } => {}
+            other => panic!("expected applied after purge, got {other:?}"),
+        }
+        assert_eq!(
+            notes::list_ids(&engine.db, ACCOUNT).await.unwrap(),
+            ["note_a"]
+        );
     }
 
     #[tokio::test]

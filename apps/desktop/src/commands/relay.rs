@@ -202,6 +202,12 @@ pub async fn provision(
         last_pull_at: None,
     };
     store_connection(vault_dir, &conn)?;
+    // Restore the mirror immediately. Disable purges the copy; the folders
+    // are still shared here. Waiting for the background tick would leave
+    // agents connected to an empty set. A failed push is retried next tick.
+    if let Err(e) = push(engine, keys, vault_dir, account_id).await {
+        eprintln!("[relay] first push after enable failed (retried next tick): {e}");
+    }
     status(engine, vault_dir, account_id).await
 }
 
