@@ -16,6 +16,11 @@
 @import "@fontsource/ibm-plex-sans/500.css";
 @import "@fontsource/ibm-plex-sans/600.css";
 
+/* Quicksand SemiBold — the brand face. One weight: the wordmark and any
+   future brand-type surfaces all set 600, matching the generated brand
+   assets (brand/wordmark-*.svg pin the same weight). */
+@import "@fontsource/quicksand/600.css";
+
 html {
   background: var(--color-bg);
   color: var(--color-text);
@@ -186,12 +191,12 @@ a:hover {
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(45deg);
 }
+.remstow-editor .ProseMirror li.mv-task .mv-task-body {
+  min-width: 0;
+}
 .remstow-editor .ProseMirror li.mv-task[data-checked="true"] .mv-task-body {
   color: var(--color-text-secondary);
   text-decoration: line-through;
-}
-.remstow-editor .ProseMirror li.mv-task .mv-task-body {
-  min-width: 0;
 }
 /* Highlight mark — a soft tint rather than the browser-default yellow. */
 .remstow-editor .ProseMirror mark {

@@ -12,6 +12,7 @@ import {
   Show,
 } from "solid-js";
 import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
+import { Brainmark } from "@/components/primitives/Brainmark";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { NoteRow } from "@/components/primitives/NoteRow";
 import { ReviewRow } from "@/components/primitives/ReviewRow";
@@ -1077,7 +1078,12 @@ export function Sidebar(props: Props) {
     >
       {/* ── Brand row ── */}
       <div class="flex items-center justify-between px-4 pt-[14px] pb-2">
-        <A href="/" class="no-underline focus-ring rounded-sm" aria-label="remstow home">
+        <A
+          href="/"
+          class="flex items-center gap-2 no-underline focus-ring rounded-sm"
+          aria-label="remstow home"
+        >
+          <Brainmark size={20} />
           <Wordmark size={18} />
         </A>
         <div class="flex gap-0.5">

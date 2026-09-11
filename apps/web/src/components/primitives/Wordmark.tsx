@@ -35,7 +35,7 @@ export function Wordmark(props: WordmarkProps) {
       data-component="wordmark"
       data-variant={props.variant ?? "full"}
       data-size={typeof props.size === "string" ? props.size : "custom"}
-      class={`inline-block select-none font-mono font-medium text-fg leading-none tracking-[-0.01em] ${props.class ?? ""}`}
+      class={`inline-block select-none font-brand font-semibold text-fg leading-none tracking-[-0.01em] ${props.class ?? ""}`}
       style={{ "font-size": `${px()}px` }}
     >
       {monogram() ? "rs" : "remstow"}

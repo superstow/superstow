@@ -1,6 +1,8 @@
+import { A } from "@solidjs/router";
 import { HttpStatusCode } from "@solidjs/start";
 import { createSignal, For, onMount, type ParentProps, Show } from "solid-js";
 import { Badge } from "@/components/primitives/Badge";
+import { Brainmark } from "@/components/primitives/Brainmark";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { ComposeDescription } from "@/components/primitives/ComposeDescription";
@@ -317,7 +319,7 @@ function DesignPage() {
 
       <Spec
         name="Wordmark"
-        desc="Serif lowercase logotype. Strike over mond in the accent. Five sizes."
+        desc="Quicksand SemiBold lowercase logotype — matches the generated brand assets. Five sizes."
       >
         <div class="flex flex-wrap items-baseline gap-[28px]">
           <Wordmark size="xs" />
@@ -329,6 +331,31 @@ function DesignPage() {
           <Wordmark size="hero" />
         </div>
         <span class="spec-cap mt-2">xs · sm · md · lg · hero</span>
+      </Spec>
+
+      <Spec
+        name="Brainmark"
+        desc="The folded-paper brain, pictorial half of the identity — one icon style, identical in every theme. Generated raster — do not hand-edit."
+      >
+        <div class="flex flex-wrap items-center gap-[28px]">
+          <Brainmark size={16} />
+          <Brainmark size={20} />
+          <Brainmark size={28} />
+          <Brainmark size={48} />
+          <Brainmark size={96} />
+        </div>
+        <span class="spec-cap mt-2">16 · 20 · 28 · 48 · 96</span>
+      </Spec>
+
+      <Spec name="Brand lockup" desc="Brainmark + Wordmark. The sidebar brand row; links home.">
+        <A
+          href="/"
+          class="inline-flex items-center gap-2 no-underline focus-ring rounded-sm"
+          aria-label="remstow home"
+        >
+          <Brainmark size={20} />
+          <Wordmark size={18} />
+        </A>
       </Spec>
 
       <Spec name="Button" desc="5 variants. Sizes sm/md/lg. Optional leading icon. Disabled state.">
