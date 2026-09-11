@@ -13,6 +13,23 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 
 Infer the repo from `git remote -v` — `gh` does this automatically when run inside a clone.
 
+## Leak safety (issues become public at launch)
+
+The repo will be open-sourced at launch, and its full issue history goes public with it. The commit-time leak-guard hook does not cover issue bodies, titles, labels, or comments — so anything an agent posts to the tracker must pass the same bar as a committed file, checked by the agent before posting:
+
+- Run every title, body, and comment through the leak-signature pattern in `lefthook.yml` before submitting. On any hit, restate in repo-local terms.
+- Same classes as the repo firewall: no internal decision-record identifiers, no private-notes tooling or folder names, no wiki-link syntax, no personal filesystem paths, no personal email addresses or personal names beyond the maintainer's public identity.
+- Internal references are restated, never linked: "decision records added to the repo", not pointers into private notes.
+
+## Launch-priority labels
+
+A second, optional axis alongside the triage roles:
+
+- `pre-launch` — needed before launch. Default assumption for bugs filed during dogfooding; apply it unless the maintainer says otherwise.
+- `post-launch` — can wait until after launch. Enhancements and nice-to-haves land here by default.
+
+An issue carries at most one of these. The maintainer can re-tag at any time; treat their tags as authoritative.
+
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_
