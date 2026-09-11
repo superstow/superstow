@@ -23,7 +23,7 @@ Two marks, one identity, from the concept art in `concept/`:
   that render at 16–32 px (favicon, pinned-tab mask).
 
 The wordmark is lowercase `remstow` in Quicksand SemiBold. Both marks sit on
-the brand tile palette: blue-black slate with warm cream ink (dark), pale
+the brand tile palette: near-black canvas with warm cream ink (dark), pale
 cool-grey with dark slate ink (light).
 
 ## Sources
@@ -32,12 +32,10 @@ cool-grey with dark slate ink (light).
 |---|---|
 | `source/Quicksand[wght].ttf` | Vendored upstream variable font (Quicksand, OFL). The script pins it to weight 600 at build time. |
 | `source/Quicksand-OFL.txt` | The OFL licence — required redistribution by the font's terms. |
-| `source/brain-dark.png` | The brain mark in its light-piece colourway, for dark canvases. Soft shadow baked in. |
-| `source/brain-light.png` | The dark-piece colourway, for light canvases. Carries the concept art's natural shadow. |
+| `source/brain.png` | The brain mark — the one icon style, used on every canvas and in every theme. Soft shadow baked in. |
 
 The brain rasters are derived from the approved concept images in `concept/`
-(`remstow-brain.png` for the dark colourway; extracted from
-`remstow-icon-light.jpg` for the light one). The concept directory is the
+(`remstow-brain.png`). The concept directory is the
 approval record — the sources are the build inputs. If the concept art is
 revised, regenerate the rasters from it and re-run the build.
 
@@ -73,9 +71,9 @@ Reference these from the HTML head:
 <link rel="icon" href="/brand/favicon-32.png" sizes="32x32">
 <link rel="icon" href="/brand/favicon-16.png" sizes="16x16">
 <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png">
-<link rel="mask-icon" href="/brand/safari-pinned-tab.svg" color="#121b22">
+<link rel="mask-icon" href="/brand/safari-pinned-tab.svg" color="#f4f4f5">
 <link rel="manifest" href="/brand/site.webmanifest">
-<meta name="theme-color" content="#121b22">
+<meta name="theme-color" content="#0b0b0c">
 <meta property="og:image" content="/brand/social/og-card-dark.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="/brand/social/twitter-card-dark.png">

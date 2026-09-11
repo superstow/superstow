@@ -7,11 +7,11 @@
 Generate brand assets from the sources under brand/source/:
 
   Quicksand[wght].ttf   variable font, pinned to WORDMARK_WEIGHT at build time
-  brain-dark.png        folded-paper brain mark, light pieces (for dark canvases)
-  brain-light.png       folded-paper brain mark, dark pieces (for light canvases)
+  brain.png             the folded-paper brain mark — one icon style, used in
+                        every theme and on both canvases
 
-Both brain rasters are derived from the approved concept art in brand/concept/
-and carry a baked-in soft shadow, so every rasteriser renders the same depth.
+Derived from the approved concept art in brand/concept/ and carrying a
+baked-in soft shadow, so every rasteriser renders the same depth.
 
 Outputs (under brand/):
   wordmark-{dark,light}.svg      lowercase 'remstow', text-as-paths, on canvas
@@ -45,12 +45,14 @@ from fontTools.pens.svgPathPen import SVGPathPen  # type: ignore[import-not-foun
 from fontTools.ttLib import TTFont  # type: ignore[import-not-found]
 from fontTools.varLib import instancer  # type: ignore[import-not-found]
 
-# Palette — sampled from the approved concept tiles
-# (brand/concept/remstow-icon-{dark,light}.jpg). A blue-black slate canvas with
-# warm cream ink on dark; pale cool-grey canvas with dark slate ink on light.
-# CANVAS_DARK is also the dark-mode app background: remstow-dark.css --base
-# adopts the same value, so the app opens on its own brand canvas.
-CANVAS_DARK = "#121B22"
+# Palette — derived from the approved concept art
+# (brand/concept/remstow-icon-{dark,light}.jpg), with the dark canvas pulled
+# back to the project's near-black rather than the concept's blue-black slate:
+# the app shell is achromatic and the brand canvas follows it. Warm cream ink
+# on dark; pale cool-grey canvas with dark slate ink on light. CANVAS_DARK is
+# also the dark-mode app background: remstow-dark.css --base adopts the same
+# value, so the app opens on its own brand canvas.
+CANVAS_DARK = "#0b0b0c"
 CANVAS_LIGHT = "#EEF0F1"
 INK_ON_DARK = "#F2F1EC"   # cream — wordmark on dark tiles
 INK_ON_LIGHT = "#10171E"  # dark slate — wordmark on light tiles
@@ -75,8 +77,7 @@ BRAIN_SOLO_WIDTH_FRAC = 0.62
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SOURCE_DIR = REPO_ROOT / "brand" / "source"
 FONT_PATH = SOURCE_DIR / "Quicksand[wght].ttf"
-BRAIN_DARK_SRC = SOURCE_DIR / "brain-dark.png"
-BRAIN_LIGHT_SRC = SOURCE_DIR / "brain-light.png"
+BRAIN_SRC = SOURCE_DIR / "brain.png"
 OUT_DIR = REPO_ROOT / "brand"
 
 
@@ -306,7 +307,6 @@ def concept_icon_svg(
     *,
     size: float,
     dark: bool,
-    brain_src: Path,
     tile_frac: float = 1.0,
     radius_frac: float = 0.0,
     maskable: bool = False,
@@ -353,7 +353,7 @@ def concept_icon_svg(
     else:
         body += f'<rect width="{size:.3f}" height="{size:.3f}" fill="{canvas_fill}"/>'
 
-    body += brain_svg(brain_src, cx=brain_cx, cy=brain_cy, width=brain_w)
+    body += brain_svg(BRAIN_SRC, cx=brain_cx, cy=brain_cy, width=brain_w)
     if wordmark:
         wm = layout(font, "remstow")
         wm_size = wm.size_for_ink_height(tile * WORDMARK_INK_H_FRAC * content_scale)
@@ -385,7 +385,8 @@ def desktop_icon_svg(font: TTFont) -> str:
     has, in a row of icons that mostly carry light or saturated tiles. A
     near-black tile reads there as a hole rather than as a mark, which is the
     opposite of what the dark canvas achieves inside the app. This is the
-    concept's light tile: pale canvas, dark slate brain.
+    concept's light tile: pale canvas, the brain in its one colourway —
+    the mark never swaps for the theme.
 
     Brain only, no wordmark. Dock icons render at 32–128 px, where text set
     inside the tile is sub-legible noise; the solo brain carries the identity
@@ -395,7 +396,7 @@ def desktop_icon_svg(font: TTFont) -> str:
         font,
         size=512.0,
         dark=False,
-        brain_src=BRAIN_LIGHT_SRC,
+
         tile_frac=0.80,
         radius_frac=0.2237,
         wordmark=False,
@@ -410,7 +411,6 @@ def social_svg(
     mark: str,  # "wordmark" | "brain+wordmark"
     ink: str,
     bg: str,
-    brain_src: Path,
 ) -> str:
     """A social-share canvas with the brand mark centred.
 
@@ -440,13 +440,13 @@ def social_svg(
     if mark == "brain+wordmark":
         # Stack: brain above the wordmark, the pair centred as one block.
         brain_w = text_w * 0.62
-        px_w, px_h = png_size(brain_src)
+        px_w, px_h = png_size(BRAIN_SRC)
         brain_h = brain_w * px_h / px_w
         gap = ink_h * 0.55
         block_h = brain_h + gap + ink_h
         top = (height - block_h) / 2
         baseline_y = top + block_h - ink_top
-        body = brain_svg(brain_src, cx=width / 2, cy=top + brain_h / 2, width=brain_w)
+        body = brain_svg(BRAIN_SRC, cx=width / 2, cy=top + brain_h / 2, width=brain_w)
         body += render_text(run, size, ink, (width - text_w) / 2, baseline_y)
     else:
         body = render_text(run, size, ink, (width - text_w) / 2, (height + ink_h) / 2 - (ink_h - ink_top))
@@ -480,7 +480,7 @@ def rasterise_rgba(svg: Path, png: Path, *, w: int, h: int) -> None:
 
 
 def main() -> int:
-    missing = [p for p in (FONT_PATH, BRAIN_DARK_SRC, BRAIN_LIGHT_SRC) if not p.exists()]
+    missing = [p for p in (FONT_PATH, BRAIN_SRC) if not p.exists()]
     if missing:
         for p in missing:
             print(f"missing source: {p}", file=sys.stderr)
@@ -521,10 +521,10 @@ def main() -> int:
     apple_touch = OUT_DIR / "apple-touch-icon.svg"
     apple_touch_light = OUT_DIR / "apple-touch-icon-light.svg"
     apple_touch.write_text(
-        concept_icon_svg(font, size=180.0, dark=True, brain_src=BRAIN_DARK_SRC)
+        concept_icon_svg(font, size=180.0, dark=True)
     )
     apple_touch_light.write_text(
-        concept_icon_svg(font, size=180.0, dark=False, brain_src=BRAIN_LIGHT_SRC)
+        concept_icon_svg(font, size=180.0, dark=False)
     )
     rasterise(apple_touch, OUT_DIR / "apple-touch-icon.png", w=180, h=180)
     rasterise(apple_touch_light, OUT_DIR / "apple-touch-icon-light.png", w=180, h=180)
@@ -551,10 +551,10 @@ def main() -> int:
     pwa_standard = OUT_DIR / "pwa-icon.svg"
     pwa_maskable = OUT_DIR / "pwa-icon-maskable.svg"
     pwa_standard.write_text(
-        concept_icon_svg(font, size=512.0, dark=True, brain_src=BRAIN_DARK_SRC)
+        concept_icon_svg(font, size=512.0, dark=True)
     )
     pwa_maskable.write_text(
-        concept_icon_svg(font, size=512.0, dark=True, brain_src=BRAIN_DARK_SRC, maskable=True)
+        concept_icon_svg(font, size=512.0, dark=True, maskable=True)
     )
     rasterise(pwa_standard, OUT_DIR / "android-chrome-192.png", w=192, h=192)
     rasterise(pwa_standard, OUT_DIR / "android-chrome-512.png", w=512, h=512)
@@ -575,6 +575,19 @@ def main() -> int:
     # High-resolution wordmark rasters for press use, README headers, etc.
     rasterise(OUT_DIR / "wordmark-dark.svg", OUT_DIR / "wordmark-dark@2x.png", w=2400)
     rasterise(OUT_DIR / "wordmark-light.svg", OUT_DIR / "wordmark-light@2x.png", w=2400)
+
+    # App-facing brain mark. The frontend imports this as a bundled asset
+    # (apps/web/src/assets/brand/brain.png), generated here like every other
+    # asset in this directory — never copied by hand. One icon style: the app
+    # uses the same raster everywhere, in both themes. 256 px is
+    # ~10x the largest in-app display size (the sidebar lockup), so retina
+    # rendering stays sharp while the bundle stays small.
+    app_asset_dir = REPO_ROOT / "apps" / "web" / "src" / "assets" / "brand"
+    app_asset_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["magick", str(BRAIN_SRC), "-resize", "256x", str(app_asset_dir / "brain.png")],
+        check=True,
+    )
 
     # Social assets. All emitted at native pixel size — no upscale step.
     social_dir = OUT_DIR / "social"
@@ -598,12 +611,11 @@ def main() -> int:
 
     for name, w, h, mark in social_specs:
         dark = name.endswith("dark.png")
-        brain_src = BRAIN_DARK_SRC if dark else BRAIN_LIGHT_SRC
         if mark == "concept-icon":
             # The avatar is the profile-picture / app-icon slot: circular
             # crops on most platforms, so it carries the concept tile with
             # the brain + wordmark composition, centred with crop margin.
-            svg = concept_icon_svg(font, size=float(w), dark=dark, brain_src=brain_src)
+            svg = concept_icon_svg(font, size=float(w), dark=dark)
         else:
             svg = social_svg(
                 font,
@@ -612,7 +624,6 @@ def main() -> int:
                 mark=mark,
                 ink=INK_ON_DARK if dark else INK_ON_LIGHT,
                 bg=CANVAS_DARK if dark else CANVAS_LIGHT,
-                brain_src=brain_src,
             )
         svg_path = social_dir / name.replace(".png", ".svg")
         png_path = social_dir / name
