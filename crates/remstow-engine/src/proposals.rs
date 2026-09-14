@@ -732,6 +732,7 @@ mod tests {
                 proposal_id: id.clone(),
                 account_id: ACCOUNT.into(),
                 target_note_id: target.map(str::to_string),
+                path: None,
                 pairing_id: "pair-q".into(),
                 body_ciphertext: "c".into(),
                 nonce: String::new(),
@@ -804,6 +805,7 @@ mod tests {
             // The row claims a different account than the caller's scope.
             account_id: "ACRN-SOMEONE-ELSE-0001".into(),
             target_note_id: None,
+            path: None,
             pairing_id: "pair-q".into(),
             body_ciphertext: "c".into(),
             nonce: String::new(),

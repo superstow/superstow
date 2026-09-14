@@ -911,6 +911,12 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
         auto_accepted: false,
         note_type: proposed_note_type,
         frontmatter_json,
+        // The destination the agent asked for, carried so the reviewed-accept
+        // path files the note where it was proposed rather than naming it after
+        // its title. Validated and permission-checked above. New notes only:
+        // an edit lands wherever its target lives *at accept time*, so a copy
+        // taken now would be a path that goes stale the moment the note moves.
+        path: proposed_path.clone(),
         schema_status: schema_status.clone(),
         issues_json: issues_json.clone(),
         model: prov.model.clone(),
@@ -1375,6 +1381,13 @@ async fn auto_accept_proposal(
         proposal_id: proposal_id.to_string(),
         account_id: account_id.to_string(),
         target_note_id: target_note_id.map(str::to_string),
+        // New notes only, matching the pending path: for an edit,
+        // `effective_path` is the target note's current path, not something the
+        // agent proposed, and it goes stale the moment the note is moved.
+        path: match target_note_id {
+            Some(_) => None,
+            None => effective_path.map(str::to_string),
+        },
         pairing_id: pairing_id.to_string(),
         body_ciphertext: proposal_body_ciphertext.to_string(),
         nonce: String::new(),
@@ -1702,6 +1715,85 @@ mod propose_tests {
             .unwrap();
         assert_eq!(row.status, remstow_db::ProposalStatus::Pending);
         assert!(!row.auto_accepted);
+    }
+
+    /// A queued proposal keeps the destination the agent asked for.
+    ///
+    /// The path was read here (to check the folder was shared, and to decide
+    /// auto-accept) and then thrown away -- there was no column for it. Every
+    /// proposal that reached the review queue therefore lost its destination,
+    /// and accept named the note after its frontmatter title instead, or
+    /// "Untitled" at the vault root when there was no title.
+    #[tokio::test]
+    async fn a_queued_proposal_keeps_its_proposed_path() {
+        let (engine, db, key) = harness().await;
+        let agent = engine.as_agent("ACRN-T");
+        // Shared but NOT trusted: the proposal queues rather than auto-accepting,
+        // which is the route that dropped the path (and the only route a relay
+        // proposal can take, since a sealed payload never auto-accepts).
+        share(&db, "captures").await;
+        let args = json!({
+            "type": "capture",
+            "path": "captures/mcp-connection-test",
+            "body": "b",
+        });
+        let res = propose_note(&ctx(&agent, &key), &args).await.unwrap();
+        assert_eq!(response_text(&res)["status"], "pending");
+
+        let pid = res["proposal_id"].as_str().unwrap();
+        let row = remstow_db::proposals::get_by_id(&db, pid, "ACRN-T")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.path.as_deref(), Some("captures/mcp-connection-test"));
+    }
+
+    /// An edit stores no path: it lands wherever its target note lives at
+    /// accept time, so a copy taken now would go stale the moment the note is
+    /// moved. The target's own path is the answer, not a snapshot of it.
+    #[tokio::test]
+    async fn an_edit_proposal_stores_no_path() {
+        let (engine, db, key) = harness().await;
+        let agent = engine.as_agent("ACRN-T");
+        share(&db, "captures").await;
+        remstow_db::notes::insert(
+            &db,
+            &remstow_db::notes::NoteRow {
+                note_id: "note-pathless-edit".into(),
+                account_id: "ACRN-T".into(),
+                note_type: NoteType::new("capture"),
+                path: Some("captures/target".into()),
+                frontmatter: "{}".into(),
+                structure: None,
+                created_at: "2026-01-01T00:00:00Z".into(),
+                updated_at: "2026-01-01T00:00:00Z".into(),
+                deleted_at: None,
+                origin_pairing_id: None,
+                origin_model: None,
+                origin_prompt_hint: None,
+                origin_session_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let res = propose_note(
+            &ctx(&agent, &key),
+            &json!({ "target_note_id": "note-pathless-edit", "body": "edited" }),
+        )
+        .await
+        .unwrap();
+        let pid = res["proposal_id"].as_str().unwrap();
+        let row = remstow_db::proposals::get_by_id(&db, pid, "ACRN-T")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.target_note_id.as_deref(), Some("note-pathless-edit"));
+        assert!(
+            row.path.is_none(),
+            "an edit must not snapshot its target's path, got {:?}",
+            row.path
+        );
     }
 
     #[tokio::test]

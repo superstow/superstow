@@ -41,6 +41,11 @@ export type FakeProposal = {
   resolution_reason_ciphertext: string | null;
   auto_accepted: boolean;
   type?: string;
+  /**
+   * The destination the agent proposed, for a new-note proposal. Accept files
+   * the note here; absent means it falls back to naming the note itself.
+   */
+  path?: string | null;
   frontmatter?: import("@/lib/api/types").Frontmatter;
   /** Stored review hints (overlap etc.), as the wire carries them. */
   hints?: import("@/lib/api/types").ProposalHint[];

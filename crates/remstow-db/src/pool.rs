@@ -221,6 +221,10 @@ mod migration_immutability {
                 "020_relay_state.sql",
                 "a15e1032a44db7e55c0286bd93f7fb983a8741715b8adcbdc33b3c07153e26dd",
             ),
+            (
+                "021_proposal_path.sql",
+                "95a8a08b257acf311801d9820ad804d40b22b7f7889f8690797c1f30215cdd68",
+            ),
         ])
     }
 

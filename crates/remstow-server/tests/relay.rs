@@ -1076,6 +1076,7 @@ async fn seed_pending_proposal(h: &Harness, account: &str, proposal_id: &str, pa
             proposal_id: proposal_id.into(),
             account_id: account.into(),
             target_note_id: None,
+            path: None,
             pairing_id: pairing_id.into(),
             body_ciphertext: ciphertext,
             nonce: String::new(),

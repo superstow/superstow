@@ -29,6 +29,11 @@ pub struct ProposalRow {
     /// The agent's proposed frontmatter as a JSON object string. `None` = none
     /// supplied. Plaintext (routing-visible, same posture as notes.frontmatter).
     pub frontmatter_json: Option<String>,
+    /// The agent's proposed destination path, for new-note proposals (an edit
+    /// lands wherever its target note already lives). `None` = not supplied.
+    /// Plaintext, same posture as `notes.path`: it is what the review surface
+    /// shows and what accept files the note under.
+    pub path: Option<String>,
     /// Server-computed schema verdict: `clean` | `soft` | `hard`. `None` when
     /// the proposal wasn't validated (e.g. an edit, whose type is the target's).
     pub schema_status: Option<String>,
@@ -105,8 +110,8 @@ pub async fn insert(
           nonce, associated_data, status, resolution_reason_ciphertext, \
           created_at, resolved_at, auto_accepted, note_type, frontmatter_json, \
           schema_status, issues_json, model, prompt_hint, summary, session_id, \
-          base_snapshot_id, sealed_under) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          base_snapshot_id, sealed_under, path) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.proposal_id)
     .bind(&row.account_id)
@@ -130,6 +135,7 @@ pub async fn insert(
     .bind(&row.session_id)
     .bind(&row.base_snapshot_id)
     .bind(&row.sealed_under)
+    .bind(&row.path)
     .execute(executor)
     .await?;
     Ok(())
@@ -146,7 +152,7 @@ pub async fn insert_idempotent(
     row: &ProposalRow,
 ) -> Result<bool, DbError> {
     let result = sqlx::query(
-        "INSERT OR IGNORE INTO proposals          (proposal_id, account_id, target_note_id, pairing_id, body_ciphertext,           nonce, associated_data, status, resolution_reason_ciphertext,           created_at, resolved_at, auto_accepted, note_type, frontmatter_json,           schema_status, issues_json, model, prompt_hint, summary, session_id,           base_snapshot_id, sealed_under)          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO proposals          (proposal_id, account_id, target_note_id, pairing_id, body_ciphertext,           nonce, associated_data, status, resolution_reason_ciphertext,           created_at, resolved_at, auto_accepted, note_type, frontmatter_json,           schema_status, issues_json, model, prompt_hint, summary, session_id,           base_snapshot_id, sealed_under, path)          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.proposal_id)
     .bind(&row.account_id)
@@ -170,6 +176,7 @@ pub async fn insert_idempotent(
     .bind(&row.session_id)
     .bind(&row.base_snapshot_id)
     .bind(&row.sealed_under)
+    .bind(&row.path)
     .execute(executor)
     .await?;
     Ok(result.rows_affected() > 0)
@@ -338,6 +345,7 @@ mod tests {
             proposal_id: proposal_id.into(),
             account_id: account_id.into(),
             target_note_id: None,
+            path: None,
             pairing_id: pairing_id.into(),
             body_ciphertext: "envelope".into(),
             nonce: String::new(),
@@ -420,6 +428,31 @@ mod tests {
             .unwrap();
         assert_eq!(got.base_snapshot_id.as_deref(), Some("snap_monday"));
         assert_eq!(got.sealed_under, SEALED_UNDER_SHARED);
+    }
+
+    /// The proposed destination survives both write paths -- the loopback
+    /// `insert` and the relay's idempotent ingest -- because accept reads it
+    /// back to decide where the note is filed.
+    #[tokio::test]
+    async fn round_trips_the_proposed_path() {
+        let pool = setup_with_pairing().await;
+        let mut row = proposal_sample("prop_path", "ACRN-PROP", "pair_p", ProposalStatus::Pending);
+        row.path = Some("work/notes/mcp-connection-test".into());
+        insert(&pool, &row).await.unwrap();
+        let got = get_by_id(&pool, "prop_path", "ACRN-PROP")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.path.as_deref(), Some("work/notes/mcp-connection-test"));
+
+        let mut relayed = row.clone();
+        relayed.proposal_id = "prop_path_relayed".into();
+        assert!(insert_idempotent(&pool, &relayed).await.unwrap());
+        let got = get_by_id(&pool, "prop_path_relayed", "ACRN-PROP")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.path.as_deref(), Some("work/notes/mcp-connection-test"));
     }
 
     #[tokio::test]

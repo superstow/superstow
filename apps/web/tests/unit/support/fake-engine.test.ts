@@ -182,6 +182,27 @@ describe("fake engine, through the real IPC transport", () => {
     expect(store.proposals.get("prop-002")?.status).toBe("accepted");
   });
 
+  it("files an accepted new note at the path the proposal proposed", async () => {
+    const t = createIpcTransport();
+    await t.unlock(SECRET);
+
+    // The agent named a destination. Accept must honour it rather than
+    // inventing a name from the body, which is what filed relay proposals as
+    // untitled notes at the vault root.
+    const proposal = store.proposals.get("prop-002");
+    if (!proposal) throw new Error("seed proposal prop-002 is missing");
+    proposal.path = "work/notes/mcp-connection-test";
+
+    const noteId = (await t.proposals.accept({
+      proposal: { proposal_id: "prop-002", target_note_id: null },
+      badge: undefined,
+      pairingLabel: undefined,
+      body: "# Error handling spec\n\nbody text",
+    } as never)) as unknown as string;
+
+    expect(store.notes.get(noteId)?.path).toBe("work/notes/mcp-connection-test");
+  });
+
   it("the editor's frontmatter lands on an accepted new note, and on an edit it merges", async () => {
     const t = createIpcTransport();
     await t.unlock(SECRET);

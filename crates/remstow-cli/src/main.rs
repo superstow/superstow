@@ -504,6 +504,7 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
                 proposal_id: proposal_id.to_string(),
                 account_id: account_id.to_string(),
                 target_note_id: target_note_id.map(str::to_owned),
+                path: None,
                 pairing_id: "pair-001".to_string(),
                 body_ciphertext: ciphertext,
                 nonce: String::new(),

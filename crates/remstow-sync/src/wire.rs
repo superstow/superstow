@@ -83,6 +83,10 @@ pub struct WireProposal {
     pub created_at: String,
     pub note_type: Option<String>,
     pub frontmatter_json: Option<String>,
+    /// The proposed destination path. Absent on a relay running an older
+    /// build, in which case the accept falls back to naming by title.
+    #[serde(default)]
+    pub path: Option<String>,
     pub schema_status: Option<String>,
     pub issues_json: Option<String>,
     pub model: Option<String>,
@@ -109,6 +113,7 @@ impl WireProposal {
             created_at: row.created_at,
             note_type: row.note_type,
             frontmatter_json: row.frontmatter_json,
+            path: row.path,
             schema_status: row.schema_status,
             issues_json: row.issues_json,
             model: row.model,
@@ -142,6 +147,7 @@ impl WireProposal {
             auto_accepted: false,
             note_type: self.note_type,
             frontmatter_json: self.frontmatter_json,
+            path: self.path,
             schema_status: self.schema_status,
             issues_json: self.issues_json,
             model: self.model,
@@ -194,4 +200,89 @@ pub struct ProvisionResponse {
     pub pairing_id: String,
     pub bearer_token: String,
     pub account_id: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row_with_path(path: Option<&str>) -> remstow_db::proposals::ProposalRow {
+        remstow_db::proposals::ProposalRow {
+            proposal_id: "prop-1".into(),
+            account_id: "ACRN-RELAY-01".into(),
+            target_note_id: None,
+            path: path.map(str::to_string),
+            pairing_id: "pair-1".into(),
+            body_ciphertext: "CIPHER".into(),
+            nonce: String::new(),
+            associated_data: String::new(),
+            status: remstow_db::ProposalStatus::Pending,
+            resolution_reason_ciphertext: None,
+            created_at: "2026-09-07T00:00:00Z".into(),
+            resolved_at: None,
+            hints_json: None,
+            auto_accepted: false,
+            note_type: Some("capture".into()),
+            frontmatter_json: None,
+            schema_status: Some("clean".into()),
+            issues_json: None,
+            model: None,
+            prompt_hint: None,
+            summary: None,
+            session_id: None,
+            base_snapshot_id: None,
+            sealed_under: remstow_db::proposals::SEALED_UNDER_SHARED.into(),
+        }
+    }
+
+    /// The proposed destination survives the round trip from the relay's stored
+    /// row, over the pull wire, and back into the desktop's row.
+    ///
+    /// This is the leg that made the bug visible: a relay proposal always
+    /// queues (a sealed payload can never auto-accept), so it always reaches
+    /// the accept path that files the note -- and with no path on the wire the
+    /// note landed as "Untitled" at the vault root.
+    #[test]
+    fn the_proposed_path_survives_the_pull_wire() {
+        let wire = WireProposal::from_row(row_with_path(Some("work/notes/mcp-test")));
+        assert_eq!(wire.path.as_deref(), Some("work/notes/mcp-test"));
+
+        // Over the wire as JSON, not just in memory.
+        let json = serde_json::to_string(&wire).unwrap();
+        let decoded: WireProposal = serde_json::from_str(&json).unwrap();
+        let ingested = decoded.into_row("ACRN-RELAY-01");
+        assert_eq!(
+            ingested.path.as_deref(),
+            Some("work/notes/mcp-test"),
+            "the destination must reach the desktop's queue"
+        );
+    }
+
+    /// A relay running a build that predates the column sends no `path` at all.
+    /// That must decode as "no proposed path" -- the pre-fix behaviour, where
+    /// accept names the note after its title -- rather than failing the pull
+    /// and stranding the whole queue.
+    #[test]
+    fn a_pull_without_a_path_field_still_decodes() {
+        let json = serde_json::json!({
+            "proposal_id": "prop-1",
+            "target_note_id": null,
+            "pairing_id": "pair-1",
+            "body_ciphertext": "CIPHER",
+            "created_at": "2026-09-07T00:00:00Z",
+            "note_type": "capture",
+            "frontmatter_json": null,
+            "schema_status": "clean",
+            "issues_json": null,
+            "model": null,
+            "prompt_hint": null,
+            "summary": null,
+            "session_id": null,
+            "base_snapshot_id": null,
+            "sealed_under": "shared"
+        })
+        .to_string();
+        let decoded: WireProposal = serde_json::from_str(&json).expect("must still decode");
+        assert!(decoded.path.is_none());
+    }
 }

@@ -422,19 +422,24 @@ const proposalHandlers = {
       }
       noteId = note.note_id;
     } else {
-      // A new note, filed under a name derived from its body's first heading —
-      // pathless accepted proposals cannot exist once files are the truth.
+      // A new note lands at the destination the agent proposed. Only when the
+      // proposal named none does it fall back to a name derived from the
+      // body's first heading — pathless accepted proposals cannot exist once
+      // files are the truth. The real engine applies the same precedence
+      // (proposed path first); a fake that always invented a path would keep
+      // the component suite green while hiding a note filed in the wrong place.
       const heading = /^#\s+(.+)$/m.exec(body)?.[1];
       const slug = (heading ?? proposal.proposal_id)
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-|-$/g, "");
+      const proposedPath = proposal.path?.trim();
       noteId = mintId("note");
       const now = nowIso();
       const note: FakeNote = {
         note_id: noteId,
         type: proposal.type ?? "capture",
-        path: `notes/${slug}`,
+        path: proposedPath ? proposedPath : `notes/${slug}`,
         frontmatter: { ...(proposal.frontmatter ?? {}), ...(reviewerFm ?? {}) },
         structure: null,
         created_at: now,

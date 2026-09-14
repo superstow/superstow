@@ -355,11 +355,23 @@ pub async fn accept_proposal(
                 .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
         })
         .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
-    // A proposal carries no path, so the note is filed under its title if it
-    // offered one. Every note is a file now, and a file needs a name.
-    let desired = frontmatter
-        .as_ref()
-        .and_then(|v| v.get("title").and_then(|t| t.as_str()).map(str::to_string));
+    // Where the note lands: the destination the agent proposed, else its title,
+    // else Untitled at the root. Every note is a file now, and a file needs a
+    // name -- but a proposal that named its folder must land in that folder,
+    // not be renamed to its title and dropped at the top level. `write_new_note_file`
+    // creates the intervening folders and re-validates the path, so a proposed
+    // path is safe to pass straight through.
+    let desired = row
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            frontmatter
+                .as_ref()
+                .and_then(|v| v.get("title").and_then(|t| t.as_str()).map(str::to_string))
+        });
     let (note_path, file_frontmatter) = crate::commands::notes::write_new_note_file(
         root,
         desired.as_deref(),
@@ -506,6 +518,7 @@ pub async fn seed_proposal(
                 proposal_id: proposal_id.clone(),
                 account_id: account_id.to_string(),
                 target_note_id: None,
+                path: None,
                 pairing_id,
                 body_ciphertext,
                 nonce: String::new(),
@@ -578,6 +591,31 @@ mod tests {
         queue_proposal(engine, keys, account, pairing_id, body, None, None).await
     }
 
+    /// Queue a new-note proposal that names where it wants to land, the way
+    /// `propose_note` does when the agent passes a `path`.
+    async fn queue_new_note_proposal_at(
+        engine: &Engine,
+        keys: &KeyHolder,
+        account: &str,
+        pairing_id: &str,
+        body: &str,
+        path: &str,
+        frontmatter_json: Option<serde_json::Value>,
+    ) -> String {
+        queue_proposal_full(
+            engine,
+            keys,
+            account,
+            pairing_id,
+            body,
+            None,
+            frontmatter_json,
+            None,
+            Some(path),
+        )
+        .await
+    }
+
     /// Queue a proposal against an existing note, with an agent-proposed
     /// frontmatter block.
     async fn queue_edit_proposal(
@@ -634,6 +672,32 @@ mod tests {
         frontmatter_json: Option<serde_json::Value>,
         base_snapshot_id: Option<&str>,
     ) -> String {
+        queue_proposal_full(
+            engine,
+            keys,
+            account,
+            pairing_id,
+            body,
+            target_note_id,
+            frontmatter_json,
+            base_snapshot_id,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn queue_proposal_full(
+        engine: &Engine,
+        keys: &KeyHolder,
+        account: &str,
+        pairing_id: &str,
+        body: &str,
+        target_note_id: Option<&str>,
+        frontmatter_json: Option<serde_json::Value>,
+        base_snapshot_id: Option<&str>,
+        path: Option<&str>,
+    ) -> String {
         let proposal_id = remstow_core::new_proposal_id();
         let ad = ad_for_proposal(&proposal_id, pairing_id);
         let ciphertext = keys
@@ -644,6 +708,7 @@ mod tests {
             proposal_id: proposal_id.clone(),
             account_id: account.to_string(),
             target_note_id: target_note_id.map(str::to_string),
+            path: path.map(str::to_string),
             pairing_id: pairing_id.to_string(),
             body_ciphertext: ciphertext,
             nonce: String::new(),
@@ -701,6 +766,7 @@ mod tests {
             proposal_id: "p1".into(),
             account_id: "a".into(),
             target_note_id: None,
+            path: None,
             pairing_id: "pair".into(),
             body_ciphertext: "c".into(),
             nonce: String::new(),
@@ -852,6 +918,183 @@ mod tests {
 
         let resolved = engine.get_proposal(&account, &pid).await.unwrap().unwrap();
         assert_eq!(resolved.status, ProposalStatus::Accepted);
+    }
+
+    /// A proposal that named its destination lands *there*.
+    ///
+    /// The proposals table had no path column at all, so the destination an
+    /// agent asked for was read at propose time (to check the folder was
+    /// shared, and to decide auto-accept) and then discarded. Accept fell back
+    /// to naming the note after its frontmatter title -- so a proposal with no
+    /// title materialised as "Untitled" at the vault root, and one with a title
+    /// landed at the root under that name. The trusted-folder auto-accept route
+    /// files the note itself and so looked correct; everything that reached the
+    /// review queue lost its path, which is every relay proposal (a sealed
+    /// payload can never auto-accept).
+    #[tokio::test]
+    async fn accepting_files_a_new_note_at_its_proposed_path() {
+        let (engine, keys, account, pairing, dir) = fixture().await;
+        let pid = queue_new_note_proposal_at(
+            &engine,
+            &keys,
+            &account,
+            &pairing,
+            "the reviewed body",
+            "work/notes/mcp-connection-test",
+            None,
+        )
+        .await;
+
+        let note_id = accept_proposal(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            &pid,
+            AcceptInput {
+                body: "the reviewed body".into(),
+                frontmatter: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let path = crate::commands::notes::note_path_for(&engine, &account, &note_id)
+            .await
+            .unwrap();
+        assert_eq!(path, "work/notes/mcp-connection-test");
+        // Not just indexed there -- actually written there, folders and all.
+        assert!(
+            remstow_files::note_exists(dir.path(), "work/notes/mcp-connection-test"),
+            "the file should exist at the proposed path"
+        );
+        assert_eq!(
+            remstow_files::read_note(dir.path(), &path).unwrap().body,
+            "the reviewed body"
+        );
+    }
+
+    /// The proposed path wins over the frontmatter title. The title names the
+    /// note; the path says where it goes, and an agent that specified one is
+    /// being explicit about the folder.
+    #[tokio::test]
+    async fn a_proposed_path_beats_the_frontmatter_title() {
+        let (engine, keys, account, pairing, dir) = fixture().await;
+        let pid = queue_new_note_proposal_at(
+            &engine,
+            &keys,
+            &account,
+            &pairing,
+            "body",
+            "captures/inbox-item",
+            Some(serde_json::json!({"title": "A Title At The Root"})),
+        )
+        .await;
+
+        let note_id = accept_proposal(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            &pid,
+            AcceptInput {
+                body: "body".into(),
+                frontmatter: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let path = crate::commands::notes::note_path_for(&engine, &account, &note_id)
+            .await
+            .unwrap();
+        assert_eq!(path, "captures/inbox-item");
+    }
+
+    /// A proposal path is remote input once a relay is in the loop, and accept
+    /// is what turns it into a filesystem path. A traversal segment must be
+    /// refused rather than written outside the vault.
+    ///
+    /// `propose_note` validates the path when the proposal is made, but that
+    /// check runs on the machine that took the proposal -- for a relay proposal
+    /// that is the relay, not this desktop. The last-mile guard in
+    /// `note_file_path` (every component must be `Normal`) is the one that has
+    /// to hold, so it is the one pinned here.
+    #[tokio::test]
+    async fn a_traversing_proposed_path_is_refused_not_written() {
+        let (engine, keys, account, pairing, dir) = fixture().await;
+        let pid = queue_new_note_proposal_at(
+            &engine,
+            &keys,
+            &account,
+            &pairing,
+            "body",
+            "../../escaped",
+            None,
+        )
+        .await;
+
+        let result = accept_proposal(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            &pid,
+            AcceptInput {
+                body: "body".into(),
+                frontmatter: None,
+            },
+        )
+        .await;
+
+        assert!(result.is_err(), "a traversing path must not be accepted");
+        // Nothing escaped, and nothing was left behind inside the vault either.
+        assert!(!dir.path().parent().unwrap().join("escaped.md").exists());
+        let notes = engine.list_notes(&account, false).await.unwrap();
+        assert!(notes.is_empty(), "no note row should survive the failure");
+        let still = engine.get_proposal(&account, &pid).await.unwrap().unwrap();
+        assert_eq!(
+            still.status,
+            ProposalStatus::Pending,
+            "a refused accept leaves the proposal for the reviewer"
+        );
+    }
+
+    /// No proposed path still falls back to the title, then to Untitled --
+    /// the behaviour that was correct before, and the only thing available for
+    /// a proposal that genuinely did not name a destination.
+    #[tokio::test]
+    async fn a_pathless_proposal_still_falls_back_to_its_title() {
+        let (engine, keys, account, pairing, dir) = fixture().await;
+        let pid = queue_proposal(
+            &engine,
+            &keys,
+            &account,
+            &pairing,
+            "body",
+            None,
+            Some(serde_json::json!({"title": "named by title"})),
+        )
+        .await;
+
+        let note_id = accept_proposal(
+            &engine,
+            &keys,
+            dir.path(),
+            &account,
+            &pid,
+            AcceptInput {
+                body: "body".into(),
+                frontmatter: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let path = crate::commands::notes::note_path_for(&engine, &account, &note_id)
+            .await
+            .unwrap();
+        assert_eq!(path, "named by title");
     }
 
     /// The reviewer's edited body is what gets committed, not the agent's

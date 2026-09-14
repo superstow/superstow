@@ -1,0 +1,18 @@
+-- A new-note proposal carries its destination path.
+--
+-- Until now the `path` an agent proposed was read at propose time (to check the
+-- folder was shared with agents, and to decide a trusted-folder auto-accept)
+-- and then dropped: there was no column to hold it. The trusted-folder
+-- auto-accept route files the note itself, so it used the path and looked
+-- correct; every proposal that reaches the review queue lost it, and accept
+-- fell back to naming the note after its frontmatter title -- or "Untitled",
+-- at the vault root, when there was no title.
+--
+-- Relay proposals always queue (a sealed payload can never auto-accept), so
+-- they lost their path every time, which is how this surfaced.
+--
+-- Same shape and posture as the note_type/frontmatter_json columns migration
+-- 005 added for the same reason: additive, plaintext, routing-visible. NULL on
+-- existing rows means "no proposed path", which is what accept already assumes.
+-- Set for new-note proposals only; an edit's path comes from its target note.
+ALTER TABLE proposals ADD COLUMN path TEXT;
