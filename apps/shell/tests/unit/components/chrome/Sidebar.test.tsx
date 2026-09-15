@@ -181,6 +181,34 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull(), { timeout: 3000 });
   });
 
+  it("navigates home when the note you are viewing is deleted", async () => {
+    // Viewing the note that is about to be trashed. Leaving the user here
+    // leaves a live editor over a file in the trash: still typeable, and the
+    // next save targets a deleted note.
+    const { history } = renderAt("/notes/note-002", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: /Move to trash/i }));
+
+    await waitFor(() => expect(history.get()).toBe("/"), { timeout: 3000 });
+  });
+
+  it("stays put when a note you are not viewing is deleted", async () => {
+    // The counterpart: navigating away from an unrelated delete would be its
+    // own bug, yanking the user out of what they were reading.
+    const { history } = renderAt("/notes/note-001", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: /Move to trash/i }));
+
+    await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull(), { timeout: 3000 });
+    expect(history.get()).toBe("/notes/note-001");
+  });
+
   it("surfaces danglers in a dialog when deleting a referenced note", async () => {
     // Make note-001 reference note-002, so deleting note-002 would dangle it.
     const ref = store.notes.get("note-001");

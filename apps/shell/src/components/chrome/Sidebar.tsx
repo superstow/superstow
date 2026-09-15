@@ -682,11 +682,20 @@ export function Sidebar(props: Props) {
     await resolveAndMove(item, targetFolder);
   }
 
+  // Leaving the user on a note that no longer exists is a stale editor over a
+  // deleted file: the body is still there to type into, and the next save
+  // targets a note in the trash. Home is the honest destination.
+  function leaveIfViewing(gone: (activeId: string) => boolean) {
+    const active = activeNoteId();
+    if (active && gone(active)) navigate("/");
+  }
+
   async function commitDelete(noteId: string) {
     setMutationError(null);
     try {
       await transport.notes.delete(noteId);
       refetchNotes();
+      leaveIfViewing((active) => active === noteId);
     } catch (err) {
       setMutationError(messageFor(err, "Delete failed."));
     }
@@ -697,8 +706,16 @@ export function Sidebar(props: Props) {
     setMutationError(null);
     try {
       await transport.folders.dirs.delete(folderPath);
+      // Read the open note's path BEFORE the refetch drops it from the store,
+      // or there is nothing left to compare against the deleted folder.
+      const activePath = activeNoteId()
+        ? (notesById().get(activeNoteId() as string)?.path ?? null)
+        : null;
       refetchNotes();
       void refetchFolders();
+      // Deleting a folder trashes the notes under it, so the open note can
+      // disappear without ever being the delete's target.
+      leaveIfViewing(() => isUnderPath(activePath, folderPath));
     } catch (err) {
       setMutationError(messageFor(err, "Delete folder failed."));
     }
