@@ -3,7 +3,7 @@
   "productName": "remstow",
   "identifier": "com.remstow.desktop",
   "build": {
-    "frontendDist": "../web/.output/public",
+    "frontendDist": "../shell/.output/public",
     "devUrl": "http://localhost:3006"
   },
   "app": {

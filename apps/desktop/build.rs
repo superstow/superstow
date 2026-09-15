@@ -26,6 +26,6 @@ fn watch_tree(dir: &Path) {
 }
 
 fn main() {
-    watch_tree(Path::new("../web/.output/public"));
+    watch_tree(Path::new("../shell/.output/public"));
     tauri_build::build()
 }
