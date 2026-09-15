@@ -57,6 +57,25 @@ export function Select(props: Props) {
     return found ? optionLabel(found) : props.value;
   };
 
+  /** Where the list sits, kept inside the window on both axes. */
+  function position(r: DOMRect): { left: number; top: number; maxWidth: number } {
+    const margin = 8;
+    const vw = typeof window === "undefined" ? 1024 : window.innerWidth;
+    const vh = typeof window === "undefined" ? 768 : window.innerHeight;
+    // Never narrower than the trigger, never wider than the room left of the
+    // window edge. Anchored right instead when that room is too small to be
+    // usable -- a list pinned to the left edge of a right-hand drawer would be
+    // mostly off-screen.
+    const room = vw - r.left - margin;
+    const wanted = Math.max(r.width, 220);
+    const left = room >= wanted ? r.left : Math.max(margin, vw - margin - wanted);
+    return {
+      left,
+      top: Math.min(r.bottom + 4, vh - margin),
+      maxWidth: vw - left - margin,
+    };
+  }
+
   function openList() {
     if (props.disabled) return;
     setRect(triggerRef?.getBoundingClientRect() ?? null);
@@ -178,30 +197,45 @@ export function Select(props: Props) {
               }}
               onKeyDown={onListKeyDown}
               data-testid={props["data-testid"] ? `${props["data-testid"]}-list` : undefined}
-              class="fixed z-context-menu p-1 rounded-md border border-hairline-1 bg-surface-raised shadow-popover max-h-[40vh] overflow-y-auto outline-none"
+              /* Scrolls on BOTH axes, and is bounded by the window on both.
+                 A ref field lists note paths, which are as long as the user's
+                 folders are deep: with only a min-width the list grew to its
+                 longest entry and ran off the screen, taking the entries with
+                 it. Capping the width and scrolling is better than truncating,
+                 because the tail of a path is the part that identifies it. */
+              class="fixed z-context-menu p-1 rounded-md border border-hairline-1 bg-surface-raised shadow-popover max-h-[40vh] overflow-auto outline-none"
               style={{
-                left: `${r().left}px`,
-                top: `${Math.min(r().bottom + 4, window.innerHeight - 8)}px`,
+                left: `${position(r()).left}px`,
+                top: `${position(r()).top}px`,
                 "min-width": `${r().width}px`,
+                "max-width": `${position(r()).maxWidth}px`,
               }}
             >
-              <For each={props.options}>
-                {(opt, i) => (
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={optionValue(opt) === props.value}
-                    data-index={i()}
-                    onClick={() => choose(i())}
-                    class="w-full text-left px-2 py-1.5 font-mono text-[12.5px] rounded-sm cursor-pointer flex items-center justify-between gap-2 bg-transparent border-none text-fg-secondary hover:bg-ink-08 hover:text-fg focus:bg-ink-08 focus:text-fg outline-none"
-                  >
-                    <span class="truncate">{optionLabel(opt)}</span>
-                    <Show when={optionValue(opt) === props.value}>
-                      <span class="i-iconoir-check w-[12px] h-[12px] shrink-0" aria-hidden="true" />
-                    </Show>
-                  </button>
-                )}
-              </For>
+              {/* `w-max` lets the rows exceed the box so it can scroll;
+                  `min-w-full` keeps every row's highlight spanning the full
+                  scrolled width rather than stopping at the label. */}
+              <div class="w-max min-w-full">
+                <For each={props.options}>
+                  {(opt, i) => (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={optionValue(opt) === props.value}
+                      data-index={i()}
+                      onClick={() => choose(i())}
+                      class="w-full text-left px-2 py-1.5 font-mono text-[12.5px] rounded-sm cursor-pointer flex items-center justify-between gap-3 bg-transparent border-none text-fg-secondary hover:bg-ink-08 hover:text-fg focus:bg-ink-08 focus:text-fg outline-none whitespace-nowrap"
+                    >
+                      <span>{optionLabel(opt)}</span>
+                      <Show when={optionValue(opt) === props.value}>
+                        <span
+                          class="i-iconoir-check w-[12px] h-[12px] shrink-0"
+                          aria-hidden="true"
+                        />
+                      </Show>
+                    </button>
+                  )}
+                </For>
+              </div>
             </div>
           </Portal>
         )}

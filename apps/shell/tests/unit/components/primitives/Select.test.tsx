@@ -137,6 +137,47 @@ describe("Select", () => {
     expect(screen.getByTestId("orphan")).toHaveTextContent("p-deleted");
   });
 
+  it("stays inside the window when the options are long", async () => {
+    // A ref field lists note paths, which are as long as the user's folders
+    // are deep. With only a min-width the list grew to its longest entry and
+    // ran off the right of the screen, taking the entries with it.
+    const long = [
+      { value: "1", label: "containerised-agentic-dev-environment-with-a-very-long-name" },
+      { value: "2", label: "restic-backup-midday-schedule-warm-generation-and-more-words" },
+    ];
+    render(() => (
+      <Select value="1" options={long} onChange={vi.fn()} aria-label="Long" data-testid="long" />
+    ));
+    fireEvent.click(screen.getByTestId("long"));
+    const list = await waitFor(() => screen.getByTestId("long-list"));
+
+    const left = Number.parseFloat(list.style.left);
+    const maxWidth = Number.parseFloat(list.style.maxWidth);
+    expect(left).toBeGreaterThanOrEqual(0);
+    // The right edge is the window's, not wherever the longest label ends.
+    expect(left + maxWidth).toBeLessThanOrEqual(window.innerWidth);
+  });
+
+  it("scrolls rather than truncating, because the tail of a path identifies it", async () => {
+    render(() => (
+      <Select
+        value="a"
+        options={FRUIT}
+        onChange={vi.fn()}
+        aria-label="Fruit"
+        data-testid="scrolly"
+      />
+    ));
+    fireEvent.click(screen.getByTestId("scrolly"));
+    const list = await waitFor(() => screen.getByTestId("scrolly-list"));
+    expect(list.className).toContain("overflow-auto");
+    // Rows may exceed the box (so it can scroll) while still spanning its full
+    // width (so the highlight does not stop at the label).
+    const rows = list.firstElementChild as HTMLElement;
+    expect(rows.className).toContain("w-max");
+    expect(rows.className).toContain("min-w-full");
+  });
+
   it("cannot be opened while disabled", () => {
     render(() => (
       <Select
