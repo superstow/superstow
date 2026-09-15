@@ -65,10 +65,18 @@ import {
 import { validatePath } from "@/lib/notes/validate";
 import { realtime } from "@/lib/realtime";
 import { sessionStore } from "@/lib/session";
-import { applyExpandedFolders, getExpandedFolders } from "@/lib/theme";
+import {
+  applyBookmarks,
+  applyExpandedFolders,
+  type Bookmark,
+  bookmarkKey,
+  getBookmarks,
+  getExpandedFolders,
+} from "@/lib/theme";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
+import { MoveToDialog } from "./MoveToDialog";
 import { ShareFolderDialog } from "./ShareFolderDialog";
 
 // Stable per-row key for the tree. `buildNoteTree` returns fresh node objects on
@@ -94,7 +102,10 @@ type MenuTarget =
 
 type OpenMenu = { target: MenuTarget; x: number; y: number };
 
-/** A Cut item held for a subsequent Paste-move into a folder. */
+/** A bookmark paired with the label its row shows. */
+type ResolvedBookmark = { bookmark: Bookmark; label: string };
+
+/** What a drag is carrying. Also the move picker's subject. */
 type Clipboard = { kind: "note"; noteId: string } | { kind: "folder"; folderPath: string };
 
 /** Transient inline folder-creation row. `parentPath` null = root. */
@@ -157,6 +168,8 @@ export function Sidebar(props: Props) {
   const [searchQuery, setSearchQuery] = createSignal("");
   const [searchResults, setSearchResults] = createSignal<ReadonlyArray<NoteMetadata>>([]);
   const [searching, setSearching] = createSignal(false);
+  /** When set, search is narrowed to this folder. Cleared by the chip. */
+  const [searchScope, setSearchScope] = createSignal<string | null>(null);
 
   createEffect(() => {
     const q = searchQuery();
@@ -166,7 +179,13 @@ export function Sidebar(props: Props) {
     const timer = setTimeout(() => {
       transport.notes
         .search(q)
-        .then((r) => setSearchResults(r))
+        // Scoping is applied here rather than passed to the engine: the search
+        // contract takes a query, not a prefix, and a folder filter over the
+        // returned rows is exact.
+        .then((r) => {
+          const scope = searchScope();
+          setSearchResults(scope === null ? r : r.filter((n) => isUnderPath(n.path, scope)));
+        })
         .catch(() => setSearchResults([]))
         .finally(() => setSearching(false));
     }, 300);
@@ -337,9 +356,170 @@ export function Sidebar(props: Props) {
   const [newFolder, setNewFolder] = createSignal<NewFolder | null>(null);
 
   // Drag-and-drop state: the active drop target (for the hover highlight) and
-  // a Cut clipboard for the keyboard-accessible paste-move alternative.
+  // the Move to… dialog for the keyboard-accessible alternative.
   const [dropTarget, setDropTarget] = createSignal<DropTarget | null>(null);
-  const [clipboard, setClipboard] = createSignal<Clipboard | null>(null);
+  /**
+   * What the in-flight drag is carrying.
+   *
+   * This used to be a Cut clipboard, and the drag path read it only as a jsdom
+   * fallback for a missing DataTransfer -- which meant the fallback worked only
+   * if the user had pressed Cut, a command with nothing to do with dragging.
+   * Cut is gone (Move to… replaces it, and Cut never did anything on notes at
+   * all); the drag now records its own source, which is what the fallback
+   * always should have read.
+   */
+  const [dragSource, setDragSource] = createSignal<Clipboard | null>(null);
+
+  /* ─── Move to… ─── */
+  const [moveTarget, setMoveTarget] = createSignal<Clipboard | null>(null);
+
+  /* ─── Bookmarks (per-device, like the open-folder set) ─── */
+  const [bookmarks, setBookmarks] = createSignal<ReadonlyArray<Bookmark>>(getBookmarks());
+  const bookmarkKeys = createMemo(() => new Set(bookmarks().map(bookmarkKey)));
+
+  function toggleBookmark(b: Bookmark) {
+    const key = bookmarkKey(b);
+    const next = bookmarkKeys().has(key)
+      ? bookmarks().filter((x) => bookmarkKey(x) !== key)
+      : [...bookmarks(), b];
+    setBookmarks(next);
+    applyBookmarks(next);
+  }
+
+  /**
+   * Bookmarks with something to render. A note whose id no longer resolves is
+   * dropped rather than shown as a dead row: the note was deleted, and a
+   * bookmark to it is a bookmark to nothing.
+   */
+  const resolvedBookmarks = createMemo<ReadonlyArray<ResolvedBookmark>>(() =>
+    bookmarks().flatMap((bookmark): ResolvedBookmark[] => {
+      if (bookmark.kind === "folder") {
+        const label = displayNameFromPath(bookmark.folderPath) ?? bookmark.folderPath;
+        return [{ bookmark, label }];
+      }
+      const note = notesById().get(bookmark.noteId);
+      return note ? [{ bookmark, label: noteDisplayName(note) }] : [];
+    }),
+  );
+
+  /** Open a bookmark: the note, or the folder expanded and revealed. */
+  function openBookmark(bookmark: Bookmark) {
+    if (bookmark.kind === "note") {
+      const note = notesById().get(bookmark.noteId);
+      navigate(
+        note?.type === "composer" ? `/composing/${bookmark.noteId}` : `/notes/${bookmark.noteId}`,
+      );
+      return;
+    }
+    // A folder is a place, not a route: expand it and every ancestor so the
+    // row it names is actually on screen.
+    setOpenFolders((prev) => {
+      const next = new Set<string>(prev);
+      const parts = bookmark.folderPath.split("/");
+      for (let i = 1; i <= parts.length; i++) next.add(parts.slice(0, i).join("/"));
+      applyExpandedFolders(next);
+      return next;
+    });
+  }
+
+  /** Every folder the vault has, for the move picker. */
+  const allFolderPaths = createMemo(() => {
+    const paths = new Set<string>(
+      (declaredFolders.latest ?? []).filter((f) => f.deleted_at === null).map((f) => f.folder_path),
+    );
+    for (const note of liveNotes()) {
+      const parent = parentFolder(note.path);
+      if (parent) paths.add(parent);
+    }
+    return [...paths].sort();
+  });
+
+  /** Copy text to the clipboard, reporting failure rather than swallowing it. */
+  async function copyText(text: string, what: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setMutationError(null);
+    } catch {
+      setMutationError(`Couldn't copy the ${what}.`);
+    }
+  }
+
+  /** Duplicate a note in place: same type, frontmatter and body, new name. */
+  async function duplicateNote(noteId: string) {
+    setMutationError(null);
+    const note = notesById().get(noteId);
+    if (!note) return;
+    try {
+      const snapshot = await transport.notes.readBody(noteId);
+      const created = await transport.notes.createNote({
+        type: note.type,
+        body: snapshot?.body ?? "",
+        // `create_note` finds a free name, so a second copy does not collide
+        // with the first.
+        ...(note.path ? { path: `${note.path} copy` } : {}),
+        frontmatter: note.frontmatter,
+      });
+      refetchNotes();
+      navigate(
+        note.type === "composer" ? `/composing/${created.note_id}` : `/notes/${created.note_id}`,
+      );
+    } catch (err) {
+      setMutationError(messageFor(err, "Couldn't make a copy."));
+    }
+  }
+
+  /** Duplicate every note under a folder into a sibling copy of it. */
+  async function duplicateFolder(folderPath: string) {
+    setMutationError(null);
+    const under = liveNotes().filter((n) => isUnderPath(n.path, folderPath));
+    const suffix = `${folderPath} copy`;
+    try {
+      await transport.folders.dirs.create(suffix);
+      for (const note of under) {
+        if (note.path === null) continue;
+        const snapshot = await transport.notes.readBody(note.note_id);
+        await transport.notes.createNote({
+          type: note.type,
+          body: snapshot?.body ?? "",
+          path: `${suffix}${note.path.slice(folderPath.length)}`,
+          frontmatter: note.frontmatter,
+        });
+      }
+      refetchNotes();
+      void refetchFolders();
+    } catch (err) {
+      setMutationError(messageFor(err, "Couldn't copy the folder."));
+    }
+  }
+
+  /** The absolute path on disk, for pasting into a terminal or another app. */
+  async function copyAbsolutePath(path: string | null, isFolder = true) {
+    if (path === null) return;
+    try {
+      const { path: root } = await transport.vaultLocation.root();
+      const trimmed = root.replace(/\/+$/, "");
+      // A note is a file with an extension; a folder is a directory.
+      await copyText(`${trimmed}/${path}${isFolder ? "" : ".md"}`, "path");
+    } catch (err) {
+      setMutationError(messageFor(err, "Couldn't work out the path."));
+    }
+  }
+
+  async function revealInFileManager(path: string | null, isFolder: boolean) {
+    setMutationError(null);
+    try {
+      await transport.vaultLocation.revealInFileManager(path, isFolder);
+    } catch (err) {
+      setMutationError(messageFor(err, "Couldn't open the file manager."));
+    }
+  }
+
+  /** Scope the sidebar search to a folder. */
+  function searchInFolder(folderPath: string) {
+    setSearchScope(folderPath);
+    setSearchQuery("");
+    closeMenu();
+  }
 
   // Creates a live note of the user's default type (the `notes.defaultType` preference,
   // falling back to capture if unset/unknown), pre-filled with the type's
@@ -591,7 +771,7 @@ export function Sidebar(props: Props) {
   }
 
   // Resolve a drop event's source payload ("mvnote:<id>" / "mvfolder:<path>")
-  // or the Cut clipboard, then run the appropriate move. Shared by the native
+  // or what dragstart recorded, then run the appropriate move. Shared by the native
   // DnD drop handlers and the keyboard paste-move menu item.
   async function resolveAndMove(source: Clipboard, targetFolder: string | null) {
     if (source.kind === "note") {
@@ -615,10 +795,12 @@ export function Sidebar(props: Props) {
       if (folderPayload) return { kind: "folder", folderPath: folderPayload };
       return null; // external drag — no custom payload, ignore
     }
-    return clipboard(); // jsdom: no DataTransfer, use the Cut clipboard
+    // jsdom provides no DataTransfer, so fall back to what dragstart recorded.
+    return dragSource();
   }
 
   function onNoteDragStart(e: DragEvent, noteId: string) {
+    setDragSource({ kind: "note", noteId });
     const dt = e.dataTransfer;
     if (dt) {
       dt.setData("text/mvnote", noteId);
@@ -627,6 +809,7 @@ export function Sidebar(props: Props) {
   }
 
   function onFolderDragStart(e: DragEvent, folderPath: string) {
+    setDragSource({ kind: "folder", folderPath });
     const dt = e.dataTransfer;
     if (dt) {
       dt.setData("text/mvfolder", folderPath);
@@ -672,14 +855,6 @@ export function Sidebar(props: Props) {
     setDropTarget(null);
     const source = readDragSource(e);
     if (source) await resolveAndMove(source, null);
-  }
-
-  // Paste-move: runs the same move as a drop, sourced from the Cut clipboard.
-  async function pasteMoveInto(targetFolder: string) {
-    const item = clipboard();
-    if (!item) return;
-    setClipboard(null);
-    await resolveAndMove(item, targetFolder);
   }
 
   // Leaving the user on a note that no longer exists is a stale editor over a
@@ -846,23 +1021,44 @@ export function Sidebar(props: Props) {
       const items: ContextMenuItem[] = [
         ...createMenuItems(folderPath),
         {
-          label: "Paste move here",
-          icon: "i-iconoir-clipboard-check",
-          disabled: clipboard() === null,
-          onSelect: () => void pasteMoveInto(folderPath),
+          label: "Move to…",
+          icon: "i-iconoir-drag-hand-gesture",
+          onSelect: () => {
+            setMoveTarget({ kind: "folder", folderPath });
+            closeMenu();
+          },
+        },
+        {
+          label: "Make a copy",
+          icon: "i-iconoir-copy",
+          onSelect: () => void duplicateFolder(folderPath),
+        },
+        {
+          label: "Search in folder",
+          icon: "i-iconoir-search",
+          onSelect: () => searchInFolder(folderPath),
+        },
+        {
+          label: bookmarkKeys().has(`folder:${folderPath}`) ? "Remove bookmark" : "Bookmark",
+          icon: "i-iconoir-bookmark",
+          onSelect: () => toggleBookmark({ kind: "folder", folderPath }),
+        },
+        {
+          label: "Copy path (from vault folder)",
+          icon: "i-iconoir-link",
+          onSelect: () => void copyText(folderPath, "path"),
+        },
+        {
+          label: "Copy path (from system root)",
+          icon: "i-iconoir-link",
+          onSelect: () => void copyAbsolutePath(folderPath),
+        },
+        {
+          label: "Show in system explorer",
+          icon: "i-iconoir-open-new-window",
+          onSelect: () => void revealInFileManager(folderPath, true),
         },
       ];
-      const clip = clipboard();
-      // Disable Paste-move when it would drop a folder into its own subtree.
-      if (clip?.kind === "folder" && isInSubtree(clip.folderPath, folderPath)) {
-        const pasteItem = items[items.length - 1];
-        if (pasteItem) pasteItem.disabled = true;
-      }
-      items.push({
-        label: "Cut",
-        icon: "i-iconoir-cut",
-        onSelect: () => setClipboard({ kind: "folder", folderPath }),
-      });
       // Sharing sits directly above trust: one decides whether agents can see
       // the folder, the other what happens to what they propose into it, and
       // the second is refused until the first is set.
@@ -942,9 +1138,39 @@ export function Sidebar(props: Props) {
           ),
       },
       {
-        label: "Cut",
-        icon: "i-iconoir-cut",
-        onSelect: () => setClipboard({ kind: "note", noteId: target.noteId }),
+        label: "Move to…",
+        icon: "i-iconoir-drag-hand-gesture",
+        onSelect: () => {
+          setMoveTarget({ kind: "note", noteId: target.noteId });
+          closeMenu();
+        },
+      },
+      {
+        label: "Make a copy",
+        icon: "i-iconoir-copy",
+        onSelect: () => void duplicateNote(target.noteId),
+      },
+      {
+        label: bookmarkKeys().has(`note:${target.noteId}`) ? "Remove bookmark" : "Bookmark",
+        icon: "i-iconoir-bookmark",
+        onSelect: () => toggleBookmark({ kind: "note", noteId: target.noteId }),
+      },
+      {
+        label: "Copy path (from vault folder)",
+        icon: "i-iconoir-link",
+        disabled: target.currentPath === null,
+        onSelect: () => void copyText(target.currentPath ?? "", "path"),
+      },
+      {
+        label: "Copy path (from system root)",
+        icon: "i-iconoir-link",
+        disabled: target.currentPath === null,
+        onSelect: () => void copyAbsolutePath(target.currentPath, false),
+      },
+      {
+        label: "Show in system explorer",
+        icon: "i-iconoir-open-new-window",
+        onSelect: () => void revealInFileManager(target.currentPath, false),
       },
       {
         label: "Move to trash",
@@ -1141,6 +1367,23 @@ export function Sidebar(props: Props) {
           aria-label="Search notes"
           style={{ height: "28px", "font-size": "12.5px" }}
         />
+        {/* The folder a "Search in folder" narrowed to, and the way back out.
+          A scope you cannot see is a scope that makes search look broken. */}
+        <Show when={searchScope()}>
+          {(scope) => (
+            <div class="px-3 pb-1 flex items-center gap-1" data-testid="search-scope">
+              <span class="font-mono text-[11px] text-fg-tertiary truncate">in {scope()}</span>
+              <button
+                type="button"
+                class="p-0.5 text-fg-tertiary hover:text-fg focus-ring rounded-sm"
+                aria-label="Search the whole vault"
+                onClick={() => setSearchScope(null)}
+              >
+                <span class="i-iconoir-xmark icon-xs" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </Show>
       </div>
 
       {/* ── Scrollable nav (both axes: vertical for long trees, horizontal for
@@ -1246,6 +1489,44 @@ export function Sidebar(props: Props) {
                 />
               </div>
 
+              {/* ── Bookmarks: between the review row and the tree, per the
+                      actions spec. Absent entirely when there are none, so an
+                      empty section never costs sidebar height. ── */}
+              <Show when={resolvedBookmarks().length > 0}>
+                <div class="mx-2 mb-[10px]" data-testid="bookmarks-section">
+                  <span class="eyebrow-label px-1">bookmarks</span>
+                  <ul class="list-none pl-0 m-0 flex flex-col">
+                    <For each={resolvedBookmarks()}>
+                      {(entry) => (
+                        <li class="flex items-center group">
+                          <button
+                            type="button"
+                            class="flex-1 text-left px-1 py-1 font-sans text-[13px] text-fg-secondary hover:text-fg rounded-sm hover:bg-ink-04 truncate"
+                            onClick={() => openBookmark(entry.bookmark)}
+                            data-testid={`bookmark-${bookmarkKey(entry.bookmark)}`}
+                            title={entry.label}
+                          >
+                            <span
+                              aria-hidden="true"
+                              class={`icon-xs mr-1.5 ${entry.bookmark.kind === "folder" ? "i-iconoir-folder" : "i-iconoir-page"}`}
+                            />
+                            {entry.label}
+                          </button>
+                          <button
+                            type="button"
+                            class="opacity-0 group-hover:opacity-100 p-1 text-fg-tertiary hover:text-fg focus-ring rounded-sm"
+                            aria-label={`Remove bookmark ${entry.label}`}
+                            onClick={() => toggleBookmark(entry.bookmark)}
+                          >
+                            <span class="i-iconoir-xmark icon-xs" aria-hidden="true" />
+                          </button>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </div>
+              </Show>
+
               {/* ── Live notes: the folder tree is the only spatial view ── */}
               {renderPivot(
                 () => folderTree().live,
@@ -1349,6 +1630,55 @@ export function Sidebar(props: Props) {
             }}
           />
         )}
+      </Show>
+      <Show when={moveTarget()}>
+        {(target) => {
+          // Read the subject ONCE. Keeping the <Show> accessor live inside the
+          // handlers meant every prop re-read it as the dialog unmounted, which
+          // Solid reports as a stale-value access and which silently took the
+          // dialog down before the move ran.
+          const subject = target();
+          const isNote = subject.kind === "note";
+          const note = isNote ? notesById().get(subject.noteId) : undefined;
+          const label = isNote
+            ? note
+              ? noteDisplayName(note)
+              : "this note"
+            : (displayNameFromPath(subject.folderPath) ?? "this folder");
+          const currentFolder = isNote
+            ? parentFolder(note?.path ?? null)
+            : parentFolder(subject.folderPath);
+          // A folder cannot move into itself or its own subtree: the result
+          // would be a folder containing its own parent.
+          const disallowed = isNote
+            ? new Set<string>()
+            : new Set(allFolderPaths().filter((f) => isInSubtree(subject.folderPath, f)));
+
+          const run = async (dest: string | null, createFirst?: string) => {
+            setMoveTarget(null);
+            try {
+              if (createFirst !== undefined) {
+                await transport.folders.dirs.create(createFirst);
+                void refetchFolders();
+              }
+              await resolveAndMove(subject, dest);
+            } catch (err) {
+              setMutationError(messageFor(err, "Move failed."));
+            }
+          };
+
+          return (
+            <MoveToDialog
+              label={label}
+              folders={allFolderPaths()}
+              disallowed={disallowed}
+              currentFolder={currentFolder}
+              onMove={(dest) => void run(dest)}
+              onCreateAndMove={(path) => void run(path, path)}
+              onClose={() => setMoveTarget(null)}
+            />
+          );
+        }}
       </Show>
     </aside>
   );

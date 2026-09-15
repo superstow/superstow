@@ -107,6 +107,9 @@ export type Store = {
     }
   >;
   notesRoot: { path: string; chosen: boolean };
+  /** Reveal-in-file-manager requests, so a test can assert what was asked for
+   *  without a file manager actually opening. */
+  revealed: Array<{ path: string | null; isFolder: boolean }>;
   /** The relay connection, exactly as relay.json beside the vault holds it. */
   relay: {
     url: string;
@@ -142,6 +145,7 @@ function freshStore(): Store {
     pairings: new Map(),
     drafts: new Map(),
     notesRoot: { ...EMPTY_ROOT },
+    revealed: [],
     relay: null,
     nextId: 1,
     keychain: "empty",

@@ -14,7 +14,7 @@ import { Sidebar } from "@/components/chrome/Sidebar";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
-import { applyExpandedFolders } from "@/lib/theme";
+import { applyBookmarks, applyExpandedFolders } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { install, store } from "../../../support/fake-engine";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
@@ -38,6 +38,9 @@ beforeEach(async () => {
   // The explorer defaults to collapsed folders; most tests interact with
   // leaves, so seed the persisted open set with the seed vault's folders.
   applyExpandedFolders(new Set(["captures", "decisions", "projects"]));
+  // Bookmarks are persisted per-device prefs, so they survive into the next
+  // suite unless cleared here.
+  applyBookmarks([]);
   await unlockForTest();
 });
 
@@ -536,21 +539,25 @@ describe("Sidebar", () => {
 
   /* ── 04c: drag-and-drop / paste-move reorg ── */
 
-  it("Cut + Paste-move a note into a folder rewrites its path", async () => {
+  /* ── Move to… ─────────────────────────────────────────────────────────────
+   *
+   * Replaces Cut/Paste, which only ever worked on folders: Cut on a note put
+   * something in a clipboard that only the folder paste-move read, so the note
+   * menu's Cut item did nothing at all.
+   */
+
+  it("moves a note into a folder through the picker", async () => {
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
       timeout: 3000,
     });
 
-    // Cut the note (decisions/mock-layer).
     fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Cut" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Move to…" }));
 
-    // Paste-move into the "captures" folder.
-    fireEvent.contextMenu(screen.getByText("captures"), { clientX: 50, clientY: 50 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Paste move here" }));
+    await waitFor(() => expect(screen.getByTestId("move-to-query")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("move-to-option-captures"));
 
     await waitFor(
       async () => {
@@ -561,21 +568,18 @@ describe("Sidebar", () => {
     );
   });
 
-  it("Cut + drop-to-root unfiles the note (keeps the leaf name)", async () => {
+  it("unfiles a note by picking the vault root", async () => {
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
       timeout: 3000,
     });
 
-    // Cut the note (decisions/mock-layer) — sets the clipboard.
     fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Cut" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Move to…" }));
 
-    // Drop onto the scroll-container background (root). jsdom doesn't carry a
-    // DataTransfer payload, so the drop resolver falls back to the clipboard.
-    const scroll = screen.getByTestId("sidebar-scroll");
-    fireEvent.drop(scroll);
+    await waitFor(() => expect(screen.getByTestId("move-to-query")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("move-to-option-__root__"));
 
     await waitFor(
       async () => {
@@ -586,8 +590,7 @@ describe("Sidebar", () => {
     );
   });
 
-  it("Cut + Paste-move a folder rewrites descendant note paths and moves the marker", async () => {
-    // Seed a second note inside decisions so the move has descendants.
+  it("moving a folder rewrites descendant note paths and moves the marker", async () => {
     const extra = await transport.notes.createNote({ type: "decision", body: null });
     await transport.notes.updateMetadata(extra.note_id, { path: "decisions/child-note" });
 
@@ -596,36 +599,32 @@ describe("Sidebar", () => {
       timeout: 3000,
     });
 
-    // Cut the "decisions" folder.
     fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Cut" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Move to…" }));
 
-    // Paste-move into the "captures" folder.
-    fireEvent.contextMenu(screen.getByText("captures"), { clientX: 50, clientY: 50 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Paste move here" }));
+    await waitFor(() => expect(screen.getByTestId("move-to-query")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("move-to-option-captures"));
 
     await waitFor(
       async () => {
         const all = await transport.notes.list();
-        const mockLayer = all.find((n) => n.note_id === "note-002");
-        const child = all.find((n) => n.note_id === extra.note_id);
-        expect(mockLayer?.path).toBe("captures/decisions/mock-layer");
-        expect(child?.path).toBe("captures/decisions/child-note");
+        expect(all.find((n) => n.note_id === "note-002")?.path).toBe(
+          "captures/decisions/mock-layer",
+        );
+        expect(all.find((n) => n.note_id === extra.note_id)?.path).toBe(
+          "captures/decisions/child-note",
+        );
       },
       { timeout: 3000 },
     );
 
-    // The folder marker moved (non-cascading): new path declared, old gone.
     const folders = await transport.folders.dirs.list();
     expect(folders.find((f) => f.folder_path === "captures/decisions")).toBeDefined();
     expect(folders.find((f) => f.folder_path === "decisions")).toBeUndefined();
   });
 
-  it("a folder can't be paste-moved into its own subtree", async () => {
-    // "decisions" is seeded as a declared marker; declare a nested folder so
-    // "decisions/sub" is a visible drop target.
+  it("does not offer a folder its own subtree as a destination", async () => {
     await transport.folders.dirs.create("decisions/sub");
 
     renderAt("/welcome", () => <Sidebar />);
@@ -633,27 +632,66 @@ describe("Sidebar", () => {
       timeout: 3000,
     });
 
-    // Cut the "decisions" folder.
     fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Cut" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Move to…" }));
 
-    // Expand decisions so "sub" is visible, then paste-move into "sub" (its
-    // own descendant — must be blocked).
-    if (!screen.queryByText("sub")) {
-      fireEvent.click(screen.getByText("decisions"));
-      await waitFor(() => expect(screen.getByText("sub")).toBeInTheDocument());
-    }
-    fireEvent.contextMenu(screen.getByText("sub"), { clientX: 50, clientY: 50 });
+    await waitFor(() => expect(screen.getByTestId("move-to-query")).toBeInTheDocument());
+    // A folder moved inside itself would contain its own parent, so neither it
+    // nor its descendants are offered at all -- better than offering a choice
+    // that then refuses.
+    expect(screen.queryByTestId("move-to-option-decisions")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("move-to-option-decisions/sub")).not.toBeInTheDocument();
+    expect(screen.getByTestId("move-to-option-captures")).toBeInTheDocument();
+  });
+
+  it("bookmarks a note, lists it, and removes it again", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    expect(screen.queryByTestId("bookmarks-section")).not.toBeInTheDocument();
+
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    // The Paste item is disabled (can't move a folder into its own subtree).
-    const pasteItem = screen.getByRole("menuitem", { name: "Paste move here" });
-    expect((pasteItem as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Bookmark" }));
 
-    // Confirm the marker didn't move.
-    const folders = await transport.folders.dirs.list();
-    expect(folders.find((f) => f.folder_path === "decisions")).toBeDefined();
-    expect(folders.find((f) => f.folder_path === "sub")).toBeUndefined();
+    await waitFor(() => expect(screen.getByTestId("bookmarks-section")).toBeInTheDocument());
+    expect(screen.getByTestId("bookmark-note:note-002")).toBeInTheDocument();
+
+    // Remove from the row itself, and the empty section disappears rather than
+    // leaving a labelled void.
+    fireEvent.click(screen.getByRole("button", { name: /Remove bookmark mock-layer/i }));
+    await waitFor(() => expect(screen.queryByTestId("bookmarks-section")).not.toBeInTheDocument());
+  });
+
+  it("reveals a note's folder in the system file manager", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Show in system explorer" }));
+
+    await waitFor(() =>
+      expect(store.revealed).toContainEqual({ path: "decisions/mock-layer", isFolder: false }),
+    );
+  });
+
+  it("scopes the sidebar search to a folder, and says so", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.contextMenu(screen.getByText("captures"), { clientX: 50, clientY: 50 });
+    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("menuitem", { name: "Search in folder" }));
+
+    // A scope you cannot see is a scope that makes search look broken.
+    await waitFor(() => expect(screen.getByTestId("search-scope")).toHaveTextContent("captures"));
   });
 });
 

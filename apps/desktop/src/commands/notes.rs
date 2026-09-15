@@ -542,8 +542,102 @@ pub async fn patch_body(
     })
 }
 
+/// Open the OS file manager at a note or folder.
+///
+/// Notes are files on the user's disk, so "show me this in my file manager" is
+/// a reasonable thing to ask of a notes app. The path is resolved through the
+/// same guard every other file operation uses, so a crafted path cannot point
+/// the file manager outside the vault: `note_file_path` refuses any component
+/// that is not a plain name, which rules out `..` and absolute paths.
+///
+/// A note reveals its containing folder rather than the file, because that is
+/// what every file manager can do portably; selecting the file itself needs a
+/// different invocation per manager and fails silently on the ones that do not
+/// support it.
+pub fn reveal_in_file_manager(
+    root: &Path,
+    note_path: Option<&str>,
+    is_folder: bool,
+) -> Result<(), CommandError> {
+    let target = match note_path {
+        // The vault root itself.
+        None => root.to_path_buf(),
+        Some(path) => {
+            if is_folder {
+                // A folder path is a directory under the root. Validate it the
+                // same way a note path is, by borrowing the note guard and
+                // discarding the extension it appends.
+                let as_note = remstow_files::note_file_path(root, path)
+                    .map_err(|e| CommandError::invalid_input(format!("bad folder path: {e}")))?;
+                as_note.with_extension("")
+            } else {
+                let file = remstow_files::note_file_path(root, path)
+                    .map_err(|e| CommandError::invalid_input(format!("bad note path: {e}")))?;
+                file.parent().unwrap_or(root).to_path_buf()
+            }
+        }
+    };
+    if !target.exists() {
+        return Err(CommandError::not_found("that folder is not on disk"));
+    }
+    open_in_file_manager(&target)
+}
+
+#[cfg(target_os = "linux")]
+fn open_in_file_manager(target: &Path) -> Result<(), CommandError> {
+    std::process::Command::new("xdg-open")
+        .arg(target)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| CommandError::internal(format!("could not open the file manager: {e}")))
+}
+
+#[cfg(target_os = "macos")]
+fn open_in_file_manager(target: &Path) -> Result<(), CommandError> {
+    std::process::Command::new("open")
+        .arg(target)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| CommandError::internal(format!("could not open the file manager: {e}")))
+}
+
+#[cfg(target_os = "windows")]
+fn open_in_file_manager(target: &Path) -> Result<(), CommandError> {
+    std::process::Command::new("explorer")
+        .arg(target)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| CommandError::internal(format!("could not open the file manager: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// Reveal takes a path and spawns a process with it, so the guard matters
+    /// more here than anywhere else in this module.
+    #[test]
+    fn reveal_refuses_a_path_that_climbs_out_of_the_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in ["../outside", "../../etc", "/etc"] {
+            let err = reveal_in_file_manager(dir.path(), Some(bad), true).unwrap_err();
+            // Refused before anything is spawned. Either verdict is a refusal:
+            // the guard rejects the shape, or the resolved path is not there.
+            assert!(
+                matches!(
+                    err,
+                    CommandError::InvalidInput { .. } | CommandError::NotFound { .. }
+                ),
+                "{bad} must be refused, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reveal_refuses_a_folder_that_is_not_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = reveal_in_file_manager(dir.path(), Some("nope"), true).unwrap_err();
+        assert!(matches!(err, CommandError::NotFound { .. }), "got {err:?}");
+    }
     use super::*;
     use remstow_db::pool::test_pool;
 

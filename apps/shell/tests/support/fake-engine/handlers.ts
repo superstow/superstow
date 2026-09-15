@@ -789,6 +789,15 @@ const relayHandlers = {
     );
     return { outcome: "applied", as_of: nowIso(), pushed: shared.length, withheld: 0 };
   },
+  /** Records the request instead of spawning a file manager. */
+  reveal_in_file_manager(args: Args) {
+    requireUnlocked();
+    store.revealed.push({
+      path: (args.path as string | null) ?? null,
+      isFolder: Boolean(args.isFolder),
+    });
+    return null;
+  },
   relay_pull() {
     requireUnlocked();
     if (!store.relay) rejection("invalid_input", "the relay is not enabled");

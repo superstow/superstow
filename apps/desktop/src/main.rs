@@ -246,6 +246,23 @@ struct NotesRoot {
     chosen: bool,
 }
 
+/// Open the OS file manager at a note's folder, a folder, or the vault root.
+/// Notes are files on the user's disk, so this is a reasonable thing to ask of
+/// a notes app; the path is validated against the vault root before anything
+/// is spawned.
+#[tauri::command]
+fn reveal_in_file_manager(
+    state: State<'_, AppState>,
+    path: Option<String>,
+    is_folder: Option<bool>,
+) -> Result<(), CommandError> {
+    note_cmds::reveal_in_file_manager(
+        &state.notes_root,
+        path.as_deref(),
+        is_folder.unwrap_or(false),
+    )
+}
+
 #[tauri::command]
 fn notes_root(state: State<'_, AppState>) -> NotesRoot {
     NotesRoot {
@@ -850,6 +867,7 @@ fn main() {
         unlock,
         reindex_vault,
         notes_root,
+        reveal_in_file_manager,
         set_notes_root,
         lock,
         is_unlocked,
@@ -908,6 +926,7 @@ fn main() {
         unlock,
         reindex_vault,
         notes_root,
+        reveal_in_file_manager,
         set_notes_root,
         lock,
         is_unlocked,

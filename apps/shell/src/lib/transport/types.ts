@@ -201,6 +201,13 @@ export interface VaultLocationGateway {
   setRoot(path: string): Promise<void>;
   /** Re-read the directory and reconcile the index with it. */
   reindex(): Promise<ReindexReport>;
+  /**
+   * Open the OS file manager at a note's folder, a folder, or the vault root
+   * (`null`). Notes are files on the user's disk, so showing them there is a
+   * reasonable thing to ask of a notes app. The path is validated against the
+   * vault root before anything is spawned.
+   */
+  revealInFileManager(path: string | null, isFolder?: boolean): Promise<void>;
 }
 
 export interface ReindexReport {

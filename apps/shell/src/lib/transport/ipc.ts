@@ -205,6 +205,8 @@ export function createIpcTransport(): Transport {
     // Where the markdown lives, and reconciling the index with it.
     vaultLocation: {
       root: () => call<{ path: string; chosen: boolean }>("notes_root"),
+      revealInFileManager: (path: string | null, isFolder?: boolean) =>
+        call<void>("reveal_in_file_manager", { path, isFolder: isFolder ?? false }),
       setRoot: (path: string) => call<void>("set_notes_root", { path }),
       reindex: () => call<import("./types").ReindexReport>("reindex_vault"),
     },

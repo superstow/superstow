@@ -86,7 +86,22 @@ export type UiPrefs = {
    * open as a wall of expanded trees.
    */
   expandedFolders?: string[];
+  /**
+   * Bookmarked notes and folders, in the order the user added them.
+   *
+   * Per-device, deliberately: a bookmark is about how you get around on THIS
+   * machine, the same kind of fact as which folders you left open. Syncing
+   * them would need merge semantics for a preference nobody asked to share.
+   * Notes are held by id so a rename or a move does not break the bookmark;
+   * folders by path, because a folder has no id.
+   */
+  bookmarks?: Bookmark[];
 };
+
+/** A bookmarked note (by id, so it survives renames) or folder (by path). */
+export type Bookmark =
+  | { readonly kind: "note"; readonly noteId: string }
+  | { readonly kind: "folder"; readonly folderPath: string };
 
 function readPrefs(): UiPrefs {
   if (typeof localStorage === "undefined") return {};
@@ -173,6 +188,23 @@ export function applyExpandedFolders(paths: ReadonlySet<string>): void {
   const prefs = readPrefs();
   prefs.expandedFolders = [...paths];
   writePrefs(prefs);
+}
+
+export function getBookmarks(): ReadonlyArray<Bookmark> {
+  const stored = readPrefs().bookmarks;
+  return Array.isArray(stored) ? stored : [];
+}
+
+/** Persist the bookmark list, in order. */
+export function applyBookmarks(bookmarks: ReadonlyArray<Bookmark>): void {
+  const prefs = readPrefs();
+  prefs.bookmarks = [...bookmarks];
+  writePrefs(prefs);
+}
+
+/** Stable identity for a bookmark, for comparison and keying. */
+export function bookmarkKey(b: Bookmark): string {
+  return b.kind === "note" ? `note:${b.noteId}` : `folder:${b.folderPath}`;
 }
 
 /**
