@@ -51,7 +51,7 @@ function classRegions(text: string): string[] {
   const regions: string[] = [];
   const attr = /\bclass(?:List)?\s*=\s*/g;
   for (const match of text.matchAll(attr)) {
-    let i = (match.index ?? 0) + match[0].length;
+    const i = (match.index ?? 0) + match[0].length;
     const open = text[i];
     if (open === '"' || open === "'") {
       const close = text.indexOf(open, i + 1);

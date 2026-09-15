@@ -6,16 +6,18 @@ type Props = {
 };
 
 /**
- * The paper sheet a note body floats on: the centred column with the paper
- * background, hairline border and soft float shadow, shared by every editing
- * surface (note editor, composer, review editor, suggestion diff) so the
- * "page" reads identically across them.
+ * The centred column a note body sits in, shared by every editing surface
+ * (note editor, composer, review editor, suggestion diff) so they measure
+ * identically.
+ *
+ * It is a column, not a page. This used to paint a paper background inside a
+ * hairline border with a float shadow, which made every editing surface read
+ * as a card laid on the canvas rather than as the canvas itself. The name is
+ * kept because the role did not change; only the decoration went.
  */
 export function PaperSheet(props: Props) {
   return (
-    <div
-      class={`mx-auto w-full max-w-[1000px] bg-paper border border-hairline-2 rounded-lg shadow-paper px-12 pt-12 pb-20 ${props.class ?? ""}`}
-    >
+    <div class={`mx-auto w-full max-w-[1000px] px-12 pt-12 pb-20 ${props.class ?? ""}`}>
       {props.children}
     </div>
   );
