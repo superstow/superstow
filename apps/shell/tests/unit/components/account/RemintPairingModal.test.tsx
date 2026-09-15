@@ -14,6 +14,7 @@ import type { McpPairing } from "@/lib/api/types";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { install } from "../../../support/fake-engine";
+import { chooseOption } from "../../../support/select";
 
 beforeEach(() => {
   sessionStore.signOut();
@@ -69,9 +70,7 @@ describe("RemintPairingModal", () => {
     const pairing = await seededPairing();
     render(() => <RemintPairingModal pairing={pairing} onClose={vi.fn()} onReminted={vi.fn()} />);
 
-    fireEvent.change(screen.getByRole("combobox", { name: /expires after/i }), {
-      target: { value: "null" },
-    });
+    await chooseOption("remint-ttl", "Never expires");
     fireEvent.click(screen.getByRole("button", { name: /Re-mint token/ }));
 
     await waitFor(async () => {

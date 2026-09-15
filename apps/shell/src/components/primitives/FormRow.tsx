@@ -1,4 +1,5 @@
-import { For, type JSX, Show, splitProps } from "solid-js";
+import { type JSX, Show, splitProps } from "solid-js";
+import { Select } from "./Select";
 
 // Shared control chrome — transparent surface, mono 12px, 30px tall. The border
 // is variant-driven: the default `bordered` look (hairline box) or the `bare`
@@ -57,10 +58,10 @@ type FormSelectProps = {
   "data-testid"?: string;
 };
 
-function optionValue(opt: FormSelectOption): string {
+function _optionValue(opt: FormSelectOption): string {
   return typeof opt === "string" ? opt : opt.value;
 }
-function optionLabel(opt: FormSelectOption): string {
+function _optionLabel(opt: FormSelectOption): string {
   const label = typeof opt === "string" ? opt : opt.label;
   return label === "" ? "—" : label;
 }
@@ -81,27 +82,17 @@ export function FormSelect(props: FormSelectProps) {
         </div>
       }
     >
-      <div class="relative">
-        <select
-          value={props.value}
-          onChange={(e) => props.onChange?.(e.currentTarget.value)}
-          /* Painted, not transparent. `appearance-none` suppresses the native
-             control's chrome but a transparent background still lets the
-             platform's own fill show through, which is what made these read as
-             raw OS widgets. `bg-surface` matches the drawer they sit in, so a
-             bare control still looks flush. */
-          class={`w-full bg-surface text-fg font-mono text-[12px] h-[30px] ${controlBorder(props.bare)} appearance-none pr-7 cursor-pointer outline-none transition-colors duration-fast ease-remstow ${props.class ?? ""}`}
-          data-testid={props["data-testid"]}
-        >
-          <For each={props.options}>
-            {(opt) => <option value={optionValue(opt)}>{optionLabel(opt)}</option>}
-          </For>
-        </select>
-        <span
-          class="i-iconoir-nav-arrow-down w-[11px] h-[11px] text-fg-tertiary shrink-0 absolute right-[9px] top-1/2 -translate-y-1/2 pointer-events-none"
-          aria-hidden="true"
-        />
-      </div>
+      {/* The frontmatter rail's dropdowns go through the same listbox as every
+          other one. They used to be native selects, which opened a
+          platform-drawn list that no CSS in this app could reach. */}
+      <Select
+        bare={props.bare}
+        value={props.value}
+        options={props.options ?? []}
+        onChange={(v) => props.onChange?.(v)}
+        class={`font-mono text-[12px] ${props.class ?? ""}`}
+        data-testid={props["data-testid"]}
+      />
     </Show>
   );
 }

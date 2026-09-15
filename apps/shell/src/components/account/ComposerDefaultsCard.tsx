@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Input } from "@/components/primitives/Input";
@@ -95,11 +95,11 @@ export function ComposerDefaultsCard() {
             value={wrapperFormat()}
             onChange={(v) => setWrapperFormat(v as WrapperFormat)}
             class="w-full font-mono text-ui text-fg"
-          >
-            <For each={WRAPPER_FORMATS}>
-              {(fmt) => <option value={fmt}>{WRAPPER_FORMAT_LABELS[fmt]}</option>}
-            </For>
-          </Select>
+            options={WRAPPER_FORMATS.map((fmt) => ({
+              value: fmt,
+              label: WRAPPER_FORMAT_LABELS[fmt],
+            }))}
+          />
         </div>
 
         <div class="flex flex-col gap-2 max-w-xs">

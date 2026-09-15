@@ -4,7 +4,7 @@
  * folders (from note paths), persisting through the folder-settings API.
  */
 
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { TrustedFoldersCard } from "@/components/account/TrustedFoldersCard";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
@@ -12,6 +12,7 @@ import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/l
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { install } from "../../../support/fake-engine";
+import { chooseOption, withOpenSelect } from "../../../support/select";
 
 beforeEach(() => {
   sessionStore.signOut();
@@ -40,12 +41,14 @@ describe("TrustedFoldersCard", () => {
     await share("captures", "decisions", "projects");
     render(() => <TrustedFoldersCard />);
     // The seed notes live under captures/, decisions/, projects/ — all offered.
-    await waitFor(
-      () => expect(screen.getByRole("option", { name: "captures" })).toBeInTheDocument(),
-      { timeout: 3000 },
-    );
-    expect(screen.getByRole("option", { name: "decisions" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "projects" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("trusted-folders-add")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    await withOpenSelect("trusted-folders-add", (list) => {
+      for (const name of ["captures", "decisions", "projects"]) {
+        expect(within(list).getByRole("option", { name })).toBeInTheDocument();
+      }
+    });
     // Nothing trusted yet → the empty-state copy is shown.
     expect(screen.getByText(/No trusted folders/i)).toBeInTheDocument();
   });
@@ -53,22 +56,24 @@ describe("TrustedFoldersCard", () => {
   it("does not offer a folder that agents cannot read", async () => {
     await share("captures");
     render(() => <TrustedFoldersCard />);
-    await waitFor(
-      () => expect(screen.getByRole("option", { name: "captures" })).toBeInTheDocument(),
-      { timeout: 3000 },
-    );
-    // Offering these would put a refusal behind the only control on the card.
-    expect(screen.queryByRole("option", { name: "decisions" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: "projects" })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("trusted-folders-add")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    await withOpenSelect("trusted-folders-add", (list) => {
+      expect(within(list).getByRole("option", { name: "captures" })).toBeInTheDocument();
+      // Offering these would put a refusal behind the only control on the card.
+      expect(within(list).queryByRole("option", { name: "decisions" })).not.toBeInTheDocument();
+      expect(within(list).queryByRole("option", { name: "projects" })).not.toBeInTheDocument();
+    });
   });
 
   it("adds a folder to the trusted list and persists it through the API", async () => {
     await share("captures");
     render(() => <TrustedFoldersCard />);
-    const select = await waitFor(() => screen.getByRole("combobox", { name: /folder to trust/i }), {
+    await waitFor(() => expect(screen.getByTestId("trusted-folders-add")).toBeInTheDocument(), {
       timeout: 3000,
     });
-    fireEvent.change(select, { target: { value: "captures" } });
+    await chooseOption("trusted-folders-add", "captures");
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
     // It moves into the trusted list (with an Untrust action) and persists.

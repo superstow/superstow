@@ -170,14 +170,16 @@ export function SharedFoldersCard() {
       <Show when={shareable().length > 0}>
         <div class="flex items-center gap-2">
           <Select
+            data-testid="shared-folders-add"
             value={toAdd()}
             onChange={setToAdd}
             aria-label="Folder to share with agents"
             class="flex-1 font-mono text-ui"
-          >
-            <option value="">Add a folder…</option>
-            <For each={shareable()}>{(p) => <option value={p}>{p}</option>}</For>
-          </Select>
+            options={[
+              { value: "", label: "Add a folder…" },
+              ...shareable().map((p) => ({ value: p, label: p })),
+            ]}
+          />
           <Button
             variant="secondary"
             size="sm"

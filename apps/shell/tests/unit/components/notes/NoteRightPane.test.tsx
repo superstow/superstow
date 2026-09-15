@@ -5,7 +5,7 @@
  */
 
 import { MemoryRouter, Route } from "@solidjs/router";
-import { render, screen, waitFor } from "@solidjs/testing-library";
+import { render, screen, waitFor, within } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NoteRightPane } from "@/components/notes/NoteRightPane";
@@ -14,6 +14,7 @@ import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/l
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { install } from "../../../support/fake-engine";
+import { withOpenSelect } from "../../../support/select";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 // NoteRightPane uses useNavigate (the "Referenced by" rows), so renders need a
@@ -73,8 +74,9 @@ describe("NoteRightPane (user-defined types)", () => {
     // attendees is required (list[string] → tags control) and also visible.
     expect(screen.getByTestId("field-attendees")).toBeInTheDocument();
     // The custom type shows up as a selectable option in the picker.
-    const picker = screen.getByTestId("field-type") as HTMLSelectElement;
-    expect(Array.from(picker.options).map((o) => o.value)).toContain("meeting");
+    await withOpenSelect("field-type", (list) => {
+      expect(within(list).getByRole("option", { name: "meeting" })).toBeInTheDocument();
+    });
   });
 
   it("flags a missing required field as a non-blocking warning", async () => {

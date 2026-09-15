@@ -6,6 +6,7 @@ import {
   readProfileDefaults,
   writeProfileDefaults,
 } from "@/lib/account/composer-defaults";
+import { chooseOption, selectedLabel } from "../../../support/select";
 
 describe("ComposerDefaultsCard", () => {
   beforeEach(() => {
@@ -22,9 +23,7 @@ describe("ComposerDefaultsCard", () => {
       tokenBudgetWarnAt: 70,
     });
     render(() => <ComposerDefaultsCard />);
-    expect(
-      (screen.getByTestId("composer-defaults-wrapper-format") as HTMLSelectElement).value,
-    ).toBe("markdown");
+    expect(selectedLabel("composer-defaults-wrapper-format")).toBe("Markdown sections");
     expect((screen.getByTestId("composer-defaults-context-window") as HTMLInputElement).value).toBe(
       "128000",
     );
@@ -33,20 +32,16 @@ describe("ComposerDefaultsCard", () => {
 
   it("seeds the baseline when nothing is stored", () => {
     render(() => <ComposerDefaultsCard />);
-    expect(
-      (screen.getByTestId("composer-defaults-wrapper-format") as HTMLSelectElement).value,
-    ).toBe("xml");
+    expect(selectedLabel("composer-defaults-wrapper-format")).toBe("XML wrappers");
     expect((screen.getByTestId("composer-defaults-context-window") as HTMLInputElement).value).toBe(
       "200000",
     );
     expect((screen.getByTestId("composer-defaults-warn-at") as HTMLInputElement).value).toBe("80");
   });
 
-  it("persists edited values to localStorage on Save", () => {
+  it("persists edited values to localStorage on Save", async () => {
     render(() => <ComposerDefaultsCard />);
-    fireEvent.change(screen.getByTestId("composer-defaults-wrapper-format"), {
-      target: { value: "json" },
-    });
+    await chooseOption("composer-defaults-wrapper-format", "JSON envelope");
     fireEvent.input(screen.getByTestId("composer-defaults-context-window"), {
       target: { value: "128000" },
     });

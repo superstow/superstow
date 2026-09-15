@@ -131,14 +131,16 @@ export function TrustedFoldersCard() {
       <Show when={untrusted().length > 0}>
         <div class="flex items-center gap-2">
           <Select
+            data-testid="trusted-folders-add"
             value={toAdd()}
             onChange={setToAdd}
             aria-label="Folder to trust"
             class="flex-1 font-mono text-ui"
-          >
-            <option value="">Add a folder…</option>
-            <For each={untrusted()}>{(p) => <option value={p}>{p}</option>}</For>
-          </Select>
+            options={[
+              { value: "", label: "Add a folder…" },
+              ...untrusted().map((p) => ({ value: p, label: p })),
+            ]}
+          />
           <Button
             variant="secondary"
             size="sm"

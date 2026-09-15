@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { describe, expect, it, vi } from "vitest";
 import { ComposerRightPane } from "@/components/composing/ComposerRightPane";
+import { chooseOption, selectedLabel } from "../../../support/select";
 
 function setup(overrides: Partial<Parameters<typeof ComposerRightPane>[0]> = {}) {
   const props = {
@@ -29,9 +30,7 @@ describe("ComposerRightPane", () => {
     expect((screen.getByTestId("composer-field-target-model") as HTMLInputElement).value).toBe(
       "Claude Sonnet 4.6",
     );
-    expect((screen.getByTestId("composer-field-wrapper-format") as HTMLSelectElement).value).toBe(
-      "xml",
-    );
+    expect(selectedLabel("composer-field-wrapper-format")).toBe("xml");
     expect((screen.getByTestId("composer-field-context-window") as HTMLInputElement).value).toBe(
       "200000",
     );
@@ -48,10 +47,9 @@ describe("ComposerRightPane", () => {
     expect(props.onTargetModelChange).toHaveBeenCalledWith("GPT-5");
   });
 
-  it("fires onWrapperFormatChange when the select changes", () => {
+  it("fires onWrapperFormatChange when the format is chosen", async () => {
     const props = setup();
-    const select = screen.getByTestId("composer-field-wrapper-format") as HTMLSelectElement;
-    fireEvent.change(select, { target: { value: "markdown" } });
+    await chooseOption("composer-field-wrapper-format", "markdown");
     expect(props.onWrapperFormatChange).toHaveBeenCalledWith("markdown");
   });
 

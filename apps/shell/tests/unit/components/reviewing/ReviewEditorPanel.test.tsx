@@ -15,6 +15,7 @@ import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { install, store } from "../../../support/fake-engine";
+import { chooseOption } from "../../../support/select";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi, renderWithUi } from "../../../support/workspace-ui";
 
@@ -415,9 +416,9 @@ describe("ReviewEditorPanel — schema actions", () => {
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
 
     // The type row is a control, not a locked box, and it carries the issue.
-    const typeSelect = (await screen.findByTestId("review-field-type")) as HTMLSelectElement;
-    expect(typeSelect.disabled).toBe(false);
-    expect(typeSelect.value).toBe("composer");
+    const trigger = (await screen.findByTestId("review-field-type")) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(false);
+    expect(trigger).toHaveTextContent("composer");
     await waitFor(() => expect(screen.getByTestId("review-field-issue-type")).toBeInTheDocument());
   });
 
@@ -432,9 +433,8 @@ describe("ReviewEditorPanel — schema actions", () => {
       timeout: 5000,
     });
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
-    const typeSelect = (await screen.findByTestId("review-field-type")) as HTMLSelectElement;
-
-    fireEvent.change(typeSelect, { target: { value: "reference" } });
+    await screen.findByTestId("review-field-type");
+    await chooseOption("review-field-type", "reference");
 
     // reference declares `source`; its control appears now that a schema exists.
     await waitFor(() => expect(screen.getByTestId("field-source")).toBeInTheDocument());
@@ -455,8 +455,8 @@ describe("ReviewEditorPanel — schema actions", () => {
       timeout: 5000,
     });
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
-    const typeSelect = (await screen.findByTestId("review-field-type")) as HTMLSelectElement;
-    fireEvent.change(typeSelect, { target: { value: "reference" } });
+    await screen.findByTestId("review-field-type");
+    await chooseOption("review-field-type", "reference");
     await waitFor(() => expect(screen.getByTestId("field-source")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));

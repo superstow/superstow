@@ -1,4 +1,3 @@
-import { For } from "solid-js";
 import { Select } from "@/components/primitives/Select";
 import { TTL_CHOICES } from "./pairing-ttl";
 
@@ -29,14 +28,15 @@ export function TtlSelect(props: Props) {
       </label>
       <Select
         id={props.id}
+        data-testid={props.id}
         value={String(props.value)}
         onChange={(raw) => props.onChange(raw === "null" ? null : Number(raw))}
         class="font-sans text-ui"
-      >
-        <For each={TTL_CHOICES}>
-          {(choice) => <option value={String(choice.days)}>{choice.label}</option>}
-        </For>
-      </Select>
+        options={TTL_CHOICES.map((choice) => ({
+          value: String(choice.days),
+          label: choice.label,
+        }))}
+      />
     </div>
   );
 }

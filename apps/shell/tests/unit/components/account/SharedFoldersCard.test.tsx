@@ -19,6 +19,7 @@ import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/l
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { install } from "../../../support/fake-engine";
+import { chooseOption, withOpenSelect } from "../../../support/select";
 
 beforeEach(() => {
   sessionStore.signOut();
@@ -61,11 +62,10 @@ describe("SharedFoldersCard", () => {
 
   it("shares a folder chosen from the add control", async () => {
     render(() => <SharedFoldersCard />);
-    const select = await waitFor(
-      () => screen.getByRole("combobox", { name: /folder to share with agents/i }),
-      { timeout: 3000 },
-    );
-    fireEvent.change(select, { target: { value: "captures" } });
+    await waitFor(() => expect(screen.getByTestId("shared-folders-add")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    await chooseOption("shared-folders-add", "captures");
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
 
     await waitFor(async () =>

@@ -13,6 +13,7 @@ import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/l
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { install } from "../../../support/fake-engine";
+import { chooseOption } from "../../../support/select";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 beforeEach(async () => {
@@ -72,9 +73,7 @@ describe("NoteTypesCard", () => {
     await waitFor(() =>
       expect(screen.getByTestId("note-types-default-select")).toBeInTheDocument(),
     );
-    fireEvent.change(screen.getByTestId("note-types-default-select"), {
-      target: { value: "decision" },
-    });
+    await chooseOption("note-types-default-select", "decision");
     expect(readDefaultType()).toBe("decision");
   });
 

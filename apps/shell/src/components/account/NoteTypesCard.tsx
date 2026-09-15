@@ -110,11 +110,8 @@ export function NoteTypesCard() {
           value={defaultType()}
           onChange={selectDefault}
           class="w-full font-mono text-ui text-fg"
-        >
-          <For each={registry.userFacingTypes()}>
-            {(schema) => <option value={schema.type}>{schema.type}</option>}
-          </For>
-        </Select>
+          options={registry.userFacingTypes().map((schema) => schema.type)}
+        />
       </div>
 
       {/* ── Type cards ── */}
@@ -382,9 +379,8 @@ function TypeEditor(props: {
                   onChange={(v) => patchField(i(), { kind: v as FrontmatterFieldKind })}
                   disabled={props.readOnly}
                   class="font-mono text-caption text-fg"
-                >
-                  <For each={FIELD_KINDS}>{(k) => <option value={k.kind}>{k.label}</option>}</For>
-                </Select>
+                  options={FIELD_KINDS.map((k) => ({ value: k.kind, label: k.label }))}
+                />
                 <label class="flex items-center gap-1 font-sans text-caption text-fg-secondary">
                   <input
                     type="checkbox"

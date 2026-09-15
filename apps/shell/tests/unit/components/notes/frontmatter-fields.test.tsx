@@ -1,8 +1,9 @@
-import { render, screen } from "@solidjs/testing-library";
+import { render, screen, within } from "@solidjs/testing-library";
 import { describe, expect, it, vi } from "vitest";
 import { buildRefOptions, FieldControl } from "@/components/notes/frontmatter-fields";
 import type { NoteMetadata } from "@/lib/api/types";
 import { ANY_REF, type FrontmatterField } from "@/lib/notes/schemas";
+import { chooseOption, selectedLabel, withOpenSelect } from "../../../support/select";
 
 function note(over: Partial<NoteMetadata>): NoteMetadata {
   return {
@@ -94,7 +95,7 @@ describe("FieldControl — multi-ref", () => {
     expect(screen.getByTestId("field-related-chip")).toHaveTextContent("ghost (unavailable)");
   });
 
-  it("appends a chosen id on add", () => {
+  it("appends a chosen id on add", async () => {
     const onChange = vi.fn();
     render(() => (
       <FieldControl
@@ -104,13 +105,11 @@ describe("FieldControl — multi-ref", () => {
         refOptions={refOptions}
       />
     ));
-    const add = screen.getByTestId("field-related-add") as HTMLSelectElement;
-    add.value = "d1";
-    add.dispatchEvent(new Event("change", { bubbles: true }));
+    await chooseOption("field-related-add", "a call");
     expect(onChange).toHaveBeenCalledWith(["p1", "d1"]);
   });
 
-  it("omits already-selected ids from the add options", () => {
+  it("omits already-selected ids from the add options", async () => {
     render(() => (
       <FieldControl
         field={relatedField}
@@ -119,10 +118,10 @@ describe("FieldControl — multi-ref", () => {
         refOptions={refOptions}
       />
     ));
-    const add = screen.getByTestId("field-related-add") as HTMLSelectElement;
-    const values = Array.from(add.options, (o) => o.value);
-    expect(values).not.toContain("p1");
-    expect(values).toContain("p2");
+    await withOpenSelect("field-related-add", (list) => {
+      expect(within(list).queryByRole("option", { name: "alpha" })).not.toBeInTheDocument();
+      expect(within(list).getByRole("option", { name: "beta" })).toBeInTheDocument();
+    });
   });
 
   it("removes an id via its chip remove button", () => {
@@ -141,7 +140,7 @@ describe("FieldControl — multi-ref", () => {
 });
 
 describe("FieldControl — ref picker", () => {
-  it("renders a select of project notes with a leading unfiled option", () => {
+  it("renders a select of project notes with a leading unfiled option", async () => {
     render(() => (
       <FieldControl
         field={projectField}
@@ -150,15 +149,16 @@ describe("FieldControl — ref picker", () => {
         refOptions={(t) => (t === "project" ? [{ value: "p1", label: "Alpha" }] : [])}
       />
     ));
-    const select = screen.getByTestId("field-project") as HTMLSelectElement;
-    const opts = Array.from(select.options).map((o) => ({ value: o.value, text: o.textContent }));
-    expect(opts).toEqual([
-      { value: "", text: "— unfiled —" },
-      { value: "p1", text: "Alpha" },
-    ]);
+    await withOpenSelect("field-project", (list) => {
+      expect(
+        within(list)
+          .getAllByRole("option")
+          .map((o) => o.textContent?.trim()),
+      ).toEqual(["— unfiled —", "Alpha"]);
+    });
   });
 
-  it("surfaces a stored id missing from the options instead of snapping to unfiled", () => {
+  it("surfaces a stored id missing from the options instead of snapping to unfiled", async () => {
     render(() => (
       <FieldControl
         field={projectField}
@@ -167,13 +167,15 @@ describe("FieldControl — ref picker", () => {
         refOptions={() => [{ value: "p1", label: "Alpha" }]}
       />
     ));
-    const select = screen.getByTestId("field-project") as HTMLSelectElement;
-    // The select reflects the stored id (a foreign "(unavailable)" option), not "".
-    expect(select.value).toBe("p-deleted");
-    expect(Array.from(select.options).map((o) => o.value)).toContain("p-deleted");
+    // The trigger reflects the stored id (a foreign "(unavailable)" option),
+    // not "" -- snapping to unfiled would silently clobber the id.
+    expect(selectedLabel("field-project")).toContain("p-deleted");
+    await withOpenSelect("field-project", (list) => {
+      expect(within(list).getByRole("option", { name: /p-deleted/ })).toBeInTheDocument();
+    });
   });
 
-  it("stores the selected note id, and clears to null for unfiled", () => {
+  it("stores the selected note id, and clears to null for unfiled", async () => {
     const onChange = vi.fn();
     render(() => (
       <FieldControl
@@ -183,10 +185,8 @@ describe("FieldControl — ref picker", () => {
         refOptions={() => [{ value: "p1", label: "Alpha" }]}
       />
     ));
-    const select = screen.getByTestId("field-project") as HTMLSelectElement;
-    expect(select.value).toBe("p1");
-    select.value = "";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(selectedLabel("field-project")).toBe("Alpha");
+    await chooseOption("field-project", "— unfiled —");
     expect(onChange).toHaveBeenCalledWith(null);
   });
 });
