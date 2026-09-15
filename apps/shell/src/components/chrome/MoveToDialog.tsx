@@ -85,8 +85,8 @@ export function MoveToDialog(props: Props) {
       <h2 id="move-to-title" class="font-serif text-h3 text-fg m-0">
         Move {props.label} to…
       </h2>
-      {/* biome-ignore lint/a11y/noAutofocus: a picker that needs a click to
-          start typing in is a picker that failed at being keyboard-first. */}
+      {/* Autofocus: a picker you have to click before typing in is a picker
+          that failed at being keyboard-first. */}
       <input
         autofocus
         type="text"
