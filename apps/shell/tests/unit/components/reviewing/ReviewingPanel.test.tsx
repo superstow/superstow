@@ -728,3 +728,62 @@ describe("ReviewingPanel — live updates", () => {
     expect(screen.getAllByTestId("proposal-card")).toHaveLength(1);
   });
 });
+
+describe("Pull notes", () => {
+  /*
+   * The desktop is not pushed to: it polls the relay every fifteen minutes, so
+   * a proposal an agent wrote a moment ago can sit on the relay until the next
+   * tick. That is exactly when the reviewer is watching for it. This button
+   * forces the pull the timer would have done later.
+   */
+
+  function withRelay() {
+    store.relay = {
+      url: "https://relay.test",
+      pairing_id: "pair-relay",
+      bearer: "b",
+      provisioned_at: "2026-09-01T00:00:00Z",
+      last_push_at: null,
+      last_pull_at: null,
+    };
+  }
+
+  it("pulls on demand and refreshes the queue", async () => {
+    await unlockForTest();
+    withRelay();
+    const spy = vi.spyOn(transport.relay, "pull");
+    render(() => <ReviewingPanel />);
+    await waitFor(() => expect(screen.getByTestId("proposal-queue")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    fireEvent.click(screen.getByTestId("pull-notes"));
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByText(/Nothing new on the relay/i)).toBeInTheDocument());
+  });
+
+  it("says so plainly when no relay is set up, rather than looking broken", async () => {
+    await unlockForTest();
+    store.relay = null;
+    render(() => <ReviewingPanel />);
+    await waitFor(() => expect(screen.getByTestId("proposal-queue")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    fireEvent.click(screen.getByTestId("pull-notes"));
+    // A local-only vault has no relay. That is the ordinary case, not a fault.
+    await waitFor(() =>
+      expect(screen.getByText(/No relay is set up for this vault/i)).toBeInTheDocument(),
+    );
+  });
+
+  it("is not offered in History, which is not a live queue", async () => {
+    await unlockForTest();
+    withRelay();
+    render(() => <ReviewingPanel view="history" />);
+    await waitFor(() => expect(screen.getByText(/Reviewing/i)).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    expect(screen.queryByTestId("pull-notes")).not.toBeInTheDocument();
+  });
+});

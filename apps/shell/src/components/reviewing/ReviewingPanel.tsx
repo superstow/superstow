@@ -11,6 +11,7 @@ import {
   Switch,
 } from "solid-js";
 import { createStore } from "solid-js/store";
+import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
@@ -736,6 +737,43 @@ export function ReviewingPanel(props: Props) {
     setBulkBusy(false);
   }
 
+  /* ── manual pull ───────────────────────────────────────────────────────────
+   *
+   * The desktop is not pushed to. It polls the relay on a timer, so a proposal
+   * an agent wrote a moment ago can sit on the relay until the next tick --
+   * which is exactly when the reviewer is watching for it. This forces the
+   * pull the timer would have done later, then refreshes the queue.
+   */
+  const [pulling, setPulling] = createSignal(false);
+
+  async function pullNow(): Promise<void> {
+    if (pulling()) return;
+    setPulling(true);
+    try {
+      const result = (await transport.relay.pull()) as { ingested?: number } | undefined;
+      const ingested = typeof result?.ingested === "number" ? result.ingested : 0;
+      await refetch();
+      toasts.push({
+        message:
+          ingested > 0
+            ? `Pulled ${ingested} proposal${ingested === 1 ? "" : "s"}.`
+            : "Nothing new on the relay.",
+        tone: "info",
+        durationMs: 3_000,
+      });
+    } catch (err) {
+      // A relay that is not configured is the ordinary case for a local-only
+      // vault, and is not an error worth a red toast.
+      const message =
+        err instanceof ApiErrorResponse && /not enabled/i.test(err.message)
+          ? "No relay is set up for this vault."
+          : "Couldn't reach the relay.";
+      toasts.push({ message, tone: "danger", durationMs: 4_000 });
+    } finally {
+      setPulling(false);
+    }
+  }
+
   const loadError = createMemo<LoadError | null>(() => {
     const err = resource.error as unknown;
     if (err === "unauthorized" || err === "network") return err;
@@ -746,6 +784,23 @@ export function ReviewingPanel(props: Props) {
     <div class="mx-auto w-full max-w-3xl px-8 py-12 flex flex-col gap-8">
       <PageHeader eyebrow="Reviewing" title={heading()} description={subtitle()} />
       <Show when={!isHistory()}>
+        <div class="flex items-center justify-end -mt-4">
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={pulling()}
+            onClick={() => void pullNow()}
+            data-testid="pull-notes"
+            title="Fetch anything agents have proposed since the last sync"
+          >
+            <span
+              aria-hidden="true"
+              class="i-iconoir-refresh-double icon-sm mr-1.5"
+              classList={{ "animate-spin": pulling() }}
+            />
+            {pulling() ? "Pulling…" : "Pull notes"}
+          </Button>
+        </div>
         <FilterBar
           open={filterBarOpen()}
           sources={filterSources()}
