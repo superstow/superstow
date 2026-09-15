@@ -1,4 +1,5 @@
 import { For } from "solid-js";
+import { RelayHomeCard } from "@/components/chrome/RelayHomeCard";
 import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
 
@@ -45,6 +46,9 @@ export default function WelcomeRoute() {
             </Card>
           )}
         </For>
+        {/* The relay is the thing this app sells, and it lived only in
+            Settings. It sits with the surfaces because it is one of them. */}
+        <RelayHomeCard />
       </div>
     </div>
   );
