@@ -129,10 +129,14 @@ export interface ProposalsGateway {
    *  surface that showed the rail: the accept writes it onto the note (new
    *  notes) or merges it over the file's (edits). Accepting from the queue
    *  omits it, so an agent's stale copy never regresses frontmatter the
-   *  reviewer was not shown. */
+   *  reviewer was not shown.
+   *
+   *  `opts.type` carries a retype done in the review rail, for a proposal that
+   *  arrived with a type no schema knows. Omitted, the proposal's own type
+   *  stands. Ignored for an edit, whose type belongs to the target note. */
   accept(
     item: DecryptedProposal,
-    opts?: { frontmatter?: Record<string, unknown> },
+    opts?: { frontmatter?: Record<string, unknown>; type?: string },
   ): Promise<string>;
 }
 

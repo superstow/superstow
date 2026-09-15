@@ -125,6 +125,14 @@ pub struct AcceptInput {
     /// nothing changes. Absent means "no opinion" — leave what is there.
     #[serde(default)]
     pub frontmatter: Option<serde_json::Value>,
+    /// The type as the reviewer left it. A proposal can arrive carrying a type
+    /// no schema knows, which is a hard violation whose only repair is to
+    /// change the type — so the repair has to reach the committed note, or the
+    /// reviewer fixes the rail and accept writes the broken type anyway.
+    /// Absent means "no opinion". Ignored for an edit, whose type belongs to
+    /// the target note and is not the proposal's to change.
+    #[serde(default)]
+    pub note_type: Option<String>,
 }
 
 /// The single source of truth for the proposal-status wire string. Used both
@@ -372,10 +380,22 @@ pub async fn accept_proposal(
                 .as_ref()
                 .and_then(|v| v.get("title").and_then(|t| t.as_str()).map(str::to_string))
         });
+    // The reviewer's type, else the proposal's. Resolved ONCE and used for both
+    // the file and the index: computing it twice is how the file's `type:` and
+    // the indexed type drift apart, and the next reconcile then has an opinion
+    // about which is right.
+    let resolved_type = input
+        .note_type
+        .clone()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .or_else(|| row.note_type.clone())
+        .unwrap_or_else(|| "capture".to_string());
+
     let (note_path, file_frontmatter) = crate::commands::notes::write_new_note_file(
         root,
         desired.as_deref(),
-        row.note_type.as_deref().unwrap_or("capture"),
+        &resolved_type,
         &body,
         // Agent-created from the first byte, so it is stamped from the first
         // byte too.
@@ -383,7 +403,7 @@ pub async fn accept_proposal(
         frontmatter.as_ref(),
     )?;
 
-    let note_type = NoteType(row.note_type.clone().unwrap_or_else(|| "capture".into()));
+    let note_type = NoteType(resolved_type);
     engine
         .create_note(
             account_id,
@@ -903,6 +923,7 @@ mod tests {
             AcceptInput {
                 body: "the reviewed body".into(),
                 frontmatter: None,
+                note_type: None,
             },
         )
         .await
@@ -954,6 +975,7 @@ mod tests {
             AcceptInput {
                 body: "the reviewed body".into(),
                 frontmatter: None,
+                note_type: None,
             },
         )
         .await
@@ -1000,6 +1022,7 @@ mod tests {
             AcceptInput {
                 body: "body".into(),
                 frontmatter: None,
+                note_type: None,
             },
         )
         .await
@@ -1043,6 +1066,7 @@ mod tests {
             AcceptInput {
                 body: "body".into(),
                 frontmatter: None,
+                note_type: None,
             },
         )
         .await;
@@ -1086,6 +1110,7 @@ mod tests {
             AcceptInput {
                 body: "body".into(),
                 frontmatter: None,
+                note_type: None,
             },
         )
         .await
@@ -1115,6 +1140,7 @@ mod tests {
             AcceptInput {
                 body: "what the human decided".into(),
                 frontmatter: None,
+                note_type: None,
             },
         )
         .await
@@ -1154,6 +1180,7 @@ mod tests {
             AcceptInput {
                 body: "the reviewed body".into(),
                 frontmatter: Some(serde_json::json!({"title": "human title", "tags": ["human"]})),
+                note_type: None,
             },
         )
         .await
@@ -1314,6 +1341,7 @@ mod tests {
             AcceptInput {
                 body: "after the edit".into(),
                 frontmatter: Some(serde_json::json!({"tags": ["reviewed"]})),
+                note_type: None,
             },
         )
         .await
@@ -1383,6 +1411,7 @@ mod tests {
             AcceptInput {
                 body: "after".into(),
                 frontmatter: None,
+                note_type: None,
             },
         )
         .await

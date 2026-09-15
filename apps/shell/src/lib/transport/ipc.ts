@@ -141,14 +141,17 @@ export function createIpcTransport(): Transport {
 
     async accept(
       item: DecryptedProposal,
-      opts?: { frontmatter?: Record<string, unknown> },
+      opts?: { frontmatter?: Record<string, unknown>; type?: string },
     ): Promise<string> {
       if (item.body === null) {
         throw new Error("Proposal body could not be decrypted — cannot accept.");
       }
       return call<string>("accept_proposal", {
         proposalId: item.proposal.proposal_id,
-        input: { body: item.body, frontmatter: opts?.frontmatter },
+        // `noteType` carries a retype done in the review rail. Without it a
+        // reviewer could repair an unknown type on screen and accept would
+        // still commit the broken one.
+        input: { body: item.body, frontmatter: opts?.frontmatter, noteType: opts?.type },
       });
     },
   };

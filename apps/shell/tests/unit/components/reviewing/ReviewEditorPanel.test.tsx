@@ -14,7 +14,7 @@ import { ApiErrorResponse } from "@/lib/api/errors";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { install } from "../../../support/fake-engine";
+import { install, store } from "../../../support/fake-engine";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi, renderWithUi } from "../../../support/workspace-ui";
 
@@ -391,6 +391,102 @@ describe("ReviewEditorPanel — schema actions", () => {
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     // reference declares a `source` field; the rail renders its control.
     await waitFor(() => expect(screen.getByTestId("field-source")).toBeInTheDocument());
+  });
+
+  /* ── remediation for a hard violation ──────────────────────────────────────
+   *
+   * A proposal can arrive carrying a type no schema knows (an agent proposing
+   * `type: composer`). That is a hard violation whose ONLY repair is changing
+   * the type -- and an unknown type also means no schema fields, so the rail
+   * had nothing in it but a locked type box. Accept-anyway or discard were the
+   * only moves available.
+   */
+
+  it("offers the type as the repair when the proposal's type is unknown", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, type: "composer" });
+
+    renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+
+    // The type row is a control, not a locked box, and it carries the issue.
+    const typeSelect = (await screen.findByTestId("review-field-type")) as HTMLSelectElement;
+    expect(typeSelect.disabled).toBe(false);
+    expect(typeSelect.value).toBe("composer");
+    await waitFor(() => expect(screen.getByTestId("review-field-issue-type")).toBeInTheDocument());
+  });
+
+  it("retyping clears the hard verdict and reveals the new type's fields", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, type: "composer", frontmatter: {} });
+
+    renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    const typeSelect = (await screen.findByTestId("review-field-type")) as HTMLSelectElement;
+
+    fireEvent.change(typeSelect, { target: { value: "reference" } });
+
+    // reference declares `source`; its control appears now that a schema exists.
+    await waitFor(() => expect(screen.getByTestId("field-source")).toBeInTheDocument());
+    // And the unknown-type violation is gone.
+    await waitFor(() =>
+      expect(screen.queryByTestId("review-field-issue-type")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("accept commits the reviewer's type, not the proposal's", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, type: "composer", frontmatter: {} });
+
+    renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    const typeSelect = (await screen.findByTestId("review-field-type")) as HTMLSelectElement;
+    fireEvent.change(typeSelect, { target: { value: "reference" } });
+    await waitFor(() => expect(screen.getByTestId("field-source")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+
+    const notes = await transport.notes.list();
+    const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
+    // Repairing the type on screen and then committing the broken one would
+    // make the rail a lie.
+    expect(created?.type).toBe("reference");
+  });
+
+  it("shows the accept button as blocked before it is clicked", async () => {
+    await unlockForTest();
+    await transport.drafts.save({
+      proposalId: "prop-002",
+      body: "draft body",
+      frontmatter: { tags: "notalist" },
+      path: null,
+      updatedAt: 1,
+    });
+    renderAt("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    // The soft-block was invisible until the first click: a hard-flagged
+    // proposal showed a primary Accept identical to a clean one.
+    await waitFor(() =>
+      expect(screen.getByTestId("review-accept")).toHaveAttribute("data-blocked", "hard"),
+    );
   });
 
   it("soft-blocks accept on an unresolved hard issue until a second confirm", async () => {

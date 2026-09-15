@@ -262,9 +262,19 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // True once the reviewer has changed the frontmatter, after which the schema
   // is recomputed client-side; before that the authoritative wire verdict shows.
   const [frontmatterEdited, setFrontmatterEdited] = createSignal(props.loaded.draftLoaded);
+  // The type under review. Seeded from the proposal and editable, because a
+  // proposal can arrive with a type no schema knows -- an agent proposing
+  // `type: composer`, say -- and that is a hard violation whose only repair is
+  // to change the type. Leaving it read-only left the reviewer with
+  // accept-anyway or discard, which is not a remediation path.
+  const [noteType, setNoteType] = createSignal<string | null>(
+    props.loaded.item.proposal.type ?? null,
+  );
   // Set once the user has acknowledged unresolved hard schema issues, so a
   // second Accept click goes through. Reset whenever the frontmatter changes.
   const [confirmHard, setConfirmHard] = createSignal(false);
+  /** A hard violation is outstanding and not yet acknowledged. */
+  const blockedByHard = () => schema()?.schema_status === "hard" && !confirmHard();
 
   // Only new-note proposals carry a type (an edit's type lives on the target
   // note), so only they have frontmatter to edit. Registering with the shell
@@ -285,9 +295,13 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     const resolver = { schemaFor: registry.schemaFor, refTargets: registry.refTargets };
     // Once edited, recompute client-side over the live frontmatter; until then
     // defer to schemaForProposal (prefers the validated server verdict).
-    return frontmatterEdited()
-      ? proposal.type
-        ? validateNote(proposal.type, frontmatter(), resolver)
+    const live = noteType();
+    // Retyping is an edit like any other: once the reviewer has touched either
+    // the type or the frontmatter, the verdict is recomputed here rather than
+    // left showing the server's, which was about the proposal as sent.
+    return frontmatterEdited() || live !== proposal.type
+      ? live
+        ? validateNote(live, frontmatter(), resolver)
         : undefined
       : schemaForProposal(proposal, resolver);
   });
@@ -374,6 +388,13 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     scheduleSave();
   }
 
+  /** The rail reports type and frontmatter together: retyping folds fields the
+   *  new schema does not declare, so the two always move as one. */
+  function onReviewMetaChange(next: { type: string; frontmatter: Frontmatter }): void {
+    setNoteType(next.type);
+    onFrontmatterChange(next.frontmatter);
+  }
+
   onCleanup(() => {
     // Flush a pending debounce so leaving via prev/next or Back doesn't lose
     // the last keystrokes before the timer fired — unless we're resolving, in
@@ -456,6 +477,11 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           // seeded from the proposal's and edited by the reviewer).
           await transport.proposals.accept(props.loaded.item, {
             frontmatter: frontmatter(),
+            // Sent only when the reviewer actually retyped, so an untouched
+            // accept still commits exactly what the proposal said.
+            ...(noteType() && noteType() !== props.loaded.item.proposal.type
+              ? { type: noteType() as string }
+              : {}),
           });
         };
     void resolveWith(action).catch((err) => {
@@ -584,8 +610,28 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
         <Button variant="ghost" size="sm" disabled={busy()} onClick={() => void onDiscard()}>
           Discard
         </Button>
-        <Button variant="primary" size="sm" disabled={busy()} onClick={() => void onAccept()}>
-          <span aria-hidden="true" class="i-iconoir-check icon-sm mr-1.5" />
+        {/* A hard violation soft-blocks: accept stays reachable, because the
+            reviewer is the authority, but it must not LOOK like an ordinary
+            accept. Before this, a hard-flagged proposal showed a primary
+            "Accept" indistinguishable from a clean one, and the block only
+            appeared after clicking it. */}
+        <Button
+          variant={blockedByHard() ? "secondary" : "primary"}
+          size="sm"
+          disabled={busy()}
+          onClick={() => void onAccept()}
+          title={
+            blockedByHard()
+              ? "This note has unresolved schema issues. Fix them in the rail, or accept as-is."
+              : undefined
+          }
+          data-blocked={blockedByHard() ? "hard" : undefined}
+          data-testid="review-accept"
+        >
+          <span
+            aria-hidden="true"
+            class={`icon-sm mr-1.5 ${blockedByHard() ? "i-iconoir-warning-triangle" : "i-iconoir-check"}`}
+          />
           {confirmHard() ? "Accept anyway" : "Accept"}
         </Button>
       </div>
@@ -605,13 +651,13 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       <Show when={ui?.rightDrawerMount()}>
         {(mount) => (
           <Portal mount={mount()}>
-            <Show when={ui?.infoOpen() && hasSchema() && props.loaded.item.proposal.type}>
+            <Show when={ui?.infoOpen() && hasSchema() && noteType()}>
               {(type) => (
                 <ReviewFrontmatterRail
                   type={type()}
                   frontmatter={frontmatter()}
                   issues={schema()?.issues ?? []}
-                  onChange={onFrontmatterChange}
+                  onChange={onReviewMetaChange}
                   onClose={() => ui?.setInfoOpen(false)}
                 />
               )}

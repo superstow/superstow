@@ -404,6 +404,7 @@ const proposalHandlers = {
     const input = (args.input ?? {}) as {
       body?: string;
       frontmatter?: Record<string, unknown>;
+      noteType?: string;
     };
     const body = String(input.body ?? proposal.body);
     // The reviewer's frontmatter, when a rail-bearing surface sent it; new
@@ -438,7 +439,10 @@ const proposalHandlers = {
       const now = nowIso();
       const note: FakeNote = {
         note_id: noteId,
-        type: proposal.type ?? "capture",
+        // The reviewer's type wins over the proposal's: a proposal can arrive
+        // with a type no schema knows, and repairing it in the rail has to
+        // reach the committed note. The real engine resolves it the same way.
+        type: input.noteType?.trim() || proposal.type || "capture",
         path: proposedPath ? proposedPath : `notes/${slug}`,
         frontmatter: { ...(proposal.frontmatter ?? {}), ...(reviewerFm ?? {}) },
         structure: null,
