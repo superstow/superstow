@@ -2038,17 +2038,19 @@ mod propose_tests {
     }
 
     #[tokio::test]
-    async fn validates_a_project_ref_against_existing_projects() {
+    async fn validates_a_ref_against_existing_notes_of_its_target_type() {
         let (engine, db, key) = harness().await;
         let agent = engine.as_agent("ACRN-T");
-        // Seed a real project note to reference.
+        // Seed a real decision to reference. `supersedes` is the single-value
+        // ref example now that the built-in `project` type, and the `project`
+        // ref field that pointed at it, are gone.
         remstow_db::notes::insert(
             &db,
             &remstow_db::notes::NoteRow {
-                note_id: "proj-real".into(),
+                note_id: "dec-real".into(),
                 account_id: "ACRN-T".into(),
-                note_type: NoteType::new("project"),
-                path: Some("projects/real".into()),
+                note_type: NoteType::new("decision"),
+                path: Some("decisions/real".into()),
                 frontmatter: "{}".into(),
                 structure: None,
                 created_at: "2026-01-01T00:00:00Z".into(),
@@ -2063,22 +2065,22 @@ mod propose_tests {
         .await
         .unwrap();
 
-        share(&db, "projects").await;
+        share(&db, "decisions").await;
 
-        // A decision referencing the real project → clean.
+        // A decision superseding the real one → clean.
         let good = json!({
             "type": "decision",
             "body": "b",
-            "frontmatter": { "status": "accepted", "date": "2026-01-01", "project": "proj-real" }
+            "frontmatter": { "status": "accepted", "date": "2026-01-01", "supersedes": "dec-real" }
         });
         let r1 = propose_note(&ctx(&agent, &key), &good).await.unwrap();
         assert_eq!(response_text(&r1)["schema_status"], "clean");
 
-        // Referencing a non-existent project → hard unknown_ref.
+        // Referencing a non-existent decision → hard unknown_ref.
         let bad = json!({
             "type": "decision",
             "body": "b",
-            "frontmatter": { "status": "accepted", "date": "2026-01-01", "project": "ghost" }
+            "frontmatter": { "status": "accepted", "date": "2026-01-01", "supersedes": "ghost" }
         });
         let r2 = propose_note(&ctx(&agent, &key), &bad).await.unwrap();
         let parsed = response_text(&r2);
@@ -2087,7 +2089,7 @@ mod propose_tests {
             .as_array()
             .unwrap()
             .iter()
-            .any(|i| i["key"] == "project" && i["kind"] == "unknown_ref"));
+            .any(|i| i["key"] == "supersedes" && i["kind"] == "unknown_ref"));
     }
 
     #[tokio::test]

@@ -514,8 +514,13 @@ fn multi_ref_field(key: &str, ref_type: &str) -> Field {
     }
 }
 
-/// The four built-in schemas, ported verbatim from `SCHEMAS` in schemas.ts.
+/// The built-in schemas, ported verbatim from `SCHEMAS` in schemas.ts.
 /// Keep in sync with the frontend; the shared corpus guards classification.
+///
+/// `project` was one of them. The project concept was deferred, so the type
+/// described a scope nothing could attach to, and the `project` ref field on
+/// the others pointed at a type that would never have an instance -- an
+/// unsatisfiable field, permanently hard-invalid once the type went.
 pub fn builtin_registry() -> Registry {
     use FieldKind::{Date, Enum, Tags, Text};
     let mut r = Registry::new();
@@ -524,7 +529,6 @@ pub fn builtin_registry() -> Registry {
         Schema {
             fields: vec![
                 field("date", Date, true, &[]),
-                ref_field("project", "project"),
                 multi_ref_field("related", ANY_REF),
                 field("tags", Tags, false, &[]),
                 field("source", Text, false, &[]),
@@ -543,25 +547,6 @@ pub fn builtin_registry() -> Registry {
                 ),
                 field("date", Date, true, &[]),
                 ref_field("supersedes", "decision"),
-                ref_field("project", "project"),
-                multi_ref_field("related", ANY_REF),
-                field("tags", Tags, false, &[]),
-            ],
-        },
-    );
-    r.insert(
-        "project".to_string(),
-        Schema {
-            fields: vec![
-                field(
-                    "status",
-                    Enum,
-                    true,
-                    &["active", "paused", "done", "abandoned"],
-                ),
-                field("started", Date, false, &[]),
-                field("ended", Date, false, &[]),
-                ref_field("parent", "project"),
                 multi_ref_field("related", ANY_REF),
                 field("tags", Tags, false, &[]),
             ],
@@ -571,7 +556,6 @@ pub fn builtin_registry() -> Registry {
         "reference".to_string(),
         Schema {
             fields: vec![
-                ref_field("project", "project"),
                 multi_ref_field("related", ANY_REF),
                 field("tags", Tags, false, &[]),
                 field("source", Text, false, &[]),
@@ -588,10 +572,13 @@ pub fn builtin_registry() -> Registry {
  */
 
 /// Built-in + system type ids a custom type may not shadow (built-in wins).
+///
+/// `project` is deliberately absent: it is no longer built in, so the name is
+/// the user's to take if they want that shape back.
 fn is_reserved_type(id: &str) -> bool {
     matches!(
         id,
-        "capture" | "decision" | "project" | "reference" | "composer" | "note-type"
+        "capture" | "decision" | "reference" | "composer" | "note-type"
     )
 }
 

@@ -87,7 +87,6 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
     description: "Fast inbox notes — a thought, a link, a quote, a fragment.",
     fields: [
       { key: "date", label: "date", kind: "date", required: true },
-      { key: "project", label: "project", kind: "ref", refType: "project" },
       { key: "related", label: "related", kind: "ref", refType: ANY_REF, multi: true },
       { key: "tags", label: "tags", kind: "tags" },
       { key: "source", label: "source", kind: "text", placeholder: "browser, voice, …" },
@@ -108,29 +107,6 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
       },
       { key: "date", label: "date", kind: "date", required: true },
       { key: "supersedes", label: "supersedes", kind: "ref", refType: "decision" },
-      { key: "project", label: "project", kind: "ref", refType: "project" },
-      { key: "related", label: "related", kind: "ref", refType: ANY_REF, multi: true },
-      { key: "tags", label: "tags", kind: "tags" },
-      { key: "source", label: "source", kind: "text", placeholder: "https://…" },
-    ],
-  },
-  project: {
-    type: "project",
-    label: "Project",
-    builtin: true,
-    description: "A unit of work with a lifecycle — active, paused, done, abandoned.",
-    fields: [
-      {
-        key: "status",
-        label: "status",
-        kind: "enum",
-        required: true,
-        options: ["active", "paused", "done", "abandoned"],
-      },
-      { key: "started", label: "started", kind: "date" },
-      { key: "ended", label: "ended", kind: "date" },
-      // A project may nest under a parent project (shallow hierarchy).
-      { key: "parent", label: "parent", kind: "ref", refType: "project" },
       { key: "related", label: "related", kind: "ref", refType: ANY_REF, multi: true },
       { key: "tags", label: "tags", kind: "tags" },
       { key: "source", label: "source", kind: "text", placeholder: "https://…" },
@@ -142,7 +118,6 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
     builtin: true,
     description: "Stable knowledge that doesn't have a status.",
     fields: [
-      { key: "project", label: "project", kind: "ref", refType: "project" },
       { key: "related", label: "related", kind: "ref", refType: ANY_REF, multi: true },
       { key: "tags", label: "tags", kind: "tags" },
       { key: "source", label: "source", kind: "text", placeholder: "https://…" },
@@ -150,12 +125,7 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
   },
 };
 
-export const NOTE_TYPES: ReadonlyArray<BuiltinNoteType> = [
-  "capture",
-  "decision",
-  "project",
-  "reference",
-];
+export const NOTE_TYPES: ReadonlyArray<BuiltinNoteType> = ["capture", "decision", "reference"];
 
 /**
  * Orphan keys present on the record but not declared by the given

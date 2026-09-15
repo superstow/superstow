@@ -459,9 +459,12 @@ async fn vault_get_types_lists_the_builtins() {
         .iter()
         .map(|t| t["type_id"].as_str().unwrap())
         .collect();
-    for builtin in ["capture", "decision", "project", "reference"] {
+    for builtin in ["capture", "decision", "reference"] {
         assert!(ids.contains(&builtin), "missing builtin {builtin}");
     }
+    // `project` was a built-in and is not any more: the project concept it
+    // described was deferred, so agents must stop being offered the type.
+    assert!(!ids.contains(&"project"), "project is no longer a builtin");
     // Built-ins are flagged, and each carries its field shape.
     let decision = types.iter().find(|t| t["type_id"] == "decision").unwrap();
     assert_eq!(decision["is_builtin"], true);
@@ -2328,11 +2331,14 @@ async fn ref_validation_does_not_reveal_notes_the_agent_cannot_see() {
     let (account_id, session) = ctx.signup().await;
     let key = [0x77u8; 32];
     let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+    // A decision, referenced through `supersedes`: the single-value ref example
+    // now that the built-in `project` type and its ref field are gone. The
+    // oracle this guards against is unchanged.
     let hidden = ctx
         .insert_meta_note(
             &account_id,
-            "project",
-            Some("personal/secret-project"),
+            "decision",
+            Some("personal/secret-decision"),
             "{}",
         )
         .await;
@@ -2350,7 +2356,7 @@ async fn ref_validation_does_not_reveal_notes_the_agent_cannot_see() {
                 "frontmatter": {
                     "status": "accepted",
                     "date": "2026-01-01",
-                    "project": hidden,
+                    "supersedes": hidden,
                 },
             }),
         )
@@ -2363,7 +2369,7 @@ async fn ref_validation_does_not_reveal_notes_the_agent_cannot_see() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|i| i["key"] == "project" && i["kind"] == "unknown_ref"));
+        .any(|i| i["key"] == "supersedes" && i["kind"] == "unknown_ref"));
 }
 
 // ─── pairing expiry and rotation ─────────────────────────────────────────────

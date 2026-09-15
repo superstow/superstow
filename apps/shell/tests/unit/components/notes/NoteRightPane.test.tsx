@@ -113,30 +113,39 @@ describe("NoteRightPane (user-defined types)", () => {
 });
 
 /** Create a project note plus a capture that refs it; return the project id. */
-async function seedProjectWithReferrer(): Promise<string> {
-  const project = await transport.notes.createNote({ type: "project", body: null });
-  await transport.notes.updateMetadata(project.note_id, {
+/**
+ * A note with one inbound ref. The ref is `supersedes`, the single-value ref
+ * example now that the built-in `project` type and its ref field are gone.
+ */
+async function seedNoteWithReferrer(): Promise<string> {
+  const target = await transport.notes.createNote({ type: "decision", body: null });
+  await transport.notes.updateMetadata(target.note_id, {
     path: "Apollo",
-    frontmatter: { type: "project", status: "active" },
+    frontmatter: { type: "decision", status: "accepted", date: "2026-06-13" },
   });
-  const cap = await transport.notes.createNote({ type: "capture", body: null });
-  await transport.notes.updateMetadata(cap.note_id, {
+  const referrer = await transport.notes.createNote({ type: "decision", body: null });
+  await transport.notes.updateMetadata(referrer.note_id, {
     path: "A thought",
-    frontmatter: { type: "capture", date: "2026-06-13", project: project.note_id },
+    frontmatter: {
+      type: "decision",
+      status: "accepted",
+      date: "2026-06-13",
+      supersedes: target.note_id,
+    },
   });
   enableNotesOnClient();
   refetchNotes();
-  return project.note_id;
+  return target.note_id;
 }
 
 describe("NoteRightPane (referenced by)", () => {
   it("lists notes whose refs point at this note, and hides the panel otherwise", async () => {
-    const projectId = await seedProjectWithReferrer();
+    const targetId = await seedNoteWithReferrer();
     renderPane(() => (
       <NoteRightPane
-        type="project"
-        noteId={projectId}
-        frontmatter={{ type: "project", status: "active" }}
+        type="decision"
+        noteId={targetId}
+        frontmatter={{ type: "decision", status: "accepted", date: "2026-06-13" }}
         onChange={() => {}}
         onClose={() => {}}
       />
@@ -150,7 +159,7 @@ describe("NoteRightPane (referenced by)", () => {
   });
 
   it("omits the panel when no note refs this one", async () => {
-    await seedProjectWithReferrer();
+    await seedNoteWithReferrer();
     renderPane(() => (
       <NoteRightPane
         type="capture"

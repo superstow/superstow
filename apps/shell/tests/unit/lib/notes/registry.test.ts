@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Frontmatter, NoteMetadata } from "@/lib/api/types";
 import { buildRegistry, draftsFromSchema, serializeTypeDefinition } from "@/lib/notes/registry";
+import { NOTE_TYPES } from "@/lib/notes/schemas";
 
 /** Minimal NoteMetadata factory for registry tests. */
 function note(
@@ -41,13 +42,15 @@ function meetingNote(updatedAt?: string): NoteMetadata {
 }
 
 describe("buildRegistry", () => {
-  it("seeds the four built-in user-facing types", () => {
+  it("seeds the built-in user-facing types", () => {
     const { types } = buildRegistry([]);
     expect(types.has("capture")).toBe(true);
     expect(types.has("decision")).toBe(true);
-    expect(types.has("project")).toBe(true);
     expect(types.has("reference")).toBe(true);
     expect(types.get("capture")?.builtin).toBe(true);
+    // `project` was built in and is not any more: the concept it described was
+    // deferred, so the type promised a scope nothing could attach to.
+    expect(types.has("project")).toBe(false);
   });
 
   it("parses a valid user-defined type into the registry", () => {
@@ -138,7 +141,7 @@ describe("buildRegistry", () => {
 
   it("ignores non-note-type notes", () => {
     const { types } = buildRegistry([note("n", "capture", { date: "2026-06-01" })]);
-    expect(types.size).toBe(4); // just the built-ins
+    expect(types.size).toBe(NOTE_TYPES.length); // just the built-ins
   });
 });
 

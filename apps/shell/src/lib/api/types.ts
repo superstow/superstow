@@ -101,11 +101,17 @@ export type AuthLoginResponse = {
 export type NoteType = string;
 
 /**
- * The four user-facing built-in types. These always win over a
- * colliding user-defined `type_id` and always appear in user-facing
- * pickers/panels.
+ * The user-facing built-in types. These always win over a colliding
+ * user-defined `type_id` and always appear in user-facing pickers/panels.
+ *
+ * `project` was one of them and is not any more. The project concept it
+ * described was deferred: there is no project scope to attach a project note
+ * to, so the type offered a shape the app could not honour. A note still typed
+ * `project` is unaffected -- an unregistered type warns and keeps its values,
+ * never blocks -- and anyone who wants the type back can register it as their
+ * own, which the open registry has always supported.
  */
-export const BUILTIN_NOTE_TYPES = ["capture", "decision", "project", "reference"] as const;
+export const BUILTIN_NOTE_TYPES = ["capture", "decision", "reference"] as const;
 export type BuiltinNoteType = (typeof BUILTIN_NOTE_TYPES)[number];
 
 /**

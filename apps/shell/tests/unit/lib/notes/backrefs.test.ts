@@ -19,23 +19,33 @@ function note(id: string, type: string, frontmatter: Frontmatter): NoteMetadata 
 }
 
 describe("referencedBy", () => {
-  const target = note("proj-1", "project", { status: "active" });
+  // `supersedes` is the single-value ref example now that the built-in
+  // `project` type, and the `project` ref field that pointed at it, are gone.
+  const target = note("dec-0", "decision", { status: "accepted", date: "2026-01-01" });
 
-  it("finds single-value refs (project) pointing at the target", () => {
-    const cap = note("cap-1", "capture", { date: "2026-01-01", project: "proj-1" });
-    const other = note("cap-2", "capture", { date: "2026-01-01", project: "proj-9" });
-    const refs = referencedBy("proj-1", [target, cap, other], schemaFor);
-    expect(refs.map((r) => r.note.note_id)).toEqual(["cap-1"]);
-    expect(refs.map((r) => r.field.key)).toEqual(["project"]);
+  it("finds single-value refs (supersedes) pointing at the target", () => {
+    const hit = note("dec-1", "decision", {
+      status: "accepted",
+      date: "2026-01-01",
+      supersedes: "dec-0",
+    });
+    const miss = note("dec-2", "decision", {
+      status: "accepted",
+      date: "2026-01-01",
+      supersedes: "dec-9",
+    });
+    const refs = referencedBy("dec-0", [target, hit, miss], schemaFor);
+    expect(refs.map((r) => r.note.note_id)).toEqual(["dec-1"]);
+    expect(refs.map((r) => r.field.key)).toEqual(["supersedes"]);
   });
 
   it("finds multi-value refs (related) where the target is a list member", () => {
     const dec = note("dec-1", "decision", {
       status: "accepted",
       date: "2026-01-01",
-      related: ["proj-9", "proj-1"],
+      related: ["dec-9", "dec-0"],
     });
-    const refs = referencedBy("proj-1", [target, dec], schemaFor);
+    const refs = referencedBy("dec-0", [target, dec], schemaFor);
     expect(refs.map((r) => r.field.key)).toEqual(["related"]);
   });
 
@@ -43,44 +53,62 @@ describe("referencedBy", () => {
     const dec = note("dec-1", "decision", {
       status: "accepted",
       date: "2026-01-01",
-      project: "proj-1",
-      related: ["proj-1"],
+      supersedes: "dec-0",
+      related: ["dec-0"],
     });
-    const refs = referencedBy("proj-1", [target, dec], schemaFor);
-    expect(refs.map((r) => r.field.key).sort()).toEqual(["project", "related"]);
+    const refs = referencedBy("dec-0", [target, dec], schemaFor);
+    expect(refs.map((r) => r.field.key).sort()).toEqual(["related", "supersedes"]);
   });
 
   it("skips the target itself, deleted notes, and empty target id", () => {
-    const selfRel = note("proj-1", "project", { status: "active", related: ["proj-1"] });
-    const deleted = { ...note("cap-x", "capture", { date: "2026-01-01", project: "proj-1" }) };
+    const selfRel = note("dec-0", "decision", {
+      status: "accepted",
+      date: "2026-01-01",
+      related: ["dec-0"],
+    });
+    const deleted = {
+      ...note("dec-x", "decision", {
+        status: "accepted",
+        date: "2026-01-01",
+        supersedes: "dec-0",
+      }),
+    };
     (deleted as { deleted_at: string | null }).deleted_at = "2026-02-01T00:00:00Z";
-    expect(referencedBy("proj-1", [selfRel, deleted], schemaFor)).toHaveLength(0);
-    expect(referencedBy("", [note("c", "capture", { project: "proj-1" })], schemaFor)).toHaveLength(
-      0,
-    );
+    expect(referencedBy("dec-0", [selfRel, deleted], schemaFor)).toHaveLength(0);
+    expect(
+      referencedBy("", [note("c", "decision", { supersedes: "dec-0" })], schemaFor),
+    ).toHaveLength(0);
   });
 
   it("ignores non-ref fields that coincidentally equal the id", () => {
     // `source` is a free-text field, not a ref — a value equal to the id must not match.
-    const cap = note("cap-1", "capture", { date: "2026-01-01", source: "proj-1" });
-    expect(referencedBy("proj-1", [cap], schemaFor)).toHaveLength(0);
+    const cap = note("cap-1", "capture", { date: "2026-01-01", source: "dec-0" });
+    expect(referencedBy("dec-0", [cap], schemaFor)).toHaveLength(0);
   });
 });
 
 describe("groupBackrefs", () => {
   it("groups notes by their ref field, preserving field order", () => {
-    const target = note("proj-1", "project", { status: "active" });
-    const a = note("a", "capture", { date: "2026-01-01", project: "proj-1" });
-    const b = note("b", "capture", { date: "2026-01-01", project: "proj-1" });
+    const target = note("dec-0", "decision", { status: "accepted", date: "2026-01-01" });
+    const a = note("a", "decision", {
+      status: "accepted",
+      date: "2026-01-01",
+      supersedes: "dec-0",
+    });
+    const b = note("b", "decision", {
+      status: "accepted",
+      date: "2026-01-01",
+      supersedes: "dec-0",
+    });
     const c = note("c", "decision", {
       status: "accepted",
       date: "2026-01-01",
-      related: ["proj-1"],
+      related: ["dec-0"],
     });
-    const groups = groupBackrefs(referencedBy("proj-1", [target, a, b, c], schemaFor));
+    const groups = groupBackrefs(referencedBy("dec-0", [target, a, b, c], schemaFor));
     expect(groups.map((g) => ({ field: g.field.key, ids: g.notes.map((n) => n.note_id) }))).toEqual(
       [
-        { field: "project", ids: ["a", "b"] },
+        { field: "supersedes", ids: ["a", "b"] },
         { field: "related", ids: ["c"] },
       ],
     );

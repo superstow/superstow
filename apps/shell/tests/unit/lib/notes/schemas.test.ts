@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { type SchemaResolver, validateNote } from "@/lib/notes/frontmatter-validate";
+import { buildRegistry } from "@/lib/notes/registry";
 import {
   applyTypeChange,
   coerceFieldValue,
   defaultsForNewType,
   displayFieldValue,
   LEGACY_KEY,
+  NOTE_TYPES,
   orphanKeys,
   readLegacy,
   SCHEMAS,
@@ -12,7 +15,7 @@ import {
 
 describe("frontmatter schemas", () => {
   it("orphanKeys flags fields not declared by the target type", () => {
-    const orphans = orphanKeys({ status: "active", random_field: "x" }, SCHEMAS.project);
+    const orphans = orphanKeys({ status: "accepted", random_field: "x" }, SCHEMAS.decision);
     expect(orphans).toEqual(["random_field"]);
   });
 
@@ -56,20 +59,20 @@ describe("frontmatter schemas", () => {
 
 describe("applyTypeChange (_legacy preservation)", () => {
   it("retains orphaned fields under _legacy instead of dropping them", () => {
-    // decision → reference: status/date/supersedes aren't in reference (project
+    // decision → reference: status/date/supersedes aren't in reference (source
     // and tags are shared fields, so they survive).
     const before = {
       type: "decision",
       status: "accepted",
       date: "2026-05-17",
       supersedes: "old-note",
-      project: "proj-1",
+      source: "https://example.test",
       tags: ["a"],
     };
     const result = applyTypeChange(before, SCHEMAS.reference);
-    // tags + project survive (reference has them); the rest move to _legacy.
+    // tags + source survive (reference has them); the rest move to _legacy.
     expect(result.frontmatter.tags).toEqual(["a"]);
-    expect(result.frontmatter.project).toBe("proj-1");
+    expect(result.frontmatter.source).toBe("https://example.test");
     expect(result.frontmatter.status).toBeUndefined();
     expect(result.retained).toEqual(expect.arrayContaining(["status", "date", "supersedes"]));
     const legacy = readLegacy(result.frontmatter);
@@ -81,8 +84,8 @@ describe("applyTypeChange (_legacy preservation)", () => {
   });
 
   it("is a no-op (no _legacy key) when every field is declared by the new schema", () => {
-    const before = { type: "project", status: "active", tags: ["x"] };
-    const result = applyTypeChange(before, SCHEMAS.project);
+    const before = { type: "decision", status: "accepted", date: "2026-05-17", tags: ["x"] };
+    const result = applyTypeChange(before, SCHEMAS.decision);
     expect(result.retained).toEqual([]);
     expect(result.frontmatter[LEGACY_KEY]).toBeUndefined();
   });
@@ -120,5 +123,33 @@ describe("defaultsForNewType", () => {
     expect(fm.type).toBe("meeting");
     expect(fm.date).toBe("2026-06-13");
     expect(fm.status).toBe("scheduled");
+  });
+});
+
+describe("a note still typed `project` after the type was dropped", () => {
+  // The issue's acceptance criterion: dropping a built-in must not strand the
+  // notes that already carry it. The registry is open and prune-tolerant, so
+  // an unregistered type is reported, never enforced, and nothing is discarded.
+  const resolver: SchemaResolver = { schemaFor: (t) => buildRegistry([]).types.get(t) ?? null };
+
+  it("reports the type as unknown rather than throwing", () => {
+    const result = validateNote(
+      "project",
+      { status: "active", started: "2026-01-01", tags: ["x"] },
+      resolver,
+    );
+    expect(result.issues.map((i) => i.kind)).toEqual(["unknown_type"]);
+    expect(result.issues[0]?.key).toBe("type");
+  });
+
+  it("keeps every value, because the values are the user's note", () => {
+    const before = { status: "active", started: "2026-01-01", tags: ["x"] };
+    validateNote("project", before, resolver);
+    // Validation is pure: it describes, it does not prune.
+    expect(before).toEqual({ status: "active", started: "2026-01-01", tags: ["x"] });
+  });
+
+  it("can be re-registered by the user, since the name is no longer reserved", () => {
+    expect(NOTE_TYPES).not.toContain("project");
   });
 });

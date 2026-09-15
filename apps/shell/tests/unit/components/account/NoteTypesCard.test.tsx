@@ -49,15 +49,16 @@ async function seedMeetingType() {
 }
 
 describe("NoteTypesCard", () => {
-  it("renders the four built-in type cards (read-only) but not system types", async () => {
+  it("renders the built-in type cards (read-only) but not system types", async () => {
     enableNotesOnClient();
     render(() => <NoteTypesCard />);
     await waitFor(() => expect(screen.getByTestId("type-card-capture")).toBeInTheDocument(), {
       timeout: 3000,
     });
     expect(screen.getByTestId("type-card-decision")).toBeInTheDocument();
-    expect(screen.getByTestId("type-card-project")).toBeInTheDocument();
     expect(screen.getByTestId("type-card-reference")).toBeInTheDocument();
+    // `project` was a built-in and is not any more.
+    expect(screen.queryByTestId("type-card-project")).not.toBeInTheDocument();
     // System types never surface in the panel.
     expect(screen.queryByTestId("type-card-composer")).not.toBeInTheDocument();
     expect(screen.queryByTestId("type-card-note-type")).not.toBeInTheDocument();

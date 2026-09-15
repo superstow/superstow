@@ -277,12 +277,12 @@
       }
     },
     {
-      "name": "ref to an existing project is clean",
+      "name": "ref to an existing decision is clean",
       "type": "decision",
       "frontmatter": {
         "status": "accepted",
         "date": "2026-01-01",
-        "project": "proj-1"
+        "supersedes": "dec-1"
       },
       "expect": {
         "schema_status": "clean",
@@ -290,23 +290,23 @@
       }
     },
     {
-      "name": "ref to an unknown project is hard",
+      "name": "ref to an unknown decision is hard",
       "type": "decision",
       "frontmatter": {
         "status": "accepted",
         "date": "2026-01-01",
-        "project": "ghost"
+        "supersedes": "ghost"
       },
       "expect": {
         "schema_status": "hard",
         "issues": [
           {
-            "key": "project",
+            "key": "supersedes",
             "kind": "unknown_ref",
             "severity": "hard",
             "normalise": {
               "action": "clear",
-              "key": "project"
+              "key": "supersedes"
             }
           }
         ]
@@ -318,18 +318,18 @@
       "frontmatter": {
         "status": "accepted",
         "date": "2026-01-01",
-        "project": ""
+        "supersedes": ""
       },
       "expect": {
         "schema_status": "soft",
         "issues": [
           {
-            "key": "project",
+            "key": "supersedes",
             "kind": "empty_optional",
             "severity": "soft",
             "normalise": {
               "action": "clear",
-              "key": "project"
+              "key": "supersedes"
             }
           }
         ]
