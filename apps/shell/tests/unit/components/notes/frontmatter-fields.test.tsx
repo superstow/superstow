@@ -1,4 +1,4 @@
-import { render, screen, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { describe, expect, it, vi } from "vitest";
 import { buildRefOptions, FieldControl } from "@/components/notes/frontmatter-fields";
 import type { NoteMetadata } from "@/lib/api/types";
@@ -105,7 +105,11 @@ describe("FieldControl — multi-ref", () => {
         refOptions={refOptions}
       />
     ));
-    await chooseOption("field-related-add", "a call");
+    // The add control is a search dialog now, not a dropdown: `related`
+    // targets any note, so its candidate list is the whole vault.
+    fireEvent.click(screen.getByTestId("field-related-add"));
+    const picker = await waitFor(() => screen.getByTestId("ref-picker-list"));
+    fireEvent.click(within(picker).getByText("a call"));
     expect(onChange).toHaveBeenCalledWith(["p1", "d1"]);
   });
 
@@ -118,10 +122,53 @@ describe("FieldControl — multi-ref", () => {
         refOptions={refOptions}
       />
     ));
-    await withOpenSelect("field-related-add", (list) => {
-      expect(within(list).queryByRole("option", { name: "alpha" })).not.toBeInTheDocument();
-      expect(within(list).getByRole("option", { name: "beta" })).toBeInTheDocument();
-    });
+    fireEvent.click(screen.getByTestId("field-related-add"));
+    const picker = await waitFor(() => screen.getByTestId("ref-picker-list"));
+    expect(within(picker).queryByText("alpha")).not.toBeInTheDocument();
+    expect(within(picker).getByText("beta")).toBeInTheDocument();
+  });
+
+  it("filters the picker by typing, which is the point of it", async () => {
+    render(() => (
+      <FieldControl field={relatedField} value={[]} onChange={() => {}} refOptions={refOptions} />
+    ));
+    fireEvent.click(screen.getByTestId("field-related-add"));
+    const query = await waitFor(() => screen.getByTestId("ref-picker-query"));
+
+    fireEvent.input(query, { target: { value: "beta" } });
+    const picker = screen.getByTestId("ref-picker-list");
+    expect(within(picker).getByText("beta")).toBeInTheDocument();
+    // A dropdown over the whole vault is a scroll; this is a search.
+    expect(within(picker).queryByText("alpha")).not.toBeInTheDocument();
+  });
+
+  it("says so when everything is already linked, rather than opening an empty list", async () => {
+    render(() => (
+      <FieldControl
+        field={relatedField}
+        value={["p1", "p2", "d1"]}
+        onChange={() => {}}
+        refOptions={refOptions}
+      />
+    ));
+    fireEvent.click(screen.getByTestId("field-related-add"));
+    await waitFor(() =>
+      expect(screen.getByTestId("ref-picker-empty")).toHaveTextContent(/already linked/i),
+    );
+  });
+
+  it("bounds the chip list so a heavily linked note cannot push the rail away", () => {
+    render(() => (
+      <FieldControl
+        field={relatedField}
+        value={["p1", "p2"]}
+        onChange={() => {}}
+        refOptions={refOptions}
+      />
+    ));
+    const chips = screen.getByTestId("field-related-chips");
+    expect(chips.className).toContain("overflow-y-auto");
+    expect(chips.className).toMatch(/max-h-/);
   });
 
   it("removes an id via its chip remove button", () => {

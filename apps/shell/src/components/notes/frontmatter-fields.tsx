@@ -1,4 +1,4 @@
-import { createMemo, For, type JSX, Show } from "solid-js";
+import { createMemo, createSignal, For, type JSX, Show } from "solid-js";
 import {
   FormInput,
   FormRow,
@@ -13,6 +13,7 @@ import {
   displayFieldValue,
   type FrontmatterField,
 } from "@/lib/notes/schemas";
+import { RefPickerDialog } from "./RefPickerDialog";
 
 /** Resolve the selectable options for a `ref` field's target type (e.g. the
  *  list of project notes as {value: note_id, label: name}). */
@@ -159,10 +160,15 @@ export function FieldControl(props: {
 }
 
 /**
- * Multi-ref control: a chip list of selected note ids plus an "add" select over
+ * Multi-ref control: a chip list of selected note ids plus a search picker over
  * the unselected targets. The value is a string array of note ids. Foreign ids
  * (target deleted, or not yet loaded) render as "(unavailable)" chips rather
  * than being silently dropped, mirroring the single-ref foreign-option guard.
+ *
+ * The picker is a searchable dialog rather than a dropdown. `related` targets
+ * ANY note, so the list is the whole vault: a dropdown means scrolling
+ * hundreds of entries to find one you already know the name of. Typing is the
+ * only practical way in once a vault is real.
  */
 function MultiRefControl(props: {
   field: FrontmatterField;
@@ -183,9 +189,11 @@ function MultiRefControl(props: {
   const labelFor = (id: string): string => labels().get(id) ?? id;
   const isKnown = (id: string): boolean => labels().has(id);
 
-  const addOptions = (): ReadonlyArray<FormSelectOption> => {
+  const [picking, setPicking] = createSignal(false);
+
+  const addOptions = (): ReadonlyArray<{ value: string; label: string }> => {
     const chosen = new Set(selected());
-    return [{ value: "", label: "+ add…" }, ...options().filter((o) => !chosen.has(o.value))];
+    return options().filter((o) => !chosen.has(o.value));
   };
 
   const add = (id: string) => {
@@ -199,7 +207,13 @@ function MultiRefControl(props: {
   return (
     <div class="flex flex-col gap-[6px]" data-testid={`field-${props.field.key}`}>
       <Show when={selected().length > 0}>
-        <div class="flex flex-wrap gap-1">
+        {/* Bounded and scrollable: a note with many refs would otherwise push
+            the rest of the rail off the bottom of the drawer. Roughly ten rows
+            of chips, after which this scrolls rather than the drawer. */}
+        <div
+          class="flex flex-wrap gap-1 max-h-[232px] overflow-y-auto"
+          data-testid={`field-${props.field.key}-chips`}
+        >
           <For each={selected()}>
             {(id) => (
               <span
@@ -219,13 +233,26 @@ function MultiRefControl(props: {
           </For>
         </div>
       </Show>
-      <FormSelect
-        bare
-        value=""
-        options={addOptions()}
-        onChange={add}
+      <button
+        type="button"
+        class="w-full text-left bg-surface text-fg-secondary hover:text-fg font-mono text-[12px] h-[30px] px-2 border-0 border-b border-hairline-3 hover:border-hairline-1 cursor-pointer outline-none focus-ring flex items-center gap-1.5"
+        onClick={() => setPicking(true)}
         data-testid={`field-${props.field.key}-add`}
-      />
+      >
+        <span aria-hidden="true" class="i-iconoir-plus w-[11px] h-[11px]" />
+        add…
+      </button>
+      <Show when={picking()}>
+        <RefPickerDialog
+          label={props.field.label}
+          options={addOptions()}
+          onPick={(id) => {
+            add(id);
+            setPicking(false);
+          }}
+          onClose={() => setPicking(false)}
+        />
+      </Show>
     </div>
   );
 }

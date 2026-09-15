@@ -140,6 +140,44 @@ describe("notes store — realtime reconcile", () => {
     dispose();
   });
 
+  it("does not uncover an optimistic edit while its refetch is still in flight", async () => {
+    // The desktop bus forwards an app's OWN writes back to it, so a local edit
+    // reliably triggers this reconcile path. Clearing the overlay at reconcile
+    // time rather than when fresh data lands left the note rendering from the
+    // stale pre-edit list for the length of the request: the edit appeared,
+    // vanished, and came back. It was never lost, just uncovered too early.
+    const { store, dispose } = await loadedStore();
+    applyNoteMetadata("note-001", { frontmatter: { status: "accepted" } });
+
+    // Hold the RECONCILE's fetch open, so the window between "refetch asked
+    // for" and "refetch arrived" stays open for the assertion. Keyed off this
+    // spy being called after the publish: a first version keyed off the
+    // promise being created instead, which an unrelated in-flight list call
+    // satisfied immediately, and the assertion then ran before the reconcile
+    // had even fired.
+    let release: (() => void) | undefined;
+    const listSpy = vi.spyOn(transport.notes, "list").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve([]);
+        }),
+    );
+    const before = listSpy.mock.calls.length;
+
+    publishWs({ type: "note.updated", note_id: "note-001" }, "some-other-client");
+    await vi.waitFor(() => expect(listSpy.mock.calls.length).toBeGreaterThan(before), {
+      timeout: 2000,
+    });
+
+    // Mid-flight, with the replacement data demonstrably not yet arrived.
+    expect(store.allNotes().find((n) => n.note_id === "note-001")?.frontmatter.status).toBe(
+      "accepted",
+    );
+
+    release?.();
+    dispose();
+  });
+
   it("a remote change to one note preserves another note's pending overlay", async () => {
     const { store, dispose } = await loadedStore();
     applyNoteMetadata("note-001", { frontmatter: { status: "accepted" } });

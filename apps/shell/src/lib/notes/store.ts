@@ -1,4 +1,4 @@
-import { createMemo, createResource, createSignal, type Resource } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, type Resource } from "solid-js";
 import { isServer } from "solid-js/web";
 import type { NoteMetadata } from "@/lib/api/types";
 import { realtime } from "@/lib/realtime";
@@ -33,12 +33,41 @@ const [refetchTrigger, setRefetchTrigger] = createSignal(0);
  */
 const [overlay, setOverlay] = createSignal<ReadonlyMap<string, Partial<NoteMetadata>>>(new Map());
 
-// One realtime subscription for the whole app. When ANOTHER client (device,
-// tab, or MCP agent) changes a note, `note.updated` arrives and we reconcile
-// by refetching. The server excludes a client its OWN writes (origin
-// exclusion), so this never fires for the local optimistic edits the overlay
-// already reflects — no autosave churn. Debounced so a reconnect's replay
-// burst collapses into a single refetch.
+/**
+ * Notes whose overlay should be dropped once a fresh list has actually landed.
+ *
+ * The overlay exists to show local truth until the fetched list catches up, so
+ * it must outlive the request that replaces it, not be cleared at the moment
+ * one is sent.
+ */
+const pendingOverlayDrop = new Set<string>();
+
+/** Drop the overlays queued by a reconcile. Called when a fetch resolves. */
+function flushOverlayDrops(): void {
+  if (pendingOverlayDrop.size === 0) return;
+  const ids = [...pendingOverlayDrop];
+  pendingOverlayDrop.clear();
+  setOverlay((prev) => {
+    let next: Map<string, Partial<NoteMetadata>> | null = null;
+    for (const id of ids) {
+      if (prev.has(id)) {
+        next ??= new Map(prev);
+        next.delete(id);
+      }
+    }
+    return next ?? prev;
+  });
+}
+
+// One realtime subscription for the whole app. When a note changes, an
+// `note.updated` event arrives and we reconcile by refetching.
+//
+// This used to assume the event never described our OWN write, because the
+// hosted server excluded a client from its own events. The desktop bus has no
+// such exclusion -- it forwards every engine event to the app that caused it --
+// and the desktop is the only frontend now, so a local edit reliably comes
+// straight back as a reconcile. Debounced so a replay burst collapses into a
+// single refetch.
 let realtimeUnsub: (() => void) | null = null;
 let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
 const pendingReconcile = new Set<string>();
@@ -50,19 +79,13 @@ function scheduleReconcile(noteId: string): void {
     reconcileTimer = null;
     const ids = [...pendingReconcile];
     pendingReconcile.clear();
-    // Drop ONLY the overlays for notes that changed remotely, then refetch.
-    // A blanket overlay clear would discard other notes' still-in-flight
-    // optimistic edits and briefly revert them to the pre-edit server value.
-    setOverlay((prev) => {
-      let next: Map<string, Partial<NoteMetadata>> | null = null;
-      for (const id of ids) {
-        if (prev.has(id)) {
-          next ??= new Map(prev);
-          next.delete(id);
-        }
-      }
-      return next ?? prev;
-    });
+    // Mark these for dropping, then refetch. The drop happens when the fresh
+    // list ARRIVES, not now: the resource is read through `.latest`, so
+    // clearing the overlay before the refetch resolves leaves the note
+    // rendering from the stale pre-edit list for the duration of the request.
+    // That is the chip that appears, vanishes, and comes back -- the edit was
+    // never lost, it was uncovered too early.
+    for (const id of ids) pendingOverlayDrop.add(id);
     setRefetchTrigger((n) => n + 1);
   }, 200);
 }
@@ -81,6 +104,14 @@ export function createNotesStore(): NotesStore {
     () => (!isServer && enabled() ? refetchTrigger() : null),
     () => transport.notes.list({ include_deleted: true }),
   );
+
+  // A fetch has landed, so any overlay a reconcile queued for dropping has now
+  // been superseded by real data and can go. Doing this here rather than at
+  // reconcile time is what stops an optimistic edit from being uncovered while
+  // its replacement is still in flight.
+  createEffect(() => {
+    if (resource.state === "ready") flushOverlayDrops();
+  });
 
   // Short-circuit on SSR — reading an unresolved resource throws via
   // prepareResource.
