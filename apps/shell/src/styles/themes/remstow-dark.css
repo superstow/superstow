@@ -79,4 +79,23 @@
   --peel-shadow: rgba(0, 0, 0, 0.55);
   --peel-spine: rgba(255, 255, 255, 0.14);
   --peel-spine-hover: rgba(255, 255, 255, 0.32);
+
+  /* ── Ink washes ───────────────────────────────────────────────
+     The foreground colour at a given opacity, for hover fills, row
+     highlights, meter tracks and mark decorations. Components used to write
+     `rgba(255,255,255,N)` inline, which is invisible on a light canvas: a
+     white wash on a near-white surface is nothing at all. Named by opacity
+     rather than by role because the same step serves several roles, and the
+     dark values are byte-identical to what those inline literals said, so
+     this changes nothing about how dark looks. */
+  --ink-04: rgba(255, 255, 255, 0.04);
+  --ink-05: rgba(255, 255, 255, 0.05);
+  --ink-06: rgba(255, 255, 255, 0.06);
+  --ink-08: rgba(255, 255, 255, 0.08);
+  --ink-10: rgba(255, 255, 255, 0.1);
+  --ink-20: rgba(255, 255, 255, 0.2);
+  --ink-32: rgba(255, 255, 255, 0.32);
+  --ink-42: rgba(255, 255, 255, 0.42);
+  --ink-45: rgba(255, 255, 255, 0.45);
+  --ink-50: rgba(255, 255, 255, 0.5);
 }

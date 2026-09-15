@@ -77,6 +77,19 @@ export default defineConfig({
       "success-soft": "var(--color-success-soft)",
       warning: "var(--color-warning)",
       "warning-soft": "var(--color-warning-soft)",
+      // Ink washes: the foreground colour at a given opacity. Exposed as
+      // colours so a wash is `bg-ink-08` rather than an inline
+      // `bg-[rgba(255,255,255,0.08)]`, which is invisible on a light canvas.
+      "ink-04": "var(--ink-04)",
+      "ink-05": "var(--ink-05)",
+      "ink-06": "var(--ink-06)",
+      "ink-08": "var(--ink-08)",
+      "ink-10": "var(--ink-10)",
+      "ink-20": "var(--ink-20)",
+      "ink-32": "var(--ink-32)",
+      "ink-42": "var(--ink-42)",
+      "ink-45": "var(--ink-45)",
+      "ink-50": "var(--ink-50)",
       // Hairlines are exposed as colors too (for `bg-hairline-N` on dividers
       // and similar). borderColor entries below alias the same values for
       // border-utility ergonomics.

@@ -1,28 +1,42 @@
 /**
  * Theme: remstow-light
- * Family: remstow
- * Mode:   light
+ * Family: remstow (the project's native palette)
+ * Mode:   light — the light sibling of the slate system.
  *
- * Achromatic, inverted from the canonical dark ramp. v1 ships dark; this
- * keeps light functional and free of chromatic accent so the "no tint by
- * default" rule holds in both modes. A properly tuned light ramp (warmth
- * ratio, restated for monochrome) is a later spec — do not invest here.
+ * Built from the brand's light canvas (a pale cool grey) and its dark slate
+ * ink, NOT by inverting the dark hexes. An inversion is quick and always
+ * slightly wrong: it carries the dark ramp's contrast relationships into a
+ * medium where they do not hold, and it drops the brand's cool cast entirely,
+ * so the light mode looks like a different product from its own icon.
+ *
+ * The surface ladder runs the way a light interface reads: the canvas is the
+ * tinted one, and prominence is gained by moving toward white — the reverse of
+ * dark, where prominence is gained by moving away from black. Ink is slate, so
+ * the greys agree with the text rather than fighting it.
+ *
+ * Emphasis still comes from weight, size, space and hairlines, never a tint.
+ * The single reserved tone is --warn, and its light value is darkened to stay
+ * legible on pale surfaces rather than reused from dark, where it sits on
+ * near-black. Contrast is enforced by test (tests/unit/styles/theme-contrast),
+ * not by eye.
  */
 
 [data-theme="remstow-light"] {
-  /* ── Canonical achromatic palette (inverted) ───────────────── */
-  --base: #f7f7f8; /* app background, drawers */
-  --skin: #ededee; /* editor skin — the canvas the drawers peel from */
+  /* ── Canonical palette, from the brand light canvas + slate ink ──── */
+  --base: #eef0f1; /* app background, drawers — the brand light canvas */
+  --skin: #f6f7f8; /* editor skin — the canvas the drawers peel from */
   --raised: #ffffff; /* popovers, menus, raised surfaces */
 
-  --t1: #18181b; /* primary text */
-  --t2: rgba(0, 0, 0, 0.72); /* secondary text, active labels */
-  --t3: rgba(0, 0, 0, 0.46); /* tertiary, metadata, placeholders */
-  --t4: rgba(0, 0, 0, 0.3); /* faint labels, eyebrows, disabled */
+  --t1: #10171e; /* primary text — the brand's dark slate ink */
+  --t2: rgba(16, 23, 30, 0.76); /* secondary text, active labels */
+  --t3: rgba(16, 23, 30, 0.58); /* tertiary, metadata, placeholders */
+  --t4: rgba(16, 23, 30, 0.42); /* faint labels, eyebrows, disabled */
 
-  --hair: rgba(0, 0, 0, 0.09); /* structural hairlines */
+  --hair: rgba(16, 23, 30, 0.1); /* structural hairlines */
 
-  --warn: #8a5a18; /* the one reserved tone, light variant */
+  /* The one reserved colour — warning / over-threshold only. Darker than the
+     dark theme's amber, which would wash out on a pale surface. */
+  --warn: #7a5312;
 
   /* ── Legacy role tokens, aliased onto the palette above ──────── */
 
@@ -39,15 +53,16 @@
   --color-text-secondary: var(--t2);
   --color-text-tertiary: var(--t3);
 
-  /* Hairlines */
-  --hairline-1: rgba(0, 0, 0, 0.13);
+  /* Hairlines — a touch stronger than dark's, because a light surface hides
+     a hairline more readily than a dark one reveals it. */
+  --hairline-1: rgba(16, 23, 30, 0.16);
   --hairline-2: var(--hair);
-  --hairline-3: rgba(0, 0, 0, 0.05);
+  --hairline-3: rgba(16, 23, 30, 0.06);
 
-  /* Accent — achromatic */
+  /* Accent — achromatic, as in dark: the ink itself. */
   --color-accent: var(--t1);
   --color-accent-soft: var(--hair);
-  --color-accent-soft-2: rgba(0, 0, 0, 0.05);
+  --color-accent-soft-2: rgba(16, 23, 30, 0.06);
 
   /* Status — achromatic except warning */
   --color-danger: var(--t1);
@@ -55,15 +70,37 @@
   --color-success: var(--t2);
   --color-success-soft: var(--hair);
   --color-warning: var(--warn);
-  --color-warning-soft: rgba(138, 90, 24, 0.13);
+  --color-warning-soft: rgba(122, 83, 18, 0.12);
 
-  /* Elevation — soft shadows tuned for light surfaces. */
-  --shadow-popover: 0 4px 12px rgba(26, 29, 36, 0.12), 0 1px 2px rgba(26, 29, 36, 0.08);
-  --shadow-modal: 0 16px 48px rgba(26, 29, 36, 0.18), 0 2px 6px rgba(26, 29, 36, 0.1);
-  --shadow-paper: 0 1px 3px rgba(26, 29, 36, 0.08), 0 8px 24px rgba(26, 29, 36, 0.06);
+  /* Elevation — shadows in the slate hue rather than neutral black, so a
+     raised surface reads as lifted off THIS canvas. */
+  --shadow-popover: 0 4px 12px rgba(16, 23, 30, 0.1), 0 1px 2px rgba(16, 23, 30, 0.07);
+  --shadow-modal: 0 16px 48px rgba(16, 23, 30, 0.16), 0 2px 6px rgba(16, 23, 30, 0.09);
+  --shadow-paper: 0 1px 3px rgba(16, 23, 30, 0.07), 0 8px 24px rgba(16, 23, 30, 0.05);
 
-  /* Peel shell — far lighter shadow + dark spine bar for the light canvas. */
-  --peel-shadow: rgba(26, 29, 36, 0.16);
-  --peel-spine: rgba(0, 0, 0, 0.12);
-  --peel-spine-hover: rgba(0, 0, 0, 0.28);
+  /* Peel shell — the spine is ink-tinted; on a light canvas a black spine
+     reads as a gap rather than an edge. */
+  --peel-shadow: rgba(16, 23, 30, 0.14);
+  --peel-spine: rgba(16, 23, 30, 0.14);
+  --peel-spine-hover: rgba(16, 23, 30, 0.3);
+
+  /* ── Ink washes ───────────────────────────────────────────────
+     The foreground colour at a given opacity, for hover fills, row
+     highlights, meter tracks and mark decorations. Components used to write
+     `rgba(255,255,255,N)` inline, which is invisible on a light canvas: a
+     white wash on a near-white surface is nothing at all. Named by opacity
+     rather than by role because the same step serves several roles. The dark
+     theme's steps are byte-identical to those old literals, so dark is
+     unchanged; these are the same ladder in slate, which is what makes the
+     washes visible here at all. */
+  --ink-04: rgba(16, 23, 30, 0.04);
+  --ink-05: rgba(16, 23, 30, 0.05);
+  --ink-06: rgba(16, 23, 30, 0.06);
+  --ink-08: rgba(16, 23, 30, 0.08);
+  --ink-10: rgba(16, 23, 30, 0.1);
+  --ink-20: rgba(16, 23, 30, 0.2);
+  --ink-32: rgba(16, 23, 30, 0.32);
+  --ink-42: rgba(16, 23, 30, 0.42);
+  --ink-45: rgba(16, 23, 30, 0.45);
+  --ink-50: rgba(16, 23, 30, 0.5);
 }

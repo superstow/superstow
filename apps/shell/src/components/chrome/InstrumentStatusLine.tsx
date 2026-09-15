@@ -26,7 +26,7 @@ type Props = {
  */
 export function InstrumentStatusLine(props: Props) {
   const navItem =
-    "inline-flex items-center gap-2 py-[7px] px-[10px] rounded-sm bg-transparent border-none font-sans text-[12.5px] cursor-pointer transition-colors duration-fast ease-remstow hover:bg-[rgba(255,255,255,0.04)] hover:text-fg focus-ring";
+    "inline-flex items-center gap-2 py-[7px] px-[10px] rounded-sm bg-transparent border-none font-sans text-[12.5px] cursor-pointer transition-colors duration-fast ease-remstow hover:bg-ink-04 hover:text-fg focus-ring";
 
   return (
     <div class="mt-auto">
@@ -38,7 +38,7 @@ export function InstrumentStatusLine(props: Props) {
             type="button"
             class={navItem}
             classList={{
-              "text-fg bg-[rgba(255,255,255,0.06)]": props.trashActive,
+              "text-fg bg-ink-06": props.trashActive,
               "text-fg-tertiary": !props.trashActive,
             }}
             aria-pressed={props.trashActive}

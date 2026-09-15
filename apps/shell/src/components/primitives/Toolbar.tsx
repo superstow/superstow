@@ -107,7 +107,7 @@ export function ToolbarSegOpt(props: ToolbarSegOptProps) {
       class={[
         "bg-transparent border-none font-mono text-[10.5px] px-1 py-[3px] tracking-[0.04em] uppercase cursor-pointer transition-colors duration-[100ms] focus-ring",
         local.active
-          ? "text-fg shadow-[inset_0_-1px_0_rgba(255,255,255,0.5)]"
+          ? "text-fg shadow-[inset_0_-1px_0_var(--ink-50)]"
           : "text-fg-tertiary hover:text-fg",
         local.class ?? "",
       ]

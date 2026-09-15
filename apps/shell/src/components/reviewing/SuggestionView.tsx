@@ -37,7 +37,7 @@ export function SuggestionView(props: Props) {
                     when={seg.kind === "added"}
                     fallback={
                       <span
-                        class="text-fg-tertiary line-through decoration-[rgba(255,255,255,0.32)]"
+                        class="text-fg-tertiary line-through decoration-ink-32"
                         data-diff="removed"
                       >
                         {seg.text}
@@ -45,7 +45,7 @@ export function SuggestionView(props: Props) {
                     }
                   >
                     <span
-                      class="text-fg underline decoration-[rgba(255,255,255,0.42)] underline-offset-[3px]"
+                      class="text-fg underline decoration-ink-42 underline-offset-[3px]"
                       data-diff="added"
                     >
                       {seg.text}

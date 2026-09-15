@@ -25,9 +25,7 @@ export function Toggle(props: Props) {
       onClick={() => props.onChange(!props.checked)}
       data-checked={props.checked ? "" : undefined}
       class={`relative inline-flex items-center w-9 h-5 p-0 rounded-full border transition-colors duration-fast ease-remstow focus-ring cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-        props.checked
-          ? "bg-[rgba(255,255,255,0.2)] border-[rgba(255,255,255,0.32)]"
-          : "bg-hairline-2 border-hairline-2"
+        props.checked ? "bg-ink-20 border-ink-32" : "bg-hairline-2 border-hairline-2"
       } ${props.class ?? ""}`}
     >
       <span

@@ -48,12 +48,14 @@ export function AuthFrame(props: {
         </div>
       </div>
 
-      {/* Right half: a decorative monochrome gradient panel. */}
+      {/* Right half: a decorative monochrome gradient panel. Built from ink
+          washes rather than literal white, so the lock screen has a gradient
+          in light mode too rather than a flat slab of canvas. */}
       <div
         class="hidden lg:block w-1/2 shrink-0"
         style={{
           background:
-            "radial-gradient(120% 70% at 52% 4%, rgba(255,255,255,0.07), transparent 52%), linear-gradient(90deg, transparent 30%, rgba(255,255,255,0.04) 50%, transparent 70%), var(--base)",
+            "radial-gradient(120% 70% at 52% 4%, var(--ink-06), transparent 52%), linear-gradient(90deg, transparent 30%, var(--ink-04) 50%, transparent 70%), var(--base)",
         }}
         aria-hidden="true"
       />

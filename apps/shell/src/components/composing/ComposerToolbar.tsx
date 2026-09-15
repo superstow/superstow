@@ -109,13 +109,13 @@ export function ComposerToolbar(props: Props) {
       <Show when={pctValue() != null}>
         {/* Budget meter: achromatic fill until over the warn threshold, then --warn. */}
         <span
-          class="inline-block w-[56px] h-[3px] bg-[rgba(255,255,255,0.1)] overflow-hidden"
+          class="inline-block w-[56px] h-[3px] bg-ink-10 overflow-hidden"
           aria-hidden="true"
           data-testid="composer-budget-meter"
           data-budget-state={budgetState()}
         >
           <span
-            class={`block h-full ${budgetState() === "neutral" ? "bg-[rgba(255,255,255,0.45)]" : "bg-warning"}`}
+            class={`block h-full ${budgetState() === "neutral" ? "bg-ink-45" : "bg-warning"}`}
             style={{ width: `${pctValue() ?? 0}%` }}
           />
         </span>
