@@ -113,7 +113,7 @@ describe("FieldControl — multi-ref", () => {
     expect(onChange).toHaveBeenCalledWith(["p1", "d1"]);
   });
 
-  it("omits already-selected ids from the add options", async () => {
+  it("shows already-linked ids as ticked, so one place both links and unlinks", async () => {
     render(() => (
       <FieldControl
         field={relatedField}
@@ -123,9 +123,10 @@ describe("FieldControl — multi-ref", () => {
       />
     ));
     fireEvent.click(screen.getByTestId("field-related-add"));
-    const picker = await waitFor(() => screen.getByTestId("ref-picker-list"));
-    expect(within(picker).queryByText("alpha")).not.toBeInTheDocument();
-    expect(within(picker).getByText("beta")).toBeInTheDocument();
+    await waitFor(() => screen.getByTestId("ref-picker-list"));
+    // p1 is linked, p2 is not: both are offered, and the tick is the difference.
+    expect(screen.getByTestId("ref-picker-option-p1")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("ref-picker-option-p2")).toHaveAttribute("aria-selected", "false");
   });
 
   it("filters the picker by typing, which is the point of it", async () => {
@@ -142,18 +143,85 @@ describe("FieldControl — multi-ref", () => {
     expect(within(picker).queryByText("alpha")).not.toBeInTheDocument();
   });
 
-  it("says so when everything is already linked, rather than opening an empty list", async () => {
+  it("unlinks from the picker, without closing it", async () => {
+    const onChange = vi.fn();
     render(() => (
       <FieldControl
         field={relatedField}
-        value={["p1", "p2", "d1"]}
-        onChange={() => {}}
+        value={["p1", "p2"]}
+        onChange={onChange}
         refOptions={refOptions}
       />
     ));
     fireEvent.click(screen.getByTestId("field-related-add"));
+    await waitFor(() => screen.getByTestId("ref-picker-list"));
+
+    fireEvent.click(screen.getByTestId("ref-picker-option-p1"));
+    expect(onChange).toHaveBeenCalledWith(["p2"]);
+    // Linking five notes should not be five trips through the dialog.
+    expect(screen.getByTestId("ref-picker-list")).toBeInTheDocument();
+  });
+
+  it("stays open across several toggles and closes on Done", async () => {
+    const onChange = vi.fn();
+    render(() => (
+      <FieldControl field={relatedField} value={[]} onChange={onChange} refOptions={refOptions} />
+    ));
+    fireEvent.click(screen.getByTestId("field-related-add"));
+    await waitFor(() => screen.getByTestId("ref-picker-list"));
+
+    fireEvent.click(screen.getByTestId("ref-picker-option-p1"));
+    expect(screen.getByTestId("ref-picker-list")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("ref-picker-done"));
+    await waitFor(() => expect(screen.queryByTestId("ref-picker-list")).toBeNull());
+  });
+
+  it("moves real focus through the rows, so a long list scrolls itself", async () => {
+    // The highlight used to be an index in a signal. A virtual highlight has to
+    // reimplement scrolling-into-view, and when it does not, arrowing in a long
+    // list moves a selection the user cannot see -- which reads as the keyboard
+    // being broken. Real focus gets that from the browser.
+    render(() => (
+      <FieldControl field={relatedField} value={[]} onChange={() => {}} refOptions={refOptions} />
+    ));
+    fireEvent.click(screen.getByTestId("field-related-add"));
+    const query = await waitFor(() => screen.getByTestId("ref-picker-query"));
+
+    fireEvent.keyDown(query, { key: "ArrowDown" });
+    const first = screen.getByTestId("ref-picker-list").querySelectorAll("button[data-ref-option]");
+    expect(document.activeElement).toBe(first[0]);
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(first[1]);
+
+    // Up from the top returns to the search field rather than trapping focus.
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowUp" });
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(query);
+  });
+
+  it("Enter in the search field toggles the top match", async () => {
+    const onChange = vi.fn();
+    render(() => (
+      <FieldControl field={relatedField} value={[]} onChange={onChange} refOptions={refOptions} />
+    ));
+    fireEvent.click(screen.getByTestId("field-related-add"));
+    const query = await waitFor(() => screen.getByTestId("ref-picker-query"));
+
+    fireEvent.input(query, { target: { value: "beta" } });
+    fireEvent.keyDown(query, { key: "Enter" });
+    // Ranking the matches is pointless if Enter does not take the best one.
+    expect(onChange).toHaveBeenCalledWith(["p2"]);
+  });
+
+  it("says so when there is nothing to link to at all", async () => {
+    render(() => (
+      <FieldControl field={relatedField} value={[]} onChange={() => {}} refOptions={() => []} />
+    ));
+    fireEvent.click(screen.getByTestId("field-related-add"));
     await waitFor(() =>
-      expect(screen.getByTestId("ref-picker-empty")).toHaveTextContent(/already linked/i),
+      expect(screen.getByTestId("ref-picker-empty")).toHaveTextContent(/no other notes/i),
     );
   });
 

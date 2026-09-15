@@ -191,9 +191,11 @@ function MultiRefControl(props: {
 
   const [picking, setPicking] = createSignal(false);
 
-  const addOptions = (): ReadonlyArray<{ value: string; label: string }> => {
-    const chosen = new Set(selected());
-    return options().filter((o) => !chosen.has(o.value));
+  const selectedSet = createMemo(() => new Set(selected()));
+
+  const toggle = (id: string) => {
+    if (selectedSet().has(id)) remove(id);
+    else add(id);
   };
 
   const add = (id: string) => {
@@ -245,11 +247,9 @@ function MultiRefControl(props: {
       <Show when={picking()}>
         <RefPickerDialog
           label={props.field.label}
-          options={addOptions()}
-          onPick={(id) => {
-            add(id);
-            setPicking(false);
-          }}
+          options={options()}
+          selected={selectedSet()}
+          onToggle={toggle}
           onClose={() => setPicking(false)}
         />
       </Show>
