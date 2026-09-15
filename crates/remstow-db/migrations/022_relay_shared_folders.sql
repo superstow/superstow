@@ -1,0 +1,12 @@
+-- The mirror is told what was shared, rather than inferring it.
+--
+-- `readable_folders` for a mirror was derived from the top-level folders of
+-- the notes it happened to hold. A newly shared but EMPTY folder has no notes
+-- to push, so it contributed nothing to infer from, and an agent asking what
+-- it could see was told the folder did not exist. The desktop is the authority
+-- on what is shared; this column is where it says so.
+--
+-- JSON array of folder paths, as the sharing rules state them. NULL means a
+-- desktop that predates this column pushed, and the mirror falls back to the
+-- old inference rather than claiming nothing is shared.
+ALTER TABLE relay_state ADD COLUMN shared_folders TEXT;

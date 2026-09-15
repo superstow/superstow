@@ -33,9 +33,16 @@ pub enum ApplyOutcome {
 }
 
 /// Canonical digest of a shared set: SHA-256 over sorted
-/// `(note_id, snapshot_id)` pairs. An unchanged set is then a no-op rather
-/// than a rewrite, and a retry after a network failure is safe.
-pub fn shared_set_digest(notes: &[SealedNote]) -> String {
+/// `(note_id, snapshot_id)` pairs and the sorted shared-folder list. An
+/// unchanged set is then a no-op rather than a rewrite, and a retry after a
+/// network failure is safe.
+///
+/// The folders are part of the identity of the set, not metadata alongside it.
+/// Sharing an empty folder changes no note, so a notes-only digest matched the
+/// stored one, the apply short-circuited as `Unchanged`, and the newly shared
+/// folder never landed -- the no-op optimisation swallowed the only change the
+/// push carried.
+pub fn shared_set_digest(notes: &[SealedNote], shared_folders: &[String]) -> String {
     let mut pairs: Vec<(&str, &str)> = notes
         .iter()
         .map(|n| (n.note_id.as_str(), n.snapshot_id.as_str()))
@@ -46,6 +53,16 @@ pub fn shared_set_digest(notes: &[SealedNote]) -> String {
         hasher.update(note_id.as_bytes());
         hasher.update([0xff]);
         hasher.update(snapshot_id.as_bytes());
+        hasher.update([0x00]);
+    }
+    // A separator the note section cannot produce, so no rearrangement of
+    // notes and folders can collide.
+    hasher.update([0xfe, 0xfe]);
+    let mut folders: Vec<&str> = shared_folders.iter().map(String::as_str).collect();
+    folders.sort_unstable();
+    folders.dedup();
+    for folder in folders {
+        hasher.update(folder.as_bytes());
         hasher.update([0x00]);
     }
     hex::encode(hasher.finalize())
@@ -61,9 +78,10 @@ impl Engine {
         &self,
         account_id: &str,
         notes: &[SealedNote],
+        shared_folders: &[String],
         as_of: &str,
     ) -> EngineResult<ApplyOutcome> {
-        let digest = shared_set_digest(notes);
+        let digest = shared_set_digest(notes, shared_folders);
         if let Some(state) = relay::get(&self.db, account_id).await? {
             if state.digest == digest {
                 return Ok(ApplyOutcome::Unchanged {
@@ -117,7 +135,17 @@ impl Engine {
                 notes::purge(&mut *tx, id, account_id).await?;
             }
         }
-        relay::upsert(&mut *tx, account_id, as_of, &digest).await?;
+        // Stored as sent. A mirror cannot derive this: an empty shared folder
+        // holds no notes to infer from.
+        let folders_json = serde_json::to_string(shared_folders).ok();
+        relay::upsert(
+            &mut *tx,
+            account_id,
+            as_of,
+            &digest,
+            folders_json.as_deref(),
+        )
+        .await?;
         tx.commit().await.map_err(DbError::from)?;
 
         Ok(ApplyOutcome::Applied {
@@ -293,13 +321,94 @@ mod tests {
         engine
     }
 
+    /// The bug: sharing a folder that holds no notes changed no note, so a
+    /// notes-only digest matched the stored one, the apply short-circuited as
+    /// `Unchanged`, and the newly shared folder never reached the relay.
+    #[test]
+    fn sharing_a_folder_changes_the_digest_even_with_identical_notes() {
+        let notes = [sealed("n1", "work/plan", "s1", "PLAN")];
+        let before = shared_set_digest(&notes, &["work".to_string()]);
+        let after = shared_set_digest(&notes, &["work".to_string(), "ideas".to_string()]);
+        assert_ne!(
+            before, after,
+            "a newly shared folder must make the set look different, or the push is a no-op"
+        );
+    }
+
+    #[test]
+    fn the_folder_list_is_order_and_duplicate_independent() {
+        let notes = [sealed("n1", "work/plan", "s1", "PLAN")];
+        let a = shared_set_digest(&notes, &["ideas".to_string(), "work".to_string()]);
+        let b = shared_set_digest(
+            &notes,
+            &["work".to_string(), "ideas".to_string(), "work".to_string()],
+        );
+        assert_eq!(a, b);
+    }
+
+    /// Notes and folders cannot be rearranged into each other's section.
+    #[test]
+    fn a_folder_named_like_a_note_id_does_not_collide() {
+        let notes = [sealed("n1", "work/plan", "s1", "PLAN")];
+        assert_ne!(
+            shared_set_digest(&notes, &["s1".to_string()]),
+            shared_set_digest(&notes, &["n1".to_string()]),
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_shared_folder_is_still_reported_as_readable() {
+        let engine = engine().await;
+        // The repro: a folder shared with agents that has nothing in it yet.
+        engine
+            .apply_shared_set(ACCOUNT, &[], &["ideas".to_string()], NOW)
+            .await
+            .unwrap();
+
+        let summary = engine
+            .as_mirror_agent(ACCOUNT)
+            .sharing_summary()
+            .await
+            .unwrap();
+        assert_eq!(
+            summary.readable_folders,
+            vec!["ideas".to_string()],
+            "an agent must be told about a folder it was given, even an empty one"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mirror_written_before_the_folder_list_falls_back_to_inference() {
+        let engine = engine().await;
+        engine
+            .apply_shared_set(
+                ACCOUNT,
+                &[sealed("note_work", "work/plan", "snap_w", "PLAN")],
+                &[],
+                NOW,
+            )
+            .await
+            .unwrap();
+        // Simulate the pre-column state: state row present, folder list absent.
+        remstow_db::relay::upsert(&engine.db, ACCOUNT, NOW, "d", None)
+            .await
+            .unwrap();
+
+        let summary = engine
+            .as_mirror_agent(ACCOUNT)
+            .sharing_summary()
+            .await
+            .unwrap();
+        assert_eq!(summary.readable_folders, vec!["work".to_string()]);
+    }
+
     #[test]
     fn digest_is_order_independent() {
         let a = sealed("n1", "a", "s1", "x");
         let b = sealed("n2", "b", "s2", "y");
         assert_eq!(
-            shared_set_digest(&[a.clone(), b.clone()]),
-            shared_set_digest(&[b, a])
+            shared_set_digest(&[a.clone(), b.clone()], &[]),
+            shared_set_digest(&[b, a], &[])
         );
     }
 
@@ -313,6 +422,7 @@ mod tests {
                     sealed("note_shared", "work/plan", "snap_a", "CIPHER-PLAN"),
                     sealed("note_other", "work/log", "snap_b", "CIPHER-LOG"),
                 ],
+                &[],
                 NOW,
             )
             .await
@@ -343,6 +453,7 @@ mod tests {
                     sealed("note_keep", "work/plan", "snap_a", "KEEP"),
                     sealed("note_drop", "work/salaries", "snap_b", "SECRET"),
                 ],
+                &[],
                 NOW,
             )
             .await
@@ -351,6 +462,7 @@ mod tests {
             .apply_shared_set(
                 ACCOUNT,
                 &[sealed("note_keep", "work/plan", "snap_a2", "KEEP2")],
+                &[],
                 LATER,
             )
             .await
@@ -379,13 +491,20 @@ mod tests {
     async fn a_purged_copy_is_applied_again_not_skipped() {
         let engine = engine().await;
         let set = [sealed("note_a", "work/a", "snap_a", "BODY")];
-        engine.apply_shared_set(ACCOUNT, &set, NOW).await.unwrap();
+        engine
+            .apply_shared_set(ACCOUNT, &set, &[], NOW)
+            .await
+            .unwrap();
         engine.purge_pushed_data(ACCOUNT).await.unwrap();
         assert!(notes::list_ids(&engine.db, ACCOUNT)
             .await
             .unwrap()
             .is_empty());
-        match engine.apply_shared_set(ACCOUNT, &set, LATER).await.unwrap() {
+        match engine
+            .apply_shared_set(ACCOUNT, &set, &[], LATER)
+            .await
+            .unwrap()
+        {
             ApplyOutcome::Applied { notes: 1, .. } => {}
             other => panic!("expected applied after purge, got {other:?}"),
         }
@@ -399,8 +518,14 @@ mod tests {
     async fn the_same_set_is_a_noop() {
         let engine = engine().await;
         let set = [sealed("note_a", "work/a", "snap_a", "BODY")];
-        let first = engine.apply_shared_set(ACCOUNT, &set, NOW).await.unwrap();
-        let second = engine.apply_shared_set(ACCOUNT, &set, LATER).await.unwrap();
+        let first = engine
+            .apply_shared_set(ACCOUNT, &set, &[], NOW)
+            .await
+            .unwrap();
+        let second = engine
+            .apply_shared_set(ACCOUNT, &set, &[], LATER)
+            .await
+            .unwrap();
         match (first, second) {
             (
                 ApplyOutcome::Applied { digest, .. },
@@ -420,6 +545,7 @@ mod tests {
             .apply_shared_set(
                 OTHER,
                 &[sealed("note_private", "personal/diary", "snap_p", "DIARY")],
+                &[],
                 NOW,
             )
             .await
@@ -428,12 +554,16 @@ mod tests {
             .apply_shared_set(
                 ACCOUNT,
                 &[sealed("note_work", "work/plan", "snap_w", "PLAN")],
+                &[],
                 NOW,
             )
             .await
             .unwrap();
         // Empty set for ACCOUNT must not touch OTHER.
-        engine.apply_shared_set(ACCOUNT, &[], LATER).await.unwrap();
+        engine
+            .apply_shared_set(ACCOUNT, &[], &[], LATER)
+            .await
+            .unwrap();
         assert!(notes::list_ids(&engine.db, ACCOUNT)
             .await
             .unwrap()
@@ -451,6 +581,7 @@ mod tests {
             .apply_shared_set(
                 ACCOUNT,
                 &[sealed("note_keep", "work/plan", "snap_a", "KEEP")],
+                &[],
                 NOW,
             )
             .await
@@ -474,6 +605,7 @@ mod tests {
                     sealed("note_keep", "work/plan", "snap_a2", "KEEP2"),
                     sealed("note_new", "work/new", "snap_n", "NEW"),
                 ],
+                &[],
                 LATER,
             )
             .await;

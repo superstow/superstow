@@ -10,6 +10,10 @@ pub struct RelayStateRow {
     pub account_id: String,
     pub as_of: String,
     pub digest: String,
+    /// JSON array of the folders the desktop shared, as the rules state them.
+    /// `None` means a desktop that predates the column pushed, in which case
+    /// the mirror falls back to inferring from the notes it holds.
+    pub shared_folders: Option<String>,
 }
 
 pub async fn get(
@@ -17,7 +21,7 @@ pub async fn get(
     account_id: &str,
 ) -> Result<Option<RelayStateRow>, DbError> {
     let row = sqlx::query_as::<_, RelayStateRow>(
-        "SELECT account_id, as_of, digest FROM relay_state WHERE account_id = ?",
+        "SELECT account_id, as_of, digest, shared_folders FROM relay_state WHERE account_id = ?",
     )
     .bind(account_id)
     .fetch_optional(executor)
@@ -30,14 +34,18 @@ pub async fn upsert(
     account_id: &str,
     as_of: &str,
     digest: &str,
+    shared_folders: Option<&str>,
 ) -> Result<(), DbError> {
     sqlx::query(
-        "INSERT INTO relay_state (account_id, as_of, digest) VALUES (?, ?, ?) \
-         ON CONFLICT(account_id) DO UPDATE SET as_of = excluded.as_of, digest = excluded.digest",
+        "INSERT INTO relay_state (account_id, as_of, digest, shared_folders) \
+         VALUES (?, ?, ?, ?) \
+         ON CONFLICT(account_id) DO UPDATE SET as_of = excluded.as_of, \
+         digest = excluded.digest, shared_folders = excluded.shared_folders",
     )
     .bind(account_id)
     .bind(as_of)
     .bind(digest)
+    .bind(shared_folders)
     .execute(executor)
     .await?;
     Ok(())
@@ -67,10 +75,10 @@ mod tests {
     async fn upsert_overwrites_for_the_same_account() {
         let pool = test_pool().await;
         accounts::insert(&pool, &sample("ACRN-RLY")).await.unwrap();
-        upsert(&pool, "ACRN-RLY", "2026-01-01T00:00:00Z", "aaa")
+        upsert(&pool, "ACRN-RLY", "2026-01-01T00:00:00Z", "aaa", None)
             .await
             .unwrap();
-        upsert(&pool, "ACRN-RLY", "2026-01-02T00:00:00Z", "bbb")
+        upsert(&pool, "ACRN-RLY", "2026-01-02T00:00:00Z", "bbb", None)
             .await
             .unwrap();
         let got = get(&pool, "ACRN-RLY").await.unwrap().unwrap();
@@ -82,7 +90,7 @@ mod tests {
     async fn delete_drops_the_digest() {
         let pool = test_pool().await;
         accounts::insert(&pool, &sample("ACRN-RLY")).await.unwrap();
-        upsert(&pool, "ACRN-RLY", "2026-01-01T00:00:00Z", "aaa")
+        upsert(&pool, "ACRN-RLY", "2026-01-01T00:00:00Z", "aaa", None)
             .await
             .unwrap();
         delete(&pool, "ACRN-RLY").await.unwrap();

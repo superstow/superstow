@@ -365,6 +365,7 @@ async fn send(
 /// derived from the body, associated data unchanged.
 fn sealed_note(note_id: &str, path: &str, body: &str, content_key: &[u8; 32]) -> SealedNote {
     let set = PushSet {
+        shared_folders: Vec::new(),
         notes: vec![PushNote {
             note_id: note_id.into(),
             path: Some(path.into()),
@@ -385,7 +386,7 @@ fn sealed_note(note_id: &str, path: &str, body: &str, content_key: &[u8; 32]) ->
 
 fn push_body(notes: &[SealedNote], as_of: &str) -> Value {
     json!({
-        "digest": shared_set_digest(notes),
+        "digest": shared_set_digest(notes, &[]),
         "as_of": as_of,
         "notes": notes.iter().map(remstow_sync::WireNote::from).collect::<Vec<_>>(),
     })

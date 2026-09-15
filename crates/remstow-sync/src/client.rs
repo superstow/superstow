@@ -46,17 +46,20 @@ impl RelayClient {
         format!("{}/api/v1/relay{path}", self.base)
     }
 
-    /// Push the sealed shared set. Computes the digest here so a caller cannot
-    /// send a digest that disagrees with the notes.
+    /// Push the sealed shared set and the folders it was shared under.
+    /// Computes the digest here so a caller cannot send one that disagrees
+    /// with what it is sending.
     pub async fn push(
         &self,
         notes: &[SealedNote],
+        shared_folders: &[String],
         as_of: &str,
     ) -> Result<PushResponse, RelayClientError> {
         let req = PushRequest {
-            digest: shared_set_digest(notes),
+            digest: shared_set_digest(notes, shared_folders),
             as_of: as_of.into(),
             notes: notes.iter().map(WireNote::from).collect(),
+            shared_folders: shared_folders.to_vec(),
         };
         let res = self
             .http

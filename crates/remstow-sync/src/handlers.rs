@@ -68,7 +68,7 @@ async fn push(
     Json(req): Json<PushRequest>,
 ) -> Result<Json<PushResponse>, SyncError> {
     let sealed: Vec<SealedNote> = req.notes.into_iter().map(Into::into).collect();
-    let expected = shared_set_digest(&sealed);
+    let expected = shared_set_digest(&sealed, &req.shared_folders);
     if req.digest != expected {
         return Err(SyncError(
             StatusCode::BAD_REQUEST,
@@ -76,7 +76,7 @@ async fn push(
         ));
     }
     let outcome = engine
-        .apply_shared_set(&account_id, &sealed, &req.as_of)
+        .apply_shared_set(&account_id, &sealed, &req.shared_folders, &req.as_of)
         .await?;
     Ok(Json(match outcome {
         ApplyOutcome::Applied {
@@ -220,7 +220,7 @@ mod tests {
         let big = "CIPHER-".to_string() + &"x".repeat(3 * 1024 * 1024);
         let notes = vec![note("n-big", "work/big", "s-big", &big)];
         let body = json!({
-            "digest": shared_set_digest(&notes),
+            "digest": shared_set_digest(&notes, &[]),
             "as_of": NOW,
             "notes": notes.iter().map(crate::wire::WireNote::from).collect::<Vec<_>>(),
         });
@@ -243,7 +243,7 @@ mod tests {
             note("n1", "work/plan", "s1", "CIPHER-PLAN"),
             note("n2", "work/salaries", "s2", "CIPHER-PAY"),
         ];
-        let digest = shared_set_digest(&notes);
+        let digest = shared_set_digest(&notes, &[]);
         let body = json!({
             "digest": digest,
             "as_of": NOW,
@@ -275,7 +275,7 @@ mod tests {
 
         let remaining = vec![note("n1", "work/plan", "s1b", "CIPHER-PLAN-2")];
         let body = json!({
-            "digest": shared_set_digest(&remaining),
+            "digest": shared_set_digest(&remaining, &[]),
             "as_of": "2026-09-08T00:00:00Z",
             "notes": remaining.iter().map(crate::wire::WireNote::from).collect::<Vec<_>>(),
         });

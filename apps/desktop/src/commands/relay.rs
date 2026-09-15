@@ -273,7 +273,7 @@ pub async fn push(
     let client = RelayClient::new(conn.url.clone(), conn.bearer.clone());
     let as_of = now_rfc3339();
     let response = client
-        .push(&payload.notes, &as_of)
+        .push(&payload.notes, &set.shared_folders, &as_of)
         .await
         .map_err(relay_error)?;
 

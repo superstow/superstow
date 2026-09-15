@@ -50,11 +50,22 @@ impl From<WireNote> for SealedNote {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PushRequest {
-    /// SHA-256 of sorted (note_id, snapshot_id) pairs. An unchanged set is a
-    /// no-op; a retry after a network failure is safe.
+    /// SHA-256 over the sorted (note_id, snapshot_id) pairs AND the sorted
+    /// shared-folder list. An unchanged set is a no-op; a retry after a
+    /// network failure is safe.
+    ///
+    /// The folders are in the digest deliberately. Sharing an empty folder
+    /// changes no note, so a notes-only digest was unchanged, the push was
+    /// answered "unchanged", and the new folder never reached the relay at
+    /// all -- the no-op optimisation silently swallowed the only thing the
+    /// push was for.
     pub digest: String,
     pub as_of: String,
     pub notes: Vec<WireNote>,
+    /// The folders the desktop shared with agents. Absent from a desktop
+    /// running an older build, which then behaves as before.
+    #[serde(default)]
+    pub shared_folders: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

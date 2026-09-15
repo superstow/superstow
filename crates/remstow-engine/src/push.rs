@@ -76,6 +76,16 @@ pub struct PushSet {
     /// How many live notes the sharing rules kept back. Local bookkeeping so a
     /// user can be told what a push does and does not include; never sent.
     pub withheld: usize,
+    /// The folders the user shared with agents, as the rules state them.
+    ///
+    /// Sent, because the mirror cannot work this out for itself. It used to
+    /// infer what was readable from the top-level folders of the notes it
+    /// held, which makes a newly shared EMPTY folder invisible by
+    /// construction: no notes, nothing to infer from, so an agent asking what
+    /// it can see is told the folder does not exist. The desktop is the
+    /// authority on what is shared, so it says so rather than leaving the
+    /// relay to guess.
+    pub shared_folders: Vec<String>,
 }
 
 /// The same set as it will exist on the relay: every body under the shared key.
@@ -112,9 +122,15 @@ impl AgentView<'_> {
             let snapshot_id = snapshot_id_for(content_key, &snapshot.payload);
             notes.push(to_push_note(row, snapshot_id, snapshot.payload));
         }
+        // The same list the read tools report, so what the relay is told it
+        // holds and what this machine says it shared cannot disagree. A push
+        // only ever runs on the desktop, where this reads the rules; a mirror
+        // has none to read.
+        let shared_folders = self.sharing_summary().await?.readable_folders;
         Ok(PushSet {
             notes,
             withheld: scoped.withheld,
+            shared_folders,
         })
     }
 }

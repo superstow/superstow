@@ -180,6 +180,25 @@ impl<'a> AgentView<'a> {
     /// shared. `can_read` on an empty mirror is then honestly false.
     pub async fn sharing_summary(&self) -> EngineResult<SharingSummary> {
         if self.scope == AgentScope::Mirror {
+            // What the desktop said it shared, when it said so. Inferring this
+            // from the notes the mirror holds makes a newly shared but EMPTY
+            // folder invisible by construction: no notes under it, so nothing
+            // to infer from, so an agent asking what it can see is told the
+            // folder does not exist.
+            if let Some(state) = remstow_db::relay::get(&self.engine.db, self.account_id).await? {
+                if let Some(stored) = state.shared_folders.as_deref() {
+                    if let Ok(mut folders) = serde_json::from_str::<Vec<String>>(stored) {
+                        folders.sort();
+                        folders.dedup();
+                        return Ok(SharingSummary {
+                            readable_folders: folders,
+                            excluded_folders: 0,
+                        });
+                    }
+                }
+            }
+            // Fallback for a mirror last written by a desktop that predates the
+            // stored list: infer from what is actually held, as before.
             let rows = self.engine.list_notes(self.account_id, false).await?;
             let mut readable_folders: Vec<String> = rows
                 .iter()

@@ -225,6 +225,10 @@ mod migration_immutability {
                 "021_proposal_path.sql",
                 "95a8a08b257acf311801d9820ad804d40b22b7f7889f8690797c1f30215cdd68",
             ),
+            (
+                "022_relay_shared_folders.sql",
+                "6751298ff1acd045db3dafbec3b3206300faefb566c7208c78d6577ac0ef481d",
+            ),
         ])
     }
 
