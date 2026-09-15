@@ -1,5 +1,5 @@
 //! Server-side schema validator — the authoritative twin of the frontend
-//! `validateNote` (apps/web/src/lib/notes/frontmatter-validate.ts). It classifies
+//! `validateNote` (apps/shell/src/lib/notes/frontmatter-validate.ts). It classifies
 //! a note's proposed `type` + frontmatter into hard/soft issues so `propose_note`
 //! can return them (agent self-correction) and the trusted-folder auto-accept gate
 //! can refuse hard violations.

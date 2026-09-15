@@ -2,7 +2,6 @@
 
 use std::env;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -13,7 +12,6 @@ use remstow_db::{
     sessions::SessionRow, snapshots::SnapshotRow, AccountStatus, NoteType, ProposalStatus,
 };
 use remstow_embeddings::EmbeddingWorker;
-use tower_http::services::{ServeDir, ServeFile};
 
 // ── CLI definition ────────────────────────────────────────────────────────────
 
@@ -146,11 +144,6 @@ async fn cmd_serve(
     let bind_addr: SocketAddr = env::var("BIND_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:3000".to_string())
         .parse()?;
-    let assets_path = env::var("ASSETS_PATH")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-
     let embedding_worker = model_path.as_ref().and_then(|p| {
         EmbeddingWorker::try_new(Some(p.as_path()))
             .map_err(|e| eprintln!("warn: embedding model failed to load: {e}"))
@@ -200,13 +193,11 @@ async fn cmd_serve(
     });
 
     let mcp_state = remstow_mcp::McpState::new(db, event_publisher, embedding_worker);
+    // API + MCP only. This binary once also served a browser bundle from
+    // ASSETS_PATH; the browser client was cut, so there is no bundle to serve
+    // and no fallback route. The desktop shell is the only frontend, and it
+    // talks to its own embedded engine over IPC, not to this server.
     let app = remstow_server::build_router(state).merge(remstow_mcp::build_mcp_router(mcp_state));
-    let app = match assets_path {
-        None => app,
-        Some(path) => app.fallback_service(
-            ServeDir::new(&path).fallback(ServeFile::new(path.join("index.html"))),
-        ),
-    };
 
     println!("remstow listening on http://{bind_addr}");
     axum::serve(

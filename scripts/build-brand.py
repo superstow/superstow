@@ -577,7 +577,7 @@ def main() -> int:
     rasterise(OUT_DIR / "wordmark-light.svg", OUT_DIR / "wordmark-light@2x.png", w=2400)
 
     # App-facing brain mark. The frontend imports this as a bundled asset
-    # (apps/web/src/assets/brand/brain.png), generated here like every other
+    # (apps/shell/src/assets/brand/brain.png), generated here like every other
     # asset in this directory — never copied by hand. One icon style: the app
     # uses the same raster everywhere, in both themes. 256 px is
     # ~10x the largest in-app display size (the sidebar lockup), so retina

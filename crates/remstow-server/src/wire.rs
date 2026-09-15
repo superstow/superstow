@@ -1,5 +1,5 @@
 //! Request/response shapes for the HTTP API. Field names match the
-//! TypeScript `apps/web/src/lib/api/types.ts` contract byte-for-byte —
+//! TypeScript `apps/shell/src/lib/api/types.ts` contract byte-for-byte —
 //! these structs are the Rust side of the same wire format.
 
 use remstow_db::{AccountStatus, NoteType, ProposalStatus};

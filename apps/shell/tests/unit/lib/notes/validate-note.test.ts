@@ -26,7 +26,7 @@ type CorpusCase = {
   expect: { schema_status: string; issues: CorpusIssue[] };
 };
 
-// Shared with the Rust validator (vitest cwd is apps/web → ../../fixtures).
+// Shared with the Rust validator (vitest cwd is apps/shell → ../../fixtures).
 const corpus: {
   types?: CorpusType[];
   ref_targets?: Record<string, string[]>;

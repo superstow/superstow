@@ -1,6 +1,10 @@
-//! HTTP entrypoint for remstow. Routes wired here are the same set the
-//! frozen `apps/web/src/lib/api/types.ts` contract describes — the
-//! TypeScript client and this Rust server implement the same wire format.
+//! HTTP entrypoint for remstow: the API and MCP surface the relay exposes.
+//! Routes wired here are the same set the frozen
+//! `apps/shell/src/lib/api/types.ts` contract describes — the TypeScript
+//! client and this Rust server implement the same wire format.
+//!
+//! This server has no user interface. It once also served a browser bundle;
+//! that client was cut, so nothing here falls back to static files.
 
 #![forbid(unsafe_code)]
 
@@ -18,22 +22,19 @@ pub mod tenants;
 pub mod wire;
 pub mod ws;
 
-use std::path::PathBuf;
-
 use axum::{
     middleware as axum_middleware,
     routing::{delete, get, patch, post, put},
     Router,
 };
-use tower_http::services::ServeDir;
 
 pub use relay::{build_relay_router, RelayState};
 pub use state::AppState;
 pub use tenants::{TenantHandle, TenantMap};
 
-/// Build the API-only router. The integration tests use this directly via
-/// `tower::ServiceExt::oneshot`. Production callers should use
-/// [`build_full_router`] to also get static-asset serving.
+/// Build the API + MCP router. The integration tests use this directly via
+/// `tower::ServiceExt::oneshot`, and production uses the same one: this server
+/// serves an API, never a user interface.
 pub fn build_router(state: AppState) -> Router {
     let authed = Router::new()
         .route("/api/v1/account", get(routes::account::get))
@@ -120,16 +121,4 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/health", get(routes::health::get));
 
     Router::new().merge(public).merge(authed).with_state(state)
-}
-
-/// Full production router: API routes + static file serving from `assets_path`.
-///
-/// When `assets_path` is `None`, falls back to the API-only router (dev mode).
-/// The static file server is mounted as a fallback — API routes always win.
-pub fn build_full_router(state: AppState, assets_path: Option<PathBuf>) -> Router {
-    let api = build_router(state);
-    match assets_path {
-        None => api,
-        Some(path) => api.fallback_service(ServeDir::new(path)),
-    }
 }

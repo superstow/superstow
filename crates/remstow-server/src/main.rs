@@ -1,9 +1,8 @@
 use std::env;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::time::Duration;
 
-use remstow_server::{build_full_router, AppState};
+use remstow_server::{build_router, AppState};
 use time::{format_description::well_known::Rfc3339, Duration as TimeDuration, OffsetDateTime};
 
 const DEFAULT_TRASH_RETENTION_DAYS: u64 = 30;
@@ -53,7 +52,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bind_addr: SocketAddr = env::var("BIND_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:3000".to_string())
         .parse()?;
-    let assets_path = env::var("ASSETS_PATH").ok().map(PathBuf::from);
     let retention_days = parse_env_u64("TRASH_RETENTION_DAYS", DEFAULT_TRASH_RETENTION_DAYS);
 
     let db = remstow_db::connect(&database_url).await?;
@@ -74,7 +72,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     tokio::task::spawn(sweep_task(state.engine.clone(), retention_days));
 
-    let app = build_full_router(state, assets_path);
+    // API only: the browser client was cut, so nothing here serves a bundle.
+    let app = build_router(state);
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     println!("remstow-server listening on http://{bind_addr}");

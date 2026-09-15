@@ -1,6 +1,6 @@
 # remstow desktop
 
-A local-first vault: the frontend from `apps/web` in a webview, over the shared
+A local-first vault: the shell from `apps/shell` in a webview, over the shared
 `remstow-engine` and a local SQLite database. No server, no network.
 
 ## Prerequisites
@@ -16,7 +16,7 @@ Debian/Ubuntu ship it as `libwebkit2gtk-4.1-dev`.
 ## Running it
 
 The desktop shell loads the frontend from the dev server, so start that first
-(from `apps/web`), then:
+(from `apps/shell`), then:
 
 ```sh
 cargo run -p remstow-desktop

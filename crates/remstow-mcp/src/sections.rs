@@ -1,5 +1,5 @@
 //! Rust port of the section extraction logic from
-//! `apps/web/src/lib/notes/sections.ts`.
+//! `apps/shell/src/lib/notes/sections.ts`.
 //!
 //! Sections are runs of lines delimited by H1/H2 headings.  A leading block
 //! with no heading and no content is dropped (preamble strip), matching the

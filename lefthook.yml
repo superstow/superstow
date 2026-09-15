@@ -108,7 +108,7 @@ pre-commit:
 
     js-typecheck:
       glob: "*.{ts,tsx}"
-      run: bun run tsc --noEmit -p apps/web
+      run: bun run tsc --noEmit -p apps/shell
 
     toml-fmt:
       glob: "*.toml"
@@ -167,8 +167,8 @@ pre-push:
       # `bun test` doesn't know about Solid's JSX transform and would try
       # to load react/jsx-dev-runtime.
       run: |
-        if [ -d node_modules ] && [ -f apps/web/package.json ]; then
-          (cd apps/web && bun run test)
+        if [ -d node_modules ] && [ -f apps/shell/package.json ]; then
+          (cd apps/shell && bun run test)
         else
           echo "[skip] bun test — frontend not scaffolded"
         fi

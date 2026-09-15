@@ -5,11 +5,6 @@ import wasm from "vite-plugin-wasm";
 
 const includeDesignRoute = process.env.VITE_INCLUDE_DESIGN_ROUTE !== "false";
 
-// In dev mode the Rust API server runs separately on port 3000.
-// The Vite dev server runs on 3001 and proxies /api + /mcp there,
-// including WebSocket upgrades for /api/v1/ws.
-const API_ORIGIN = process.env.REMSTOW_API_ORIGIN ?? "http://127.0.0.1:3000";
-
 export default defineConfig({
   ssr: false,
   vite: {
@@ -22,12 +17,11 @@ export default defineConfig({
     define: {
       "import.meta.env.VITE_INCLUDE_DESIGN_ROUTE": JSON.stringify(includeDesignRoute),
     },
+    // No proxy: the shell reaches its engine over Tauri IPC, not over HTTP.
+    // This used to forward /api and /mcp to a Rust server on :3000 for the
+    // browser client, which no longer exists. `just dev-desktop` sets PORT.
     server: {
-      port: 3001,
-      proxy: {
-        "/api": { target: API_ORIGIN, ws: true },
-        "/mcp": { target: API_ORIGIN },
-      },
+      port: 3006,
     },
   },
 });

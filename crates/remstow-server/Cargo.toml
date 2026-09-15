@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "remstow HTTP/REST + WebSocket server; embeds the SolidStart bundle."
+description = "remstow HTTP/REST + WebSocket + MCP server. API only; serves no frontend."
 
 [[bin]]
 name = "remstow-server"

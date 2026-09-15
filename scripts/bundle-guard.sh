@@ -15,7 +15,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-web="$root/apps/web"
+web="$root/apps/shell"
 out="$web/.output"
 
 # Strings unique to desktop-only modules. Each is load-bearing: a UI string from

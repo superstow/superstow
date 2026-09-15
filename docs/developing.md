@@ -11,38 +11,42 @@ For contributors building from source. If you want to run remstow as a user, see
 
 ## Quick start
 
-```sh
-# 1. Clone and configure
-cp .env.example .env
-# Edit DATABASE_URL or BIND_ADDR if the defaults conflict
-
-# 2. Create the database directory (SQLite won't create parent dirs)
-mkdir -p data
-
-# 3. Run migrations — .env is loaded automatically
-cargo run -p remstow-cli -- migrate
-
-# 4. Seed the dev fixture account
-REMSTOW_ALLOW_SEED=1 cargo run -p remstow-cli -- seed
-
-# 5. Install frontend dependencies
-cd apps/web && bun install && cd ../..
-
-# 6. Start both servers
-just dev
-```
-
-Open `http://127.0.0.1:3001`. Sign in with the dev account — see [Dev credentials](#dev-credentials) below.
-
-`just dev` starts the Rust API server on `:3000` and the Bun dev server on `:3001`. The dev server proxies `/api` and `/mcp` to Rust and provides hot module replacement for frontend changes. After editing Rust code, stop the session (Ctrl-C) and re-run `just dev` to recompile.
-
-**Production-like mode** (single server, no HMR):
+The desktop app is the only frontend. One command runs it:
 
 ```sh
-cd apps/web && bun run build && cd ../..
-ASSETS_PATH=apps/web/.output/public cargo run -p remstow-cli -- serve
-# Open http://127.0.0.1:3000
+# 1. Install shell dependencies
+cd apps/shell && bun install && cd ../..
+
+# 2. Run the desktop app against a desktop-flavoured dev server
+just dev-desktop
 ```
+
+That is the whole loop. `just dev-desktop` starts the shell's dev server with
+`VITE_DESKTOP=true` and launches the Tauri app against it, together, so the two
+halves cannot drift apart. Frontend edits hot-reload. After editing Rust, quit
+the app and re-run to recompile.
+
+`VITE_DESKTOP` is what folds the frontend onto the IPC transport. It is set for
+you here deliberately: a shell built without it would try to reach an HTTP API
+that no longer exists.
+
+The recipe takes a throwaway vault directory and a short idle-lock timeout so
+neither has to be typed:
+
+```sh
+just dev-desktop /tmp/my-vault 5
+```
+
+### There is no web app
+
+remstow is local-first: your notes are files on your own disk. The browser
+client was cut, and with it `just dev`, the dev-server API proxy, and the
+server's bundle serving. A hosted web app is a different product -- one needing
+its own hosting and filesystem-sync story -- and is deliberately out of scope.
+
+`remstow-cli serve` still exists and still has its place, but it serves an API
+and the MCP endpoint, never a user interface. Running it is only useful when
+working on the relay; see [`self-hosting.md`](./self-hosting.md).
 
 ## Dev credentials
 
@@ -69,7 +73,6 @@ just test    # cargo nextest + bun test
 |---|---|---|
 | `DATABASE_URL` | `sqlite://./data/remstow.db` | SQLite path. File is created on first run; parent directory must exist. |
 | `BIND_ADDR` | `127.0.0.1:3000` | Host and port to listen on. |
-| `ASSETS_PATH` | _(unset)_ | Path to the built frontend (`apps/web/.output/public`). When unset the server runs API-only. |
 | `BILLING_ENABLED` | `false` | Enables billing enforcement. Leave false during development. |
 | `REMSTOW_ALLOW_SEED` | _(unset)_ | Set to `1` to allow the `seed` command. Guards against accidental use on real data. |
 | `REMSTOW_MODEL_PATH` | _(unset)_ | Directory for the BGE-small embedding model cache. Defaults to a temp directory. |
@@ -82,7 +85,8 @@ All commands: `cargo run -p remstow-cli -- <command>` during development, or `./
 
 ### `serve`
 
-Start the HTTP + MCP server.
+Start the API + MCP server. Add `--relay` (or `REMSTOW_RELAY=1`) for relay mode.
+Serves no frontend.
 
 ```
 serve [--model-path <PATH>]

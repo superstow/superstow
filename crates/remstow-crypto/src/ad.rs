@@ -83,7 +83,7 @@ pub fn ad_for_key_wrap(account_id: &str) -> Vec<u8> {
 ///
 /// Single-field encoding — no collision risk.
 ///
-/// This mirrors `adForWorkingCopy` in `apps/web/src/lib/crypto/envelope.ts`
+/// This mirrors `adForWorkingCopy` in `apps/shell/src/lib/crypto/envelope.ts`
 /// byte for byte. The two never read each other's drafts — the browser keeps
 /// them in IndexedDB, the desktop in its vault directory — but the domain
 /// separation is one contract, and a drifted tag would be a silent difference

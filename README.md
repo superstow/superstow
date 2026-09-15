@@ -29,14 +29,12 @@ See [`docs/mcp-setup.md`](./docs/mcp-setup.md) for the full pairing guide, proje
 ## Development
 
 ```sh
-cp .env.example .env && mkdir -p data
-cargo run -p remstow-cli -- migrate
-REMSTOW_ALLOW_SEED=1 cargo run -p remstow-cli -- seed
-cd apps/web && bun install && bun run build && cd ../..
-ASSETS_PATH=apps/web/.output/public cargo run -p remstow-cli -- serve
+cd apps/shell && bun install && cd ../..
+just dev-desktop
 ```
 
-Open `http://127.0.0.1:3000/signin`. See [`docs/developing.md`](./docs/developing.md) for the full contributor runbook.
+That runs the desktop app, which is the only frontend. See
+[`docs/developing.md`](./docs/developing.md) for the full contributor runbook.
 
 ```sh
 just check   # cargo fmt + clippy + biome + tsc

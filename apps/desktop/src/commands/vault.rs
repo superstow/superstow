@@ -20,7 +20,7 @@ use crate::commands::CommandError;
 ///
 /// **Field names are the wire contract, and the contract is
 /// `crates/remstow-server/src/wire.rs`.** The frontend types in
-/// `apps/web/src/lib/api/types.ts` are snake_case because the HTTP server is, so
+/// `apps/shell/src/lib/api/types.ts` are snake_case because the HTTP server is, so
 /// a `rename_all = "camelCase"` here would hand the explorer notes whose
 /// `note_id` is `undefined`. Do not add one; the test below pins the key set.
 #[derive(Debug, Serialize)]

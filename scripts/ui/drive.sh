@@ -75,7 +75,7 @@ fi
 echo "==> desktop dev server"
 # VITE_DESKTOP is what folds the frontend onto the IPC transport. Without it the
 # app would render the web bundle against an HTTP API that is not there.
-(cd "$repo_root/apps/web" && VITE_DESKTOP=true PORT=$web_port bun run dev > "$log/web.log" 2>&1) &
+(cd "$repo_root/apps/shell" && VITE_DESKTOP=true PORT=$web_port bun run dev > "$log/web.log" 2>&1) &
 for _ in $(seq 1 90); do curl -sf -o /dev/null "http://localhost:$web_port" && break; sleep 1; done
 curl -sf -o /dev/null "http://localhost:$web_port" || {
   echo "dev server never came up:" >&2; tail -20 "$log/web.log" >&2; exit 1; }

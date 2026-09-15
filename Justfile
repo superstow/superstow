@@ -3,27 +3,12 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 default:
     @just --list
 
-# Start both servers for local development.
-# Rust API runs on :3000 (no ASSETS_PATH = API-only).
-# Bun dev server runs on :3001 with HMR and proxies /api + /mcp to Rust.
-# Ctrl-C kills both. Re-run after changing Rust code to pick up backend changes.
-dev:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cargo build -p remstow-cli
-    ASSETS_PATH= cargo run -p remstow-cli -- serve &
-    RUST_PID=$!
-    trap "kill $RUST_PID 2>/dev/null || true; wait $RUST_PID 2>/dev/null || true" EXIT INT TERM
-    sleep 1  # let the DB open before the first proxied request
-    (cd apps/web && bun run dev)
-
 # Run the desktop app against a desktop-flavoured dev server.
 #
-# Use this rather than `just dev` + `cargo tauri dev`. VITE_DESKTOP is what
-# folds the frontend onto the IPC transport; without it the app loads the web
-# bundle, talks to the HTTP API, and *appears to work* while testing nothing
-# about the desktop stack. A false pass is worse than no test, so the two halves
-# are started together here.
+# The only dev entry point. VITE_DESKTOP is what folds the frontend onto the
+# IPC transport, and the shell is started together with the app here so it
+# cannot be forgotten: a shell served without that flag would try to talk to an
+# HTTP API that no longer exists.
 #
 # Unlike the AppImage this is a debug build, which is the point: the proposal
 # seeding command is `#[cfg(debug_assertions)]` and is genuinely absent from a
@@ -35,15 +20,15 @@ dev:
 dev-desktop vault_dir="/tmp/remstow-dev-vault" idle_minutes="1":
     #!/usr/bin/env bash
     set -euo pipefail
-    # A web dev server already on this port is the trap: the readiness check
-    # below would pass against it, and the app would silently run the web bundle.
+    # Something already on this port is the trap: the readiness check below
+    # would pass against it, and the app would run whatever that is.
     if curl -sf -o /dev/null http://localhost:3006; then
         echo "Port 3006 is already serving something." >&2
         echo "Stop it first: this recipe needs its own VITE_DESKTOP=true server," >&2
-        echo "and reusing a web one would test the web app in a desktop window." >&2
+        echo "and reusing another one would test the wrong bundle." >&2
         exit 1
     fi
-    (cd apps/web && VITE_DESKTOP=true PORT=3006 bun run dev) &
+    (cd apps/shell && VITE_DESKTOP=true PORT=3006 bun run dev) &
     WEB_PID=$!
     trap "kill $WEB_PID 2>/dev/null || true; wait $WEB_PID 2>/dev/null || true" EXIT INT TERM
     until curl -sf -o /dev/null http://localhost:3006; do sleep 0.5; done
@@ -96,10 +81,10 @@ build-crypto-wasm:
 build:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ -f apps/web/package.json ]; then
-        (cd apps/web && bun run build)
+    if [ -f apps/shell/package.json ]; then
+        (cd apps/shell && bun run build)
     else
-        echo "[skip] apps/web not scaffolded yet"
+        echo "[skip] apps/shell not scaffolded yet"
     fi
     cargo build --release
 
@@ -113,18 +98,18 @@ check:
     else
         echo "[skip] biome — run 'bun install' first"
     fi
-    if [ -f apps/web/tsconfig.json ]; then
-        bun run tsc --noEmit -p apps/web
+    if [ -f apps/shell/tsconfig.json ]; then
+        bun run tsc --noEmit -p apps/shell
     else
-        echo "[skip] tsc — apps/web/tsconfig.json absent"
+        echo "[skip] tsc — apps/shell/tsconfig.json absent"
     fi
 
 test:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo nextest run --workspace --no-tests=pass
-    if [ -d node_modules ] && [ -f apps/web/package.json ]; then
-        (cd apps/web && bun run test)
+    if [ -d node_modules ] && [ -f apps/shell/package.json ]; then
+        (cd apps/shell && bun run test)
     else
         echo "[skip] bun test — frontend not scaffolded"
     fi

@@ -5,7 +5,7 @@ target/
 # Bun / Node
 node_modules/
 dist/
-apps/web/dist/
+apps/shell/dist/
 .bun-cache/
 
 # SolidStart / Vinxi build output

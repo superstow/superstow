@@ -1,12 +1,15 @@
 # Keep the build context lean — everything here is regenerated inside the
 # image or is irrelevant to the build.
+#
+# The only image built from this repo is Dockerfile.relay, which builds
+# remstow-cli and never a frontend. The shell is excluded wholesale; apps/
+# itself is NOT, because Dockerfile.relay copies apps/desktop/Cargo.toml (cargo
+# needs it to load the workspace) and an ignored path cannot be COPYd.
 .git
 target
 node_modules
 **/node_modules
-apps/web/.output
-apps/web/.vinxi
-apps/web/.nitro
+apps/shell
 data
 *.db
 result
