@@ -5,7 +5,9 @@ import {
   applyBodyTypeface,
   applyFontScale,
   applyReduceMotion,
+  applyTheme,
   getUiPrefs,
+  type ThemePreference,
   type UiPrefs,
 } from "@/lib/theme";
 
@@ -15,6 +17,11 @@ export function AppearanceCard() {
   onMount(() => {
     setPrefs(getUiPrefs());
   });
+
+  function setTheme(v: ThemePreference) {
+    applyTheme(v);
+    setPrefs((p) => ({ ...p, theme: v }));
+  }
 
   function setReduceMotion(v: "system" | "always") {
     applyReduceMotion(v);
@@ -34,6 +41,22 @@ export function AppearanceCard() {
   return (
     <Card elevation="flat" header={<span class="eyebrow-label">Appearance</span>}>
       <div class="flex flex-col gap-6">
+        {/* The light theme shipped as a real ramp built from the brand slate,
+            not an inversion, so it is worth offering. System follows the OS and
+            flips live. */}
+        <Row label="Theme">
+          <SegmentedControl
+            ariaLabel="Theme"
+            value={prefs().theme ?? "system"}
+            onChange={(v) => setTheme(v as ThemePreference)}
+            options={[
+              { value: "system", label: "System" },
+              { value: "remstow-light", label: "Light" },
+              { value: "remstow-dark", label: "Dark" },
+            ]}
+          />
+        </Row>
+
         <Row label="Motion">
           <SegmentedControl
             ariaLabel="Motion"

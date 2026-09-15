@@ -1,6 +1,7 @@
 import { Router } from "@solidjs/router";
 import { FileRoutes } from "@solidjs/start/router";
-import { onMount, Suspense } from "solid-js";
+import { onCleanup, onMount, Suspense } from "solid-js";
+import { getThemePreference, resolveTheme, watchSystemTheme } from "@/lib/theme";
 import "virtual:uno.css";
 import "./styles/reset.css";
 import "./styles/tokens-primitive.css";
@@ -12,11 +13,13 @@ import "./styles/shell.css";
 
 export default function App() {
   onMount(() => {
-    // Dark-only at v1: force the dark theme on the document. We set the
-    // attribute directly rather than via applyTheme() so we don't persist over
-    // a stored preference — the theme machinery stays in lib/theme for when
-    // light mode ships.
-    document.documentElement.dataset.theme = "remstow-dark";
+    // Apply the stored preference, defaulting to whatever the OS asks for.
+    // This used to hard-set dark, because light was an untuned inversion and
+    // not worth offering; it is a real ramp now, so the preference decides.
+    document.documentElement.dataset.theme = resolveTheme(getThemePreference());
+    // Only matters while the preference is "system", where the OS flipping
+    // mid-session should flip the app with it.
+    onCleanup(watchSystemTheme());
   });
 
   return (

@@ -1,4 +1,4 @@
-import type { JSX } from "solid-js";
+import { type JSX, Show } from "solid-js";
 import type { EditorHandle, EditorStateSnapshot } from "@/lib/editor/view";
 import { cva } from "@/lib/variants";
 
@@ -32,7 +32,20 @@ const toolbarButton = cva(
  */
 export function EditorToolbar(props: Props) {
   function ToolButton(p: {
-    icon: string;
+    /** An iconoir class. Omit when `glyph` is given. */
+    icon?: string;
+    /**
+     * A typographic label, used where no icon says the thing.
+     *
+     * The three heading levels were three copies of `i-iconoir-text`, at one
+     * size: identical buttons for different commands, distinguishable only by
+     * hovering for the tooltip. Iconoir has no numbered heading glyph, so the
+     * number IS the icon here, sized to the hierarchy it sets so the row is
+     * scannable without reading.
+     */
+    glyph?: string;
+    /** Font size for `glyph`, in px. */
+    glyphSize?: number;
     label: string;
     active?: boolean;
     disabled?: boolean;
@@ -51,7 +64,17 @@ export function EditorToolbar(props: Props) {
         onClick={p.onClick}
         class={toolbarButton({ state: p.active ? "on" : "off" })}
       >
-        <span aria-hidden="true" class={`${p.icon} icon-md`} />
+        <Show when={p.glyph} fallback={<span aria-hidden="true" class={`${p.icon} icon-md`} />}>
+          {(glyph) => (
+            <span
+              aria-hidden="true"
+              class="font-mono font-medium leading-none tracking-[-0.02em] tabular-nums"
+              style={{ "font-size": `${p.glyphSize ?? 12}px` }}
+            >
+              {glyph()}
+            </span>
+          )}
+        </Show>
       </button>
     );
   }
@@ -103,20 +126,24 @@ export function EditorToolbar(props: Props) {
 
       <Sep />
 
+      {/* Sized to the hierarchy they set, so the row reads at a glance. */}
       <ToolButton
-        icon="i-iconoir-text"
+        glyph="H1"
+        glyphSize={15}
         label="Heading 1"
         active={s()?.block === "heading1"}
         onClick={() => cmd()?.setBlock("heading1")}
       />
       <ToolButton
-        icon="i-iconoir-text"
+        glyph="H2"
+        glyphSize={13}
         label="Heading 2"
         active={s()?.block === "heading2"}
         onClick={() => cmd()?.setBlock("heading2")}
       />
       <ToolButton
-        icon="i-iconoir-text"
+        glyph="H3"
+        glyphSize={11}
         label="Heading 3"
         active={s()?.block === "heading3"}
         onClick={() => cmd()?.setBlock("heading3")}

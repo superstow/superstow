@@ -48,13 +48,25 @@ const SYSTEM_FAMILY: ThemeFamily = "remstow";
 
 export type ThemePreference = "system" | ThemeId;
 
+/** Whether the OS asks for light, or `false` where that cannot be asked. */
+function systemPrefersLight(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  try {
+    return window.matchMedia("(prefers-color-scheme: light)").matches;
+  } catch {
+    return false;
+  }
+}
+
 /** Resolve a stored preference (which may be `"system"`) to a concrete theme id. */
 export function resolveTheme(pref: ThemePreference): ThemeId {
   if (pref !== "system" && pref in THEMES) {
     return pref;
   }
-  const prefersLight =
-    typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: light)").matches;
+  // `matchMedia` is guarded, not assumed. This runs at boot now that the
+  // preference decides the theme, and an environment without it would take the
+  // whole app down rather than degrade to a default.
+  const prefersLight = systemPrefersLight();
   const targetMode: ThemeMode = prefersLight ? "light" : "dark";
   // Find the SYSTEM_FAMILY variant matching prefers-color-scheme.
   for (const meta of Object.values(THEMES)) {
@@ -247,7 +259,7 @@ export function applyFontScale(s: 90 | 100 | 110): void {
  * isn't available).
  */
 export function watchSystemTheme(): () => void {
-  if (typeof window === "undefined") return () => {};
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
   const mql = window.matchMedia("(prefers-color-scheme: light)");
   const handler = () => {
     if (getThemePreference() === "system") {

@@ -85,7 +85,12 @@ export function FormSelect(props: FormSelectProps) {
         <select
           value={props.value}
           onChange={(e) => props.onChange?.(e.currentTarget.value)}
-          class={`w-full bg-transparent text-fg font-mono text-[12px] h-[30px] ${controlBorder(props.bare)} appearance-none pr-7 cursor-pointer outline-none transition-colors duration-fast ease-remstow ${props.class ?? ""}`}
+          /* Painted, not transparent. `appearance-none` suppresses the native
+             control's chrome but a transparent background still lets the
+             platform's own fill show through, which is what made these read as
+             raw OS widgets. `bg-surface` matches the drawer they sit in, so a
+             bare control still looks flush. */
+          class={`w-full bg-surface text-fg font-mono text-[12px] h-[30px] ${controlBorder(props.bare)} appearance-none pr-7 cursor-pointer outline-none transition-colors duration-fast ease-remstow ${props.class ?? ""}`}
           data-testid={props["data-testid"]}
         >
           <For each={props.options}>

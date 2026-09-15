@@ -42,6 +42,21 @@ body {
   max-width: var(--reading-width);
 }
 
+/*
+ * Dropdown lists. `color-scheme` on the theme is what actually makes the
+ * platform draw these in the right mode; these rules are for the engines that
+ * also honour option styling, so the list matches the app rather than merely
+ * being the right brightness.
+ */
+select {
+  color-scheme: inherit;
+}
+
+option {
+  background-color: var(--color-surface-raised);
+  color: var(--color-text);
+}
+
 ::selection {
   background: var(--color-accent);
   color: var(--color-bg);

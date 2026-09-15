@@ -84,6 +84,15 @@
   --peel-spine: rgba(16, 23, 30, 0.14);
   --peel-spine-hover: rgba(16, 23, 30, 0.3);
 
+  /*
+     Tell the platform which mode it is drawing in. A `<select>` can be styled
+     down to its last pixel and the list it opens is still painted by the OS:
+     that popup is not in the document, so no CSS reaches it. This is the one
+     lever that does, and without it the dropdowns opened as bright native
+     lists over a dark app.
+  */
+  color-scheme: light;
+
   /* ── Ink washes ───────────────────────────────────────────────
      The foreground colour at a given opacity, for hover fills, row
      highlights, meter tracks and mark decorations. Components used to write
