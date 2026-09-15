@@ -28,10 +28,13 @@ enum Entry {
         value: Value,
         lines: Vec<String>,
     },
-    /// `key:` followed by indented `- item` lines.
+    /// A list, written either as `key:` plus indented `- item` lines or as a
+    /// single-line flow sequence `key: [a, b]`. `flow` records which, so a key
+    /// that is rewritten comes back in the style the file already used.
     List {
         key: String,
         values: Vec<Value>,
+        flow: bool,
         lines: Vec<String>,
     },
     /// Comments, blank lines, nested maps, block scalars. Kept, not parsed.
@@ -78,6 +81,22 @@ impl Frontmatter {
             let line = lines[i];
             if let Some((key, rest)) = split_key(line) {
                 if !rest.trim().is_empty() {
+                    // `key: [a, b]` is a list, not a string that happens to
+                    // start with a bracket. Imported vaults write tags this
+                    // way, and reading it as a scalar kept the brackets inside
+                    // the value -- which failed "tags must be a list", and split
+                    // on commas into `["[a", "b]"]` once the rail round-tripped
+                    // it through a text input.
+                    if let Some(values) = parse_flow_sequence(rest) {
+                        entries.push(Entry::List {
+                            key,
+                            values,
+                            flow: true,
+                            lines: vec![line.to_string()],
+                        });
+                        i += 1;
+                        continue;
+                    }
                     entries.push(Entry::Scalar {
                         key,
                         value: parse_scalar(rest),
@@ -116,6 +135,7 @@ impl Frontmatter {
                     entries.push(Entry::List {
                         key,
                         values: items,
+                        flow: false,
                         lines: block,
                     });
                 } else if block.len() == 1 {
@@ -172,10 +192,15 @@ impl Frontmatter {
     }
 
     /// Set a key, in place when it already exists so ordering is untouched.
+    ///
+    /// A list that was written as a flow sequence is rewritten as one. Changing
+    /// one tag must not also restyle the line.
     pub fn set(&mut self, key: &str, value: Value) {
-        let entry = render_entry(key, &value);
-        match self.entries.iter().position(|e| e.key() == Some(key)) {
-            Some(at) => self.entries[at] = entry,
+        let at = self.entries.iter().position(|e| e.key() == Some(key));
+        let flow = at.is_some_and(|i| matches!(self.entries[i], Entry::List { flow: true, .. }));
+        let entry = render_entry_styled(key, &value, flow);
+        match at {
+            Some(i) => self.entries[i] = entry,
             None => self.entries.push(entry),
         }
         self.present = true;
@@ -250,6 +275,73 @@ fn split_key(line: &str) -> Option<(String, &str)> {
 
 fn is_indented(line: &str) -> bool {
     line.starts_with(' ') || line.starts_with('\t') || line.trim().is_empty()
+}
+
+/// Parse a YAML flow sequence -- `[a, b, c]` -- into its items.
+///
+/// Returns `None` for anything that is not unambiguously a flat flow sequence,
+/// which is the important half. A wikilink is written `[[Some Note]]`: it opens
+/// and closes with a bracket, so a naive check would read one as a one-item
+/// list and destroy it. Any nested `[` or `{` bails out, leaving the value a
+/// string exactly as before.
+///
+/// Quoted items are respected, so `["a, b", c]` is two items and not three.
+fn parse_flow_sequence(raw: &str) -> Option<Vec<Value>> {
+    let text = raw.trim();
+    if !(text.starts_with('[') && text.ends_with(']')) || text.len() < 2 {
+        return None;
+    }
+    let inner = &text[1..text.len() - 1];
+    if inner.trim().is_empty() {
+        return Some(Vec::new());
+    }
+
+    let mut items: Vec<Value> = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = inner.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                current.push(c);
+                if c == '\\' && q == '"' {
+                    // Keep the escaped character with its backslash; strip_quotes
+                    // unescapes when the item is parsed.
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '"' | '\'' => {
+                    quote = Some(c);
+                    current.push(c);
+                }
+                // Nested structure: not a flat sequence, so refuse the whole
+                // thing rather than guess. This is what protects wikilinks.
+                '[' | '{' => return None,
+                ']' | '}' => return None,
+                ',' => {
+                    items.push(parse_scalar(&current));
+                    current.clear();
+                }
+                _ => current.push(c),
+            },
+        }
+    }
+    // An unterminated quote means the line is not a sequence we understand.
+    if quote.is_some() {
+        return None;
+    }
+    // `[a, b,]` is legal and has two items, so a trailing empty segment is
+    // dropped rather than becoming a null.
+    if !current.trim().is_empty() {
+        items.push(parse_scalar(&current));
+    }
+    Some(items)
 }
 
 /// Read a scalar the way frontmatter is actually written. Anything ambiguous
@@ -342,16 +434,30 @@ fn needs_quotes(s: &str) -> bool {
         || s.parse::<f64>().is_ok()
 }
 
-fn render_entry(key: &str, value: &Value) -> Entry {
+/// Build the lines for a key, in `flow` style when the file already used it.
+///
+/// Style is carried rather than chosen. Rewriting `tags: [a, b]` as an indented
+/// block list changes a line the user did not ask to have changed, in a file
+/// they also open elsewhere -- the exact reformatting this module exists to
+/// avoid. A key that was flow stays flow; a key that was a block stays a block;
+/// a brand new key gets a block, which is what the rest of the app writes.
+fn render_entry_styled(key: &str, value: &Value, flow: bool) -> Entry {
     match value {
         Value::Array(items) => {
-            let mut lines = vec![format!("{key}:")];
-            for item in items {
-                lines.push(format!("  - {}", render_scalar(item)));
-            }
+            let lines = if flow {
+                let rendered: Vec<String> = items.iter().map(render_scalar).collect();
+                vec![format!("{key}: [{}]", rendered.join(", "))]
+            } else {
+                let mut lines = vec![format!("{key}:")];
+                for item in items {
+                    lines.push(format!("  - {}", render_scalar(item)));
+                }
+                lines
+            };
             Entry::List {
                 key: key.to_string(),
                 values: items.clone(),
+                flow,
                 lines,
             }
         }
@@ -569,5 +675,102 @@ mod tests {
         let (mut fm, body) = split_document("---\ntype: capture\n---\nBody\n");
         fm.remove("type");
         assert_eq!(join_document(&fm, &body), "---\n---\nBody\n");
+    }
+
+    // ── flow sequences ───────────────────────────────────────────────────────
+    //
+    // Vaults imported from other tools write tags inline. Reading that as a
+    // scalar kept the brackets inside the value, so validation said "tags must
+    // be a list" and the rail, round-tripping the string through a text input,
+    // split it on commas into `["[decision", "architecture", "mcp]"]`.
+
+    #[test]
+    fn a_flow_sequence_is_a_list_not_a_bracketed_string() {
+        let (fm, _) = split_document("---\ntags: [decision, architecture, mcp]\n---\nBody\n");
+        assert_eq!(
+            fm.get("tags"),
+            Some(json!(["decision", "architecture", "mcp"]))
+        );
+    }
+
+    #[test]
+    fn an_untouched_flow_sequence_is_returned_byte_for_byte() {
+        let source = "---\ntags: [a, b]\n---\nBody\n";
+        let (fm, body) = split_document(source);
+        assert_eq!(join_document(&fm, &body), source);
+    }
+
+    #[test]
+    fn rewriting_a_flow_list_keeps_it_inline() {
+        // Restyling someone's line into a block list is the reformatting this
+        // module exists to prevent.
+        let (mut fm, body) = split_document("---\ntags: [a, b]\n---\nBody\n");
+        fm.set("tags", json!(["a", "b", "c"]));
+        assert_eq!(
+            join_document(&fm, &body),
+            "---\ntags: [a, b, c]\n---\nBody\n"
+        );
+    }
+
+    #[test]
+    fn rewriting_a_block_list_keeps_it_blocked() {
+        let (mut fm, body) = split_document("---\ntags:\n  - a\n  - b\n---\nBody\n");
+        fm.set("tags", json!(["a", "b", "c"]));
+        assert_eq!(
+            join_document(&fm, &body),
+            "---\ntags:\n  - a\n  - b\n  - c\n---\nBody\n"
+        );
+    }
+
+    #[test]
+    fn an_empty_flow_sequence_is_an_empty_list() {
+        let (fm, _) = split_document("---\ntags: []\n---\nBody\n");
+        assert_eq!(fm.get("tags"), Some(json!([])));
+    }
+
+    #[test]
+    fn a_quoted_item_may_contain_a_comma() {
+        let (fm, _) = split_document("---\ntags: [\"a, b\", c]\n---\nBody\n");
+        assert_eq!(fm.get("tags"), Some(json!(["a, b", "c"])));
+    }
+
+    #[test]
+    fn a_trailing_comma_does_not_add_an_empty_item() {
+        let (fm, _) = split_document("---\ntags: [a, b,]\n---\nBody\n");
+        assert_eq!(fm.get("tags"), Some(json!(["a", "b"])));
+    }
+
+    /// The hazard the nested-bracket bail exists for. A wikilink opens and
+    /// closes with a bracket, so reading one as a flow sequence would turn a
+    /// reference into a one-item list and destroy the link.
+    #[test]
+    fn an_unquoted_wikilink_is_not_a_list() {
+        let (fm, body) = split_document("---\nup: [[Some Note]]\n---\nBody\n");
+        assert_eq!(fm.get("up"), Some(json!("[[Some Note]]")));
+        assert_eq!(
+            join_document(&fm, &body),
+            "---\nup: [[Some Note]]\n---\nBody\n"
+        );
+    }
+
+    #[test]
+    fn a_nested_sequence_stays_a_string() {
+        let (fm, _) = split_document("---\nmatrix: [[1, 2], [3, 4]]\n---\nBody\n");
+        assert_eq!(fm.get("matrix"), Some(json!("[[1, 2], [3, 4]]")));
+    }
+
+    #[test]
+    fn a_bracket_that_never_closes_stays_a_string() {
+        let (fm, _) = split_document("---\nnote: [unclosed\n---\nBody\n");
+        assert_eq!(fm.get("note"), Some(json!("[unclosed")));
+    }
+
+    /// A bare scalar is still a scalar. Coercing `tags: one` to a list belongs
+    /// to the schema layer, which knows the field is a list; the parser only
+    /// reports what the YAML says.
+    #[test]
+    fn a_bare_scalar_is_not_promoted_to_a_list() {
+        let (fm, _) = split_document("---\ntags: one\n---\nBody\n");
+        assert_eq!(fm.get("tags"), Some(json!("one")));
     }
 }

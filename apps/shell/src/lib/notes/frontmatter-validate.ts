@@ -44,7 +44,15 @@ export type SchemaSeverity = "hard" | "soft";
  */
 export type NormaliseAction =
   | { readonly action: "shelve_legacy"; readonly key: string }
-  | { readonly action: "clear"; readonly key: string };
+  | { readonly action: "clear"; readonly key: string }
+  /**
+   * Turn a scalar into a one-or-more item list. A vault written elsewhere may
+   * carry `tags: one` or `tags: one, two`, which YAML reads as a plain string
+   * -- correctly, since neither is a sequence. The field wants a list, and the
+   * user's intent is not in doubt, so this is offered as a fix rather than
+   * reported as a type error the reader has to retype by hand.
+   */
+  | { readonly action: "to_list"; readonly key: string };
 
 export type SchemaIssue = {
   readonly key: string;
@@ -90,9 +98,16 @@ function checkFieldType(
         ? null
         : { kind: "wrong_type", message: `${field.label} must be true or false` };
     case "tags":
-      return Array.isArray(value)
-        ? null
-        : { kind: "wrong_type", message: `${field.label} must be a list` };
+      if (Array.isArray(value)) return null;
+      return {
+        kind: "wrong_type",
+        message: `${field.label} must be a list`,
+        // Only a string can be turned into one sensibly; a number or boolean
+        // in a tags field is a mistake worth showing rather than papering over.
+        ...(typeof value === "string" && value.trim().length > 0
+          ? { normalise: { action: "to_list" as const, key: field.key } }
+          : {}),
+      };
     case "enum":
       return !field.options || field.options.includes(String(value))
         ? null

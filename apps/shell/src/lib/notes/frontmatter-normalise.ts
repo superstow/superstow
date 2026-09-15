@@ -11,6 +11,9 @@ import { LEGACY_KEY, readLegacy } from "@/lib/notes/schemas";
  *  - `shelve_legacy` — move an unknown field's value into the reserved `_legacy`
  *                      object (JSON-stringified, the same carry-over the
  *                      type-change flow uses) rather than dropping it.
+ *  - `to_list`       — split a scalar into the list its field expects. A vault
+ *                      written elsewhere may carry `tags: one, two`, which is a
+ *                      plain string as far as YAML is concerned.
  *
  * Issues without a `normalise` descriptor (missing required, wrong type, unknown
  * type) are left untouched — they need a human. Pure: returns a fresh object.
@@ -34,6 +37,18 @@ export function applyNormalise(
     if (!n) continue;
     if (n.action === "clear") {
       delete result[n.key];
+    } else if (n.action === "to_list") {
+      const value = result[n.key];
+      if (typeof value === "string") {
+        const items = value
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0);
+        // A string of nothing but separators leaves the key cleared rather
+        // than holding an empty list that says less than absence does.
+        if (items.length > 0) result[n.key] = items;
+        else delete result[n.key];
+      }
     } else if (n.action === "shelve_legacy") {
       const value = result[n.key];
       if (value !== undefined) {

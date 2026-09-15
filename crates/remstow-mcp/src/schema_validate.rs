@@ -102,8 +102,18 @@ pub enum Severity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Normalise {
-    ShelveLegacy { key: String },
-    Clear { key: String },
+    ShelveLegacy {
+        key: String,
+    },
+    Clear {
+        key: String,
+    },
+    /// Turn a scalar into the list its field expects. A vault written
+    /// elsewhere may carry `tags: one` or `tags: one, two`, which YAML reads
+    /// as a plain string -- correctly, since neither is a sequence.
+    ToList {
+        key: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -267,10 +277,17 @@ fn check_field_type(field: &Field, v: &Value) -> Option<(IssueKind, String, Opti
             if v.is_array() {
                 None
             } else {
+                // Only a string can be turned into a list sensibly; a number or
+                // boolean in a tags field is a mistake worth showing rather
+                // than papering over. Mirrors the frontend validator, which the
+                // shared fixture corpus holds this one byte-compatible with.
+                let fixable = v.as_str().is_some_and(|t| !t.trim().is_empty());
                 Some((
                     IssueKind::WrongType,
                     format!("{} must be a list", field.label),
-                    None,
+                    fixable.then(|| Normalise::ToList {
+                        key: field.key.clone(),
+                    }),
                 ))
             }
         }

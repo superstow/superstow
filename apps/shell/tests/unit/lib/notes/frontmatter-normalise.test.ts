@@ -59,3 +59,58 @@ describe("applyNormalise", () => {
     expect(remaining.issues.every((i) => i.normalise === undefined)).toBe(true);
   });
 });
+
+describe("to_list — scalars from vaults written elsewhere", () => {
+  it("splits a comma-separated scalar into a clean list", () => {
+    const out = applyNormalise({ tags: "one, two ,three" }, [
+      {
+        key: "tags",
+        kind: "wrong_type",
+        severity: "hard",
+        message: "tags must be a list",
+        normalise: { action: "to_list", key: "tags" },
+      },
+    ]);
+    expect(out.tags).toEqual(["one", "two", "three"]);
+  });
+
+  it("makes a single scalar a one-item list", () => {
+    const out = applyNormalise({ tags: "one" }, [
+      {
+        key: "tags",
+        kind: "wrong_type",
+        severity: "hard",
+        message: "tags must be a list",
+        normalise: { action: "to_list", key: "tags" },
+      },
+    ]);
+    expect(out.tags).toEqual(["one"]);
+  });
+
+  it("clears a value that is nothing but separators", () => {
+    // An empty list says less than the key being absent.
+    const out = applyNormalise({ tags: " , , " }, [
+      {
+        key: "tags",
+        kind: "wrong_type",
+        severity: "hard",
+        message: "tags must be a list",
+        normalise: { action: "to_list", key: "tags" },
+      },
+    ]);
+    expect(out.tags).toBeUndefined();
+  });
+
+  it("leaves a non-string alone", () => {
+    const out = applyNormalise({ tags: 7 }, [
+      {
+        key: "tags",
+        kind: "wrong_type",
+        severity: "hard",
+        message: "tags must be a list",
+        normalise: { action: "to_list", key: "tags" },
+      },
+    ]);
+    expect(out.tags).toBe(7);
+  });
+});
