@@ -154,7 +154,7 @@ export function SideBySide(props: Props) {
           role="dialog"
           aria-modal="true"
           aria-label="Resolve overlap side by side"
-          class="relative w-full max-w-[920px] my-auto bg-bg border border-hairline-1 rounded-lg shadow-modal overflow-hidden"
+          class="relative w-full max-w-[920px] my-auto bg-surface-raised border border-hairline-1 rounded-lg shadow-modal overflow-hidden"
         >
           {/* Top bar */}
           <div class="flex items-center gap-3 px-4 py-2.5 bg-accent-soft-2 border-b border-hairline-2">
@@ -180,7 +180,7 @@ export function SideBySide(props: Props) {
           {/* Two columns */}
           <div class="grid grid-cols-2 max-h-[58vh] overflow-y-auto">
             <div class="p-5 min-w-0">
-              <p class="font-mono text-[11px] uppercase tracking-wider text-accent-text mb-2">
+              <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
                 Proposed
               </p>
               <p class="font-mono text-[10.5px] text-fg-tertiary mb-3">

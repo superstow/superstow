@@ -86,7 +86,7 @@ function OverlapDetail(props: {
               <Show when={props.onOpenSideBySide}>
                 <button
                   type="button"
-                  class="font-sans text-accent-text hover:underline cursor-pointer bg-transparent border-none p-0 focus-ring rounded-sm"
+                  class="font-sans text-accent hover:underline cursor-pointer bg-transparent border-none p-0 focus-ring rounded-sm"
                   onClick={() => props.onOpenSideBySide?.(note)}
                 >
                   Open side by side

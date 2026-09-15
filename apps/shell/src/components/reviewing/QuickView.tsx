@@ -121,7 +121,7 @@ export function QuickView(props: Props) {
           role="dialog"
           aria-modal="true"
           aria-label="Proposal quick view"
-          class="relative w-full max-w-[760px] my-auto bg-bg border border-hairline-1 rounded-lg shadow-modal overflow-hidden"
+          class="relative w-full max-w-[760px] my-auto bg-surface-raised border border-hairline-1 rounded-lg shadow-modal overflow-hidden"
         >
           {/* Top bar */}
           <div class="flex items-center gap-3 px-4 py-2.5 bg-accent-soft-2 border-b border-hairline-2">

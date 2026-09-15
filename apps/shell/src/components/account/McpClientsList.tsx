@@ -205,7 +205,7 @@ function PairingLimits(props: { pairing: McpPairing; onSaved: () => void }) {
           onClick={() => setEditing(true)}
         >
           {props.pairing.rate_limit_per_minute}/min · {props.pairing.auto_accept_hourly_cap}/hr
-          auto-accept · <span class="text-accent-text">edit limits</span>
+          auto-accept · <span class="text-accent">edit limits</span>
         </button>
       }
     >

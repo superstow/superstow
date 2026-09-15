@@ -314,7 +314,7 @@ function PreviewState(props: {
                 <span
                   class="font-mono text-[10.5px] px-1.5 py-0.5 rounded-sm"
                   classList={{
-                    "bg-accent-soft text-accent-text": note.type !== "imported",
+                    "bg-accent-soft text-accent": note.type !== "imported",
                     "border border-dashed border-hairline-1 text-fg-tertiary":
                       note.type === "imported",
                   }}
