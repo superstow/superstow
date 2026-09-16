@@ -54,6 +54,11 @@ pub struct ProposalWire {
     pub auto_accepted: bool,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub note_type: Option<String>,
+    /// Where the agent proposed to file the note. The reviewer cannot decide
+    /// whether to accept without seeing this, and could not change it: the
+    /// only moves were accept-where-it-landed or reject and ask again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frontmatter: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,6 +84,7 @@ impl From<&ProposalRow> for ProposalWire {
             resolution_reason_ciphertext: row.resolution_reason_ciphertext.clone(),
             auto_accepted: row.auto_accepted,
             note_type: row.note_type.clone(),
+            path: row.path.clone(),
             frontmatter: row
                 .frontmatter_json
                 .as_deref()
@@ -133,6 +139,11 @@ pub struct AcceptInput {
     /// the target note and is not the proposal's to change.
     #[serde(default)]
     pub note_type: Option<String>,
+    /// The destination as the reviewer left it. Absent means "no opinion", so
+    /// the proposal's own path stands. Ignored for an edit, which lands
+    /// wherever its target note already lives.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 /// The single source of truth for the proposal-status wire string. Used both
@@ -369,12 +380,18 @@ pub async fn accept_proposal(
     // not be renamed to its title and dropped at the top level. `write_new_note_file`
     // creates the intervening folders and re-validates the path, so a proposed
     // path is safe to pass straight through.
-    let desired = row
-        .path
-        .as_deref()
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(str::to_string)
+    // Where the note lands, most specific first: the reviewer's retarget, then
+    // the destination the agent proposed, then its title, then Untitled at the
+    // root. `write_new_note_file` creates the intervening folders and
+    // re-validates, so any of these is safe to pass straight through.
+    let trimmed = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+    };
+    let desired = trimmed(input.path.as_deref())
+        .or_else(|| trimmed(row.path.as_deref()))
         .or_else(|| {
             frontmatter
                 .as_ref()
@@ -921,6 +938,7 @@ mod tests {
             &account,
             &pid,
             AcceptInput {
+                path: None,
                 body: "the reviewed body".into(),
                 frontmatter: None,
                 note_type: None,
@@ -973,6 +991,7 @@ mod tests {
             &account,
             &pid,
             AcceptInput {
+                path: None,
                 body: "the reviewed body".into(),
                 frontmatter: None,
                 note_type: None,
@@ -1020,6 +1039,7 @@ mod tests {
             &account,
             &pid,
             AcceptInput {
+                path: None,
                 body: "body".into(),
                 frontmatter: None,
                 note_type: None,
@@ -1064,6 +1084,7 @@ mod tests {
             &account,
             &pid,
             AcceptInput {
+                path: None,
                 body: "body".into(),
                 frontmatter: None,
                 note_type: None,
@@ -1108,6 +1129,7 @@ mod tests {
             &account,
             &pid,
             AcceptInput {
+                path: None,
                 body: "body".into(),
                 frontmatter: None,
                 note_type: None,
@@ -1138,6 +1160,7 @@ mod tests {
             &account,
             &pid,
             AcceptInput {
+                path: None,
                 body: "what the human decided".into(),
                 frontmatter: None,
                 note_type: None,
@@ -1178,6 +1201,7 @@ mod tests {
             &account,
             &pid,
             AcceptInput {
+                path: None,
                 body: "the reviewed body".into(),
                 frontmatter: Some(serde_json::json!({"title": "human title", "tags": ["human"]})),
                 note_type: None,
@@ -1339,6 +1363,7 @@ mod tests {
             &account,
             &pid,
             AcceptInput {
+                path: None,
                 body: "after the edit".into(),
                 frontmatter: Some(serde_json::json!({"tags": ["reviewed"]})),
                 note_type: None,
@@ -1409,6 +1434,7 @@ mod tests {
             &account,
             &pid,
             AcceptInput {
+                path: None,
                 body: "after".into(),
                 frontmatter: None,
                 note_type: None,

@@ -469,6 +469,72 @@ describe("ReviewEditorPanel — schema actions", () => {
     expect(created?.type).toBe("reference");
   });
 
+  /* ── destination ──────────────────────────────────────────────────────────
+   *
+   * A proposal did not render where it would land, so the reviewer judged an
+   * accept without the one fact that decides it, and could not change it: the
+   * moves were accept-where-it-landed or reject and ask the agent again.
+   */
+
+  it("shows the proposed destination, and lets the reviewer change it", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: "captures/wrong-folder" });
+
+    renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+
+    const dest = (await screen.findByTestId("review-field-path")) as HTMLInputElement;
+    expect(dest.value).toBe("captures/wrong-folder");
+    expect(dest.readOnly).toBe(false);
+  });
+
+  it("accept files the note where the reviewer retargeted it", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: "captures/wrong-folder" });
+
+    renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByTestId("edit-frontmatter"));
+    const dest = await screen.findByTestId("review-field-path");
+    fireEvent.input(dest, { target: { value: "decisions/right-folder" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+
+    const notes = await transport.notes.list();
+    const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
+    // Retargeting on screen and then filing it where the agent said would make
+    // the field a lie.
+    expect(created?.path).toBe("decisions/right-folder");
+  });
+
+  it("an untouched accept still files it exactly where the proposal said", async () => {
+    await unlockForTest();
+    const p = store.proposals.get("prop-002");
+    if (!p) throw new Error("seed proposal prop-002 is missing");
+    store.proposals.set("prop-002", { ...p, path: "captures/as-proposed" });
+
+    renderAtInShell("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+
+    const notes = await transport.notes.list();
+    const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
+    expect(created?.path).toBe("captures/as-proposed");
+  });
+
   it("shows the accept button as blocked before it is clicked", async () => {
     await unlockForTest();
     await transport.drafts.save({

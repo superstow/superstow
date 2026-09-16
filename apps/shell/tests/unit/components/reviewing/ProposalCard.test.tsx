@@ -142,4 +142,37 @@ describe("ProposalCard", () => {
     render(() => <ProposalCard item={item} mode="readonly" onUndo={() => {}} />);
     expect(screen.queryByRole("button", { name: /undo/i })).toBeNull();
   });
+
+  it("shows a new note's destination, so the queue can be triaged", () => {
+    // Two proposals with the same title are the same card until you can see
+    // which folder each is aimed at.
+    render(() => (
+      <ProposalCard
+        item={makeItem({
+          badge: "new",
+          proposal: makeProposal({ target_note_id: null, path: "captures/inbox-item" }),
+        })}
+      />
+    ));
+    expect(screen.getByTestId("proposal-destination")).toHaveTextContent("captures/inbox-item");
+  });
+
+  it("says vault root when a new note names no destination", () => {
+    render(() => (
+      <ProposalCard
+        item={makeItem({ badge: "new", proposal: makeProposal({ target_note_id: null }) })}
+      />
+    ));
+    // Blank would read as "unknown"; the root IS where it lands.
+    expect(screen.getByTestId("proposal-destination")).toHaveTextContent("vault root");
+  });
+
+  it("shows no destination on an edit, which lands wherever its target lives", () => {
+    render(() => (
+      <ProposalCard
+        item={makeItem({ badge: "edit", proposal: makeProposal({ target_note_id: "note-001" }) })}
+      />
+    ));
+    expect(screen.queryByTestId("proposal-destination")).toBeNull();
+  });
 });

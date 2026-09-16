@@ -116,6 +116,16 @@ export function ProposalCard(props: Props) {
           <span>target</span>
           <span class="text-fg-secondary truncate">{props.item.proposal.target_note_id}</span>
         </Show>
+        {/* Where a new note would land. Triaging from the queue meant deciding
+            without it: two proposals with the same title are the same card
+            until you can see which folder each is aimed at. */}
+        <Show when={props.item.proposal.target_note_id === null}>
+          <span aria-hidden="true">·</span>
+          <span>to</span>
+          <span class="text-fg-secondary truncate" data-testid="proposal-destination">
+            {props.item.proposal.path ?? "vault root"}
+          </span>
+        </Show>
         <SchemaIssuesChip schema={props.item.schema} />
       </div>
 

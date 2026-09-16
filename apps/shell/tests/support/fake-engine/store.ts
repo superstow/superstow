@@ -43,7 +43,8 @@ export type FakeProposal = {
   type?: string;
   /**
    * The destination the agent proposed, for a new-note proposal. Accept files
-   * the note here; absent means it falls back to naming the note itself.
+   * the note here; absent means it falls back to naming the note itself. The
+   * reviewer can override it at accept time.
    */
   path?: string | null;
   frontmatter?: import("@/lib/api/types").Frontmatter;

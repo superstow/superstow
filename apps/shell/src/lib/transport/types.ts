@@ -133,10 +133,14 @@ export interface ProposalsGateway {
    *
    *  `opts.type` carries a retype done in the review rail, for a proposal that
    *  arrived with a type no schema knows. Omitted, the proposal's own type
-   *  stands. Ignored for an edit, whose type belongs to the target note. */
+   *  stands. Ignored for an edit, whose type belongs to the target note.
+   *
+   *  `opts.path` carries a retarget: the agent proposed a folder and the
+   *  reviewer moved it before accepting. Omitted, the proposal's own path
+   *  stands. Also ignored for an edit. */
   accept(
     item: DecryptedProposal,
-    opts?: { frontmatter?: Record<string, unknown>; type?: string },
+    opts?: { frontmatter?: Record<string, unknown>; type?: string; path?: string },
   ): Promise<string>;
 }
 

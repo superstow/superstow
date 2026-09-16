@@ -100,6 +100,7 @@ function proposalWire(proposal: FakeProposal): import("@/lib/api/types").Proposa
     resolution_reason_ciphertext: proposal.resolution_reason_ciphertext,
     auto_accepted: proposal.auto_accepted,
     ...(proposal.type !== undefined ? { type: proposal.type } : {}),
+    ...(proposal.path ? { path: proposal.path } : {}),
     ...(proposal.frontmatter !== undefined ? { frontmatter: proposal.frontmatter } : {}),
     ...(proposal.hints !== undefined ? { hints: proposal.hints } : {}),
   };
@@ -405,6 +406,7 @@ const proposalHandlers = {
       body?: string;
       frontmatter?: Record<string, unknown>;
       noteType?: string;
+      path?: string;
     };
     const body = String(input.body ?? proposal.body);
     // The reviewer's frontmatter, when a rail-bearing surface sent it; new
@@ -434,7 +436,9 @@ const proposalHandlers = {
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-|-$/g, "");
-      const proposedPath = proposal.path?.trim();
+      // Most specific first, matching the real accept: the reviewer's
+      // retarget, then what the agent proposed.
+      const proposedPath = input.path?.trim() || proposal.path?.trim();
       noteId = mintId("note");
       const now = nowIso();
       const note: FakeNote = {

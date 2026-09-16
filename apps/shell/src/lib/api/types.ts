@@ -317,6 +317,12 @@ export type Proposal = {
    * from its target). Absent on older rows. Drives schema validation + accept.
    */
   readonly type?: string;
+  /**
+   * Where the agent proposed to file the note. Absent on an edit (its target
+   * decides) and on rows minted before the column existed. The reviewer needs
+   * this to judge an accept at all, and can change it before accepting.
+   */
+  readonly path?: string;
   /** The agent's proposed frontmatter. Absent when none was supplied. */
   readonly frontmatter?: Frontmatter;
   /**

@@ -270,6 +270,10 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   const [noteType, setNoteType] = createSignal<string | null>(
     props.loaded.item.proposal.type ?? null,
   );
+  // Where the note would land. Seeded from the proposal and editable: a
+  // correct note in the wrong folder is still wrong, and the only moves were
+  // accept-where-it-landed or reject and ask the agent again.
+  const [notePath, setNotePath] = createSignal<string>(props.loaded.item.proposal.path ?? "");
   // Set once the user has acknowledged unresolved hard schema issues, so a
   // second Accept click goes through. Reset whenever the frontmatter changes.
   const [confirmHard, setConfirmHard] = createSignal(false);
@@ -482,6 +486,11 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             ...(noteType() && noteType() !== props.loaded.item.proposal.type
               ? { type: noteType() as string }
               : {}),
+            // Sent only when the reviewer actually retargeted, so an untouched
+            // accept still files it exactly where the proposal said.
+            ...(notePath().trim() !== (props.loaded.item.proposal.path ?? "")
+              ? { path: notePath().trim() }
+              : {}),
           });
         };
     void resolveWith(action).catch((err) => {
@@ -656,8 +665,19 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
                 <ReviewFrontmatterRail
                   type={type()}
                   frontmatter={frontmatter()}
+                  path={notePath() === "" ? null : notePath()}
                   issues={schema()?.issues ?? []}
                   onChange={onReviewMetaChange}
+                  /* Only a new note has a destination of its own; an edit
+                     lands wherever its target already lives. */
+                  onPathChange={
+                    props.loaded.item.proposal.target_note_id === null
+                      ? (next) => {
+                          setNotePath(next);
+                          scheduleSave();
+                        }
+                      : undefined
+                  }
                   onClose={() => ui?.setInfoOpen(false)}
                 />
               )}

@@ -121,6 +121,7 @@ async fn the_review_loop_runs_end_to_end_on_a_freshly_created_local_vault() {
         &account,
         &proposal_id,
         AcceptInput {
+            path: None,
             frontmatter: None,
             note_type: None,
             body: "what the human decided".into(),

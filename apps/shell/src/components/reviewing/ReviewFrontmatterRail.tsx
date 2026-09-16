@@ -4,7 +4,7 @@ import {
   type FieldRowIssue,
   SchemaFieldRow,
 } from "@/components/notes/frontmatter-fields";
-import { FormRow, FormSelect } from "@/components/primitives/FormRow";
+import { FormInput, FormRow, FormSelect } from "@/components/primitives/FormRow";
 import { RightPane } from "@/components/primitives/RightPane";
 import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
 import type { SchemaIssue } from "@/lib/notes/frontmatter-validate";
@@ -29,8 +29,12 @@ import { applyTypeChange, type FrontmatterField } from "@/lib/notes/schemas";
 export function ReviewFrontmatterRail(props: {
   type: string;
   frontmatter: Frontmatter;
+  /** Where the note would land. `null` for an edit, whose target decides. */
+  path: string | null;
   issues: ReadonlyArray<SchemaIssue>;
   onChange: (next: { type: string; frontmatter: Frontmatter }) => void;
+  /** Retarget before accepting. Absent for an edit. */
+  onPathChange?: (next: string) => void;
   onClose: () => void;
 }) {
   const types = createTypeRegistry();
@@ -76,6 +80,24 @@ export function ReviewFrontmatterRail(props: {
 
   return (
     <RightPane label="Frontmatter" onCollapse={props.onClose}>
+      {/* Where it lands, shown before the schema fields because it is the
+          first thing a reviewer has to judge: a correct note in the wrong
+          folder is still wrong. Editable, because the alternative was
+          accept-where-it-landed or reject and ask the agent again. */}
+      <Show when={props.onPathChange}>
+        {(onPathChange) => (
+          <FormRow label="destination">
+            <FormInput
+              bare
+              mono
+              value={props.path ?? ""}
+              placeholder="Untitled at the vault root"
+              onInput={(e) => onPathChange()(e.currentTarget.value)}
+              data-testid="review-field-path"
+            />
+          </FormRow>
+        )}
+      </Show>
       <FormRow label="type" required>
         <FormSelect
           bare
