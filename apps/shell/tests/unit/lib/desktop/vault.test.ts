@@ -92,7 +92,12 @@ describe("keychain unlock", () => {
     invoke.mockImplementation((command: string) =>
       command === "try_keychain_unlock"
         ? Promise.resolve("automatic")
-        : Promise.resolve({ hasAccount: true, isUnlocked: true, accountId: "ACRN-KC" }),
+        : Promise.resolve({
+            hasAccount: true,
+            isUnlocked: true,
+            accountId: "ACRN-KC",
+            hasPassphrase: false,
+          }),
     );
 
     expect(await tryKeychainUnlock()).toBe("automatic");
@@ -113,17 +118,27 @@ describe("keychain unlock", () => {
 
 describe("restoring after a reload", () => {
   it("adopts an open vault", () => {
-    expect(restoreSession({ hasAccount: true, isUnlocked: true, accountId: "ACRN-RELOAD" })).toBe(
-      true,
-    );
+    expect(
+      restoreSession({
+        hasAccount: true,
+        isUnlocked: true,
+        accountId: "ACRN-RELOAD",
+        hasPassphrase: false,
+      }),
+    ).toBe(true);
     expect(sessionStore.accountId()).toBe("ACRN-RELOAD");
     expect(isUnlockedNow()).toBe(true);
   });
 
   it("does not adopt a closed one", () => {
-    expect(restoreSession({ hasAccount: true, isUnlocked: false, accountId: "ACRN-RELOAD" })).toBe(
-      false,
-    );
+    expect(
+      restoreSession({
+        hasAccount: true,
+        isUnlocked: false,
+        accountId: "ACRN-RELOAD",
+        hasPassphrase: false,
+      }),
+    ).toBe(false);
     expect(sessionStore.getStatus()).toBe("anonymous");
     expect(isUnlockedNow()).toBe(false);
   });

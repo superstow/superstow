@@ -40,9 +40,12 @@ console.log(`\nvault: ${VAULT}\n`);
 /* ── the frictionless first run ─────────────────────────────────────────── */
 console.log("first run");
 
-const boot = await invoke<{ hasAccount: boolean; isUnlocked: boolean; accountId: string | null }>(
-  "vault_status",
-);
+const boot = await invoke<{
+  hasAccount: boolean;
+  isUnlocked: boolean;
+  accountId: string | null;
+  hasPassphrase: boolean;
+}>("vault_status");
 check("a vault exists after first launch", boot.hasAccount);
 check("it opened without being asked for anything", boot.isUnlocked);
 check("the account id reached the webview", !!boot.accountId, JSON.stringify(boot));
@@ -51,6 +54,31 @@ const passwordFields = await evaluate<number>(
   'document.querySelectorAll("input[type=password]").length',
 );
 check("no passphrase was demanded", passwordFields === 0, `${passwordFields} password fields`);
+
+/* ── locking, on a vault that cannot meaningfully be locked ─────────────── */
+// This run creates a keyring vault, which re-opens on the next click with no
+// secret asked. So there is no lock control to offer and no idle timer to run.
+// Only the real app can show this: the unit suites stub `invoke`, so they
+// cannot see what Rust actually decided for the vault on disk.
+check("the first-run vault has no passphrase door", boot.hasPassphrase === false);
+
+const lockControls = await evaluate<number>(
+  'document.querySelectorAll("[data-testid=lock-vault]").length',
+);
+check(
+  "no lock control is offered on a keyring vault",
+  lockControls === 0,
+  `${lockControls} lock controls`,
+);
+
+const idleRefusal = await invoke<unknown>("set_idle_timeout", { minutes: 15 })
+  .then(() => null)
+  .catch((e: unknown) => e);
+check(
+  "an idle period is refused on a keyring vault",
+  idleRefusal !== null,
+  "setting one was accepted, so the app would interrupt a user it cannot protect",
+);
 
 /* ── the shell ──────────────────────────────────────────────────────────── */
 console.log("\nshell");

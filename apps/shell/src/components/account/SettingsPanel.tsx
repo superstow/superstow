@@ -1,7 +1,10 @@
+import { Show } from "solid-js";
 import { PageHeader } from "@/components/primitives/PageHeader";
+import { vaultHasPassphrase } from "@/lib/desktop/vault";
 import { AccountPanel } from "./AccountPanel";
 import { AppearanceCard } from "./AppearanceCard";
 import { ExportCard } from "./ExportCard";
+import { IdleLockCard } from "./IdleLockCard";
 import { ImportCard } from "./ImportCard";
 import { McpClientsList } from "./McpClientsList";
 import { NotesFolderCard } from "./NotesFolderCard";
@@ -39,6 +42,12 @@ export function SettingsPanel() {
         <div class="flex flex-col gap-6">
           <AppearanceCard />
           <NoteTypesCard />
+          {/* Only for a vault with a passphrase. On a keyring vault the next
+              click re-opens it with no secret asked, so a locking period would
+              be an interruption dressed as a protection. */}
+          <Show when={vaultHasPassphrase()}>
+            <IdleLockCard />
+          </Show>
         </div>
       </section>
 

@@ -136,17 +136,44 @@ fn identity_error(e: identity::IdentityError) -> CommandError {
 
 /// Whether this vault has an account yet, so the frontend can route to sign-up
 /// or unlock without guessing.
+///
+/// `hasPassphrase` is the frontend's half of the locking policy: it decides
+/// whether to offer a lock control at all. The same fact decides whether the
+/// idle timer runs, via [`identity::locking_is_a_barrier`], so the two cannot
+/// disagree about whether this vault is one that can be locked.
 #[tauri::command]
-fn vault_status(state: State<'_, AppState>) -> serde_json::Value {
+async fn vault_status(state: State<'_, AppState>) -> Result<serde_json::Value, CommandError> {
     let stored = identity::stored_account_id(&state.vault_dir);
-    serde_json::json!({
+    let account_id = state.session.account_id().or(stored.clone());
+    let has_passphrase = identity::locking_is_a_barrier(&state.engine, account_id.as_deref()).await;
+    Ok(serde_json::json!({
         "hasAccount": stored.is_some(),
         "isUnlocked": state.keys.is_unlocked(),
         // The session the frontend should adopt after a webview reload. Identity
         // truth lives in Rust, so the frontend restores from here rather than
         // from browser storage.
-        "accountId": state.session.account_id().or(stored),
-    })
+        "accountId": account_id,
+        "hasPassphrase": has_passphrase,
+    }))
+}
+
+/// Start the idle clock for a vault that has just opened, and decide whether it
+/// should run at all.
+///
+/// Called from every path that opens a vault, so the policy is applied once per
+/// open rather than re-derived on every heartbeat. The clock starts from the
+/// moment the vault opened rather than from launch: a slow first unlock would
+/// otherwise be instantly expired.
+async fn start_idle_clock(state: &AppState, account_id: &str) {
+    state.idle.touch(state.elapsed());
+    let timeout = if identity::locking_is_a_barrier(&state.engine, Some(account_id)).await {
+        Some(configured_idle_timeout())
+    } else {
+        // Keyring-only: the next click re-opens it with no secret asked, so an
+        // idle lock would interrupt the user without protecting anything.
+        None
+    };
+    state.idle.set_timeout(timeout);
 }
 
 #[tauri::command]
@@ -160,9 +187,7 @@ async fn signup(state: State<'_, AppState>, passphrase: String) -> Result<String
     )
     .await
     .map_err(identity_error)?;
-    // Start the idle clock from the moment the vault opened, not from launch:
-    // a slow first unlock would otherwise be instantly expired.
-    state.idle.touch(state.elapsed());
+    start_idle_clock(&state, &account_id).await;
     // Notes may have appeared in the directory since the app last looked:
     // written by another editor, pulled in by a sync tool, or simply already
     // there the first time this vault was opened. Reported and not fatal, since
@@ -194,7 +219,7 @@ async fn create_local_vault(state: State<'_, AppState>) -> Result<String, Comman
     .await
     .map_err(identity_error)?;
 
-    state.idle.touch(state.elapsed());
+    start_idle_clock(&state, &account_id).await;
     // Notes may have appeared in the directory since the app last looked:
     // written by another editor, pulled in by a sync tool, or simply already
     // there the first time this vault was opened. Reported and not fatal, since
@@ -216,7 +241,7 @@ async fn unlock(state: State<'_, AppState>, passphrase: String) -> Result<String
     )
     .await
     .map_err(identity_error)?;
-    state.idle.touch(state.elapsed());
+    start_idle_clock(&state, &account_id).await;
     // Notes may have appeared in the directory since the app last looked:
     // written by another editor, pulled in by a sync tool, or simply already
     // there the first time this vault was opened. Reported and not fatal, since
@@ -334,7 +359,9 @@ async fn try_keychain_unlock(state: State<'_, AppState>, enabled: bool) -> Resul
     )
     .await;
     if state.keys.is_unlocked() {
-        state.idle.touch(state.elapsed());
+        if let Some(id) = state.session.account_id() {
+            start_idle_clock(&state, &id).await;
+        }
     }
     let route = match route {
         UnlockRoute::Automatic => "automatic",
@@ -357,19 +384,38 @@ fn forget_key(state: State<'_, AppState>) -> Result<(), CommandError> {
     }
 }
 
-/// Set the idle-lock period, in minutes. A configurable timeout is the other
-/// half of the "configurable period and a sensible default" the setting needs;
-/// zero is rejected rather than disabling the lock.
+/// Set the idle-lock period, in minutes. `null` means never.
+///
+/// Refused on a vault with no passphrase door. There, locking is not a barrier
+/// -- the next click re-opens it from the keyring -- so an idle lock would be
+/// an interruption pretending to be a protection, and a setting that offered it
+/// would be selling the pretence. The refusal is `invalid_input` rather than a
+/// silent no-op so a client cannot show a control it thinks worked.
+///
+/// Zero is still rejected: "lock immediately" is not a period, and a caller
+/// asking for it has almost certainly meant `null`.
 #[tauri::command]
-fn set_idle_timeout(state: State<'_, AppState>, minutes: u64) -> Result<(), CommandError> {
-    if minutes == 0 {
+async fn set_idle_timeout(
+    state: State<'_, AppState>,
+    minutes: Option<u64>,
+) -> Result<(), CommandError> {
+    if minutes == Some(0) {
         return Err(CommandError::invalid_input(
-            "the idle timeout must be at least one minute",
+            "the idle timeout must be at least one minute, or null for never",
+        ));
+    }
+    let account_id = state
+        .session
+        .account_id()
+        .or_else(|| identity::stored_account_id(&state.vault_dir));
+    if !identity::locking_is_a_barrier(&state.engine, account_id.as_deref()).await {
+        return Err(CommandError::invalid_input(
+            "this vault has no passphrase, so locking it would not keep anyone out",
         ));
     }
     state
         .idle
-        .set_timeout(std::time::Duration::from_secs(minutes * 60));
+        .set_timeout(minutes.map(|m| std::time::Duration::from_secs(m * 60)));
     Ok(())
 }
 
@@ -1065,7 +1111,9 @@ fn main() {
                 session: Session::new(),
                 vault_dir: dir.clone(),
                 notes_root: notes_root.clone(),
-                idle: IdleLock::new(configured_idle_timeout(), started.elapsed()),
+                // Never, until a vault opens and `start_idle_clock` decides
+                // whether this one has a door worth locking.
+                idle: IdleLock::new(None, started.elapsed()),
                 started,
             });
 

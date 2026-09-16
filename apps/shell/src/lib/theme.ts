@@ -108,6 +108,19 @@ export type UiPrefs = {
    * folders by path, because a folder has no id.
    */
   bookmarks?: Bookmark[];
+  /**
+   * Minutes without interaction before the vault locks itself, or `null` for
+   * never. Absent means the app's default.
+   *
+   * Per-device, like the rest of this file, and deliberately so: the right
+   * timeout depends on where the machine is, not on whose vault it is. A
+   * laptop in a shared office and a desktop at home want different answers.
+   *
+   * Only ever applied to a vault with a passphrase door. Rust refuses to set
+   * one otherwise, so a stale preference on a keyring vault is inert rather
+   * than a lock that cannot be undone.
+   */
+  idleLockMinutes?: number | null;
 };
 
 /** A bookmarked note (by id, so it survives renames) or folder (by path). */
@@ -149,6 +162,22 @@ export function getThemePreference(): ThemePreference {
 /** Read all stored UI preferences. */
 export function getUiPrefs(): UiPrefs {
   return readPrefs();
+}
+
+/** The app's default idle period, matching `DEFAULT_IDLE_MINUTES` in Rust. */
+export const DEFAULT_IDLE_LOCK_MINUTES = 15;
+
+/** The stored idle period, or the default when the user has not chosen one. */
+export function getIdleLockMinutes(): number | null {
+  const stored = readPrefs().idleLockMinutes;
+  return stored === undefined ? DEFAULT_IDLE_LOCK_MINUTES : stored;
+}
+
+/** Persist the idle period. `null` means never. */
+export function applyIdleLockMinutes(minutes: number | null): void {
+  const prefs = readPrefs();
+  prefs.idleLockMinutes = minutes;
+  writePrefs(prefs);
 }
 
 export function applyReduceMotion(r: "system" | "always"): void {

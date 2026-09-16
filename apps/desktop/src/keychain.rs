@@ -190,13 +190,22 @@ pub fn disable(store: &dyn SecretStore) -> Result<(), KeychainError> {
 ///
 /// Time is supplied by the caller rather than read here, so the expiry rule can
 /// be tested without sleeping.
+///
+/// **`None` means never, and that is a real configuration rather than a
+/// disabled feature.** A vault whose only door is the OS keyring re-opens
+/// without any secret the user knows, so locking it is not a barrier against
+/// anyone sitting at the machine -- it only drops the key from memory, and the
+/// next click puts it back. Interrupting that user every fifteen minutes buys
+/// nothing and costs them the thing they were reading. Whether a vault has a
+/// door worth locking is decided where the vault opens; this type only honours
+/// the answer.
 pub struct IdleLock {
-    timeout: std::sync::RwLock<Duration>,
+    timeout: std::sync::RwLock<Option<Duration>>,
     last_activity: std::sync::RwLock<Duration>,
 }
 
 impl IdleLock {
-    pub fn new(timeout: Duration, now: Duration) -> Self {
+    pub fn new(timeout: Option<Duration>, now: Duration) -> Self {
         Self {
             timeout: std::sync::RwLock::new(timeout),
             last_activity: std::sync::RwLock::new(now),
@@ -207,14 +216,16 @@ impl IdleLock {
         *self.last_activity.write_or_recover() = now;
     }
 
-    /// Change the idle period at runtime (the settings control).
-    pub fn set_timeout(&self, timeout: Duration) {
+    /// Change the idle period at runtime. `None` stops it expiring at all.
+    pub fn set_timeout(&self, timeout: Option<Duration>) {
         *self.timeout.write_or_recover() = timeout;
     }
 
     pub fn expired(&self, now: Duration) -> bool {
+        let Some(timeout) = *self.timeout.read_or_recover() else {
+            return false;
+        };
         let last = *self.last_activity.read_or_recover();
-        let timeout = *self.timeout.read_or_recover();
         now.saturating_sub(last) >= timeout
     }
 }
@@ -382,7 +393,7 @@ mod tests {
     #[test]
     fn the_idle_timer_expires_only_after_the_timeout_and_activity_resets_it() {
         let start = Duration::from_secs(0);
-        let idle = IdleLock::new(Duration::from_secs(300), start);
+        let idle = IdleLock::new(Some(Duration::from_secs(300)), start);
 
         assert!(!idle.expired(Duration::from_secs(299)));
         assert!(idle.expired(Duration::from_secs(300)));
@@ -393,6 +404,31 @@ mod tests {
             "interaction must push the deadline out"
         );
         assert!(idle.expired(Duration::from_secs(599)));
+    }
+
+    /// The configuration a keyring-only vault gets. Locking it is not a
+    /// barrier -- the next click re-opens it with no secret asked -- so the
+    /// timer must never fire, however long the app sits untouched.
+    #[test]
+    fn a_timeout_of_never_does_not_expire() {
+        let idle = IdleLock::new(None, Duration::from_secs(0));
+
+        assert!(!idle.expired(Duration::from_secs(300)));
+        assert!(!idle.expired(Duration::from_secs(86_400)));
+    }
+
+    /// And it is a setting, not a one-way door: a vault that gains a
+    /// passphrase can start locking without restarting the app.
+    #[test]
+    fn a_timeout_can_be_turned_on_and_off_at_runtime() {
+        let idle = IdleLock::new(None, Duration::from_secs(0));
+        assert!(!idle.expired(Duration::from_secs(600)));
+
+        idle.set_timeout(Some(Duration::from_secs(300)));
+        assert!(idle.expired(Duration::from_secs(600)));
+
+        idle.set_timeout(None);
+        assert!(!idle.expired(Duration::from_secs(600)));
     }
 }
 

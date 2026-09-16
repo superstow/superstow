@@ -47,6 +47,10 @@ function notFound(message: string): never {
   rejection("not_found", message);
 }
 
+function invalidInput(message: string): never {
+  rejection("invalid_input", message);
+}
+
 function requireUnlocked(): void {
   if (!store.unlocked) locked();
 }
@@ -177,11 +181,28 @@ const identityHandlers = {
   heartbeat(): boolean {
     return store.unlocked;
   },
+  /**
+   * Mirrors Rust, refusal included: a vault with no passphrase door cannot
+   * have an idle period, because locking it would keep nobody out. A fake that
+   * accepted it would let a test pass against a control the real app refuses.
+   */
+  set_idle_timeout(args: Args): void {
+    const minutes = (args.minutes ?? null) as number | null;
+    if (minutes === 0) invalidInput("the idle timeout must be at least one minute");
+    if (store.passphrase === null) {
+      invalidInput("this vault has no passphrase, so locking it would not keep anyone out");
+    }
+    store.idleLockMinutes = minutes;
+  },
   vault_status() {
     return {
       hasAccount: store.vaultExists && store.account_id !== null,
       isUnlocked: store.unlocked,
       accountId: store.account_id,
+      // A keychain vault has no passphrase, so locking it keeps nobody out.
+      // The store has always modelled this as `passphrase: null`; Rust reads
+      // the same fact out of `key_wraps`.
+      hasPassphrase: store.passphrase !== null,
     };
   },
 };

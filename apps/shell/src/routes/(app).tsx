@@ -3,6 +3,7 @@ import { Suspense } from "solid-js";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { DesktopLockWatcher } from "@/components/desktop/DesktopLockWatcher";
+import { vaultHasPassphrase } from "@/lib/desktop/vault";
 import { useSessionNav } from "@/lib/session-nav";
 
 /**
@@ -25,8 +26,18 @@ const LockWatcher = import.meta.env.VITE_DESKTOP === "true" ? DesktopLockWatcher
 
 export default function AppLayout(props: RouteSectionProps) {
   const { lockVault } = useSessionNav();
+  // Whether to offer a lock control at all. A keyring-only vault re-opens from
+  // the OS on the next click, so "Lock vault" there would be a button that
+  // undoes itself -- the word promises a barrier the vault does not have. Rust
+  // reads the same fact to decide whether to run an idle timer.
+  //
+  // Read synchronously from the mirror the boot path filled, NOT a resource.
+  // A resource created in this layout re-runs it on settle, and the shell's
+  // lock guard reads `transport.isUnlocked()` during that render -- which sent
+  // an open vault to the unlock screen when this was first written.
+  const canLock = vaultHasPassphrase;
   return (
-    <WorkspaceShell sidebar={<Sidebar onLockVault={lockVault} />}>
+    <WorkspaceShell sidebar={<Sidebar onLockVault={canLock() ? lockVault : undefined} />}>
       <LockWatcher />
       <Suspense>{props.children}</Suspense>
     </WorkspaceShell>

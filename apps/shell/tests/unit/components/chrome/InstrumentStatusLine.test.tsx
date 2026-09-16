@@ -14,9 +14,28 @@ import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
 
 describe("InstrumentStatusLine", () => {
   it("offers to lock the vault, not to sign out", () => {
-    render(() => <InstrumentStatusLine accountSuffix="…2F2C" noteCount={3} />);
+    render(() => (
+      <InstrumentStatusLine accountSuffix="…2F2C" noteCount={3} onLockVault={() => {}} />
+    ));
     expect(screen.getByText("Lock vault")).toBeTruthy();
     expect(screen.queryByText("Sign out")).toBeNull();
+  });
+
+  /// A keyring-only vault re-opens on the next click with no secret asked, so
+  /// the layout passes no handler. Absent rather than disabled: a greyed-out
+  /// "Lock vault" asks a question the row cannot answer.
+  it("offers no lock control when locking would not keep anyone out", () => {
+    const { container } = render(() => (
+      <InstrumentStatusLine accountSuffix="…2F2C" noteCount={3} />
+    ));
+    expect(screen.queryByTestId("lock-vault")).toBeNull();
+    expect(screen.queryByText("Lock vault")).toBeNull();
+    // Settings is still there, so this is a missing control and not a
+    // collapsed nav row.
+    expect(screen.getByText("Settings")).toBeTruthy();
+    // And the encryption readout is untouched: the notes are still encrypted
+    // whether or not there is a lock button.
+    expect(container.querySelector(".i-iconoir-lock")).toBeTruthy();
   });
 
   it("calls the lock handler", () => {

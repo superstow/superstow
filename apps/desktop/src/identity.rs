@@ -270,6 +270,35 @@ fn unwrap_content_key(
 /// storage fault. The caller turns that into "prompt", because the vault is
 /// still reachable by its other door and a broken keyring should cost
 /// convenience rather than access.
+/// Whether locking this vault is a barrier, rather than a pause.
+///
+/// The question is not "can it be locked" -- any vault can have its key dropped
+/// from memory -- but "does re-opening it cost a secret the user knows". Only a
+/// passphrase door does. A keyring-only vault re-opens from the OS on the next
+/// click, so locking it stops nobody who is sitting at the machine; it only
+/// clears the key from memory.
+///
+/// One helper rather than a check in each place that cares, because the idle
+/// timer and the interface have to agree. An idle lock on a vault whose
+/// interface offers no lock control would be inexplicable, and a lock control
+/// on a vault that cannot be locked meaningfully is the theatre this exists to
+/// avoid.
+///
+/// A vault with no account yet has no doors, so the answer is `false`.
+pub async fn locking_is_a_barrier(engine: &Engine, account_id: Option<&str>) -> bool {
+    let Some(account_id) = account_id else {
+        return false;
+    };
+    engine
+        .get_key_wrap(account_id, WrapMethod::Passphrase)
+        .await
+        .map(|wrap| wrap.is_some())
+        // A storage error is not a licence to assume a barrier that may not be
+        // there. Reporting `false` costs an idle lock; reporting `true` would
+        // promise one the vault cannot deliver.
+        .unwrap_or(false)
+}
+
 pub async fn open_keyring_wrap(
     engine: &Engine,
     account_id: &str,
@@ -426,6 +455,55 @@ mod tests {
             Session::new(),
             tempfile::tempdir().expect("temp dir"),
         )
+    }
+
+    /// The question the whole lock affordance now hangs on.
+    ///
+    /// A keyring-only vault re-opens on the next click with no secret asked, so
+    /// locking it keeps nobody out. Getting this backwards would either hide a
+    /// real barrier from someone who chose a passphrase, or interrupt a keyring
+    /// user every fifteen minutes to protect nothing.
+    #[tokio::test]
+    async fn only_a_passphrase_door_makes_locking_a_barrier() {
+        let (engine, keys, session, dir) = fixture().await;
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let store_for = |account: &str| FakeStore {
+            available: true,
+            stored: shared.clone(),
+            account: account.to_string(),
+        };
+
+        let keyring_only = create_keychain_vault(&engine, &keys, &session, dir.path(), store_for)
+            .await
+            .unwrap();
+        assert!(
+            !locking_is_a_barrier(&engine, Some(&keyring_only)).await,
+            "a keyring vault re-opens without a secret, so locking it is a pause"
+        );
+
+        let (engine2, keys2, session2, dir2) = fixture().await;
+        let with_passphrase = signup(
+            &engine2,
+            &keys2,
+            &session2,
+            dir2.path(),
+            "a real passphrase",
+        )
+        .await
+        .unwrap();
+        assert!(
+            locking_is_a_barrier(&engine2, Some(&with_passphrase)).await,
+            "a passphrase vault cannot be re-opened without it"
+        );
+    }
+
+    /// A vault that does not exist yet has no doors, and must not be treated as
+    /// though it had the stronger one.
+    #[tokio::test]
+    async fn a_vault_with_no_account_is_not_a_barrier() {
+        let (engine, _keys, _session, _dir) = fixture().await;
+        assert!(!locking_is_a_barrier(&engine, None).await);
+        assert!(!locking_is_a_barrier(&engine, Some("ACRN-NOT-A-VAULT")).await);
     }
 
     /// The default first run: no passphrase is asked for, and the vault still

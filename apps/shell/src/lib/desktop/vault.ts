@@ -32,6 +32,17 @@ export interface VaultStatus {
   readonly isUnlocked: boolean;
   /** The account this vault belongs to, when known. */
   readonly accountId: string | null;
+  /**
+   * Whether this vault has a passphrase door, and so whether locking it keeps
+   * anyone out.
+   *
+   * A keyring-only vault re-opens from the OS on the next click with no secret
+   * asked. Locking it drops the key from memory and nothing more, which is not
+   * what "lock" means to anyone reading the word. So the interface offers no
+   * lock control there, and Rust runs no idle timer -- both read this same
+   * fact, so they cannot disagree.
+   */
+  readonly hasPassphrase: boolean;
 }
 
 /** Why the app is asking for a passphrase, so a screen can explain itself. */
@@ -47,14 +58,36 @@ export function probeVaultStatus(): Promise<VaultStatus> {
 }
 
 /**
+ * Whether the open vault has a passphrase door, mirrored for synchronous reads.
+ *
+ * The same arrangement as the unlock mirror beside it, and for the same reason:
+ * the chrome decides during render whether to offer a lock control, and a
+ * render cannot await an IPC call. Every path that opens a vault writes through
+ * here, so the answer is ready before the first frame that needs it.
+ *
+ * Deliberately NOT a resource in the app layout. A resource created there
+ * re-runs the layout on settle, and the shell's lock guard reads
+ * `transport.isUnlocked()` during that render — which is how an earlier attempt
+ * at this sent a perfectly open vault to the unlock screen on boot. The real
+ * app caught it; no unit test could, because they all stub `invoke`.
+ */
+let passphraseDoor = false;
+
+/** Whether locking this vault would keep anyone out. */
+export function vaultHasPassphrase(): boolean {
+  return passphraseDoor;
+}
+
+/**
  * Adopt an account as the current session.
  *
- * Both halves matter: the session store gates the chrome that shows who you
- * are, and the unlock mirror gates the route guard. Setting one without the
- * other yields a half-open app.
+ * Three halves now: the session store gates the chrome that shows who you are,
+ * the unlock mirror gates the route guard, and the door decides whether locking
+ * is offered at all. Setting one without the others yields a half-open app.
  */
-function adopt(accountId: string): void {
+function adopt(accountId: string, hasPassphrase: boolean): void {
   sessionStore.signIn(LOCAL_BEARER, accountId);
+  passphraseDoor = hasPassphrase;
   setUnlocked(true);
 }
 
@@ -68,21 +101,23 @@ function adopt(accountId: string): void {
  */
 export async function createLocalVault(): Promise<string> {
   const accountId = await call<string>("create_local_vault");
-  adopt(accountId);
+  // Keyring by construction: nobody was asked for anything, so there is no
+  // passphrase and locking it would keep nobody out.
+  adopt(accountId, false);
   return accountId;
 }
 
 /** First run where no keyring exists: the user supplies the secret instead. */
 export async function createVaultWithPassphrase(passphrase: string): Promise<string> {
   const accountId = await call<string>("signup", { passphrase });
-  adopt(accountId);
+  adopt(accountId, true);
   return accountId;
 }
 
 /** Open an existing passphrase-protected vault. */
 export async function openVaultWithPassphrase(passphrase: string): Promise<string> {
   const accountId = await call<string>("unlock", { passphrase });
-  adopt(accountId);
+  adopt(accountId, true);
   return accountId;
 }
 
@@ -94,7 +129,7 @@ export async function tryKeychainUnlock(enabled = true): Promise<KeychainRoute> 
   const route = await call<KeychainRoute>("try_keychain_unlock", { enabled });
   if (route === "automatic") {
     const status = await probeVaultStatus();
-    if (status.accountId) adopt(status.accountId);
+    if (status.accountId) adopt(status.accountId, status.hasPassphrase);
   }
   return route;
 }
@@ -107,9 +142,10 @@ export async function tryKeychainUnlock(enabled = true): Promise<KeychainRoute> 
  */
 export function restoreSession(status: VaultStatus): boolean {
   if (status.isUnlocked && status.accountId) {
-    adopt(status.accountId);
+    adopt(status.accountId, status.hasPassphrase);
     return true;
   }
+  passphraseDoor = false;
   setUnlocked(false);
   return false;
 }
@@ -122,4 +158,16 @@ export async function sendHeartbeat(active: boolean): Promise<boolean> {
   const stillOpen = await call<boolean>("heartbeat", { active });
   setUnlocked(stillOpen);
   return stillOpen;
+}
+
+/**
+ * Set the idle-lock period, in minutes; `null` means never.
+ *
+ * Rust refuses this on a vault with no passphrase door, which is the point: the
+ * setting is only offered where locking keeps someone out, and a client that
+ * offered it anyway would get an error rather than a silent no-op it could
+ * render as success.
+ */
+export function setIdleTimeout(minutes: number | null): Promise<void> {
+  return call<void>("set_idle_timeout", { minutes });
 }

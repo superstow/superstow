@@ -87,6 +87,12 @@ export type Store = {
   /** The passphrase the vault opens with; null for a keychain vault. */
   passphrase: string | null;
   unlocked: boolean;
+  /**
+   * The idle-lock period Rust is holding, in minutes; `null` is never.
+   * `undefined` means nothing has set one, which is what a fresh launch looks
+   * like before the settings card re-applies the stored preference.
+   */
+  idleLockMinutes: number | null | undefined;
   account: {
     account_id: string;
     status: string;
@@ -140,6 +146,7 @@ function freshStore(): Store {
     account_id: null,
     passphrase: null,
     unlocked: false,
+    idleLockMinutes: undefined,
     account: null,
     notes: new Map(),
     proposals: new Map(),
