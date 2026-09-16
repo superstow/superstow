@@ -91,8 +91,8 @@ function isMenuKey(e: KeyboardEvent): boolean {
 }
 
 type Props = {
-  /** Sign-out handler forwarded from the route. */
-  onSignOut?: () => void;
+  /** Lock-the-vault handler forwarded from the route. */
+  onLockVault?: () => void;
 };
 
 type MenuTarget =
@@ -1551,7 +1551,7 @@ export function Sidebar(props: Props) {
         trashActive={trashMode()}
         onTrash={() => setTrashMode((t) => !t)}
         onSettings={() => navigate("/settings")}
-        onSignOut={props.onSignOut}
+        onLockVault={props.onLockVault}
       />
 
       <Show when={menu()}>

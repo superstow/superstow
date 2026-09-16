@@ -2,12 +2,11 @@ import { Navigate, useLocation } from "@solidjs/router";
 import { children, createSignal, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { isServer } from "solid-js/web";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
+import { unlockUrlReturningTo } from "@/lib/auth/return-to";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 
 type Props = {
-  /** Sign-out handler. The route owns the clear-bearer + navigate logic. */
-  onSignOut?: () => void;
   /** Note-explorer slot. Kept mounted in the left drawer, never unmounted. */
   sidebar?: JSX.Element;
   children?: JSX.Element;
@@ -31,8 +30,7 @@ export function WorkspaceShell(props: Props) {
   // with a valid session but no key (the "locked" state). Route to unlock,
   // preserving the destination. Skipped on the server (no key there).
   if (!isServer && !transport.isUnlocked()) {
-    const ret = encodeURIComponent(`${location.pathname}${location.search}`);
-    return <Navigate href={`/unlock?return=${ret}`} />;
+    return <Navigate href={unlockUrlReturningTo(`${location.pathname}${location.search}`)} />;
   }
 
   // Drawer state. Default reading state = both tucked; we restore the user's

@@ -22,8 +22,8 @@ const HAS_A_NOTES_FOLDER = import.meta.env.VITE_DESKTOP === "true";
 
 /**
  * The single Settings surface — appearance/preferences and account on one
- * scrollable page, reached from the rail's Settings button. Sign out is a
- * separate rail control, not buried here.
+ * scrollable page, reached from the rail's Settings button. Locking the vault
+ * is a separate rail control, not buried here.
  */
 export function SettingsPanel() {
   return (

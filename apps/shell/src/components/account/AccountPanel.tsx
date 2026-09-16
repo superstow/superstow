@@ -9,8 +9,8 @@ import { SessionsList } from "./SessionsList";
  * Composed into the merged Settings page under its "Account" heading; rendered
  * without its own page header/padding so it slots into a section. Paired MCP
  * clients and the relay live in the "MCP" section, not here — they answer "who
- * can reach the machine", not "whose account is this". Sign out lives on the
- * rail, not here.
+ * can reach the machine", not "whose account is this". Locking the vault lives
+ * on the rail, not here.
  *
  * Server sessions do not exist on a local vault — there is one process holding
  * one key — so the sessions card is folded out of the desktop build rather than

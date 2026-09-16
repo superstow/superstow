@@ -25,8 +25,8 @@ export type { SessionStatus, SessionStore };
 export { createTestSessionStore, sessionStore };
 
 /**
- * Drop all session-scoped state. Used by sign-out and any other path
- * that returns the app to anonymous (e.g. session-revocation responses).
+ * Drop all session-scoped state. Used by the explicit lock and any other path
+ * that returns the app to a closed vault (e.g. a rejected request).
  * The route is responsible for navigation; this function only touches
  * memory.
  */

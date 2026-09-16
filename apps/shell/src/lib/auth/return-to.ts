@@ -27,3 +27,16 @@ export function safeReturnTo(raw: unknown): string {
   if (AUTH_PREFIXES.some((prefix) => raw.startsWith(prefix))) return DEFAULT_RETURN_TO;
   return raw;
 }
+
+/**
+ * The unlock URL that brings the user back to where they were.
+ *
+ * Every path into the lock screen wants this — the explicit "Lock vault"
+ * control, the idle lock, the shell's locked-route guard, and a surface that
+ * discovers mid-read that the key has gone. They all used to build the query
+ * string by hand; one helper keeps the parameter name in step with
+ * {@link safeReturnTo}, which reads it back.
+ */
+export function unlockUrlReturningTo(here: string): string {
+  return `/unlock?return=${encodeURIComponent(here)}`;
+}

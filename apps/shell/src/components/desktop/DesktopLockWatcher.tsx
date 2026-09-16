@@ -10,6 +10,7 @@
 
 import { useLocation, useNavigate } from "@solidjs/router";
 import { onCleanup, onMount } from "solid-js";
+import { unlockUrlReturningTo } from "@/lib/auth/return-to";
 import { startHeartbeat } from "@/lib/desktop/heartbeat";
 import { sendHeartbeat } from "@/lib/desktop/vault";
 
@@ -24,7 +25,7 @@ export function DesktopLockWatcher() {
         // Carry where they were, so unlocking returns them rather than dumping
         // them somewhere generic.
         const here = `${location.pathname}${location.search}`;
-        navigate(`/unlock?return=${encodeURIComponent(here)}`, { replace: true });
+        navigate(unlockUrlReturningTo(here), { replace: true });
       },
     });
 

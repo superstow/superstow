@@ -1,32 +1,41 @@
-import { useNavigate } from "@solidjs/router";
+import { useLocation, useNavigate } from "@solidjs/router";
+import { unlockUrlReturningTo } from "./auth/return-to";
 import { endSession } from "./session";
 
 /**
- * Where a user who signs out or loses authorisation goes.
+ * Where a user goes when the vault closes.
  *
  * One destination, because there is no landing page, no `/signin`, and no
- * account to sign out *of* — the vault is a local file. Both cases mean the
- * same thing: lock it and ask again.
- */
-const AFTER_SIGN_OUT = "/unlock";
-const WHEN_UNAUTHORIZED = "/unlock";
-
-/**
- * Session navigation shared by every authed route. `signOut` clears the
- * in-memory session (bearer + content key) and leaves; `onUnauthorized` bounces
- * to wherever credentials are asked for. `endSession` only touches memory — the
- * route owns navigation, which is why this lives behind a hook rather than in
- * session.ts.
+ * account to sign out *of* — the vault is a local file and the only session is
+ * the key held in memory. Locking on purpose and losing authorisation mean the
+ * same thing here: the key is gone, so ask for it again.
+ *
+ * Both carry `?return=<here>`, so unlocking puts the user back on the note they
+ * were reading rather than on the generic landing surface. The idle lock has
+ * always done this; the explicit control now matches it.
  */
 export function useSessionNav() {
   const navigate = useNavigate();
+  const location = useLocation();
+
+  const toUnlock = () =>
+    navigate(unlockUrlReturningTo(`${location.pathname}${location.search}`), { replace: true });
+
   return {
-    signOut() {
+    /**
+     * Lock the vault now. Drops the in-memory session and tells the engine to
+     * forget the key; the OS keyring entry (when there is one) is untouched, so
+     * re-opening costs a click rather than a passphrase. `endSession` only
+     * touches memory — the route owns navigation, which is why this lives
+     * behind a hook rather than in session.ts.
+     */
+    lockVault() {
       endSession();
-      navigate(AFTER_SIGN_OUT, { replace: true });
+      toUnlock();
     },
+    /** A surface discovered the key was already gone. Same destination. */
     onUnauthorized() {
-      navigate(WHEN_UNAUTHORIZED, { replace: true });
+      toUnlock();
     },
   };
 }

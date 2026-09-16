@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { DEFAULT_RETURN_TO, safeReturnTo } from "@/lib/auth/return-to";
+import { DEFAULT_RETURN_TO, safeReturnTo, unlockUrlReturningTo } from "@/lib/auth/return-to";
 
 describe("safeReturnTo", () => {
   it("keeps a same-origin app path", () => {
@@ -32,5 +32,21 @@ describe("safeReturnTo", () => {
     expect(safeReturnTo(undefined)).toBe(DEFAULT_RETURN_TO);
     expect(safeReturnTo("")).toBe(DEFAULT_RETURN_TO);
     expect(safeReturnTo(["/notes/n1"])).toBe(DEFAULT_RETURN_TO);
+  });
+});
+
+describe("unlockUrlReturningTo", () => {
+  it("round-trips through safeReturnTo", () => {
+    const here = "/reviewing?filter=pending";
+    const url = unlockUrlReturningTo(here);
+    expect(safeReturnTo(new URL(url, "http://x").searchParams.get("return"))).toBe(here);
+  });
+
+  it("percent-encodes the path, so a query of its own cannot escape the parameter", () => {
+    // Without encoding, the `&` would read as a second parameter on the unlock
+    // URL and the return path would be truncated at "/notes/n1?a=1".
+    const url = unlockUrlReturningTo("/notes/n1?a=1&b=2");
+    expect(url).toBe("/unlock?return=%2Fnotes%2Fn1%3Fa%3D1%26b%3D2");
+    expect(new URL(url, "http://x").searchParams.get("return")).toBe("/notes/n1?a=1&b=2");
   });
 });

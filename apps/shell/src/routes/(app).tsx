@@ -24,9 +24,9 @@ import { useSessionNav } from "@/lib/session-nav";
 const LockWatcher = import.meta.env.VITE_DESKTOP === "true" ? DesktopLockWatcher : () => null;
 
 export default function AppLayout(props: RouteSectionProps) {
-  const { signOut } = useSessionNav();
+  const { lockVault } = useSessionNav();
   return (
-    <WorkspaceShell onSignOut={signOut} sidebar={<Sidebar onSignOut={signOut} />}>
+    <WorkspaceShell sidebar={<Sidebar onLockVault={lockVault} />}>
       <LockWatcher />
       <Suspense>{props.children}</Suspense>
     </WorkspaceShell>

@@ -752,7 +752,7 @@ function DesignPage() {
 
       <Spec
         name="SidebarFooter"
-        desc="Account dot + truncated identifier + Settings button + Sign-out button (sign-out hovers to danger)."
+        desc="Account dot + truncated identifier + Settings button + Lock-vault button."
       >
         <div class="bg-sidebar w-[280px] rounded-md border border-hairline-3 overflow-hidden">
           <SidebarFooter accountSuffix="…1F2C" />

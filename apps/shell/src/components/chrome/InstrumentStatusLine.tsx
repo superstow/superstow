@@ -9,12 +9,12 @@ type Props = {
   trashActive?: boolean;
   onTrash?: () => void;
   onSettings?: () => void;
-  onSignOut?: () => void;
+  onLockVault?: () => void;
 };
 
 /**
  * The instrument status line — pinned to the bottom edge of the explorer
- * drawer. Navigation (Trash, Settings, Sign out) sits above; a quiet readout
+ * drawer. Navigation (Trash, Settings, Lock vault) sits above; a quiet readout
  * sits at the very bottom edge: a lock glyph (the encryption posture, claim in
  * its tooltip) plus the account suffix and note count. Mono, tabular figures.
  *
@@ -23,6 +23,13 @@ type Props = {
  * stay within what the encryption model supports (server holds ciphertext; the
  * key is on-device, memory-only). Live sync/save state is shown by the editor's
  * own status, so it isn't duplicated here.
+ *
+ * "Lock vault", not "Sign out": there is no account and no server session to
+ * sign out of. The control drops the key from memory and returns to the unlock
+ * screen — the same thing the idle timer does, on demand. It uses the squared
+ * lock glyph so it reads as an action, distinct from the round status lock in
+ * the readout below, which reports encryption posture rather than doing
+ * anything.
  */
 export function InstrumentStatusLine(props: Props) {
   const navItem =
@@ -54,9 +61,15 @@ export function InstrumentStatusLine(props: Props) {
             <span class="i-iconoir-settings icon-sm shrink-0" aria-hidden="true" />
             Settings
           </button>
-          <button type="button" class={`${navItem} text-fg-tertiary`} onClick={props.onSignOut}>
-            <span class="i-iconoir-log-out icon-sm shrink-0" aria-hidden="true" />
-            Sign out
+          <button
+            type="button"
+            class={`${navItem} text-fg-tertiary`}
+            onClick={props.onLockVault}
+            title="Forget the key and return to the unlock screen"
+            data-testid="lock-vault"
+          >
+            <span class="i-iconoir-lock-square icon-sm shrink-0" aria-hidden="true" />
+            Lock vault
           </button>
         </div>
       </nav>
