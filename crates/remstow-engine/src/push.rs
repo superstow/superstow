@@ -202,6 +202,7 @@ pub fn wrap_shared_key_for_pairing(
 mod tests {
     use super::*;
     use remstow_core::{decrypt_envelope, derive_shared_key};
+    use remstow_db::folder_settings::RuleKind;
     use remstow_db::{
         accounts::{self, AccountRow},
         folder_settings, notes,
@@ -281,12 +282,26 @@ mod tests {
             .unwrap();
         }
 
-        folder_settings::set_agent_readable(&engine.db, ACCOUNT, "work", Some(true), NOW)
-            .await
-            .unwrap();
-        folder_settings::set_agent_readable(&engine.db, ACCOUNT, "work/salaries", Some(false), NOW)
-            .await
-            .unwrap();
+        folder_settings::set_agent_readable(
+            &engine.db,
+            ACCOUNT,
+            "work",
+            Some(true),
+            RuleKind::Folder,
+            NOW,
+        )
+        .await
+        .unwrap();
+        folder_settings::set_agent_readable(
+            &engine.db,
+            ACCOUNT,
+            "work/salaries",
+            Some(false),
+            RuleKind::Folder,
+            NOW,
+        )
+        .await
+        .unwrap();
         engine
     }
 
@@ -357,9 +372,16 @@ mod tests {
     #[tokio::test]
     async fn a_vault_with_nothing_shared_pushes_nothing() {
         let engine = vault().await;
-        folder_settings::set_agent_readable(&engine.db, ACCOUNT, "work", None, NOW)
-            .await
-            .unwrap();
+        folder_settings::set_agent_readable(
+            &engine.db,
+            ACCOUNT,
+            "work",
+            None,
+            RuleKind::Folder,
+            NOW,
+        )
+        .await
+        .unwrap();
 
         let set = engine
             .as_agent(ACCOUNT)

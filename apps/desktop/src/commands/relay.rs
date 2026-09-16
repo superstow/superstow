@@ -539,6 +539,7 @@ mod tests {
             account,
             "work",
             Some(true),
+            remstow_db::folder_settings::RuleKind::Folder,
             &now_rfc3339(),
         )
         .await
@@ -548,6 +549,7 @@ mod tests {
             account,
             "work/salaries",
             Some(false),
+            remstow_db::folder_settings::RuleKind::Folder,
             &now_rfc3339(),
         )
         .await

@@ -1,4 +1,5 @@
 import { type JSX, Show } from "solid-js";
+import { type RowBadge, RowBadges } from "./RowBadges";
 import { TreeIndent } from "./TreeIndent";
 
 type TypeGroupProps = {
@@ -20,11 +21,12 @@ type TypeGroupProps = {
   onDrop?: (e: DragEvent) => void;
   dropActive?: boolean;
   /**
-   * Marker shown after the folder name. Used for the agent-sharing state, which
-   * has to be something the user can see rather than remember: a folder that
-   * agents can read looks otherwise identical to one they cannot.
+   * Markers shown after the folder name: the agent-sharing state and, when it
+   * is set, trust. Both have to be something the user can see rather than
+   * remember, because a folder that agents can read looks otherwise identical
+   * to one they cannot.
    */
-  badge?: { icon: string; title: string };
+  badges?: ReadonlyArray<RowBadge>;
 };
 
 /**
@@ -60,16 +62,7 @@ export function TypeGroup(props: TypeGroupProps) {
           />
           <span class="i-iconoir-folder icon-xs text-fg-tertiary" aria-hidden="true" />
           <span class="text-[13px] leading-none">{props.name}</span>
-          <Show when={props.badge}>
-            {(b) => (
-              <span
-                class={`${b().icon} icon-xs text-fg-tertiary shrink-0`}
-                role="img"
-                aria-label={b().title}
-                title={b().title}
-              />
-            )}
-          </Show>
+          <RowBadges badges={props.badges} />
         </button>
         <Show when={props.onAdd}>
           <button

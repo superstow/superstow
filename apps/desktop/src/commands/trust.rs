@@ -17,6 +17,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use remstow_core::{ad_for_mcp_wrapped_key, encrypt_envelope};
 use remstow_db::accounts::AccountRow;
+use remstow_db::folder_settings::RuleKind;
 use remstow_db::pairings::PairingRow;
 use remstow_engine::Engine;
 use serde::Serialize;
@@ -29,13 +30,17 @@ use crate::keyholder::KeyHolder;
 const DEFAULT_RATE_LIMIT_PER_MINUTE: i64 = 60;
 const DEFAULT_AUTO_ACCEPT_HOURLY_CAP: i64 = 240;
 
+/// One sharing/trust rule. `folder_path` is the rule key; `kind` says whether
+/// it is keyed on a folder (reaching everything beneath) or on one note
+/// (reaching exactly itself). The field name is the wire contract.
 #[derive(Debug, Serialize)]
 pub struct FolderSetting {
     pub folder_path: String,
     pub auto_accept: bool,
     /// Tri-state: `null` is no opinion and inherits, `false` withholds the
-    /// folder from agents even inside a shared parent.
+    /// target from agents even inside a shared parent.
     pub agent_readable: Option<bool>,
+    pub kind: RuleKind,
 }
 
 impl From<&remstow_db::folder_settings::FolderSettingRow> for FolderSetting {
@@ -44,6 +49,7 @@ impl From<&remstow_db::folder_settings::FolderSettingRow> for FolderSetting {
             folder_path: row.folder_path.clone(),
             auto_accept: row.auto_accept,
             agent_readable: row.agent_readable,
+            kind: row.kind,
         }
     }
 }
@@ -130,7 +136,7 @@ pub async fn list_folder_settings(
         .collect())
 }
 
-/// Trust or untrust a folder. The engine validates the path.
+/// Trust or untrust a folder, or a single note. The engine validates the key.
 ///
 /// Returns the resulting setting because the HTTP route does, and the shared
 /// gateway type is written against that.
@@ -139,26 +145,29 @@ pub async fn upsert_folder_setting(
     account_id: &str,
     folder_path: &str,
     auto_accept: bool,
+    kind: RuleKind,
 ) -> Result<FolderSetting, CommandError> {
     engine
-        .upsert_folder_setting(account_id, folder_path, auto_accept)
+        .upsert_folder_setting(account_id, folder_path, auto_accept, kind)
         .await?;
     read_back(engine, account_id, folder_path).await
 }
 
-/// Share a folder with agents, withhold it, or clear the opinion.
+/// Share a folder or a single note with agents, withhold it, or clear the
+/// opinion.
 ///
 /// `None` clears rather than withholds, and the difference matters: a cleared
-/// folder inherits from its nearest ancestor with an opinion, while a withheld
+/// target inherits from its nearest ancestor with an opinion, while a withheld
 /// one stays closed inside a shared parent.
 pub async fn set_folder_agent_readable(
     engine: &Engine,
     account_id: &str,
     folder_path: &str,
     agent_readable: Option<bool>,
+    kind: RuleKind,
 ) -> Result<FolderSetting, CommandError> {
     engine
-        .set_folder_agent_readable(account_id, folder_path, agent_readable)
+        .set_folder_agent_readable(account_id, folder_path, agent_readable, kind)
         .await?;
     read_back(engine, account_id, folder_path).await
 }
@@ -323,6 +332,7 @@ mod tests {
             folder_path: "projects".into(),
             auto_accept: true,
             agent_readable: Some(true),
+            kind: RuleKind::Folder,
         })
         .unwrap();
         let mut keys: Vec<&str> = value
@@ -332,7 +342,18 @@ mod tests {
             .map(String::as_str)
             .collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["agent_readable", "auto_accept", "folder_path"]);
+        assert_eq!(
+            keys,
+            ["agent_readable", "auto_accept", "folder_path", "kind"]
+        );
+        // The spelling matters too: it is what the CHECK constraint stores and
+        // what the settings UI switches on.
+        assert_eq!(value["kind"], "folder");
+        assert_eq!(
+            serde_json::to_value(RuleKind::File).unwrap(),
+            "file",
+            "the other kind, so a rename of either variant is caught here"
+        );
     }
 
     #[test]
@@ -416,10 +437,10 @@ mod tests {
         let (engine, account) = fixture().await;
         // Shared first: trusting a folder no agent can see is refused, because
         // auto-accept applies to proposals and none can arrive.
-        set_folder_agent_readable(&engine, &account, "projects", Some(true))
+        set_folder_agent_readable(&engine, &account, "projects", Some(true), RuleKind::Folder)
             .await
             .unwrap();
-        upsert_folder_setting(&engine, &account, "projects", true)
+        upsert_folder_setting(&engine, &account, "projects", true, RuleKind::Folder)
             .await
             .unwrap();
 
@@ -447,10 +468,10 @@ mod tests {
     #[tokio::test]
     async fn sharing_and_trust_do_not_overwrite_each_other() {
         let (engine, account) = fixture().await;
-        set_folder_agent_readable(&engine, &account, "work", Some(true))
+        set_folder_agent_readable(&engine, &account, "work", Some(true), RuleKind::Folder)
             .await
             .unwrap();
-        let trusted = upsert_folder_setting(&engine, &account, "work", true)
+        let trusted = upsert_folder_setting(&engine, &account, "work", true, RuleKind::Folder)
             .await
             .unwrap();
         assert_eq!(
@@ -459,7 +480,7 @@ mod tests {
             "the response reports the row, not just what was sent"
         );
 
-        let cleared = set_folder_agent_readable(&engine, &account, "work", None)
+        let cleared = set_folder_agent_readable(&engine, &account, "work", None, RuleKind::Folder)
             .await
             .unwrap();
         assert_eq!(cleared.agent_readable, None);
@@ -474,16 +495,22 @@ mod tests {
     #[tokio::test]
     async fn a_folder_can_be_withheld_inside_a_shared_parent() {
         let (engine, account) = fixture().await;
-        set_folder_agent_readable(&engine, &account, "work", Some(true))
+        set_folder_agent_readable(&engine, &account, "work", Some(true), RuleKind::Folder)
             .await
             .unwrap();
-        let withheld = set_folder_agent_readable(&engine, &account, "work/salaries", Some(false))
-            .await
-            .unwrap();
+        let withheld = set_folder_agent_readable(
+            &engine,
+            &account,
+            "work/salaries",
+            Some(false),
+            RuleKind::Folder,
+        )
+        .await
+        .unwrap();
         assert_eq!(withheld.agent_readable, Some(false));
 
         assert!(
-            upsert_folder_setting(&engine, &account, "work/salaries", true)
+            upsert_folder_setting(&engine, &account, "work/salaries", true, RuleKind::Folder)
                 .await
                 .is_err(),
             "a withheld folder cannot be trusted however shared its parent is"
@@ -494,7 +521,7 @@ mod tests {
     async fn an_invalid_folder_path_is_refused() {
         let (engine, account) = fixture().await;
         assert!(
-            upsert_folder_setting(&engine, &account, "../escape", true)
+            upsert_folder_setting(&engine, &account, "../escape", true, RuleKind::Folder)
                 .await
                 .is_err(),
             "the engine's path validation must still apply over IPC"

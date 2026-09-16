@@ -373,7 +373,36 @@ async fn account_status_reports_active_and_can_propose() {
     let out = call_simple_tool(&ctx, &bearer, "account_status").await;
     assert_eq!(out["can_read"], true);
     assert_eq!(out["readable_folders"], json!(["work"]));
+    assert_eq!(out["readable_files"], json!([]));
     assert_eq!(out["excluded_folder_count"], 0);
+}
+
+/// A vault that shares one note and no folders at all still has something in
+/// it, and the note is reported as a note rather than folded into the folder
+/// list -- an agent that read `private/one` as a folder would offer to file new
+/// notes inside it.
+#[tokio::test]
+async fn account_status_reports_a_shared_note_apart_from_folders() {
+    let ctx = TestCtx::new().await;
+    let (account_id, session) = ctx.signup().await;
+    let key = [0x13u8; 32];
+    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
+
+    remstow_db::folder_settings::set_agent_readable(
+        &ctx.pool,
+        &account_id,
+        "private/one",
+        Some(true),
+        remstow_db::folder_settings::RuleKind::File,
+        "2026-09-16T00:00:00Z",
+    )
+    .await
+    .unwrap();
+
+    let out = call_simple_tool(&ctx, &bearer, "account_status").await;
+    assert_eq!(out["can_read"], true);
+    assert_eq!(out["readable_folders"], json!([]));
+    assert_eq!(out["readable_files"], json!(["private/one"]));
 }
 
 #[tokio::test]
@@ -1423,9 +1452,16 @@ async fn propose_note_invalid_target_returns_error() {
 /// so a folder that is trusted and unshared cannot receive a proposal at all
 /// and could never auto-accept one.
 async fn trust_folder(pool: &DbPool, account_id: &str, folder: &str) {
-    remstow_db::folder_settings::upsert(pool, account_id, folder, true, "2026-06-13T00:00:00Z")
-        .await
-        .unwrap();
+    remstow_db::folder_settings::upsert(
+        pool,
+        account_id,
+        folder,
+        true,
+        remstow_db::folder_settings::RuleKind::Folder,
+        "2026-06-13T00:00:00Z",
+    )
+    .await
+    .unwrap();
     share_folder(pool, account_id, folder).await;
 }
 
@@ -1437,6 +1473,7 @@ async fn share_folder(pool: &DbPool, account_id: &str, folder: &str) {
         account_id,
         folder,
         Some(true),
+        remstow_db::folder_settings::RuleKind::Folder,
         "2026-06-13T00:00:00Z",
     )
     .await
@@ -2071,6 +2108,7 @@ async fn withhold_folder(pool: &DbPool, account_id: &str, folder: &str) {
         account_id,
         folder,
         Some(false),
+        remstow_db::folder_settings::RuleKind::Folder,
         "2026-06-13T00:00:00Z",
     )
     .await

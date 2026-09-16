@@ -14,7 +14,7 @@
 
 use remstow_core::{new_note_id, new_snapshot_id};
 use remstow_db::{
-    events,
+    events, folder_settings,
     notes::{self, MetadataPatch, NoteFilter, NoteRow},
     ops::{self, OpRow},
     snapshots::{self, SnapshotRow},
@@ -286,6 +286,24 @@ impl Engine {
 
         let mut tx = self.begin().await?;
         notes::force_update_metadata(&mut *tx, note_id, account_id, &now, &patch).await?;
+        // A note's own sharing/trust rule is keyed on its path, so a path change
+        // has to carry it. In the same transaction: a rule that briefly pointed
+        // at the old path would be a note that is briefly unprotected.
+        //
+        // Unfiling drops the rule instead of moving it. An unfiled note has no
+        // key to hang one on, and a rule kept aside would silently re-grant the
+        // moment the note was filed anywhere at all.
+        if let (Some(old_path), Some(new_path)) = (note.path.as_deref(), input.path.as_ref()) {
+            match new_path {
+                Some(new_path) => {
+                    folder_settings::move_file_rule(&mut tx, account_id, old_path, new_path, &now)
+                        .await?;
+                }
+                None => {
+                    folder_settings::delete_file_rule(&mut *tx, account_id, old_path).await?;
+                }
+            }
+        }
         events::insert(&mut *tx, account_id, "note.updated", &payload_str, &now).await?;
         tx.commit().await.map_err(DbError::from)?;
 

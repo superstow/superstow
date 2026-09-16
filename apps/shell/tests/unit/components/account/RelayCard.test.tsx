@@ -22,6 +22,7 @@ function shareJournal(): void {
     folder_path: "journal",
     auto_accept: false,
     agent_readable: true,
+    kind: "folder",
   });
 }
 

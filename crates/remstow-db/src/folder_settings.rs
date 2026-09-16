@@ -12,6 +12,12 @@
 //! Folder paths are plaintext server-side (the `notes.path` column is not
 //! encrypted), so both are plain indexed lookups on the hot propose path.
 //!
+//! **Rules are keyed on a folder path or on a single note path**, and `kind`
+//! says which. A folder rule covers itself and everything beneath it; a file
+//! rule covers exactly its own path. Both live on this table and resolve
+//! through one function, because two implementations of nearest-covering-wins
+//! would eventually disagree, and a disagreement here is a disclosure.
+//!
 //! **The two flags resolve differently, and the difference is the point.**
 //! Trust is one-directional: a row on `captures` covers `captures/2026-06`, and
 //! there is no way to mark a folder explicitly untrusted because nobody needs
@@ -25,6 +31,44 @@ use sqlx::FromRow;
 use crate::error::DbError;
 use crate::pool::DbPool;
 
+/// What a rule is attached to.
+///
+/// The distinction is only about reach: a folder rule covers its subtree, a
+/// file rule covers one path. Everything else -- the two flags, the
+/// nearest-wins resolution, the storage -- is shared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleKind {
+    Folder,
+    File,
+}
+
+impl RuleKind {
+    /// The stored spelling. The column is TEXT with a CHECK constraint, so this
+    /// and the migration have to agree.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RuleKind::Folder => "folder",
+            RuleKind::File => "file",
+        }
+    }
+}
+
+impl From<String> for RuleKind {
+    /// Anything unrecognised reads as a folder rule, which is the wider
+    /// interpretation and therefore never silently *narrows* an existing share
+    /// into something the user cannot see in the settings list. It cannot
+    /// happen while the CHECK constraint holds; this only decides what a
+    /// corrupted row does.
+    fn from(raw: String) -> Self {
+        if raw == "file" {
+            RuleKind::File
+        } else {
+            RuleKind::Folder
+        }
+    }
+}
+
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct FolderSettingRow {
     pub account_id: String,
@@ -35,27 +79,38 @@ pub struct FolderSettingRow {
     /// continues up the tree; `Some(false)` withholds it from agents even
     /// inside a shared parent.
     pub agent_readable: Option<bool>,
+    /// Whether `folder_path` is a folder or a single note path.
+    #[sqlx(try_from = "String")]
+    pub kind: RuleKind,
     pub created_at: String,
     pub updated_at: String,
 }
 
-/// Create or update a folder's settings. Keyed on `(account_id, folder_path)`.
+/// Create or update a rule's auto-accept flag. Keyed on `(account_id, key)`.
+///
+/// `kind` is written on insert and left alone on conflict: an existing rule's
+/// reach is not something a trust write gets to change, and a caller that got
+/// the kind wrong should not be able to silently widen a file rule into a
+/// folder one.
 pub async fn upsert(
     pool: &DbPool,
     account_id: &str,
-    folder_path: &str,
+    key: &str,
     auto_accept: bool,
+    kind: RuleKind,
     now: &str,
 ) -> Result<(), DbError> {
     sqlx::query(
-        "INSERT INTO folder_settings (account_id, folder_path, auto_accept, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?) \
+        "INSERT INTO folder_settings \
+         (account_id, folder_path, auto_accept, kind, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?) \
          ON CONFLICT(account_id, folder_path) \
          DO UPDATE SET auto_accept = excluded.auto_accept, updated_at = excluded.updated_at",
     )
     .bind(account_id)
-    .bind(folder_path)
+    .bind(key)
     .bind(auto_accept)
+    .bind(kind.as_str())
     .bind(now)
     .bind(now)
     .execute(pool)
@@ -109,14 +164,28 @@ pub async fn is_path_trusted(
     if !resolve_agent_readable(Some(path), &rules) {
         return Ok(false);
     }
-    let trusted: Vec<String> = sqlx::query_scalar(
-        "SELECT folder_path FROM folder_settings \
+    let trusted: Vec<(String, String)> = sqlx::query_as(
+        "SELECT folder_path, kind FROM folder_settings \
          WHERE account_id = ? AND auto_accept = 1",
     )
     .bind(account_id)
     .fetch_all(pool)
     .await?;
-    Ok(path_has_trusted_prefix(path, &trusted))
+    let trusted: Vec<TrustKey> = trusted
+        .into_iter()
+        .map(|(key, kind)| TrustKey {
+            key,
+            kind: RuleKind::from(kind),
+        })
+        .collect();
+    Ok(path_is_trusted(path, &trusted))
+}
+
+/// A key that grants trust, and how far it reaches.
+#[derive(Debug, Clone)]
+struct TrustKey {
+    key: String,
+    kind: RuleKind,
 }
 
 /// Whether `folder` is `path` itself or one of its ancestors.
@@ -132,11 +201,153 @@ fn folder_covers(folder: &str, path: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// Pure prefix-match helper (extracted for unit testing).
-fn path_has_trusted_prefix(path: &str, trusted: &[String]) -> bool {
-    trusted
-        .iter()
-        .any(|folder| folder_covers(folder.as_str(), path))
+/// Whether a rule keyed on `key` reaches `path`.
+///
+/// A file rule reaches exactly its own path and nothing else. That is not
+/// merely tidiness: note paths and folder paths share one namespace, so a file
+/// rule on `work/report` would otherwise also decide `work/report/appendix`,
+/// which is a different note that the user never named.
+fn rule_covers(kind: RuleKind, key: &str, path: &str) -> bool {
+    match kind {
+        RuleKind::File => path == key,
+        RuleKind::Folder => folder_covers(key, path),
+    }
+}
+
+/// Pure trust-match helper (extracted for unit testing).
+///
+/// Any covering key is enough. Trust stays one-directional -- there is no
+/// explicitly-untrusted row to override with -- so unlike sharing there is no
+/// nearest-wins tiebreak to run.
+fn path_is_trusted(path: &str, trusted: &[TrustKey]) -> bool {
+    trusted.iter().any(|t| rule_covers(t.kind, &t.key, path))
+}
+
+/* ─────────────────────── rule cascades ───────────────────────── */
+
+/// Move a file rule from `old_path` to `new_path`, following a renamed note.
+///
+/// A rule left behind at the old path is worse than no rule: a `false` rule
+/// stops protecting the note it was written for, and a `true` rule keeps
+/// granting access to whatever lands on that path next. So this runs inside the
+/// same transaction as the rename.
+///
+/// **On a conflict the destination wins.** If a rule already exists at
+/// `new_path` it was written about that location deliberately, and the incoming
+/// note is the thing that moved; silently overwriting it could turn a withheld
+/// path into a shared one. The source row is dropped either way, so no rule is
+/// left pointing at a path that no longer holds the note.
+pub async fn move_file_rule(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: &str,
+    old_path: &str,
+    new_path: &str,
+    now: &str,
+) -> Result<(), DbError> {
+    if old_path == new_path {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE OR IGNORE folder_settings SET folder_path = ?, updated_at = ? \
+         WHERE account_id = ? AND folder_path = ? AND kind = 'file'",
+    )
+    .bind(new_path)
+    .bind(now)
+    .bind(account_id)
+    .bind(old_path)
+    .execute(&mut *conn)
+    .await?;
+    // `UPDATE OR IGNORE` leaves the source row in place when the destination
+    // was occupied. Drop it, so the rule list never shows a rule for a path
+    // that no longer holds the note it described.
+    sqlx::query(
+        "DELETE FROM folder_settings \
+         WHERE account_id = ? AND folder_path = ? AND kind = 'file'",
+    )
+    .bind(account_id)
+    .bind(old_path)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Drop a note's own rule. Used when a note is unfiled.
+///
+/// An unfiled note has no path, so there is no key its rule could hang on. It
+/// re-enters under default-refuse if it is filed again, which is the safe
+/// direction: the alternative is a rule that survives invisibly and re-grants
+/// access the moment the note lands anywhere.
+pub async fn delete_file_rule(
+    executor: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    path: &str,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "DELETE FROM folder_settings \
+         WHERE account_id = ? AND folder_path = ? AND kind = 'file'",
+    )
+    .bind(account_id)
+    .bind(path)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Rewrite every rule key at or under `old_prefix` to sit under `new_prefix`,
+/// following a moved folder.
+///
+/// **Both kinds move, not just folder rules.** The notes under a moved folder
+/// move with it, so a file rule left at the old path would stop describing its
+/// note -- the same silent loss-or-leak that `move_file_rule` exists to
+/// prevent, just arrived at via the folder.
+///
+/// Boundary-aware in the same way as the note rewrite beside it: `work` matches
+/// `work` and `work/...`, never `workshop`. Rows whose destination key is
+/// already occupied keep the destination and are dropped, matching the
+/// single-file rule.
+pub async fn move_rules_by_prefix(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: &str,
+    old_prefix: &str,
+    new_prefix: &str,
+    now: &str,
+) -> Result<(), DbError> {
+    if old_prefix == new_prefix {
+        return Ok(());
+    }
+    // Moving a folder into its own subtree is refused a layer up, and it has to
+    // be refused here too: the rewritten keys would still match the prefix, so
+    // the tidy-up delete below would remove the rules that had just been moved.
+    if new_prefix.starts_with(&format!("{old_prefix}/")) {
+        return Err(DbError::Sqlx(sqlx::Error::Protocol(
+            "cannot move rules into their own subtree".into(),
+        )));
+    }
+    let matches = "(folder_path = ? OR substr(folder_path, 1, length(?) + 1) = ? || '/')";
+    sqlx::query(&format!(
+        "UPDATE OR IGNORE folder_settings \
+         SET folder_path = ? || substr(folder_path, length(?) + 1), updated_at = ? \
+         WHERE account_id = ? AND {matches}"
+    ))
+    .bind(new_prefix)
+    .bind(old_prefix)
+    .bind(now)
+    .bind(account_id)
+    .bind(old_prefix)
+    .bind(old_prefix)
+    .bind(old_prefix)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(&format!(
+        "DELETE FROM folder_settings WHERE account_id = ? AND {matches}"
+    ))
+    .bind(account_id)
+    .bind(old_prefix)
+    .bind(old_prefix)
+    .bind(old_prefix)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// A folder that holds an opinion about agent readability.
@@ -145,8 +356,11 @@ fn path_has_trusted_prefix(path: &str, trusted: &[String]) -> bool {
 /// auto-accept settings that happen to live on the same table.
 #[derive(Debug, Clone, FromRow)]
 pub struct AgentReadableRule {
+    /// The rule key: a folder path, or a note path when `kind` is `File`.
     pub folder_path: String,
     pub agent_readable: bool,
+    #[sqlx(try_from = "String")]
+    pub kind: RuleKind,
 }
 
 /// Set, clear or invert a folder's agent-readable opinion.
@@ -162,21 +376,23 @@ pub struct AgentReadableRule {
 pub async fn set_agent_readable(
     pool: &DbPool,
     account_id: &str,
-    folder_path: &str,
+    key: &str,
     agent_readable: Option<bool>,
+    kind: RuleKind,
     now: &str,
 ) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO folder_settings \
-         (account_id, folder_path, auto_accept, agent_readable, created_at, updated_at) \
-         VALUES (?, ?, 0, ?, ?, ?) \
+         (account_id, folder_path, auto_accept, agent_readable, kind, created_at, updated_at) \
+         VALUES (?, ?, 0, ?, ?, ?, ?) \
          ON CONFLICT(account_id, folder_path) \
          DO UPDATE SET agent_readable = excluded.agent_readable, \
                        updated_at = excluded.updated_at",
     )
     .bind(account_id)
-    .bind(folder_path)
+    .bind(key)
     .bind(agent_readable)
+    .bind(kind.as_str())
     .bind(now)
     .bind(now)
     .execute(pool)
@@ -194,7 +410,7 @@ pub async fn list_agent_readable_rules(
     account_id: &str,
 ) -> Result<Vec<AgentReadableRule>, DbError> {
     let rows = sqlx::query_as::<_, AgentReadableRule>(
-        "SELECT folder_path, agent_readable FROM folder_settings \
+        "SELECT folder_path, agent_readable, kind FROM folder_settings \
          WHERE account_id = ? AND agent_readable IS NOT NULL",
     )
     .bind(account_id)
@@ -203,11 +419,12 @@ pub async fn list_agent_readable_rules(
     Ok(rows)
 }
 
-/// Whether an agent may read a note at `path`. **Nearest ancestor wins.**
+/// Whether an agent may read a note at `path`. **Nearest covering rule wins.**
 ///
-/// Among the rules covering `path`, the one with the longest folder path
-/// decides, so an explicitly-withheld child overrides a shared parent and a
-/// shared grandchild overrides a withheld parent. With no rule above it at all,
+/// Among the rules covering `path`, the one with the longest key decides, so an
+/// explicitly-withheld child overrides a shared parent, a shared grandchild
+/// overrides a withheld parent, and a rule on the note itself overrides every
+/// folder above it in either direction. With no rule above it at all,
 /// a note is unshared: absence of a decision is a refusal, never a permission.
 ///
 /// An unfiled note (`None`) is never readable. It sits in no folder, so no
@@ -219,7 +436,10 @@ pub fn resolve_agent_readable(path: Option<&str>, rules: &[AgentReadableRule]) -
     };
     rules
         .iter()
-        .filter(|rule| folder_covers(&rule.folder_path, path))
+        .filter(|rule| rule_covers(rule.kind, &rule.folder_path, path))
+        // Longest key wins, and a file rule ties with a folder rule of the same
+        // length only when they are the same string, which the primary key
+        // forbids. So a note's own rule always beats the folder holding it.
         .max_by_key(|rule| rule.folder_path.len())
         .is_some_and(|rule| rule.agent_readable)
 }
@@ -242,22 +462,56 @@ mod tests {
         pool
     }
 
+    fn folder_key(key: &str) -> TrustKey {
+        TrustKey {
+            key: key.to_string(),
+            kind: RuleKind::Folder,
+        }
+    }
+
+    fn file_key(key: &str) -> TrustKey {
+        TrustKey {
+            key: key.to_string(),
+            kind: RuleKind::File,
+        }
+    }
+
     #[test]
     fn prefix_match_semantics() {
-        let trusted = vec!["captures".to_string(), "work/notes".to_string()];
-        assert!(path_has_trusted_prefix("captures", &trusted));
-        assert!(path_has_trusted_prefix("captures/2026-06/x", &trusted));
-        assert!(path_has_trusted_prefix("work/notes/deep/here", &trusted));
+        let trusted = vec![folder_key("captures"), folder_key("work/notes")];
+        assert!(path_is_trusted("captures", &trusted));
+        assert!(path_is_trusted("captures/2026-06/x", &trusted));
+        assert!(path_is_trusted("work/notes/deep/here", &trusted));
         // Sibling that merely shares a prefix string is NOT trusted.
-        assert!(!path_has_trusted_prefix("captures-archive/x", &trusted));
-        assert!(!path_has_trusted_prefix("work", &trusted));
-        assert!(!path_has_trusted_prefix("other/x", &trusted));
+        assert!(!path_is_trusted("captures-archive/x", &trusted));
+        assert!(!path_is_trusted("work", &trusted));
+        assert!(!path_is_trusted("other/x", &trusted));
+    }
+
+    /// A trusted file trusts one note. Anything filed beneath that path is a
+    /// different note the user never named, and must not inherit the bypass.
+    #[test]
+    fn a_trusted_file_reaches_exactly_itself() {
+        let trusted = vec![file_key("work/report")];
+        assert!(path_is_trusted("work/report", &trusted));
+        assert!(!path_is_trusted("work/report/appendix", &trusted));
+        assert!(!path_is_trusted("work", &trusted));
+        assert!(!path_is_trusted("work/report-draft", &trusted));
     }
 
     fn rule(folder: &str, readable: bool) -> AgentReadableRule {
         AgentReadableRule {
             folder_path: folder.to_string(),
             agent_readable: readable,
+            kind: RuleKind::Folder,
+        }
+    }
+
+    fn file_rule(path: &str, readable: bool) -> AgentReadableRule {
+        AgentReadableRule {
+            folder_path: path.to_string(),
+            agent_readable: readable,
+            kind: RuleKind::File,
         }
     }
 
@@ -356,8 +610,10 @@ mod tests {
         let pool = pool_with_account("ACRN-IND").await;
         let t = "2026-09-03T00:00:00Z";
 
-        upsert(&pool, "ACRN-IND", "work", true, t).await.unwrap();
-        set_agent_readable(&pool, "ACRN-IND", "work", Some(true), t)
+        upsert(&pool, "ACRN-IND", "work", true, RuleKind::Folder, t)
+            .await
+            .unwrap();
+        set_agent_readable(&pool, "ACRN-IND", "work", Some(true), RuleKind::Folder, t)
             .await
             .unwrap();
 
@@ -367,7 +623,9 @@ mod tests {
         assert_eq!(rows[0].agent_readable, Some(true));
 
         // Writing trust again must not disturb the sharing opinion.
-        upsert(&pool, "ACRN-IND", "work", false, t).await.unwrap();
+        upsert(&pool, "ACRN-IND", "work", false, RuleKind::Folder, t)
+            .await
+            .unwrap();
         let rows = list_for_account(&pool, "ACRN-IND").await.unwrap();
         assert!(!rows[0].auto_accept);
         assert_eq!(
@@ -384,18 +642,32 @@ mod tests {
         let pool = pool_with_account("ACRN-CLR").await;
         let t = "2026-09-03T00:00:00Z";
 
-        set_agent_readable(&pool, "ACRN-CLR", "work", Some(true), t)
+        set_agent_readable(&pool, "ACRN-CLR", "work", Some(true), RuleKind::Folder, t)
             .await
             .unwrap();
-        set_agent_readable(&pool, "ACRN-CLR", "work/salaries", Some(false), t)
-            .await
-            .unwrap();
+        set_agent_readable(
+            &pool,
+            "ACRN-CLR",
+            "work/salaries",
+            Some(false),
+            RuleKind::Folder,
+            t,
+        )
+        .await
+        .unwrap();
         let rules = list_agent_readable_rules(&pool, "ACRN-CLR").await.unwrap();
         assert!(!resolve_agent_readable(Some("work/salaries/x"), &rules));
 
-        set_agent_readable(&pool, "ACRN-CLR", "work/salaries", None, t)
-            .await
-            .unwrap();
+        set_agent_readable(
+            &pool,
+            "ACRN-CLR",
+            "work/salaries",
+            None,
+            RuleKind::Folder,
+            t,
+        )
+        .await
+        .unwrap();
         let rules = list_agent_readable_rules(&pool, "ACRN-CLR").await.unwrap();
         assert_eq!(rules.len(), 1, "a cleared opinion is not a rule");
         assert!(resolve_agent_readable(Some("work/salaries/x"), &rules));
@@ -418,6 +690,7 @@ mod tests {
             "ACRN-ONE",
             "work",
             Some(true),
+            RuleKind::Folder,
             "2026-09-03T00:00:00Z",
         )
         .await
@@ -428,24 +701,294 @@ mod tests {
         assert!(!resolve_agent_readable(Some("work/x"), &theirs));
     }
 
+    /* ───────────────── file rules ───────────────── */
+
+    /// The whole point of a file rule: it decides one note and leaves the rest
+    /// of the folder alone.
+    #[test]
+    fn a_file_rule_reaches_exactly_its_own_path() {
+        let rules = [file_rule("work/report", true)];
+        assert!(resolve_agent_readable(Some("work/report"), &rules));
+        assert!(!resolve_agent_readable(
+            Some("work/report/appendix"),
+            &rules
+        ));
+        assert!(!resolve_agent_readable(Some("work/other"), &rules));
+        assert!(!resolve_agent_readable(Some("work"), &rules));
+    }
+
+    /// Share one note out of a private folder, without sharing the folder.
+    #[test]
+    fn a_shared_file_beats_its_private_folder() {
+        let rules = [file_rule("private/one-note", true)];
+        assert!(resolve_agent_readable(Some("private/one-note"), &rules));
+        assert!(!resolve_agent_readable(Some("private/another"), &rules));
+    }
+
+    /// And the carve-out in the other direction: hold one note back without
+    /// unsharing everything around it.
+    #[test]
+    fn a_withheld_file_beats_its_shared_folder() {
+        let rules = [rule("work", true), file_rule("work/salary-review", false)];
+        assert!(resolve_agent_readable(Some("work/anything"), &rules));
+        assert!(!resolve_agent_readable(Some("work/salary-review"), &rules));
+    }
+
+    /// The tiebreak is longest-key, and a note's key is strictly longer than
+    /// the folder holding it, so order out of the database cannot decide this.
+    #[test]
+    fn a_file_rule_wins_regardless_of_row_order() {
+        let file_first = [file_rule("work/x", false), rule("work", true)];
+        let folder_first = [rule("work", true), file_rule("work/x", false)];
+        assert!(!resolve_agent_readable(Some("work/x"), &file_first));
+        assert!(!resolve_agent_readable(Some("work/x"), &folder_first));
+    }
+
+    /// Trust on a shared file is enough on its own: the file rule makes the
+    /// note readable, so auto-accept there describes something that can happen.
+    #[tokio::test]
+    async fn a_shared_and_trusted_file_auto_accepts_without_its_folder() {
+        let pool = pool_with_account("ACRN-FILE").await;
+        let t = "2026-09-16T00:00:00Z";
+
+        set_agent_readable(
+            &pool,
+            "ACRN-FILE",
+            "work/report",
+            Some(true),
+            RuleKind::File,
+            t,
+        )
+        .await
+        .unwrap();
+        upsert(&pool, "ACRN-FILE", "work/report", true, RuleKind::File, t)
+            .await
+            .unwrap();
+
+        assert!(is_path_trusted(&pool, "ACRN-FILE", Some("work/report"))
+            .await
+            .unwrap());
+        assert!(
+            !is_path_trusted(&pool, "ACRN-FILE", Some("work/other"))
+                .await
+                .unwrap(),
+            "a trusted note must not trust its neighbours"
+        );
+    }
+
+    /// `kind` survives the round trip, because the settings list and the agent
+    /// summary both classify rows by it rather than guessing.
+    #[tokio::test]
+    async fn kind_round_trips_and_defaults_to_folder() {
+        let pool = pool_with_account("ACRN-KIND").await;
+        let t = "2026-09-16T00:00:00Z";
+
+        upsert(&pool, "ACRN-KIND", "work", false, RuleKind::Folder, t)
+            .await
+            .unwrap();
+        set_agent_readable(&pool, "ACRN-KIND", "work/x", Some(true), RuleKind::File, t)
+            .await
+            .unwrap();
+
+        let rows = list_for_account(&pool, "ACRN-KIND").await.unwrap();
+        let by_key = |k: &str| rows.iter().find(|r| r.folder_path == k).unwrap().kind;
+        assert_eq!(by_key("work"), RuleKind::Folder);
+        assert_eq!(by_key("work/x"), RuleKind::File);
+    }
+
+    /* ───────────────── cascades ───────────────── */
+
+    #[tokio::test]
+    async fn a_renamed_note_takes_its_rule_with_it() {
+        let pool = pool_with_account("ACRN-MV").await;
+        let t = "2026-09-16T00:00:00Z";
+        set_agent_readable(&pool, "ACRN-MV", "work/old", Some(false), RuleKind::File, t)
+            .await
+            .unwrap();
+        set_agent_readable(&pool, "ACRN-MV", "work", Some(true), RuleKind::Folder, t)
+            .await
+            .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        move_file_rule(&mut tx, "ACRN-MV", "work/old", "work/new", t)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let rules = list_agent_readable_rules(&pool, "ACRN-MV").await.unwrap();
+        assert!(
+            !resolve_agent_readable(Some("work/new"), &rules),
+            "the note is still withheld at its new path"
+        );
+        assert!(
+            resolve_agent_readable(Some("work/old"), &rules),
+            "and the old path is back to inheriting from the folder"
+        );
+    }
+
+    /// The destination was named deliberately; the note is the thing that
+    /// moved. Overwriting could turn a withheld path into a shared one.
+    #[tokio::test]
+    async fn a_rule_already_at_the_destination_wins() {
+        let pool = pool_with_account("ACRN-CONF").await;
+        let t = "2026-09-16T00:00:00Z";
+        set_agent_readable(&pool, "ACRN-CONF", "a", Some(true), RuleKind::File, t)
+            .await
+            .unwrap();
+        set_agent_readable(&pool, "ACRN-CONF", "b", Some(false), RuleKind::File, t)
+            .await
+            .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        move_file_rule(&mut tx, "ACRN-CONF", "a", "b", t)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let rows = list_for_account(&pool, "ACRN-CONF").await.unwrap();
+        assert_eq!(rows.len(), 1, "the source row does not survive the move");
+        assert_eq!(rows[0].folder_path, "b");
+        assert_eq!(
+            rows[0].agent_readable,
+            Some(false),
+            "the destination kept its own opinion"
+        );
+    }
+
+    #[tokio::test]
+    async fn unfiling_a_note_drops_its_rule() {
+        let pool = pool_with_account("ACRN-UNF").await;
+        let t = "2026-09-16T00:00:00Z";
+        set_agent_readable(&pool, "ACRN-UNF", "work/x", Some(true), RuleKind::File, t)
+            .await
+            .unwrap();
+        set_agent_readable(&pool, "ACRN-UNF", "work", Some(true), RuleKind::Folder, t)
+            .await
+            .unwrap();
+
+        assert!(delete_file_rule(&pool, "ACRN-UNF", "work/x").await.unwrap());
+        let rows = list_for_account(&pool, "ACRN-UNF").await.unwrap();
+        assert_eq!(rows.len(), 1, "only the file rule went");
+        assert_eq!(rows[0].folder_path, "work");
+        assert!(
+            !delete_file_rule(&pool, "ACRN-UNF", "work").await.unwrap(),
+            "a folder rule is not a file rule and must not be swept up"
+        );
+    }
+
+    /// A moved folder carries the notes inside it, so their own rules have to
+    /// travel too. A file rule left behind stops protecting its note.
+    #[tokio::test]
+    async fn a_moved_folder_carries_both_kinds_of_rule() {
+        let pool = pool_with_account("ACRN-PFX").await;
+        let t = "2026-09-16T00:00:00Z";
+        set_agent_readable(&pool, "ACRN-PFX", "work", Some(true), RuleKind::Folder, t)
+            .await
+            .unwrap();
+        set_agent_readable(
+            &pool,
+            "ACRN-PFX",
+            "work/secret",
+            Some(false),
+            RuleKind::File,
+            t,
+        )
+        .await
+        .unwrap();
+        // A sibling that merely starts with the same characters must not move.
+        set_agent_readable(
+            &pool,
+            "ACRN-PFX",
+            "workshop",
+            Some(true),
+            RuleKind::Folder,
+            t,
+        )
+        .await
+        .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        move_rules_by_prefix(&mut tx, "ACRN-PFX", "work", "archive/work", t)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let rules = list_agent_readable_rules(&pool, "ACRN-PFX").await.unwrap();
+        assert!(resolve_agent_readable(Some("archive/work/x"), &rules));
+        assert!(
+            !resolve_agent_readable(Some("archive/work/secret"), &rules),
+            "the withheld note is still withheld after the folder moved"
+        );
+        assert!(!resolve_agent_readable(Some("work/x"), &rules));
+        assert!(
+            resolve_agent_readable(Some("workshop/x"), &rules),
+            "a prefix sibling is a different folder"
+        );
+    }
+
+    /// The rewritten keys would still sit under the old prefix, so the tidy-up
+    /// delete would take out the rules that had just been moved. Refused rather
+    /// than silently destructive.
+    #[tokio::test]
+    async fn moving_rules_into_their_own_subtree_is_refused() {
+        let pool = pool_with_account("ACRN-SUB").await;
+        let t = "2026-09-16T00:00:00Z";
+        set_agent_readable(&pool, "ACRN-SUB", "work", Some(true), RuleKind::Folder, t)
+            .await
+            .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        assert!(
+            move_rules_by_prefix(&mut tx, "ACRN-SUB", "work", "work/inner", t)
+                .await
+                .is_err()
+        );
+        drop(tx);
+
+        let rows = list_for_account(&pool, "ACRN-SUB").await.unwrap();
+        assert_eq!(rows.len(), 1, "and nothing was lost");
+        assert_eq!(rows[0].folder_path, "work");
+    }
+
     #[tokio::test]
     async fn upsert_list_delete_roundtrip() {
         let pool = pool_with_account("ACRN-FS").await;
 
-        upsert(&pool, "ACRN-FS", "captures", true, "2026-06-13T00:00:00Z")
-            .await
-            .unwrap();
+        upsert(
+            &pool,
+            "ACRN-FS",
+            "captures",
+            true,
+            RuleKind::Folder,
+            "2026-06-13T00:00:00Z",
+        )
+        .await
+        .unwrap();
         // Upsert again flips the flag.
-        upsert(&pool, "ACRN-FS", "captures", false, "2026-06-13T00:01:00Z")
-            .await
-            .unwrap();
+        upsert(
+            &pool,
+            "ACRN-FS",
+            "captures",
+            false,
+            RuleKind::Folder,
+            "2026-06-13T00:01:00Z",
+        )
+        .await
+        .unwrap();
         let rows = list_for_account(&pool, "ACRN-FS").await.unwrap();
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].auto_accept);
 
-        upsert(&pool, "ACRN-FS", "captures", true, "2026-06-13T00:02:00Z")
-            .await
-            .unwrap();
+        upsert(
+            &pool,
+            "ACRN-FS",
+            "captures",
+            true,
+            RuleKind::Folder,
+            "2026-06-13T00:02:00Z",
+        )
+        .await
+        .unwrap();
         assert!(
             !is_path_trusted(&pool, "ACRN-FS", Some("captures/x"))
                 .await
@@ -457,6 +1000,7 @@ mod tests {
             "ACRN-FS",
             "captures",
             Some(true),
+            RuleKind::Folder,
             "2026-06-13T00:02:00Z",
         )
         .await

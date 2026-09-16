@@ -4,6 +4,7 @@
 //! impossible. Folders emit no events.
 
 use remstow_db::{
+    folder_settings,
     folders::{self, FolderRow},
     notes, DbError,
 };
@@ -32,7 +33,8 @@ impl Engine {
     }
 
     /// Move (rename) a folder: rewrite the path prefix on every live note at or
-    /// under it and move the marker, in one transaction. Rejects moving a folder
+    /// under it, carry the sharing/trust rules with it, and move the marker,
+    /// all in one transaction. Rejects moving a folder
     /// into its own subtree or onto an already-occupied path (409 conflict).
     pub async fn move_folder(&self, account_id: &str, from: &str, to: &str) -> EngineResult<()> {
         validation::validate_folder_path(from)?;
@@ -58,6 +60,10 @@ impl Engine {
             ));
         }
         notes::rename_by_path_prefix(&mut *tx, account_id, from, to, &now).await?;
+        // The sharing and trust rules at or under this folder describe paths
+        // that just changed. They move in the same transaction as the notes, so
+        // there is no instant at which a withheld note has lost its rule.
+        folder_settings::move_rules_by_prefix(&mut tx, account_id, from, to, &now).await?;
         folders::delete_marker(&mut *tx, account_id, from).await?;
         folders::upsert(&mut *tx, account_id, to, &now).await?;
         tx.commit().await.map_err(DbError::from)?;

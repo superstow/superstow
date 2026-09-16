@@ -19,6 +19,14 @@ import {
 const rule = (folderPath: string, agentReadable: boolean): SharingRule => ({
   folderPath,
   agentReadable,
+  kind: "folder",
+});
+
+/** A rule keyed on one note path rather than on a folder. */
+const fileRule = (folderPath: string, agentReadable: boolean): SharingRule => ({
+  folderPath,
+  agentReadable,
+  kind: "file",
 });
 
 describe("resolving what agents may read", () => {
@@ -69,10 +77,10 @@ describe("resolving what agents may read", () => {
   it("keeps only settings that hold an opinion", () => {
     expect(
       rulesFrom([
-        { folder_path: "a", auto_accept: true, agent_readable: null },
-        { folder_path: "b", auto_accept: false, agent_readable: true },
+        { folder_path: "a", auto_accept: true, agent_readable: null, kind: "folder" },
+        { folder_path: "b", auto_accept: false, agent_readable: true, kind: "folder" },
       ]),
-    ).toEqual([{ folderPath: "b", agentReadable: true }]);
+    ).toEqual([{ folderPath: "b", agentReadable: true, kind: "folder" }]);
   });
 });
 
@@ -104,5 +112,59 @@ describe("choosing the write that stops sharing", () => {
   it("clears rather than withholds when an ancestor is itself withheld", () => {
     const rules = [rule("work", false), rule("work/notes", true)];
     expect(writeToStopSharing("work/notes", rules)).toBe(null);
+  });
+});
+
+/**
+ * Per-note rules. The client copy of the rule has to agree with the engine's,
+ * because a disagreement here shows the user a padlock that is not there.
+ */
+describe("rules keyed on a single note", () => {
+  it("reaches exactly its own path", () => {
+    const rules = [fileRule("work/report", true)];
+    expect(isAgentReadable("work/report", rules)).toBe(true);
+    // A note is not a folder: nothing filed under that path inherits from it.
+    expect(isAgentReadable("work/report/appendix", rules)).toBe(false);
+    expect(isAgentReadable("work/report-draft", rules)).toBe(false);
+    expect(isAgentReadable("work", rules)).toBe(false);
+  });
+
+  it("shares one note out of a private folder", () => {
+    const rules = [fileRule("private/one", true)];
+    expect(isAgentReadable("private/one", rules)).toBe(true);
+    expect(isAgentReadable("private/two", rules)).toBe(false);
+  });
+
+  it("holds one note back inside a shared folder", () => {
+    const rules = [rule("work", true), fileRule("work/salary", false)];
+    expect(isAgentReadable("work/anything", rules)).toBe(true);
+    expect(isAgentReadable("work/salary", rules)).toBe(false);
+  });
+
+  it("beats its folder regardless of the order the rules arrive in", () => {
+    const fileFirst = [fileRule("work/x", false), rule("work", true)];
+    const folderFirst = [rule("work", true), fileRule("work/x", false)];
+    expect(isAgentReadable("work/x", fileFirst)).toBe(false);
+    expect(isAgentReadable("work/x", folderFirst)).toBe(false);
+  });
+
+  it("labels a note row by its own rule, not by a folder rule at the same key", () => {
+    const rules = [rule("work", true), fileRule("work/salary", false)];
+    expect(sharingStateOf("work/salary", rules, "file")).toBe("withheld");
+    expect(sharingStateOf("work/other", rules, "file")).toBe("inherited");
+    expect(sharingStateOf("private/x", rules, "file")).toBe("private");
+    expect(sharingStateOf("private/x", [fileRule("private/x", true)], "file")).toBe("shared");
+  });
+
+  it("withholds rather than clears when unsharing a note inside a shared folder", () => {
+    // The mistake this guards: clearing here leaves the note readable through
+    // its folder, so the control would appear to do nothing.
+    const rules = [rule("work", true), fileRule("work/salary", true)];
+    expect(writeToStopSharing("work/salary", rules, "file")).toBe(false);
+  });
+
+  it("clears when the note is the only reason it was readable", () => {
+    const rules = [fileRule("private/one", true)];
+    expect(writeToStopSharing("private/one", rules, "file")).toBe(null);
   });
 });

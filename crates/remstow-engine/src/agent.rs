@@ -35,7 +35,7 @@
 //! agent something true to report: *I am not permitted to read that*, instead
 //! of *your vault has nothing on that subject*.
 
-use remstow_db::folder_settings::{self, AgentReadableRule};
+use remstow_db::folder_settings::{self, AgentReadableRule, RuleKind};
 use remstow_db::notes::NoteRow;
 use remstow_db::snapshots::SnapshotRow;
 
@@ -74,16 +74,25 @@ pub struct ScopedNotes {
 
 /// What an agent is allowed to see, described to the agent itself.
 ///
-/// Shared folder paths are safe to name: they are shared by definition, and an
-/// agent that knows where it may write will not offer to write somewhere it
-/// cannot. Withheld folders are counted and never named — the user knows they
-/// exist, so the count tells the agent nothing new, while a path would be the
-/// disclosure the whole feature is for.
+/// Shared paths are safe to name: they are shared by definition, and an agent
+/// that knows where it may write will not offer to write somewhere it cannot.
+/// Withheld paths are counted and never named — the user knows they exist, so
+/// the count tells the agent nothing new, while a path would be the disclosure
+/// the whole feature is for.
+///
+/// Folders and individual notes are reported separately rather than merged into
+/// one list. An agent that treats a note path as a folder would offer to file
+/// new notes *inside* it, and the two answer different questions: "where may I
+/// write" versus "what else may I read".
 #[derive(Debug, Clone)]
 pub struct SharingSummary {
     /// Folders explicitly shared with agents, shallowest first.
     pub readable_folders: Vec<String>,
-    /// How many folders are explicitly held back. Paths deliberately absent.
+    /// Individual notes shared with agents, sorted by path. These are readable
+    /// but are not places to file anything: a note is not a folder.
+    pub readable_files: Vec<String>,
+    /// How many folders and notes are explicitly held back. Paths deliberately
+    /// absent.
     pub excluded_folders: usize,
 }
 
@@ -192,6 +201,9 @@ impl<'a> AgentView<'a> {
                         folders.dedup();
                         return Ok(SharingSummary {
                             readable_folders: folders,
+                            // A mirror is told what was shared as folder names;
+                            // per-note shares arrive as the notes themselves.
+                            readable_files: Vec::new(),
                             excluded_folders: 0,
                         });
                     }
@@ -209,19 +221,24 @@ impl<'a> AgentView<'a> {
             readable_folders.dedup();
             return Ok(SharingSummary {
                 readable_folders,
+                readable_files: Vec::new(),
                 excluded_folders: 0,
             });
         }
         let rules = self.rules().await?;
-        let mut readable_folders: Vec<String> = rules
-            .iter()
-            .filter(|rule| rule.agent_readable)
-            .map(|rule| rule.folder_path.clone())
-            .collect();
-        readable_folders.sort();
+        let shared = |want: RuleKind| {
+            let mut keys: Vec<String> = rules
+                .iter()
+                .filter(|rule| rule.agent_readable && rule.kind == want)
+                .map(|rule| rule.folder_path.clone())
+                .collect();
+            keys.sort();
+            keys
+        };
         Ok(SharingSummary {
             excluded_folders: rules.iter().filter(|rule| !rule.agent_readable).count(),
-            readable_folders,
+            readable_folders: shared(RuleKind::Folder),
+            readable_files: shared(RuleKind::File),
         })
     }
 
@@ -425,12 +442,26 @@ mod tests {
             .unwrap();
         }
 
-        folder_settings::set_agent_readable(&engine.db, ACCOUNT, "work", Some(true), NOW)
-            .await
-            .unwrap();
-        folder_settings::set_agent_readable(&engine.db, ACCOUNT, "work/salaries", Some(false), NOW)
-            .await
-            .unwrap();
+        folder_settings::set_agent_readable(
+            &engine.db,
+            ACCOUNT,
+            "work",
+            Some(true),
+            RuleKind::Folder,
+            NOW,
+        )
+        .await
+        .unwrap();
+        folder_settings::set_agent_readable(
+            &engine.db,
+            ACCOUNT,
+            "work/salaries",
+            Some(false),
+            RuleKind::Folder,
+            NOW,
+        )
+        .await
+        .unwrap();
         engine
     }
 
@@ -619,9 +650,16 @@ mod tests {
         let agent = engine.as_agent(ACCOUNT);
         assert_eq!(agent.list_notes(false).await.unwrap().rows.len(), 2);
 
-        folder_settings::set_agent_readable(&engine.db, ACCOUNT, "work", Some(false), NOW)
-            .await
-            .unwrap();
+        folder_settings::set_agent_readable(
+            &engine.db,
+            ACCOUNT,
+            "work",
+            Some(false),
+            RuleKind::Folder,
+            NOW,
+        )
+        .await
+        .unwrap();
 
         assert!(agent.list_notes(false).await.unwrap().rows.is_empty());
         assert!(agent.get_note("note_shared_0001").await.is_err());

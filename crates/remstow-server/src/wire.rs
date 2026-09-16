@@ -2,7 +2,7 @@
 //! TypeScript `apps/shell/src/lib/api/types.ts` contract byte-for-byte —
 //! these structs are the Rust side of the same wire format.
 
-use remstow_db::{AccountStatus, NoteType, ProposalStatus};
+use remstow_db::{folder_settings::RuleKind, AccountStatus, NoteType, ProposalStatus};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Deserializer for `Option<Option<T>>` that distinguishes "field absent"
@@ -322,28 +322,47 @@ pub struct Proposal {
 
 /* ─────────────────────── Folder settings ─────────────────────── */
 
+/// One sharing/trust rule.
+///
+/// `folder_path` is the rule key and `kind` says what it is keyed on: a folder
+/// path, whose rule reaches everything beneath it, or a single note path, whose
+/// rule reaches exactly that note. The field keeps its name because it is the
+/// established wire contract and renaming it would break every stored client.
 #[derive(Debug, Clone, Serialize)]
 pub struct FolderSetting {
     pub folder_path: String,
     pub auto_accept: bool,
     /// Tri-state, and the three values mean different things. `null` is no
-    /// opinion, so the folder inherits from its nearest ancestor that has one;
+    /// opinion, so the target inherits from its nearest ancestor that has one;
     /// `false` withholds it from agents even inside a shared parent.
     pub agent_readable: Option<bool>,
+    pub kind: RuleKind,
+}
+
+/// Defaulted rather than required, so a client written before per-file rules
+/// existed keeps working unchanged: everything it sends is a folder rule, which
+/// is exactly what it meant.
+fn default_rule_kind() -> RuleKind {
+    RuleKind::Folder
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct FolderSettingUpsertRequest {
     pub folder_path: String,
     pub auto_accept: bool,
+    #[serde(default = "default_rule_kind")]
+    pub kind: RuleKind,
 }
 
-/// Set, clear or invert a folder's agent-readable opinion. `null` clears it,
-/// which is not the same as withholding: a cleared folder inherits again.
+/// Set, clear or invert the agent-readable opinion on a folder or one note.
+/// `null` clears it, which is not the same as withholding: a cleared target
+/// inherits again.
 #[derive(Debug, Clone, Deserialize)]
 pub struct FolderSharingRequest {
     pub folder_path: String,
     pub agent_readable: Option<bool>,
+    #[serde(default = "default_rule_kind")]
+    pub kind: RuleKind,
 }
 
 /* ─────────────────────── Folders (declared/empty) ─────────────────────── */

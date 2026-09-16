@@ -81,7 +81,7 @@ describe("TrustedFoldersCard", () => {
       expect(screen.getByRole("button", { name: "Untrust" })).toBeInTheDocument(),
     );
     expect(await transport.folders.settings.list()).toEqual([
-      { folder_path: "captures", auto_accept: true, agent_readable: true },
+      { folder_path: "captures", auto_accept: true, agent_readable: true, kind: "folder" },
     ]);
   });
 
@@ -107,5 +107,46 @@ describe("TrustedFoldersCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Untrust" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Untrust" })).toBeNull());
     expect(await transport.folders.settings.list()).toEqual([]);
+  });
+});
+
+/**
+ * Notes trusted one at a time.
+ *
+ * Trust is the review-queue bypass, so this card is the one place a user can
+ * check what an agent may write without being asked. A note listed among the
+ * folders would read as "everything under this path", which for a trusted path
+ * is the difference between one note and a subtree of them.
+ */
+describe("TrustedFoldersCard with per-note rules", () => {
+  it("lists a trusted note under its own heading and untrusts it", async () => {
+    await transport.folders.settings.setAgentReadable("decisions/mock-layer", true, "file");
+    await transport.folders.settings.upsert("decisions/mock-layer", true, "file");
+    render(() => <TrustedFoldersCard />);
+
+    await waitFor(
+      () => expect(screen.getByText(/Single notes you have trusted/i)).toBeInTheDocument(),
+      {
+        timeout: 3000,
+      },
+    );
+    expect(screen.getByText("decisions/mock-layer")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Untrust" }));
+    await waitFor(async () => expect(await transport.folders.settings.list()).toEqual([]));
+  });
+
+  it("does not list a trusted note whose share has since been withdrawn", async () => {
+    // Unsharing takes precedence everywhere else; the audit surface has to
+    // agree, or it would claim a bypass that can never fire.
+    await transport.folders.settings.setAgentReadable("decisions/mock-layer", true, "file");
+    await transport.folders.settings.upsert("decisions/mock-layer", true, "file");
+    await transport.folders.settings.setAgentReadable("decisions/mock-layer", null, "file");
+    render(() => <TrustedFoldersCard />);
+
+    await waitFor(() => expect(screen.getByText(/No trusted folders/i)).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    expect(screen.queryByText(/Single notes you have trusted/i)).toBeNull();
   });
 });

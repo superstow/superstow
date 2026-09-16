@@ -20,7 +20,14 @@
 
 import { isAgentReadable } from "@/lib/folders/sharing";
 import { publish } from "@/lib/realtime/bus";
-import { type FakeNote, type FakeProposal, mintId, nowIso, store } from "./store";
+import {
+  type FakeFolderSetting,
+  type FakeNote,
+  type FakeProposal,
+  mintId,
+  nowIso,
+  store,
+} from "./store";
 
 /**
  * Build a rejection in the shape the IPC seam's `toTransportError` classifies
@@ -312,7 +319,11 @@ const noteHandlers = {
     // Tri-state path: absent leaves it, null unfiles, a value moves. Files are
     // the truth now, so "unfiled" means "given a generated name", not no name.
     if ("path" in input) {
+      const from = note.path;
       note.path = input.path ?? `notes/${note.note_id}`;
+      // A note's own sharing rule is keyed on its path, so a path change has to
+      // carry it. Left behind, a withheld note would be silently re-exposed.
+      moveFileRule(from, input.path ?? null);
     }
     if (input.type !== undefined) note.type = input.type;
     if (input.frontmatter !== undefined) note.frontmatter = input.frontmatter;
@@ -596,6 +607,8 @@ const folderHandlers = {
         store.folders.set(next as string, { ...folder, folder_path: next as string });
       }
     }
+    // Both kinds move: the notes under a moved folder move with it, so a file
+    // rule left at the old path would stop describing its note.
     for (const [key, setting] of store.folderSettings) {
       const next = rewrite(key);
       if (next !== key) {
@@ -609,45 +622,82 @@ const folderHandlers = {
 
 /* ── folder settings ──────────────────────────────────────────────────── */
 
+/** `kind` is optional on the wire, defaulting to a folder rule, as in Rust. */
+function ruleKindArg(args: Args): "folder" | "file" {
+  return args.kind === "file" ? "file" : "folder";
+}
+
+/** The rules as the client resolver wants them. */
+function currentRules() {
+  return [...store.folderSettings.values()]
+    .filter((s) => s.agent_readable !== null)
+    .map((s) => ({
+      folderPath: s.folder_path,
+      agentReadable: s.agent_readable === true,
+      kind: s.kind,
+    }));
+}
+
+/**
+ * Move or drop the rule for a note whose path changed.
+ *
+ * Mirrors the engine's cascade, including the conflict rule: a rule already at
+ * the destination was written about that location deliberately and wins, and
+ * the source row goes either way so no rule is left pointing at a vacated path.
+ * Unfiling drops the rule outright -- an unfiled note has no key to hang one on.
+ */
+function moveFileRule(from: string | null, to: string | null): void {
+  if (from === null || from === to) return;
+  const rule = store.folderSettings.get(from);
+  if (rule === undefined || rule.kind !== "file") return;
+  store.folderSettings.delete(from);
+  if (to !== null && !store.folderSettings.has(to)) {
+    store.folderSettings.set(to, { ...rule, folder_path: to });
+  }
+}
+
 const folderSettingHandlers = {
   list_folder_settings() {
     return [...store.folderSettings.values()];
   },
   upsert_folder_setting(args: Args) {
-    const folderPath = String(args.folderPath);
-    const setting = {
-      folder_path: folderPath,
+    const key = String(args.folderPath);
+    const existing = store.folderSettings.get(key);
+    const setting: FakeFolderSetting = {
+      folder_path: key,
       auto_accept: args.autoAccept === true,
-      agent_readable: store.folderSettings.get(folderPath)?.agent_readable ?? null,
+      agent_readable: existing?.agent_readable ?? null,
+      // Like the engine: `kind` is set on insert and left alone on conflict, so
+      // a trust write can never widen a file rule into a folder one.
+      kind: existing?.kind ?? ruleKindArg(args),
     };
-    store.folderSettings.set(folderPath, setting);
+    store.folderSettings.set(key, setting);
     return setting;
   },
   set_folder_agent_readable(args: Args) {
-    const folderPath = String(args.folderPath);
-    const existing = store.folderSettings.get(folderPath);
+    const key = String(args.folderPath);
+    const existing = store.folderSettings.get(key);
     const agentReadable = (args.agentReadable ?? null) as boolean | null;
-    store.folderSettings.set(folderPath, {
-      folder_path: folderPath,
+    store.folderSettings.set(key, {
+      folder_path: key,
       auto_accept: existing?.auto_accept ?? false,
       agent_readable: agentReadable,
+      kind: existing?.kind ?? ruleKindArg(args),
     });
-    // Mirror the engine: a folder agents cannot see cannot stay trusted.
-    const rules = [...store.folderSettings.values()]
-      .filter((s) => s.agent_readable !== null)
-      .map((s) => ({ folderPath: s.folder_path, agentReadable: s.agent_readable === true }));
+    // Mirror the engine: what agents cannot see cannot stay trusted.
+    const rules = currentRules();
     for (const [path, s] of store.folderSettings) {
       if (!s.auto_accept) continue;
-      const readable = isAgentReadable(path, rules);
-      if (!readable) {
+      if (!isAgentReadable(path, rules)) {
         store.folderSettings.set(path, { ...s, auto_accept: false });
       }
     }
     return (
-      store.folderSettings.get(folderPath) ?? {
-        folder_path: folderPath,
+      store.folderSettings.get(key) ?? {
+        folder_path: key,
         auto_accept: false,
         agent_readable: agentReadable,
+        kind: ruleKindArg(args),
       }
     );
   },

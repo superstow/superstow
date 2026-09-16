@@ -410,15 +410,32 @@ export type Folder = {
  * Both off by default; explicit per folder; folder paths are routing-visible,
  * same posture as `path`.
  */
+/**
+ * What a sharing/trust rule is attached to.
+ *
+ * A folder rule reaches everything beneath its key; a file rule reaches exactly
+ * its own note path and nothing filed under it.
+ */
+export type RuleKind = "folder" | "file";
+
+/**
+ * One sharing/trust rule.
+ *
+ * `folder_path` is the rule key whichever kind it is -- a folder path, or a
+ * note path when `kind` is `"file"`. The field keeps its name because it is the
+ * wire contract on both the HTTP routes and the desktop commands.
+ */
 export type FolderSetting = {
   readonly folder_path: string;
   readonly auto_accept: boolean;
   readonly agent_readable: boolean | null;
+  readonly kind: RuleKind;
 };
 
 export type FolderSettingUpsertRequest = {
   readonly folder_path: string;
   readonly auto_accept: boolean;
+  readonly kind: RuleKind;
 };
 
 /**

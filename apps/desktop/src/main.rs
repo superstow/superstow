@@ -25,6 +25,7 @@ mod watcher;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use remstow_db::folder_settings::RuleKind;
 use remstow_engine::Engine;
 use tauri::{Emitter, Manager, State};
 
@@ -715,14 +716,23 @@ async fn list_folder_settings(
     trust_cmds::list_folder_settings(&state.engine, &state.account()?).await
 }
 
+/// `kind` is optional on the wire so a frontend that predates per-file rules
+/// keeps working: everything it sends is a folder rule, which is what it meant.
 #[tauri::command]
 async fn upsert_folder_setting(
     state: State<'_, AppState>,
     folder_path: String,
     auto_accept: bool,
+    kind: Option<RuleKind>,
 ) -> Result<trust_cmds::FolderSetting, CommandError> {
-    trust_cmds::upsert_folder_setting(&state.engine, &state.account()?, &folder_path, auto_accept)
-        .await
+    trust_cmds::upsert_folder_setting(
+        &state.engine,
+        &state.account()?,
+        &folder_path,
+        auto_accept,
+        kind.unwrap_or(RuleKind::Folder),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -730,12 +740,14 @@ async fn set_folder_agent_readable(
     state: State<'_, AppState>,
     folder_path: String,
     agent_readable: Option<bool>,
+    kind: Option<RuleKind>,
 ) -> Result<trust_cmds::FolderSetting, CommandError> {
     trust_cmds::set_folder_agent_readable(
         &state.engine,
         &state.account()?,
         &folder_path,
         agent_readable,
+        kind.unwrap_or(RuleKind::Folder),
     )
     .await
 }

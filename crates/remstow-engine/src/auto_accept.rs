@@ -255,6 +255,7 @@ mod tests {
         ad_for_snapshot, decrypt_envelope, encrypt_envelope, new_note_id, new_proposal_id,
         new_snapshot_id,
     };
+    use remstow_db::folder_settings::RuleKind;
     use remstow_db::{
         accounts::{self, AccountRow},
         pairings::{self, PairingRow},
@@ -470,11 +471,11 @@ mod tests {
         // Shared first: trusting a folder no agent can see is refused, since
         // auto-accept applies to proposals and none can arrive.
         engine
-            .set_folder_agent_readable(&account, "captures", Some(true))
+            .set_folder_agent_readable(&account, "captures", Some(true), RuleKind::Folder)
             .await
             .unwrap();
         engine
-            .upsert_folder_setting(&account, "captures", true)
+            .upsert_folder_setting(&account, "captures", true, RuleKind::Folder)
             .await
             .unwrap();
         assert!(!engine
@@ -494,11 +495,11 @@ mod tests {
         // Shared first: trusting a folder no agent can see is refused, since
         // auto-accept applies to proposals and none can arrive.
         engine
-            .set_folder_agent_readable(&account, "captures", Some(true))
+            .set_folder_agent_readable(&account, "captures", Some(true), RuleKind::Folder)
             .await
             .unwrap();
         engine
-            .upsert_folder_setting(&account, "captures", true)
+            .upsert_folder_setting(&account, "captures", true, RuleKind::Folder)
             .await
             .unwrap();
         assert!(engine
@@ -524,11 +525,11 @@ mod tests {
         // Shared first: trusting a folder no agent can see is refused, since
         // auto-accept applies to proposals and none can arrive.
         engine
-            .set_folder_agent_readable(&account, "captures", Some(true))
+            .set_folder_agent_readable(&account, "captures", Some(true), RuleKind::Folder)
             .await
             .unwrap();
         engine
-            .upsert_folder_setting(&account, "captures", true)
+            .upsert_folder_setting(&account, "captures", true, RuleKind::Folder)
             .await
             .unwrap();
         assert!(engine
@@ -584,11 +585,11 @@ mod tests {
         // Shared first: trusting a folder no agent can see is refused, since
         // auto-accept applies to proposals and none can arrive.
         engine
-            .set_folder_agent_readable(&account, "captures", Some(true))
+            .set_folder_agent_readable(&account, "captures", Some(true), RuleKind::Folder)
             .await
             .unwrap();
         engine
-            .upsert_folder_setting(&account, "captures", true)
+            .upsert_folder_setting(&account, "captures", true, RuleKind::Folder)
             .await
             .unwrap();
         assert!(engine
@@ -606,11 +607,11 @@ mod tests {
         // Shared first: trusting a folder no agent can see is refused, since
         // auto-accept applies to proposals and none can arrive.
         engine
-            .set_folder_agent_readable(&account, "captures", Some(true))
+            .set_folder_agent_readable(&account, "captures", Some(true), RuleKind::Folder)
             .await
             .unwrap();
         engine
-            .upsert_folder_setting(&account, "captures", true)
+            .upsert_folder_setting(&account, "captures", true, RuleKind::Folder)
             .await
             .unwrap();
         assert!(!engine
@@ -632,11 +633,11 @@ mod tests {
         // Shared first: trusting a folder no agent can see is refused, since
         // auto-accept applies to proposals and none can arrive.
         engine
-            .set_folder_agent_readable(&account, "captures", Some(true))
+            .set_folder_agent_readable(&account, "captures", Some(true), RuleKind::Folder)
             .await
             .unwrap();
         engine
-            .upsert_folder_setting(&account, "captures", true)
+            .upsert_folder_setting(&account, "captures", true, RuleKind::Folder)
             .await
             .unwrap();
         assert!(!engine
@@ -654,11 +655,11 @@ mod tests {
         // Shared first: trusting a folder no agent can see is refused, since
         // auto-accept applies to proposals and none can arrive.
         engine
-            .set_folder_agent_readable(&account, "captures", Some(true))
+            .set_folder_agent_readable(&account, "captures", Some(true), RuleKind::Folder)
             .await
             .unwrap();
         engine
-            .upsert_folder_setting(&account, "captures", true)
+            .upsert_folder_setting(&account, "captures", true, RuleKind::Folder)
             .await
             .unwrap();
         let two_hours_ago = (OffsetDateTime::now_utc() - Duration::hours(2))

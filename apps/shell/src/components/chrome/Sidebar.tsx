@@ -16,12 +16,13 @@ import { Brainmark } from "@/components/primitives/Brainmark";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { NoteRow } from "@/components/primitives/NoteRow";
 import { ReviewRow } from "@/components/primitives/ReviewRow";
+import { type RowBadge, RowBadges } from "@/components/primitives/RowBadges";
 import { SearchInput } from "@/components/primitives/SearchInput";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
 import { TypeGroup } from "@/components/primitives/TypeGroup";
 import { Wordmark } from "@/components/primitives/Wordmark";
 import { resolveDefaultType } from "@/lib/account/notes-defaults";
-import type { NoteMetadata, NoteType } from "@/lib/api/types";
+import type { NoteMetadata, NoteType, RuleKind } from "@/lib/api/types";
 import {
   createFolderSettingsStore,
   enableFolderSettingsOnClient,
@@ -244,22 +245,40 @@ export function Sidebar(props: Props) {
   const sharingRules = createMemo(() => rulesFrom(folderSettings.latest ?? []));
 
   /**
-   * The marker a folder row carries, so sharing is visible rather than
-   * remembered. Only the two states a user acts on are marked: a folder that is
-   * shared, and one deliberately held back inside a shared parent. An inherited
-   * share is left unmarked so the badge means "a decision was made here", and a
-   * private folder is unmarked because private is the default and marking every
+   * The markers a row carries, so sharing and trust are visible rather than
+   * remembered. Folders and notes both use this: the state means the same
+   * thing either way, and only the key and the kind differ.
+   *
+   * Only the states a user acts on are marked -- something explicitly shared,
+   * and something deliberately held back inside a shared parent. An inherited
+   * share is left unmarked so a badge means "a decision was made here", and a
+   * private row is unmarked because private is the default and marking every
    * one of them would be noise on the common case.
+   *
+   * Trust rides alongside rather than replacing sharing: they are independent
+   * decisions, and a row that is both shared and trusted has to say so, or the
+   * review-queue bypass becomes the one thing you cannot see.
    */
-  const sharingBadge = (folderPath: string): { icon: string; title: string } | undefined => {
-    switch (sharingStateOf(folderPath, sharingRules())) {
+  const rowBadges = (key: string | null, kind: RuleKind): ReadonlyArray<RowBadge> => {
+    if (key === null) return [];
+    const badges: RowBadge[] = [];
+    switch (sharingStateOf(key, sharingRules(), kind)) {
       case "shared":
-        return { icon: "i-iconoir-eye", title: "Shared with agents" };
+        badges.push({ icon: "i-iconoir-eye", title: "Shared with agents" });
+        break;
       case "withheld":
-        return { icon: "i-iconoir-eye-closed", title: "Held back from agents" };
+        badges.push({ icon: "i-iconoir-eye-closed", title: "Held back from agents" });
+        break;
       default:
-        return undefined;
+        break;
     }
+    if (trustedPaths().has(key)) {
+      badges.push({
+        icon: "i-iconoir-shield-check",
+        title: "Trusted: agent edits here skip review",
+      });
+    }
+    return badges;
   };
   // Feed the builder live (type-filtered) notes AND trashed notes: it routes
   // deleted_at rows into `.trash` and the rest into the live tree, so the bin
@@ -896,37 +915,48 @@ export function Sidebar(props: Props) {
     }
   }
 
-  // Trust / untrust a folder for the agent review-queue bypass (auto-accept).
-  async function toggleTrust(folderPath: string) {
+  /**
+   * Trust / untrust a folder or a single note for the agent review-queue bypass
+   * (auto-accept).
+   *
+   * Untrusting deletes the whole row rather than clearing the flag, which also
+   * drops any sharing opinion on it. That is deliberate and long-standing for
+   * folders: "untrust" here is reached from a row that the user is stepping
+   * back from entirely, and a leftover rule that grants nothing is worse than
+   * no rule at all.
+   */
+  async function toggleTrust(key: string, kind: RuleKind) {
     setMutationError(null);
     try {
-      if (trustedPaths().has(folderPath)) {
-        await transport.folders.settings.delete(folderPath);
+      if (trustedPaths().has(key)) {
+        await transport.folders.settings.delete(key);
       } else {
-        await transport.folders.settings.upsert(folderPath, true);
+        await transport.folders.settings.upsert(key, true, kind);
       }
       refreshFolderSettings();
     } catch (err) {
-      setMutationError(messageFor(err, "Couldn't update the folder's trust setting."));
+      setMutationError(messageFor(err, "Couldn't update the trust setting."));
     }
   }
 
   /**
-   * Share a folder with agents, or stop sharing it.
+   * Share a folder or a single note with agents, or stop sharing it.
    *
    * Two different writes stop sharing and the interface must pick the right
-   * one: a folder inside a shared parent has to be explicitly withheld, while
-   * one with no shared ancestor only needs its own opinion cleared. Withholding
-   * where clearing would do leaves a rule behind that does nothing; clearing
-   * where withholding is needed leaves the folder shared and the button looking
-   * broken.
+   * one: something inside a shared parent has to be explicitly withheld, while
+   * something with no shared ancestor only needs its own opinion cleared.
+   * Withholding where clearing would do leaves a rule behind that does nothing;
+   * clearing where withholding is needed leaves it shared and the control
+   * looking broken. Unsharing one note inside a shared folder is the case that
+   * makes this visible, because it is always the withhold.
    */
-  async function setSharing(folderPath: string, share: boolean) {
+  async function setSharing(key: string, share: boolean, kind: RuleKind) {
     setMutationError(null);
     try {
       await transport.folders.settings.setAgentReadable(
-        folderPath,
-        share ? true : writeToStopSharing(folderPath, sharingRules()),
+        key,
+        share ? true : writeToStopSharing(key, sharingRules(), kind),
+        kind,
       );
       refreshFolderSettings();
     } catch (err) {
@@ -1012,6 +1042,42 @@ export function Sidebar(props: Props) {
     }
   }
 
+  /**
+   * The share/trust pair for one note, or nothing when the note is unfiled.
+   *
+   * Unfiled notes stay private: there is no path to key a rule on, so the
+   * question "may agents read this" has one answer and no control to offer.
+   */
+  function noteSharingItems(path: string | null): ContextMenuItem[] {
+    if (path === null) return [];
+    const shared = isAgentReadable(path, sharingRules());
+    return [
+      shared
+        ? {
+            label: "Stop sharing this note",
+            icon: "i-iconoir-eye-closed",
+            onSelect: () => void setSharing(path, false, "file"),
+          }
+        : {
+            label: "Share this note with agents",
+            icon: "i-iconoir-eye",
+            onSelect: () => void setSharing(path, true, "file"),
+          },
+      trustedPaths().has(path)
+        ? {
+            label: "Untrust note",
+            icon: "i-iconoir-shield-check",
+            onSelect: () => void toggleTrust(path, "file"),
+          }
+        : {
+            label: "Trust this note",
+            icon: "i-iconoir-shield-check",
+            disabled: !shared,
+            onSelect: () => void toggleTrust(path, "file"),
+          },
+    ];
+  }
+
   function menuItemsFor(target: MenuTarget): ContextMenuItem[] {
     if (target.kind === "folder") {
       const folderPath = target.folderPath;
@@ -1068,7 +1134,7 @@ export function Sidebar(props: Props) {
           ? {
               label: "Stop sharing with agents",
               icon: "i-iconoir-eye-closed",
-              onSelect: () => void setSharing(folderPath, false),
+              onSelect: () => void setSharing(folderPath, false, "folder"),
             }
           : {
               label: "Share with agents",
@@ -1080,7 +1146,7 @@ export function Sidebar(props: Props) {
                   setShareConfirm({ folderPath, noteCount });
                   closeMenu();
                 } else {
-                  void setSharing(folderPath, true);
+                  void setSharing(folderPath, true, "folder");
                 }
               },
             },
@@ -1090,7 +1156,7 @@ export function Sidebar(props: Props) {
           ? {
               label: "Untrust folder",
               icon: "i-iconoir-shield-check",
-              onSelect: () => void toggleTrust(folderPath),
+              onSelect: () => void toggleTrust(folderPath, "folder"),
             }
           : {
               label: "Trust this folder",
@@ -1098,7 +1164,7 @@ export function Sidebar(props: Props) {
               // Trusting an unshared folder is refused by the engine, since
               // auto-accept applies to proposals and none can arrive.
               disabled: !shared,
-              onSelect: () => void toggleTrust(folderPath),
+              onSelect: () => void toggleTrust(folderPath, "folder"),
             },
       );
       items.push({
@@ -1172,6 +1238,16 @@ export function Sidebar(props: Props) {
         icon: "i-iconoir-open-new-window",
         onSelect: () => void revealInFileManager(target.currentPath, false),
       },
+      // Sharing then trust, the same order and the same wording as the folder
+      // menu: one decides whether agents can see this note, the other what
+      // happens to what they propose into it, and the second is refused until
+      // the first is set.
+      //
+      // Both are hidden for an unfiled note rather than disabled. A rule is
+      // keyed on a path and an unfiled note has none, so there is nothing to
+      // attach one to -- a greyed-out "Share with agents" would suggest the
+      // note is merely ineligible today, when the fix is to file it.
+      ...noteSharingItems(target.currentPath),
       {
         label: "Move to trash",
         icon: "i-iconoir-trash",
@@ -1217,7 +1293,7 @@ export function Sidebar(props: Props) {
           onCommitNewFolder={(v) => void commitCreateFolder(v)}
           onCancelNewFolder={() => setNewFolder(null)}
           dropTarget={dropTarget()}
-          sharingBadge={sharingBadge}
+          rowBadges={rowBadges}
           onNoteDragStart={onNoteDragStart}
           onFolderDragStart={onFolderDragStart}
           onFolderDragOver={onFolderDragOver}
@@ -1609,7 +1685,7 @@ export function Sidebar(props: Props) {
             onConfirm={() => {
               const path = p().folderPath;
               setShareConfirm(null);
-              void setSharing(path, true);
+              void setSharing(path, true, "folder");
             }}
           />
         )}
@@ -1711,8 +1787,8 @@ type ProjectTreeNodeProps = {
   onFolderDragOver: (e: DragEvent, folderPath: string) => void;
   onFolderDragLeave: (folderPath: string) => void;
   onFolderDrop: (e: DragEvent, folderPath: string) => void;
-  /** Agent-sharing marker for a folder row, or undefined when private. */
-  sharingBadge: (folderPath: string) => { icon: string; title: string } | undefined;
+  /** Sharing/trust markers for a row. Empty when nothing was decided here. */
+  rowBadges: (key: string | null, kind: RuleKind) => ReadonlyArray<RowBadge>;
 };
 
 function ProjectTreeNode(props: ProjectTreeNodeProps) {
@@ -1735,6 +1811,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
               onCancelRename={props.onCancelRename}
               onOpenMenu={props.onOpenMenu}
               onNoteDragStart={props.onNoteDragStart}
+              badges={props.rowBadges(n().path, "file")}
             />
           )}
         </Show>
@@ -1757,7 +1834,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
             onDragLeave={() => props.onFolderDragLeave(f().path)}
             onDrop={(e) => props.onFolderDrop(e, f().path)}
             dropActive={isDropActive()}
-            badge={props.sharingBadge(f().path)}
+            badges={props.rowBadges(f().path, "folder")}
           >
             <Show when={showNewFolderRow()}>
               <NewFolderRow
@@ -1787,6 +1864,8 @@ type NoteListItemProps = {
   onCancelRename: () => void;
   onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
   onNoteDragStart: (e: DragEvent, noteId: string) => void;
+  /** Sharing/trust markers, rendered the same way as on a folder row. */
+  badges?: ReadonlyArray<RowBadge>;
 };
 
 function NoteListItem(props: NoteListItemProps) {
@@ -1837,6 +1916,7 @@ function NoteListItem(props: NoteListItemProps) {
             </span>
           </Show>
           <span class="leading-none">{label()}</span>
+          <RowBadges badges={props.badges} />
         </NoteRow>
       }
     >

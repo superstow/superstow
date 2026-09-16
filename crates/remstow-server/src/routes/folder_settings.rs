@@ -1,5 +1,10 @@
-//! Folder-settings endpoints: list folders' settings, set/clear the
-//! trusted-folder (auto-accept) flag, and share a folder with agents.
+//! Sharing and trust endpoints: list the rules, set/clear the auto-accept
+//! flag, and share a folder or a single note with agents.
+//!
+//! One set of routes for both kinds of rule. `kind` on the request says whether
+//! the key is a folder path or a note path; nothing else about the shape
+//! differs, and a second set of endpoints would have been the same handlers
+//! with a constant baked in.
 //!
 //! A trusted folder opts its contents into review-queue bypass: an MCP
 //! proposal targeting it is auto-accepted server-side instead of landing in
@@ -28,6 +33,7 @@ pub async fn list(
             folder_path: row.folder_path,
             auto_accept: row.auto_accept,
             agent_readable: row.agent_readable,
+            kind: row.kind,
         })
         .collect();
     Ok(Json(out))
@@ -40,7 +46,12 @@ pub async fn upsert(
 ) -> ApiResult<Json<FolderSetting>> {
     state
         .engine
-        .upsert_folder_setting(&auth.account_id, &req.folder_path, req.auto_accept)
+        .upsert_folder_setting(
+            &auth.account_id,
+            &req.folder_path,
+            req.auto_accept,
+            req.kind,
+        )
         .await?;
     read_back(&state, &auth.account_id, req.folder_path).await
 }
@@ -58,7 +69,12 @@ pub async fn set_sharing(
 ) -> ApiResult<Json<FolderSetting>> {
     state
         .engine
-        .set_folder_agent_readable(&auth.account_id, &req.folder_path, req.agent_readable)
+        .set_folder_agent_readable(
+            &auth.account_id,
+            &req.folder_path,
+            req.agent_readable,
+            req.kind,
+        )
         .await?;
     read_back(&state, &auth.account_id, req.folder_path).await
 }
@@ -81,6 +97,7 @@ async fn read_back(
         folder_path: row.folder_path,
         auto_accept: row.auto_accept,
         agent_readable: row.agent_readable,
+        kind: row.kind,
     }))
 }
 

@@ -59,6 +59,7 @@ describe("RelayHomeCard", () => {
       folder_path: "captures",
       auto_accept: false,
       agent_readable: true,
+      kind: "folder",
     });
     renderCard();
 

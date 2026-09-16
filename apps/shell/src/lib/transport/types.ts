@@ -32,6 +32,7 @@ import type {
   Op,
   PairingLimitsRequest,
   Proposal,
+  RuleKind,
   Session,
   SiteConfig,
 } from "@/lib/api/types";
@@ -247,12 +248,21 @@ export interface FolderDirsGateway {
   purge(folderPath: string): Promise<void>;
 }
 
-/** Per-folder trust and agent-readability settings. */
+/**
+ * Sharing and trust rules, on folders and on single notes.
+ *
+ * `key` is a folder path or a note path, and `kind` says which. It defaults to
+ * `"folder"` so that every existing call site keeps meaning what it meant.
+ */
 export interface FolderSettingsGateway {
   list(): Promise<ReadonlyArray<FolderSetting>>;
-  upsert(folderPath: string, autoAccept: boolean): Promise<FolderSetting>;
-  setAgentReadable(folderPath: string, agentReadable: boolean | null): Promise<FolderSetting>;
-  delete(folderPath: string): Promise<void>;
+  upsert(key: string, autoAccept: boolean, kind?: RuleKind): Promise<FolderSetting>;
+  setAgentReadable(
+    key: string,
+    agentReadable: boolean | null,
+    kind?: RuleKind,
+  ): Promise<FolderSetting>;
+  delete(key: string): Promise<void>;
 }
 
 export interface FoldersGateway {

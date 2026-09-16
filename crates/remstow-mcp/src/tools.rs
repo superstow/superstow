@@ -226,13 +226,17 @@ pub async fn account_status(agent: &AgentView<'_>) -> Result<Value, (i32, String
     let status = if active { "active" } else { "lapsed" };
     // `can_read` used to be hardcoded true, which was a plain falsehood once a
     // folder could be withheld. It now answers the question an agent is really
-    // asking: is there anything here for me at all.
+    // asking: is there anything here for me at all -- and a vault that shares a
+    // single note and no folders at all is still a vault with something in it.
     let sharing = agent.sharing_summary().await.map_err(db_err)?;
     Ok(text_content(
         json!({
             "status": status,
-            "can_read": !sharing.readable_folders.is_empty(),
+            "can_read": !sharing.readable_folders.is_empty() || !sharing.readable_files.is_empty(),
             "readable_folders": sharing.readable_folders,
+            // Individual notes, kept apart from the folders. An agent that read
+            // a note path as a folder would offer to file new notes inside it.
+            "readable_files": sharing.readable_files,
             "excluded_folder_count": sharing.excluded_folders,
             "can_propose": active,
             "paid_through_at": acct.paid_through_at,
@@ -1630,6 +1634,7 @@ mod propose_tests {
             "ACRN-T",
             folder,
             Some(true),
+            remstow_db::folder_settings::RuleKind::Folder,
             "2026-01-01T00:00:00Z",
         )
         .await
@@ -1689,6 +1694,7 @@ mod propose_tests {
             "ACRN-T",
             "captures",
             true,
+            remstow_db::folder_settings::RuleKind::Folder,
             "2026-01-01T00:00:00Z",
         )
         .await
@@ -1805,6 +1811,7 @@ mod propose_tests {
             "ACRN-T",
             "captures",
             true,
+            remstow_db::folder_settings::RuleKind::Folder,
             "2026-01-01T00:00:00Z",
         )
         .await
@@ -1850,6 +1857,7 @@ mod propose_tests {
             "ACRN-T",
             "captures",
             true,
+            remstow_db::folder_settings::RuleKind::Folder,
             "2026-01-01T00:00:00Z",
         )
         .await

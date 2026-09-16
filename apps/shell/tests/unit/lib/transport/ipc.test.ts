@@ -204,6 +204,8 @@ describe("IpcTransport", () => {
     expect(invoke).toHaveBeenCalledWith("upsert_folder_setting", {
       folderPath: "projects",
       autoAccept: true,
+      // Defaulted, so an existing call site keeps meaning a folder rule.
+      kind: "folder",
     });
 
     await t.folders.settings.delete("projects");

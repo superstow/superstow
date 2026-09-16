@@ -229,6 +229,10 @@ mod migration_immutability {
                 "022_relay_shared_folders.sql",
                 "6751298ff1acd045db3dafbec3b3206300faefb566c7208c78d6577ac0ef481d",
             ),
+            (
+                "023_rule_kind.sql",
+                "58b134bfccce42c075c98d2ee6a5ab8b0dabbdafa57eb672a9edf22621abe83a",
+            ),
         ])
     }
 
