@@ -12,6 +12,7 @@ import {
   type FrontmatterFieldKind,
   type FrontmatterSchema,
   SCHEMAS,
+  SYSTEM_SCHEMAS,
 } from "@/lib/notes/schemas";
 import { createNotesStore } from "@/lib/notes/store";
 
@@ -242,6 +243,12 @@ export function buildRegistry(notes: ReadonlyArray<NoteMetadata>): TypeRegistry 
   // 1. Built-in user-facing types (the four). System types stay out of the
   //    registry's user-facing surface but are knowable via isSystemNoteType.
   for (const schema of Object.values(SCHEMAS)) {
+    types.set(schema.type, schema);
+  }
+  // System types are resolvable so their frontmatter validates, but they are
+  // NOT in SCHEMAS, which is what the user-facing pickers enumerate. Without
+  // this a `type: composer` proposal is an unknown type and a hard violation.
+  for (const schema of Object.values(SYSTEM_SCHEMAS)) {
     types.set(schema.type, schema);
   }
 

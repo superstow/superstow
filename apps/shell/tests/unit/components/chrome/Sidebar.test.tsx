@@ -12,6 +12,7 @@ import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
+import { readLegacy } from "@/lib/notes/schemas";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { applyBookmarks, applyExpandedFolders } from "@/lib/theme";
@@ -165,10 +166,17 @@ describe("Sidebar", () => {
     await waitFor(() => expect(history.get()).toBe("/composing/note-002"), { timeout: 3000 });
     const after = (await transport.notes.list()).find((n) => n.note_id === "note-002");
     expect(after?.type).toBe("composer");
-    // Every original field survives (composer has no schema → nothing parked,
-    // but nothing dropped either).
+    // Every original field survives, either still declared by the composer
+    // schema or parked under `_legacy`. Composer used to have NO schema, so
+    // foreign fields stayed at top level by accident; now that agents can
+    // propose composers it has one, and a type change parks what the new
+    // schema does not declare -- the same contract as every other conversion.
+    // Preserved, not dropped, is the promise; top-level was never the promise.
+    const legacy = readLegacy(after?.frontmatter ?? {});
     for (const [k, v] of Object.entries(beforeFm)) {
-      expect(after?.frontmatter[k]).toEqual(v);
+      if (k === "type") continue;
+      const kept = after?.frontmatter[k] ?? legacy[k];
+      expect(kept, `${k} must survive the conversion`).toEqual(v);
     }
   });
 

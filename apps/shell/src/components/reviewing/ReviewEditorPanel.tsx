@@ -15,6 +15,7 @@ import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { Frontmatter } from "@/lib/api/types";
 import { diffInline } from "@/lib/diff/inline";
+import { composerJsonFromMarkdown } from "@/lib/editor/composer-from-markdown";
 import { relativeTime } from "@/lib/format/datetime";
 import { applyNormalise } from "@/lib/notes/frontmatter-normalise";
 import { validateNote } from "@/lib/notes/frontmatter-validate";
@@ -279,6 +280,9 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   const [confirmHard, setConfirmHard] = createSignal(false);
   /** A hard violation is outstanding and not yet acknowledged. */
   const blockedByHard = () => schema()?.schema_status === "hard" && !confirmHard();
+  /** A new note being committed as a composer, whose body shape differs. */
+  const isNewComposer = () =>
+    props.loaded.item.proposal.target_note_id === null && noteType() === "composer";
 
   // Only new-note proposals carry a type (an edit's type lives on the target
   // note), so only they have frontmatter to edit. Registering with the shell
@@ -480,6 +484,11 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           // Materialise the edited body + frontmatter (the rail's live state,
           // seeded from the proposal's and edited by the reviewer).
           await transport.proposals.accept(props.loaded.item, {
+            // A composer's body is a JSON envelope, not markdown. The agent
+            // wrote prose, so the envelope is built here rather than storing
+            // the markdown verbatim under a type whose surface would then
+            // refuse to open it.
+            ...(isNewComposer() ? { body: composerJsonFromMarkdown(body()) } : {}),
             frontmatter: frontmatter(),
             // Sent only when the reviewer actually retyped, so an untouched
             // accept still commits exactly what the proposal said.

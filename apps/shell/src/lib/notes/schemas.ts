@@ -128,6 +128,41 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
 export const NOTE_TYPES: ReadonlyArray<BuiltinNoteType> = ["capture", "decision", "reference"];
 
 /**
+ * Schemas for the system types, kept apart from `SCHEMAS` on purpose.
+ *
+ * A system type needs a schema so its frontmatter can be VALIDATED -- without
+ * one, a proposal carrying `type: composer` is an unknown type and a hard
+ * violation, which is why agents could not propose a composer at all. It must
+ * not appear in `SCHEMAS`, because the user-facing type pickers enumerate that
+ * map: composers are created from their own surface, not by retyping a note.
+ *
+ * `note-type` stays absent. An agent authoring type definitions is a different
+ * and riskier question than an agent drafting a reusable prompt.
+ */
+export const SYSTEM_SCHEMAS: Readonly<Record<string, FrontmatterSchema>> = {
+  composer: {
+    type: "composer",
+    label: "Composer",
+    builtin: true,
+    description: "A reusable prompt: managed references plus instructions.",
+    // All optional: the composer surface falls back to the user's profile
+    // defaults for anything unset, so a proposal that names none is valid.
+    fields: [
+      { key: "target_model", label: "target_model", kind: "text", placeholder: "Claude, GPT, …" },
+      {
+        key: "wrapper_format",
+        label: "wrapper_format",
+        kind: "enum",
+        options: ["xml", "markdown", "json", "plain"],
+      },
+      { key: "context_window", label: "context_window", kind: "integer" },
+      { key: "token_budget_warn_at", label: "token_budget_warn_at", kind: "integer" },
+      { key: "tags", label: "tags", kind: "tags" },
+    ],
+  },
+};
+
+/**
  * Orphan keys present on the record but not declared by the given
  * schema. Used to surface "this field doesn't belong to a <type> note"
  * warnings after a type switch, and to compute the `_legacy` carry-over.

@@ -141,7 +141,12 @@ export function createIpcTransport(): Transport {
 
     async accept(
       item: DecryptedProposal,
-      opts?: { frontmatter?: Record<string, unknown>; type?: string; path?: string },
+      opts?: {
+        frontmatter?: Record<string, unknown>;
+        type?: string;
+        path?: string;
+        body?: string;
+      },
     ): Promise<string> {
       if (item.body === null) {
         throw new Error("Proposal body could not be decrypted — cannot accept.");
@@ -152,7 +157,9 @@ export function createIpcTransport(): Transport {
         // reviewer could repair an unknown type on screen and accept would
         // still commit the broken one.
         input: {
-          body: item.body,
+          // `opts.body` wins where the stored shape differs from what was
+          // reviewed -- a composer is stored as a JSON envelope.
+          body: opts?.body ?? item.body,
           frontmatter: opts?.frontmatter,
           noteType: opts?.type,
           path: opts?.path,

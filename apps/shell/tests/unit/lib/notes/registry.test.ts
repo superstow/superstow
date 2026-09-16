@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Frontmatter, NoteMetadata } from "@/lib/api/types";
 import { buildRegistry, draftsFromSchema, serializeTypeDefinition } from "@/lib/notes/registry";
-import { NOTE_TYPES } from "@/lib/notes/schemas";
+import { NOTE_TYPES, SYSTEM_SCHEMAS } from "@/lib/notes/schemas";
 
 /** Minimal NoteMetadata factory for registry tests. */
 function note(
@@ -141,7 +141,9 @@ describe("buildRegistry", () => {
 
   it("ignores non-note-type notes", () => {
     const { types } = buildRegistry([note("n", "capture", { date: "2026-06-01" })]);
-    expect(types.size).toBe(NOTE_TYPES.length); // just the built-ins
+    // The user-facing built-ins plus the system types, which are resolvable so
+    // their frontmatter validates but never appear in a type picker.
+    expect(types.size).toBe(NOTE_TYPES.length + Object.keys(SYSTEM_SCHEMAS).length);
   });
 });
 

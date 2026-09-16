@@ -552,6 +552,31 @@ pub fn builtin_registry() -> Registry {
             ],
         },
     );
+    // A system type, and proposable. It needs a schema so its frontmatter can
+    // be VALIDATED: without one, `type: composer` is an unknown type and a
+    // hard violation, which is why an agent could not propose a reusable
+    // prompt as what it actually is. Every field is optional because the
+    // composer surface falls back to the user's profile defaults.
+    //
+    // `note-type` stays absent. An agent authoring type definitions is a
+    // different and riskier question than an agent drafting a prompt.
+    r.insert(
+        "composer".to_string(),
+        Schema {
+            fields: vec![
+                field("target_model", Text, false, &[]),
+                field(
+                    "wrapper_format",
+                    Enum,
+                    false,
+                    &["xml", "markdown", "json", "plain"],
+                ),
+                field("context_window", FieldKind::Integer, false, &[]),
+                field("token_budget_warn_at", FieldKind::Integer, false, &[]),
+                field("tags", Tags, false, &[]),
+            ],
+        },
+    );
     r.insert(
         "reference".to_string(),
         Schema {

@@ -140,7 +140,17 @@ export interface ProposalsGateway {
    *  stands. Also ignored for an edit. */
   accept(
     item: DecryptedProposal,
-    opts?: { frontmatter?: Record<string, unknown>; type?: string; path?: string },
+    opts?: {
+      frontmatter?: Record<string, unknown>;
+      type?: string;
+      path?: string;
+      /**
+       * Overrides the body committed. Used where the stored shape differs from
+       * what the reviewer edited: a composer's body is a JSON envelope, not
+       * the markdown the agent wrote and the reviewer read.
+       */
+      body?: string;
+    },
   ): Promise<string>;
 }
 
