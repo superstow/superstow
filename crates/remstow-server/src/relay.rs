@@ -221,6 +221,11 @@ fn pairing_id_of(token: &str) -> Option<&str> {
 /// control plane pointed at, and the two planes must agree on whose pairing
 /// this is; disagreeing is a corrupted provisioning state, and the safe
 /// reading is refusal. Every failure is the same refusal.
+// `Result<_, Response>` is axum's idiom for a handler that can refuse. The lint
+// assumes a large `Err` weighs down a hot path; an HTTP handler returns once,
+// and `Box<Response>` does not implement `IntoResponse`, so there is no smaller
+// type to hand back.
+#[allow(clippy::result_large_err)]
 async fn pairing_auth(
     State(relay): State<RelayState>,
     mut req: Request,
@@ -604,6 +609,11 @@ async fn resolve_pairing_agent(
 /// A crash between the steps degrades safely: the pairing dies first, so a
 /// partially-purged tenant file holds nothing that can authenticate or be
 /// read through a live door.
+// `Result<_, Response>` is axum's idiom for a handler that can refuse. The lint
+// assumes a large `Err` weighs down a hot path; an HTTP handler returns once,
+// and `Box<Response>` does not implement `IntoResponse`, so there is no smaller
+// type to hand back.
+#[allow(clippy::result_large_err)]
 async fn relay_revoke(
     State(relay): State<RelayState>,
     Extension(remstow_sync::AccountId(account_id)): Extension<remstow_sync::AccountId>,

@@ -30,6 +30,11 @@ use crate::relay::{bearer, rfc3339_expired, RelayState};
 /// legitimate desktop. Read by [`RelayState::new`].
 pub(crate) const PROVISION_ATTEMPTS_PER_MINUTE: u32 = 10;
 
+// `Result<_, Response>` is axum's idiom for a handler that can refuse. The lint
+// assumes a large `Err` weighs down a hot path; an HTTP handler returns once,
+// and `Box<Response>` does not implement `IntoResponse`, so there is no smaller
+// type to hand back.
+#[allow(clippy::result_large_err)]
 pub async fn provision(
     State(relay): State<RelayState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,

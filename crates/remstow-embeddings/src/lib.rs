@@ -121,15 +121,14 @@ fn encode_f32(v: &[f32]) -> Vec<u8> {
 }
 
 fn decode_f32(bytes: &[u8]) -> Option<Vec<f32>> {
-    if !bytes.len().is_multiple_of(4) {
+    // `as_chunks` hands back `[u8; 4]` arrays, so there is no fallible slice
+    // conversion left to unwrap. A leftover tail means the bytes were not a
+    // whole number of f32s, and that is a refusal rather than a truncation.
+    let (chunks, rest) = bytes.as_chunks::<4>();
+    if !rest.is_empty() {
         return None;
     }
-    Some(
-        bytes
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
-            .collect(),
-    )
+    Some(chunks.iter().map(|c| f32::from_le_bytes(*c)).collect())
 }
 
 #[cfg(test)]
