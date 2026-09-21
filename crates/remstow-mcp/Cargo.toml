@@ -27,3 +27,5 @@ zeroize = "1"
 [dev-dependencies]
 # Re-declared with test-support so propose_note tests can use pool::test_pool().
 remstow-db = { version = "0.0.0", path = "../remstow-db", features = ["test-support"] }
+# A real notes directory, so the auto-accept file write is tested against disk.
+tempfile = "3"

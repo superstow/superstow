@@ -1264,6 +1264,12 @@ async fn auto_accept_proposal(
     // plaintext, exactly as the user's own writes do. MCP mints the ids and
     // (when sealing) seals here; the engine persists them verbatim in one
     // transaction.
+    // The new note's file, built once and used twice: its frontmatter is what the
+    // index row records, and (on the desktop) it is what lands on disk. Deriving
+    // the two separately is how they drift, and the next rescan then rewrites
+    // the index to match the file. `None` for an edit, whose frontmatter belongs
+    // to the target note and is never the agent's to set.
+    let mut new_note_file: Option<remstow_files::NoteFile> = None;
     let (commit, committed_note_id): (AutoAcceptCommit, String) =
         if let Some(note_id) = target_note_id {
             let op_ciphertext = match payloads {
@@ -1318,15 +1324,30 @@ async fn auto_accept_proposal(
                 }
                 crate::PayloadMode::Plaintext => body.to_string(),
             };
+            // The agent's frontmatter materialises onto the note, exactly as it
+            // does when a person accepts the same proposal from the queue.
+            // Auto-accept is only reached with a clean schema verdict, so this
+            // is frontmatter the type already validated.
+            let supplied: Option<Value> = frontmatter_json
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|_| (-32000, "stored frontmatter is not valid JSON".to_string()))?;
+            let mut file = remstow_files::NoteFile {
+                frontmatter: remstow_files::Frontmatter::for_new_note(
+                    &new_note_type.0,
+                    supplied.as_ref(),
+                ),
+                body: body.to_string(),
+            };
+            file.stamp_id(&note_id);
+            let frontmatter = Value::Object(file.frontmatter.to_json()).to_string();
+            new_note_file = Some(file);
             let note_row = NoteRow {
                 note_id: note_id.clone(),
                 account_id: account_id.to_string(),
                 note_type: new_note_type.clone(),
                 path: effective_path.map(str::to_string),
-                // Deferred: auto-accept does not yet materialise the proposed
-                // frontmatter onto the note (that lands with the schema-validation
-                // pass); the proposal row retains it.
-                frontmatter: "{}".to_string(),
+                frontmatter,
                 structure: None,
                 created_at: now.to_string(),
                 updated_at: now.to_string(),
@@ -1368,13 +1389,10 @@ async fn auto_accept_proposal(
                 let _ = note_id;
             }
             (crate::PayloadMode::Plaintext, None, Some(path)) => {
-                let mut file = remstow_files::NoteFile {
-                    frontmatter: remstow_files::Frontmatter::default(),
-                    body: body.to_string(),
-                };
-                file.stamp_id(&committed_note_id);
-                remstow_files::write_note(root, path, &file)
-                    .map_err(|e| (-32000, format!("could not write the note: {e}")))?;
+                if let Some(file) = &new_note_file {
+                    remstow_files::write_note(root, path, file)
+                        .map_err(|e| (-32000, format!("could not write the note: {e}")))?;
+                }
             }
             _ => {}
         }
@@ -1830,22 +1848,85 @@ mod propose_tests {
         assert_eq!(res["auto_accepted"], json!(true));
         assert_eq!(response_text(&res)["status"], "accepted");
 
-        // Deferral guard: auto-accept commits the body but does NOT yet
-        // materialise the proposed frontmatter onto the note (writes `{}`)...
+        // The agent's frontmatter materialises onto the note, the same as when
+        // a person accepts the proposal from the queue. This used to assert the
+        // opposite -- a "deferral guard" pinning `{}` in place -- which is how an
+        // agent's `date` came to vanish in exactly the folders a user trusts.
         let text = response_text(&res);
         let note_id = text["note_id"].as_str().unwrap();
         let note = remstow_db::notes::get_by_id(&db, note_id, "ACRN-T")
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(note.frontmatter, "{}");
-        // ...while the proposal row retains it for a later materialisation pass.
+        let fm: Value = serde_json::from_str(&note.frontmatter).unwrap();
+        assert_eq!(fm["date"], "2026-01-01");
+        assert_eq!(fm["type"], "capture");
+        // The proposal row keeps its own copy for History, unchanged.
         let pid = res["proposal_id"].as_str().unwrap();
         let row = remstow_db::proposals::get_by_id(&db, pid, "ACRN-T")
             .await
             .unwrap()
             .unwrap();
         assert!(row.frontmatter_json.unwrap().contains("date"));
+    }
+
+    /// The desktop half: the vault is files on disk, and the file is the truth.
+    ///
+    /// An index row carrying frontmatter the file lacks is rewritten to match
+    /// the file on the next rescan, so the frontmatter has to reach the FILE --
+    /// and so does `type:`, or a rescan has nothing to read the type back from.
+    /// No test passed a notes directory before this one, which is how the file
+    /// write shipped with an empty frontmatter unnoticed.
+    #[tokio::test]
+    async fn auto_accept_writes_the_agents_frontmatter_into_the_file() {
+        let (engine, db, key) = harness().await;
+        let agent = engine.as_agent("ACRN-T");
+        remstow_db::folder_settings::upsert(
+            &db,
+            "ACRN-T",
+            "decisions",
+            true,
+            remstow_db::folder_settings::RuleKind::Folder,
+            "2026-01-01T00:00:00Z",
+        )
+        .await
+        .unwrap();
+        share(&db, "decisions").await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ctx(&agent, &key);
+        ctx.notes_root = Some(dir.path());
+
+        // Not the default type, so a missing `type:` line would be visible:
+        // a rescan would read the note back as a capture.
+        let args = json!({
+            "type": "decision",
+            "path": "decisions/pick-a-db",
+            "body": "We picked SQLite.",
+            "frontmatter": { "status": "accepted", "date": "2026-01-01" }
+        });
+        let res = propose_note(&ctx, &args).await.unwrap();
+        assert_eq!(res["auto_accepted"], json!(true));
+        let note_id = response_text(&res)["note_id"].as_str().unwrap().to_string();
+
+        let file = remstow_files::read_note(dir.path(), "decisions/pick-a-db").unwrap();
+        assert_eq!(file.frontmatter.get("type"), Some(json!("decision")));
+        assert_eq!(file.frontmatter.get("status"), Some(json!("accepted")));
+        assert_eq!(file.frontmatter.get("date"), Some(json!("2026-01-01")));
+        assert_eq!(file.stamped_id().as_deref(), Some(note_id.as_str()));
+        assert_eq!(file.body.trim(), "We picked SQLite.");
+
+        // And the index agrees with the file from the first moment, so the next
+        // rescan finds nothing to change.
+        let note = remstow_db::notes::get_by_id(&db, &note_id, "ACRN-T")
+            .await
+            .unwrap()
+            .unwrap();
+        let indexed: Value = serde_json::from_str(&note.frontmatter).unwrap();
+        assert_eq!(
+            indexed,
+            Value::Object(file.frontmatter.to_json()),
+            "the index mirrors the file exactly"
+        );
     }
 
     #[tokio::test]

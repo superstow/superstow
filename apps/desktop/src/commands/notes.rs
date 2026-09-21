@@ -120,22 +120,6 @@ fn free_note_path(root: &Path, desired: &str) -> String {
     format!("{desired} {}", new_note_id())
 }
 
-/// Build the frontmatter a new note starts with: its type, then whatever the
-/// caller supplied.
-fn initial_frontmatter(note_type: &str, supplied: Option<&serde_json::Value>) -> Frontmatter {
-    let mut fm = Frontmatter::default();
-    fm.set("type", serde_json::Value::String(note_type.to_string()));
-    if let Some(serde_json::Value::Object(map)) = supplied {
-        for (key, value) in map {
-            if key == "type" {
-                continue;
-            }
-            fm.set(key, value.clone());
-        }
-    }
-    fm
-}
-
 /// Write a brand new note file, choosing a free path, and report where it went.
 ///
 /// Shared with the proposal-accept path: a note an agent creates is a file like
@@ -155,7 +139,7 @@ pub fn write_new_note_file(
 ) -> Result<(String, serde_json::Value), CommandError> {
     let path = choose_note_path(root, desired);
     let mut file = NoteFile {
-        frontmatter: initial_frontmatter(note_type, supplied_frontmatter),
+        frontmatter: Frontmatter::for_new_note(note_type, supplied_frontmatter),
         body: body.to_string(),
     };
     if let Some(note_id) = stamp {
@@ -431,7 +415,7 @@ pub async fn create_note(
 
     let path = choose_note_path(root, input.path.as_deref());
 
-    let frontmatter = initial_frontmatter(&input.note_type, input.frontmatter.as_ref());
+    let frontmatter = Frontmatter::for_new_note(&input.note_type, input.frontmatter.as_ref());
     let file = NoteFile {
         frontmatter,
         body: body.clone(),
