@@ -1,0 +1,18 @@
+# Advisories the lockfile guard knowingly lets through, one per line:
+#
+#   <advisory id>  <package>  <version in bun.lock>  <why it is accepted>
+#
+# An entry belongs here only when no patched release exists AND the package
+# cannot reach the shipped app. Every entry is temporary: the guard asks the
+# npm registry for the package's latest version on each run, and fails once
+# anything newer than the recorded version is published, so a fix landing
+# upstream turns into a blocked push that says "bump this and delete the
+# line" rather than a silence nobody revisits. Any advisory not listed here
+# still blocks as before.
+
+# Dev server only (vinxi > micromatch). The DoS needs an attacker-supplied
+# glob; the dev server only expands globs from our own config.
+GHSA-vfj7-8cjw-p6xm  braces      3.0.3  dev-only, no patched release
+# Dev server only (vinxi > @vinxi/listhen), used to mint a self-signed dev
+# certificate. The flaw is in signature verification, which that path never does.
+GHSA-86w9-cpqp-85rv  node-forge  1.4.0  dev-only, no patched release

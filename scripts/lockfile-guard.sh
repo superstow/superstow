@@ -70,6 +70,34 @@ fi
 # an outage back into a false accusation. A healthy call takes seconds; a
 # degraded-but-working one has been measured at two minutes, hence the ceiling.
 AUDIT_TIMEOUT="${LOCKFILE_GUARD_AUDIT_TIMEOUT:-150}"
+
+# Reviewed exceptions (scripts/audit-exceptions.txt). Each one is ignored by
+# the audit, and each one is re-checked against the registry: once a version
+# newer than the recorded one is published, the exception has outlived its
+# reason and the guard fails until the package is bumped and the line deleted.
+# A registry that does not answer leaves the exception in force, loudly.
+EXCEPTIONS="$ROOT/scripts/audit-exceptions.txt"
+ignore_args=()
+if [ -f "$EXCEPTIONS" ]; then
+  while read -r advisory pkg version _; do
+    case "$advisory" in ''|'#'*) continue ;; esac
+    ignore_args+=("--ignore=$advisory")
+    latest="$(curl -fsS --max-time 10 "https://registry.npmjs.org/$pkg/latest" 2>/dev/null \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])' 2>/dev/null || true)"
+    if [ -z "$latest" ]; then
+      echo "[lockfile-guard] WARNING: could not ask the registry whether $pkg has" >&2
+      echo "                 moved past $version; exception $advisory still applied." >&2
+    elif [ "$latest" != "$version" ] \
+      && [ "$(printf '%s\n%s\n' "$version" "$latest" | sort -V | tail -n1)" = "$latest" ]; then
+      echo "" >&2
+      echo "ERROR: $pkg $latest is published, newer than the $version that the" >&2
+      echo "exception for $advisory was written against. Bump $pkg (a root" >&2
+      echo "override if it is transitive), re-run 'bun audit', and delete the" >&2
+      echo "line from scripts/audit-exceptions.txt." >&2
+      fail=1
+    fi
+  done < "$EXCEPTIONS"
+fi
 AUDIT_ATTEMPTS="${LOCKFILE_GUARD_AUDIT_ATTEMPTS:-2}"
 
 audit_ran=0
@@ -78,7 +106,7 @@ audit_out=""
 
 for attempt in $(seq 1 "$AUDIT_ATTEMPTS"); do
   set +e
-  audit_out="$( cd "$ROOT" && timeout "$AUDIT_TIMEOUT" bun audit --json --audit-level=high 2>/dev/null )"
+  audit_out="$( cd "$ROOT" && timeout "$AUDIT_TIMEOUT" bun audit --json --audit-level=high "${ignore_args[@]}" 2>/dev/null )"
   audit_rc=$?
   set -e
 
