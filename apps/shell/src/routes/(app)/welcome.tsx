@@ -2,6 +2,7 @@ import { For } from "solid-js";
 import { RelayHomeCard } from "@/components/chrome/RelayHomeCard";
 import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
+import { IS_DESKTOP } from "@/lib/platform";
 
 type SurfaceCard = {
   eyebrow: string;
@@ -46,9 +47,10 @@ export default function WelcomeRoute() {
             </Card>
           )}
         </For>
-        {/* The relay is the thing this app sells, and it lived only in
-            Settings. It sits with the surfaces because it is one of them. */}
-        <RelayHomeCard />
+        {/* The relay is a desktop connection; the web app has none to show.
+            Folded at build time, because the card reads relay status on mount
+            and the web transport refuses it. */}
+        {IS_DESKTOP ? <RelayHomeCard /> : null}
       </div>
     </div>
   );

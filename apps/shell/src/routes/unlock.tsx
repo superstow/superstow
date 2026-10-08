@@ -1,21 +1,19 @@
-import { useNavigate, useSearchParams } from "@solidjs/router";
-import { DesktopVaultEntry } from "@/components/desktop/DesktopVaultEntry";
-import { safeReturnTo } from "@/lib/auth/return-to";
+import { lazy } from "solid-js";
 
 /**
  * Unlock surface. Reached when an authed surface is opened without a content
  * key (the locked state -- see WorkspaceShell's guard). `?return=<path>` carries
  * where the user was headed.
  *
- * One screen now. The web variant verified a passphrase against a server; there
- * is no server and no hosted app, so what is left is the local one: open a vault
- * file whose key usually comes from the OS keyring.
+ * Desktop and web ask for different things: the web re-derives the key from a
+ * passphrase checked against the server (the session cookie survived a reload,
+ * the memory-only key did not); the desktop opens a local vault whose key
+ * usually comes from the OS keyring. Each screen is a dynamic import inside the
+ * branch the build flag folds away, so neither bundle carries the other's.
  */
-export default function UnlockRoute() {
-  const navigate = useNavigate();
-  const [params] = useSearchParams();
+const UnlockRoute =
+  import.meta.env.VITE_DESKTOP === "true"
+    ? lazy(() => import("@/components/desktop/DesktopUnlockScreen"))
+    : lazy(() => import("@/components/auth/WebUnlockScreen"));
 
-  return (
-    <DesktopVaultEntry onEntered={() => navigate(safeReturnTo(params.return), { replace: true })} />
-  );
-}
+export default UnlockRoute;

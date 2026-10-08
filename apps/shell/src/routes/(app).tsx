@@ -22,7 +22,8 @@ import { useSessionNav } from "@/lib/session-nav";
  * route is mounted, i.e. while the vault is open. Folded at build time so the
  * web bundle never carries it.
  */
-const LockWatcher = import.meta.env.VITE_DESKTOP === "true" ? DesktopLockWatcher : () => null;
+const USE_DESKTOP = import.meta.env.VITE_DESKTOP === "true";
+const LockWatcher = USE_DESKTOP ? DesktopLockWatcher : () => null;
 
 export default function AppLayout(props: RouteSectionProps) {
   const { lockVault } = useSessionNav();
@@ -35,7 +36,9 @@ export default function AppLayout(props: RouteSectionProps) {
   // A resource created in this layout re-runs it on settle, and the shell's
   // lock guard reads `transport.isUnlocked()` during that render -- which sent
   // an open vault to the unlock screen when this was first written.
-  const canLock = vaultHasPassphrase;
+  //
+  // The web always has a passphrase behind it, so it always offers the control.
+  const canLock = USE_DESKTOP ? vaultHasPassphrase : () => true;
   return (
     <WorkspaceShell sidebar={<Sidebar onLockVault={canLock() ? lockVault : undefined} />}>
       <LockWatcher />

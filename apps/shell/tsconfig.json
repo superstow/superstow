@@ -20,7 +20,8 @@
     "types": ["vinxi/types/client"],
     "ignoreDeprecations": "6.0",
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@transport-impl": ["./src/lib/transport/impl/desktop.ts"]
     }
   },
   "include": ["src/**/*", "tests/**/*", "app.config.ts"],

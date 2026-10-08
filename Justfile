@@ -37,6 +37,52 @@ dev-desktop vault_dir="/tmp/remstow-dev-vault" idle_minutes="1":
         REMSTOW_IDLE_MINUTES={{idle_minutes}} \
         cargo tauri dev
 
+# Run the web app against a local API server.
+#
+# The Rust server serves the API on :3011 against a throwaway database, and the
+# shell's dev server on :3007 proxies /api to it, so the browser sees one
+# origin. The realtime WebSocket connects to :3011 directly (see below). Neither port is :3000, which is often taken by
+# something else on a dev machine. Ctrl-C stops both. Re-run after a Rust
+# change to pick it up.
+[doc("Run the web app against a local API server")]
+dev-web data_dir="/tmp/remstow-web-dev":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for port in 3007 3011; do
+        if curl -s -o /dev/null "http://localhost:$port"; then
+            echo "Port $port is already serving something. Stop it first." >&2
+            exit 1
+        fi
+    done
+    if [ ! -f packages/crypto-wasm/pkg/remstow_crypto.js ]; then
+        echo "The browser crypto package is not built. Run: just build-crypto-wasm" >&2
+        exit 1
+    fi
+    mkdir -p {{data_dir}}
+    cargo build -p remstow-server
+    DATABASE_URL="sqlite://{{data_dir}}/remstow.db" BIND_ADDR=127.0.0.1:3011 \
+        cargo run -p remstow-server &
+    API_PID=$!
+    trap "kill $API_PID 2>/dev/null || true; wait $API_PID 2>/dev/null || true" EXIT INT TERM
+    # Wait for the API, but give up if it died or never came up rather than
+    # spinning silently (a bad database path or a migration error exits it).
+    for _ in $(seq 1 120); do
+        curl -sf -o /dev/null http://127.0.0.1:3011/api/v1/health && break
+        if ! kill -0 "$API_PID" 2>/dev/null; then
+            echo "remstow-server exited before it was ready; see its output above." >&2
+            exit 1
+        fi
+        sleep 0.5
+    done
+    curl -sf -o /dev/null http://127.0.0.1:3011/api/v1/health || {
+        echo "remstow-server did not answer on :3011 within a minute." >&2
+        exit 1
+    }
+    # The WebSocket goes straight to the API port: the dev server proxies
+    # plain requests but cannot proxy a WebSocket upgrade.
+    cd apps/shell && REMSTOW_API_ORIGIN=http://127.0.0.1:3011 \
+        VITE_REMSTOW_WS_ORIGIN=ws://localhost:3011 PORT=3007 bun run dev
+
 # Drive the real desktop app through WebDriver and assert the acceptance.
 #
 # Tauri on Linux is WebKitGTK, so browser devtools tooling cannot see it. This

@@ -5,10 +5,11 @@ import { endSession } from "./session";
 /**
  * Where a user goes when the vault closes.
  *
- * One destination, because there is no landing page, no `/signin`, and no
- * account to sign out *of* — the vault is a local file and the only session is
- * the key held in memory. Locking on purpose and losing authorisation mean the
- * same thing here: the key is gone, so ask for it again.
+ * One destination for both builds: the key is gone, so ask for it again. On
+ * the desktop the vault is a local file and the key is the only session. On
+ * the web the unlock screen probes the server session first and hands over to
+ * `/signin` when there is none, so a lapsed session still ends up in the right
+ * place without a second destination here.
  *
  * Both carry `?return=<here>`, so unlocking puts the user back on the note they
  * were reading rather than on the generic landing surface. The idle lock has

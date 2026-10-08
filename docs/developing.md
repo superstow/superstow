@@ -11,24 +11,56 @@ For contributors building from source. If you want to run remstow as a user, see
 
 ## Quick start
 
-The desktop app is the only frontend. One command runs it:
+remstow is web-first. One shell serves two builds: the web app (the main
+product) and the desktop app (parked, kept building). Pick the one you are
+working on.
+
+### The web app
 
 ```sh
 # 1. Install shell dependencies
 cd apps/shell && bun install && cd ../..
 
-# 2. Run the desktop app against a desktop-flavoured dev server
+# 2. Build the browser crypto package (once, and after changing remstow-crypto)
+just build-crypto-wasm
+
+# 3. Run the API server and the web app together
+just dev-web
+```
+
+Then open <http://localhost:3007>. `just dev-web` starts `remstow-server` on
+`:3011` against a throwaway database in `/tmp/remstow-web-dev`, and the shell's
+dev server on `:3007`, which proxies `/api` to it so the browser sees one
+origin and the session cookie works. The realtime WebSocket is the exception:
+the dev server cannot proxy an upgrade, so it connects to `:3011` directly
+(`VITE_REMSTOW_WS_ORIGIN`), carrying the same cookie. Frontend edits
+hot-reload; after editing Rust, stop and re-run.
+
+The web app seals every note body in the browser before it is sent, so the
+server only ever holds ciphertext. The key lives in the tab's memory, which has
+two visible effects in development:
+
+- **A page reload locks the vault.** The session cookie survives, so you are
+  asked for the passphrase only, not the account number.
+- **The first visit to a new screen can reload the page,** while Vite
+  optimises a dependency it had not seen yet ("optimized dependencies changed.
+  reloading" in the terminal). That relocks the vault. It happens once per
+  dependency and never in a production build.
+
+### The desktop app
+
+```sh
 just dev-desktop
 ```
 
-That is the whole loop. `just dev-desktop` starts the shell's dev server with
-`VITE_DESKTOP=true` and launches the Tauri app against it, together, so the two
-halves cannot drift apart. Frontend edits hot-reload. After editing Rust, quit
-the app and re-run to recompile.
+`just dev-desktop` starts the shell's dev server with `VITE_DESKTOP=true` and
+launches the Tauri app against it, together, so the two halves cannot drift
+apart. After editing Rust, quit the app and re-run to recompile.
 
-`VITE_DESKTOP` is what folds the frontend onto the IPC transport. It is set for
-you here deliberately: a shell built without it would try to reach an HTTP API
-that no longer exists.
+`VITE_DESKTOP` is what folds the frontend onto the IPC transport instead of the
+HTTP one, and decides which screens exist. It is set for you here
+deliberately: a desktop window running the web bundle would *appear* to work
+while testing nothing about the desktop stack.
 
 The recipe takes a throwaway vault directory and a short idle-lock timeout so
 neither has to be typed:
@@ -37,16 +69,12 @@ neither has to be typed:
 just dev-desktop /tmp/my-vault 5
 ```
 
-### There is no web app
+### Keeping the two builds apart
 
-remstow is local-first: your notes are files on your own disk. The browser
-client was cut, and with it `just dev`, the dev-server API proxy, and the
-server's bundle serving. A hosted web app is a different product -- one needing
-its own hosting and filesystem-sync story -- and is deliberately out of scope.
-
-`remstow-cli serve` still exists and still has its place, but it serves an API
-and the MCP endpoint, never a user interface. Running it is only useful when
-working on the relay; see [`self-hosting.md`](./self-hosting.md).
+`scripts/bundle-guard.sh` builds both bundles and asserts that each carries its
+own wiring and none of the other's. Run it after touching anything that
+branches on `VITE_DESKTOP` (`lib/platform.ts`, the transport and realtime
+singletons, or a screen that only one build has).
 
 ## Dev credentials
 

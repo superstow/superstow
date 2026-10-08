@@ -5,9 +5,10 @@
  * notes store, and client id.
  *
  * Sign-in/out go through `sessionStore.signIn` / `sessionStore.signOut`
- * directly. Nothing here is persisted — a page reload loses the session,
- * matching the encryption-key posture. A durable "remember me" affordance is a
- * separate decision (see the remember-me spec).
+ * directly. Nothing here is persisted in JavaScript — a page reload loses the
+ * bearer and the key. On the web the server's HttpOnly session cookie does
+ * survive a reload, which is what lets the unlock screen ask for the
+ * passphrase alone; `signOutOfServer` is how that cookie stops working.
  */
 
 import { clientIdStore } from "./client-id";
@@ -36,4 +37,27 @@ export function endSession(): void {
   resetNotesStore();
   resetFolderSettingsStore();
   clientIdStore.reset();
+}
+
+/**
+ * End the server session behind this tab, then drop local state.
+ *
+ * Web only. The session cookie is HttpOnly, so JavaScript cannot clear it, and
+ * `endSession` alone would leave it authorising requests: anyone opening the
+ * app on the same browser afterwards would get past the session probe and
+ * could list note paths and frontmatter. Revoking the current session on the
+ * server is what actually signs out. Best-effort by design: if the server
+ * cannot be reached the local state is still dropped, and the session expires
+ * on its own schedule.
+ */
+export async function signOutOfServer(): Promise<void> {
+  try {
+    const sessions = await transport.sessions.list();
+    const current = sessions.find((s) => s.is_current);
+    if (current) await transport.sessions.revoke(current.session_id);
+  } catch {
+    // Unreachable server or an already-dead session: nothing left to revoke.
+  } finally {
+    endSession();
+  }
 }

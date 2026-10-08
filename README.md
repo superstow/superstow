@@ -30,10 +30,11 @@ See [`docs/mcp-setup.md`](./docs/mcp-setup.md) for the full pairing guide, proje
 
 ```sh
 cd apps/shell && bun install && cd ../..
-just dev-desktop
+just build-crypto-wasm
+just dev-web        # the web app, at http://localhost:3007
 ```
 
-That runs the desktop app, which is the only frontend. See
+`just dev-desktop` runs the desktop build instead. See
 [`docs/developing.md`](./docs/developing.md) for the full contributor runbook.
 
 ```sh

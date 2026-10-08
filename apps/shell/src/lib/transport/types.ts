@@ -26,6 +26,7 @@ import type {
   Folder,
   FolderSetting,
   Frontmatter,
+  KdfParams,
   McpPairing,
   NoteMetadata,
   NoteType,
@@ -39,11 +40,16 @@ import type {
 import type { EnvelopeErrorCode } from "./errors";
 
 /**
- * What `unlock` accepts: a passphrase. The engine derives and holds the key on
- * its side of the boundary — the webview never touches key bytes, and there is
- * deliberately no raw-key variant to tempt one through.
+ * What `unlock` accepts: a passphrase, plus the account's KDF parameters on the
+ * web, where the browser derives the key itself (they come from the server's
+ * login params). The desktop engine reads its parameters from the stored
+ * account row and ignores the field. There is deliberately no raw-key variant
+ * to tempt key bytes through a component.
  */
-export type UnlockSecret = { readonly passphrase: string };
+export type UnlockSecret = {
+  readonly passphrase: string;
+  readonly kdfParams?: KdfParams;
+};
 
 /** A note body plus the snapshot coordinates a caller needs to write the next
  *  revision or diff against it. */

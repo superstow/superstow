@@ -214,19 +214,30 @@ export type Op = {
   readonly provenance?: AgentProvenance;
 };
 
+/**
+ * A sealed snapshot as the server ACCEPTS it. Requests carry the sealed bytes
+ * as `payload`; responses (`NoteSnapshot`) carry them as `ciphertext`. The
+ * asymmetry is the server's, and it is silent: an unknown field is ignored,
+ * so a create that sent `ciphertext` stored an empty note rather than failing.
+ */
+export type SnapshotWrite = {
+  readonly snapshot_id: string;
+  readonly payload: string; // base64 XChaCha20-Poly1305
+  readonly nonce: string;
+  readonly associated_data: string;
+  readonly op_count: number;
+};
+
 export type NoteCreateRequest = {
   /** Client-supplied; server validates uniqueness and mints one when absent. */
   readonly note_id?: string;
   readonly type: NoteType;
-  /** `ciphertext` is omitted for a placeholder — a note with no body yet. An
+  /** `payload` is omitted for a placeholder — a note with no body yet. An
    *  empty string is rejected by the server: it means a seal was attempted and
    *  produced nothing, which would create a permanently unreadable note. */
-  readonly initial_snapshot: Omit<
-    NoteSnapshot,
-    "snapshot_id" | "created_at" | "note_id" | "ciphertext"
-  > & {
+  readonly initial_snapshot: Omit<SnapshotWrite, "snapshot_id" | "payload"> & {
     readonly snapshot_id?: string;
-    readonly ciphertext?: string;
+    readonly payload?: string;
   };
   readonly initial_ops: ReadonlyArray<Omit<Op, "op_id" | "created_at" | "note_id">>;
 };
@@ -251,7 +262,7 @@ export type NotePatchRequest = {
    * has to know it before encrypting. Real Rust server will validate
    * this is a fresh, well-formed id and not in use.
    */
-  readonly snapshot: Omit<NoteSnapshot, "created_at" | "note_id">;
+  readonly snapshot: SnapshotWrite;
   readonly ops: ReadonlyArray<Omit<Op, "op_id" | "created_at" | "note_id">>;
   readonly previous_snapshot_id: string;
 };
@@ -360,7 +371,7 @@ export type ProposalAcceptRequest = {
    */
   readonly materialized_snapshot?: {
     readonly snapshot_id: string;
-    readonly ciphertext: string;
+    readonly payload: string;
   };
 };
 

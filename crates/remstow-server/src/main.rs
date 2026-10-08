@@ -72,7 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     tokio::task::spawn(sweep_task(state.engine.clone(), retention_days));
 
-    // API only: the browser client was cut, so nothing here serves a bundle.
+    // API only: the web app is served separately, never from this binary.
     let app = build_router(state);
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;

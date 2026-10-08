@@ -64,6 +64,7 @@ import {
   type TreeNode,
 } from "@/lib/notes/tree";
 import { validatePath } from "@/lib/notes/validate";
+import { IS_DESKTOP } from "@/lib/platform";
 import { realtime } from "@/lib/realtime";
 import { sessionStore } from "@/lib/session";
 import {
@@ -79,6 +80,10 @@ import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
 import { MoveToDialog } from "./MoveToDialog";
 import { ShareFolderDialog } from "./ShareFolderDialog";
+
+/** Notes are files in a folder on the desktop; the web keeps them on the
+ *  server, so the disk actions only exist in the desktop build. */
+const HAS_FILES_ON_DISK = IS_DESKTOP;
 
 // Stable per-row key for the tree. `buildNoteTree` returns fresh node objects on
 // every refetch, so a reference-keyed `<For>` would recreate every row's DOM (a
@@ -1114,16 +1119,21 @@ export function Sidebar(props: Props) {
           icon: "i-iconoir-link",
           onSelect: () => void copyText(folderPath, "path"),
         },
-        {
-          label: "Copy path (from system root)",
-          icon: "i-iconoir-link",
-          onSelect: () => void copyAbsolutePath(folderPath),
-        },
-        {
-          label: "Show in system explorer",
-          icon: "i-iconoir-open-new-window",
-          onSelect: () => void revealInFileManager(folderPath, true),
-        },
+        // A path on disk and a file manager exist only on the desktop.
+        ...(HAS_FILES_ON_DISK
+          ? [
+              {
+                label: "Copy path (from system root)",
+                icon: "i-iconoir-link",
+                onSelect: () => void copyAbsolutePath(folderPath),
+              },
+              {
+                label: "Show in system explorer",
+                icon: "i-iconoir-open-new-window",
+                onSelect: () => void revealInFileManager(folderPath, true),
+              },
+            ]
+          : []),
       ];
       // Sharing sits directly above trust: one decides whether agents can see
       // the folder, the other what happens to what they propose into it, and
@@ -1227,17 +1237,21 @@ export function Sidebar(props: Props) {
         disabled: target.currentPath === null,
         onSelect: () => void copyText(target.currentPath ?? "", "path"),
       },
-      {
-        label: "Copy path (from system root)",
-        icon: "i-iconoir-link",
-        disabled: target.currentPath === null,
-        onSelect: () => void copyAbsolutePath(target.currentPath, false),
-      },
-      {
-        label: "Show in system explorer",
-        icon: "i-iconoir-open-new-window",
-        onSelect: () => void revealInFileManager(target.currentPath, false),
-      },
+      ...(HAS_FILES_ON_DISK
+        ? [
+            {
+              label: "Copy path (from system root)",
+              icon: "i-iconoir-link",
+              disabled: target.currentPath === null,
+              onSelect: () => void copyAbsolutePath(target.currentPath, false),
+            },
+            {
+              label: "Show in system explorer",
+              icon: "i-iconoir-open-new-window",
+              onSelect: () => void revealInFileManager(target.currentPath, false),
+            },
+          ]
+        : []),
       // Sharing then trust, the same order and the same wording as the folder
       // menu: one decides whether agents can see this note, the other what
       // happens to what they propose into it, and the second is refused until

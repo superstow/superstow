@@ -15,6 +15,11 @@ import { transport } from "@/lib/transport";
 import { install, nowIso, store } from "../../../support/fake-engine";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
+// These panels carry desktop-only actions (revealing a file on disk, pulling
+// from the relay) that the web build folds away. The suite drives them over
+// the IPC fake engine, so it renders the desktop variant.
+vi.mock("@/lib/platform", () => ({ IS_DESKTOP: true }));
+
 /**
  * Arrange history out of band: flip a seeded proposal to a resolved state by
  * poking the store (status + resolved_at), the way a desktop integration test

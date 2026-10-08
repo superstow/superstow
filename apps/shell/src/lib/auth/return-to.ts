@@ -6,10 +6,8 @@
  * testable, which they were not while inlined in a component.
  */
 
-/** Auth surfaces are never a valid destination: returning to one loops.
- *
- * One entry, since the sign-in and sign-up routes went with the web client. */
-const AUTH_PREFIXES = ["/unlock"] as const;
+/** Auth surfaces are never a valid destination: returning to one loops. */
+const AUTH_PREFIXES = ["/unlock", "/signin", "/signup"] as const;
 
 /** Where an unlock with no usable `?return=` should land. */
 export const DEFAULT_RETURN_TO = "/welcome";

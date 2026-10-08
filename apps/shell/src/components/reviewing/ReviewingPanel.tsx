@@ -19,6 +19,7 @@ import type { ConflictDetails, ProposalStatus } from "@/lib/api/types";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import { refetchNotes } from "@/lib/notes/store";
+import { IS_DESKTOP } from "@/lib/platform";
 import { realtime } from "@/lib/realtime";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { BulkActionBar } from "./BulkActionBar";
@@ -84,6 +85,11 @@ type LoadResult = Awaited<ReturnType<typeof projectProposals>>;
 
 /** Duration the user has to undo an action before it's committed. */
 const UNDO_TIMEOUT_MS = 10_000;
+
+/** The manual pull exists because the desktop polls the relay. The web hears
+ *  about new proposals from the server as they land, so it has nothing to
+ *  pull. Folded at build time. */
+const HAS_RELAY_PULL = IS_DESKTOP;
 
 async function loadProposals(args: {
   status: ProposalStatus | "pending" | "resolved";
@@ -784,23 +790,25 @@ export function ReviewingPanel(props: Props) {
     <div class="mx-auto w-full max-w-3xl px-8 py-12 flex flex-col gap-8">
       <PageHeader eyebrow="Reviewing" title={heading()} description={subtitle()} />
       <Show when={!isHistory()}>
-        <div class="flex items-center justify-end -mt-4">
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={pulling()}
-            onClick={() => void pullNow()}
-            data-testid="pull-notes"
-            title="Fetch anything agents have proposed since the last sync"
-          >
-            <span
-              aria-hidden="true"
-              class="i-iconoir-refresh-double icon-sm mr-1.5"
-              classList={{ "animate-spin": pulling() }}
-            />
-            {pulling() ? "Pulling…" : "Pull notes"}
-          </Button>
-        </div>
+        <Show when={HAS_RELAY_PULL}>
+          <div class="flex items-center justify-end -mt-4">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={pulling()}
+              onClick={() => void pullNow()}
+              data-testid="pull-notes"
+              title="Fetch anything agents have proposed since the last sync"
+            >
+              <span
+                aria-hidden="true"
+                class="i-iconoir-refresh-double icon-sm mr-1.5"
+                classList={{ "animate-spin": pulling() }}
+              />
+              {pulling() ? "Pulling…" : "Pull notes"}
+            </Button>
+          </div>
+        </Show>
         <FilterBar
           open={filterBarOpen()}
           sources={filterSources()}

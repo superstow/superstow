@@ -9,6 +9,8 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": resolve(__dirname, "src"),
+      // The suite runs on the IPC transport over the fake engine.
+      "@transport-impl": resolve(__dirname, "src/lib/transport/impl/desktop.ts"),
     },
     conditions: ["development", "browser"],
   },
