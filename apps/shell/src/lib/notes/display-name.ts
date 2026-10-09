@@ -6,13 +6,7 @@ import type { NoteMetadata } from "@/lib/api/types";
  * the trailing segment, which is the routing-visible "filename" — and
  * falls back to a stable id-tail label when no path is set.
  *
- * Two fallback flavours live here:
- *
- * - `noteDisplayName` — generic; sidebar tree, ref-chip resolver. Falls
- *   back to `Note XXXX`.
- * - `composerDisplayName` — the composing surface. Falls back to
- *   `Composer XXXX` so a fresh composer (no path yet) reads
- *   meaningfully in the crumb and the trashed-state card.
+ * `noteDisplayName` falls back to `Note XXXX` (the id tail).
  *
  * The path-tail logic itself is shared via `displayNameFromPath` so
  * future consumers can attach their own fallback without re-deriving
@@ -31,8 +25,4 @@ export function displayNameFromPath(path: string | null): string | null {
 
 export function noteDisplayName(meta: NoteMetadata): string {
   return displayNameFromPath(meta.path) ?? `Note ${meta.note_id.slice(-4)}`;
-}
-
-export function composerDisplayName(meta: NoteMetadata): string {
-  return displayNameFromPath(meta.path) ?? `Composer ${meta.note_id.slice(-4)}`;
 }

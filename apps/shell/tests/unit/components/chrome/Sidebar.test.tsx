@@ -2,7 +2,7 @@
  * Integration test for the folders-first note-explorer sidebar.
  * Renders against the seeded mock account and verifies the "To review"
  * row, the default folder tree, folder collapse, the type facet, the
- * Project pivot, navigation, active-row highlighting, and the composer
+ * Project pivot, navigation, active-row highlighting, and the note
  * create/rename/delete flows.
  */
 
@@ -12,7 +12,6 @@ import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
-import { readLegacy } from "@/lib/notes/schemas";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { applyBookmarks, applyExpandedFolders } from "@/lib/theme";
@@ -154,37 +153,6 @@ describe("Sidebar", () => {
     expect(screen.queryByText("mock-layer")).toBeNull();
   });
 
-  it("converts a note to a composer from the row menu without losing frontmatter", async () => {
-    // mock-layer is a decision with frontmatter; converting it to a composer
-    // must persist the type change and preserve its fields (no data loss).
-    const before = (await transport.notes.list()).find((n) => n.note_id === "note-002");
-    const beforeFm = before?.frontmatter ?? {};
-    expect(Object.keys(beforeFm).length).toBeGreaterThan(0);
-
-    const { history } = renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
-
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: /Convert to composer/i }));
-
-    await waitFor(() => expect(history.get()).toBe("/composing/note-002"), { timeout: 3000 });
-    const after = (await transport.notes.list()).find((n) => n.note_id === "note-002");
-    expect(after?.type).toBe("composer");
-    // Every original field survives, either still declared by the composer
-    // schema or parked under `_legacy`. Composer used to have NO schema, so
-    // foreign fields stayed at top level by accident; now that agents can
-    // propose composers it has one, and a type change parks what the new
-    // schema does not declare -- the same contract as every other conversion.
-    // Preserved, not dropped, is the promise; top-level was never the promise.
-    const legacy = readLegacy(after?.frontmatter ?? {});
-    for (const [k, v] of Object.entries(beforeFm)) {
-      if (k === "type") continue;
-      const kept = after?.frontmatter[k] ?? legacy[k];
-      expect(kept, `${k} must survive the conversion`).toEqual(v);
-    }
-  });
-
   it("one-click 'Move to trash' soft-deletes an unreferenced note", async () => {
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
@@ -260,44 +228,6 @@ describe("Sidebar", () => {
     expect(screen.getByRole("menuitem", { name: /Rename/i })).toBeInTheDocument();
   });
 
-  it("the + create menu creates a composer and navigates to it", async () => {
-    const { history } = renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByTestId("create-button")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    fireEvent.click(screen.getByTestId("create-button"));
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "New composer" }));
-
-    await waitFor(() => expect(history.get()).toMatch(/^\/composing\//), { timeout: 3000 });
-    const all = await transport.notes.list();
-    expect(all.find((n) => n.type === "composer")).toBeDefined();
-  });
-
-  it("renders a composer inline in the tree and navigates it to /composing/[id]", async () => {
-    const created = await transport.notes.createNote({ type: "composer", body: null });
-    await transport.notes.updateMetadata(created.note_id, { path: "composers/my-prompt" });
-    // The composer's folder isn't in the seeded open set — add it (the inline
-    // render + navigation is what's under test, not expansion).
-    applyExpandedFolders(new Set(["captures", "decisions", "projects", "composers"]));
-    const { history } = renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("my-prompt")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    fireEvent.click(screen.getByText("my-prompt"));
-    await waitFor(() => expect(history.get()).toBe(`/composing/${created.note_id}`));
-  });
-
-  it("active-row highlighting works for a composer on the composing route", async () => {
-    const created = await transport.notes.createNote({ type: "composer", body: null });
-    await transport.notes.updateMetadata(created.note_id, { path: "composers/active-one" });
-    renderAt(`/composing/${created.note_id}`, () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("active-one")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    expect(rowButton("active-one").getAttribute("data-active")).toBe("");
-  });
-
   it("shows a trashed note in the bin (header Trash) and restores it", async () => {
     // Soft-delete a seeded note so it lands in trash.
     const n = store.notes.get("note-002");
@@ -349,7 +279,7 @@ describe("Sidebar", () => {
 
   /* ── 04c: right-click create ── */
 
-  it("right-clicking a folder offers New note/composer/folder and creates inside it", async () => {
+  it("right-clicking a folder offers New note/folder and creates inside it", async () => {
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
       timeout: 3000,
@@ -359,7 +289,6 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
     // Create items appear on the folder menu.
     expect(screen.getByRole("menuitem", { name: "New note" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "New composer" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "New folder" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /Move to trash/i })).toBeInTheDocument();
 

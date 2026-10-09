@@ -46,7 +46,7 @@ import {
   rewriteDescendantPath,
 } from "@/lib/notes/paths";
 import { createTypeRegistry } from "@/lib/notes/registry";
-import { applyTypeChange, defaultsForNewType } from "@/lib/notes/schemas";
+import { defaultsForNewType } from "@/lib/notes/schemas";
 import {
   applyNoteMetadata,
   clearNoteOverlay,
@@ -109,7 +109,6 @@ type Props = {
 
 type MenuTarget =
   | { kind: "note"; noteId: string; currentPath: string | null; trashed: boolean }
-  | { kind: "composer"; noteId: string; currentPath: string | null }
   | { kind: "folder"; folderPath: string };
 
 type OpenMenu = { target: MenuTarget; x: number; y: number };
@@ -128,8 +127,7 @@ type DropTarget = { folder: string | null };
 
 /**
  * Sidebar navigation — folders-first; the folder tree is the only spatial view. Live
- * notes render as their real `note.path` folder tree; composers render inline
- * by path with a faint diamond cue. A `+` create menu and a filter popover sit
+ * notes render as their real `note.path` folder tree. A `+` create menu and a filter popover sit
  * in the header; the prominent "To review" row sits above the tree.
  */
 export function Sidebar(props: Props) {
@@ -148,7 +146,7 @@ export function Sidebar(props: Props) {
   const navigate = useNavigate();
 
   const activeNoteId = createMemo(() => {
-    const m = location.pathname.match(/^\/(?:notes|composing)\/([^/]+)/);
+    const m = location.pathname.match(/^\/notes\/([^/]+)/);
     return m?.[1] ?? null;
   });
 
@@ -352,31 +350,6 @@ export function Sidebar(props: Props) {
     }
   });
 
-  /* ─── Composer creation ─── */
-
-  const [creatingComposer, setCreatingComposer] = createSignal(false);
-
-  async function createComposer(folderPath: string | null = null) {
-    if (creatingComposer()) return;
-    setCreatingComposer(true);
-    setMutationError(null);
-    try {
-      // A composer starts as an unsealed placeholder (body: null) — it holds no
-      // content until its first save, so it needs no content key.
-      const created = await transport.notes.createNote({
-        type: "composer",
-        body: null,
-        path: folderPath ? `${folderPath}/untitled` : undefined,
-      });
-      refetchNotes();
-      navigate(`/composing/${created.note_id}`);
-    } catch (err) {
-      setMutationError(messageFor(err, "Couldn't create composer."));
-    } finally {
-      setCreatingComposer(false);
-    }
-  }
-
   /* ─── New note (⌘N) ─── */
 
   const [creatingNote, setCreatingNote] = createSignal(false);
@@ -436,10 +409,7 @@ export function Sidebar(props: Props) {
   /** Open a bookmark: the note, or the folder expanded and revealed. */
   function openBookmark(bookmark: Bookmark) {
     if (bookmark.kind === "note") {
-      const note = notesById().get(bookmark.noteId);
-      navigate(
-        note?.type === "composer" ? `/composing/${bookmark.noteId}` : `/notes/${bookmark.noteId}`,
-      );
+      navigate(`/notes/${bookmark.noteId}`);
       return;
     }
     // A folder is a place, not a route: expand it and every ancestor so the
@@ -491,9 +461,7 @@ export function Sidebar(props: Props) {
         frontmatter: note.frontmatter,
       });
       refetchNotes();
-      navigate(
-        note.type === "composer" ? `/composing/${created.note_id}` : `/notes/${created.note_id}`,
-      );
+      navigate(`/notes/${created.note_id}`);
     } catch (err) {
       setMutationError(messageFor(err, "Couldn't make a copy."));
     }
@@ -610,25 +578,6 @@ export function Sidebar(props: Props) {
     }
   }
 
-  // Non-destructive note↔composer conversion. `applyTypeChange` parks fields
-  // the new type doesn't know into `_legacy`, so a round-trip loses nothing.
-  async function convertType(noteId: string, nextType: NoteType) {
-    const note = notesById().get(noteId);
-    if (!note) return;
-    setMutationError(null);
-    try {
-      const schema = registry.schemaFor(nextType);
-      const frontmatter = schema
-        ? applyTypeChange(note.frontmatter, schema).frontmatter
-        : note.frontmatter;
-      await transport.notes.updateMetadata(noteId, { type: nextType, frontmatter });
-      refetchNotes();
-      navigate(nextType === "composer" ? `/composing/${noteId}` : `/notes/${noteId}`);
-    } catch (err) {
-      setMutationError(messageFor(err, "Couldn't convert."));
-    }
-  }
-
   useShortcutScope([
     {
       keys: "Mod+n",
@@ -693,11 +642,6 @@ export function Sidebar(props: Props) {
 
   const createMenuItems = (path: string | null): ContextMenuItem[] => [
     { label: "New note", icon: "i-iconoir-page-plus", onSelect: () => void createNote(path) },
-    {
-      label: "New composer",
-      icon: "i-iconoir-chat-lines",
-      onSelect: () => void createComposer(path),
-    },
     { label: "New folder", icon: "i-iconoir-folder-plus", onSelect: () => startCreateFolder(path) },
   ];
 
@@ -1203,7 +1147,6 @@ export function Sidebar(props: Props) {
       return items;
     }
 
-    const isComposer = notesById().get(target.noteId)?.type === "composer";
     const siblingPath = parentFolder(target.currentPath);
     // Create as a sibling of the note (or at root when the note is unfiled).
     return [
@@ -1212,15 +1155,6 @@ export function Sidebar(props: Props) {
         label: "Rename",
         icon: "i-iconoir-edit-pencil",
         onSelect: () => setEditing(target),
-      },
-      {
-        label: isComposer ? "Convert to note" : "Convert to composer",
-        icon: "i-iconoir-refresh-double",
-        onSelect: () =>
-          void convertType(
-            target.noteId,
-            isComposer ? resolveDefaultType(registry.registry().types) : ("composer" as NoteType),
-          ),
       },
       {
         label: "Move to…",
@@ -1520,13 +1454,7 @@ export function Sidebar(props: Props) {
                   {(note) => (
                     <NoteRow
                       active={activeNoteId() === note.note_id}
-                      onClick={() =>
-                        navigate(
-                          note.type === "composer"
-                            ? `/composing/${note.note_id}`
-                            : `/notes/${note.note_id}`,
-                        )
-                      }
+                      onClick={() => navigate(`/notes/${note.note_id}`)}
                     >
                       {displayNameFromPath(note.path) ?? note.note_id}
                     </NoteRow>
@@ -1897,11 +1825,9 @@ type NoteListItemProps = {
 function NoteListItem(props: NoteListItemProps) {
   const navigate = useNavigate();
   const label = () => displayNameFromPath(props.note.path) ?? props.note.note_id;
-  const isComposer = () => props.note.type === "composer";
-  const href = () =>
-    isComposer() ? `/composing/${props.note.note_id}` : `/notes/${props.note.note_id}`;
+  const href = () => `/notes/${props.note.note_id}`;
   const target = (): MenuTarget => ({
-    kind: isComposer() ? "composer" : "note",
+    kind: "note",
     noteId: props.note.note_id,
     currentPath: props.note.path,
     trashed: false,
@@ -1929,18 +1855,7 @@ function NoteListItem(props: NoteListItemProps) {
           draggable
           aria-haspopup="menu"
         >
-          {/* A composer keeps its faint diamond; a plain note gets a page icon. */}
-          <Show
-            when={isComposer()}
-            fallback={<span class="i-iconoir-page icon-xs text-fg-tertiary" aria-hidden="true" />}
-          >
-            <span
-              class="font-mono text-fg-tertiary text-[11px] w-3 text-center shrink-0"
-              aria-hidden="true"
-            >
-              ◇
-            </span>
-          </Show>
+          <span class="i-iconoir-page icon-xs text-fg-tertiary" aria-hidden="true" />
           <span class="leading-none">{label()}</span>
           <RowBadges badges={props.badges} />
         </NoteRow>

@@ -7,7 +7,7 @@ type Props = {
 
 /**
  * The centred column a note body sits in, shared by every editing surface
- * (note editor, composer, review editor, suggestion diff) so they measure
+ * (note editor, review editor, suggestion diff) so they measure
  * identically.
  *
  * It is a column, not a page. This used to paint a paper background inside a

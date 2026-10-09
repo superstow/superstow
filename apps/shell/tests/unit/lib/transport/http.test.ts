@@ -241,7 +241,7 @@ describe("HttpTransport", () => {
   });
 
   it("omits `payload` for a placeholder rather than sending an empty one", async () => {
-    await transport.notes.createNote({ type: "composer", body: null });
+    await transport.notes.createNote({ type: "note-type", body: null });
     const create = server.calls.find((c) => c.method === "POST" && c.path === "/notes");
     const snap = create?.body?.initial_snapshot as Record<string, unknown>;
     // The engine rejects "" (a seal that produced nothing); absent means placeholder.

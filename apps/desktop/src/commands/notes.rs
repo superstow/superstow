@@ -62,7 +62,7 @@ pub struct DecryptedSnapshot {
 pub struct CreateNoteInput {
     #[serde(rename = "type")]
     pub note_type: String,
-    /// The body to write, or `null` for the empty note a fresh composer creates
+    /// The body to write, or `null` for an empty note (a note-type definition)
     /// before its first save.
     pub body: Option<String>,
     pub path: Option<String>,
@@ -361,41 +361,6 @@ pub async fn read_body(
     })
 }
 
-/// Like [`read_body`], but a note whose file does not exist yet reads back
-/// empty rather than failing -- the composer creates the note before it has
-/// written anything to it.
-pub async fn read_composer_body(
-    engine: &Engine,
-    keys: &KeyHolder,
-    root: &Path,
-    account_id: &str,
-    note_id: &str,
-) -> Result<DecryptedSnapshot, CommandError> {
-    require_unlocked(keys)?;
-    let path = note_path_for(engine, account_id, note_id).await?;
-    let snapshot = engine
-        .get_head_snapshot(account_id, note_id)
-        .await?
-        .ok_or_else(|| CommandError::not_found("note has no snapshot"))?;
-
-    let body = match remstow_files::read_note(root, &path) {
-        Ok(file) => file.body,
-        Err(_) if snapshot.op_count == 0 => String::new(),
-        Err(e) => {
-            return Err(CommandError::not_found(format!(
-                "note file is missing: {e}"
-            )))
-        }
-    };
-
-    Ok(DecryptedSnapshot {
-        note_id: note_id.to_string(),
-        snapshot_id: snapshot.snapshot_id,
-        op_count: snapshot.op_count,
-        body,
-    })
-}
-
 /// Create a note: write the file, then index it.
 ///
 /// The file first, deliberately. If indexing fails the user still has their
@@ -466,7 +431,7 @@ pub async fn create_note(
 
 /// Where a new note lands: the caller's path trimmed, or "Untitled", with a
 /// numeric suffix when something already occupies the name. One copy, because
-/// a composer-created note and an accepted proposal must collide the same way.
+/// a created note and an accepted proposal must collide the same way.
 fn choose_note_path(root: &Path, desired: Option<&str>) -> String {
     let desired = desired
         .map(str::trim)
@@ -709,26 +674,6 @@ mod tests {
         // And the same frontmatter is in the file, not only in the index.
         let on_disk = std::fs::read_to_string(dir.path().join("decisions/pick.md")).unwrap();
         assert!(on_disk.contains("status: accepted"), "{on_disk}");
-    }
-
-    #[tokio::test]
-    async fn a_note_created_with_no_body_reads_back_empty() {
-        let (engine, keys, account, dir) = fixture().await;
-        let meta = create_note(
-            &engine,
-            &keys,
-            dir.path(),
-            &account,
-            create("capture", "draft", None),
-        )
-        .await
-        .unwrap();
-
-        let read = read_composer_body(&engine, &keys, dir.path(), &account, &meta.note_id)
-            .await
-            .unwrap();
-
-        assert_eq!(read.body, "");
     }
 
     #[tokio::test]

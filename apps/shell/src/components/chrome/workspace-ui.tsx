@@ -9,7 +9,7 @@ import { type Accessor, createContext, type ParentProps, useContext } from "soli
  * provider lives in `WorkspaceShell`.
  *
  * The legacy `collapsed`/`infoOpen` names are kept from the era when the
- * composer/reviewing surfaces drove an in-surface pane.
+ * reviewing surface drove an in-surface pane.
  */
 export type WorkspaceUi = {
   /** Explorer drawer tucked (true) or peeled (false). */

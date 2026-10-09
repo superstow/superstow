@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 
 /// A note's `type_id`.
 ///
-/// Note types are an **open set** (per the note-type schema ADR): the four
-/// user-facing built-ins (`capture`, `decision`, `project`, `reference`) and
-/// two system types (`composer`, `note-type`) are bundled, but users define
+/// Note types are an **open set**: the three
+/// user-facing built-ins (`capture`, `decision`, `reference`) and one system
+/// type (`note-type`) are bundled, but users define
 /// additional types in their vault as `note-type` notes. The runtime type
 /// registry — which validates a type's frontmatter schema — lives client-side;
 /// the server stores and round-trips whatever `type_id` string it is given
@@ -34,7 +34,6 @@ impl NoteType {
     pub const PROJECT: &'static str = "project";
     pub const REFERENCE: &'static str = "reference";
     // System type_ids (not user-facing in the Note types panel).
-    pub const COMPOSER: &'static str = "composer";
     pub const NOTE_TYPE: &'static str = "note-type";
 
     /// Wrap an arbitrary `type_id` string. Accepts any value — the open set is
@@ -93,8 +92,8 @@ mod tests {
         // closed-enum era so the wire contract is untouched.
         let json = serde_json::to_string(&NoteType::reference()).unwrap();
         assert_eq!(json, "\"reference\"");
-        let parsed: NoteType = serde_json::from_str("\"composer\"").unwrap();
-        assert_eq!(parsed, NoteType::new(NoteType::COMPOSER));
+        let parsed: NoteType = serde_json::from_str("\"note-type\"").unwrap();
+        assert_eq!(parsed, NoteType::new(NoteType::NOTE_TYPE));
     }
 
     #[test]

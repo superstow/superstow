@@ -1,11 +1,10 @@
 import { createResource, createSignal, lazy, Show, Suspense } from "solid-js";
 import { transport } from "@/lib/transport";
 import { AccountInfoCard } from "./AccountInfoCard";
-import { ComposerDefaultsCard } from "./ComposerDefaultsCard";
 import { SessionsList } from "./SessionsList";
 
 /**
- * The account section — account info, composer defaults, and active sessions.
+ * The account section — account info, passphrase, and active sessions.
  * Composed into the merged Settings page under its "Account" heading; rendered
  * without its own page header/padding so it slots into a section. Paired MCP
  * clients live in the "MCP" section, not here — they answer "who
@@ -47,7 +46,6 @@ export function AccountPanel() {
         {(acc) => (
           <>
             <AccountInfoCard account={acc()} />
-            <ComposerDefaultsCard />
             {/* Its own boundary, so loading the lazy card never blanks the
                 settings page around it. */}
             <Suspense>

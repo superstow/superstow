@@ -6,8 +6,8 @@ import type { BuiltinNoteType, Frontmatter, FrontmatterValue } from "@/lib/api/t
  * the record but missing from the new type's schema) stay in the data
  * but surface as warnings. Destructive prune is never automatic.
  *
- * `composer` and `note-type` are system types — they have their own
- * surfaces and never render in the drafting editor's frontmatter form.
+ * `note-type` is a system type — it has its own surface and never renders
+ * in the drafting editor's frontmatter form.
  */
 
 /**
@@ -128,39 +128,12 @@ export const SCHEMAS: Readonly<Record<BuiltinNoteType, FrontmatterSchema>> = {
 export const NOTE_TYPES: ReadonlyArray<BuiltinNoteType> = ["capture", "decision", "reference"];
 
 /**
- * Schemas for the system types, kept apart from `SCHEMAS` on purpose.
- *
- * A system type needs a schema so its frontmatter can be VALIDATED -- without
- * one, a proposal carrying `type: composer` is an unknown type and a hard
- * violation, which is why agents could not propose a composer at all. It must
- * not appear in `SCHEMAS`, because the user-facing type pickers enumerate that
- * map: composers are created from their own surface, not by retyping a note.
- *
- * `note-type` stays absent. An agent authoring type definitions is a different
- * and riskier question than an agent drafting a reusable prompt.
+ * Schemas for the system types, kept apart from `SCHEMAS` on purpose: the
+ * user-facing type pickers enumerate `SCHEMAS`, and a system type is never
+ * picked. `note-type` stays absent; an agent authoring type definitions is a
+ * riskier question than it is worth answering.
  */
-export const SYSTEM_SCHEMAS: Readonly<Record<string, FrontmatterSchema>> = {
-  composer: {
-    type: "composer",
-    label: "Composer",
-    builtin: true,
-    description: "A reusable prompt: managed references plus instructions.",
-    // All optional: the composer surface falls back to the user's profile
-    // defaults for anything unset, so a proposal that names none is valid.
-    fields: [
-      { key: "target_model", label: "target_model", kind: "text", placeholder: "Claude, GPT, …" },
-      {
-        key: "wrapper_format",
-        label: "wrapper_format",
-        kind: "enum",
-        options: ["xml", "markdown", "json", "plain"],
-      },
-      { key: "context_window", label: "context_window", kind: "integer" },
-      { key: "token_budget_warn_at", label: "token_budget_warn_at", kind: "integer" },
-      { key: "tags", label: "tags", kind: "tags" },
-    ],
-  },
-};
+export const SYSTEM_SCHEMAS: Readonly<Record<string, FrontmatterSchema>> = {};
 
 /**
  * Orphan keys present on the record but not declared by the given

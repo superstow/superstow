@@ -89,7 +89,7 @@ pub struct ChangePassphraseInput {
 /// `body: string | null`:
 ///
 /// - absent / `null` — a **placeholder**: the note exists but has no body yet
-///   (a composer before its first save). Nothing was sealed because there was
+///   (a note-type definition). Nothing was sealed because there was
 ///   nothing to seal.
 /// - `""` — **rejected**. A caller that meant to seal a body and produced an
 ///   empty string has failed silently, and the resulting note would be

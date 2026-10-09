@@ -56,8 +56,7 @@ function fieldHasValue(v: FrontmatterValue | undefined): boolean {
  * renders user-defined types as readily as the four built-ins. Validation is
  * advisory: warnings surface inline and as a count; saves always proceed.
  *
- * Composer notes have their own pane (ComposerRightPane); system types never
- * appear in the type picker.
+ * System types never appear in the type picker.
  */
 export function NoteRightPane(props: Props) {
   const types = createTypeRegistry();

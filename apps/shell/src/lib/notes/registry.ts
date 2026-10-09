@@ -246,8 +246,7 @@ export function buildRegistry(notes: ReadonlyArray<NoteMetadata>): TypeRegistry 
     types.set(schema.type, schema);
   }
   // System types are resolvable so their frontmatter validates, but they are
-  // NOT in SCHEMAS, which is what the user-facing pickers enumerate. Without
-  // this a `type: composer` proposal is an unknown type and a hard violation.
+  // NOT in SCHEMAS, which is what the user-facing pickers enumerate.
   for (const schema of Object.values(SYSTEM_SCHEMAS)) {
     types.set(schema.type, schema);
   }
@@ -392,7 +391,7 @@ export type TypeRegistryAccessor = {
   /**
    * The user-facing type ids in display order: the four built-ins first
    * (in canonical order), then user-defined types alphabetically. System
-   * types (`composer`, `note-type`) are excluded.
+   * types (`note-type`) are excluded.
    */
   readonly userFacingTypes: () => ReadonlyArray<FrontmatterSchema>;
   /** The live notes the registry is built from (for note-id lookups). */
@@ -466,8 +465,8 @@ export function createTypeRegistry(): TypeRegistryAccessor {
   });
 
   // The union of all live *content* note ids — the valid targets for an
-  // `ANY_REF` ("any note") ref such as `related`. System notes (composer,
-  // note-type definitions) are excluded so validation matches the picker
+  // `ANY_REF` ("any note") ref such as `related`. System notes (note-type
+  // definitions) are excluded so validation matches the picker
   // (buildRefOptions), which never offers them.
   const allNoteIds = createMemo<ReadonlySet<string>>(() => {
     const set = new Set<string>();

@@ -14,13 +14,13 @@ import { applyTypeChange, type FrontmatterField } from "@/lib/notes/schemas";
 /**
  * Frontmatter editor for the review surface — the "Edit" affordance beside
  * Auto-normalise. Rendered inside the shell's right peel drawer (portal'd by
- * the review editor panel, like the note/composer panes). Shows the proposed
+ * the review editor panel, like the note pane). Shows the proposed
  * type and each schema field, surfacing the live validation issue inline so the
  * reviewer can fix a hard violation in place. Reuses the drafting field
  * controls so values render/coerce identically.
  *
  * The type is editable, and that is the whole point. A proposal can arrive
- * carrying a type no schema knows — an agent proposing `type: composer` — which
+ * carrying a type no schema knows, which
  * is a hard violation whose only repair IS changing the type. While this row
  * was read-only, an unknown type also meant no fields to show, so the rail
  * offered a locked box and nothing else, and the reviewer's only moves were

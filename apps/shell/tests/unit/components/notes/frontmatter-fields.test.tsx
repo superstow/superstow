@@ -46,7 +46,6 @@ describe("buildRefOptions", () => {
       note({ note_id: "p1", path: "projects/alpha" }),
       note({ note_id: "c1", type: "capture", path: "a thought" }),
       note({ note_id: "s1", type: "note-type", path: "meeting" }), // system type
-      note({ note_id: "s2", type: "composer", path: "draft" }), // system type
       note({ note_id: "g1", type: "capture", path: "gone", deleted_at: "2026-02-01T00:00:00Z" }),
     ]);
     expect(resolver(ANY_REF).map((o) => o.value)).toEqual(["p1", "c1"]);

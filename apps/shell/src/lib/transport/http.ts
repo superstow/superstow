@@ -163,19 +163,6 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       return openSnapshot(snap);
     },
 
-    // Composer-scoped reader: tolerates the unsealed placeholder a fresh
-    // composer starts as. `ciphertext === "" && op_count 0` is an airtight
-    // "fresh" signal for composers; any other empty ciphertext falls through to
-    // decrypt and fails loud.
-    async readComposerBody(noteId: string): Promise<DecryptedSnapshot> {
-      const snap = await api.notes.get(noteId);
-      assertSameNote(snap, noteId);
-      if (snap.ciphertext === "" && snap.op_count === 0) {
-        return { noteId: snap.note_id, snapshotId: snap.snapshot_id, opCount: 0, body: "" };
-      }
-      return openSnapshot(snap);
-    },
-
     async createNote(input: CreateNoteInput): Promise<NoteMetadata> {
       const noteId = mintNoteId();
       let initialSnapshot: NoteCreateRequest["initial_snapshot"];
@@ -259,13 +246,13 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
 
     async accept(
       item: DecryptedProposal,
-      opts?: { frontmatter?: Record<string, unknown>; type?: string; path?: string; body?: string },
+      opts?: { frontmatter?: Record<string, unknown>; type?: string; path?: string },
     ): Promise<string> {
       if (item.body === null) {
         throw new Error("Proposal body could not be decrypted — cannot accept.");
       }
       const { proposal } = item;
-      const body = opts?.body ?? item.body;
+      const body = item.body;
       const contentKey = requireKey();
 
       if (proposal.target_note_id !== null) {

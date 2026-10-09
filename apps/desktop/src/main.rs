@@ -450,21 +450,6 @@ async fn read_body(
 }
 
 #[tauri::command]
-async fn read_composer_body(
-    state: State<'_, AppState>,
-    note_id: String,
-) -> Result<note_cmds::DecryptedSnapshot, CommandError> {
-    note_cmds::read_composer_body(
-        &state.engine,
-        &state.keys,
-        &state.notes_root,
-        &state.account()?,
-        &note_id,
-    )
-    .await
-}
-
-#[tauri::command]
 async fn create_note(
     state: State<'_, AppState>,
     input: note_cmds::CreateNoteInput,
@@ -870,7 +855,6 @@ fn main() {
         heartbeat,
         set_idle_timeout,
         read_body,
-        read_composer_body,
         create_note,
         patch_body,
         list_notes,
@@ -924,7 +908,6 @@ fn main() {
         heartbeat,
         set_idle_timeout,
         read_body,
-        read_composer_body,
         create_note,
         patch_body,
         list_notes,

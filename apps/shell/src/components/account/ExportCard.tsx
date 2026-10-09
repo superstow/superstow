@@ -27,7 +27,7 @@ export function ExportCard() {
     setBusy(true);
     setResult(null);
     try {
-      // Content notes only — the composer/note-type system notes aren't user prose.
+      // Content notes only — note-type system notes aren't user prose.
       const metas = store.liveNotes().filter((n) => !isSystemNoteType(n.type));
       const notes: ExportNote[] = [];
       let failed = 0;

@@ -150,7 +150,7 @@ export type BuiltinNoteType = (typeof BUILTIN_NOTE_TYPES)[number];
  * appear in user-facing type pickers or the Note types settings panel —
  * the application creates and manages them.
  */
-export const SYSTEM_NOTE_TYPES = ["composer", "note-type"] as const;
+export const SYSTEM_NOTE_TYPES = ["note-type"] as const;
 export type SystemNoteType = (typeof SYSTEM_NOTE_TYPES)[number];
 
 const BUILTIN_NOTE_TYPE_SET: ReadonlySet<string> = new Set(BUILTIN_NOTE_TYPES);

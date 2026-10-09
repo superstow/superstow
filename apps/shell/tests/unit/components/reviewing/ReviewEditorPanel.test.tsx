@@ -10,7 +10,6 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
-import { jsonToBody } from "@/lib/editor/composer-serialise";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
@@ -321,9 +320,7 @@ describe("ReviewEditorPanel — schema actions", () => {
    * also means no schema fields, so the rail had nothing in it but a locked
    * type box. Accept-anyway or discard were the only moves available.
    *
-   * The example used to be `composer`, which is a registered system type now
-   * that agents can propose one. `blueprint` is nobody's type and cannot drift
-   * into being one.
+   * `blueprint` is nobody's type and cannot drift into being one.
    */
 
   it("offers the type as the repair when the proposal's type is unknown", async () => {
@@ -456,64 +453,6 @@ describe("ReviewEditorPanel — schema actions", () => {
     const notes = await transport.notes.list();
     const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
     expect(created?.path).toBe("captures/as-proposed");
-  });
-
-  /* ── composer proposals ───────────────────────────────────────────────────
-   *
-   * Reusable prompts ARE composers in the domain model, and an agent that
-   * finds a good workflow should be able to propose one as what it is rather
-   * than as a reference note that lies about its type.
-   */
-
-  it("accepts a proposed composer without a schema violation", async () => {
-    await unlockForTest();
-    const p = store.proposals.get("prop-002");
-    if (!p) throw new Error("seed proposal prop-002 is missing");
-    store.proposals.set("prop-002", { ...p, type: "composer", frontmatter: {} });
-
-    renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
-    // `composer` used to be an unknown type: a hard violation that could never
-    // be accepted through the queue.
-    expect(screen.getByTestId("review-accept")).not.toHaveAttribute("data-blocked", "hard");
-
-    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
-    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
-
-    const notes = await transport.notes.list();
-    const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
-    expect(created?.type).toBe("composer");
-  });
-
-  it("commits a proposed composer as a body its own surface can open", async () => {
-    await unlockForTest();
-    const p = store.proposals.get("prop-002");
-    if (!p) throw new Error("seed proposal prop-002 is missing");
-    store.proposals.set("prop-002", {
-      ...p,
-      type: "composer",
-      frontmatter: {},
-      body: "# Review checklist\n\nCheck the tests first.",
-    });
-
-    renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
-    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
-
-    const notes = await transport.notes.list();
-    const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
-    const snapshot = await transport.notes.readBody(created?.note_id ?? "");
-    // The real gate. A composer body is a JSON envelope; storing the agent's
-    // markdown verbatim makes a note whose own surface throws on open, so the
-    // type would be proposable and the result unusable.
-    const parsed = jsonToBody(snapshot?.body ?? "");
-    expect(parsed.instructions.textContent).toContain("Review checklist");
-    expect(parsed.references).toEqual([]);
   });
 
   it("shows the accept button as blocked before it is clicked", async () => {

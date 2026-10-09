@@ -8,12 +8,12 @@ type Props = {
 };
 
 /**
- * Reading-and-writing surface for note and composer bodies. Centralises the
+ * Reading-and-writing surface for note bodies. Centralises the
  * reading-body typography (serif by default, sans via the body_typeface
  * preference), the comfortable measure, and the focus-ring suppression so
  * individual editors don't reinvent the look.
  *
- * Used by NoteReadView, NoteEditor (the body slot), and ComposerEditor.
+ * Used by NoteReadView and NoteEditor (the body slot).
  *
  * `mx-auto` matters as much as the measure: constraining without centring
  * pinned the column to the left of its container and left a band on the right

@@ -61,7 +61,6 @@ describe("NoteTypesCard", () => {
     // `project` was a built-in and is not any more.
     expect(screen.queryByTestId("type-card-project")).not.toBeInTheDocument();
     // System types never surface in the panel.
-    expect(screen.queryByTestId("type-card-composer")).not.toBeInTheDocument();
     expect(screen.queryByTestId("type-card-note-type")).not.toBeInTheDocument();
     // Built-ins have no Delete control.
     expect(screen.queryByTestId("type-delete-capture")).not.toBeInTheDocument();

@@ -15,7 +15,7 @@ install();
 // shadow jsdom's localStorage and leave it `undefined` for some test
 // files (intermittent — depends on file/worker scheduling). Installing an
 // in-memory Storage unconditionally removes that dependency so
-// localStorage-backed modules (theme prefs, composer defaults) are
+// localStorage-backed modules (theme prefs, note defaults) are
 // reliably testable. Semantics match jsdom's: a per-file store with no
 // auto-clear between tests (suites that need isolation reset their own keys).
 {

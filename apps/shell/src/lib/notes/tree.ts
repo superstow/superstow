@@ -54,10 +54,8 @@ export type TrashItem =
     };
 
 export type BuildNoteTreeResult = {
-  /** Live tree (live notes incl. composers, by path, + folders + Unfiled). */
+  /** Live tree (live notes by path, + folders + Unfiled). */
   readonly live: ReadonlyArray<TreeNode>;
-  /** Always empty — composers render inline in the tree by their path. */
-  readonly composers: ReadonlyArray<TreeLeaf>;
   /** Flat list of soft-deleted notes and declared folders, newest first. */
   readonly trash: ReadonlyArray<TrashItem>;
 };
@@ -79,8 +77,6 @@ export function buildNoteTree(
   const root = newFolderShell("", "");
   const unfiled = newFolderShell(UNFILED, UNFILED);
   const trashItems: TrashItem[] = [];
-  // Composers render inline in the tree by their path, like any other note.
-  const composerLeaves: TreeLeaf[] = [];
 
   for (const note of notes) {
     if (note.deleted_at !== null) {
@@ -115,7 +111,6 @@ export function buildNoteTree(
   if (unfiledHasNotes) top.push(freeze(unfiled));
   return {
     live: sortNodes(top),
-    composers: [...composerLeaves].sort(byNameAlpha),
     trash: [...trashItems].sort(byDeletedAtDesc),
   };
 }

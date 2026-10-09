@@ -171,7 +171,7 @@ async fn create_note_rejects_empty_ciphertext() {
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
 
-/// A note with no body yet — what a fresh composer creates before its first
+/// A note with no body yet — what a fresh note-type definition is before its first
 /// save. It is NOT the same as a seal that produced nothing, which the test
 /// above still rejects.
 ///

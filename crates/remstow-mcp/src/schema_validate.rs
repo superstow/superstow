@@ -552,31 +552,6 @@ pub fn builtin_registry() -> Registry {
             ],
         },
     );
-    // A system type, and proposable. It needs a schema so its frontmatter can
-    // be VALIDATED: without one, `type: composer` is an unknown type and a
-    // hard violation, which is why an agent could not propose a reusable
-    // prompt as what it actually is. Every field is optional because the
-    // composer surface falls back to the user's profile defaults.
-    //
-    // `note-type` stays absent. An agent authoring type definitions is a
-    // different and riskier question than an agent drafting a prompt.
-    r.insert(
-        "composer".to_string(),
-        Schema {
-            fields: vec![
-                field("target_model", Text, false, &[]),
-                field(
-                    "wrapper_format",
-                    Enum,
-                    false,
-                    &["xml", "markdown", "json", "plain"],
-                ),
-                field("context_window", FieldKind::Integer, false, &[]),
-                field("token_budget_warn_at", FieldKind::Integer, false, &[]),
-                field("tags", Tags, false, &[]),
-            ],
-        },
-    );
     r.insert(
         "reference".to_string(),
         Schema {
@@ -601,10 +576,7 @@ pub fn builtin_registry() -> Registry {
 /// `project` is deliberately absent: it is no longer built in, so the name is
 /// the user's to take if they want that shape back.
 fn is_reserved_type(id: &str) -> bool {
-    matches!(
-        id,
-        "capture" | "decision" | "reference" | "composer" | "note-type"
-    )
+    matches!(id, "capture" | "decision" | "reference" | "note-type")
 }
 
 fn is_scalar_field_type(token: &str) -> bool {
@@ -764,7 +736,7 @@ pub async fn load_registry(agent: &AgentView<'_>) -> Registry {
 /// True for the system note types that are never valid `ANY_REF` targets
 /// (matching `isSystemNoteType` / the picker's exclusion in buildRefOptions).
 fn is_system_type(id: &str) -> bool {
-    matches!(id, "composer" | "note-type")
+    id == "note-type"
 }
 
 /// Valid ref targets for an account: `note type -> set of live note ids`, plus

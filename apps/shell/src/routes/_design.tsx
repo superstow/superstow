@@ -5,8 +5,6 @@ import { Badge } from "@/components/primitives/Badge";
 import { Brainmark } from "@/components/primitives/Brainmark";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { ComposeDescription } from "@/components/primitives/ComposeDescription";
-import { CompositionSection } from "@/components/primitives/CompositionSection";
 import type { ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { Divider } from "@/components/primitives/Divider";
 import { DividerLabelled } from "@/components/primitives/DividerLabelled";
@@ -15,15 +13,11 @@ import { FormDisclosure } from "@/components/primitives/FormDisclosure";
 import { FormInput, FormRow, FormSelect } from "@/components/primitives/FormRow";
 import { FormTags } from "@/components/primitives/FormTags";
 import { Input } from "@/components/primitives/Input";
-import { Instructions } from "@/components/primitives/Instructions";
 import { ListRow } from "@/components/primitives/ListRow";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 import { NoteRow } from "@/components/primitives/NoteRow";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { PassphraseInput } from "@/components/primitives/PassphraseInput";
-import { RefAdd } from "@/components/primitives/RefAdd";
-import { RefChip } from "@/components/primitives/RefChip";
-import { RefRow } from "@/components/primitives/RefRow";
 import { ReviewRow } from "@/components/primitives/ReviewRow";
 import { RightPane } from "@/components/primitives/RightPane";
 import { SaveStatus } from "@/components/primitives/SaveStatus";
@@ -35,9 +29,6 @@ import { Toggle } from "@/components/primitives/Toggle";
 import {
   Toolbar,
   ToolbarBtn,
-  ToolbarCta,
-  ToolbarSeg,
-  ToolbarSegOpt,
   ToolbarSep,
   ToolbarSpacer,
   ToolbarStat,
@@ -693,7 +684,7 @@ function DesignPage() {
           <Divider />
           <DividerLabelled label="OR" class="my-[18px]" />
           <div class="flex flex-wrap items-center gap-[28px]">
-            <span class="eyebrow-label">Composer defaults</span>
+            <span class="eyebrow-label">Note defaults</span>
             <SaveStatus state="saving" />
             <SaveStatus state="saved" />
             <SaveStatus state="dirty" />
@@ -762,7 +753,7 @@ function DesignPage() {
       {/* ===== TOOLBAR PRIMITIVES ===== */}
       <GroupHeader
         title="Toolbar primitives"
-        note="The chrome-free floating toolbar at the top of the main pane. Sticky, transparent, no border. Two surface variants share the shell."
+        note="The chrome-free floating toolbar at the top of the main pane. Sticky, transparent, no border."
       />
 
       <Spec
@@ -816,47 +807,6 @@ function DesignPage() {
         </div>
       </Spec>
 
-      <Spec
-        name="Toolbar · composer"
-        desc="Format toggle (XML/JSON/Plain segmented) + token count + percent-of-window + primary Copy CTA."
-      >
-        <div class="bg-page border border-hairline-3 rounded-md overflow-hidden">
-          <Toolbar>
-            <ToolbarSeg>
-              <ToolbarSegOpt active>XML</ToolbarSegOpt>
-              <ToolbarSegOpt>JSON</ToolbarSegOpt>
-              <ToolbarSegOpt>Plain</ToolbarSegOpt>
-            </ToolbarSeg>
-            <ToolbarSep />
-            <ToolbarStat>
-              <span class="i-iconoir-clock w-3 h-3" aria-hidden="true" />
-              4,218 tokens
-            </ToolbarStat>
-            <ToolbarStat class="text-fg-tertiary">· 2.1% of 200k</ToolbarStat>
-            <ToolbarSpacer />
-            <ToolbarCta>
-              <span class="i-iconoir-copy w-[13px] h-[13px]" aria-hidden="true" />
-              Copy
-            </ToolbarCta>
-          </Toolbar>
-        </div>
-      </Spec>
-
-      <Spec
-        name="RefChip"
-        desc="Inline reference — mono path on accent-soft background. Optional § section pip. Variants: plain · with section · warn (anchor not found) · danger (note deleted)."
-      >
-        <div class="bg-surface-2 border border-hairline-3 rounded-md p-7">
-          <p class="font-serif text-[1.0625rem] leading-[1.85] text-fg-secondary m-0">
-            Inline ref: <RefChip path="@projects/remstow/index" />. With section:{" "}
-            <RefChip path="@decisions/styling-guide" section="decision" />. Anchor not found:{" "}
-            <RefChip path="@specs/data-model" section="missing" variant="warn" />. Deleted:{" "}
-            <RefChip path="@deleted/note" variant="danger" />.
-          </p>
-        </div>
-        <span class="spec-cap mt-2">plain · with §section · warn · danger</span>
-      </Spec>
-
       {/* ===== FRONTMATTER FORM PRIMITIVES ===== */}
       <GroupHeader
         title="Frontmatter form primitives"
@@ -889,10 +839,10 @@ function DesignPage() {
             <FormInput mono value="2026-05-29" readOnly />
           </FormRow>
           <FormRow label="type" locked>
-            <FormInput mono locked value="composer" />
+            <FormInput mono locked value="note-type" />
           </FormRow>
-          <FormRow label="target_model">
-            <FormInput value="Claude Sonnet 4.6" readOnly />
+          <FormRow label="source">
+            <FormInput value="https://example.com/article" readOnly />
           </FormRow>
         </div>
         <span class="spec-cap mt-2">
@@ -925,68 +875,6 @@ function DesignPage() {
       <Spec name="FormTags" desc="Tag chips with dashed '+ tag' add affordance.">
         <div class="max-w-[320px] px-[18px] py-[14px] bg-sidebar border border-hairline-3 rounded-md">
           <FormTags tags={["remstow", "data-model", "design-system"]} />
-        </div>
-      </Spec>
-
-      {/* ===== COMPOSER BODY PRIMITIVES ===== */}
-      <GroupHeader
-        title="Composer body primitives"
-        note="Building blocks of the composing surface body. Shares the editor's thoughtful aesthetic — same serif, same hairlines — with composer-specific structures."
-      />
-
-      <Spec
-        name="CompositionSection"
-        desc="Section heading for composer body groupings (References, Custom instructions). Serif h2 + optional mono hint + bottom hairline."
-      >
-        <div class="bg-surface-2 border border-hairline-3 rounded-md p-7">
-          <CompositionSection title="References" hint="4 included · drag to reorder" />
-        </div>
-      </Spec>
-
-      <Spec
-        name="ComposeDescription"
-        desc="Optional italic-serif descriptor — sets future-you context for what the composer is for."
-      >
-        <div class="bg-surface-2 border border-hairline-3 rounded-md p-7">
-          <ComposeDescription>
-            A reusable bundle for drafting new ADRs against the remstow canon — pulls the index, the
-            styling-and-icon decisions, the data model spec, and recent build-plan notes.
-          </ComposeDescription>
-        </div>
-      </Spec>
-
-      <Spec
-        name="RefRow"
-        desc="A single reference in the composer's refs list. Drag handle + mono path + optional § section pip + token count + remove button."
-      >
-        <div class="bg-surface-2 border border-hairline-3 rounded-md p-7">
-          <div class="flex flex-col gap-1">
-            <RefRow path="@projects/remstow/index" tokens={312} />
-            <RefRow path="@specs/data-model" section="blob-types" tokens={684} />
-          </div>
-        </div>
-        <span class="spec-cap mt-2">plain · with §section</span>
-      </Spec>
-
-      <Spec
-        name="RefAdd"
-        desc="Dashed '+ Add a reference' affordance below the refs list. Opens a note picker."
-      >
-        <div class="bg-surface-2 border border-hairline-3 rounded-md p-7">
-          <RefAdd />
-        </div>
-      </Spec>
-
-      <Spec
-        name="Instructions"
-        desc="Free-form serif text for custom prompts prepended to the bundle. Surface-2 background, hairline border, minimum 100px tall."
-      >
-        <div class="bg-surface-2 border border-hairline-3 rounded-md p-7">
-          <Instructions>
-            Help me draft a new ADR. Match the format of the existing ones in{" "}
-            <RefChip path="@decisions/" />. Propose first — don't add a status of accepted. Keep the
-            language direct; no padding. Use Oxford spelling.
-          </Instructions>
         </div>
       </Spec>
     </main>

@@ -1,7 +1,7 @@
 /**
  * Account-level note preferences (the `notes` profile slot).
  *
- * v1 keeps these in localStorage, matching the composer-defaults store; the
+ * v1 keeps these in localStorage; the
  * encrypted-profile home is a later commitment. Today the only slot is
  * `defaultType` — the `type_id` a new note (⌘N) opens with.
  *

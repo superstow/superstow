@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NoteMetadata } from "@/lib/api/types";
-import {
-  composerDisplayName,
-  displayNameFromPath,
-  noteDisplayName,
-} from "@/lib/notes/display-name";
+import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
 
 function makeMeta(overrides: Partial<NoteMetadata> = {}): NoteMetadata {
   return {
@@ -66,15 +62,5 @@ describe("noteDisplayName", () => {
 
   it("falls back when path is the empty string", () => {
     expect(noteDisplayName(makeMeta({ path: "", note_id: "note-cafe" }))).toBe("Note cafe");
-  });
-});
-
-describe("composerDisplayName", () => {
-  it("returns the path tail when path is set", () => {
-    expect(composerDisplayName(makeMeta({ path: "composers/code-review" }))).toBe("code-review");
-  });
-
-  it("falls back to 'Composer XXXX' (id tail) when path is null", () => {
-    expect(composerDisplayName(makeMeta({ note_id: "composer-beefdead" }))).toBe("Composer dead");
   });
 });

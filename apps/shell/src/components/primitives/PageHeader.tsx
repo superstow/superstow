@@ -1,7 +1,7 @@
 import { type JSX, Show } from "solid-js";
 
 type Props = {
-  /** Small uppercase label above the title (e.g. "Account", "Composing"). */
+  /** Small uppercase label above the title (e.g. "Account", "Reviewing"). */
   readonly eyebrow?: string;
   /** Display title — rendered as a serif h1. */
   readonly title: JSX.Element;

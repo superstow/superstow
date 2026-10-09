@@ -308,11 +308,6 @@ const noteHandlers = {
     return snapshotWire(liveNote(String(args.noteId)));
   },
 
-  read_composer_body(args: Args) {
-    requireUnlocked();
-    return snapshotWire(liveNote(String(args.noteId)));
-  },
-
   patch_body(args: Args) {
     requireUnlocked();
     const note = liveNote(String(args.noteId));

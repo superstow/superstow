@@ -15,7 +15,6 @@ import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { Frontmatter } from "@/lib/api/types";
 import { diffInline } from "@/lib/diff/inline";
-import { composerJsonFromMarkdown } from "@/lib/editor/composer-from-markdown";
 import { relativeTime } from "@/lib/format/datetime";
 import { applyNormalise } from "@/lib/notes/frontmatter-normalise";
 import { validateNote } from "@/lib/notes/frontmatter-validate";
@@ -210,8 +209,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // is recomputed client-side; before that the authoritative wire verdict shows.
   const [frontmatterEdited, setFrontmatterEdited] = createSignal(props.loaded.draftLoaded);
   // The type under review. Seeded from the proposal and editable, because a
-  // proposal can arrive with a type no schema knows -- an agent proposing
-  // `type: composer`, say -- and that is a hard violation whose only repair is
+  // proposal can arrive with a type no schema knows, and that is a hard violation whose only repair is
   // to change the type. Leaving it read-only left the reviewer with
   // accept-anyway or discard, which is not a remediation path.
   const [noteType, setNoteType] = createSignal<string | null>(
@@ -226,14 +224,11 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   const [confirmHard, setConfirmHard] = createSignal(false);
   /** A hard violation is outstanding and not yet acknowledged. */
   const blockedByHard = () => schema()?.schema_status === "hard" && !confirmHard();
-  /** A new note being committed as a composer, whose body shape differs. */
-  const isNewComposer = () =>
-    props.loaded.item.proposal.target_note_id === null && noteType() === "composer";
 
   // Only new-note proposals carry a type (an edit's type lives on the target
   // note), so only they have frontmatter to edit. Registering with the shell
   // shows the right peel spine + enables the Mod+Shift+\ shortcut, exactly like
-  // the note/composer surfaces.
+  // the note surface.
   const hasSchema = () => props.loaded.item.proposal.type !== null;
   onMount(() => {
     if (hasSchema()) ui?.setHasFrontmatter(true);
@@ -408,11 +403,6 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       // Materialise the edited body + frontmatter (the rail's live state,
       // seeded from the proposal's and edited by the reviewer).
       await transport.proposals.accept(props.loaded.item, {
-        // A composer's body is a JSON envelope, not markdown. The agent
-        // wrote prose, so the envelope is built here rather than storing
-        // the markdown verbatim under a type whose surface would then
-        // refuse to open it.
-        ...(isNewComposer() ? { body: composerJsonFromMarkdown(body()) } : {}),
         frontmatter: frontmatter(),
         // Sent only when the reviewer actually retyped, so an untouched
         // accept still commits exactly what the proposal said.
@@ -576,7 +566,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       </Show>
 
       {/* The frontmatter rail lives in the shell's right peel drawer (the shell
-          owns the peel animation + spine), portal'd in like the note/composer
+          owns the peel animation + spine), portal'd in like the note
           panes so it stays in this surface's reactive scope. */}
       <Show when={ui?.rightDrawerMount()}>
         {(mount) => (

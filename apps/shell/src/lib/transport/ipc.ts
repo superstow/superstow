@@ -103,7 +103,6 @@ export function createIpcTransport(): Transport {
     opsSince: methodNotOnDesktop<NotesGateway["opsSince"]>("op history"),
 
     readBody: (noteId: string) => call<DecryptedSnapshot>("read_body", { noteId }),
-    readComposerBody: (noteId: string) => call<DecryptedSnapshot>("read_composer_body", { noteId }),
     createNote: (input: CreateNoteInput) =>
       call("create_note", {
         input: {
@@ -157,9 +156,7 @@ export function createIpcTransport(): Transport {
         // reviewer could repair an unknown type on screen and accept would
         // still commit the broken one.
         input: {
-          // `opts.body` wins where the stored shape differs from what was
-          // reviewed -- a composer is stored as a JSON envelope.
-          body: opts?.body ?? item.body,
+          body: item.body,
           frontmatter: opts?.frontmatter,
           noteType: opts?.type,
           path: opts?.path,

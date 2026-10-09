@@ -36,7 +36,7 @@ export function WorkspaceShell(props: Props) {
   // Drawer state. Default reading state = both tucked; we restore the user's
   // last peel state on mount (remember-last-state). `collapsed` = explorer
   // tucked; `infoOpen` = frontmatter peeled. Names kept from the era when the
-  // composer/reviewing surfaces drove an in-surface pane.
+  // reviewing surface drove an in-surface pane.
   const [collapsed, setCollapsed] = createSignal(true);
   const [infoOpen, setInfoOpen] = createSignal(false);
   const [hasFrontmatter, setHasFrontmatter] = createSignal(false);
@@ -155,7 +155,7 @@ export function WorkspaceShell(props: Props) {
           </Show>
 
           {/* The page-content scroll region. Simple pages scroll within it;
-              the note/composer surfaces are h-full and own their inner scroll. */}
+              the note surfaces are h-full and own their inner scroll. */}
           <div class="flex-1 min-h-0 overflow-y-auto flex flex-col">{props.children}</div>
         </section>
       </div>

@@ -70,8 +70,8 @@ export interface DecryptedSnapshot {
 export interface CreateNoteInput {
   readonly type: NoteType;
   /**
-   * Plaintext body, or `null` for the empty placeholder a fresh composer
-   * creates before its first save.
+   * Plaintext body, or `null` for a keyless empty placeholder (a fresh
+   * note-type definition, which holds no body).
    */
   readonly body: string | null;
   /*
@@ -117,9 +117,6 @@ export interface NotesGateway {
   opsSince(noteId: string, since: string): Promise<ReadonlyArray<Op>>;
 
   readBody(noteId: string): Promise<DecryptedSnapshot>;
-  /** Like `readBody`, but reads a fresh composer's unsealed placeholder back
-   *  as empty. */
-  readComposerBody(noteId: string): Promise<DecryptedSnapshot>;
   createNote(input: CreateNoteInput): Promise<NoteMetadata>;
   /** Write `body` as the new head, merging against whatever the file says;
    *  refuses a stale base unless `force`. */
@@ -157,12 +154,6 @@ export interface ProposalsGateway {
       frontmatter?: Record<string, unknown>;
       type?: string;
       path?: string;
-      /**
-       * Overrides the body committed. Used where the stored shape differs from
-       * what the reviewer edited: a composer's body is a JSON envelope, not
-       * the markdown the agent wrote and the reviewer read.
-       */
-      body?: string;
     },
   ): Promise<string>;
 }

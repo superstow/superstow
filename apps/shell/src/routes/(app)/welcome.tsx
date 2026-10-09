@@ -15,11 +15,6 @@ const SURFACES: ReadonlyArray<SurfaceCard> = [
     desc: "Markdown body, typed frontmatter, stable section anchors.",
   },
   {
-    eyebrow: "composing",
-    title: "Craft prompts to send to AI",
-    desc: "@-reference your vault, copy out wrapped for your model of choice.",
-  },
-  {
     eyebrow: "reviewing",
     title: "Triage what agents propose",
     desc: "Accept, edit, or discard with a clear audit of who proposed what.",
