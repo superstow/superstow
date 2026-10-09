@@ -16,12 +16,17 @@ export const DEFAULT_RETURN_TO = "/welcome";
  * Validate a `?return=` value.
  *
  * Rejects anything that is not a same-origin app path — a protocol-relative
- * `//evil.example` would otherwise be an open redirect — and anything that would
- * send the user straight back to an auth screen.
+ * `//evil.example` (or a disguised one) would otherwise be an open redirect —
+ * and anything that would send the user straight back to an auth screen.
  */
 export function safeReturnTo(raw: unknown): string {
   if (typeof raw !== "string") return DEFAULT_RETURN_TO;
   if (!raw.startsWith("/") || raw.startsWith("//")) return DEFAULT_RETURN_TO;
+  // The URL parser treats a backslash as a slash and strips tabs and newlines,
+  // so `/\evil.example` or `/<tab>/evil.example` would become `//evil.example`
+  // after this check had passed it. Neither belongs in an app path.
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching them is the point
+  if (/[\\\u0000-\u001f\u007f]/.test(raw)) return DEFAULT_RETURN_TO;
   if (AUTH_PREFIXES.some((prefix) => raw.startsWith(prefix))) return DEFAULT_RETURN_TO;
   return raw;
 }
@@ -37,4 +42,15 @@ export function safeReturnTo(raw: unknown): string {
  */
 export function unlockUrlReturningTo(here: string): string {
   return `/unlock?return=${encodeURIComponent(here)}`;
+}
+
+/**
+ * The sign-in URL that carries a `?return=` on, for an unlock that found no
+ * server session. Without it a deep link survived the lock screen and was
+ * dropped at sign-in. The value is re-validated here rather than forwarded
+ * raw, so an unsafe one never appears in a URL the app builds itself.
+ */
+export function signinUrlReturningTo(raw: unknown): string {
+  const target = safeReturnTo(raw);
+  return target === DEFAULT_RETURN_TO ? "/signin" : `/signin?return=${encodeURIComponent(target)}`;
 }

@@ -1,6 +1,7 @@
 import type { RouteSectionProps } from "@solidjs/router";
 import { Suspense } from "solid-js";
 import { Sidebar } from "@/components/chrome/Sidebar";
+import { WebLockWatcher } from "@/components/chrome/WebLockWatcher";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { DesktopLockWatcher } from "@/components/desktop/DesktopLockWatcher";
 import { vaultHasPassphrase } from "@/lib/desktop/vault";
@@ -18,12 +19,13 @@ import { useSessionNav } from "@/lib/session-nav";
  * index) stay outside this group — they're full-page and use their own layout.
  */
 /**
- * Desktop drives its idle lock from here: the watcher only exists while an app
- * route is mounted, i.e. while the vault is open. Folded at build time so the
- * web bundle never carries it.
+ * Both builds drive their idle lock from here: the watcher only exists while an
+ * app route is mounted, i.e. while the vault is open. The desktop's timer is in
+ * Rust and fed by a heartbeat; the web's runs in the tab. Folded at build time
+ * so each bundle carries only its own.
  */
 const USE_DESKTOP = import.meta.env.VITE_DESKTOP === "true";
-const LockWatcher = USE_DESKTOP ? DesktopLockWatcher : () => null;
+const LockWatcher = USE_DESKTOP ? DesktopLockWatcher : WebLockWatcher;
 
 export default function AppLayout(props: RouteSectionProps) {
   const { lockVault } = useSessionNav();

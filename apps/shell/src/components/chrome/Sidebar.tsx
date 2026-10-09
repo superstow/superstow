@@ -85,6 +85,12 @@ import { ShareFolderDialog } from "./ShareFolderDialog";
  *  server, so the disk actions only exist in the desktop build. */
 const HAS_FILES_ON_DISK = IS_DESKTOP;
 
+/** Whether an agent can reach this build at all. The desktop hosts MCP itself;
+ *  the web app's agent path is a user-run bridge that does not exist yet, so
+ *  the review row, sharing and trust controls would be switches wired to
+ *  nothing. Hidden rather than disabled until the bridge lands. */
+const HAS_AGENT_PATH = IS_DESKTOP;
+
 // Stable per-row key for the tree. `buildNoteTree` returns fresh node objects on
 // every refetch, so a reference-keyed `<For>` would recreate every row's DOM (a
 // visible flash on create/delete). Keying by the node's stable identity (folder
@@ -160,6 +166,7 @@ export function Sidebar(props: Props) {
   }
 
   onMount(() => {
+    if (!HAS_AGENT_PATH) return;
     void fetchPending();
     const unsub = realtime.subscribeToEvents((ev) => {
       if (ev.type === "proposal.created" || ev.type === "proposal.resolved") {
@@ -265,7 +272,7 @@ export function Sidebar(props: Props) {
    * review-queue bypass becomes the one thing you cannot see.
    */
   const rowBadges = (key: string | null, kind: RuleKind): ReadonlyArray<RowBadge> => {
-    if (key === null) return [];
+    if (key === null || !HAS_AGENT_PATH) return [];
     const badges: RowBadge[] = [];
     switch (sharingStateOf(key, sharingRules(), kind)) {
       case "shared":
@@ -1054,7 +1061,7 @@ export function Sidebar(props: Props) {
    * question "may agents read this" has one answer and no control to offer.
    */
   function noteSharingItems(path: string | null): ContextMenuItem[] {
-    if (path === null) return [];
+    if (path === null || !HAS_AGENT_PATH) return [];
     const shared = isAgentReadable(path, sharingRules());
     return [
       shared
@@ -1135,48 +1142,50 @@ export function Sidebar(props: Props) {
             ]
           : []),
       ];
-      // Sharing sits directly above trust: one decides whether agents can see
-      // the folder, the other what happens to what they propose into it, and
-      // the second is refused until the first is set.
-      const shared = isAgentReadable(folderPath, sharingRules());
-      items.push(
-        shared
-          ? {
-              label: "Stop sharing with agents",
-              icon: "i-iconoir-eye-closed",
-              onSelect: () => void setSharing(folderPath, false, "folder"),
-            }
-          : {
-              label: "Share with agents",
-              icon: "i-iconoir-eye",
-              onSelect: () => {
-                // A large first push is a choice, not a side effect of a
-                // right-click.
-                if (needsShareConfirmation(noteCount)) {
-                  setShareConfirm({ folderPath, noteCount });
-                  closeMenu();
-                } else {
-                  void setSharing(folderPath, true, "folder");
-                }
+      if (HAS_AGENT_PATH) {
+        // Sharing sits directly above trust: one decides whether agents can see
+        // the folder, the other what happens to what they propose into it, and
+        // the second is refused until the first is set.
+        const shared = isAgentReadable(folderPath, sharingRules());
+        items.push(
+          shared
+            ? {
+                label: "Stop sharing with agents",
+                icon: "i-iconoir-eye-closed",
+                onSelect: () => void setSharing(folderPath, false, "folder"),
+              }
+            : {
+                label: "Share with agents",
+                icon: "i-iconoir-eye",
+                onSelect: () => {
+                  // A large first push is a choice, not a side effect of a
+                  // right-click.
+                  if (needsShareConfirmation(noteCount)) {
+                    setShareConfirm({ folderPath, noteCount });
+                    closeMenu();
+                  } else {
+                    void setSharing(folderPath, true, "folder");
+                  }
+                },
               },
-            },
-      );
-      items.push(
-        trustedPaths().has(folderPath)
-          ? {
-              label: "Untrust folder",
-              icon: "i-iconoir-shield-check",
-              onSelect: () => void toggleTrust(folderPath, "folder"),
-            }
-          : {
-              label: "Trust this folder",
-              icon: "i-iconoir-shield-check",
-              // Trusting an unshared folder is refused by the engine, since
-              // auto-accept applies to proposals and none can arrive.
-              disabled: !shared,
-              onSelect: () => void toggleTrust(folderPath, "folder"),
-            },
-      );
+        );
+        items.push(
+          trustedPaths().has(folderPath)
+            ? {
+                label: "Untrust folder",
+                icon: "i-iconoir-shield-check",
+                onSelect: () => void toggleTrust(folderPath, "folder"),
+              }
+            : {
+                label: "Trust this folder",
+                icon: "i-iconoir-shield-check",
+                // Trusting an unshared folder is refused by the engine, since
+                // auto-accept applies to proposals and none can arrive.
+                disabled: !shared,
+                onSelect: () => void toggleTrust(folderPath, "folder"),
+              },
+        );
+      }
       items.push({
         label: "Move to trash",
         icon: "i-iconoir-trash",
@@ -1570,14 +1579,17 @@ export function Sidebar(props: Props) {
                 </div>
               }
             >
-              {/* ── "To review" pinned row ── */}
-              <div class="mx-2 mb-[10px]" data-testid="pending-proposals-row">
-                <ReviewRow
-                  count={pendingCount()}
-                  active={location.pathname.startsWith("/reviewing")}
-                  onClick={() => navigate("/reviewing")}
-                />
-              </div>
+              {/* ── "To review" pinned row (desktop only until the web has
+                      an agent path) ── */}
+              {HAS_AGENT_PATH ? (
+                <div class="mx-2 mb-[10px]" data-testid="pending-proposals-row">
+                  <ReviewRow
+                    count={pendingCount()}
+                    active={location.pathname.startsWith("/reviewing")}
+                    onClick={() => navigate("/reviewing")}
+                  />
+                </div>
+              ) : null}
 
               {/* ── Bookmarks: between the review row and the tree, per the
                       actions spec. Absent entirely when there are none, so an

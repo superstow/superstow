@@ -5,7 +5,12 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { DEFAULT_RETURN_TO, safeReturnTo, unlockUrlReturningTo } from "@/lib/auth/return-to";
+import {
+  DEFAULT_RETURN_TO,
+  safeReturnTo,
+  signinUrlReturningTo,
+  unlockUrlReturningTo,
+} from "@/lib/auth/return-to";
 
 describe("safeReturnTo", () => {
   it("keeps a same-origin app path", () => {
@@ -28,6 +33,12 @@ describe("safeReturnTo", () => {
     expect(safeReturnTo("/unlock?return=/unlock")).toBe(DEFAULT_RETURN_TO);
   });
 
+  it("refuses a backslash or control character, which the URL parser would turn into //", () => {
+    expect(safeReturnTo("/\\evil.example")).toBe(DEFAULT_RETURN_TO);
+    expect(safeReturnTo("/\t/evil.example")).toBe(DEFAULT_RETURN_TO);
+    expect(safeReturnTo("/\n/evil.example")).toBe(DEFAULT_RETURN_TO);
+  });
+
   it("falls back when there is nothing usable", () => {
     expect(safeReturnTo(undefined)).toBe(DEFAULT_RETURN_TO);
     expect(safeReturnTo("")).toBe(DEFAULT_RETURN_TO);
@@ -48,5 +59,21 @@ describe("unlockUrlReturningTo", () => {
     const url = unlockUrlReturningTo("/notes/n1?a=1&b=2");
     expect(url).toBe("/unlock?return=%2Fnotes%2Fn1%3Fa%3D1%26b%3D2");
     expect(new URL(url, "http://x").searchParams.get("return")).toBe("/notes/n1?a=1&b=2");
+  });
+});
+
+describe("signinUrlReturningTo", () => {
+  it("carries a safe path on to sign-in", () => {
+    const url = signinUrlReturningTo("/notes/n1?a=1&b=2");
+    expect(url).toBe("/signin?return=%2Fnotes%2Fn1%3Fa%3D1%26b%3D2");
+    expect(safeReturnTo(new URL(url, "http://x").searchParams.get("return"))).toBe(
+      "/notes/n1?a=1&b=2",
+    );
+  });
+
+  it("drops an unsafe or missing path rather than forwarding it", () => {
+    expect(signinUrlReturningTo("//evil.example")).toBe("/signin");
+    expect(signinUrlReturningTo(undefined)).toBe("/signin");
+    expect(signinUrlReturningTo("/unlock")).toBe("/signin");
   });
 });

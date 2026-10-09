@@ -1,4 +1,5 @@
 import { Show } from "solid-js";
+import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { vaultHasPassphrase } from "@/lib/desktop/vault";
 import { AccountPanel } from "./AccountPanel";
@@ -23,6 +24,14 @@ import { TrustedFoldersCard } from "./TrustedFoldersCard";
  */
 const HAS_A_NOTES_FOLDER = import.meta.env.VITE_DESKTOP === "true";
 
+/** Whether an agent can reach this build. The desktop hosts MCP itself; the
+ *  web app's agent path is a user-run bridge that is not built yet. Folded the
+ *  same way. */
+const HAS_AGENT_PATH = import.meta.env.VITE_DESKTOP === "true";
+
+/** A web account always has a passphrase, so it can always be locked. */
+const IS_WEB = import.meta.env.VITE_DESKTOP !== "true";
+
 /**
  * The single Settings surface — appearance/preferences and account on one
  * scrollable page, reached from the rail's Settings button. Locking the vault
@@ -34,7 +43,11 @@ export function SettingsPanel() {
       <PageHeader
         eyebrow="Settings"
         title="Settings"
-        description="Appearance, note types, MCP access, and your account."
+        description={
+          HAS_AGENT_PATH
+            ? "Appearance, note types, MCP access, and your account."
+            : "Appearance, note types, and your account."
+        }
       />
 
       <section class="flex flex-col gap-4">
@@ -44,8 +57,9 @@ export function SettingsPanel() {
           <NoteTypesCard />
           {/* Only for a vault with a passphrase. On a keyring vault the next
               click re-opens it with no secret asked, so a locking period would
-              be an interruption dressed as a protection. */}
-          <Show when={vaultHasPassphrase()}>
+              be an interruption dressed as a protection. A web account always
+              has one. */}
+          <Show when={IS_WEB || vaultHasPassphrase()}>
             <IdleLockCard />
           </Show>
         </div>
@@ -56,12 +70,25 @@ export function SettingsPanel() {
           they propose into it, and the second is refused until the first is
           set. Reading them in the other order invites the assumption that a
           trusted folder is one agents are already working in. */}
+      {/* On the web there is no agent path yet (it arrives with the user-run
+          bridge), so the section says so instead of offering switches wired
+          to nothing. */}
       <section class="flex flex-col gap-4">
         <span class="eyebrow-label">Agents</span>
-        <div class="flex flex-col gap-6">
-          <SharedFoldersCard />
-          <TrustedFoldersCard />
-        </div>
+        {HAS_AGENT_PATH ? (
+          <div class="flex flex-col gap-6">
+            <SharedFoldersCard />
+            <TrustedFoldersCard />
+          </div>
+        ) : (
+          <Card elevation="flat" data-testid="agents-not-yet">
+            <p class="font-sans text-caption text-fg-tertiary max-w-prose">
+              Agents cannot connect to the web app yet. When they can, you will choose which notes
+              they may read, and what they write will wait for you to accept it. Until then, every
+              note stays private to you.
+            </p>
+          </Card>
+        )}
       </section>
 
       {/* Both answers to "who can reach the machine over MCP": the paired
@@ -73,7 +100,7 @@ export function SettingsPanel() {
           web app's agent path is a user-run bridge that is not built yet, so
           there is nothing to show here on the web. Folded out of the web
           bundle for the same reason the folder card is. */}
-      {HAS_A_NOTES_FOLDER ? (
+      {HAS_AGENT_PATH ? (
         <section class="flex flex-col gap-4">
           <span class="eyebrow-label">MCP</span>
           <div class="flex flex-col gap-6">

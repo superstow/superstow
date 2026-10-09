@@ -10,12 +10,18 @@
  */
 
 import { render, screen, waitFor } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IdleLockCard } from "@/components/account/IdleLockCard";
 import { sessionStore } from "@/lib/session";
 import { applyIdleLockMinutes, DEFAULT_IDLE_LOCK_MINUTES, getIdleLockMinutes } from "@/lib/theme";
 import { install, store } from "../../../support/fake-engine";
 import { chooseOption } from "../../../support/select";
+
+vi.hoisted(() => {
+  // The card pushes the period to Rust only in the desktop build; the web
+  // keeps the timer in the tab and has nothing to push to.
+  vi.stubEnv("VITE_DESKTOP", "true");
+});
 
 beforeEach(() => {
   sessionStore.signOut();
@@ -29,6 +35,7 @@ beforeEach(() => {
 afterEach(() => {
   sessionStore.signOut();
   localStorage.clear();
+  vi.unstubAllEnvs();
 });
 
 describe("IdleLockCard", () => {

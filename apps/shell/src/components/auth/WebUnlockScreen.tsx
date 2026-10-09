@@ -1,7 +1,7 @@
 import { useNavigate, useSearchParams } from "@solidjs/router";
 import { AuthFrame } from "@/components/auth/AuthFrame";
 import { UnlockForm } from "@/components/auth/UnlockForm";
-import { safeReturnTo } from "@/lib/auth/return-to";
+import { safeReturnTo, signinUrlReturningTo } from "@/lib/auth/return-to";
 import { signOutOfServer } from "@/lib/session";
 
 /**
@@ -17,7 +17,7 @@ export default function WebUnlockScreen() {
     <AuthFrame>
       <UnlockForm
         onUnlocked={() => navigate(safeReturnTo(params.return), { replace: true })}
-        onNoSession={() => navigate("/signin", { replace: true })}
+        onNoSession={() => navigate(signinUrlReturningTo(params.return), { replace: true })}
         onSignOut={async () => {
           await signOutOfServer();
           navigate("/", { replace: true });

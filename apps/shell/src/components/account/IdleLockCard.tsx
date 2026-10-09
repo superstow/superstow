@@ -18,7 +18,16 @@ import { applyIdleLockMinutes, getIdleLockMinutes } from "@/lib/theme";
  * mount. Rust holds it in memory only, so without re-applying it here a chosen
  * period would quietly revert to the default on the next launch — a setting
  * that forgets is worse than no setting.
+ *
+ * On the web there is no engine to tell: the tab keeps the timer itself (see
+ * `WebLockWatcher`) and reads the stored preference on every check, so saving
+ * it is the whole write.
  */
+const USE_DESKTOP = import.meta.env.VITE_DESKTOP === "true";
+const pushPeriod: (minutes: number | null) => Promise<void> = USE_DESKTOP
+  ? setIdleTimeout
+  : async () => {};
+
 const CHOICES: ReadonlyArray<{ readonly minutes: number | null; readonly label: string }> = [
   { minutes: 5, label: "After 5 minutes" },
   { minutes: 15, label: "After 15 minutes" },
@@ -48,7 +57,7 @@ export function IdleLockCard() {
   function enqueue(next: number | null, onDone: (ok: boolean) => void): void {
     queue = queue
       .catch(() => {})
-      .then(() => setIdleTimeout(next))
+      .then(() => pushPeriod(next))
       .then(
         () => onDone(true),
         (err: unknown) => {
@@ -82,8 +91,9 @@ export function IdleLockCard() {
     <Card elevation="flat" header={<span class="eyebrow-label">Locking</span>}>
       <p class="font-sans text-caption text-fg-tertiary mb-5 max-w-prose">
         Your vault locks itself after a period without interaction, and asks for your passphrase to
-        open again. Locking clears the key from memory; your notes stay on this machine, encrypted,
-        either way. This is a setting for this machine, not for your vault.
+        open again. Locking clears the key from memory; your notes stay{" "}
+        {USE_DESKTOP ? "on this machine" : "on the server"}, encrypted, either way. This is a
+        setting for this {USE_DESKTOP ? "machine" : "browser"}, not for your vault.
       </p>
 
       {/* Not a <label>: Select is a portalled listbox rather than a native
@@ -105,7 +115,8 @@ export function IdleLockCard() {
 
       <Show when={minutes() === null}>
         <p class="font-sans text-caption text-fg-tertiary mt-4 max-w-prose">
-          The vault stays open until you lock it yourself or quit the app.
+          The vault stays open until you lock it yourself or{" "}
+          {USE_DESKTOP ? "quit the app" : "close or reload the tab"}.
         </p>
       </Show>
 
