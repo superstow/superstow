@@ -5,7 +5,6 @@ import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
 function makeMeta(overrides: Partial<NoteMetadata> = {}): NoteMetadata {
   return {
     note_id: "note-abcd1234",
-    type: "reference",
     path: null,
     frontmatter: {},
     structure: null,

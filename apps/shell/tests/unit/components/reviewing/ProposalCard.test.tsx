@@ -69,29 +69,6 @@ describe("ProposalCard", () => {
     expect(screen.queryByText(/b81d5c93/)).not.toBeInTheDocument();
   });
 
-  it("renders a severity-coloured schema-issues chip when the item has issues", () => {
-    const item = makeItem({
-      schema: {
-        schema_status: "hard",
-        issues: [
-          { key: "status", kind: "missing_required", severity: "hard", message: "needs a value" },
-          { key: "foo", kind: "unknown_field", severity: "soft", message: "unknown" },
-        ],
-      },
-    });
-    render(() => <ProposalCard item={item} />);
-    const chip = screen.getByTestId("schema-issues");
-    expect(chip).toHaveTextContent("schema issues (2)");
-    expect(chip).toHaveAttribute("data-status", "hard");
-  });
-
-  it("renders no schema-issues chip for a clean item", () => {
-    render(() => (
-      <ProposalCard item={makeItem({ schema: { schema_status: "clean", issues: [] } })} />
-    ));
-    expect(screen.queryByTestId("schema-issues")).not.toBeInTheDocument();
-  });
-
   it("renders the body and pairing label", () => {
     render(() => (
       <ProposalCard item={makeItem({ body: "Hello world", pairingLabel: "Claude Code (dev)" })} />

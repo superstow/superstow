@@ -16,7 +16,6 @@ import { PageHeader } from "@/components/primitives/PageHeader";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import type { ConflictDetails, ProposalStatus } from "@/lib/api/types";
 import { useShortcutScope } from "@/lib/keyboard/registry";
-import { createTypeRegistry } from "@/lib/notes/registry";
 import { refetchNotes } from "@/lib/notes/store";
 import { realtime } from "@/lib/realtime";
 import { ApiErrorResponse, transport } from "@/lib/transport";
@@ -25,7 +24,7 @@ import { ConflictDialog } from "./ConflictDialog";
 import { EmptyQueue } from "./EmptyQueue";
 import { DEFAULT_FILTER_STATE, FilterBar, type FilterState } from "./FilterBar";
 import { ProposalCard } from "./ProposalCard";
-import { applyFilters, attachSchema, projectProposals } from "./proposal-data";
+import { applyFilters, projectProposals } from "./proposal-data";
 import { QuickView } from "./QuickView";
 import { ShortcutsPanel } from "./ShortcutsPanel";
 
@@ -324,16 +323,8 @@ export function ReviewingPanel(props: Props) {
     setConflict(null);
   }
 
-  // Resolve client-side schema status here (not in the resource fetcher) so it
-  // recomputes reactively as the note-type registry loads — avoids a transient
-  // unknown-type false positive on user-defined types.
-  const registry = createTypeRegistry();
   const visibleItems = createMemo(() => {
-    const items = attachSchema(resource() ?? [], {
-      schemaFor: registry.schemaFor,
-      refTargets: registry.refTargets,
-    });
-    const unhidden = items.filter((item) => !hidden[item.proposal.proposal_id]);
+    const unhidden = (resource() ?? []).filter((item) => !hidden[item.proposal.proposal_id]);
     return applyFilters(unhidden, filter());
   });
 

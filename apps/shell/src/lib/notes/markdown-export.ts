@@ -1,24 +1,23 @@
 import { zipSync } from "fflate";
 import { stringify as stringifyYaml } from "yaml";
 import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
-import { displayName, IMPORT_RAW_KEY, IMPORTED_TYPE } from "@/lib/notes/markdown-import";
+import { displayName, IMPORT_RAW_KEY } from "@/lib/notes/markdown-import";
 
 /**
  * Client-side export: notes -> a markdown-per-note set (YAML frontmatter + body
  * verbatim) plus a manifest (id <-> path and the ref edges), zipped. The inverse
  * of the importer, so an import -> export -> re-import round-trips: ref ids turn
- * back into double-bracket wikilinks, the `_import_raw` passthrough is re-expanded,
- * and the synthetic `imported` type (given to untyped notes) is dropped again.
+ * back into double-bracket wikilinks and the `_import_raw` passthrough is
+ * re-expanded.
  */
 
 const REF_FIELDS: ReadonlySet<string> = new Set(["project", "parent", "supersedes", "related"]);
 /** Reserved keys that are remstow-internal and never written to the export. */
-const INTERNAL_KEYS: ReadonlySet<string> = new Set([IMPORT_RAW_KEY, "_legacy", "type"]);
+const INTERNAL_KEYS: ReadonlySet<string> = new Set([IMPORT_RAW_KEY, "_legacy"]);
 
 export type ExportNote = {
   readonly id: string;
   readonly path: string;
-  readonly type: string;
   readonly frontmatter: Frontmatter;
   readonly body: string;
 };
@@ -26,7 +25,6 @@ export type ExportNote = {
 export type ManifestEntry = {
   readonly id: string;
   readonly path: string;
-  readonly type: string;
   /** Ref field -> target id(s), preserving edge identity across a re-import. */
   readonly refs: Record<string, string | ReadonlyArray<string>>;
 };
@@ -44,15 +42,13 @@ function wikilink(name: string): string {
 }
 
 /** Rebuild a note's export frontmatter object from its stored frontmatter:
- *  expand `_import_raw`, turn ref ids back into double-bracket wikilinks, drop internal keys,
- *  and keep `type` only when it isn't the synthetic `imported` sentinel. */
+ *  expand `_import_raw`, turn ref ids back into double-bracket wikilinks, and drop
+ *  internal keys. */
 function exportFrontmatter(
   note: ExportNote,
   nameById: ReadonlyMap<string, string>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  // Real type first (untyped notes carry the `imported` sentinel -> omit it).
-  if (note.type !== IMPORTED_TYPE) out.type = note.type;
 
   for (const [key, value] of Object.entries(note.frontmatter)) {
     if (INTERNAL_KEYS.has(key)) continue;
@@ -115,7 +111,7 @@ export function exportNotes(notes: ReadonlyArray<ExportNote>): {
         refs[key] = Array.isArray(value) ? value.map(String) : String(value);
       }
     }
-    entries.push({ id: note.id, path: note.path, type: note.type, refs });
+    entries.push({ id: note.id, path: note.path, refs });
   }
   return { files, manifest: { version: 1, notes: entries } };
 }

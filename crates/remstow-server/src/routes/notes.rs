@@ -43,7 +43,6 @@ fn note_metadata_from_row(row: &NoteRow) -> ApiResult<NoteMetadata> {
         .transpose()?;
     Ok(NoteMetadata {
         note_id: row.note_id.clone(),
-        note_type: row.note_type.clone(),
         path: row.path.clone(),
         frontmatter,
         structure,
@@ -121,8 +120,7 @@ pub async fn search(
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let rows = state
         .engine
-        // The web search UI has no type facet; MCP's `vault_search` does.
-        .search_notes(&ctx.account_id, &q, None, limit)
+        .search_notes(&ctx.account_id, &q, limit)
         .await?;
     let metadata: ApiResult<Vec<NoteMetadata>> = rows.iter().map(note_metadata_from_row).collect();
     Ok(Json(metadata?))

@@ -8,7 +8,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use clap::{Parser, Subcommand};
 use remstow_db::{
     accounts::AccountRow, notes::NoteRow, pairings::PairingRow, proposals::ProposalRow,
-    sessions::SessionRow, snapshots::SnapshotRow, AccountStatus, NoteType, ProposalStatus,
+    sessions::SessionRow, snapshots::SnapshotRow, AccountStatus, ProposalStatus,
 };
 
 // ── CLI definition ────────────────────────────────────────────────────────────
@@ -247,31 +247,28 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
     .await?;
 
     // Notes with encrypted bodies.
-    let note_specs: &[(&str, &str, NoteType, &str, serde_json::Value)] = &[
+    let note_specs: &[(&str, &str, &str, serde_json::Value)] = &[
         (
             "note-001",
             "First capture",
-            NoteType::capture(),
             "captures/2026-05-16",
             serde_json::json!({"captured_at": "2026-05-16", "source": "browser"}),
         ),
         (
             "note-002",
             "Mock-layer pattern",
-            NoteType::decision(),
             "decisions/mock-layer",
             serde_json::json!({"status": "accepted", "decided_at": "2026-05-16", "deciders": ["maintainer"]}),
         ),
         (
             "note-003",
             "Remstow MVP",
-            NoteType::project(),
             "projects/remstow-mvp",
             serde_json::json!({"status": "active", "owner": "maintainer", "due": "2026-09-01"}),
         ),
     ];
 
-    for (note_id, title, note_type, path, frontmatter) in note_specs {
+    for (note_id, title, path, frontmatter) in note_specs {
         let snapshot_id = format!("snap-{note_id}-1");
         let ad = remstow_core::ad_for_snapshot(note_id, &snapshot_id);
         let body = format!("{title} body");
@@ -283,7 +280,6 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
             &NoteRow {
                 note_id: note_id.to_string(),
                 account_id: account_id.to_string(),
-                note_type: note_type.clone(),
                 path: Some(path.to_string()),
                 frontmatter: frontmatter.to_string(),
                 structure: None,
@@ -373,10 +369,7 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
                 resolved_at: None,
                 hints_json: None,
                 auto_accepted: false,
-                note_type: None,
                 frontmatter_json: None,
-                schema_status: None,
-                issues_json: None,
                 model: None,
                 prompt_hint: None,
                 summary: None,

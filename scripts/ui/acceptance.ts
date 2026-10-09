@@ -103,7 +103,6 @@ console.log("\nexplorer");
 
 await invoke("create_note", {
   input: {
-    type: "note",
     body: "written by the acceptance run",
     path: "inbox/acceptance",
     frontmatter: null,
@@ -145,16 +144,16 @@ check(
   reindexed.added === 1,
   JSON.stringify(reindexed),
 );
-const indexedNotes = await invoke<Array<{ note_id: string; path: string | null; type: string }>>(
-  "list_notes",
-  {
-    includeDeleted: false,
-  },
-);
+const indexedNotes = await invoke<
+  Array<{ note_id: string; path: string | null; frontmatter: Record<string, unknown> }>
+>("list_notes", {
+  includeDeleted: false,
+});
 const external = indexedNotes.find((n) => n.path === "inbox/from another editor");
 check(
-  "and keeps the type its own frontmatter declared",
-  external?.type === "capture",
+  "and keeps its frontmatter verbatim",
+  external?.frontmatter.type === "capture" &&
+    JSON.stringify(external?.frontmatter.tags) === JSON.stringify(["external"]),
   JSON.stringify(external),
 );
 
@@ -276,7 +275,6 @@ console.log("\nsearch");
 // point of the local-first client.
 await invoke("create_note", {
   input: {
-    type: "note",
     body: "a lone kingfisher over the weir",
     path: "inbox/river.md",
     frontmatter: null,
@@ -446,7 +444,6 @@ const proposeInto = (path: string | null) =>
       params: {
         name: "propose_note_create",
         arguments: {
-          type: "capture",
           ...(path === null ? {} : { path }),
           body: "proposed by an agent over local MCP",
         },

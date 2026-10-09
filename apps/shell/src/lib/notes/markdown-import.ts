@@ -21,9 +21,6 @@ export type ImportFile = {
   readonly text: string;
 };
 
-/** The literal type assigned to a note that declares none. Never inferred. */
-export const IMPORTED_TYPE = "imported";
-
 /** Reserved key holding frontmatter values the wire shape can't carry (nested
  *  objects, mixed lists), JSON-encoded, so export can reconstruct them. */
 export const IMPORT_RAW_KEY = "_import_raw";
@@ -32,7 +29,6 @@ export const IMPORT_RAW_KEY = "_import_raw";
 const REF_FIELDS: ReadonlySet<string> = new Set(["project", "parent", "supersedes", "related"]);
 
 export type ImportWarningKind =
-  | "untyped" // no `type:` → imported under IMPORTED_TYPE
   | "complex_value" // a nested/mixed value preserved as raw JSON
   | "unresolved_ref" // a frontmatter wikilink with no matching note in the set
   | "invalid_path" // the file path can't map to a note path
@@ -56,8 +52,7 @@ export type PendingRef = {
 export type PlannedNote = {
   /** remstow note path (folders preserved, trailing `.md` stripped). */
   readonly path: string;
-  readonly type: string;
-  /** Frontmatter with `type` set; ref fields with wikilinks are deferred. */
+  /** Frontmatter as written; ref fields with wikilinks are deferred. */
   readonly frontmatter: Frontmatter;
   readonly body: string;
   /** Frontmatter wikilink refs to resolve once ids exist. */
@@ -71,7 +66,6 @@ export type ImportPlan = {
   readonly warnings: ReadonlyArray<ImportWarning>;
   readonly stats: {
     readonly total: number;
-    readonly untyped: number;
     readonly refsDetected: number;
     readonly refsResolvable: number;
     readonly complexValues: number;
@@ -127,7 +121,6 @@ function toNotePath(filePath: string): string | null {
 export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
   const warnings: ImportWarning[] = [];
   const notes: PlannedNote[] = [];
-  let untyped = 0;
   let refsDetected = 0;
   let complexValues = 0;
 
@@ -171,7 +164,6 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
     const pendingRefs: PendingRef[] = [];
 
     for (const [key, value] of Object.entries(parsed)) {
-      if (key === "type") continue; // handled below
       // A ref field whose value is a wikilink (or list of them) is deferred.
       if (REF_FIELDS.has(key)) {
         const targets = wikilinkTargets(value);
@@ -200,18 +192,6 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
       fm[IMPORT_RAW_KEY] = JSON.stringify(complex);
     }
 
-    const declaredType = typeof parsed.type === "string" ? parsed.type.trim() : "";
-    const type = declaredType.length > 0 ? declaredType : IMPORTED_TYPE;
-    if (declaredType.length === 0) {
-      untyped++;
-      warnings.push({
-        path: file.path,
-        kind: "untyped",
-        message: `No type; imported as "${IMPORTED_TYPE}". Re-type it later if you like.`,
-      });
-    }
-    fm.type = type;
-
     for (const ref of pendingRefs) {
       for (const target of ref.targets) {
         if (!knownNames.has(target.toLowerCase())) {
@@ -224,7 +204,7 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
       }
     }
 
-    notes.push({ path, type, frontmatter: fm, body, pendingRefs, sourcePath: file.path });
+    notes.push({ path, frontmatter: fm, body, pendingRefs, sourcePath: file.path });
   }
 
   const refsResolvable = notes
@@ -235,7 +215,7 @@ export function buildImportPlan(files: ReadonlyArray<ImportFile>): ImportPlan {
   return {
     notes,
     warnings,
-    stats: { total: notes.length, untyped, refsDetected, refsResolvable, complexValues },
+    stats: { total: notes.length, refsDetected, refsResolvable, complexValues },
   };
 }
 

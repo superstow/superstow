@@ -1,66 +1,60 @@
 import type { NoteMetadata } from "@/lib/api/types";
-import type { FrontmatterField, FrontmatterSchema } from "@/lib/notes/schemas";
 
 /**
- * Reverse lookup for typed relationships ("Referenced by"). Because refs live in
- * plaintext frontmatter — which the client already holds for every note — this
- * is a pure scan with no body decryption and no network. The same set is what
- * the agent reverse-lookup tool returns server-side.
+ * Reverse lookup ("Referenced by"). Refs live in plaintext frontmatter, which
+ * the client already holds for every note, so this is a pure scan with no body
+ * decryption and no network. The same set is what the agent reverse-lookup
+ * tool returns server-side.
  */
+
+/** The frontmatter keys whose values are note ids. The server's reverse lookup
+ *  reads the same four. */
+const REF_KEYS: ReadonlyArray<string> = ["project", "parent", "supersedes", "related"];
 
 export type Backref = {
   /** The note that points at the target. */
   readonly note: NoteMetadata;
-  /** The ref field on that note carrying the reference. */
-  readonly field: FrontmatterField;
+  /** The frontmatter key on that note carrying the reference. */
+  readonly key: string;
 };
 
 /**
- * Notes whose frontmatter ref fields point at `targetId`. A note appears once
- * per matching ref field (a note linking the target via two fields yields two
- * entries), so the caller can group by field. Self-references and deleted notes
- * are skipped. A note's value matches whether the ref is single-valued (the id)
- * or multi-valued (the id is a member of the list).
+ * Notes whose ref keys point at `targetId`. A note appears once per matching
+ * key, so the caller can group by key. Self-references and deleted notes are
+ * skipped. A value matches whether it is the id or a list holding it.
  */
 export function referencedBy(
   targetId: string,
   notes: ReadonlyArray<NoteMetadata>,
-  schemaFor: (type: string) => FrontmatterSchema | null,
 ): ReadonlyArray<Backref> {
   if (targetId.length === 0) return [];
   const out: Backref[] = [];
   for (const note of notes) {
     if (note.deleted_at !== null || note.note_id === targetId) continue;
-    const schema = schemaFor(note.type);
-    if (!schema) continue;
-    for (const field of schema.fields) {
-      if (field.kind !== "ref") continue;
-      const value = note.frontmatter[field.key];
+    for (const key of REF_KEYS) {
+      const value = note.frontmatter[key];
       const hit = Array.isArray(value)
         ? value.some((v) => String(v) === targetId)
         : value != null && String(value) === targetId;
-      if (hit) out.push({ note, field });
+      if (hit) out.push({ note, key });
     }
   }
   return out;
 }
 
-/** A group of back-references sharing the same ref field, for display. */
+/** A group of back-references sharing the same key, for display. */
 export type BackrefGroup = {
-  readonly field: FrontmatterField;
+  readonly key: string;
   readonly notes: ReadonlyArray<NoteMetadata>;
 };
 
-/** Group back-references by their ref field, preserving first-seen field order. */
+/** Group back-references by key, preserving first-seen key order. */
 export function groupBackrefs(refs: ReadonlyArray<Backref>): ReadonlyArray<BackrefGroup> {
-  const byKey = new Map<string, { field: FrontmatterField; notes: NoteMetadata[] }>();
+  const byKey = new Map<string, NoteMetadata[]>();
   for (const ref of refs) {
-    let group = byKey.get(ref.field.key);
-    if (!group) {
-      group = { field: ref.field, notes: [] };
-      byKey.set(ref.field.key, group);
-    }
-    group.notes.push(ref.note);
+    const group = byKey.get(ref.key);
+    if (group) group.push(ref.note);
+    else byKey.set(ref.key, [ref.note]);
   }
-  return [...byKey.values()];
+  return [...byKey].map(([key, notes]) => ({ key, notes }));
 }

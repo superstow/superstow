@@ -1,7 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import { isSystemNoteType } from "@/lib/api/types";
 import { type ExportNote, zipExport } from "@/lib/notes/markdown-export";
 import { createNotesStore } from "@/lib/notes/store";
 import { transport } from "@/lib/transport";
@@ -27,8 +26,7 @@ export function ExportCard() {
     setBusy(true);
     setResult(null);
     try {
-      // Content notes only — note-type system notes aren't user prose.
-      const metas = store.liveNotes().filter((n) => !isSystemNoteType(n.type));
+      const metas = store.liveNotes();
       const notes: ExportNote[] = [];
       let failed = 0;
       for (const meta of metas) {
@@ -37,7 +35,6 @@ export function ExportCard() {
           notes.push({
             id: meta.note_id,
             path: meta.path ?? `untitled/${meta.note_id}`,
-            type: meta.type,
             frontmatter: meta.frontmatter,
             body,
           });

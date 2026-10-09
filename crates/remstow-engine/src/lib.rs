@@ -33,7 +33,7 @@ pub mod proposals;
 pub mod validation;
 pub mod vault;
 
-pub use auto_accept::{AutoAcceptCommit, SchemaVerdict, DEFAULT_AUTO_ACCEPT_HOURLY_CAP};
+pub use auto_accept::{AutoAcceptCommit, DEFAULT_AUTO_ACCEPT_HOURLY_CAP};
 pub use error::{EngineError, EngineResult};
 pub use events::{EventSink, FnEventSink, NullEventSink};
 pub use input::{ChangePassphraseInput, KeyWrapInput};

@@ -35,8 +35,8 @@ describe("fake engine, through the real IPC transport", () => {
     const t = createIpcTransport();
     await t.unlock(SECRET);
 
-    const first = await t.notes.createNote({ type: "capture", body: "b", path: "inbox/x" });
-    const second = await t.notes.createNote({ type: "capture", body: "b", path: "inbox/y" });
+    const first = await t.notes.createNote({ body: "b", path: "inbox/x" });
+    const second = await t.notes.createNote({ body: "b", path: "inbox/y" });
 
     expect(first.note_id).toMatch(/^note_/);
     expect(store.notes.has(first.note_id)).toBe(true);
@@ -47,12 +47,11 @@ describe("fake engine, through the real IPC transport", () => {
     // decides the id.
   });
 
-  it("files a note at create: path, type and frontmatter land with it", async () => {
+  it("files a note at create: path and frontmatter land with it", async () => {
     const t = createIpcTransport();
     await t.unlock(SECRET);
 
     const meta = await t.notes.createNote({
-      type: "decision",
       body: "b",
       path: "decisions/rfc-1",
       frontmatter: { status: "accepted" },
@@ -60,7 +59,6 @@ describe("fake engine, through the real IPC transport", () => {
     const note = store.notes.get(meta.note_id);
 
     expect(note?.path).toBe("decisions/rfc-1");
-    expect(note?.type).toBe("decision");
     expect(note?.frontmatter).toEqual({ status: "accepted" });
   });
 
@@ -125,9 +123,7 @@ describe("fake engine, through the real IPC transport", () => {
     const t = createIpcTransport();
 
     await expect(t.notes.readBody("note-001")).rejects.toBeInstanceOf(TransportLockedError);
-    await expect(t.notes.createNote({ type: "capture", body: "x" })).rejects.toBeInstanceOf(
-      TransportLockedError,
-    );
+    await expect(t.notes.createNote({ body: "x" })).rejects.toBeInstanceOf(TransportLockedError);
     // Metadata stays readable while locked, as the real vault allows.
     await expect(t.notes.list()).resolves.toBeInstanceOf(Array);
   });
@@ -178,7 +174,6 @@ describe("fake engine, through the real IPC transport", () => {
     const note = store.notes.get(noteId);
     expect(note?.body).toContain("Error handling spec");
     expect(note?.path).not.toBeNull();
-    expect(note?.type).toBe("reference");
     expect(store.proposals.get("prop-002")?.status).toBe("accepted");
   });
 
@@ -300,9 +295,9 @@ describe("fake engine, through the real IPC transport", () => {
         deleted_note_paths: ["captures/2026-05-16"],
       },
     ]);
-    // `type` is absent on edits, present on the new-note proposal.
+    // Proposals carry no type, edits and new notes alike.
     expect(list.find((p) => p.proposal_id === "prop-001")).not.toHaveProperty("type");
-    expect(list.find((p) => p.proposal_id === "prop-002")).toMatchObject({ type: "reference" });
+    expect(list.find((p) => p.proposal_id === "prop-002")).not.toHaveProperty("type");
   });
 
   it("moves a folder with its notes, atomically", async () => {

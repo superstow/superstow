@@ -21,7 +21,6 @@
 use std::path::Path;
 
 use remstow_core::{new_note_id, new_snapshot_id};
-use remstow_db::NoteType;
 use remstow_engine::{
     Engine, InitialSnapshotInput, NoteCreateInput, NotePatchInput, PatchSnapshotInput,
 };
@@ -60,14 +59,10 @@ pub struct DecryptedSnapshot {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateNoteInput {
-    #[serde(rename = "type")]
-    pub note_type: String,
-    /// The body to write, or `null` for an empty note (a note-type definition)
-    /// before its first save.
+    /// The body to write, or `null` for an empty note before its first save.
     pub body: Option<String>,
     pub path: Option<String>,
-    /// The note type's default frontmatter, which the explorer supplies on
-    /// create. Dropping it meant a new typed note came back with none.
+    /// Frontmatter to start the note with, written verbatim.
     pub frontmatter: Option<serde_json::Value>,
 }
 
@@ -132,14 +127,13 @@ fn free_note_path(root: &Path, desired: &str) -> String {
 pub fn write_new_note_file(
     root: &Path,
     desired: Option<&str>,
-    note_type: &str,
     body: &str,
     stamp: Option<&str>,
     supplied_frontmatter: Option<&serde_json::Value>,
 ) -> Result<(String, serde_json::Value), CommandError> {
     let path = choose_note_path(root, desired);
     let mut file = NoteFile {
-        frontmatter: Frontmatter::for_new_note(note_type, supplied_frontmatter),
+        frontmatter: Frontmatter::for_new_note(supplied_frontmatter),
         body: body.to_string(),
     };
     if let Some(note_id) = stamp {
@@ -380,7 +374,7 @@ pub async fn create_note(
 
     let path = choose_note_path(root, input.path.as_deref());
 
-    let frontmatter = Frontmatter::for_new_note(&input.note_type, input.frontmatter.as_ref());
+    let frontmatter = Frontmatter::for_new_note(input.frontmatter.as_ref());
     let file = NoteFile {
         frontmatter,
         body: body.clone(),
@@ -393,7 +387,6 @@ pub async fn create_note(
             account_id,
             NoteCreateInput {
                 note_id: Some(note_id.clone()),
-                note_type: NoteType(input.note_type),
                 initial_snapshot: InitialSnapshotInput {
                     snapshot_id: Some(snapshot_id),
                     // The body as the index last saw it. Not sealed, and not
@@ -419,7 +412,6 @@ pub async fn create_note(
                 path: Some(Some(path)),
                 // Mirrored from the file, so the index says what the disk says.
                 frontmatter: Some(serde_json::Value::Object(file.frontmatter.to_json())),
-                note_type: None,
                 structure: None,
             },
             None,
@@ -604,9 +596,8 @@ mod tests {
         )
     }
 
-    fn create(note_type: &str, path: &str, body: Option<&str>) -> CreateNoteInput {
+    fn create(path: &str, body: Option<&str>) -> CreateNoteInput {
         CreateNoteInput {
-            note_type: note_type.to_string(),
             body: body.map(str::to_string),
             path: Some(path.to_string()),
             frontmatter: None,
@@ -624,13 +615,13 @@ mod tests {
             &keys,
             dir.path(),
             &account,
-            create("capture", "inbox/a thought", Some("Body text.\n")),
+            create("inbox/a thought", Some("Body text.\n")),
         )
         .await
         .expect("create");
 
         let on_disk = std::fs::read_to_string(dir.path().join("inbox/a thought.md")).expect("file");
-        assert_eq!(on_disk, "---\ntype: capture\n---\nBody text.\n");
+        assert_eq!(on_disk, "Body text.\n");
     }
 
     #[tokio::test]
@@ -641,7 +632,7 @@ mod tests {
             &keys,
             dir.path(),
             &account,
-            create("capture", "a", Some("hello")),
+            create("a", Some("hello")),
         )
         .await
         .unwrap();
@@ -658,7 +649,6 @@ mod tests {
     async fn creating_a_note_returns_its_metadata_including_applied_frontmatter() {
         let (engine, keys, account, dir) = fixture().await;
         let input = CreateNoteInput {
-            note_type: "decision".into(),
             body: Some("Body".into()),
             path: Some("decisions/pick".into()),
             frontmatter: Some(serde_json::json!({ "status": "accepted" })),
@@ -669,7 +659,6 @@ mod tests {
             .unwrap();
 
         assert_eq!(meta.path.as_deref(), Some("decisions/pick"));
-        assert_eq!(meta.note_type, "decision");
         assert_eq!(meta.frontmatter["status"], serde_json::json!("accepted"));
         // And the same frontmatter is in the file, not only in the index.
         let on_disk = std::fs::read_to_string(dir.path().join("decisions/pick.md")).unwrap();
@@ -684,7 +673,7 @@ mod tests {
             &keys,
             dir.path(),
             &account,
-            create("capture", "a", Some("first")),
+            create("a", Some("first")),
         )
         .await
         .unwrap();
@@ -730,7 +719,7 @@ mod tests {
             &keys,
             dir.path(),
             &account,
-            create("capture", "a", Some("first")),
+            create("a", Some("first")),
         )
         .await
         .unwrap();
@@ -779,7 +768,7 @@ mod tests {
             &keys,
             dir.path(),
             &account,
-            create("capture", "a", Some("mine")),
+            create("a", Some("mine")),
         )
         .await
         .unwrap();
@@ -802,7 +791,7 @@ mod tests {
             &keys,
             dir.path(),
             &account,
-            create("capture", "a", Some("gone")),
+            create("a", Some("gone")),
         )
         .await
         .unwrap();
@@ -824,11 +813,7 @@ mod tests {
             &keys,
             dir.path(),
             &account,
-            create(
-                "capture",
-                "a",
-                Some("# Title\n\nfirst\n\n## Later\n\nsecond\n"),
-            ),
+            create("a", Some("# Title\n\nfirst\n\n## Later\n\nsecond\n")),
         )
         .await
         .unwrap();
@@ -886,7 +871,7 @@ mod tests {
             &keys,
             dir.path(),
             &account,
-            create("capture", "a", Some("one line\n")),
+            create("a", Some("one line\n")),
         )
         .await
         .unwrap();
@@ -937,7 +922,7 @@ mod tests {
             &keys,
             dir.path(),
             &account,
-            create("capture", "a", Some("base\n")),
+            create("a", Some("base\n")),
         )
         .await
         .unwrap();
@@ -977,7 +962,7 @@ mod tests {
             &keys,
             dir.path(),
             &account,
-            create("capture", "a", Some("base\n")),
+            create("a", Some("base\n")),
         )
         .await
         .unwrap();

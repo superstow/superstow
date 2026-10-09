@@ -139,7 +139,7 @@ async fn create_note_returns_201_and_metadata() {
     let meta = create_note(&app, &token).await;
 
     assert!(meta["note_id"].as_str().unwrap().starts_with("note_"));
-    assert_eq!(meta["type"], json!("capture"));
+    assert!(meta.get("type").is_none(), "notes carry no type");
     assert_eq!(meta["path"], Value::Null);
     assert_eq!(meta["frontmatter"], json!({}));
     assert_eq!(meta["structure"], Value::Null);
@@ -171,7 +171,7 @@ async fn create_note_rejects_empty_ciphertext() {
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
 
-/// A note with no body yet — what a fresh note-type definition is before its first
+/// A note with no body yet — what a fresh empty note is before its first
 /// save. It is NOT the same as a seal that produced nothing, which the test
 /// above still rejects.
 ///

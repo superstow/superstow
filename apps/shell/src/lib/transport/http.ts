@@ -183,7 +183,6 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       }
       const meta = await api.notes.create({
         note_id: noteId,
-        type: input.type,
         initial_snapshot: initialSnapshot,
         initial_ops: [],
       });
@@ -246,7 +245,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
 
     async accept(
       item: DecryptedProposal,
-      opts?: { frontmatter?: Record<string, unknown>; type?: string; path?: string },
+      opts?: { frontmatter?: Record<string, unknown>; path?: string },
     ): Promise<string> {
       if (item.body === null) {
         throw new Error("Proposal body could not be decrypted — cannot accept.");
@@ -278,7 +277,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
           materialized_snapshot: { snapshot_id: snapshotId, payload: ciphertext },
         });
         // The reviewer's frontmatter, when the rail was shown, lands on the
-        // target note; the type and path of an edit belong to the note.
+        // target note; the path of an edit belongs to the note.
         // The accept has committed by now, so a failure here must not read as
         // a failed accept: retrying would hit a proposal that is no longer
         // pending. Say what actually happened instead.
@@ -303,7 +302,6 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       const { snapshotId, ciphertext } = sealSnapshot(noteId, body);
       await api.notes.create({
         note_id: noteId,
-        type: opts?.type ?? proposal.type ?? "capture",
         initial_snapshot: {
           snapshot_id: snapshotId,
           payload: ciphertext,

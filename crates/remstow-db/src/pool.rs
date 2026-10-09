@@ -231,6 +231,10 @@ mod migration_immutability {
                 "025_drop_relay_and_billing_ids.sql",
                 "d90f6a1ac8669dd6330419e8b12e703654af1c1ef4456dafdc45ad0141d2e4fe",
             ),
+            (
+                "026_drop_note_types.sql",
+                "94d14c01f1d83d89be4ede6f7f5e16fbc57581210a295707d02d9566b5ac6aed",
+            ),
         ])
     }
 

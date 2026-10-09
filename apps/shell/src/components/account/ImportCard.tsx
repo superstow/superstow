@@ -92,8 +92,8 @@ export function ImportCard() {
       manifest: manifest ? manifestToImportMap(manifest) : undefined,
       // Path and frontmatter go in with the create, so a note is filed the
       // moment it exists rather than by a follow-up patch that can not happen.
-      createNote: async ({ type, body, path, frontmatter }) => {
-        const meta = await transport.notes.createNote({ type, body, path, frontmatter });
+      createNote: async ({ body, path, frontmatter }) => {
+        const meta = await transport.notes.createNote({ body, path, frontmatter });
         return meta.note_id;
       },
       updateMetadata: (noteId, patch) =>
@@ -271,14 +271,6 @@ function PreviewState(props: {
   const needsLook = createMemo(
     () => props.plan.warnings.filter((w) => w.kind === "unresolved_ref").length,
   );
-  const breakdown = createMemo(() => {
-    const counts = new Map<string, number>();
-    for (const n of props.plan.notes) counts.set(n.type, (counts.get(n.type) ?? 0) + 1);
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([type, count]) => `${count} ${type}`)
-      .join(" · ");
-  });
   const rows = createMemo(() => props.plan.notes.slice(0, MAX_ROWS));
   const hidden = createMemo(() => Math.max(0, props.plan.notes.length - MAX_ROWS));
   const refTargets = (note: ImportPlan["notes"][number]) =>
@@ -299,8 +291,6 @@ function PreviewState(props: {
         <Metric label="Needs a look" value={needsLook()} warn={needsLook() > 0} />
       </div>
 
-      <p class="font-mono text-[11.5px] text-fg-secondary">{breakdown()}</p>
-
       <div>
         <p class="font-mono text-[11px] uppercase tracking-wider text-fg-tertiary mb-1.5">
           Notes to create
@@ -311,16 +301,6 @@ function PreviewState(props: {
               <div class="flex items-center gap-2.5 px-3 py-2 border-b border-hairline-3 last:border-b-0">
                 <span class="font-mono text-[12px] text-fg flex-1 min-w-0 truncate">
                   {note.path}
-                </span>
-                <span
-                  class="font-mono text-[10.5px] px-1.5 py-0.5 rounded-sm"
-                  classList={{
-                    "bg-accent-soft text-accent": note.type !== "imported",
-                    "border border-dashed border-hairline-1 text-fg-tertiary":
-                      note.type === "imported",
-                  }}
-                >
-                  {note.type}
                 </span>
                 <Show when={refTargets(note).length > 0}>
                   <span class="font-mono text-[11px] text-fg-tertiary shrink-0">
@@ -341,13 +321,6 @@ function PreviewState(props: {
           <span class="text-fg font-medium">Advisory. Nothing is rejected.</span> Everything
           imports; these are worth a glance afterwards.
         </p>
-        <Show when={props.plan.stats.untyped > 0}>
-          <p class="font-sans text-[12.5px] text-fg-secondary">
-            {props.plan.stats.untyped} note{props.plan.stats.untyped === 1 ? "" : "s"} have no type,
-            importing under a plain <span class="font-mono text-[11.5px]">imported</span> type.
-            Re-type them whenever you like.
-          </p>
-        </Show>
         <Show when={needsLook() > 0}>
           <p class="font-sans text-[12.5px] text-fg-secondary">
             {needsLook()} frontmatter link{needsLook() === 1 ? "" : "s"} did not resolve, kept as

@@ -8,10 +8,8 @@ import { Card } from "@/components/primitives/Card";
 import type { ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { Divider } from "@/components/primitives/Divider";
 import { DividerLabelled } from "@/components/primitives/DividerLabelled";
-import { FieldHint } from "@/components/primitives/FieldHint";
-import { FormDisclosure } from "@/components/primitives/FormDisclosure";
-import { FormInput, FormRow, FormSelect } from "@/components/primitives/FormRow";
-import { FormTags } from "@/components/primitives/FormTags";
+import { FolderGroup } from "@/components/primitives/FolderGroup";
+import { FormInput, FormRow } from "@/components/primitives/FormRow";
 import { Input } from "@/components/primitives/Input";
 import { ListRow } from "@/components/primitives/ListRow";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
@@ -33,7 +31,6 @@ import {
   ToolbarSpacer,
   ToolbarStat,
 } from "@/components/primitives/Toolbar";
-import { TypeGroup } from "@/components/primitives/TypeGroup";
 import { Wordmark } from "@/components/primitives/Wordmark";
 import { applyTheme, getThemePreference, THEMES, type ThemeId } from "@/lib/theme";
 
@@ -390,7 +387,6 @@ function DesignPage() {
           <div class="flex flex-col gap-1.5 w-[280px]">
             <span class="eyebrow-label">Invalid</span>
             <Input invalid value="bad value" readOnly />
-            <FieldHint tone="err">Must be a valid path.</FieldHint>
           </div>
           <div class="flex flex-col gap-1.5 w-[280px]">
             <span class="eyebrow-label">Monospace</span>
@@ -713,18 +709,18 @@ function DesignPage() {
       </Spec>
 
       <Spec
-        name="TypeGroup"
-        desc="Collapsible group head for note-type buckets in the sidebar. Chevron + uppercase mono name + count + hover-only add. Named .type-group to avoid collision with v4's section .group."
+        name="FolderGroup"
+        desc="A folder row in the explorer tree: chevron, folder icon, name, and hover-only add."
       >
         <div class="flex flex-wrap gap-3">
           <div class="bg-sidebar py-2 w-[280px] rounded-md border border-hairline-3">
-            <TypeGroup name="Decisions" open>
+            <FolderGroup name="Decisions" open>
               <NoteRow active>035 — unocss for styling</NoteRow>
               <NoteRow>034 — styling and icon system</NoteRow>
-            </TypeGroup>
+            </FolderGroup>
           </div>
           <div class="bg-sidebar py-2 w-[280px] rounded-md border border-hairline-3">
-            <TypeGroup name="Projects" />
+            <FolderGroup name="Projects" />
           </div>
         </div>
         <span class="spec-cap mt-2">expanded · with active child · collapsed</span>
@@ -732,7 +728,7 @@ function DesignPage() {
 
       <Spec
         name="NoteRow"
-        desc="A note entry inside a TypeGroup. Default, hover, and active (accent left-border + soft-accent background) states."
+        desc="A note entry inside a FolderGroup. Default, hover, and active (accent left-border + soft-accent background) states."
       >
         <div class="bg-sidebar py-1 w-[280px] rounded-md border border-hairline-3">
           <NoteRow>a regular note</NoteRow>
@@ -809,8 +805,8 @@ function DesignPage() {
 
       {/* ===== FRONTMATTER FORM PRIMITIVES ===== */}
       <GroupHeader
-        title="Frontmatter form primitives"
-        note="The right pane's typed form. Required fields visible, optional under disclosure."
+        title="Form primitives"
+        note="A labelled row and its input, as the review rail's destination field uses them."
       />
 
       <Spec
@@ -825,57 +821,18 @@ function DesignPage() {
       </Spec>
 
       <Spec
-        name="FormRow · FormSelect · FormInput"
-        desc="One field per row. Label variants: required (accent asterisk), locked (· locked suffix), plain. Input variants: sans, mono, locked."
+        name="FormRow · FormInput"
+        desc="One field per row: a mono label above a sans or mono input."
       >
         <div class="max-w-[320px] px-[18px] py-[14px] bg-sidebar border border-hairline-3 rounded-md">
-          <FormRow label="type" required>
-            <FormSelect value="decision" />
-          </FormRow>
-          <FormRow label="status" required>
-            <FormSelect value="proposed" />
-          </FormRow>
-          <FormRow label="date" required>
-            <FormInput mono value="2026-05-29" readOnly />
-          </FormRow>
-          <FormRow label="type" locked>
-            <FormInput mono locked value="note-type" />
+          <FormRow label="destination">
+            <FormInput bare mono value="captures/2026-05" readOnly />
           </FormRow>
           <FormRow label="source">
             <FormInput value="https://example.com/article" readOnly />
           </FormRow>
         </div>
-        <span class="spec-cap mt-2">
-          required (select) · required (select) · required (mono input) · locked · plain
-        </span>
-      </Spec>
-
-      <Spec
-        name="FormDisclosure"
-        desc="'N optional fields ▾' expander. Collapsed by default; auto-expands when any wrapped field has a value."
-      >
-        <div class="flex flex-wrap gap-3">
-          <div class="px-[18px] py-[14px] bg-sidebar border border-hairline-3 rounded-md w-[320px]">
-            <FormDisclosure label="3 optional fields" />
-          </div>
-          <div class="px-[18px] py-[14px] bg-sidebar border border-hairline-3 rounded-md w-[320px]">
-            <FormDisclosure label="3 optional fields" open>
-              <FormRow label="supersedes">
-                <FormInput mono value="decisions/sidebar-nav" readOnly />
-              </FormRow>
-              <FormRow label="project">
-                <FormInput value="remstow" readOnly />
-              </FormRow>
-            </FormDisclosure>
-          </div>
-        </div>
-        <span class="spec-cap mt-2">collapsed · expanded</span>
-      </Spec>
-
-      <Spec name="FormTags" desc="Tag chips with dashed '+ tag' add affordance.">
-        <div class="max-w-[320px] px-[18px] py-[14px] bg-sidebar border border-hairline-3 rounded-md">
-          <FormTags tags={["remstow", "data-model", "design-system"]} />
-        </div>
+        <span class="spec-cap mt-2">bare mono · bordered sans</span>
       </Spec>
     </main>
   );

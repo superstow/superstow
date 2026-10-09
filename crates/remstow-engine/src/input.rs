@@ -10,7 +10,6 @@
 //! encrypts (see the crate docs). The metadata patch is tri-state: an absent
 //! field is left unchanged, an explicit `null` clears the column.
 
-use remstow_db::NoteType;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -89,7 +88,7 @@ pub struct ChangePassphraseInput {
 /// `body: string | null`:
 ///
 /// - absent / `null` — a **placeholder**: the note exists but has no body yet
-///   (a note-type definition). Nothing was sealed because there was
+///   (an empty note before its first save). Nothing was sealed because there was
 ///   nothing to seal.
 /// - `""` — **rejected**. A caller that meant to seal a body and produced an
 ///   empty string has failed silently, and the resulting note would be
@@ -125,13 +124,11 @@ pub struct PatchSnapshotInput {
 }
 
 /// Create a note: an optional client-supplied id (validated + uniqueness-checked
-/// when present, otherwise engine-minted), the note type, the initial head
-/// snapshot, and any initial ops.
+/// when present, otherwise engine-minted), the initial head snapshot, and any
+/// initial ops.
 #[derive(Debug, Clone, Deserialize)]
 pub struct NoteCreateInput {
     pub note_id: Option<String>,
-    #[serde(rename = "type")]
-    pub note_type: NoteType,
     pub initial_snapshot: InitialSnapshotInput,
     pub initial_ops: Vec<OpInput>,
 }
@@ -167,12 +164,10 @@ pub struct ProposalAcceptInput {
 
 /// Patch note metadata. Every field is tri-state: absent (outer `None`) leaves
 /// the column unchanged; an explicit JSON `null` (inner `None`) clears it; a
-/// value sets it. `note_type` and `frontmatter` have no "clear to null" state,
-/// so they are a plain `Option`.
+/// value sets it. `frontmatter` has no "clear to null" state, so it is a plain
+/// `Option`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct NoteMetadataPatchInput {
-    #[serde(default, rename = "type")]
-    pub note_type: Option<NoteType>,
     #[serde(default, deserialize_with = "deser_opt_nullable")]
     pub path: Option<Option<String>>,
     #[serde(default)]
@@ -211,8 +206,6 @@ pub struct PairingCreateInput {
 pub struct NoteQuery {
     /// Include soft-deleted notes (default false).
     pub include_deleted: bool,
-    /// Exact match on the `type` column.
-    pub note_type: Option<String>,
     /// Exact match on the routing-visible `frontmatter.project` value.
     pub project: Option<String>,
     /// Note path equals the prefix or sits under it as `prefix/...`.
@@ -260,7 +253,6 @@ mod tests {
         assert!(patch.path.is_none(), "absent path -> outer None");
         assert_eq!(patch.structure, Some(None), "explicit null -> Some(None)");
         assert!(patch.frontmatter.is_some());
-        assert!(patch.note_type.is_none());
 
         // path present with a value.
         let patch: NoteMetadataPatchInput = serde_json::from_str(r#"{"path": "a/b"}"#).unwrap();
@@ -268,12 +260,12 @@ mod tests {
     }
 
     #[test]
-    fn note_create_deserialises_type_field() {
+    fn note_create_ignores_a_legacy_type_field() {
+        // Older clients still send `type`; it is ignored, not refused.
         let input: NoteCreateInput = serde_json::from_str(
             r#"{"type":"capture","initial_snapshot":{"ciphertext":"c","nonce":"n","associated_data":"a","op_count":0},"initial_ops":[]}"#,
         )
         .unwrap();
-        assert_eq!(input.note_type.as_str(), "capture");
         assert!(input.note_id.is_none());
         assert!(input.initial_snapshot.snapshot_id.is_none());
     }

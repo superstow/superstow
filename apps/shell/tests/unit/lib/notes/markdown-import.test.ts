@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  buildImportPlan,
-  IMPORT_RAW_KEY,
-  IMPORTED_TYPE,
-  splitFrontmatter,
-} from "@/lib/notes/markdown-import";
+import { buildImportPlan, IMPORT_RAW_KEY, splitFrontmatter } from "@/lib/notes/markdown-import";
 
 describe("splitFrontmatter", () => {
   it("splits a YAML frontmatter block from the body", () => {
@@ -33,16 +28,14 @@ describe("buildImportPlan", () => {
     ]);
     expect(plan.notes).toHaveLength(1);
     expect(plan.notes[0]?.path).toBe("projects/Alpha");
-    expect(plan.notes[0]?.type).toBe("project");
+    expect(plan.notes[0]?.frontmatter.type).toBe("project");
     expect(plan.notes[0]?.body).toBe("Body");
   });
 
-  it("imports an untyped note under the imported type, with a warning", () => {
+  it("invents no type for a note that declares none", () => {
     const plan = buildImportPlan([{ path: "note.md", text: "---\ndate: 2026-01-01\n---\nx" }]);
-    expect(plan.notes[0]?.type).toBe(IMPORTED_TYPE);
-    expect(plan.notes[0]?.frontmatter.type).toBe(IMPORTED_TYPE);
-    expect(plan.stats.untyped).toBe(1);
-    expect(plan.warnings.some((w) => w.kind === "untyped")).toBe(true);
+    expect(plan.notes[0]?.frontmatter).toEqual({ date: "2026-01-01" });
+    expect(plan.warnings).toHaveLength(0);
   });
 
   it("maps scalar and string-list values straight through", () => {
@@ -105,9 +98,9 @@ describe("buildImportPlan", () => {
     expect(plan.warnings.some((w) => w.kind === "invalid_path")).toBe(true);
   });
 
-  it("nothing is rejected: an unknown type still imports", () => {
+  it("keeps a `type` key verbatim, like any other key", () => {
     const plan = buildImportPlan([{ path: "n.md", text: "---\ntype: meeting\n---\nx" }]);
-    expect(plan.notes[0]?.type).toBe("meeting");
+    expect(plan.notes[0]?.frontmatter.type).toBe("meeting");
     expect(plan.notes).toHaveLength(1);
   });
 });

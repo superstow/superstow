@@ -28,7 +28,6 @@ export type TreeLeaf = {
   readonly kind: "note";
   readonly note_id: string;
   readonly name: string;
-  readonly type: NoteMetadata["type"];
   /** Original `NoteMetadata.path`, copied through so callers can rename. */
   readonly path: string | null;
 };
@@ -42,7 +41,6 @@ export type TrashItem =
       readonly kind: "note";
       readonly note_id: string;
       readonly name: string;
-      readonly type: NoteMetadata["type"];
       readonly path: string | null;
       readonly deleted_at: string;
     }
@@ -237,7 +235,6 @@ function makeLeaf(note: NoteMetadata): TreeLeaf {
     kind: "note",
     note_id: note.note_id,
     name: noteDisplayName(note),
-    type: note.type,
     path: note.path,
   };
 }
@@ -247,7 +244,6 @@ function makeTrashNote(note: NoteMetadata): TrashItem {
     kind: "note",
     note_id: note.note_id,
     name: noteDisplayName(note),
-    type: note.type,
     path: note.path,
     deleted_at: note.deleted_at ?? "",
   };

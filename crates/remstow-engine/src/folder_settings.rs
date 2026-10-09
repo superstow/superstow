@@ -165,7 +165,7 @@ mod tests {
         accounts::{self, AccountRow},
         notes::{self, NoteRow},
         pool::test_pool,
-        AccountStatus, NoteType,
+        AccountStatus,
     };
 
     use crate::error::EngineError;
@@ -202,7 +202,6 @@ mod tests {
             &NoteRow {
                 note_id: note_id.into(),
                 account_id: ACCOUNT.into(),
-                note_type: NoteType::new(NoteType::CAPTURE),
                 path: Some(path.into()),
                 frontmatter: "{}".into(),
                 structure: None,
@@ -221,7 +220,6 @@ mod tests {
 
     fn move_to(path: Option<&str>) -> NoteMetadataPatchInput {
         NoteMetadataPatchInput {
-            note_type: None,
             path: Some(path.map(str::to_string)),
             frontmatter: None,
             structure: None,

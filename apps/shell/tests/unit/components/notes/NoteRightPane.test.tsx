@@ -1,20 +1,18 @@
 /**
- * Integration test: the frontmatter form (NoteRightPane) resolves its schema
- * from the runtime type registry, so a user-defined `note-type` note renders
- * its custom fields as readily as the built-ins.
+ * The note drawer: frontmatter as plain YAML, the notes that point at this
+ * one, and the agent origin line.
  */
 
 import { MemoryRouter, Route } from "@solidjs/router";
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteRightPane } from "@/components/notes/NoteRightPane";
-import { serializeTypeDefinition } from "@/lib/notes/registry";
+import type { Frontmatter } from "@/lib/api/types";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { install } from "../../../support/fake-engine";
-import { withOpenSelect } from "../../../support/select";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 // NoteRightPane uses useNavigate (the "Referenced by" rows), so renders need a
@@ -39,97 +37,97 @@ afterEach(() => {
   lockForTest();
 });
 
-/** Create a `meeting` user-defined type and wait for the store to surface it. */
-async function seedMeetingType() {
-  const created = await transport.notes.createNote({ type: "note-type", body: null });
-  const frontmatter = serializeTypeDefinition({
-    typeId: "meeting",
-    description: "Meeting notes.",
-    fields: [
-      { name: "date", kind: "date", required: true, default: "today" },
-      { name: "attendees", kind: "tags", required: true },
-      { name: "project", kind: "text", required: false },
-    ],
-  });
-  await transport.notes.updateMetadata(created.note_id, { type: "note-type", frontmatter });
-  enableNotesOnClient();
-  refetchNotes();
-}
-
-describe("NoteRightPane (user-defined types)", () => {
-  it("renders a user-defined type's fields from the registry", async () => {
-    await seedMeetingType();
+describe("NoteRightPane (frontmatter as YAML)", () => {
+  function renderYaml(frontmatter: Frontmatter, onChange: (next: Frontmatter) => void) {
     renderPane(() => (
-      <NoteRightPane
-        type="meeting"
-        frontmatter={{ type: "meeting", date: "2026-06-13" }}
-        onChange={() => {}}
-        onClose={() => {}}
-      />
+      <NoteRightPane frontmatter={frontmatter} onChange={onChange} onClose={() => {}} />
     ));
-    // Required field is visible immediately.
-    await waitFor(() => expect(screen.getByTestId("field-date")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    // attendees is required (list[string] → tags control) and also visible.
-    expect(screen.getByTestId("field-attendees")).toBeInTheDocument();
-    // The custom type shows up as a selectable option in the picker.
-    await withOpenSelect("field-type", (list) => {
-      expect(within(list).getByRole("option", { name: "meeting" })).toBeInTheDocument();
-    });
+    return screen.getByTestId("frontmatter-yaml") as HTMLTextAreaElement;
+  }
+
+  it("shows the frontmatter verbatim, a `type` key included", () => {
+    const area = renderYaml({ type: "meeting", tags: ["a", "b"] }, () => {});
+    expect(area.value).toContain("type: meeting");
+    expect(area.value).toContain("- a");
   });
 
-  it("flags a missing required field as a non-blocking warning", async () => {
-    await seedMeetingType();
-    renderPane(() => (
-      <NoteRightPane
-        type="meeting"
-        // attendees is required but absent → one warning.
-        frontmatter={{ type: "meeting", date: "2026-06-13" }}
-        onChange={() => {}}
-        onClose={() => {}}
-      />
-    ));
-    await waitFor(() => expect(screen.getByTestId("field-warning-attendees")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    expect(screen.getByTestId("frontmatter-warning-count").textContent).toContain("1 warning");
+  it("saves the parsed mapping on blur", () => {
+    const onChange = vi.fn();
+    const area = renderYaml({ status: "draft" }, onChange);
+    fireEvent.focus(area);
+    fireEvent.input(area, { target: { value: "status: done\nproject: apollo\n" } });
+    fireEvent.blur(area);
+    expect(onChange).toHaveBeenCalledWith({ status: "done", project: "apollo" });
   });
 
-  it("surfaces _legacy fields from a previous type", async () => {
-    await seedMeetingType();
-    renderPane(() => (
-      <NoteRightPane
-        type="meeting"
-        frontmatter={{ type: "meeting", _legacy: JSON.stringify({ status: "accepted" }) }}
-        onChange={() => {}}
-        onClose={() => {}}
-      />
-    ));
-    await waitFor(
-      () => expect(screen.getByTestId("frontmatter-legacy-warning")).toBeInTheDocument(),
-      { timeout: 3000 },
+  it("does not save unchanged text", () => {
+    const onChange = vi.fn();
+    const area = renderYaml({ status: "draft" }, onChange);
+    fireEvent.focus(area);
+    fireEvent.blur(area);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("keeps a draft that does not parse, says why, and saves nothing", () => {
+    const onChange = vi.fn();
+    const area = renderYaml({ status: "draft" }, onChange);
+    fireEvent.focus(area);
+    fireEvent.input(area, { target: { value: "status: [unclosed" } });
+    fireEvent.blur(area);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(area.value).toBe("status: [unclosed");
+    expect(screen.getByTestId("frontmatter-yaml-error").textContent).toContain("Not valid YAML");
+  });
+
+  it("refuses a nested value and a list at the top level", () => {
+    const onChange = vi.fn();
+    const area = renderYaml({}, onChange);
+    fireEvent.focus(area);
+    fireEvent.input(area, { target: { value: "meta:\n  nested: 1\n" } });
+    fireEvent.blur(area);
+    expect(screen.getByTestId("frontmatter-yaml-error").textContent).toContain("nested");
+    fireEvent.focus(area);
+    fireEvent.input(area, { target: { value: "- one\n- two\n" } });
+    fireEvent.blur(area);
+    expect(screen.getByTestId("frontmatter-yaml-error").textContent).toContain("key: value");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("a refused save puts the draft back and says why", async () => {
+    const onChange = vi.fn(() => Promise.reject(new Error("frontmatter: array too long")));
+    const area = renderYaml({ status: "draft" }, onChange);
+    fireEvent.focus(area);
+    fireEvent.input(area, { target: { value: "status: done\n" } });
+    fireEvent.blur(area);
+    await waitFor(() =>
+      expect(screen.getByTestId("frontmatter-yaml-error").textContent).toContain(
+        "Couldn't save: frontmatter: array too long",
+      ),
     );
-    expect(screen.getByTestId("frontmatter-legacy-warning").textContent).toContain("status");
+    expect(area.value).toBe("status: done\n");
+  });
+
+  it("clearing the text saves an empty mapping", () => {
+    const onChange = vi.fn();
+    const area = renderYaml({ status: "draft" }, onChange);
+    fireEvent.focus(area);
+    fireEvent.input(area, { target: { value: "" } });
+    fireEvent.blur(area);
+    expect(onChange).toHaveBeenCalledWith({});
   });
 });
 
-/** Create a project note plus a capture that refs it; return the project id. */
-/**
- * A note with one inbound ref. The ref is `supersedes`, the single-value ref
- * example now that the built-in `project` type and its ref field are gone.
- */
+/** A note with one inbound ref, through `supersedes`. */
 async function seedNoteWithReferrer(): Promise<string> {
-  const target = await transport.notes.createNote({ type: "decision", body: null });
+  const target = await transport.notes.createNote({ body: null });
   await transport.notes.updateMetadata(target.note_id, {
     path: "Apollo",
-    frontmatter: { type: "decision", status: "accepted", date: "2026-06-13" },
+    frontmatter: { status: "accepted", date: "2026-06-13" },
   });
-  const referrer = await transport.notes.createNote({ type: "decision", body: null });
+  const referrer = await transport.notes.createNote({ body: null });
   await transport.notes.updateMetadata(referrer.note_id, {
     path: "A thought",
     frontmatter: {
-      type: "decision",
       status: "accepted",
       date: "2026-06-13",
       supersedes: target.note_id,
@@ -145,9 +143,8 @@ describe("NoteRightPane (referenced by)", () => {
     const targetId = await seedNoteWithReferrer();
     renderPane(() => (
       <NoteRightPane
-        type="decision"
         noteId={targetId}
-        frontmatter={{ type: "decision", status: "accepted", date: "2026-06-13" }}
+        frontmatter={{ status: "accepted", date: "2026-06-13" }}
         onChange={() => {}}
         onClose={() => {}}
       />
@@ -164,14 +161,13 @@ describe("NoteRightPane (referenced by)", () => {
     await seedNoteWithReferrer();
     renderPane(() => (
       <NoteRightPane
-        type="capture"
         noteId="note-with-no-inbound-refs"
-        frontmatter={{ type: "capture", date: "2026-06-13" }}
+        frontmatter={{ date: "2026-06-13" }}
         onChange={() => {}}
         onClose={() => {}}
       />
     ));
-    await waitFor(() => expect(screen.getByTestId("field-date")).toBeInTheDocument(), {
+    await waitFor(() => expect(screen.getByTestId("frontmatter-yaml")).toBeInTheDocument(), {
       timeout: 3000,
     });
     expect(screen.queryByTestId("referenced-by")).not.toBeInTheDocument();
@@ -182,7 +178,6 @@ describe("NoteRightPane (referenced by)", () => {
     // label resolves straight from the engine.
     renderPane(() => (
       <NoteRightPane
-        type="capture"
         frontmatter={{}}
         noteId="note-x"
         origin={{
@@ -210,7 +205,6 @@ describe("NoteRightPane (referenced by)", () => {
   it("shows the session id on the origin line when the model is absent", async () => {
     renderPane(() => (
       <NoteRightPane
-        type="capture"
         frontmatter={{}}
         noteId="note-z"
         origin={{ pairing_id: "pair-001", session_id: "b81d5c93-2f6a-4c07" }}
@@ -226,13 +220,7 @@ describe("NoteRightPane (referenced by)", () => {
 
   it("renders no origin line when the note has no provenance", () => {
     renderPane(() => (
-      <NoteRightPane
-        type="capture"
-        frontmatter={{}}
-        noteId="note-y"
-        onChange={() => {}}
-        onClose={() => {}}
-      />
+      <NoteRightPane frontmatter={{}} noteId="note-y" onChange={() => {}} onClose={() => {}} />
     ));
     expect(screen.queryByTestId("note-origin")).not.toBeInTheDocument();
   });

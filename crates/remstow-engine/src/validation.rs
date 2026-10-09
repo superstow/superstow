@@ -109,7 +109,7 @@ fn validate_frontmatter_value(val: &Value) -> EngineResult<()> {
 const FRONTMATTER_VALUE_MAX: usize = 65_536;
 
 /// A frontmatter key must be 1-64 chars, start with an ASCII letter or `_`
-/// (the latter for the reserved `_legacy` carry-over), and otherwise contain
+/// (keys such as `_legacy` survive on older notes), and otherwise contain
 /// only letters, digits, `_`, `-`, or spaces. Hyphens and spaces are permitted
 /// so notes imported from other markdown tools keep their property names
 /// (e.g. `created-at`, `cover image`) verbatim rather than being rejected; the

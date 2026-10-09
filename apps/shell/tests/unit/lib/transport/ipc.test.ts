@@ -28,7 +28,7 @@ describe("IpcTransport", () => {
     invoke.mockResolvedValue({ note_id: "n1" });
     const t = createIpcTransport();
 
-    await t.notes.createNote({ type: "capture", body: "hello vault" });
+    await t.notes.createNote({ body: "hello vault" });
 
     const [command, args] = invoke.mock.calls[0] as [string, Record<string, unknown>];
     expect(command).toBe("create_note");
@@ -42,7 +42,7 @@ describe("IpcTransport", () => {
     invoke.mockResolvedValue({ note_id: "n1" });
     const t = createIpcTransport();
 
-    await t.notes.createNote({ type: "capture", body: null });
+    await t.notes.createNote({ body: null });
 
     const [, args] = invoke.mock.calls[0] as [string, { input: { body: unknown } }];
     expect(args.input.body).toBeNull();
@@ -124,12 +124,11 @@ describe("IpcTransport", () => {
     expect(second).toEqual({ includeDeleted: true });
   });
 
-  it("carries frontmatter through create so a typed note keeps its defaults", async () => {
+  it("carries frontmatter through create verbatim", async () => {
     invoke.mockResolvedValue({ note_id: "n1" });
     const t = createIpcTransport();
 
     await t.notes.createNote({
-      type: "capture",
       body: "hi",
       frontmatter: { date: "2026-07-25" },
     });

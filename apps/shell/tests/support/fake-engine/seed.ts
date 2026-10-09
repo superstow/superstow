@@ -30,21 +30,18 @@ export function seed(): void {
 
   const noteSpecs: ReadonlyArray<{
     note_id: string;
-    type: "capture" | "decision" | "project" | "reference";
     title: string;
     path: string;
     frontmatter?: Record<string, unknown>;
   }> = [
     {
       note_id: "note-001",
-      type: "capture",
       title: "First capture",
       path: "captures/2026-05-16",
       frontmatter: { captured_at: "2026-05-16", source: "browser" },
     },
     {
       note_id: "note-002",
-      type: "decision",
       title: "Mock-layer pattern",
       path: "decisions/mock-layer",
       frontmatter: {
@@ -55,7 +52,6 @@ export function seed(): void {
     },
     {
       note_id: "note-003",
-      type: "project",
       title: "Remstow MVP",
       path: "projects/remstow-mvp",
       frontmatter: { status: "active", owner: "maintainer", due: "2026-09-01" },
@@ -65,7 +61,6 @@ export function seed(): void {
   for (const spec of noteSpecs) {
     store.notes.set(spec.note_id, {
       note_id: spec.note_id,
-      type: spec.type,
       path: spec.path,
       frontmatter: spec.frontmatter ?? {},
       structure: null,
@@ -99,7 +94,6 @@ export function seed(): void {
     proposal_id: string;
     target: string | null;
     body: string;
-    type?: "capture" | "decision" | "project" | "reference";
     frontmatter?: import("@/lib/api/types").Frontmatter;
     force_conflict_on_accept?: boolean;
   }> = [
@@ -112,7 +106,6 @@ export function seed(): void {
       proposal_id: "prop-002",
       target: null,
       body: "Proposed new note: error handling spec",
-      type: "reference",
       frontmatter: {},
     },
     {
@@ -134,7 +127,6 @@ export function seed(): void {
       resolved_at: null,
       resolution_reason_ciphertext: null,
       auto_accepted: false,
-      type: spec.type,
       frontmatter: spec.frontmatter,
       force_conflict_on_accept: spec.force_conflict_on_accept,
     });

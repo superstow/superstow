@@ -14,11 +14,7 @@ use axum::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use http_body_util::BodyExt;
 use remstow_db::{
-    notes::NoteRow,
-    pool::test_pool,
-    snapshots::SnapshotRow,
-    types::{NoteType, ProposalStatus},
-    DbPool,
+    notes::NoteRow, pool::test_pool, snapshots::SnapshotRow, types::ProposalStatus, DbPool,
 };
 use remstow_server::{build_router, AppState};
 use serde_json::{json, Value};
@@ -205,7 +201,6 @@ impl TestCtx {
         let note = NoteRow {
             note_id: note_id.clone(),
             account_id: account_id.to_string(),
-            note_type: NoteType::capture(),
             // Filed, and the folder is shared below. An unfiled note sits in no
             // folder, so no folder can have shared it and an agent can never
             // read one. These tests are about what the tools do, not about the
@@ -252,7 +247,6 @@ impl TestCtx {
     async fn insert_meta_note(
         &self,
         account_id: &str,
-        note_type: &str,
         path: Option<&str>,
         frontmatter: &str,
     ) -> String {
@@ -260,7 +254,6 @@ impl TestCtx {
         let note = NoteRow {
             note_id: note_id.clone(),
             account_id: account_id.to_string(),
-            note_type: NoteType(note_type.to_string()),
             path: path.map(str::to_string),
             frontmatter: frontmatter.to_string(),
             structure: None,
@@ -346,7 +339,7 @@ async fn tools_list_advertises_the_catalogue() {
     // Read tools added in the catalogue build-out.
     assert!(names.contains(&"account_status"));
     assert!(names.contains(&"vault_info"));
-    assert!(names.contains(&"vault_get_types"));
+    assert!(!names.contains(&"vault_get_types"));
     // The explicit write split.
     assert!(names.contains(&"propose_note_create"));
     assert!(names.contains(&"propose_note_edit"));
@@ -427,30 +420,6 @@ async fn vault_info_reports_zero_for_a_fresh_account() {
     assert!(out["vault_created_at"].is_string());
 }
 
-#[tokio::test]
-async fn vault_get_types_lists_the_builtins() {
-    let ctx = TestCtx::new().await;
-    let (account_id, session) = ctx.signup().await;
-    let key = [0x13u8; 32];
-    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
-    let out = call_simple_tool(&ctx, &bearer, "vault_get_types").await;
-    let types = out["types"].as_array().unwrap();
-    let ids: Vec<&str> = types
-        .iter()
-        .map(|t| t["type_id"].as_str().unwrap())
-        .collect();
-    for builtin in ["capture", "decision", "reference"] {
-        assert!(ids.contains(&builtin), "missing builtin {builtin}");
-    }
-    // `project` was a built-in and is not any more: the project concept it
-    // described was deferred, so agents must stop being offered the type.
-    assert!(!ids.contains(&"project"), "project is no longer a builtin");
-    // Built-ins are flagged, and each carries its field shape.
-    let decision = types.iter().find(|t| t["type_id"] == "decision").unwrap();
-    assert_eq!(decision["is_builtin"], true);
-    assert!(!decision["fields"].as_array().unwrap().is_empty());
-}
-
 /// Call a tool with arguments and return its raw result block ({content, isError}).
 async fn call_tool(
     ctx: &TestCtx,
@@ -479,7 +448,7 @@ async fn vault_search_finds_by_path_and_errors_on_empty() {
     let (account_id, session) = ctx.signup().await;
     let key = [0x21u8; 32];
     let bearer = ctx.create_pairing(&account_id, &session, &key).await;
-    ctx.insert_meta_note(&account_id, "capture", Some("specs/auth-design"), "{}")
+    ctx.insert_meta_note(&account_id, Some("specs/auth-design"), "{}")
         .await;
     share_folder(&ctx.pool, &account_id, "specs").await;
 
@@ -494,60 +463,6 @@ async fn vault_search_finds_by_path_and_errors_on_empty() {
     assert_eq!(tool_json(&err)["error_code"], "search_query_empty");
 }
 
-/// The type filter has to constrain the query, not the page it returns. Filtering
-/// afterwards means `limit` counts rows of *every* type, so an agent asking for
-/// 10 decisions gets however many of the top 10 matches happened to be decisions.
-///
-/// The fixture makes every note's indexed text identical, so rank ties break by
-/// insert order and the interleaving is what decides the outcome — no dependence
-/// on how bm25 scores.
-#[tokio::test]
-async fn vault_search_applies_the_type_filter_before_the_limit() {
-    let ctx = TestCtx::new().await;
-    let (account_id, session) = ctx.signup().await;
-    let key = [0x2fu8; 32];
-    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
-
-    // 12 of each, alternating, all matching "alpha" identically. Filed under a
-    // shared folder because an unfiled note is in no folder and so can never be
-    // shared; this test is about the limit, not about the boundary.
-    for i in 0..12 {
-        ctx.insert_meta_note(
-            &account_id,
-            "capture",
-            Some(&format!("alpha/c{i}")),
-            r#"{"topic":"alpha"}"#,
-        )
-        .await;
-        ctx.insert_meta_note(
-            &account_id,
-            "decision",
-            Some(&format!("alpha/d{i}")),
-            r#"{"topic":"alpha"}"#,
-        )
-        .await;
-    }
-    share_folder(&ctx.pool, &account_id, "alpha").await;
-
-    let out = tool_json(
-        &call_tool(
-            &ctx,
-            &bearer,
-            "vault_search",
-            json!({"query": "alpha", "type": "decision", "limit": 10}),
-        )
-        .await,
-    );
-
-    // 12 decisions match, so a limit of 10 must be filled with 10 decisions.
-    assert_eq!(
-        out["total_matched"], 10,
-        "the limit must apply to the filtered set, not to all types"
-    );
-    let results = out["results"].as_array().unwrap();
-    assert_eq!(results.len(), 10);
-}
-
 #[tokio::test]
 async fn note_backlinks_finds_referencing_notes() {
     let ctx = TestCtx::new().await;
@@ -555,12 +470,11 @@ async fn note_backlinks_finds_referencing_notes() {
     let key = [0x22u8; 32];
     let bearer = ctx.create_pairing(&account_id, &session, &key).await;
     let project = ctx
-        .insert_meta_note(&account_id, "project", Some("work/work"), "{}")
+        .insert_meta_note(&account_id, Some("work/work"), "{}")
         .await;
     let member = ctx
         .insert_meta_note(
             &account_id,
-            "capture",
             Some("work/a"),
             &format!(r#"{{"project":"{project}"}}"#),
         )
@@ -586,13 +500,10 @@ async fn note_related_includes_links_and_backlinks() {
     let key = [0x23u8; 32];
     let bearer = ctx.create_pairing(&account_id, &session, &key).await;
     // b exists first so target can link out to it; a links in to target.
-    let b = ctx
-        .insert_meta_note(&account_id, "reference", Some("r/b"), "{}")
-        .await;
+    let b = ctx.insert_meta_note(&account_id, Some("r/b"), "{}").await;
     let target = ctx
         .insert_meta_note(
             &account_id,
-            "reference",
             Some("r/target"),
             &format!(r#"{{"related":["{b}"]}}"#),
         )
@@ -600,7 +511,6 @@ async fn note_related_includes_links_and_backlinks() {
     let a = ctx
         .insert_meta_note(
             &account_id,
-            "capture",
             Some("r/a"),
             &format!(r#"{{"related":["{target}"]}}"#),
         )
@@ -641,7 +551,7 @@ async fn note_backlinks_requires_note_id() {
 }
 
 #[tokio::test]
-async fn list_notes_composed_filter_narrows_by_type_status_tags() {
+async fn list_notes_composed_filter_narrows_by_status_and_tags() {
     let ctx = TestCtx::new().await;
     let (account_id, session) = ctx.signup().await;
     let key = [0x25u8; 32];
@@ -649,30 +559,24 @@ async fn list_notes_composed_filter_narrows_by_type_status_tags() {
     let d1 = ctx
         .insert_meta_note(
             &account_id,
-            "decision",
             Some("d/1"),
             r#"{"status":"accepted","tags":["mcp"]}"#,
         )
         .await;
-    ctx.insert_meta_note(
-        &account_id,
-        "decision",
-        Some("d/2"),
-        r#"{"status":"proposed"}"#,
-    )
-    .await;
-    ctx.insert_meta_note(&account_id, "capture", Some("c/1"), r#"{"tags":["mcp"]}"#)
+    ctx.insert_meta_note(&account_id, Some("d/2"), r#"{"status":"proposed"}"#)
+        .await;
+    ctx.insert_meta_note(&account_id, Some("c/1"), r#"{"tags":["mcp"]}"#)
         .await;
     share_folder(&ctx.pool, &account_id, "d").await;
     share_folder(&ctx.pool, &account_id, "c").await;
 
-    // type AND status → only the accepted decision.
+    // status AND path prefix → only the accepted note.
     let narrow = tool_json(
         &call_tool(
             &ctx,
             &bearer,
             "list_notes",
-            json!({"type": "decision", "status": "accepted"}),
+            json!({"path_prefix": "d", "status": "accepted"}),
         )
         .await,
     );
@@ -680,7 +584,7 @@ async fn list_notes_composed_filter_narrows_by_type_status_tags() {
     assert_eq!(narrow.len(), 1);
     assert_eq!(narrow[0]["note_id"], d1);
 
-    // tag any-of → the decision and the capture both carry "mcp".
+    // tag any-of → d/1 and c/1 both carry "mcp".
     let tagged = tool_json(&call_tool(&ctx, &bearer, "list_notes", json!({"tags": ["mcp"]})).await);
     assert_eq!(tagged["notes"].as_array().unwrap().len(), 2);
 }
@@ -1051,7 +955,7 @@ async fn propose_note_create_makes_a_new_note_proposal() {
         &ctx,
         &bearer,
         "propose_note_create",
-        json!({"body": "new note", "type": "capture"}),
+        json!({"body": "new note"}),
     )
     .await;
     let proposal_id = out["proposal_id"].as_str().unwrap();
@@ -1060,7 +964,6 @@ async fn propose_note_create_makes_a_new_note_proposal() {
         .unwrap()
         .unwrap();
     assert_eq!(row.target_note_id, None); // a create has no target
-    assert_eq!(row.note_type.as_deref(), Some("capture"));
 }
 
 #[tokio::test]
@@ -1290,7 +1193,6 @@ async fn list_notes_orders_and_limits() {
         let note = NoteRow {
             note_id: format!("n-{i}"),
             account_id: account_id.clone(),
-            note_type: NoteType::capture(),
             path: Some(ts.0.to_string()),
             frontmatter: "{}".into(),
             structure: None,
@@ -1446,10 +1348,6 @@ async fn propose_new_note_in_trusted_folder_auto_accepts() {
                     "arguments": {
                         "body": "streamed capture body",
                         "path": "captures/2026-06",
-                        "type": "capture",
-                        // capture requires `date`; a schema-clean proposal is a
-                        // prerequisite for auto-accept (a hard issue falls back
-                        // to pending — see the schema-validation gate).
                         "frontmatter": { "date": "2026-06-16" },
                         "provenance": { "model": "claude-opus-4.8", "prompt_hint": "log the sync", "session_id": "run-7f3a" }
                     }
@@ -1735,7 +1633,6 @@ async fn propose_into_trusted(
                     "arguments": {
                         "body": body_text,
                         "path": "captures/2026-06",
-                        "type": "capture",
                         "frontmatter": { "date": "2026-06-16" }
                     }
                 }),
@@ -2105,11 +2002,11 @@ async fn a_listing_says_how_much_it_withheld() {
     let (account_id, session) = ctx.signup().await;
     let key = [0x72u8; 32];
     let bearer = ctx.create_pairing(&account_id, &session, &key).await;
-    ctx.insert_meta_note(&account_id, "capture", Some("work/open"), "{}")
+    ctx.insert_meta_note(&account_id, Some("work/open"), "{}")
         .await;
-    ctx.insert_meta_note(&account_id, "capture", Some("work/salaries/pay"), "{}")
+    ctx.insert_meta_note(&account_id, Some("work/salaries/pay"), "{}")
         .await;
-    ctx.insert_meta_note(&account_id, "capture", Some("personal/diary"), "{}")
+    ctx.insert_meta_note(&account_id, Some("personal/diary"), "{}")
         .await;
     share_folder(&ctx.pool, &account_id, "work").await;
     withhold_folder(&ctx.pool, &account_id, "work/salaries").await;
@@ -2139,7 +2036,7 @@ async fn search_does_not_surface_a_withheld_folder() {
     let (account_id, session) = ctx.signup().await;
     let key = [0x73u8; 32];
     let bearer = ctx.create_pairing(&account_id, &session, &key).await;
-    ctx.insert_meta_note(&account_id, "capture", Some("work/salaries/bands"), "{}")
+    ctx.insert_meta_note(&account_id, Some("work/salaries/bands"), "{}")
         .await;
     share_folder(&ctx.pool, &account_id, "work").await;
     withhold_folder(&ctx.pool, &account_id, "work/salaries").await;
@@ -2160,11 +2057,10 @@ async fn backlinks_refuse_a_withheld_subject() {
     let bearer = ctx.create_pairing(&account_id, &session, &key).await;
 
     let hidden = ctx
-        .insert_meta_note(&account_id, "project", Some("work/salaries/plan"), "{}")
+        .insert_meta_note(&account_id, Some("work/salaries/plan"), "{}")
         .await;
     ctx.insert_meta_note(
         &account_id,
-        "capture",
         Some("work/open"),
         &format!(r#"{{"project":"{hidden}"}}"#),
     )
@@ -2298,55 +2194,6 @@ async fn an_agent_can_still_capture_into_the_queue_with_nothing_shared() {
     let out = call_tool(&ctx, &bearer, "propose_note", json!({"body": "a thought"})).await;
     assert_eq!(out["isError"], false);
     assert!(out["proposal_id"].is_string());
-}
-
-/// The oracle. Unscoped, ref validation reports whether a guessed note id exists,
-/// which is a read of the unshared set by another name.
-#[tokio::test]
-async fn ref_validation_does_not_reveal_notes_the_agent_cannot_see() {
-    let ctx = TestCtx::new().await;
-    let (account_id, session) = ctx.signup().await;
-    let key = [0x77u8; 32];
-    let bearer = ctx.create_pairing(&account_id, &session, &key).await;
-    // A decision, referenced through `supersedes`: the single-value ref example
-    // now that the built-in `project` type and its ref field are gone. The
-    // oracle this guards against is unchanged.
-    let hidden = ctx
-        .insert_meta_note(
-            &account_id,
-            "decision",
-            Some("personal/secret-decision"),
-            "{}",
-        )
-        .await;
-    share_folder(&ctx.pool, &account_id, "work").await;
-
-    let out = tool_json(
-        &call_tool(
-            &ctx,
-            &bearer,
-            "propose_note",
-            json!({
-                "type": "decision",
-                "body": "b",
-                "path": "work/d",
-                "frontmatter": {
-                    "status": "accepted",
-                    "date": "2026-01-01",
-                    "supersedes": hidden,
-                },
-            }),
-        )
-        .await,
-    );
-    // The same verdict a wholly invented id would get: the agent learns nothing
-    // about whether the note exists.
-    assert_eq!(out["schema_status"], "hard");
-    assert!(out["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|i| i["key"] == "supersedes" && i["kind"] == "unknown_ref"));
 }
 
 // ─── pairing expiry and rotation ─────────────────────────────────────────────
@@ -2485,7 +2332,6 @@ async fn seed_plaintext_note(pool: &DbPool, account_id: &str, path: &str, body: 
     let row = remstow_db::notes::NoteRow {
         note_id: note_id.clone(),
         account_id: account_id.to_string(),
-        note_type: NoteType("capture".into()),
         path: Some(path.to_string()),
         frontmatter: "{}".to_string(),
         structure: None,
@@ -2577,7 +2423,6 @@ async fn loopback_auto_accept_persists_plaintext_not_sealed_bytes() {
                     "arguments": {
                         "body": "a plain desktop capture",
                         "path": "captures/plain-write",
-                        "type": "capture",
                         "frontmatter": { "date": "2026-06-16" }
                     }
                 }),

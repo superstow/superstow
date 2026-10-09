@@ -10,7 +10,7 @@ import {
 // Build wikilink markup without a literal double-open-bracket in source.
 const wl = (name: string) => `"[\u005b${name}]]"`;
 
-type StoredNote = { type: string; body: string; path: string; frontmatter: Frontmatter };
+type StoredNote = { body: string; path: string; frontmatter: Frontmatter };
 
 /**
  * A stand-in for a real store, and deliberately strict about the two things a
@@ -53,7 +53,7 @@ const byPath = (notes: Map<string, StoredNote>, path: string) =>
   [...notes.entries()].find(([, v]) => v.path === path);
 
 describe("applyImport", () => {
-  it("files each note at its path, with its type and frontmatter", async () => {
+  it("files each note at its path, with its frontmatter verbatim", async () => {
     const plan = buildImportPlan([
       { path: "projects/Alpha.md", text: "---\ntype: project\nstatus: active\n---\nBody" },
     ]);
@@ -62,7 +62,6 @@ describe("applyImport", () => {
     expect(result.created).toBe(1);
     expect(result.failed).toBe(0);
     expect([...notes.values()][0]).toMatchObject({
-      type: "project",
       body: "Body",
       path: "projects/Alpha",
     });
@@ -225,7 +224,7 @@ describe("applyImport", () => {
 
     expect(result.created).toBe(2);
     // No synthetic project notes created; paths are preserved verbatim.
-    expect([...notes.values()].every((c) => c.type === "capture")).toBe(true);
+    expect([...notes.values()].every((c) => c.frontmatter.type === "capture")).toBe(true);
     expect([...notes.values()].map((v) => v.path).sort()).toEqual(["docs/notes/a", "work/c"]);
   });
 });

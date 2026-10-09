@@ -7,7 +7,6 @@
 
 #![forbid(unsafe_code)]
 
-pub mod schema_validate;
 pub mod sections;
 pub mod tools;
 
@@ -447,7 +446,6 @@ async fn dispatch(
                 "list_notes" => tools::list_notes(&agent, &args).await,
                 "account_status" => tools::account_status(&agent).await,
                 "vault_info" => tools::vault_info(&agent).await,
-                "vault_get_types" => tools::vault_get_types(&agent).await,
                 "vault_search" => tools::vault_search(&agent, &args).await,
                 "note_backlinks" => tools::note_backlinks(&agent, &args).await,
                 "note_related" => tools::note_related(&agent, &args).await,
@@ -481,17 +479,13 @@ fn tools_schema() -> Value {
     json!([
         {
             "name": "list_notes",
-            "description": "List notes the user has shared with agents, under composed (AND-ed) filters: type, project, path prefix, status, tags, and/or which note they reference. Returns { notes, withheld_unshared }; a non-zero withheld_unshared means the vault holds more than you were shown, so do not report an absence as a fact.",
+            "description": "List notes the user has shared with agents, under composed (AND-ed) filters: project, path prefix, status, tags, and/or which note they reference. Returns { notes, withheld_unshared }; a non-zero withheld_unshared means the vault holds more than you were shown, so do not report an absence as a fact.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "include_deleted": {
                         "type": "boolean",
                         "description": "Include soft-deleted notes. Defaults to false."
-                    },
-                    "type": {
-                        "type": "string",
-                        "description": "Only notes of this type (e.g. 'decision')."
                     },
                     "project": {
                         "type": "string",
@@ -558,19 +552,13 @@ fn tools_schema() -> Value {
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
-            "name": "vault_get_types",
-            "description": "List the available note types (built-in and user-defined) and each type's frontmatter fields, so you know what shape a typed note expects before proposing one.",
-            "inputSchema": {"type": "object", "properties": {}}
-        },
-        {
             "name": "vault_search",
             "description": "Literal search over routing-visible text (note paths, headings, frontmatter) via the full-text index, restricted to the folders shared with you. Bodies are encrypted, so this is metadata search, not full-text. withheld_unshared counts matches you were not shown.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "The search string."},
-                    "limit": {"type": "integer", "description": "Max results (default 10, max 50)."},
-                    "type": {"type": "string", "description": "Optional: only this note type."}
+                    "limit": {"type": "integer", "description": "Max results (default 10, max 50)."}
                 },
                 "required": ["query"]
             }
@@ -622,10 +610,6 @@ fn tools_schema() -> Value {
                         "type": "string",
                         "description": "Optional (new notes only): the suggested destination folder/path, e.g. 'captures/2026-06'. Used to match trusted-folder auto-accept."
                     },
-                    "type": {
-                        "type": "string",
-                        "description": "Optional (new notes only): the note type_id. Defaults to 'capture'."
-                    },
                     "summary": {
                         "type": "string",
                         "description": "Short (<=120 char) one-line summary for the queue card."
@@ -637,13 +621,12 @@ fn tools_schema() -> Value {
         },
         {
             "name": "propose_note_create",
-            "description": "Propose a new note. Body is plaintext markdown (the server encrypts it). Optionally carries type, frontmatter, a destination path (for trusted-folder auto-accept), a summary, and provenance.",
+            "description": "Propose a new note. Body is plaintext markdown (the server encrypts it). Optionally carries frontmatter, a destination path (for trusted-folder auto-accept), a summary, and provenance.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "body": {"type": "string", "description": "Plaintext markdown body."},
-                    "type": {"type": "string", "description": "The note type_id. Defaults to 'capture'."},
-                    "frontmatter": {"type": "object", "description": "Proposed frontmatter, validated against the type."},
+                    "frontmatter": {"type": "object", "description": "Proposed frontmatter, kept verbatim."},
                     "path": {"type": "string", "description": "Suggested destination folder/path, e.g. 'captures/2026-06'."},
                     "summary": {"type": "string", "description": "Short (<=120 char) one-line summary for the queue card."},
                     "provenance": provenance_schema()
@@ -653,7 +636,7 @@ fn tools_schema() -> Value {
         },
         {
             "name": "propose_note_edit",
-            "description": "Propose a whole-body edit to an existing note. The body replaces the note's content; type/frontmatter come from the target. Supply head_op_id (from read_note) for conflict detection.",
+            "description": "Propose a whole-body edit to an existing note. The body replaces the note's content; frontmatter comes from the target. Supply head_op_id (from read_note) for conflict detection.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

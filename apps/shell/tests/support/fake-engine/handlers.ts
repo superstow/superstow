@@ -59,7 +59,6 @@ function requireUnlocked(): void {
 function noteWire(note: FakeNote) {
   return {
     note_id: note.note_id,
-    type: note.type,
     path: note.path,
     frontmatter: note.frontmatter,
     structure: note.structure,
@@ -110,7 +109,6 @@ function proposalWire(proposal: FakeProposal): import("@/lib/api/types").Proposa
     resolved_at: proposal.resolved_at,
     resolution_reason_ciphertext: proposal.resolution_reason_ciphertext,
     auto_accepted: proposal.auto_accepted,
-    ...(proposal.type !== undefined ? { type: proposal.type } : {}),
     ...(proposal.path ? { path: proposal.path } : {}),
     ...(proposal.frontmatter !== undefined ? { frontmatter: proposal.frontmatter } : {}),
     ...(proposal.hints !== undefined ? { hints: proposal.hints } : {}),
@@ -273,7 +271,6 @@ const noteHandlers = {
   create_note(args: Args) {
     requireUnlocked();
     const input = (args.input ?? {}) as {
-      type?: string;
       body?: string | null;
       path?: string | null;
       frontmatter?: Record<string, unknown> | null;
@@ -285,7 +282,6 @@ const noteHandlers = {
     const now = nowIso();
     const note: FakeNote = {
       note_id: noteId,
-      type: input.type ?? "capture",
       path: input.path ?? `notes/${noteId}`,
       frontmatter: input.frontmatter ?? {},
       structure: null,
@@ -337,7 +333,6 @@ const noteHandlers = {
     if (note.deleted_at !== null) notFound("note is deleted");
     const input = (args.input ?? {}) as {
       path?: string | null;
-      type?: string;
       frontmatter?: Record<string, unknown>;
       structure?: unknown;
     };
@@ -350,7 +345,6 @@ const noteHandlers = {
       // carry it. Left behind, a withheld note would be silently re-exposed.
       moveFileRule(from, input.path ?? null);
     }
-    if (input.type !== undefined) note.type = input.type;
     if (input.frontmatter !== undefined) note.frontmatter = input.frontmatter;
     if (input.structure !== undefined) note.structure = input.structure;
     note.updated_at = nowIso();
@@ -441,7 +435,6 @@ const proposalHandlers = {
     const input = (args.input ?? {}) as {
       body?: string;
       frontmatter?: Record<string, unknown>;
-      noteType?: string;
       path?: string;
     };
     const body = String(input.body ?? proposal.body);
@@ -479,10 +472,6 @@ const proposalHandlers = {
       const now = nowIso();
       const note: FakeNote = {
         note_id: noteId,
-        // The reviewer's type wins over the proposal's: a proposal can arrive
-        // with a type no schema knows, and repairing it in the rail has to
-        // reach the committed note. The real engine resolves it the same way.
-        type: input.noteType?.trim() || proposal.type || "capture",
         path: proposedPath ? proposedPath : `notes/${slug}`,
         frontmatter: { ...(proposal.frontmatter ?? {}), ...(reviewerFm ?? {}) },
         structure: null,

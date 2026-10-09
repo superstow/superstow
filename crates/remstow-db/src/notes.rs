@@ -8,14 +8,11 @@ use sqlx::{Executor, FromRow};
 
 use crate::error::DbError;
 use crate::pool::DbPool;
-use crate::types::NoteType;
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct NoteRow {
     pub note_id: String,
     pub account_id: String,
-    #[sqlx(rename = "type")]
-    pub note_type: NoteType,
     pub path: Option<String>,
     /// JSON `Frontmatter` map.
     pub frontmatter: String,
@@ -41,14 +38,13 @@ pub async fn insert(
 ) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO notes \
-         (note_id, account_id, type, path, frontmatter, structure, \
+         (note_id, account_id, path, frontmatter, structure, \
           created_at, updated_at, deleted_at, \
           origin_pairing_id, origin_model, origin_prompt_hint, origin_session_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.note_id)
     .bind(&row.account_id)
-    .bind(row.note_type.as_str())
     .bind(&row.path)
     .bind(&row.frontmatter)
     .bind(&row.structure)
@@ -97,9 +93,7 @@ pub async fn list_for_account(
 }
 
 /// The built-in single-valued ref fields (frontmatter keys whose value is a note
-/// id). Mirrors the `ref` fields in schemas.ts / schema_validate.rs that aren't
-/// list-valued. `related` is handled separately (it is a list). Custom user types
-/// can't yet declare a ref, so this fixed set is exhaustive.
+/// id). `related` is handled separately (it is a list).
 const SCALAR_REF_KEYS: [&str; 3] = ["project", "parent", "supersedes"];
 
 /// Composed, AND-ed filters for [`list_filtered`]. Every field defaults to "no
@@ -109,8 +103,6 @@ const SCALAR_REF_KEYS: [&str; 3] = ["project", "parent", "supersedes"];
 pub struct NoteFilter<'a> {
     /// Include soft-deleted notes (default false).
     pub include_deleted: bool,
-    /// Exact match on the `type` column.
-    pub note_type: Option<&'a str>,
     /// Exact match on the routing-visible `frontmatter.project` value.
     pub project: Option<&'a str>,
     /// Note path equals the prefix or sits under it as `prefix/...`.
@@ -142,9 +134,6 @@ pub async fn list_filtered(
     let mut sql = String::from("SELECT * FROM notes WHERE account_id = ?");
     if !f.include_deleted {
         sql.push_str(" AND deleted_at IS NULL");
-    }
-    if f.note_type.is_some() {
-        sql.push_str(" AND type = ?");
     }
     if f.project.is_some() {
         // Guard json_extract with json_valid so one malformed-frontmatter row
@@ -203,9 +192,6 @@ pub async fn list_filtered(
 
     // Binds must follow clause order exactly.
     let mut q = sqlx::query_as::<_, NoteRow>(&sql).bind(account_id);
-    if let Some(t) = f.note_type {
-        q = q.bind(t.to_string());
-    }
     if let Some(p) = f.project {
         q = q.bind(p.to_string());
     }
@@ -407,7 +393,6 @@ pub async fn purge_expired(
 /// the server to return 409.
 #[derive(Debug, Default, Clone)]
 pub struct MetadataPatch<'a> {
-    pub note_type: Option<NoteType>,
     /// Outer `Some` = "change this field"; inner `Option` = the new
     /// value (which may be `None` to set the column NULL).
     pub path: Option<Option<&'a str>>,
@@ -426,9 +411,6 @@ pub async fn update_metadata(
     // Build the SET clause dynamically. We still use bound parameters, so
     // there's no injection vector — only the column-name fragment varies.
     let mut sets: Vec<&'static str> = Vec::with_capacity(5);
-    if patch.note_type.is_some() {
-        sets.push("type = ?");
-    }
     if patch.path.is_some() {
         sets.push("path = ?");
     }
@@ -446,9 +428,6 @@ pub async fn update_metadata(
     );
 
     let mut query = sqlx::query(&sql);
-    if let Some(t) = &patch.note_type {
-        query = query.bind(t.as_str());
-    }
     if let Some(p) = patch.path {
         query = query.bind(p);
     }
@@ -481,9 +460,6 @@ pub async fn force_update_metadata(
     patch: &MetadataPatch<'_>,
 ) -> Result<bool, DbError> {
     let mut sets: Vec<&'static str> = Vec::with_capacity(5);
-    if patch.note_type.is_some() {
-        sets.push("type = ?");
-    }
     if patch.path.is_some() {
         sets.push("path = ?");
     }
@@ -501,9 +477,6 @@ pub async fn force_update_metadata(
     );
 
     let mut query = sqlx::query(&sql);
-    if let Some(t) = &patch.note_type {
-        query = query.bind(t.as_str());
-    }
     if let Some(p) = patch.path {
         query = query.bind(p);
     }
@@ -542,17 +515,10 @@ pub async fn touch_updated_at(
 /// that partial words ("auth" matches "authentication"). Returns at most
 /// `limit` live (non-deleted) notes owned by `account_id`, ordered by
 /// FTS5 rank (best match first).
-/// Full-text search over routing-visible fields, optionally constrained to one
-/// note type.
-///
-/// `note_type` is part of the query rather than a post-filter: `limit` has to
-/// bound the rows the caller actually wants, or a filtered search silently
-/// returns fewer than asked for whenever other types outrank the matches.
 pub async fn search(
     pool: &DbPool,
     account_id: &str,
     query: &str,
-    note_type: Option<&str>,
     limit: i64,
 ) -> Result<Vec<NoteRow>, DbError> {
     let trimmed = query.trim();
@@ -562,7 +528,6 @@ pub async fn search(
     let fts_query = fts_prefix_query(trimmed);
     // CTE captures the ranked FTS results first; the outer query applies
     // the ownership + deletion gate so the FTS index never leaks cross-account.
-    // The type predicate is NULL-guarded so one statement serves both shapes.
     let rows = sqlx::query_as::<_, NoteRow>(
         "WITH fts AS (
              SELECT note_id, rank
@@ -574,13 +539,11 @@ pub async fn search(
          JOIN fts f ON n.note_id = f.note_id
          WHERE n.account_id = ?
            AND n.deleted_at IS NULL
-           AND (?3 IS NULL OR n.type = ?3)
          ORDER BY f.rank
-         LIMIT ?4",
+         LIMIT ?",
     )
     .bind(&fts_query)
     .bind(account_id)
-    .bind(note_type)
     .bind(limit)
     .fetch_all(pool)
     .await?;
@@ -628,7 +591,6 @@ pub(crate) mod tests {
         NoteRow {
             note_id: note_id.into(),
             account_id: account_id.into(),
-            note_type: NoteType::capture(),
             path: Some("captures/2026-05-23".into()),
             frontmatter: r#"{"captured_at":"2026-05-23"}"#.into(),
             structure: None,
@@ -737,31 +699,23 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn list_filtered_by_type_status_and_tags() {
+    async fn list_filtered_by_status_and_tags() {
         let pool = pool_with_account("ACRN-CMP").await;
-        let mk = |id: &str, ty: &str, fm: &str| {
+        let mk = |id: &str, fm: &str| {
             let mut n = note_sample(id, "ACRN-CMP");
-            n.note_type = crate::types::NoteType(ty.into());
             n.frontmatter = fm.to_string();
             n
         };
         insert(
             &pool,
-            &mk(
-                "d1",
-                "decision",
-                r#"{"status":"accepted","tags":["mcp","api"]}"#,
-            ),
+            &mk("d1", r#"{"status":"accepted","tags":["mcp","api"]}"#),
         )
         .await
         .unwrap();
-        insert(
-            &pool,
-            &mk("d2", "decision", r#"{"status":"proposed","tags":["mcp"]}"#),
-        )
-        .await
-        .unwrap();
-        insert(&pool, &mk("c1", "capture", r#"{"tags":["api"]}"#))
+        insert(&pool, &mk("d2", r#"{"status":"proposed","tags":["mcp"]}"#))
+            .await
+            .unwrap();
+        insert(&pool, &mk("c1", r#"{"tags":["api"]}"#))
             .await
             .unwrap();
 
@@ -770,19 +724,6 @@ pub(crate) mod tests {
             v.sort();
             v
         };
-
-        // By type.
-        let decisions = list_filtered(
-            &pool,
-            "ACRN-CMP",
-            &NoteFilter {
-                note_type: Some("decision"),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(ids(&decisions), vec!["d1", "d2"]);
 
         // By status.
         let accepted = list_filtered(
@@ -811,13 +752,12 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(ids(&tagged), vec!["c1", "d1"]);
 
-        // Composed: decision AND accepted AND tagged mcp → only d1.
+        // Composed: accepted AND tagged mcp → only d1.
         let mcp_tag = vec!["mcp".to_string()];
         let composed = list_filtered(
             &pool,
             "ACRN-CMP",
             &NoteFilter {
-                note_type: Some("decision"),
                 status: Some("accepted"),
                 tags: &mcp_tag,
                 ..Default::default()
@@ -838,7 +778,6 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(got.note_id, "note_aaa");
-        assert_eq!(got.note_type, NoteType::capture());
     }
 
     #[tokio::test]
@@ -1072,7 +1011,6 @@ pub(crate) mod tests {
             "2026-05-23T00:00:00Z",
             "2026-05-23T05:00:00Z",
             &MetadataPatch {
-                note_type: Some(NoteType::decision()),
                 path: Some(Some("decisions/foo")),
                 frontmatter: Some(r#"{"status":"accepted"}"#),
                 structure: None,
@@ -1086,7 +1024,6 @@ pub(crate) mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(got.note_type, NoteType::decision());
         assert_eq!(got.path.as_deref(), Some("decisions/foo"));
         assert_eq!(got.frontmatter, r#"{"status":"accepted"}"#);
     }
@@ -1105,19 +1042,19 @@ pub(crate) mod tests {
             "2099-01-01T00:00:00Z", // wrong expected timestamp
             "2026-05-23T05:00:00Z",
             &MetadataPatch {
-                note_type: Some(NoteType::project()),
+                frontmatter: Some(r#"{"status":"stale"}"#),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
         assert!(!applied);
-        // Note still has original type.
+        // Note still has its original frontmatter.
         let got = get_by_id(&pool, "note_s", "ACRN-STAL")
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(got.note_type, NoteType::capture());
+        assert_eq!(got.frontmatter, r#"{"captured_at":"2026-05-23"}"#);
     }
 
     #[tokio::test]

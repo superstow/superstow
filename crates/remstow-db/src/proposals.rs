@@ -23,9 +23,6 @@ pub struct ProposalRow {
     /// (committed server-side without review) rather than accepted by the
     /// user. Drives the History badge and the per-pairing auto-accept budget.
     pub auto_accepted: bool,
-    /// The agent's intended note type, for new-note proposals (an edit's type
-    /// comes from its target note). `None` = not supplied / edit. Plaintext.
-    pub note_type: Option<String>,
     /// The agent's proposed frontmatter as a JSON object string. `None` = none
     /// supplied. Plaintext (routing-visible, same posture as notes.frontmatter).
     pub frontmatter_json: Option<String>,
@@ -34,12 +31,6 @@ pub struct ProposalRow {
     /// Plaintext, same posture as `notes.path`: it is what the review surface
     /// shows and what accept files the note under.
     pub path: Option<String>,
-    /// Server-computed schema verdict: `clean` | `soft` | `hard`. `None` when
-    /// the proposal wasn't validated (e.g. an edit, whose type is the target's).
-    pub schema_status: Option<String>,
-    /// JSON-encoded list of schema issues that produced `schema_status`. `None`
-    /// when not validated.
-    pub issues_json: Option<String>,
     /// Agent provenance (plaintext, optional): the model that produced the
     /// proposal, a one-line `prompt_hint` of why, and a short human `summary`
     /// for the queue card. Surfaced in History; not vault content.
@@ -109,10 +100,10 @@ pub async fn insert(
         "INSERT INTO proposals \
          (proposal_id, account_id, target_note_id, pairing_id, body_ciphertext, \
           nonce, associated_data, status, resolution_reason_ciphertext, \
-          created_at, resolved_at, auto_accepted, note_type, frontmatter_json, \
-          schema_status, issues_json, model, prompt_hint, summary, session_id, \
+          created_at, resolved_at, auto_accepted, frontmatter_json, \
+          model, prompt_hint, summary, session_id, \
           base_snapshot_id, sealed_under, path) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.proposal_id)
     .bind(&row.account_id)
@@ -126,10 +117,7 @@ pub async fn insert(
     .bind(&row.created_at)
     .bind(&row.resolved_at)
     .bind(row.auto_accepted)
-    .bind(&row.note_type)
     .bind(&row.frontmatter_json)
-    .bind(&row.schema_status)
-    .bind(&row.issues_json)
     .bind(&row.model)
     .bind(&row.prompt_hint)
     .bind(&row.summary)
@@ -270,10 +258,7 @@ mod tests {
             resolved_at: None,
             hints_json: None,
             auto_accepted: false,
-            note_type: None,
             frontmatter_json: None,
-            schema_status: None,
-            issues_json: None,
             model: None,
             prompt_hint: None,
             summary: None,
@@ -341,27 +326,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn round_trips_note_type_and_frontmatter() {
+    async fn round_trips_frontmatter() {
         let pool = setup_with_pairing().await;
         let mut row = proposal_sample("prop_fm", "ACRN-PROP", "pair_p", ProposalStatus::Pending);
-        row.note_type = Some("decision".into());
         row.frontmatter_json = Some(r#"{"status":"proposed"}"#.into());
-        row.schema_status = Some("hard".into());
-        row.issues_json = Some(r#"[{"key":"date","kind":"missing_required"}]"#.into());
         insert(&pool, &row).await.unwrap();
         let got = get_by_id(&pool, "prop_fm", "ACRN-PROP")
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(got.note_type.as_deref(), Some("decision"));
         assert_eq!(
             got.frontmatter_json.as_deref(),
             Some(r#"{"status":"proposed"}"#)
-        );
-        assert_eq!(got.schema_status.as_deref(), Some("hard"));
-        assert_eq!(
-            got.issues_json.as_deref(),
-            Some(r#"[{"key":"date","kind":"missing_required"}]"#)
         );
     }
 

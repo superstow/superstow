@@ -97,7 +97,6 @@ impl Engine {
         let note_row = NoteRow {
             note_id: note_id.clone(),
             account_id: account_id.to_string(),
-            note_type: input.note_type.clone(),
             path: None,
             frontmatter: "{}".to_string(),
             structure: None,
@@ -269,7 +268,6 @@ impl Engine {
             .map(|opt| opt.as_ref().map(|v| v.to_string()));
 
         let patch = MetadataPatch {
-            note_type: input.note_type.clone(),
             path: input.path.as_ref().map(|opt| opt.as_deref()),
             frontmatter: frontmatter_json.as_deref(),
             structure: structure_json.as_ref().map(|opt| opt.as_deref()),
@@ -369,7 +367,6 @@ impl Engine {
     ) -> EngineResult<Vec<NoteRow>> {
         let filter = NoteFilter {
             include_deleted: query.include_deleted,
-            note_type: query.note_type.as_deref(),
             project: query.project.as_deref(),
             path_prefix: query.path_prefix.as_deref(),
             status: query.status.as_deref(),
@@ -404,10 +401,9 @@ impl Engine {
         &self,
         account_id: &str,
         query: &str,
-        note_type: Option<&str>,
         limit: i64,
     ) -> EngineResult<Vec<NoteRow>> {
-        Ok(notes::search(&self.db, account_id, query, note_type, limit).await?)
+        Ok(notes::search(&self.db, account_id, query, limit).await?)
     }
 
     /// The head snapshot for a note, or `None` if it has none (or the note
@@ -553,7 +549,7 @@ mod tests {
     use remstow_db::{
         accounts::{self, AccountRow},
         pool::test_pool,
-        AccountStatus, NoteType,
+        AccountStatus,
     };
 
     const ACCOUNT: &str = "ACRN-RELATED-TEST-0001";
@@ -584,7 +580,6 @@ mod tests {
             &NoteRow {
                 note_id: id.into(),
                 account_id: ACCOUNT.into(),
-                note_type: NoteType::capture(),
                 path: Some("captures/x".into()),
                 frontmatter: frontmatter.into(),
                 structure: None,

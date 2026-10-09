@@ -50,4 +50,4 @@ pub mod types;
 
 pub use error::DbError;
 pub use pool::{begin, connect, ping, run_migrations, DbPool};
-pub use types::{AccountStatus, NoteType, ProposalStatus};
+pub use types::{AccountStatus, ProposalStatus};

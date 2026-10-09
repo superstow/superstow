@@ -17,10 +17,7 @@ async function roundTrip(
 ): Promise<Array<{ path: string; text: string }>> {
   const plan = buildImportPlan(files);
   // The store mints the ids, as a real one does.
-  const stored = new Map<
-    string,
-    { type: string; body: string; path: string; frontmatter: Frontmatter }
-  >();
+  const stored = new Map<string, { body: string; path: string; frontmatter: Frontmatter }>();
   let n = 0;
   await applyImport(plan, {
     createNote: async (input) => {
@@ -38,7 +35,6 @@ async function roundTrip(
   const notes: ExportNote[] = [...stored].map(([id, s]) => ({
     id,
     path: s.path,
-    type: s.type,
     frontmatter: s.frontmatter,
     body: s.body,
   }));

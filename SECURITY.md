@@ -12,7 +12,7 @@ remstow is pre-1.0 and follows a rolling-latest support window. Older builds are
 
 remstow is a web app. Note text is encrypted in your browser before it is uploaded, under a key the server never holds: the server stores that key only wrapped under one derived from your passphrase, and it stores a hash of your login hash rather than the value your browser sends. A copy of the server's database therefore does not let anyone read note text or sign in without guessing your passphrase; the database holds what is needed to test a guess offline, and Argon2id makes each guess slow, so a long passphrase matters.
 
-What the server can read today includes note paths (and so titles and folder names), frontmatter and note types (sealing these is the next piece of work), sharing settings, proposal metadata, note ids, sizes and timestamps, your key-derivation parameters, and account and session records, including each session's browser user agent.
+What the server can read today includes note paths (and so titles and folder names), frontmatter (sealing these is the next piece of work), sharing settings, proposal metadata, note ids, sizes and timestamps, your key-derivation parameters, and account and session records, including each session's browser user agent.
 
 A web app runs whatever code its server sends, so a compromised or compelled operator could ship code that leaks keys. Open source and reproducible builds are the mitigation; it is the same trade-off every end-to-end encrypted web app makes.
 

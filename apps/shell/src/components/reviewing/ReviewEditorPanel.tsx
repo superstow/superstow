@@ -16,14 +16,10 @@ import { Card } from "@/components/primitives/Card";
 import type { Frontmatter } from "@/lib/api/types";
 import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
-import { applyNormalise } from "@/lib/notes/frontmatter-normalise";
-import { validateNote } from "@/lib/notes/frontmatter-validate";
-import { createTypeRegistry } from "@/lib/notes/registry";
 import { ApiErrorResponse, transport } from "@/lib/transport";
-import { type DecryptedProposal, projectProposals, schemaForProposal } from "./proposal-data";
+import { type DecryptedProposal, projectProposals } from "./proposal-data";
 import { ReviewEditor } from "./ReviewEditor";
 import { ReviewFrontmatterRail } from "./ReviewFrontmatterRail";
-import { SchemaIssuesChip } from "./SchemaIssuesChip";
 import { SuggestionView } from "./SuggestionView";
 
 const SAVE_DEBOUNCE_MS = 1000;
@@ -44,10 +40,6 @@ type Loaded = {
   /** Seed frontmatter: the working copy's if a draft exists, else the
    *  proposal's proposed frontmatter, else empty. */
   readonly initialFrontmatter: Frontmatter;
-  /** True when a durable draft seeded the frontmatter — its values may differ
-   *  from the proposal's, so the schema is recomputed client-side, not trusted
-   *  from the (stale) server verdict. */
-  readonly draftLoaded: boolean;
   /** The body the suggestion-mark diff is computed against: the target note's
    *  current body. Null = no diff available. */
   readonly targetBody: string | null;
@@ -87,7 +79,6 @@ async function loadForReview(proposalId: string): Promise<LoadState> {
   const wcKey = proposalId;
   const wc = await transport.drafts.load(wcKey);
   const initialFrontmatter = (wc?.frontmatter ?? item.proposal.frontmatter ?? {}) as Frontmatter;
-  const draftLoaded = wc !== null;
   const position = {
     index,
     total: items.length,
@@ -101,7 +92,6 @@ async function loadForReview(proposalId: string): Promise<LoadState> {
     wcKey,
     initialBody: wc?.body ?? item.body,
     initialFrontmatter,
-    draftLoaded,
     targetBody: await loadSnapshot(item.proposal.target_note_id).then((s) => s?.body ?? null),
     ...position,
   };
@@ -202,58 +192,21 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // diffs it against the target body, so it's a signal (reactive).
   const [body, setBody] = createSignal(props.loaded.initialBody);
   // Frontmatter under review — seeded from the working copy / proposal, persisted
-  // alongside the body, and materialised on accept. Mutated by Auto-normalise
-  // and the Edit rail; every change re-validates (the schema memo) and persists.
+  // alongside the body, and materialised on accept. Changed in the Edit rail.
   const [frontmatter, setFrontmatter] = createSignal<Frontmatter>(props.loaded.initialFrontmatter);
-  // True once the reviewer has changed the frontmatter, after which the schema
-  // is recomputed client-side; before that the authoritative wire verdict shows.
-  const [frontmatterEdited, setFrontmatterEdited] = createSignal(props.loaded.draftLoaded);
-  // The type under review. Seeded from the proposal and editable, because a
-  // proposal can arrive with a type no schema knows, and that is a hard violation whose only repair is
-  // to change the type. Leaving it read-only left the reviewer with
-  // accept-anyway or discard, which is not a remediation path.
-  const [noteType, setNoteType] = createSignal<string | null>(
-    props.loaded.item.proposal.type ?? null,
-  );
   // Where the note would land. Seeded from the proposal and editable: a
   // correct note in the wrong folder is still wrong, and the only moves were
   // accept-where-it-landed or reject and ask the agent again.
   const [notePath, setNotePath] = createSignal<string>(props.loaded.item.proposal.path ?? "");
-  // Set once the user has acknowledged unresolved hard schema issues, so a
-  // second Accept click goes through. Reset whenever the frontmatter changes.
-  const [confirmHard, setConfirmHard] = createSignal(false);
-  /** A hard violation is outstanding and not yet acknowledged. */
-  const blockedByHard = () => schema()?.schema_status === "hard" && !confirmHard();
-
-  // Only new-note proposals carry a type (an edit's type lives on the target
-  // note), so only they have frontmatter to edit. Registering with the shell
-  // shows the right peel spine + enables the Mod+Shift+\ shortcut, exactly like
-  // the note surface.
-  const hasSchema = () => props.loaded.item.proposal.type !== null;
+  // Only a new-note proposal has frontmatter of its own to edit (an edit's
+  // frontmatter lives on the target note). Registering with the shell shows the
+  // right peel spine + enables the Mod+Shift+\ shortcut, exactly like the note
+  // surface.
+  const isNewNote = props.loaded.item.proposal.target_note_id === null;
   onMount(() => {
-    if (hasSchema()) ui?.setHasFrontmatter(true);
+    if (isNewNote) ui?.setHasFrontmatter(true);
   });
   onCleanup(() => ui?.setHasFrontmatter(false));
-
-  // Live schema status of the proposed type + (possibly edited) frontmatter.
-  // New-note proposals only — an edit's type lives on the target note. Recomputes
-  // as the frontmatter signal changes (Auto-normalise/Edit) and as the registry loads.
-  const registry = createTypeRegistry();
-  const schema = createMemo(() => {
-    const proposal = props.loaded.item.proposal;
-    const resolver = { schemaFor: registry.schemaFor, refTargets: registry.refTargets };
-    // Once edited, recompute client-side over the live frontmatter; until then
-    // defer to schemaForProposal (prefers the validated server verdict).
-    const live = noteType();
-    // Retyping is an edit like any other: once the reviewer has touched either
-    // the type or the frontmatter, the verdict is recomputed here rather than
-    // left showing the server's, which was about the proposal as sent.
-    return frontmatterEdited() || live !== proposal.type
-      ? live
-        ? validateNote(live, frontmatter(), resolver)
-        : undefined
-      : schemaForProposal(proposal, resolver);
-  });
 
   // Suggestion-mark diff is only available for edit proposals (a new note has
   // nothing to diff against). Changes view is the default for edits so the user
@@ -282,7 +235,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   let resolving = false;
 
   // Persist reads the live body + frontmatter signals so any edit path (body
-  // typing, Auto-normalise, frontmatter edits) shares one debounced writer.
+  // typing, frontmatter edits) shares one debounced writer.
   function persist(): void {
     if (resolving) return;
     saveChain = saveChain
@@ -316,32 +269,10 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     scheduleSave();
   }
 
-  // Apply every unambiguous auto-fix the validator offers (clear out-of-enum /
-  // empty optionals, shelve unknown fields). The schema memo re-runs off the
-  // new frontmatter, so the chip + rail update immediately.
-  function onAutoNormalise(): void {
-    const current = schema();
-    if (!current) return;
-    setFrontmatter((f) => applyNormalise(f, current.issues));
-    setFrontmatterEdited(true);
-    setConfirmHard(false);
-    setError(null);
-    scheduleSave();
-  }
-
   function onFrontmatterChange(next: Frontmatter): void {
     setFrontmatter(next);
-    setFrontmatterEdited(true);
-    setConfirmHard(false);
     setError(null);
     scheduleSave();
-  }
-
-  /** The rail reports type and frontmatter together: retyping folds fields the
-   *  new schema does not declare, so the two always move as one. */
-  function onReviewMetaChange(next: { type: string; frontmatter: Frontmatter }): void {
-    setNoteType(next.type);
-    onFrontmatterChange(next.frontmatter);
   }
 
   onCleanup(() => {
@@ -388,33 +319,25 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       props.onUnauthorized?.();
       return;
     }
-    // Soft-block: an unresolved HARD schema issue takes one extra confirm. Soft
-    // issues never block. Fixing the frontmatter (edit / auto-normalise) resets
-    // the acknowledgement. Uses the same schema() the surface shows — the server
-    // verdict until edited, the live client recompute afterwards.
-    if (schema()?.schema_status === "hard" && !confirmHard()) {
-      setConfirmHard(true);
-      setError(
-        "This note has unresolved schema issues. Fix them above, or click Accept again to accept as-is.",
-      );
-      return;
-    }
     const action = async () => {
       // Materialise the edited body + frontmatter (the rail's live state,
       // seeded from the proposal's and edited by the reviewer).
-      await transport.proposals.accept(props.loaded.item, {
-        frontmatter: frontmatter(),
-        // Sent only when the reviewer actually retyped, so an untouched
-        // accept still commits exactly what the proposal said.
-        ...(noteType() && noteType() !== props.loaded.item.proposal.type
-          ? { type: noteType() as string }
-          : {}),
-        // Sent only when the reviewer actually retargeted, so an untouched
-        // accept still files it exactly where the proposal said.
-        ...(notePath().trim() !== (props.loaded.item.proposal.path ?? "")
-          ? { path: notePath().trim() }
-          : {}),
-      });
+      // Frontmatter and path are a new note's alone. An edit shows no rail,
+      // so sending the proposal's frontmatter would overwrite the target's
+      // with something the reviewer never saw (an empty map on most edits).
+      await transport.proposals.accept(
+        props.loaded.item,
+        isNewNote
+          ? {
+              frontmatter: frontmatter(),
+              // Sent only when the reviewer actually retargeted, so an
+              // untouched accept still files it exactly where the proposal said.
+              ...(notePath().trim() !== (props.loaded.item.proposal.path ?? "")
+                ? { path: notePath().trim() }
+                : {}),
+            }
+          : {},
+      );
     };
     void resolveWith(action).catch((err) => {
       setError(
@@ -478,7 +401,6 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             </button>
           </span>
         </span>
-        <SchemaIssuesChip schema={schema()} />
         <span class="flex-1" />
         <Show when={canDiff}>
           <div class="inline-flex border border-hairline-2 rounded-md p-0.5">
@@ -500,59 +422,30 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
             </button>
           </div>
         </Show>
-        <Show when={schema()}>
-          {(s) => (
-            <>
-              <Show when={s().issues.some((i) => i.normalise)}>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={busy()}
-                  onClick={onAutoNormalise}
-                  data-testid="auto-normalise"
-                >
-                  Auto-normalise
-                </Button>
-              </Show>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={busy()}
-                aria-pressed={ui?.infoOpen()}
-                onClick={() => ui?.toggleInfo()}
-                data-testid="edit-frontmatter"
-              >
-                Edit
-              </Button>
-            </>
-          )}
+        <Show when={isNewNote}>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy()}
+            aria-pressed={ui?.infoOpen()}
+            onClick={() => ui?.toggleInfo()}
+            data-testid="edit-frontmatter"
+          >
+            Edit
+          </Button>
         </Show>
         <Button variant="ghost" size="sm" disabled={busy()} onClick={() => void onDiscard()}>
           Discard
         </Button>
-        {/* A hard violation soft-blocks: accept stays reachable, because the
-            reviewer is the authority, but it must not LOOK like an ordinary
-            accept. Before this, a hard-flagged proposal showed a primary
-            "Accept" indistinguishable from a clean one, and the block only
-            appeared after clicking it. */}
         <Button
-          variant={blockedByHard() ? "secondary" : "primary"}
+          variant="primary"
           size="sm"
           disabled={busy()}
           onClick={() => void onAccept()}
-          title={
-            blockedByHard()
-              ? "This note has unresolved schema issues. Fix them in the rail, or accept as-is."
-              : undefined
-          }
-          data-blocked={blockedByHard() ? "hard" : undefined}
           data-testid="review-accept"
         >
-          <span
-            aria-hidden="true"
-            class={`icon-sm mr-1.5 ${blockedByHard() ? "i-iconoir-warning-triangle" : "i-iconoir-check"}`}
-          />
-          {confirmHard() ? "Accept anyway" : "Accept"}
+          <span aria-hidden="true" class="icon-sm mr-1.5 i-iconoir-check" />
+          Accept
         </Button>
       </div>
 
@@ -571,27 +464,17 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       <Show when={ui?.rightDrawerMount()}>
         {(mount) => (
           <Portal mount={mount()}>
-            <Show when={ui?.infoOpen() && hasSchema() && noteType()}>
-              {(type) => (
-                <ReviewFrontmatterRail
-                  type={type()}
-                  frontmatter={frontmatter()}
-                  path={notePath() === "" ? null : notePath()}
-                  issues={schema()?.issues ?? []}
-                  onChange={onReviewMetaChange}
-                  /* Only a new note has a destination of its own; an edit
-                     lands wherever its target already lives. */
-                  onPathChange={
-                    props.loaded.item.proposal.target_note_id === null
-                      ? (next) => {
-                          setNotePath(next);
-                          scheduleSave();
-                        }
-                      : undefined
-                  }
-                  onClose={() => ui?.setInfoOpen(false)}
-                />
-              )}
+            <Show when={ui?.infoOpen() && isNewNote}>
+              <ReviewFrontmatterRail
+                frontmatter={frontmatter()}
+                path={notePath() === "" ? null : notePath()}
+                onChange={onFrontmatterChange}
+                onPathChange={(next) => {
+                  setNotePath(next);
+                  scheduleSave();
+                }}
+                onClose={() => ui?.setInfoOpen(false)}
+              />
             </Show>
           </Portal>
         )}

@@ -13,7 +13,7 @@ use remstow_core::{
     new_snapshot_id,
 };
 use remstow_db::proposals::ProposalRow;
-use remstow_db::{NoteType, ProposalStatus};
+use remstow_db::ProposalStatus;
 use remstow_engine::{
     Engine, InitialSnapshotInput, MaterializedSnapshotInput, NoteCreateInput,
     NoteMetadataPatchInput, OpInput, ProposalAcceptInput, ProposalStatusFilter,
@@ -29,8 +29,7 @@ use crate::keyholder::KeyHolder;
 /// decrypt N bodies it may never show).
 ///
 /// **Field names are the wire contract** — `crates/remstow-server/src/wire.rs`'s
-/// `Proposal`. snake_case, and `note_type` serialises as `type`, exactly as the
-/// server does; the frontend reads `proposal_id`/`target_note_id`/`auto_accepted`
+/// `Proposal`. snake_case, exactly as the server does; the frontend reads `proposal_id`/`target_note_id`/`auto_accepted`
 /// directly. A `rename_all = "camelCase"` here made every one of those
 /// `undefined`. The test below pins the key set.
 ///
@@ -49,8 +48,6 @@ pub struct ProposalWire {
     pub resolved_at: Option<String>,
     pub resolution_reason_ciphertext: Option<String>,
     pub auto_accepted: bool,
-    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
-    pub note_type: Option<String>,
     /// Where the agent proposed to file the note. The reviewer cannot decide
     /// whether to accept without seeing this, and could not change it: the
     /// only moves were accept-where-it-landed or reject and ask again.
@@ -58,10 +55,6 @@ pub struct ProposalWire {
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frontmatter: Option<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub schema_status: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub issues: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hints: Option<Vec<serde_json::Value>>,
 }
@@ -80,15 +73,9 @@ impl From<&ProposalRow> for ProposalWire {
             resolved_at: row.resolved_at.clone(),
             resolution_reason_ciphertext: row.resolution_reason_ciphertext.clone(),
             auto_accepted: row.auto_accepted,
-            note_type: row.note_type.clone(),
             path: row.path.clone(),
             frontmatter: row
                 .frontmatter_json
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok()),
-            schema_status: row.schema_status.clone(),
-            issues: row
-                .issues_json
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok()),
             hints: row
@@ -128,14 +115,6 @@ pub struct AcceptInput {
     /// nothing changes. Absent means "no opinion" — leave what is there.
     #[serde(default)]
     pub frontmatter: Option<serde_json::Value>,
-    /// The type as the reviewer left it. A proposal can arrive carrying a type
-    /// no schema knows, which is a hard violation whose only repair is to
-    /// change the type — so the repair has to reach the committed note, or the
-    /// reviewer fixes the rail and accept writes the broken type anyway.
-    /// Absent means "no opinion". Ignored for an edit, whose type belongs to
-    /// the target note and is not the proposal's to change.
-    #[serde(default)]
-    pub note_type: Option<String>,
     /// The destination as the reviewer left it. Absent means "no opinion", so
     /// the proposal's own path stands. Ignored for an edit, which lands
     /// wherever its target note already lives.
@@ -394,22 +373,9 @@ pub async fn accept_proposal(
                 .as_ref()
                 .and_then(|v| v.get("title").and_then(|t| t.as_str()).map(str::to_string))
         });
-    // The reviewer's type, else the proposal's. Resolved ONCE and used for both
-    // the file and the index: computing it twice is how the file's `type:` and
-    // the indexed type drift apart, and the next reconcile then has an opinion
-    // about which is right.
-    let resolved_type = input
-        .note_type
-        .clone()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .or_else(|| row.note_type.clone())
-        .unwrap_or_else(|| "capture".to_string());
-
     let (note_path, file_frontmatter) = crate::commands::notes::write_new_note_file(
         root,
         desired.as_deref(),
-        &resolved_type,
         &body,
         // Agent-created from the first byte, so it is stamped from the first
         // byte too.
@@ -417,13 +383,11 @@ pub async fn accept_proposal(
         frontmatter.as_ref(),
     )?;
 
-    let note_type = NoteType(resolved_type);
     engine
         .create_note(
             account_id,
             NoteCreateInput {
                 note_id: Some(note_id.clone()),
-                note_type,
                 initial_snapshot: InitialSnapshotInput {
                     snapshot_id: Some(snapshot_id),
                     payload: Some(body.clone()),
@@ -563,10 +527,7 @@ pub async fn seed_proposal(
                 resolved_at: None,
                 hints_json: None,
                 auto_accepted: false,
-                note_type: Some("capture".into()),
                 frontmatter_json: None,
-                schema_status: None,
-                issues_json: None,
                 model: Some("local-dev".into()),
                 prompt_hint: Some("seeded for local review testing".into()),
                 summary: None,
@@ -753,10 +714,7 @@ mod tests {
             resolved_at: None,
             hints_json: None,
             auto_accepted: false,
-            note_type: Some("capture".into()),
             frontmatter_json: frontmatter_json.map(|v| v.to_string()),
-            schema_status: None,
-            issues_json: None,
             model: None,
             prompt_hint: None,
             summary: None,
@@ -811,10 +769,7 @@ mod tests {
             resolved_at: None,
             hints_json: None,
             auto_accepted: false,
-            note_type: Some("capture".into()),
             frontmatter_json: None,
-            schema_status: None,
-            issues_json: None,
             model: None,
             prompt_hint: None,
             summary: None,
@@ -846,7 +801,6 @@ mod tests {
                 "resolved_at",
                 "status",
                 "target_note_id",
-                "type",
             ]
         );
 
@@ -937,7 +891,6 @@ mod tests {
                 path: None,
                 body: "the reviewed body".into(),
                 frontmatter: None,
-                note_type: None,
             },
         )
         .await
@@ -989,7 +942,6 @@ mod tests {
                 path: None,
                 body: "the reviewed body".into(),
                 frontmatter: None,
-                note_type: None,
             },
         )
         .await
@@ -1037,7 +989,6 @@ mod tests {
                 path: None,
                 body: "body".into(),
                 frontmatter: None,
-                note_type: None,
             },
         )
         .await
@@ -1082,7 +1033,6 @@ mod tests {
                 path: None,
                 body: "body".into(),
                 frontmatter: None,
-                note_type: None,
             },
         )
         .await;
@@ -1127,7 +1077,6 @@ mod tests {
                 path: None,
                 body: "body".into(),
                 frontmatter: None,
-                note_type: None,
             },
         )
         .await
@@ -1158,7 +1107,6 @@ mod tests {
                 path: None,
                 body: "what the human decided".into(),
                 frontmatter: None,
-                note_type: None,
             },
         )
         .await
@@ -1199,7 +1147,6 @@ mod tests {
                 path: None,
                 body: "the reviewed body".into(),
                 frontmatter: Some(serde_json::json!({"title": "human title", "tags": ["human"]})),
-                note_type: None,
             },
         )
         .await
@@ -1223,7 +1170,7 @@ mod tests {
         let indexed = serde_json::from_str::<serde_json::Value>(&row.frontmatter).unwrap();
         assert_eq!(indexed["title"], "human title");
         assert_eq!(indexed["tags"], serde_json::json!(["human"]));
-        assert_eq!(indexed["type"], "capture");
+        assert!(indexed.get("type").is_none(), "no type is invented");
         // The stamp rides along: agent-created notes are stamped from the
         // first byte, and the index mirrors the file that carries it.
         assert!(indexed.get("remstow-id").is_some());
@@ -1242,7 +1189,6 @@ mod tests {
             dir.path(),
             &account,
             crate::commands::notes::CreateNoteInput {
-                note_type: "capture".into(),
                 body: Some("the agent read this".into()),
                 path: None,
                 frontmatter: None,
@@ -1332,7 +1278,6 @@ mod tests {
             dir.path(),
             &account,
             crate::commands::notes::CreateNoteInput {
-                note_type: "capture".into(),
                 body: Some("before the edit".into()),
                 path: None,
                 frontmatter: Some(serde_json::json!({"source": "file-sync", "tags": ["old"]})),
@@ -1361,7 +1306,6 @@ mod tests {
                 path: None,
                 body: "after the edit".into(),
                 frontmatter: Some(serde_json::json!({"tags": ["reviewed"]})),
-                note_type: None,
             },
         )
         .await
@@ -1403,7 +1347,6 @@ mod tests {
             dir.path(),
             &account,
             crate::commands::notes::CreateNoteInput {
-                note_type: "capture".into(),
                 body: Some("before".into()),
                 path: None,
                 frontmatter: Some(serde_json::json!({"tags": ["keep-me"]})),
@@ -1432,7 +1375,6 @@ mod tests {
                 path: None,
                 body: "after".into(),
                 frontmatter: None,
-                note_type: None,
             },
         )
         .await

@@ -26,8 +26,6 @@ use crate::commands::CommandError;
 #[derive(Debug, Serialize)]
 pub struct NoteMetadata {
     pub note_id: String,
-    #[serde(rename = "type")]
-    pub note_type: String,
     pub path: Option<String>,
     pub frontmatter: serde_json::Value,
     /// Section structure, as the editor writes it back. Absent here meant the
@@ -45,7 +43,6 @@ impl From<&NoteRow> for NoteMetadata {
         // not make the explorer unusable.
         Self {
             note_id: row.note_id.clone(),
-            note_type: row.note_type.0.clone(),
             path: row.path.clone(),
             frontmatter: serde_json::from_str(&row.frontmatter)
                 .unwrap_or_else(|_| serde_json::json!({})),
@@ -73,8 +70,6 @@ pub struct UpdateMetadataInput {
     /// meant structure never persisted on desktop.
     #[serde(default)]
     pub structure: Option<serde_json::Value>,
-    #[serde(default, rename = "type")]
-    pub note_type: Option<String>,
 }
 
 /// Distinguishes "field absent" from "field explicitly null" — plain serde
@@ -140,7 +135,6 @@ pub async fn update_metadata(
             account_id,
             note_id,
             NoteMetadataPatchInput {
-                note_type: input.note_type.map(remstow_db::NoteType),
                 path: input.path,
                 frontmatter: input.frontmatter,
                 structure: input.structure.map(Some),
@@ -299,7 +293,6 @@ mod tests {
         let row = NoteRow {
             note_id: "n1".into(),
             account_id: "a".into(),
-            note_type: remstow_db::NoteType("capture".into()),
             path: Some("captures/x".into()),
             frontmatter: "{}".into(),
             structure: None,
@@ -328,7 +321,6 @@ mod tests {
                 "note_id",
                 "path",
                 "structure",
-                "type",
                 "updated_at",
             ]
         );
@@ -369,7 +361,6 @@ mod tests {
                 path: Some(Some(path.to_string())),
                 frontmatter: None,
                 structure: None,
-                note_type: None,
             },
         )
         .await
@@ -382,7 +373,6 @@ mod tests {
                 account,
                 remstow_engine::NoteCreateInput {
                     note_id: None,
-                    note_type: remstow_db::NoteType("capture".into()),
                     initial_snapshot: remstow_engine::InitialSnapshotInput {
                         snapshot_id: None,
                         payload: None,
@@ -412,7 +402,6 @@ mod tests {
                 path: Some(Some("captures/today".into())),
                 frontmatter: None,
                 structure: None,
-                note_type: None,
             },
         )
         .await
@@ -429,7 +418,6 @@ mod tests {
                 path: Some(None),
                 frontmatter: None,
                 structure: None,
-                note_type: None,
             },
         )
         .await
@@ -461,7 +449,6 @@ mod tests {
                         "paragraphs": []
                     }]
                 })),
-                note_type: None,
             },
         )
         .await

@@ -46,9 +46,7 @@ pub async fn search_everything(
         return Ok(vec![]);
     }
 
-    let metadata = engine
-        .search_notes(account_id, trimmed, None, limit)
-        .await?;
+    let metadata = engine.search_notes(account_id, trimmed, limit).await?;
     let mut results: Vec<NoteMetadata> = metadata.iter().map(NoteMetadata::from).collect();
 
     // A locked vault can still search metadata; it simply does not surface
@@ -121,7 +119,6 @@ mod tests {
             root,
             account,
             CreateNoteInput {
-                note_type: "note".into(),
                 path: Some(path.into()),
                 body: Some(body.into()),
                 frontmatter: None,
@@ -179,7 +176,7 @@ mod tests {
         .await;
 
         let metadata_only = engine
-            .search_notes(&account, "kingfisher", None, 20)
+            .search_notes(&account, "kingfisher", 20)
             .await
             .unwrap();
         assert!(

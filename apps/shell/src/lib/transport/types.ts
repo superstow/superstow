@@ -27,7 +27,6 @@ import type {
   KdfParams,
   McpPairing,
   NoteMetadata,
-  NoteType,
   Op,
   Proposal,
   RuleKind,
@@ -68,11 +67,7 @@ export interface DecryptedSnapshot {
 }
 
 export interface CreateNoteInput {
-  readonly type: NoteType;
-  /**
-   * Plaintext body, or `null` for a keyless empty placeholder (a fresh
-   * note-type definition, which holds no body).
-   */
+  /** Plaintext body, or `null` for a keyless empty placeholder. */
   readonly body: string | null;
   /*
    * No client-supplied id. The store mints it. An optional one existed for
@@ -80,7 +75,7 @@ export interface CreateNoteInput {
    * while the other silently dropped it, so callers holding one addressed a
    * note that existed on one side and not the other. Deleted, not fixed.
    */
-  /** The note type's default frontmatter, supplied on create. */
+  /** Frontmatter to start the note with, kept verbatim. */
   readonly frontmatter?: Frontmatter;
   readonly path?: string;
 }
@@ -141,10 +136,6 @@ export interface ProposalsGateway {
    *  omits it, so an agent's stale copy never regresses frontmatter the
    *  reviewer was not shown.
    *
-   *  `opts.type` carries a retype done in the review rail, for a proposal that
-   *  arrived with a type no schema knows. Omitted, the proposal's own type
-   *  stands. Ignored for an edit, whose type belongs to the target note.
-   *
    *  `opts.path` carries a retarget: the agent proposed a folder and the
    *  reviewer moved it before accepting. Omitted, the proposal's own path
    *  stands. Also ignored for an edit. */
@@ -152,7 +143,6 @@ export interface ProposalsGateway {
     item: DecryptedProposal,
     opts?: {
       frontmatter?: Record<string, unknown>;
-      type?: string;
       path?: string;
     },
   ): Promise<string>;
@@ -180,7 +170,7 @@ export interface Draft {
   readonly proposalId: string;
   /** Markdown body as edited by the user. */
   readonly body: string;
-  /** Typed frontmatter form values (shape depends on the note type). */
+  /** Frontmatter as the reviewer left it in the rail. */
   readonly frontmatter: Record<string, unknown>;
   /** Destination path (new-note proposals); null = unfiled / inherit. */
   readonly path: string | null;

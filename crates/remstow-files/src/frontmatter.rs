@@ -73,27 +73,18 @@ pub struct Frontmatter {
 }
 
 impl Frontmatter {
-    /// The frontmatter a brand new note starts with: its `type`, then whatever
-    /// the creator supplied.
+    /// The frontmatter a brand new note starts with: whatever the creator
+    /// supplied, verbatim and in order.
     ///
     /// One definition for every door a note comes in by -- the app's own
     /// create, a reviewed agent proposal, and an auto-accepted one. They used
     /// to disagree: auto-accept wrote no frontmatter at all, so an agent's
     /// `date` or `status` vanished in exactly the folders the user had marked
-    /// "don't make me review this", and the file carried no `type:` for the
-    /// next rescan to read back.
-    ///
-    /// `type` comes from the argument, never from `supplied`. The caller has
-    /// already resolved it, and letting a stray key override it is how the
-    /// file's `type:` and the indexed type drift apart.
-    pub fn for_new_note(note_type: &str, supplied: Option<&Value>) -> Self {
+    /// "don't make me review this".
+    pub fn for_new_note(supplied: Option<&Value>) -> Self {
         let mut fm = Self::default();
-        fm.set("type", Value::String(note_type.to_string()));
         if let Some(Value::Object(map)) = supplied {
             for (key, value) in map {
-                if key == "type" {
-                    continue;
-                }
                 fm.set(key, value.clone());
             }
         }
@@ -543,38 +534,29 @@ mod tests {
     use super::*;
 
     /// Every door a note comes in by builds its frontmatter here, so the rule
-    /// is pinned once: the resolved type leads, and a supplied `type` key can
-    /// never override it.
+    /// is pinned once: what was supplied is kept as given, `type` included.
     #[test]
-    fn a_new_note_leads_with_its_type_and_keeps_what_was_supplied() {
+    fn a_new_note_keeps_what_was_supplied_verbatim() {
         let supplied = serde_json::json!({
             "type": "capture",
             "status": "accepted",
             "date": "2026-01-01"
         });
-        let fm = Frontmatter::for_new_note("decision", Some(&supplied));
+        let fm = Frontmatter::for_new_note(Some(&supplied));
 
-        assert_eq!(fm.get("type"), Some(Value::String("decision".into())));
+        assert_eq!(fm.get("type"), Some(Value::String("capture".into())));
         assert_eq!(fm.get("status"), Some(Value::String("accepted".into())));
         assert_eq!(fm.get("date"), Some(Value::String("2026-01-01".into())));
-        let rendered = fm.render();
-        let first_entry = rendered.lines().find(|l| *l != "---");
-        assert_eq!(
-            first_entry,
-            Some("type: decision"),
-            "type is the first entry, as a person would write it:\n{rendered}"
-        );
     }
 
     #[test]
-    fn a_new_note_with_nothing_supplied_still_records_its_type() {
-        let fm = Frontmatter::for_new_note("capture", None);
-        assert_eq!(fm.get("type"), Some(Value::String("capture".into())));
+    fn a_new_note_with_nothing_supplied_has_no_frontmatter() {
+        let fm = Frontmatter::for_new_note(None);
+        assert!(fm.to_json().is_empty());
         let ignored = serde_json::json!("not an object");
-        let fm = Frontmatter::for_new_note("capture", Some(&ignored));
-        assert_eq!(
-            fm.to_json().len(),
-            1,
+        let fm = Frontmatter::for_new_note(Some(&ignored));
+        assert!(
+            fm.to_json().is_empty(),
             "a non-object is ignored, not coerced"
         );
     }

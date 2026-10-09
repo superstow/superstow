@@ -14,7 +14,6 @@ import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { install, store } from "../../../support/fake-engine";
-import { chooseOption } from "../../../support/select";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi, renderWithUi } from "../../../support/workspace-ui";
 
@@ -126,9 +125,9 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     // The draft seeds the working copy's frontmatter.
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
     await waitFor(() =>
-      expect((screen.getByTestId("field-source") as HTMLInputElement).value).toBe(
-        "https://example.test",
-      ),
+      expect(
+        (screen.getByTestId("review-frontmatter-yaml") as HTMLTextAreaElement).value,
+      ).toContain("https://example.test"),
     );
 
     const updateSpy = vi.spyOn(transport.notes, "updateMetadata");
@@ -141,8 +140,26 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     expect(updateSpy).not.toHaveBeenCalled();
     const notes = await transport.notes.list();
     const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
-    expect(created?.type).toBe("reference");
     expect(created?.frontmatter).toEqual({ source: "https://example.test" });
+  });
+});
+
+describe("ReviewEditorPanel — accepting an edit", () => {
+  /**
+   * An edit shows no frontmatter rail, so its accept must not carry any. On the
+   * web the accept replaces the target's frontmatter wholesale, and sending the
+   * proposal's (usually empty) map erased the note's tags and status unseen.
+   */
+  it("sends no frontmatter, leaving the target's untouched", async () => {
+    await unlockForTest();
+    const acceptSpy = vi.spyOn(transport.proposals, "accept");
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(acceptSpy).toHaveBeenCalled());
+    expect(acceptSpy.mock.calls[0]?.[1]).toEqual({});
   });
 });
 
@@ -277,116 +294,15 @@ describe("ReviewEditorPanel — resolve", () => {
   });
 });
 
-describe("ReviewEditorPanel — schema actions", () => {
-  it("Auto-normalise shelves a soft issue and clears the chip", async () => {
-    await unlockForTest();
-    // prop-002 is type reference; inject a draft with an unknown field (soft).
-    await transport.drafts.save({
-      proposalId: "prop-002",
-      body: "draft body",
-      frontmatter: { foo: "bar" },
-      path: null,
-      updatedAt: 1,
-    });
-    renderAt("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
-    expect(screen.getByTestId("schema-issues")).toHaveTextContent("schema issues (1)");
-
-    fireEvent.click(screen.getByTestId("auto-normalise"));
-
-    // The unknown field is shelved under _legacy → schema is clean → chip gone.
-    await waitFor(() => expect(screen.queryByTestId("schema-issues")).not.toBeInTheDocument());
-    expect(screen.queryByTestId("auto-normalise")).not.toBeInTheDocument();
-  });
-
-  it("Edit opens the frontmatter rail with the schema fields", async () => {
+describe("ReviewEditorPanel — frontmatter rail and destination", () => {
+  it("Edit opens the frontmatter rail as YAML", async () => {
     await unlockForTest();
     renderAtInShell("prop-002");
     await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
       timeout: 5000,
     });
-    // Clean reference proposal → no chip, but Edit is always available.
     fireEvent.click(screen.getByTestId("edit-frontmatter"));
-    // reference declares a `source` field; the rail renders its control.
-    await waitFor(() => expect(screen.getByTestId("field-source")).toBeInTheDocument());
-  });
-
-  /* ── remediation for a hard violation ──────────────────────────────────────
-   *
-   * A proposal can arrive carrying a type no schema knows. That is a hard
-   * violation whose ONLY repair is changing the type -- and an unknown type
-   * also means no schema fields, so the rail had nothing in it but a locked
-   * type box. Accept-anyway or discard were the only moves available.
-   *
-   * `blueprint` is nobody's type and cannot drift into being one.
-   */
-
-  it("offers the type as the repair when the proposal's type is unknown", async () => {
-    await unlockForTest();
-    const p = store.proposals.get("prop-002");
-    if (!p) throw new Error("seed proposal prop-002 is missing");
-    store.proposals.set("prop-002", { ...p, type: "blueprint" });
-
-    renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
-    fireEvent.click(screen.getByTestId("edit-frontmatter"));
-
-    // The type row is a control, not a locked box, and it carries the issue.
-    const trigger = (await screen.findByTestId("review-field-type")) as HTMLButtonElement;
-    expect(trigger.disabled).toBe(false);
-    expect(trigger).toHaveTextContent("blueprint");
-    await waitFor(() => expect(screen.getByTestId("review-field-issue-type")).toBeInTheDocument());
-  });
-
-  it("retyping clears the hard verdict and reveals the new type's fields", async () => {
-    await unlockForTest();
-    const p = store.proposals.get("prop-002");
-    if (!p) throw new Error("seed proposal prop-002 is missing");
-    store.proposals.set("prop-002", { ...p, type: "blueprint", frontmatter: {} });
-
-    renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
-    fireEvent.click(screen.getByTestId("edit-frontmatter"));
-    await screen.findByTestId("review-field-type");
-    await chooseOption("review-field-type", "reference");
-
-    // reference declares `source`; its control appears now that a schema exists.
-    await waitFor(() => expect(screen.getByTestId("field-source")).toBeInTheDocument());
-    // And the unknown-type violation is gone.
-    await waitFor(() =>
-      expect(screen.queryByTestId("review-field-issue-type")).not.toBeInTheDocument(),
-    );
-  });
-
-  it("accept commits the reviewer's type, not the proposal's", async () => {
-    await unlockForTest();
-    const p = store.proposals.get("prop-002");
-    if (!p) throw new Error("seed proposal prop-002 is missing");
-    store.proposals.set("prop-002", { ...p, type: "blueprint", frontmatter: {} });
-
-    renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
-    fireEvent.click(screen.getByTestId("edit-frontmatter"));
-    await screen.findByTestId("review-field-type");
-    await chooseOption("review-field-type", "reference");
-    await waitFor(() => expect(screen.getByTestId("field-source")).toBeInTheDocument());
-
-    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
-    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
-
-    const notes = await transport.notes.list();
-    const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
-    // Repairing the type on screen and then committing the broken one would
-    // make the rail a lie.
-    expect(created?.type).toBe("reference");
+    await waitFor(() => expect(screen.getByTestId("review-frontmatter-yaml")).toBeInTheDocument());
   });
 
   /* ── destination ──────────────────────────────────────────────────────────
@@ -453,96 +369,5 @@ describe("ReviewEditorPanel — schema actions", () => {
     const notes = await transport.notes.list();
     const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
     expect(created?.path).toBe("captures/as-proposed");
-  });
-
-  it("shows the accept button as blocked before it is clicked", async () => {
-    await unlockForTest();
-    await transport.drafts.save({
-      proposalId: "prop-002",
-      body: "draft body",
-      frontmatter: { tags: "notalist" },
-      path: null,
-      updatedAt: 1,
-    });
-    renderAt("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
-    // The soft-block was invisible until the first click: a hard-flagged
-    // proposal showed a primary Accept identical to a clean one.
-    await waitFor(() =>
-      expect(screen.getByTestId("review-accept")).toHaveAttribute("data-blocked", "hard"),
-    );
-  });
-
-  it("soft-blocks accept on an unresolved hard issue until a second confirm", async () => {
-    await unlockForTest();
-    // tags must be a list → a string value is a wrong_type HARD issue.
-    await transport.drafts.save({
-      proposalId: "prop-002",
-      body: "draft body",
-      frontmatter: { tags: "notalist" },
-      path: null,
-      updatedAt: 1,
-    });
-    renderAt("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
-
-    // First Accept: blocked. No navigation; the button re-labels to confirm.
-    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/unresolved schema issues/i);
-    expect(screen.queryByTestId("queue-sentinel")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Accept anyway/ })).toBeInTheDocument();
-
-    // Second Accept: goes through.
-    fireEvent.click(screen.getByRole("button", { name: /Accept anyway/ }));
-    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
-  });
-
-  it("re-arms the block when frontmatter changes after a confirm", async () => {
-    await unlockForTest();
-    await transport.drafts.save({
-      proposalId: "prop-002",
-      body: "draft body",
-      frontmatter: { tags: "notalist" }, // wrong_type hard
-      path: null,
-      updatedAt: 1,
-    });
-    renderAtInShell("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
-
-    // Acknowledge once → button becomes "Accept anyway".
-    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
-    expect(screen.getByRole("button", { name: /Accept anyway/ })).toBeInTheDocument();
-
-    // Edit a frontmatter field (tags still wrong) → the ack is reset.
-    fireEvent.click(screen.getByTestId("edit-frontmatter"));
-    const source = await screen.findByTestId("field-source");
-    fireEvent.input(source, { target: { value: "https://x.test" } });
-    // The button reverts to "Accept", and clicking it blocks again (still hard).
-    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
-    expect(screen.queryByTestId("queue-sentinel")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Accept anyway/ })).toBeInTheDocument();
-  });
-
-  it("does not block accept on soft-only issues", async () => {
-    await unlockForTest();
-    await transport.drafts.save({
-      proposalId: "prop-002",
-      body: "draft body",
-      frontmatter: { foo: "bar" }, // unknown field → soft
-      path: null,
-      updatedAt: 1,
-    });
-    renderAt("prop-002");
-    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
-    fireEvent.click(screen.getByRole("button", { name: /Accept/ }));
-    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
   });
 });

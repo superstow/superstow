@@ -61,7 +61,6 @@ async fn the_review_loop_runs_end_to_end_on_a_freshly_created_local_vault() {
         dir.path(),
         &account,
         CreateNoteInput {
-            note_type: "note".into(),
             path: Some("inbox/first.md".into()),
             body: Some("what I wrote myself".into()),
             frontmatter: None,
@@ -123,7 +122,6 @@ async fn the_review_loop_runs_end_to_end_on_a_freshly_created_local_vault() {
         AcceptInput {
             path: None,
             frontmatter: None,
-            note_type: None,
             body: "what the human decided".into(),
         },
     )
@@ -173,7 +171,6 @@ async fn reads_refuse_once_the_vault_locks() {
         dir.path(),
         &account,
         CreateNoteInput {
-            note_type: "note".into(),
             path: Some("inbox/secret.md".into()),
             body: Some("private".into()),
             frontmatter: None,

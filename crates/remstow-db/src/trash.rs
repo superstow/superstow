@@ -35,7 +35,6 @@ mod tests {
     use crate::folders;
     use crate::notes::{self, NoteRow};
     use crate::pool::test_pool;
-    use crate::types::NoteType;
 
     fn note_sample(
         note_id: &str,
@@ -46,7 +45,6 @@ mod tests {
         NoteRow {
             note_id: note_id.into(),
             account_id: account_id.into(),
-            note_type: NoteType::capture(),
             path: Some(path.into()),
             frontmatter: r#"{}"#.into(),
             structure: None,

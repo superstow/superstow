@@ -1,0 +1,91 @@
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import type { Frontmatter, FrontmatterValue } from "@/lib/api/types";
+
+/**
+ * Frontmatter as the person edits it: plain YAML text. The app keeps no
+ * schema and checks nothing beyond what the server will store, so what is
+ * typed is what is kept.
+ */
+
+/** Render frontmatter as YAML for the text area. Empty frontmatter is empty text. */
+export function frontmatterToYaml(frontmatter: Frontmatter): string {
+  return Object.keys(frontmatter).length === 0 ? "" : stringifyYaml(frontmatter);
+}
+
+/** The server's key rule: 1-64 characters, starting with a letter or `_`, then
+ *  letters, digits, `_`, `-` or spaces, with no space at either end. */
+const KEY_RULE = /^[A-Za-z_](?:[A-Za-z0-9_\- ]{0,62}[A-Za-z0-9_-])?$/;
+/** The server's value limits: a string's UTF-8 bytes, and a list's length. */
+const VALUE_MAX_BYTES = 65_536;
+const LIST_MAX_ITEMS = 32;
+
+const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
+
+export type YamlParseResult =
+  | { readonly ok: true; readonly frontmatter: Frontmatter }
+  | { readonly ok: false; readonly error: string };
+
+/** One value as the server will store it, or the reason it would refuse it.
+ *  Nothing is coerced: what would change on save is refused instead. */
+function checkValue(key: string, value: unknown): { value: FrontmatterValue } | { error: string } {
+  if (value === null || value === undefined) return { value: null };
+  if (typeof value === "boolean") return { value };
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? { value } : { error: `"${key}" isn't a usable number.` };
+  }
+  if (typeof value === "string") {
+    return utf8Bytes(value) > VALUE_MAX_BYTES
+      ? { error: `"${key}" is longer than the 64 KB a value can hold.` }
+      : { value };
+  }
+  if (value instanceof Date) return { value: value.toISOString() };
+  if (Array.isArray(value)) {
+    if (value.length > LIST_MAX_ITEMS) {
+      return { error: `"${key}" has more than ${LIST_MAX_ITEMS} items.` };
+    }
+    if (!value.every((x) => typeof x === "string")) {
+      return { error: `"${key}" is a list, and list items must be text (quote them).` };
+    }
+    if (value.some((x) => utf8Bytes(x) > VALUE_MAX_BYTES)) {
+      return { error: `"${key}" has an item longer than the 64 KB a value can hold.` };
+    }
+    return { value: value as string[] };
+  }
+  return { error: `"${key}" holds a nested value, which isn't supported.` };
+}
+
+/**
+ * Parse the text area back into frontmatter. Blank text is an empty mapping.
+ * Anything the server would refuse (not a mapping, a bad key, a nested value,
+ * a value past its limits) is refused here with a message the person can act
+ * on, so a save never fails out of sight.
+ */
+export function parseFrontmatterYaml(text: string): YamlParseResult {
+  if (text.trim().length === 0) return { ok: true, frontmatter: {} };
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(text);
+  } catch (e) {
+    const detail = e instanceof Error ? e.message.split("\n")[0] : "";
+    return { ok: false, error: `Not valid YAML${detail ? `: ${detail}` : "."}` };
+  }
+  if (parsed === null || parsed === undefined) return { ok: true, frontmatter: {} };
+  if (typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "Frontmatter must be a list of key: value lines." };
+  }
+  // Null prototype, so a key literally named `__proto__` is kept as a key
+  // rather than swallowed by the prototype setter.
+  const out: Record<string, FrontmatterValue> = Object.create(null);
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!KEY_RULE.test(key)) {
+      return {
+        ok: false,
+        error: `"${key}" isn't a usable key: start with a letter, then letters, digits, _, - or spaces.`,
+      };
+    }
+    const checked = checkValue(key, value);
+    if ("error" in checked) return { ok: false, error: checked.error };
+    out[key] = checked.value;
+  }
+  return { ok: true, frontmatter: { ...out } };
+}

@@ -9,7 +9,6 @@ import { IdleLockCard } from "./IdleLockCard";
 import { ImportCard } from "./ImportCard";
 import { McpClientsList } from "./McpClientsList";
 import { NotesFolderCard } from "./NotesFolderCard";
-import { NoteTypesCard } from "./NoteTypesCard";
 import { SharedFoldersCard } from "./SharedFoldersCard";
 import { TrustedFoldersCard } from "./TrustedFoldersCard";
 
@@ -44,8 +43,8 @@ export function SettingsPanel() {
         title="Settings"
         description={
           HAS_AGENT_PATH
-            ? "Appearance, note types, MCP access, and your account."
-            : "Appearance, note types, and your account."
+            ? "Appearance, MCP access, and your account."
+            : "Appearance and your account."
         }
       />
 
@@ -53,7 +52,6 @@ export function SettingsPanel() {
         <span class="eyebrow-label">Preferences</span>
         <div class="flex flex-col gap-6">
           <AppearanceCard />
-          <NoteTypesCard />
           {/* Only for a vault with a passphrase. On a keyring vault the next
               click re-opens it with no secret asked, so a locking period would
               be an interruption dressed as a protection. A web account always

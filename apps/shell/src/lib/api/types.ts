@@ -12,7 +12,6 @@
 // Type-only (erased at runtime, so the validator→types cycle is harmless):
 // reuse the validator's issue/status types as the single source of truth for
 // the schema fields the server now sends on a proposal.
-import type { SchemaIssue, SchemaStatus } from "@/lib/notes/frontmatter-validate";
 
 /* ─────────────────────── Account & session ─────────────────────── */
 
@@ -123,49 +122,7 @@ export type AuthLoginResponse = {
 /* ─────────────────────── Notes & ops ─────────────────────── */
 
 /**
- * A note's type is an OPEN string on the wire (the server stores it
- * verbatim; user-defined types are registered at runtime).
- * The built-in and system ids below are the fixed, known members; any
- * other string is a user-defined type resolved through the runtime type
- * registry (`@/lib/notes/registry`).
- */
-export type NoteType = string;
-
-/**
- * The user-facing built-in types. These always win over a colliding
- * user-defined `type_id` and always appear in user-facing pickers/panels.
- *
- * `project` was one of them and is not any more. The project concept it
- * described was deferred: there is no project scope to attach a project note
- * to, so the type offered a shape the app could not honour. A note still typed
- * `project` is unaffected -- an unregistered type warns and keeps its values,
- * never blocks -- and anyone who wants the type back can register it as their
- * own, which the open registry has always supported.
- */
-export const BUILTIN_NOTE_TYPES = ["capture", "decision", "reference"] as const;
-export type BuiltinNoteType = (typeof BUILTIN_NOTE_TYPES)[number];
-
-/**
- * System-only built-in types. They exist in the data model but never
- * appear in user-facing type pickers or the Note types settings panel —
- * the application creates and manages them.
- */
-export const SYSTEM_NOTE_TYPES = ["note-type"] as const;
-export type SystemNoteType = (typeof SYSTEM_NOTE_TYPES)[number];
-
-const BUILTIN_NOTE_TYPE_SET: ReadonlySet<string> = new Set(BUILTIN_NOTE_TYPES);
-const SYSTEM_NOTE_TYPE_SET: ReadonlySet<string> = new Set(SYSTEM_NOTE_TYPES);
-
-export function isBuiltinNoteType(type: string): type is BuiltinNoteType {
-  return BUILTIN_NOTE_TYPE_SET.has(type);
-}
-
-export function isSystemNoteType(type: string): type is SystemNoteType {
-  return SYSTEM_NOTE_TYPE_SET.has(type);
-}
-
-/**
- * Per-type structured frontmatter. Plain JSON values only (string,
+ * A note's frontmatter. Plain JSON values only (string,
  * number, boolean, null, or arrays of strings); nested structures stay
  * out of v1 to keep schemas predictable. Routing-visible metadata, not
  * encrypted — same posture as `path`.
@@ -211,9 +168,8 @@ export type AgentProvenance = {
 
 export type NoteMetadata = {
   readonly note_id: string;
-  readonly type: NoteType;
-  readonly path: string | null; // virtual path from frontmatter
-  readonly frontmatter: Frontmatter; // type-specific structured fields
+  readonly path: string | null;
+  readonly frontmatter: Frontmatter;
   /** Stable section + paragraph identity for the op-log (Slice E). */
   readonly structure: NoteStructure | null;
   readonly created_at: string;
@@ -262,7 +218,6 @@ export type SnapshotWrite = {
 export type NoteCreateRequest = {
   /** Client-supplied; server validates uniqueness and mints one when absent. */
   readonly note_id?: string;
-  readonly type: NoteType;
   /** `payload` is omitted for a placeholder — a note with no body yet. An
    *  empty string is rejected by the server: it means a seal was attempted and
    *  produced nothing, which would create a permanently unreadable note. */
@@ -276,12 +231,10 @@ export type NoteCreateRequest = {
 /**
  * Metadata-only mutation. Used by the explorer for rename / move. The
  * server doesn't parse frontmatter from ciphertext, so the client tells
- * the server the new path explicitly. Type is also mutable later (Slice
- * D) and slotted here pre-emptively.
+ * the server the new path explicitly.
  */
 export type NoteMetadataPatchRequest = {
   readonly path?: string | null;
-  readonly type?: NoteType;
   readonly frontmatter?: Frontmatter;
   readonly structure?: NoteStructure | null;
 };
@@ -346,11 +299,6 @@ export type Proposal = {
    */
   readonly auto_accepted?: boolean;
   /**
-   * The agent's proposed note type (new-note proposals; an edit's type comes
-   * from its target). Absent on older rows. Drives schema validation + accept.
-   */
-  readonly type?: string;
-  /**
    * Where the agent proposed to file the note. Absent on an edit (its target
    * decides) and on rows minted before the column existed. The reviewer needs
    * this to judge an accept at all, and can change it before accepting.
@@ -358,13 +306,6 @@ export type Proposal = {
   readonly path?: string;
   /** The agent's proposed frontmatter. Absent when none was supplied. */
   readonly frontmatter?: Frontmatter;
-  /**
-   * Server-computed schema verdict (new-note proposals). The review surface
-   * prefers this over its client-side recompute. Absent when not validated.
-   */
-  readonly schema_status?: SchemaStatus;
-  /** The schema issues behind `schema_status`. Absent when not validated. */
-  readonly issues?: ReadonlyArray<SchemaIssue>;
   /**
    * Agent provenance (optional): the model that produced the proposal, a
    * one-line hint of why, the opaque id of the agent run, and a short

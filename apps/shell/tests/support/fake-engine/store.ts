@@ -16,7 +16,6 @@
 export type FakeNote = {
   // Wire metadata (served by list_notes / update_metadata, snake_case).
   note_id: string;
-  type: string;
   path: string | null;
   frontmatter: Record<string, unknown>;
   structure: unknown | null;
@@ -40,7 +39,6 @@ export type FakeProposal = {
   resolved_at: string | null;
   resolution_reason_ciphertext: string | null;
   auto_accepted: boolean;
-  type?: string;
   /**
    * The destination the agent proposed, for a new-note proposal. Accept files
    * the note here; absent means it falls back to naming the note itself. The

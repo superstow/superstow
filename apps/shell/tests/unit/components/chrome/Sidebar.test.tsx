@@ -1,8 +1,8 @@
 /**
  * Integration test for the folders-first note-explorer sidebar.
  * Renders against the seeded mock account and verifies the "To review"
- * row, the default folder tree, folder collapse, the type facet, the
- * Project pivot, navigation, active-row highlighting, and the note
+ * row, the default folder tree, folder collapse, the absent type filter,
+ * navigation, active-row highlighting, and the note
  * create/rename/delete flows.
  */
 
@@ -95,31 +95,12 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
   });
 
-  it("narrows the tree to one note type via the filter popover", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("2026-05-16")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    // Open the styled filter popover and check "Decision" → the capture and its
-    // folder fall away; the decision stays.
-    fireEvent.click(screen.getByLabelText("Filter by type"));
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: /^Decision$/ }));
-    await waitFor(() => expect(screen.queryByText("2026-05-16")).toBeNull());
-    expect(screen.queryByText("captures")).toBeNull();
-    expect(screen.getByText("mock-layer")).toBeInTheDocument();
-  });
-
-  it("shows an empty state when a type filter matches nothing", async () => {
+  it("offers no type filter: notes have no types", async () => {
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
       timeout: 3000,
     });
-    // The seed has no reference notes → filtering to Reference empties the tree.
-    fireEvent.click(screen.getByLabelText("Filter by type"));
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: /^Reference$/ }));
-    await waitFor(() => expect(screen.getByText("No notes of that type.")).toBeInTheDocument());
+    expect(screen.queryByLabelText("Filter by type")).toBeNull();
   });
 
   it("navigates to /notes/[id] when a note row is clicked", async () => {
@@ -297,7 +278,9 @@ describe("Sidebar", () => {
     await waitFor(
       async () => {
         const all = await transport.notes.list();
-        const created = all.find((n) => n.path?.startsWith("decisions/") && n.type === "capture");
+        const created = all.find(
+          (n) => n.path?.startsWith("decisions/") && n.path !== "decisions/mock-layer",
+        );
         expect(created).toBeDefined();
       },
       { timeout: 3000 },
@@ -403,10 +386,7 @@ describe("Sidebar", () => {
       async () => {
         const all = await transport.notes.list();
         const created = all.find(
-          (n) =>
-            n.path?.startsWith("decisions/") &&
-            n.path !== "decisions/mock-layer" &&
-            n.type === "capture",
+          (n) => n.path?.startsWith("decisions/") && n.path !== "decisions/mock-layer",
         );
         expect(created).toBeDefined();
       },
@@ -533,7 +513,7 @@ describe("Sidebar", () => {
   });
 
   it("moving a folder rewrites descendant note paths and moves the marker", async () => {
-    const extra = await transport.notes.createNote({ type: "decision", body: null });
+    const extra = await transport.notes.createNote({ body: null });
     await transport.notes.updateMetadata(extra.note_id, { path: "decisions/child-note" });
 
     renderAt("/welcome", () => <Sidebar />);

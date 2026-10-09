@@ -214,7 +214,7 @@ describe("HttpTransport", () => {
   });
 
   it("sends sealed bodies as `payload`, never as plaintext or `ciphertext`", async () => {
-    const meta = await transport.notes.createNote({ type: "capture", body: "a secret thought" });
+    const meta = await transport.notes.createNote({ body: "a secret thought" });
     const read = await transport.notes.readBody(meta.note_id);
     await transport.notes.patchBody(meta.note_id, {
       body: "a second secret",
@@ -241,7 +241,7 @@ describe("HttpTransport", () => {
   });
 
   it("omits `payload` for a placeholder rather than sending an empty one", async () => {
-    await transport.notes.createNote({ type: "note-type", body: null });
+    await transport.notes.createNote({ body: null });
     const create = server.calls.find((c) => c.method === "POST" && c.path === "/notes");
     const snap = create?.body?.initial_snapshot as Record<string, unknown>;
     // The engine rejects "" (a seal that produced nothing); absent means placeholder.
@@ -283,7 +283,7 @@ describe("HttpTransport", () => {
   });
 
   it("opens the same key on a second device with the passphrase alone", async () => {
-    const meta = await transport.notes.createNote({ type: "capture", body: "from device one" });
+    const meta = await transport.notes.createNote({ body: "from device one" });
     const second = makeTransport();
     await second.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
     expect((await second.notes.readBody(meta.note_id)).body).toBe("from device one");
@@ -314,7 +314,7 @@ describe("HttpTransport", () => {
   });
 
   it("changes the passphrase by re-wrapping the same key", async () => {
-    const meta = await transport.notes.createNote({ type: "capture", body: "survives" });
+    const meta = await transport.notes.createNote({ body: "survives" });
     const before = await contentKeyFromServer();
     const result = await transport.changePassphrase({
       current: PASSPHRASE,
@@ -372,7 +372,7 @@ describe("HttpTransport", () => {
   });
 
   it("round-trips what it sealed", async () => {
-    const meta = await transport.notes.createNote({ type: "capture", body: "round trip" });
+    const meta = await transport.notes.createNote({ body: "round trip" });
     const read = await transport.notes.readBody(meta.note_id);
     expect(read.body).toBe("round trip");
   });
@@ -397,7 +397,7 @@ describe("HttpTransport", () => {
   });
 
   it("rejects a server that answers with a different note", async () => {
-    const meta = await transport.notes.createNote({ type: "capture", body: "mine" });
+    const meta = await transport.notes.createNote({ body: "mine" });
     server.substituteNoteId("note_someone_else");
     await expect(transport.notes.readBody(meta.note_id)).rejects.toBeInstanceOf(ApiErrorResponse);
   });
@@ -405,7 +405,7 @@ describe("HttpTransport", () => {
   it("refuses to read or write while locked", async () => {
     transport.lock();
     expect(transport.isUnlocked()).toBe(false);
-    await expect(transport.notes.createNote({ type: "capture", body: "x" })).rejects.toBeInstanceOf(
+    await expect(transport.notes.createNote({ body: "x" })).rejects.toBeInstanceOf(
       TransportLockedError,
     );
     await expect(transport.notes.readBody("note_x")).rejects.toBeInstanceOf(TransportLockedError);
@@ -432,20 +432,19 @@ describe("HttpTransport", () => {
     expect(server.calls).toHaveLength(before);
   });
 
-  it("accepts a new-note proposal with the reviewer's type, path and frontmatter", async () => {
+  it("accepts a new-note proposal with the reviewer's path and frontmatter", async () => {
     // The proposal is sealed under the same key the transport derived.
     const key = await contentKeyFromServer();
-    const p = proposal({ type: "mystery", path: "agent/guess" }, "agent wrote this", key);
+    const p = proposal({ path: "agent/guess" }, "agent wrote this", key);
     const item = { proposal: p, body: "agent wrote this" } as unknown as DecryptedProposal;
 
     const noteId = await transport.proposals.accept(item, {
-      type: "reference",
       path: "reviewed/home",
       frontmatter: { tags: ["kept"] },
     });
 
     const create = server.calls.find((c) => c.method === "POST" && c.path === "/notes");
-    expect(create?.body?.type).toBe("reference");
+    expect(create?.body).not.toHaveProperty("type");
     const metaPatch = server.calls.find((c) => c.path === `/notes/${noteId}/metadata`);
     expect(metaPatch?.body).toEqual({ frontmatter: { tags: ["kept"] }, path: "reviewed/home" });
     expect(server.calls.some((c) => c.path === "/proposals/prop_1/accept")).toBe(true);

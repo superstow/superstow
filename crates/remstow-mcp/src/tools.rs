@@ -1,22 +1,21 @@
 //! MCP tool implementations. Core loop: list_notes, read_note, propose_note.
-//! Read catalogue: account_status, vault_info, vault_get_types, vault_search,
+//! Read catalogue: account_status, vault_info, vault_search,
 //! note_backlinks, note_related. Write split: propose_note_create / _edit /
 //! _append (thin wrappers over propose_note).
 
 use remstow_db::{
-    notes::NoteRow, proposals::ProposalRow, snapshots::SnapshotRow, AccountStatus, NoteType,
-    ProposalStatus,
+    notes::NoteRow, proposals::ProposalRow, snapshots::SnapshotRow, AccountStatus, ProposalStatus,
 };
 use remstow_engine::agent::AgentView;
 use remstow_engine::error::EngineError;
 use remstow_engine::{
     AutoAcceptCommit, Engine, MaterializedSnapshotInput, NoteQuery, OpInput, OwnedOpProvenance,
-    RelationKind, SchemaVerdict,
+    RelationKind,
 };
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
-use crate::{schema_validate, sections};
+use crate::sections;
 
 /// Map a DB error to the generic MCP server-error tuple.
 fn db_err<E>(_: E) -> (i32, String) {
@@ -152,7 +151,7 @@ fn error_content_named(code: &str, message: &str, details: Option<Value>) -> Val
 
 pub async fn list_notes(agent: &AgentView<'_>, args: &Value) -> Result<Value, (i32, String)> {
     // Composed server-side filters over routing-visible columns (no decryption),
-    // all AND-ed: `type`, `project` (frontmatter.project), `path_prefix` (folder),
+    // all AND-ed: `project` (frontmatter.project), `path_prefix` (folder),
     // `status` (frontmatter.status), `tags` (any-of), and `referenced_by` (the
     // reverse lookup). This is the saved-views agent-filter parity.
     let include_deleted = args
@@ -178,7 +177,6 @@ pub async fn list_notes(agent: &AgentView<'_>, args: &Value) -> Result<Value, (i
     let scoped = agent
         .query_notes(&NoteQuery {
             include_deleted,
-            note_type: owned("type"),
             project: owned("project"),
             path_prefix: owned("path_prefix"),
             status: owned("status"),
@@ -270,62 +268,6 @@ pub async fn vault_info(agent: &AgentView<'_>) -> Result<Value, (i32, String)> {
     ))
 }
 
-// ── vault_get_types ───────────────────────────────────────────────────────────
-
-/// The note-type catalogue (built-ins + the account's custom `note-type` notes)
-/// with each type's frontmatter field shape, so an agent can see what to fill in
-/// before proposing a typed note.
-pub async fn vault_get_types(agent: &AgentView<'_>) -> Result<Value, (i32, String)> {
-    let registry = schema_validate::load_registry(agent).await;
-    let builtin = schema_validate::builtin_registry();
-    let mut types: Vec<Value> = registry
-        .iter()
-        .map(|(type_id, schema)| {
-            let fields: Vec<Value> = schema
-                .fields
-                .iter()
-                .map(|f| {
-                    json!({
-                        "name": f.key,
-                        "type": field_kind_str(f),
-                        "required": f.required,
-                        "values": f.options,
-                    })
-                })
-                .collect();
-            json!({
-                "type_id": type_id,
-                "fields": fields,
-                "is_builtin": builtin.contains_key(type_id),
-            })
-        })
-        .collect();
-    // Stable order: a HashMap iterates arbitrarily; sort by type_id.
-    types.sort_by(|a, b| a["type_id"].as_str().cmp(&b["type_id"].as_str()));
-    Ok(text_content(json!({ "types": types }).to_string()))
-}
-
-/// Spec-facing string for a field kind (matches the type enum in the tool spec).
-fn field_kind_str(f: &schema_validate::Field) -> &'static str {
-    use schema_validate::FieldKind;
-    match f.kind {
-        FieldKind::Text => "string",
-        FieldKind::Integer => "integer",
-        FieldKind::Boolean => "boolean",
-        FieldKind::Date => "date",
-        FieldKind::Datetime => "datetime",
-        FieldKind::Enum => "enum",
-        FieldKind::Tags => "list[string]",
-        FieldKind::Ref => {
-            if f.multi {
-                "list[link]"
-            } else {
-                "link"
-            }
-        }
-    }
-}
-
 // ── vault_search ──────────────────────────────────────────────────────────────
 
 /// A note's display title from its (plaintext) path — the last segment, or the
@@ -340,13 +282,13 @@ fn title_of(row: &NoteRow) -> String {
 
 /// A lightweight note descriptor for the relation/search read tools.
 fn note_brief(row: &NoteRow) -> Value {
-    json!({ "note_id": row.note_id, "title": title_of(row), "type": row.note_type.0 })
+    json!({ "note_id": row.note_id, "title": title_of(row) })
 }
 
 /// Literal search over routing-visible text (path, headings, frontmatter) via
 /// FTS5. Bodies are encrypted, so this is metadata search, not full-text — and
 /// semantic/hybrid modes aren't wired yet, so the mode used is always `literal`
-/// (agents branch on `search_mode_used`). An optional `type` post-filters.
+/// (agents branch on `search_mode_used`).
 pub async fn vault_search(agent: &AgentView<'_>, args: &Value) -> Result<Value, (i32, String)> {
     let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
     if query.trim().is_empty() {
@@ -368,15 +310,7 @@ pub async fn vault_search(agent: &AgentView<'_>, args: &Value) -> Result<Value, 
         .and_then(|v| v.as_i64())
         .unwrap_or(10)
         .clamp(1, 50);
-    let type_filter = args
-        .get("type")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty());
-
-    let scoped = agent
-        .search_notes(query, type_filter, limit)
-        .await
-        .map_err(db_err)?;
+    let scoped = agent.search_notes(query, limit).await.map_err(db_err)?;
     let results: Vec<Value> = scoped.rows.iter().map(note_brief).collect();
     Ok(text_content(
         json!({
@@ -616,21 +550,13 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
         .and_then(|v| v.as_str())
         .map(str::to_string);
 
-    // For a NEW note proposal, the agent may suggest a destination path (and a
-    // type). The path is what a trusted-folder check matches against; for an
+    // For a NEW note proposal, the agent may suggest a destination path. The path is what a trusted-folder check matches against; for an
     // EDIT, the path comes from the target note, not the agent.
     let proposed_path = args
         .get("path")
         .and_then(|v| v.as_str())
         .filter(|p| !p.is_empty())
         .map(str::to_string);
-    let new_note_type = args
-        .get("type")
-        .and_then(|v| v.as_str())
-        .filter(|t| !t.is_empty())
-        .map(NoteType::new)
-        .unwrap_or_else(NoteType::capture);
-
     // An agent may only propose where it can see. Proposing into a folder it was
     // not given would create a note it could never read back, and would let it
     // write into an area the user deliberately withheld.
@@ -663,8 +589,8 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
         }
     }
 
-    // The agent's proposed frontmatter, stored plaintext so the triage gate can
-    // validate it and accept can materialise it. Must be a JSON object (the
+    // The agent's proposed frontmatter, stored plaintext so accept can
+    // materialise it verbatim. Must be a JSON object (the
     // wire/FE contract is a map) and bounded — reject a non-object or oversized
     // blob rather than store something the FE will mistype or that bloats the row.
     let frontmatter_json = match args.get("frontmatter") {
@@ -675,6 +601,16 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
             if s.len() > MAX_FRONTMATTER_BYTES {
                 return Err((-32602, "frontmatter exceeds size limit".to_string()));
             }
+            // The rules a person's own edit is held to. Without this an
+            // auto-accept could write a nested map or an unusable key into the
+            // note, which the app then cannot show or save back.
+            if let Err(e) = remstow_engine::validation::validate_frontmatter(v) {
+                return Ok(error_content_named(
+                    "invalid_frontmatter",
+                    &e.to_string(),
+                    None,
+                ));
+            }
             Some(s)
         }
         Some(_) => return Err((-32602, "frontmatter must be a JSON object".to_string())),
@@ -684,43 +620,6 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
     // session_id for the agent run + a short summary for the queue card.
     // Plaintext metadata; bounded; surfaced in History.
     let prov = Provenance::from_args(args);
-
-    // Type is meaningful for a new note; an edit's type comes from its target.
-    let proposed_note_type = if target_note_id.is_none() {
-        Some(new_note_type.0.clone())
-    } else {
-        None
-    };
-
-    // Server-side schema validation of the proposed type + frontmatter (new-note
-    // proposals only — an edit's type lives on the target). Authoritative: stored
-    // on the row and returned to the agent for self-correction.
-    let validation = if target_note_id.is_none() {
-        let registry = crate::schema_validate::load_registry(agent).await;
-        let ref_targets = crate::schema_validate::load_ref_targets(agent).await;
-        let fm_value: Value = frontmatter_json
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_else(|| json!({}));
-        Some(crate::schema_validate::validate_note(
-            &new_note_type.0,
-            &fm_value,
-            &registry,
-            &ref_targets,
-        ))
-    } else {
-        None
-    };
-    let schema_status = validation
-        .as_ref()
-        .map(|v| v.schema_status.as_str().to_string());
-    let issues_json = validation
-        .as_ref()
-        .and_then(|v| serde_json::to_string(&v.issues).ok());
-    let issues_value = validation
-        .as_ref()
-        .and_then(|v| serde_json::to_value(&v.issues).ok())
-        .unwrap_or(Value::Null);
 
     // If a target_note_id is given, verify the note exists and belongs to this
     // account, capture its path for the trust check, and remember the snapshot
@@ -765,31 +664,15 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
     };
 
     // Decide auto-accept: the folder is trusted AND the pairing is under its
-    // rolling-hour budget AND the proposal has no hard schema issue. Any failing
-    // falls the proposal back to the normal pending review queue — a hard
-    // new-note violation is never committed unreviewed (the user resolves it in
-    // triage). Edits aren't schema-validated here, so they're unaffected.
-    //
-    // The trust lookup and the rolling budget both need the database, so the
-    // engine owns them; the schema verdict needs the body and the account's type
-    // registry, so it stays here and arrives as a parameter. MCP previously kept
-    // its own copy of this decision, which is what the engine's version was
-    // written to replace.
-    let verdict = if validation
-        .as_ref()
-        .is_some_and(|v| v.schema_status == crate::schema_validate::SchemaStatus::Hard)
-    {
-        SchemaVerdict::HardIssue
-    } else {
-        SchemaVerdict::Clean
-    };
+    // rolling-hour budget. Either failing falls the proposal back to the normal
+    // pending review queue. Both need the database, so the engine owns them.
     // A remote copy has no files and no reviewer in front of it. Trusted-folder
     // auto-accept needs the real vault, so sealed deployments always queue.
     let auto_accept = if *payloads == crate::PayloadMode::Sealed {
         false
     } else {
         engine
-            .auto_accept_decision(account_id, pairing_id, effective_path.as_deref(), verdict)
+            .auto_accept_decision(account_id, pairing_id, effective_path.as_deref())
             .await
             .map_err(db_err)?
     };
@@ -805,10 +688,7 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
             &proposal_id,
             target_note_id.as_deref(),
             effective_path.as_deref(),
-            &new_note_type,
             frontmatter_json.as_deref(),
-            schema_status.as_deref(),
-            issues_json.as_deref(),
             &prov,
             body,
             &body_ciphertext,
@@ -834,7 +714,6 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
         resolved_at: None,
         hints_json: None,
         auto_accepted: false,
-        note_type: proposed_note_type,
         frontmatter_json,
         // The destination the agent asked for, carried so the reviewed-accept
         // path files the note where it was proposed rather than naming it after
@@ -842,8 +721,6 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
         // an edit lands wherever its target lives *at accept time*, so a copy
         // taken now would be a path that goes stale the moment the note moves.
         path: proposed_path.clone(),
-        schema_status: schema_status.clone(),
-        issues_json: issues_json.clone(),
         model: prov.model.clone(),
         prompt_hint: prov.prompt_hint.clone(),
         summary: prov.summary.clone(),
@@ -873,9 +750,7 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
             "status": "pending",
             "created_at": &now,
             "resolved_at": null,
-            "resolution_reason_ciphertext": null,
-            "schema_status": schema_status,
-            "issues": issues_value
+            "resolution_reason_ciphertext": null
         }
     });
     let _ = engine
@@ -888,10 +763,7 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
             "text": serde_json::to_string(&json!({
                 "proposal_id": &proposal_id,
                 "status": "pending",
-                "created_at": now,
-                // Returned so the agent can self-correct a flagged proposal.
-                "schema_status": schema_status,
-                "issues": issues_value
+                "created_at": now
             })).unwrap_or_default()
         }],
         "isError": false,
@@ -905,8 +777,8 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
 // delegate — so validation, trusted-folder auto-accept, provenance, and the
 // Wave-2 snapshot materialisation are inherited, not duplicated.
 
-/// Propose a NEW note. Ignores any `target_note_id`; carries type/frontmatter/
-/// body/path/summary/provenance straight through.
+/// Propose a NEW note. Ignores any `target_note_id`; carries frontmatter/body/
+/// path/summary/provenance straight through.
 pub async fn propose_note_create(
     ctx: &ProposeCtx<'_>,
     args: &Value,
@@ -919,7 +791,7 @@ pub async fn propose_note_create(
 }
 
 /// Propose an EDIT (whole-body) to an existing note. `note_id` becomes the
-/// target; an edit's type/frontmatter/path come from the target, not the agent.
+/// target; an edit's frontmatter/path come from the target, not the agent.
 pub async fn propose_note_edit(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (i32, String)> {
     let agent = ctx.agent;
     let note_id = args
@@ -961,7 +833,6 @@ pub async fn propose_note_edit(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Val
         o.insert("target_note_id".into(), json!(note_id));
         o.remove("note_id");
         o.remove("head_op_id");
-        o.remove("type");
         o.remove("frontmatter");
         o.remove("path");
     }
@@ -1107,10 +978,7 @@ async fn auto_accept_proposal(
     proposal_id: &str,
     target_note_id: Option<&str>,
     effective_path: Option<&str>,
-    new_note_type: &NoteType,
     frontmatter_json: Option<&str>,
-    schema_status: Option<&str>,
-    issues_json: Option<&str>,
     prov: &Provenance,
     body: &str,
     proposal_body_ciphertext: &str,
@@ -1188,17 +1056,12 @@ async fn auto_accept_proposal(
             };
             // The agent's frontmatter materialises onto the note, exactly as it
             // does when a person accepts the same proposal from the queue.
-            // Auto-accept is only reached with a clean schema verdict, so this
-            // is frontmatter the type already validated.
             let supplied: Option<Value> = frontmatter_json
                 .map(serde_json::from_str)
                 .transpose()
                 .map_err(|_| (-32000, "stored frontmatter is not valid JSON".to_string()))?;
             let mut file = remstow_files::NoteFile {
-                frontmatter: remstow_files::Frontmatter::for_new_note(
-                    &new_note_type.0,
-                    supplied.as_ref(),
-                ),
+                frontmatter: remstow_files::Frontmatter::for_new_note(supplied.as_ref()),
                 body: body.to_string(),
             };
             file.stamp_id(&note_id);
@@ -1207,7 +1070,6 @@ async fn auto_accept_proposal(
             let note_row = NoteRow {
                 note_id: note_id.clone(),
                 account_id: account_id.to_string(),
-                note_type: new_note_type.clone(),
                 path: effective_path.map(str::to_string),
                 frontmatter,
                 structure: None,
@@ -1282,14 +1144,7 @@ async fn auto_accept_proposal(
         resolved_at: Some(now.to_string()),
         hints_json: None,
         auto_accepted: true,
-        note_type: if target_note_id.is_none() {
-            Some(new_note_type.0.clone())
-        } else {
-            None
-        },
         frontmatter_json: frontmatter_json.map(str::to_string),
-        schema_status: schema_status.map(str::to_string),
-        issues_json: issues_json.map(str::to_string),
         model: prov.model.clone(),
         prompt_hint: prov.prompt_hint.clone(),
         summary: prov.summary.clone(),
@@ -1471,86 +1326,26 @@ mod propose_tests {
         .unwrap();
     }
 
+    /// Agent frontmatter is held to the same rules as a person's edit, and the
+    /// refusal names the problem so the agent can correct it.
     #[tokio::test]
-    async fn returns_and_stores_schema_status_for_a_flagged_proposal() {
-        let (engine, db, key) = harness().await;
-        let agent = engine.as_agent("ACRN-T");
-        // A new decision note missing its required `status` → hard.
-        let args = json!({
-            "type": "decision",
-            "body": "the body",
-            "frontmatter": { "date": "2026-01-01" }
-        });
-        let res = propose_note(&ctx(&agent, &key), &args).await.unwrap();
-
-        // Returned to the agent for self-correction.
-        let parsed = response_text(&res);
-        assert_eq!(parsed["schema_status"], "hard");
-        assert!(parsed["issues"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["key"] == "status" && i["kind"] == "missing_required"));
-
-        // Persisted on the row.
-        let pid = res["proposal_id"].as_str().unwrap();
-        let row = remstow_db::proposals::get_by_id(&db, pid, "ACRN-T")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(row.schema_status.as_deref(), Some("hard"));
-        assert!(row.issues_json.unwrap().contains("missing_required"));
-    }
-
-    #[tokio::test]
-    async fn clean_proposal_has_clean_status() {
+    async fn frontmatter_the_app_could_not_store_is_refused() {
         let (engine, _db, key) = harness().await;
         let agent = engine.as_agent("ACRN-T");
-        let args = json!({
-            "type": "capture",
-            "body": "b",
-            "frontmatter": { "date": "2026-01-01" }
-        });
-        let res = propose_note(&ctx(&agent, &key), &args).await.unwrap();
-        assert_eq!(response_text(&res)["schema_status"], "clean");
-    }
-
-    #[tokio::test]
-    async fn hard_invalid_into_trusted_folder_falls_back_to_pending() {
-        let (engine, db, key) = harness().await;
-        let agent = engine.as_agent("ACRN-T");
-        remstow_db::folder_settings::upsert(
-            &db,
-            "ACRN-T",
-            "captures",
-            true,
-            remstow_db::folder_settings::RuleKind::Folder,
-            "2026-01-01T00:00:00Z",
-        )
-        .await
-        .unwrap();
-        // Trusted is not the same as shared, and an agent may only propose
-        // where it can see. A folder that is trusted but unshared cannot be
-        // proposed into at all, which is why the two are set together here.
-        share(&db, "captures").await;
-        // A decision missing its required `status` is hard → must not auto-accept.
-        let args = json!({
-            "type": "decision",
-            "path": "captures/x.md",
-            "body": "b",
-            "frontmatter": { "date": "2026-01-01" }
-        });
-        let res = propose_note(&ctx(&agent, &key), &args).await.unwrap();
-
-        assert_eq!(response_text(&res)["status"], "pending");
-        assert!(res.get("auto_accepted").and_then(Value::as_bool) != Some(true));
-        let pid = res["proposal_id"].as_str().unwrap();
-        let row = remstow_db::proposals::get_by_id(&db, pid, "ACRN-T")
+        for fm in [
+            json!({ "meta": { "nested": 1 } }),
+            json!({ "bad.key": "x" }),
+            json!({ "mixed": [1, true] }),
+        ] {
+            let res = propose_note(
+                &ctx(&agent, &key),
+                &json!({ "body": "b", "frontmatter": fm }),
+            )
             .await
-            .unwrap()
             .unwrap();
-        assert_eq!(row.status, remstow_db::ProposalStatus::Pending);
-        assert!(!row.auto_accepted);
+            assert_eq!(res["isError"], json!(true), "{fm} should be refused");
+            assert!(res["proposal_id"].is_null());
+        }
     }
 
     /// A queued proposal keeps the destination the agent asked for.
@@ -1568,7 +1363,6 @@ mod propose_tests {
         // which is the route that dropped the path.
         share(&db, "captures").await;
         let args = json!({
-            "type": "capture",
             "path": "captures/mcp-connection-test",
             "body": "b",
         });
@@ -1596,7 +1390,6 @@ mod propose_tests {
             &remstow_db::notes::NoteRow {
                 note_id: "note-pathless-edit".into(),
                 account_id: "ACRN-T".into(),
-                note_type: NoteType::new("capture"),
                 path: Some("captures/target".into()),
                 frontmatter: "{}".into(),
                 structure: None,
@@ -1650,7 +1443,6 @@ mod propose_tests {
         // proposed into at all, which is why the two are set together here.
         share(&db, "captures").await;
         let args = json!({
-            "type": "capture",
             "path": "captures/x.md",
             "body": "b",
             "frontmatter": { "date": "2026-01-01" }
@@ -1671,7 +1463,6 @@ mod propose_tests {
             .unwrap();
         let fm: Value = serde_json::from_str(&note.frontmatter).unwrap();
         assert_eq!(fm["date"], "2026-01-01");
-        assert_eq!(fm["type"], "capture");
         // The proposal row keeps its own copy for History, unchanged.
         let pid = res["proposal_id"].as_str().unwrap();
         let row = remstow_db::proposals::get_by_id(&db, pid, "ACRN-T")
@@ -1684,8 +1475,8 @@ mod propose_tests {
     /// The desktop half: the vault is files on disk, and the file is the truth.
     ///
     /// An index row carrying frontmatter the file lacks is rewritten to match
-    /// the file on the next rescan, so the frontmatter has to reach the FILE --
-    /// and so does `type:`, or a rescan has nothing to read the type back from.
+    /// the file on the next rescan, so the frontmatter has to reach the FILE,
+    /// verbatim: a `type:` key is the user's data, kept like any other.
     /// No test passed a notes directory before this one, which is how the file
     /// write shipped with an empty frontmatter unnoticed.
     #[tokio::test]
@@ -1707,13 +1498,10 @@ mod propose_tests {
         let mut ctx = ctx(&agent, &key);
         ctx.notes_root = Some(dir.path());
 
-        // Not the default type, so a missing `type:` line would be visible:
-        // a rescan would read the note back as a capture.
         let args = json!({
-            "type": "decision",
             "path": "decisions/pick-a-db",
             "body": "We picked SQLite.",
-            "frontmatter": { "status": "accepted", "date": "2026-01-01" }
+            "frontmatter": { "type": "decision", "status": "accepted", "date": "2026-01-01" }
         });
         let res = propose_note(&ctx, &args).await.unwrap();
         assert_eq!(res["auto_accepted"], json!(true));
@@ -1756,7 +1544,6 @@ mod propose_tests {
         .unwrap();
         share(&db, "captures").await;
         let args = json!({
-            "type": "capture",
             "path": "captures/x.md",
             "body": "b",
             "frontmatter": { "date": "2026-01-01" }
@@ -1776,65 +1563,11 @@ mod propose_tests {
     }
 
     #[tokio::test]
-    async fn validates_against_a_user_defined_type() {
-        let (engine, db, key) = harness().await;
-        let agent = engine.as_agent("ACRN-T");
-        // Seed a custom "event" type whose `when` (datetime) is required.
-        remstow_db::notes::insert(
-            &db,
-            &remstow_db::notes::NoteRow {
-                note_id: "nt-event".into(),
-                account_id: "ACRN-T".into(),
-                note_type: NoteType::new("note-type"),
-                // Filed and shared on purpose. The type catalogue is scoped like
-                // everything else, so a type definition the agent cannot read is
-                // a type it cannot propose against.
-                path: Some("types/event".into()),
-                frontmatter: json!({
-                    "type_id": "event",
-                    "fields": [{ "name": "when", "type": "datetime", "required": true }]
-                })
-                .to_string(),
-                structure: None,
-                created_at: "2026-01-01T00:00:00Z".into(),
-                updated_at: "2026-01-01T00:00:00Z".into(),
-                deleted_at: None,
-                origin_pairing_id: None,
-                origin_model: None,
-                origin_prompt_hint: None,
-                origin_session_id: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        share(&db, "types").await;
-
-        // Missing the required `when` → hard (proves the custom schema is enforced).
-        let bad = json!({ "type": "event", "body": "b", "frontmatter": {} });
-        let res = propose_note(&ctx(&agent, &key), &bad).await.unwrap();
-        let parsed = response_text(&res);
-        assert_eq!(parsed["schema_status"], "hard");
-        assert!(parsed["issues"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["key"] == "when" && i["kind"] == "missing_required"));
-
-        // A conformant event is clean — proves the type loaded (not unknown_type).
-        let good =
-            json!({ "type": "event", "body": "b", "frontmatter": { "when": "2026-01-01T10:00" } });
-        let res2 = propose_note(&ctx(&agent, &key), &good).await.unwrap();
-        assert_eq!(response_text(&res2)["schema_status"], "clean");
-    }
-
-    #[tokio::test]
     async fn list_notes_filters_by_project_and_path() {
         let (engine, db, _key) = harness().await;
         let mk = |id: &str, path: &str, project: &str| remstow_db::notes::NoteRow {
             note_id: id.into(),
             account_id: "ACRN-T".into(),
-            note_type: NoteType::new("capture"),
             path: Some(path.into()),
             frontmatter: json!({ "project": project }).to_string(),
             structure: None,
@@ -1886,7 +1619,6 @@ mod propose_tests {
         let mk = |id: &str, fm: Value| remstow_db::notes::NoteRow {
             note_id: id.into(),
             account_id: "ACRN-T".into(),
-            note_type: NoteType::new("capture"),
             // Under a folder the agent is given, since it can only list what it
             // may read.
             path: Some(format!("shared/{id}")),
@@ -1938,93 +1670,6 @@ mod propose_tests {
     }
 
     #[tokio::test]
-    async fn validates_a_ref_against_existing_notes_of_its_target_type() {
-        let (engine, db, key) = harness().await;
-        let agent = engine.as_agent("ACRN-T");
-        // Seed a real decision to reference. `supersedes` is the single-value
-        // ref example now that the built-in `project` type, and the `project`
-        // ref field that pointed at it, are gone.
-        remstow_db::notes::insert(
-            &db,
-            &remstow_db::notes::NoteRow {
-                note_id: "dec-real".into(),
-                account_id: "ACRN-T".into(),
-                note_type: NoteType::new("decision"),
-                path: Some("decisions/real".into()),
-                frontmatter: "{}".into(),
-                structure: None,
-                created_at: "2026-01-01T00:00:00Z".into(),
-                updated_at: "2026-01-01T00:00:00Z".into(),
-                deleted_at: None,
-                origin_pairing_id: None,
-                origin_model: None,
-                origin_prompt_hint: None,
-                origin_session_id: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        share(&db, "decisions").await;
-
-        // A decision superseding the real one → clean.
-        let good = json!({
-            "type": "decision",
-            "body": "b",
-            "frontmatter": { "status": "accepted", "date": "2026-01-01", "supersedes": "dec-real" }
-        });
-        let r1 = propose_note(&ctx(&agent, &key), &good).await.unwrap();
-        assert_eq!(response_text(&r1)["schema_status"], "clean");
-
-        // Referencing a non-existent decision → hard unknown_ref.
-        let bad = json!({
-            "type": "decision",
-            "body": "b",
-            "frontmatter": { "status": "accepted", "date": "2026-01-01", "supersedes": "ghost" }
-        });
-        let r2 = propose_note(&ctx(&agent, &key), &bad).await.unwrap();
-        let parsed = response_text(&r2);
-        assert_eq!(parsed["schema_status"], "hard");
-        assert!(parsed["issues"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["key"] == "supersedes" && i["kind"] == "unknown_ref"));
-    }
-
-    #[tokio::test]
-    async fn edit_proposal_is_not_schema_validated() {
-        let (engine, db, key) = harness().await;
-        let agent = engine.as_agent("ACRN-T");
-        // Seed a target note to edit.
-        let note_id = "note-edit";
-        remstow_db::notes::insert(
-            &db,
-            &remstow_db::notes::NoteRow {
-                note_id: note_id.into(),
-                account_id: "ACRN-T".into(),
-                note_type: NoteType::new("capture"),
-                path: None,
-                frontmatter: "{}".into(),
-                structure: None,
-                created_at: "2026-01-01T00:00:00Z".into(),
-                updated_at: "2026-01-01T00:00:00Z".into(),
-                deleted_at: None,
-                origin_pairing_id: None,
-                origin_model: None,
-                origin_prompt_hint: None,
-                origin_session_id: None,
-            },
-        )
-        .await
-        .unwrap();
-        let args = json!({ "target_note_id": note_id, "body": "edited" });
-        let res = propose_note(&ctx(&agent, &key), &args).await.unwrap();
-        // No type proposed for an edit → no server verdict.
-        assert!(response_text(&res)["schema_status"].is_null());
-    }
-
-    #[tokio::test]
     async fn edit_proposal_records_the_snapshot_it_was_written_against() {
         let (engine, db, key) = harness().await;
         let agent = engine.as_agent("ACRN-T");
@@ -2034,7 +1679,6 @@ mod propose_tests {
             &remstow_db::notes::NoteRow {
                 note_id: "note-edit-base".into(),
                 account_id: "ACRN-T".into(),
-                note_type: NoteType::new("capture"),
                 path: Some("work/plan".into()),
                 frontmatter: "{}".into(),
                 structure: None,
@@ -2081,7 +1725,7 @@ mod propose_tests {
     async fn a_new_note_proposal_has_no_base_snapshot() {
         let (engine, db, key) = harness().await;
         let agent = engine.as_agent("ACRN-T");
-        let args = json!({ "body": "a thought", "type": "capture" });
+        let args = json!({ "body": "a thought" });
         let res = propose_note(&ctx(&agent, &key), &args).await.unwrap();
         let pid = res["proposal_id"].as_str().unwrap();
         let row = remstow_db::proposals::get_by_id(&db, pid, "ACRN-T")

@@ -6,7 +6,6 @@ import { relativeTime, shortDate } from "@/lib/format/datetime";
 import { shortSessionId } from "@/lib/format/id";
 import { ProposalHint } from "./ProposalHint";
 import type { DecryptedProposal } from "./proposal-data";
-import { SchemaIssuesChip } from "./SchemaIssuesChip";
 
 type Props = {
   item: DecryptedProposal;
@@ -124,7 +123,6 @@ export function ProposalCard(props: Props) {
             {props.item.proposal.path ?? "vault root"}
           </span>
         </Show>
-        <SchemaIssuesChip schema={props.item.schema} />
       </div>
 
       <Show when={props.item.proposal.summary || props.item.proposal.prompt_hint}>

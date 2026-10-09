@@ -14,15 +14,14 @@ import {
 import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
 import { Brainmark } from "@/components/primitives/Brainmark";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
+import { FolderGroup } from "@/components/primitives/FolderGroup";
 import { NoteRow } from "@/components/primitives/NoteRow";
 import { ReviewRow } from "@/components/primitives/ReviewRow";
 import { type RowBadge, RowBadges } from "@/components/primitives/RowBadges";
 import { SearchInput } from "@/components/primitives/SearchInput";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
-import { TypeGroup } from "@/components/primitives/TypeGroup";
 import { Wordmark } from "@/components/primitives/Wordmark";
-import { resolveDefaultType } from "@/lib/account/notes-defaults";
-import type { NoteMetadata, NoteType, RuleKind } from "@/lib/api/types";
+import type { NoteMetadata, RuleKind } from "@/lib/api/types";
 import {
   createFolderSettingsStore,
   enableFolderSettingsOnClient,
@@ -45,8 +44,6 @@ import {
   parentFolder,
   rewriteDescendantPath,
 } from "@/lib/notes/paths";
-import { createTypeRegistry } from "@/lib/notes/registry";
-import { defaultsForNewType } from "@/lib/notes/schemas";
 import {
   applyNoteMetadata,
   clearNoteOverlay,
@@ -133,7 +130,6 @@ type DropTarget = { folder: string | null };
 export function Sidebar(props: Props) {
   const store = createNotesStore();
   const liveNotes = store.liveNotes;
-  const registry = createTypeRegistry();
   const [hydrated, setHydrated] = createSignal(false);
 
   onMount(() => {
@@ -208,22 +204,6 @@ export function Sidebar(props: Props) {
 
   /* ─── Explorer: the folder tree is the only spatial view ─── */
 
-  // Type facet: notes are narrowed to the selected types before the tree is
-  // built (non-matching notes fall away). Empty set = all types. Multi-select.
-  const [typeFilter, setTypeFilter] = createSignal<ReadonlySet<NoteType>>(new Set());
-  const filteredNotes = createMemo(() => {
-    const tf = typeFilter();
-    const notes = liveNotes();
-    return tf.size === 0 ? notes : notes.filter((n) => tf.has(n.type));
-  });
-  function toggleTypeFilter(type: NoteType) {
-    setTypeFilter((prev) => {
-      const next = new Set(prev);
-      if (next.has(type)) next.delete(type);
-      else next.add(type);
-      return next;
-    });
-  }
   // Trash-mode toggle. When true the explorer body shows the trash bin instead
   // of the live folder tree.
   const [trashMode, setTrashMode] = createSignal(false);
@@ -290,22 +270,17 @@ export function Sidebar(props: Props) {
     }
     return badges;
   };
-  // Feed the builder live (type-filtered) notes AND trashed notes: it routes
-  // deleted_at rows into `.trash` and the rest into the live tree, so the bin
-  // surfaces trashed notes (not just trashed folders). Trash stays unfiltered
-  // by the type facet — the bin shows everything, like folders do.
+  // Feed the builder live notes AND trashed notes: it routes deleted_at rows
+  // into `.trash` and the rest into the live tree, so the bin surfaces trashed
+  // notes (not just trashed folders).
   const folderTree = createMemo(() =>
     buildNoteTree(
-      [...filteredNotes(), ...store.trashedNotes()],
+      [...liveNotes(), ...store.trashedNotes()],
       // `.latest`, not `declaredFolders()`: refetchFolders() (folder create /
       // delete) otherwise suspends this read and — since the explorer is under
       // the root <Suspense> — blanks the whole app. `.latest` keeps the
       // previous folder list during the refetch and never suspends.
-      // Under an active type filter, folders have no type — declared markers
-      // would otherwise render a forest of empty folders and make the
-      // "nothing matches" empty state unreachable. (On a real vault every
-      // directory has a declared marker, so this fires on every desktop run.)
-      typeFilter().size > 0 ? [] : (declaredFolders.latest ?? []),
+      declaredFolders.latest ?? [],
     ),
   );
   const trashCount = createMemo(() => folderTree().trash.length);
@@ -445,7 +420,7 @@ export function Sidebar(props: Props) {
     }
   }
 
-  /** Duplicate a note in place: same type, frontmatter and body, new name. */
+  /** Duplicate a note in place: same frontmatter and body, new name. */
   async function duplicateNote(noteId: string) {
     setMutationError(null);
     const note = notesById().get(noteId);
@@ -453,7 +428,6 @@ export function Sidebar(props: Props) {
     try {
       const snapshot = await transport.notes.readBody(noteId);
       const created = await transport.notes.createNote({
-        type: note.type,
         body: snapshot?.body ?? "",
         // `create_note` finds a free name, so a second copy does not collide
         // with the first.
@@ -478,7 +452,6 @@ export function Sidebar(props: Props) {
         if (note.path === null) continue;
         const snapshot = await transport.notes.readBody(note.note_id);
         await transport.notes.createNote({
-          type: note.type,
           body: snapshot?.body ?? "",
           path: `${suffix}${note.path.slice(folderPath.length)}`,
           frontmatter: note.frontmatter,
@@ -520,23 +493,17 @@ export function Sidebar(props: Props) {
     closeMenu();
   }
 
-  // Creates a live note of the user's default type (the `notes.defaultType` preference,
-  // falling back to capture if unset/unknown), pre-filled with the type's
-  // default frontmatter, then navigates to it. The body starts empty.
+  // Creates an empty live note with no frontmatter, then navigates to it.
   async function createNote(folderPath: string | null = null) {
     if (creatingNote()) return;
     if (!transport.isUnlocked()) return;
     setCreatingNote(true);
     setMutationError(null);
     try {
-      const typeId = resolveDefaultType(registry.registry().types);
-      const schema = registry.schemaFor(typeId);
       // The transport mints the id, seals the empty body, and folds in the
-      // frontmatter + path follow-up.
+      // path follow-up.
       const created = await transport.notes.createNote({
-        type: typeId,
         body: "",
-        frontmatter: schema ? defaultsForNewType(schema) : undefined,
         path: folderPath ? `${folderPath}/untitled` : undefined,
       });
       refetchNotes();
@@ -591,10 +558,8 @@ export function Sidebar(props: Props) {
   /* ─── Context menu ─── */
 
   const [menu, setMenu] = createSignal<OpenMenu | null>(null);
-  // Anchored toolbar menus: the create menu (carries the target folder path,
-  // null = root) and the type-filter popover.
+  // The anchored create menu (carries the target folder path, null = root).
   const [createMenu, setCreateMenu] = createSignal<{ x: number; y: number; path: string | null }>();
-  const [filterMenu, setFilterMenu] = createSignal<{ x: number; y: number }>();
   const [editing, setEditing] = createSignal<MenuTarget | null>(null);
   // A delete that would leave danglers opens this prompt instead of the
   // two-click arm, listing what it affects so the user resolves deliberately.
@@ -644,13 +609,6 @@ export function Sidebar(props: Props) {
     { label: "New note", icon: "i-iconoir-page-plus", onSelect: () => void createNote(path) },
     { label: "New folder", icon: "i-iconoir-folder-plus", onSelect: () => startCreateFolder(path) },
   ];
-
-  const filterItems = (): ContextMenuItem[] =>
-    registry.userFacingTypes().map((t) => ({
-      label: t.label,
-      checked: typeFilter().has(t.type as NoteType),
-      onSelect: () => toggleTypeFilter(t.type as NoteType),
-    }));
 
   /* ─── Mutations ─── */
 
@@ -1271,9 +1229,7 @@ export function Sidebar(props: Props) {
       />
     ) : null;
 
-  // A pivot's tree, or an empty state. The empty copy is facet-aware: an active
-  // type filter that matches nothing reads differently from a genuinely empty
-  // pivot (the `emptyHint` differs per pivot).
+  // A pivot's tree, or an empty state (the `emptyHint` differs per pivot).
   const renderTrash = (items: ReadonlyArray<TrashItem>) => (
     <div class="flex flex-col">
       <For each={items}>
@@ -1328,13 +1284,7 @@ export function Sidebar(props: Props) {
   const renderPivot = (nodes: () => ReadonlyArray<TreeNode>, emptyHint: JSX.Element) => (
     <Show
       when={nodes().length > 0 || rootNewFolderRow()}
-      fallback={
-        <p class="px-3 py-2 font-sans text-caption text-fg-tertiary italic">
-          <Show when={typeFilter().size > 0} fallback={emptyHint}>
-            No notes of that type.
-          </Show>
-        </p>
-      }
+      fallback={<p class="px-3 py-2 font-sans text-caption text-fg-tertiary italic">{emptyHint}</p>}
     >
       {/* w-max so the inner tree can exceed the drawer width (deep nesting /
           long names scroll horizontally); min-w-full so every row's highlight
@@ -1373,20 +1323,6 @@ export function Sidebar(props: Props) {
             data-testid="create-button"
           >
             <span class="i-iconoir-plus icon-sm" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            class="inline-flex p-[5px] rounded-sm transition-colors duration-fast ease-remstow focus-ring border-none bg-transparent hover:bg-[rgba(234,236,238,0.05)]"
-            classList={{
-              "text-fg": typeFilter().size > 0,
-              "text-fg-tertiary hover:text-fg": typeFilter().size === 0,
-            }}
-            title="Filter by type"
-            aria-label="Filter by type"
-            aria-haspopup="menu"
-            onClick={(e) => setFilterMenu(anchorUnder(e))}
-          >
-            <span class="i-iconoir-filter icon-sm" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -1601,18 +1537,6 @@ export function Sidebar(props: Props) {
         )}
       </Show>
 
-      <Show when={filterMenu()}>
-        {(m) => (
-          <ContextMenu
-            x={m().x}
-            y={m().y}
-            items={filterItems()}
-            closeOnSelect={false}
-            onClose={() => setFilterMenu(undefined)}
-          />
-        )}
-      </Show>
-
       <Show when={deletePrompt()}>
         {(p) => (
           <DeleteNoteDialog
@@ -1714,7 +1638,7 @@ export function Sidebar(props: Props) {
   );
 }
 
-/* ─── Tree node (folder → TypeGroup, leaf → NoteListItem) ─── */
+/* ─── Tree node (folder → FolderGroup, leaf → NoteListItem) ─── */
 
 type ProjectTreeNodeProps = {
   node: TreeNode;
@@ -1775,7 +1699,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
         const isDropActive = () => props.dropTarget?.folder === f().path;
         const showNewFolderRow = () => props.newFolder?.parentPath === f().path;
         return (
-          <TypeGroup
+          <FolderGroup
             name={f().name}
             depth={props.depth}
             open={props.openFolders.has(f().path)}
@@ -1800,7 +1724,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
             <Key each={f().children} by={nodeKey}>
               {(child) => <ProjectTreeNode {...props} node={child()} depth={props.depth + 1} />}
             </Key>
-          </TypeGroup>
+          </FolderGroup>
         );
       }}
     </Show>

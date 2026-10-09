@@ -2,7 +2,7 @@
 //! TypeScript `apps/shell/src/lib/api/types.ts` contract byte-for-byte —
 //! these structs are the Rust side of the same wire format.
 
-use remstow_db::{folder_settings::RuleKind, AccountStatus, NoteType, ProposalStatus};
+use remstow_db::{folder_settings::RuleKind, AccountStatus, ProposalStatus};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Deserializer for `Option<Option<T>>` that distinguishes "field absent"
@@ -116,8 +116,6 @@ pub struct AgentProvenance {
 #[derive(Debug, Clone, Serialize)]
 pub struct NoteMetadata {
     pub note_id: String,
-    #[serde(rename = "type")]
-    pub note_type: NoteType,
     pub path: Option<String>,
     /// Parsed from the DB JSON TEXT column; serialised as an object on the wire.
     pub frontmatter: serde_json::Value,
@@ -186,8 +184,6 @@ pub struct NoteCreateRequest {
     /// Client-supplied note_id. When present the server validates uniqueness
     /// and format; when absent the server mints one via `new_note_id()`.
     pub note_id: Option<String>,
-    #[serde(rename = "type")]
-    pub note_type: NoteType,
     pub initial_snapshot: InitialSnapshot,
     pub initial_ops: Vec<OpInput>,
 }
@@ -215,8 +211,6 @@ pub struct NotePatchRequest {
 /// Uses `Option<Option<T>>` to distinguish "absent" from "explicitly null".
 #[derive(Debug, Clone, Deserialize)]
 pub struct NoteMetadataPatchRequest {
-    #[serde(default, rename = "type")]
-    pub note_type: Option<NoteType>,
     /// Outer `Some` = field was present in request; inner `None` = JSON null.
     #[serde(default, deserialize_with = "deser_opt_nullable")]
     pub path: Option<Option<String>>,
@@ -294,21 +288,9 @@ pub struct Proposal {
     /// accept. Drives the History "auto-accepted" badge. Defaults to `false`.
     #[serde(default)]
     pub auto_accepted: bool,
-    /// The agent's proposed note type (new-note proposals). Serialised as
-    /// `type`. Drives the schema validator and accept materialisation.
-    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
-    pub note_type: Option<String>,
     /// The agent's proposed frontmatter (a JSON object). `None` = none supplied.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frontmatter: Option<serde_json::Value>,
-    /// Server-computed schema verdict (`clean`/`soft`/`hard`); `None` if the
-    /// proposal wasn't validated. The review surface prefers this (authoritative)
-    /// over its client-side recompute.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub schema_status: Option<String>,
-    /// The schema issues behind `schema_status` (array); `None` if not validated.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub issues: Option<serde_json::Value>,
     /// Agent provenance (optional): the model that produced it, a one-line hint
     /// of why, the opaque id of the agent run, and a short queue-card summary.
     /// Surfaced in History.

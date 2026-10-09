@@ -23,7 +23,6 @@
 use std::path::Path;
 
 use remstow_core::{new_note_id, new_snapshot_id};
-use remstow_db::NoteType;
 use remstow_engine::{
     Engine, InitialSnapshotInput, NoteCreateInput, NoteMetadataPatchInput, NotePatchInput, OpInput,
     PatchSnapshotInput,
@@ -86,22 +85,11 @@ fn removals_are_plausible(missing: usize, total: usize) -> bool {
     (missing as f64) / (total as f64) <= REMOVAL_SHARE
 }
 
-/// The note type a file declares, defaulting to the catch-all.
-/// Whether a file's frontmatter differs from what the index recorded. The
-/// type is part of the frontmatter (`type:` key), so it is covered by the same
-/// comparison.
+/// Whether a file's frontmatter differs from what the index recorded.
 fn metadata_diverged(row: &remstow_db::notes::NoteRow, file: &remstow_files::NoteFile) -> bool {
     let indexed: serde_json::Value =
         serde_json::from_str(&row.frontmatter).unwrap_or(serde_json::json!({}));
     indexed != serde_json::Value::Object(file.frontmatter.to_json())
-}
-
-fn declared_type(file: &remstow_files::NoteFile) -> String {
-    file.frontmatter
-        .get("type")
-        .and_then(|v| v.as_str().map(str::to_string))
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| "capture".to_string())
 }
 
 /// The op kind recorded for a change this app did not make.
@@ -118,7 +106,6 @@ async fn index_new_note(
             account_id,
             NoteCreateInput {
                 note_id: Some(new_note_id()),
-                note_type: NoteType(declared_type(&found.note)),
                 initial_snapshot: InitialSnapshotInput {
                     snapshot_id: Some(new_snapshot_id()),
                     // What the file said when it was indexed. The file stays
@@ -298,7 +285,6 @@ pub async fn reconcile(
                                     frontmatter: Some(serde_json::Value::Object(
                                         found.note.frontmatter.to_json(),
                                     )),
-                                    note_type: None,
                                     structure: None,
                                 },
                                 None,
@@ -533,10 +519,9 @@ mod tests {
         assert_eq!(paths, ["Alpha", "inbox/A thought"]);
     }
 
-    /// The type and frontmatter come from the file, so a typed note keeps its
-    /// type instead of arriving as an untyped blob.
+    /// The frontmatter comes from the file, verbatim.
     #[tokio::test]
-    async fn a_notes_type_and_frontmatter_come_from_its_frontmatter() {
+    async fn a_notes_frontmatter_comes_from_its_file() {
         let (engine, account, dir) = fixture().await;
         put(
             dir.path(),
@@ -547,25 +532,22 @@ mod tests {
         reconcile(&engine, dir.path(), &account).await.unwrap();
 
         let note = &engine.list_notes(&account, false).await.unwrap()[0];
-        assert_eq!(note.note_type.0, "decision");
         let fm: serde_json::Value = serde_json::from_str(&note.frontmatter).unwrap();
+        assert_eq!(fm["type"], serde_json::json!("decision"));
         assert_eq!(fm["status"], serde_json::json!("accepted"));
     }
 
     /// A file with no frontmatter at all is still a note.
     #[tokio::test]
-    async fn a_plain_markdown_file_is_indexed_as_a_capture() {
+    async fn a_plain_markdown_file_is_indexed() {
         let (engine, account, dir) = fixture().await;
         put(dir.path(), "plain.md", "no frontmatter here\n");
 
         reconcile(&engine, dir.path(), &account).await.unwrap();
 
-        assert_eq!(
-            engine.list_notes(&account, false).await.unwrap()[0]
-                .note_type
-                .0,
-            "capture"
-        );
+        let notes = engine.list_notes(&account, false).await.unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].frontmatter, "{}");
     }
 
     /// An edit to frontmatter alone — a tag added in another editor — is still

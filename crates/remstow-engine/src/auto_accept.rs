@@ -33,23 +33,6 @@ use crate::Engine;
 /// unset.
 pub const DEFAULT_AUTO_ACCEPT_HOURLY_CAP: i64 = 240;
 
-/// The caller's schema verdict for a proposal.
-///
-/// Validating frontmatter needs the proposal body and the account's type
-/// registry, which live in the adapter — so the verdict arrives as a parameter
-/// rather than being computed here. That split is **deliberate and permanent**,
-/// not a placeholder: the engine owns what needs the database (folder trust,
-/// the rolling budget), the caller owns what needs the body and the registry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SchemaVerdict {
-    /// No hard violation — clean, warnings-only, or not schema-validated at all
-    /// (edits are not validated, so they always arrive as `Clean`).
-    Clean,
-    /// A hard violation. Never auto-accepted: the proposal falls back to the
-    /// review queue so the user resolves it in triage.
-    HardIssue,
-}
-
 /// The materialisation an auto-accept commits, sealed by the caller.
 pub enum AutoAcceptCommit {
     /// Edit an existing note: the accepted ops (stamped with the proposal's
@@ -166,16 +149,13 @@ impl Engine {
 
     /// Decide whether an agent proposal may bypass the review queue.
     ///
-    /// Three independent gates, all of which must hold: the destination folder
-    /// is **trusted**, the pairing is **under its rolling-hour budget**, and the
-    /// proposal carries **no hard schema issue**. Any failure falls the proposal
-    /// back to the normal pending queue — a hard new-note violation is never
-    /// committed unreviewed; the user resolves it in triage.
+    /// Two independent gates, both of which must hold: the destination folder
+    /// is **trusted**, and the pairing is **under its rolling-hour budget**.
+    /// Either failure falls the proposal back to the normal pending queue.
     ///
     /// `path` is the destination the trust decision anchors to (the target
     /// note's path for an edit, the proposed path for a new note). `None` means
-    /// unfiled, which is never trusted. `schema` is the caller's verdict — see
-    /// [`SchemaVerdict`] for why validation stays with the adapter.
+    /// unfiled, which is never trusted.
     ///
     /// Preserved from the MCP adapter verbatim: the trust check runs
     /// unconditionally, the budget queries run **only** when the folder is
@@ -192,7 +172,6 @@ impl Engine {
         account_id: &str,
         pairing_id: &str,
         path: Option<&str>,
-        schema: SchemaVerdict,
     ) -> EngineResult<bool> {
         let folder_trusted = folder_settings::is_path_trusted(&self.db, account_id, path).await?;
 
@@ -229,7 +208,7 @@ impl Engine {
             false
         };
 
-        Ok(folder_trusted && under_budget && schema == SchemaVerdict::Clean)
+        Ok(folder_trusted && under_budget)
     }
 }
 
@@ -260,7 +239,7 @@ mod tests {
         accounts::{self, AccountRow},
         pairings::{self, PairingRow},
         pool::test_pool,
-        AccountStatus, NoteType, ProposalStatus,
+        AccountStatus, ProposalStatus,
     };
 
     /// The crux crypto guard: the engine must persist the caller's `note_id` and
@@ -320,7 +299,6 @@ mod tests {
         let note = NoteRow {
             note_id: note_id.clone(),
             account_id: account_id.into(),
-            note_type: NoteType::capture(),
             path: Some("captures/2026-07".into()),
             frontmatter: "{}".into(), // deferral: proposed frontmatter not materialised
             structure: None,
@@ -347,10 +325,7 @@ mod tests {
             resolved_at: Some(now.into()),
             hints_json: None,
             auto_accepted: true,
-            note_type: Some("capture".into()),
             frontmatter_json: None,
-            schema_status: None,
-            issues_json: None,
             model: None,
             prompt_hint: None,
             summary: None,
@@ -462,7 +437,7 @@ mod tests {
         let (engine, account, pairing) = decision_fixture(None).await;
         // Nothing trusted yet.
         assert!(!engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
+            .auto_accept_decision(&account, &pairing, Some("captures"))
             .await
             .unwrap());
         // Unfiled is never trusted, even with trusted folders configured.
@@ -477,41 +452,12 @@ mod tests {
             .await
             .unwrap();
         assert!(!engine
-            .auto_accept_decision(&account, &pairing, None, SchemaVerdict::Clean)
+            .auto_accept_decision(&account, &pairing, None)
             .await
             .unwrap());
         // Trusted destination now passes.
         assert!(engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
-            .await
-            .unwrap());
-    }
-
-    #[tokio::test]
-    async fn a_hard_schema_issue_blocks_an_otherwise_trusted_proposal() {
-        let (engine, account, pairing) = decision_fixture(None).await;
-        // Shared first: trusting a folder no agent can see is refused, since
-        // auto-accept applies to proposals and none can arrive.
-        engine
-            .set_folder_agent_readable(&account, "captures", Some(true), RuleKind::Folder)
-            .await
-            .unwrap();
-        engine
-            .upsert_folder_setting(&account, "captures", true, RuleKind::Folder)
-            .await
-            .unwrap();
-        assert!(engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
-            .await
-            .unwrap());
-        // Same inputs, hard issue -> falls back to the review queue.
-        assert!(!engine
-            .auto_accept_decision(
-                &account,
-                &pairing,
-                Some("captures"),
-                SchemaVerdict::HardIssue
-            )
+            .auto_accept_decision(&account, &pairing, Some("captures"))
             .await
             .unwrap());
     }
@@ -531,7 +477,7 @@ mod tests {
             .await
             .unwrap();
         assert!(engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
+            .auto_accept_decision(&account, &pairing, Some("captures"))
             .await
             .unwrap());
 
@@ -554,10 +500,7 @@ mod tests {
                 resolved_at: Some(now),
                 hints_json: None,
                 auto_accepted: true,
-                note_type: Some("capture".into()),
                 frontmatter_json: None,
-                schema_status: None,
-                issues_json: None,
                 model: None,
                 prompt_hint: None,
                 summary: None,
@@ -570,7 +513,7 @@ mod tests {
         .unwrap();
 
         assert!(!engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
+            .auto_accept_decision(&account, &pairing, Some("captures"))
             .await
             .unwrap());
     }
@@ -591,7 +534,7 @@ mod tests {
             .await
             .unwrap();
         assert!(engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
+            .auto_accept_decision(&account, &pairing, Some("captures"))
             .await
             .unwrap());
     }
@@ -613,12 +556,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!engine
-            .auto_accept_decision(
-                &account,
-                "pair-not-mine",
-                Some("captures"),
-                SchemaVerdict::Clean
-            )
+            .auto_accept_decision(&account, "pair-not-mine", Some("captures"))
             .await
             .unwrap());
     }
@@ -639,7 +577,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
+            .auto_accept_decision(&account, &pairing, Some("captures"))
             .await
             .unwrap());
     }
@@ -680,10 +618,7 @@ mod tests {
                 resolved_at: Some(two_hours_ago),
                 hints_json: None,
                 auto_accepted: true,
-                note_type: Some("capture".into()),
                 frontmatter_json: None,
-                schema_status: None,
-                issues_json: None,
                 model: None,
                 prompt_hint: None,
                 summary: None,
@@ -697,7 +632,7 @@ mod tests {
 
         // Cap is 1 and one auto-accept exists, but it is outside the hour.
         assert!(engine
-            .auto_accept_decision(&account, &pairing, Some("captures"), SchemaVerdict::Clean)
+            .auto_accept_decision(&account, &pairing, Some("captures"))
             .await
             .unwrap());
     }

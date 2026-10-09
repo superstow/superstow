@@ -213,16 +213,11 @@ impl<'a> AgentView<'a> {
     /// not a disclosure, and the alternative (pushing the folder rules into the
     /// FTS query) would put the boundary in the query planner rather than in
     /// one reviewable function.
-    pub async fn search_notes(
-        &self,
-        query: &str,
-        note_type: Option<&str>,
-        limit: i64,
-    ) -> EngineResult<ScopedNotes> {
+    pub async fn search_notes(&self, query: &str, limit: i64) -> EngineResult<ScopedNotes> {
         let rules = self.rules().await?;
         let rows = self
             .engine
-            .search_notes(self.account_id, query, note_type, limit)
+            .search_notes(self.account_id, query, limit)
             .await?;
         Ok(self.scope_rows(rows, &rules))
     }
@@ -265,7 +260,7 @@ mod tests {
         accounts::{self, AccountRow},
         notes,
         pool::test_pool,
-        AccountStatus, NoteType,
+        AccountStatus,
     };
 
     const ACCOUNT: &str = "ACRN-AGENT-VIEW-TEST-01";
@@ -304,7 +299,6 @@ mod tests {
                 &NoteRow {
                     note_id: id.into(),
                     account_id: ACCOUNT.into(),
-                    note_type: NoteType::new(NoteType::CAPTURE),
                     path: path.map(str::to_string),
                     frontmatter: "{}".into(),
                     structure: None,
@@ -372,7 +366,6 @@ mod tests {
             &NoteRow {
                 note_id: "note_lonely_0000".into(),
                 account_id: ACCOUNT.into(),
-                note_type: NoteType::new(NoteType::CAPTURE),
                 path: Some("anywhere".into()),
                 frontmatter: "{}".into(),
                 structure: None,
@@ -391,7 +384,7 @@ mod tests {
         let agent = engine.as_agent(ACCOUNT);
         assert!(agent.list_notes(false).await.unwrap().rows.is_empty());
         assert!(agent
-            .search_notes("anywhere", None, 50)
+            .search_notes("anywhere", 50)
             .await
             .unwrap()
             .rows
@@ -413,7 +406,7 @@ mod tests {
         let engine = vault().await;
         let scoped = engine
             .as_agent(ACCOUNT)
-            .search_notes("salaries", None, 50)
+            .search_notes("salaries", 50)
             .await
             .unwrap();
         assert!(

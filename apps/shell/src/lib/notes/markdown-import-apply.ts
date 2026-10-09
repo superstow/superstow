@@ -38,7 +38,6 @@ export type ImportApplyDeps = {
    * assigned it — the caller does not choose the id.
    */
   readonly createNote: (input: {
-    type: string;
     body: string;
     path: string;
     frontmatter: Frontmatter;
@@ -130,7 +129,6 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     }
     try {
       const noteId = await deps.createNote({
-        type: note.type,
         body: note.body,
         path: note.path,
         frontmatter: note.frontmatter,

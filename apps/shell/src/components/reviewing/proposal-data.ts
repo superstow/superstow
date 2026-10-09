@@ -7,20 +7,8 @@
  */
 
 import type { McpPairing, Proposal } from "@/lib/api/types";
-import {
-  type SchemaResolver,
-  type SchemaStatus,
-  type SchemaValidation,
-  validateNote,
-} from "@/lib/notes/frontmatter-validate";
 import { transport } from "@/lib/transport";
 import type { EnvelopeErrorCode } from "@/lib/transport/errors";
-
-/** Runtime guard: the wire `schema_status` is a free string, so don't trust it
- *  blindly (a corrupt/out-of-band value must not pass as a valid verdict). */
-function isSchemaStatus(s: unknown): s is SchemaStatus {
-  return s === "clean" || s === "soft" || s === "hard";
-}
 
 export type ProposalBadge = "new" | "edit" | "delete" | "auto-accepted";
 
@@ -30,12 +18,6 @@ export type DecryptedProposal = {
   readonly pairingLabel: string;
   readonly body: string | null;
   readonly decryptError?: EnvelopeErrorCode;
-  /**
-   * Client-computed schema validation of the proposed `type` + frontmatter.
-   * Present only for new-note proposals (an edit's type lives on the target
-   * note) when a resolver was supplied. Drives the "schema issues (N)" marker.
-   */
-  readonly schema?: SchemaValidation;
 };
 
 /**
@@ -52,29 +34,9 @@ export function badgeFor(proposal: Proposal): ProposalBadge {
   return proposal.target_note_id === null ? "new" : "edit";
 }
 
-/**
- * Validate a proposal's proposed metadata. Only new-note proposals carry a
- * `type` (an edit derives its type from the target note), so edits return
- * undefined. Pure — safe to call from a reactive memo as the registry loads.
- */
-export function schemaForProposal(
-  proposal: Proposal,
-  resolver: SchemaResolver,
-): SchemaValidation | undefined {
-  // Prefer the authoritative server verdict when it's a valid status; fall back
-  // to a client recompute (older rows, the mock, or a corrupt wire value).
-  if (isSchemaStatus(proposal.schema_status)) {
-    return { schema_status: proposal.schema_status, issues: proposal.issues ?? [] };
-  }
-  return proposal.type
-    ? validateNote(proposal.type, proposal.frontmatter ?? {}, resolver)
-    : undefined;
-}
-
 export async function projectProposals(
   proposals: ReadonlyArray<Proposal>,
   pairings: ReadonlyArray<McpPairing>,
-  resolver?: SchemaResolver,
 ): Promise<ReadonlyArray<DecryptedProposal>> {
   const labels = new Map(pairings.map((p) => [p.pairing_id, p.label]));
   return Promise.all(
@@ -86,18 +48,9 @@ export async function projectProposals(
         pairingLabel: labels.get(proposal.pairing_id) ?? "Unknown client",
         body: "body" in decrypted ? decrypted.body : null,
         decryptError: "decryptError" in decrypted ? decrypted.decryptError : undefined,
-        schema: resolver ? schemaForProposal(proposal, resolver) : undefined,
       };
     }),
   );
-}
-
-/** Attach (or refresh) client-computed schema on already-projected items. */
-export function attachSchema(
-  items: ReadonlyArray<DecryptedProposal>,
-  resolver: SchemaResolver,
-): ReadonlyArray<DecryptedProposal> {
-  return items.map((item) => ({ ...item, schema: schemaForProposal(item.proposal, resolver) }));
 }
 
 /**

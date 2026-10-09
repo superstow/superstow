@@ -16,7 +16,7 @@ import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
-import type { Frontmatter, NoteType } from "@/lib/api/types";
+import type { Frontmatter } from "@/lib/api/types";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 import {
   applyNoteMetadata,
@@ -115,7 +115,7 @@ export function NoteReadView(props: Props) {
   const [encryptError, setEncryptError] = createSignal<EnvelopeErrorCode | null>(null);
   const [liveSnapshot, setLiveSnapshot] = createSignal<DecryptedSnapshot | null>(null);
 
-  // The note's metadata (type + frontmatter) lives in the notes store.
+  // The note's metadata (path + frontmatter) lives in the notes store.
   // We mount our own resource here so this component reactively reads
   // updates when the sidebar refetches via the shared trigger.
   const notesStore = createNotesStore();
@@ -124,13 +124,13 @@ export function NoteReadView(props: Props) {
     () => notesStore.allNotes().find((n) => n.note_id === props.noteId) ?? null,
   );
 
-  // Mono meta line under the title: `type · status · date`. Only the parts
-  // that exist are shown; the separator dots sit between them.
+  // Mono meta line under the title: `status · date`. Only the parts that
+  // exist are shown; the separator dots sit between them.
   const metaParts = createMemo<ReadonlyArray<string>>(() => {
     const m = metadata();
     if (!m) return [];
     const fm = m.frontmatter;
-    const parts: string[] = [m.type];
+    const parts: string[] = [];
     if (typeof fm.status === "string" && fm.status) parts.push(fm.status);
     if (typeof fm.date === "string" && fm.date) parts.push(fm.date);
     return parts;
@@ -160,14 +160,15 @@ export function NoteReadView(props: Props) {
     if (readError()?.kind === "unauthorized") props.onUnauthorized?.();
   });
 
-  // Persist a frontmatter / type change from the info drawer. Optimistic: the
-  // store overlay reflects it instantly (no list refetch, no tree re-render),
-  // the write-through runs in the background, and a failure reconciles.
-  function saveMetadata(next: { type: NoteType; frontmatter: Frontmatter }) {
-    applyNoteMetadata(props.noteId, { type: next.type, frontmatter: next.frontmatter });
-    void transport.notes
-      .updateMetadata(props.noteId, { type: next.type, frontmatter: next.frontmatter })
-      .catch(() => clearNoteOverlay(props.noteId));
+  // Persist a frontmatter change from the info drawer. Optimistic: the store
+  // overlay reflects it instantly (no list refetch, no tree re-render), the
+  // write-through runs in the background, and a failure reconciles.
+  function saveMetadata(frontmatter: Frontmatter): Promise<unknown> {
+    applyNoteMetadata(props.noteId, { frontmatter });
+    return transport.notes.updateMetadata(props.noteId, { frontmatter }).catch((e: unknown) => {
+      clearNoteOverlay(props.noteId);
+      throw e;
+    });
   }
 
   // Rename from the in-paper title. The title edits the leaf name; reattach the
@@ -299,11 +300,10 @@ export function NoteReadView(props: Props) {
           <Portal mount={mount()}>
             <Show when={resource.state === "ready"}>
               <NoteRightPane
-                type={metadata()?.type ?? "capture"}
                 frontmatter={metadata()?.frontmatter ?? {}}
                 noteId={metadata()?.note_id}
                 origin={metadata()?.origin}
-                onChange={(next) => void saveMetadata(next)}
+                onChange={saveMetadata}
                 onClose={() => ui?.setInfoOpen(false)}
               />
             </Show>

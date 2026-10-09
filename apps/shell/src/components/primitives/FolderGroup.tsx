@@ -2,7 +2,7 @@ import { type JSX, Show } from "solid-js";
 import { type RowBadge, RowBadges } from "./RowBadges";
 import { TreeIndent } from "./TreeIndent";
 
-type TypeGroupProps = {
+type FolderGroupProps = {
   name: string;
   /** Nesting level (0 = top). Drives the indent rail + guides. Defaults to 0. */
   depth?: number;
@@ -35,7 +35,7 @@ type TypeGroupProps = {
  * file-tree style. Clicking the row toggles open/closed; its children render
  * indented beneath it when open.
  */
-export function TypeGroup(props: TypeGroupProps) {
+export function FolderGroup(props: FolderGroupProps) {
   return (
     <div class={props.class}>
       <div

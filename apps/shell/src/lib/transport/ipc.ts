@@ -106,7 +106,6 @@ export function createIpcTransport(): Transport {
     createNote: (input: CreateNoteInput) =>
       call("create_note", {
         input: {
-          type: input.type,
           body: input.body,
           path: input.path ?? null,
           frontmatter: input.frontmatter ?? null,
@@ -142,9 +141,7 @@ export function createIpcTransport(): Transport {
       item: DecryptedProposal,
       opts?: {
         frontmatter?: Record<string, unknown>;
-        type?: string;
         path?: string;
-        body?: string;
       },
     ): Promise<string> {
       if (item.body === null) {
@@ -152,13 +149,9 @@ export function createIpcTransport(): Transport {
       }
       return call<string>("accept_proposal", {
         proposalId: item.proposal.proposal_id,
-        // `noteType` carries a retype done in the review rail. Without it a
-        // reviewer could repair an unknown type on screen and accept would
-        // still commit the broken one.
         input: {
           body: item.body,
           frontmatter: opts?.frontmatter,
-          noteType: opts?.type,
           path: opts?.path,
         },
       });

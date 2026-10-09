@@ -17,7 +17,6 @@ function asFolder(node: TreeNode | undefined): TreeFolder {
 function note(partial: Partial<NoteMetadata> & { note_id: string }): NoteMetadata {
   return {
     note_id: partial.note_id,
-    type: partial.type ?? "capture",
     path: partial.path ?? null,
     frontmatter: partial.frontmatter ?? {},
     structure: partial.structure ?? null,

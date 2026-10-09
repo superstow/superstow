@@ -33,14 +33,8 @@ fn proposal_from_row(row: &ProposalRow) -> Proposal {
         resolution_reason_ciphertext: row.resolution_reason_ciphertext.clone(),
         hints: None,
         auto_accepted: row.auto_accepted,
-        note_type: row.note_type.clone(),
         frontmatter: row
             .frontmatter_json
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok()),
-        schema_status: row.schema_status.clone(),
-        issues: row
-            .issues_json
             .as_deref()
             .and_then(|s| serde_json::from_str(s).ok()),
         model: row.model.clone(),

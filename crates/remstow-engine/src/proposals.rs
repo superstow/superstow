@@ -637,7 +637,7 @@ mod tests {
         accounts::{self, AccountRow},
         pairings::{self, PairingRow},
         pool::test_pool,
-        AccountStatus, NoteType,
+        AccountStatus,
     };
 
     const ACCOUNT: &str = "ACRN-QUEUE-TEST-0001";
@@ -689,7 +689,6 @@ mod tests {
             &NoteRow {
                 note_id: note_id.into(),
                 account_id: ACCOUNT.into(),
-                note_type: NoteType::capture(),
                 path: Some("captures/x".into()),
                 frontmatter: "{}".into(),
                 structure: None,
@@ -740,10 +739,7 @@ mod tests {
                 resolved_at: None,
                 hints_json: None,
                 auto_accepted: false,
-                note_type: Some("capture".into()),
                 frontmatter_json: None,
-                schema_status: None,
-                issues_json: None,
                 model: None,
                 prompt_hint: None,
                 summary: None,
@@ -811,10 +807,7 @@ mod tests {
             resolved_at: None,
             hints_json: None,
             auto_accepted: false,
-            note_type: Some("capture".into()),
             frontmatter_json: None,
-            schema_status: None,
-            issues_json: None,
             model: None,
             prompt_hint: None,
             summary: None,
