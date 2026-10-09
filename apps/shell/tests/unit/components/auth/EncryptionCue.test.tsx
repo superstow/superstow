@@ -3,13 +3,19 @@ import { describe, expect, it } from "vitest";
 import { EncryptionCue } from "@/components/auth/EncryptionCue";
 
 describe("EncryptionCue", () => {
-  it("renders the canonical phrasing verbatim", () => {
+  it("renders the phrasing verbatim", () => {
     const { container } = render(() => <EncryptionCue />);
     // Normalise whitespace (JSX wraps the text across lines).
     const text = container.textContent?.replace(/\s+/g, " ").trim();
     expect(text).toBe(
-      "the server stores only ciphertext. your passphrase derives the key on this device, where it lives in memory — and it can't be reset.",
+      "note text is encrypted on this device before upload, so the server can't read it. titles, folder names and frontmatter are not encrypted yet. your passphrase unlocks the key here, where it lives in memory, and it can't be reset.",
     );
+  });
+
+  it("does not claim the server holds only ciphertext", () => {
+    // Paths and frontmatter are stored readable until they are sealed too.
+    const { container } = render(() => <EncryptionCue />);
+    expect((container.textContent ?? "").toLowerCase()).not.toContain("only ciphertext");
   });
 
   it("does not claim the passphrase never leaves the device", () => {

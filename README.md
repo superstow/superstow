@@ -1,30 +1,18 @@
 # remstow
 
-A thoughtful, encrypted memory layer for working with AI.
+A calm, end-to-end encrypted writing app built to work with your AI agents: private by default, shared on purpose, and what an agent writes waits for your review.
 
-remstow is a vault that agents read from and propose writes into, with a triage queue between agent output and the knowledge base. Not a note-taking app with an AI sidebar. Not a chat client. The substrate that sits between a sophisticated user and the multiple model clients they work with — Claude Code, Claude.ai, Cursor, ChatGPT, Hermes, anything else with MCP support.
+remstow is a web app. Note text is encrypted in your browser before it is uploaded, so the server cannot read it. Titles, folder names and frontmatter are not encrypted yet; sealing them is the next piece of work, and until then the app says so rather than claiming more.
 
-## Self-hosting
+## Status
 
-Pre-built binaries are not yet available — the first release is in progress. See [`docs/self-hosting.md`](./docs/self-hosting.md) for what a deployment looks like and what to expect.
+Pre-release. The web app runs from source (see Development below); there are no hosted accounts or pre-built binaries yet. [`docs/self-hosting.md`](./docs/self-hosting.md) describes the server.
 
-## MCP setup
+## Connecting agents
 
-Connect Claude Code or any MCP-compatible client to your remstow instance. Create a pairing in **Settings → MCP Pairings**, then add to `~/.claude/settings.json`:
+Not available in the web app yet. Agents will connect through `remstow-bridge`, a small program you run yourself: it can read only the notes you have shared, serves them to your agent over MCP, and sends anything the agent writes back as a proposal for you to accept or reject. The server never holds a key that can read your notes, and never calls a model.
 
-```json
-{
-  "mcpServers": {
-    "remstow": {
-      "type": "http",
-      "url": "http://127.0.0.1:3000/mcp",
-      "headers": { "Authorization": "Bearer <pairing-token>" }
-    }
-  }
-}
-```
-
-See [`docs/mcp-setup.md`](./docs/mcp-setup.md) for the full pairing guide, project-level config, and tool reference.
+See [`docs/mcp-setup.md`](./docs/mcp-setup.md) for the current state, including the paused desktop app, which serves MCP locally today.
 
 ## Development
 

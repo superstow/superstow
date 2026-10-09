@@ -60,9 +60,9 @@ export function ExportCard() {
     <Card elevation="flat" header={<span class="eyebrow-label">Export</span>}>
       <p class="font-sans text-caption text-fg-tertiary mb-5 max-w-prose">
         Download every note as a markdown file with its YAML frontmatter, zipped with an{" "}
-        <span class="text-fg-secondary">id and path manifest</span>. Built entirely on your device —
-        the server only ever holds ciphertext. The export re-opens in any markdown editor and
-        re-imports here without duplicating notes.
+        <span class="text-fg-secondary">id and path manifest</span>. Built entirely on your device:
+        notes are decrypted here, never on the server. The export re-opens in any markdown editor
+        and re-imports here without duplicating notes.
       </p>
       <Button variant="secondary" size="sm" disabled={busy()} onClick={() => void exportAll()}>
         {busy() ? "Preparing…" : "Download my notes"}

@@ -18,10 +18,9 @@ type Props = {
  * sits at the very bottom edge: a lock glyph (the encryption posture, claim in
  * its tooltip) plus the account suffix and note count. Mono, tabular figures.
  *
- * The lock's tooltip carries the canonical claim ("end-to-end encrypted — the
- * server holds only ciphertext"); the sign-in cue states it in full. Claims
- * stay within what the encryption model supports (server holds ciphertext; the
- * key is on-device, memory-only). Live sync/save state is shown by the editor's
+ * The lock's tooltip carries the claim, kept within what the model supports:
+ * note text is end-to-end encrypted, titles and folder names not yet. The
+ * sign-in cue states it in full. Live sync/save state is shown by the editor's
  * own status, so it isn't duplicated here.
  *
  * "Lock vault", not "Sign out": there is no account and no server session to
@@ -90,8 +89,8 @@ export function InstrumentStatusLine(props: Props) {
           <span
             role="img"
             class="i-iconoir-lock icon-xs shrink-0 text-fg-secondary"
-            title="end-to-end encrypted — the server holds only ciphertext"
-            aria-label="end-to-end encrypted"
+            title="note text is end-to-end encrypted; titles and folder names are not yet"
+            aria-label="note text end-to-end encrypted"
           />
           <span>{props.accountSuffix}</span>
           <span aria-hidden="true">·</span>

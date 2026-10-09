@@ -4,11 +4,11 @@ remstow is designed to be self-hosted. A single binary serves the API and the
 MCP endpoint, backed by SQLite — no separate runtime or database server
 required.
 
-**What you self-host is the relay, not a web app.** remstow is local-first: your
-notes are files on your own device, and the desktop app is the frontend. The
-relay is the always-on service that lets your agents reach a vault while that
-device is asleep. It serves an API and MCP; it has no user interface, and
-nothing here will give you one in a browser.
+**This page is out of date in one respect.** It was written when the server
+was a relay for the desktop app. remstow is now a web app first: the server
+stores encrypted notes for the browser client and serves its API. Serving the
+web app beside it, and retiring relay mode, are in progress; the steps below
+still describe running the binary itself.
 
 ## Status
 
