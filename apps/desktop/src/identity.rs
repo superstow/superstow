@@ -147,7 +147,7 @@ pub fn generate_device_secret() -> String {
 /// there is toward a weak passphrase, and a local vault should open like a local
 /// app. So: generate a strong secret, run the ordinary signup with it, and hand
 /// the derived key to the keyring. The notes are plaintext files either way —
-/// what the keyring holds is the key that would seal them for a relay, and
+/// what the keyring holds is the key that would seal them off this machine, and
 /// who remembers it.
 ///
 /// **Refuses when there is no keyring.** Without a backend nothing could reopen

@@ -33,7 +33,7 @@ import type {
 
 /**
  * A stand-in for a domain the desktop app does not serve: hosted-only surfaces
- * (billing, site config, hosted auth and account), and server sessions, which
+ * (hosted auth and account), and server sessions, which
  * do not exist locally. Every method access throws
  * a clear error rather than returning empty data that would let a hosted-only
  * screen render with nothing behind it.
@@ -250,24 +250,11 @@ export function createIpcTransport(): Transport {
         call<void>("revoke_pairing", { pairingId })) as PairingsGateway["revoke"],
       remint: ((pairingId: string, ttlDays: number | null) =>
         call("remint_pairing", { pairingId, ttlDays })) as PairingsGateway["remint"],
-      setLimits: methodNotOnDesktop<PairingsGateway["setLimits"]>("MCP pairing limits"),
-    },
-    // The always-on relay: a machine pairing the user provisions from here.
-    // Everything is local state in the vault directory plus HTTP to the relay.
-    relay: {
-      status: (() => call("relay_status")) as Transport["relay"]["status"],
-      provision: ((url: string, credential: string) =>
-        call("relay_provision", { url, credential })) as Transport["relay"]["provision"],
-      push: (() => call("relay_push")) as Transport["relay"]["push"],
-      pull: (() => call("relay_pull")) as Transport["relay"]["pull"],
-      disable: (() => call("relay_disable")) as Transport["relay"]["disable"],
     },
     // `get` is local: the vault has an account row, and the settings page reads
-    // it eagerly on mount. The rest of the domain is hosted billing/lifecycle.
+    // it eagerly on mount.
     account: { get: (() => call("get_account")) as Transport["account"]["get"] },
     auth: notOnDesktop<Transport["auth"]>("hosted auth"),
-    billing: notOnDesktop<Transport["billing"]>("billing"),
-    siteConfig: notOnDesktop<Transport["siteConfig"]>("site configuration"),
 
     // Not wired here: the desktop's passphrase door lives in its local engine,
     // not behind this hosted-account route.

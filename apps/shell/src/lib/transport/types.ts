@@ -21,8 +21,6 @@ import type {
   AuthLoginResponse,
   AuthSignupRequest,
   AuthSignupResponse,
-  CheckoutCreateRequest,
-  CheckoutCreateResponse,
   Folder,
   FolderSetting,
   Frontmatter,
@@ -31,11 +29,9 @@ import type {
   NoteMetadata,
   NoteType,
   Op,
-  PairingLimitsRequest,
   Proposal,
   RuleKind,
   Session,
-  SiteConfig,
 } from "@/lib/api/types";
 import type { EnvelopeErrorCode } from "./errors";
 
@@ -185,8 +181,6 @@ export interface PairingsGateway {
   create(input: { label: string; ttl_days?: number | null }): Promise<PairingCreateResult>;
   revoke(pairingId: string): Promise<void>;
   remint(pairingId: string, ttlDays: number | null): Promise<PairingCreateResult>;
-  /** Per-pairing limits. A relay concern, absent on the local vault. */
-  setLimits(pairingId: string, body: PairingLimitsRequest): Promise<McpPairing>;
 }
 
 /** A draft of a proposal under review: the user's in-progress edits, held
@@ -305,67 +299,6 @@ export interface AuthGateway {
   login(body: AuthLoginRequest): Promise<AuthLoginResponse>;
 }
 
-/** Hosted billing. Absent from the desktop build. */
-export interface BillingGateway {
-  checkout(body: CheckoutCreateRequest): Promise<CheckoutCreateResponse>;
-}
-
-/** Hosted site configuration. Absent from the desktop build. */
-export interface SiteConfigGateway {
-  get(): Promise<SiteConfig>;
-}
-
-/** The desktop's connection to an always-on relay. Absent from any hosted
- *  surface: this is a machine pairing the user provisions from the desktop. */
-export interface RelayStatus {
-  enabled: boolean;
-  url: string | null;
-  pairing_id: string | null;
-  provisioned_at: string | null;
-  last_push_at: string | null;
-  last_pull_at: string | null;
-  /** The pairing bearer, for clients that authenticate with a header.
-   *  The card shows it masked with a copy action — it is re-readable from
-   *  the connection file, so unlike a minted pairing it is not shown once. */
-  bearer: string | null;
-  /** The folders the next push would send -- the same rules the read tools
-   *  resolve, so what the card says and what leaves cannot disagree. */
-  shared_folders: string[];
-}
-
-export interface RelayPushResult {
-  outcome: string;
-  as_of: string;
-  pushed: number;
-  withheld: number;
-}
-
-export interface RelayPullResult {
-  received: number;
-  ingested: number;
-  duplicates: number;
-  acknowledged: number;
-}
-
-export interface RelayDisableResult {
-  /** Whether the relay was reached to revoke the pairing and delete its
-   *  copy. `false` means the local connection is gone but the relay could
-   *  not be told -- it keeps serving the last pushed set until this machine
-   *  reconnects or the operator purges it. */
-  relay_reached: boolean;
-}
-
-export interface RelayGateway {
-  status(): Promise<RelayStatus>;
-  /** Point this vault at a relay and register its pairing with the
-   *  account's provision credential (used once; the returned bearer is what
-   *  the app holds afterwards). */
-  provision(url: string, credential: string): Promise<RelayStatus>;
-  push(): Promise<RelayPushResult>;
-  pull(): Promise<RelayPullResult>;
-  disable(): Promise<RelayDisableResult>;
-}
-
 export interface Transport {
   readonly notes: NotesGateway;
   readonly vaultLocation: VaultLocationGateway;
@@ -374,11 +307,8 @@ export interface Transport {
   readonly folders: FoldersGateway;
   readonly sessions: SessionsGateway;
   readonly pairings: PairingsGateway;
-  readonly relay: RelayGateway;
   readonly account: AccountGateway;
   readonly auth: AuthGateway;
-  readonly billing: BillingGateway;
-  readonly siteConfig: SiteConfigGateway;
 
   /** Unlock the vault. Async: the passphrase round-trips to the engine. */
   unlock(secret: UnlockSecret): Promise<void>;

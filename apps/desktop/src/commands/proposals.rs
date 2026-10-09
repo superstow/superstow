@@ -209,7 +209,7 @@ pub async fn read_proposal_body(
 
     let ad = ad_for_proposal(proposal_id, &row.pairing_id);
     // The key follows the seal: a loopback proposal is sealed under the
-    // content key, a relayed one under the derived shared key. The AD binds
+    // content key, a remote one under the derived shared key. The AD binds
     // ids, never keys, so it is the same envelope shape either way -- this is
     // the read half of the key transition accepting one performs.
     let decrypted = match row.sealed_under() {
@@ -964,8 +964,7 @@ mod tests {
     /// title materialised as "Untitled" at the vault root, and one with a title
     /// landed at the root under that name. The trusted-folder auto-accept route
     /// files the note itself and so looked correct; everything that reached the
-    /// review queue lost its path, which is every relay proposal (a sealed
-    /// payload can never auto-accept).
+    /// review queue lost its path.
     #[tokio::test]
     async fn accepting_files_a_new_note_at_its_proposed_path() {
         let (engine, keys, account, pairing, dir) = fixture().await;
@@ -1050,13 +1049,13 @@ mod tests {
         assert_eq!(path, "captures/inbox-item");
     }
 
-    /// A proposal path is remote input once a relay is in the loop, and accept
+    /// A proposal path is remote input once agents work off this machine, and accept
     /// is what turns it into a filesystem path. A traversal segment must be
     /// refused rather than written outside the vault.
     ///
     /// `propose_note` validates the path when the proposal is made, but that
-    /// check runs on the machine that took the proposal -- for a relay proposal
-    /// that is the relay, not this desktop. The last-mile guard in
+    /// check runs on the machine that took the proposal, which need not be
+    /// this desktop. The last-mile guard in
     /// `note_file_path` (every component must be `Normal`) is the one that has
     /// to hold, so it is the one pinned here.
     #[tokio::test]

@@ -42,6 +42,5 @@ requests carrying it then fail at once.
 ## Older instructions
 
 Earlier versions of this page described pairing a client against a hosted
-server at `/mcp` on port 3000. That path belonged to a hosted relay that is
-being retired, and it is not how the web app will connect agents. Ignore any
-copy of those instructions you find.
+server at `/mcp` on port 3000. That endpoint, and the hosted relay it belonged
+to, have been removed. Ignore any copy of those instructions you find.

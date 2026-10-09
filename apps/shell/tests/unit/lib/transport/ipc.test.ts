@@ -150,7 +150,7 @@ describe("IpcTransport", () => {
 
   it("rejects hosted-only and deferred domains instead of returning empty data", async () => {
     const t = createIpcTransport();
-    expect(() => (t.billing as unknown as { checkout: () => unknown }).checkout()).toThrow(
+    expect(() => (t.auth as unknown as { signup: () => unknown }).signup()).toThrow(
       /not available on the desktop/,
     );
     // NB `pairings.list` is deliberately absent here: it is a local read, and

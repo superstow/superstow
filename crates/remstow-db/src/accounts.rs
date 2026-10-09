@@ -14,7 +14,6 @@ pub struct AccountRow {
     pub status: AccountStatus,
     pub paid_through_at: Option<String>,
     pub last_login_at: Option<String>,
-    pub polar_customer_id: Option<String>,
     pub created_at: String,
 }
 
@@ -22,8 +21,8 @@ pub async fn insert(pool: &DbPool, row: &AccountRow) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO accounts \
          (account_id, passphrase_hash, kdf_params, status, paid_through_at, \
-          last_login_at, polar_customer_id, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          last_login_at, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.account_id)
     .bind(&row.passphrase_hash)
@@ -31,7 +30,6 @@ pub async fn insert(pool: &DbPool, row: &AccountRow) -> Result<(), DbError> {
     .bind(row.status)
     .bind(&row.paid_through_at)
     .bind(&row.last_login_at)
-    .bind(&row.polar_customer_id)
     .bind(&row.created_at)
     .execute(pool)
     .await?;
@@ -60,20 +58,6 @@ pub async fn get_kdf_params(pool: &DbPool, account_id: &str) -> Result<Option<St
     Ok(row.map(|(s,)| s))
 }
 
-/// Resolve a Polar billing customer id to its account. Used by the
-/// Phase 8 webhook handler. Backed by the partial-unique index in the
-/// migration, so this is an O(1) lookup.
-pub async fn get_by_polar_customer_id(
-    pool: &DbPool,
-    polar_customer_id: &str,
-) -> Result<Option<AccountRow>, DbError> {
-    let row = sqlx::query_as::<_, AccountRow>("SELECT * FROM accounts WHERE polar_customer_id = ?")
-        .bind(polar_customer_id)
-        .fetch_optional(pool)
-        .await?;
-    Ok(row)
-}
-
 pub async fn touch_last_login(pool: &DbPool, account_id: &str, when: &str) -> Result<(), DbError> {
     sqlx::query("UPDATE accounts SET last_login_at = ? WHERE account_id = ?")
         .bind(when)
@@ -99,8 +83,8 @@ pub async fn set_passphrase(
     Ok(())
 }
 
-/// Set an account's lifecycle status (active/lapsed/closed). Used by billing
-/// reconciliation; also lets tests exercise the lapsed-account paths.
+/// Set an account's lifecycle status (active/lapsed/closed). Payments will
+/// drive it when they arrive; today it lets tests exercise the lapsed paths.
 pub async fn set_status(
     pool: &DbPool,
     account_id: &str,
@@ -128,7 +112,6 @@ pub(crate) mod tests {
             status: AccountStatus::Active,
             paid_through_at: None,
             last_login_at: None,
-            polar_customer_id: None,
             created_at: "2026-05-23T00:00:00Z".into(),
         }
     }
@@ -160,44 +143,5 @@ pub(crate) mod tests {
             .unwrap();
         let got = get_by_id(&pool, "ACRN-LOGI").await.unwrap().unwrap();
         assert_eq!(got.last_login_at.as_deref(), Some("2026-05-24T01:02:03Z"));
-    }
-
-    #[tokio::test]
-    async fn polar_customer_lookup() {
-        let pool = test_pool().await;
-        let mut row = sample("ACRN-PLAR");
-        row.polar_customer_id = Some("cus_abc123".into());
-        insert(&pool, &row).await.unwrap();
-
-        let got = get_by_polar_customer_id(&pool, "cus_abc123")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(got.account_id, "ACRN-PLAR");
-        assert!(get_by_polar_customer_id(&pool, "cus_nope")
-            .await
-            .unwrap()
-            .is_none());
-    }
-
-    #[tokio::test]
-    async fn polar_customer_unique() {
-        let pool = test_pool().await;
-        let mut a = sample("ACRN-A1");
-        let mut b = sample("ACRN-A2");
-        a.polar_customer_id = Some("cus_dup".into());
-        b.polar_customer_id = Some("cus_dup".into());
-        insert(&pool, &a).await.unwrap();
-        // Second insert with the same polar_customer_id must fail.
-        assert!(insert(&pool, &b).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn multiple_null_polar_ids_allowed() {
-        // The partial unique index excludes NULL, so many accounts can
-        // legitimately have polar_customer_id = NULL.
-        let pool = test_pool().await;
-        insert(&pool, &sample("ACRN-N1")).await.unwrap();
-        insert(&pool, &sample("ACRN-N2")).await.unwrap();
     }
 }

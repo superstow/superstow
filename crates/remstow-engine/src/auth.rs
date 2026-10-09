@@ -127,7 +127,6 @@ impl Engine {
             status: AccountStatus::Active,
             paid_through_at: None,
             last_login_at: Some(now.clone()),
-            polar_customer_id: None,
             created_at: now.clone(),
         };
         accounts::insert(&self.db, &account_row).await?;

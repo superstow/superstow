@@ -6,7 +6,7 @@ remstow is a web app. Note text is encrypted in your browser before it is upload
 
 ## Status
 
-Pre-release. The web app runs from source (see Development below); there are no hosted accounts or pre-built binaries yet. [`docs/self-hosting.md`](./docs/self-hosting.md) describes the server.
+Pre-release. The web app runs from source (see Development below and [`docs/developing.md`](./docs/developing.md)); there are no hosted accounts or pre-built binaries yet.
 
 ## Connecting agents
 

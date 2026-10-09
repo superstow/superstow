@@ -210,6 +210,15 @@ const identityHandlers = {
 /* ── vault location ───────────────────────────────────────────────────── */
 
 const vaultLocationHandlers = {
+  /** Records the request instead of spawning a file manager. */
+  reveal_in_file_manager(args: Args) {
+    requireUnlocked();
+    store.revealed.push({
+      path: (args.path as string | null) ?? null,
+      isFolder: Boolean(args.isFolder),
+    });
+    return null;
+  },
   notes_root() {
     return { path: store.notesRoot.path, chosen: store.notesRoot.chosen };
   },
@@ -794,98 +803,6 @@ const accountHandlers = {
   },
 };
 
-/** The folders the relay would send, as the sharing rules resolve them. */
-function sharedFolders(): string[] {
-  return [...store.folderSettings.values()]
-    .filter((f) => f.agent_readable === true)
-    .map((f) => f.folder_path)
-    .sort();
-}
-
-const relayHandlers = {
-  relay_status() {
-    return {
-      enabled: store.relay !== null,
-      url: store.relay?.url ?? null,
-      pairing_id: store.relay?.pairing_id ?? null,
-      provisioned_at: store.relay?.provisioned_at ?? null,
-      last_push_at: store.relay?.last_push_at ?? null,
-      last_pull_at: store.relay?.last_pull_at ?? null,
-      bearer: store.relay?.bearer ?? null,
-      shared_folders: sharedFolders(),
-    };
-  },
-  relay_provision(args: Args) {
-    requireUnlocked();
-    const url = String(args.url ?? "").trim();
-    const credential = String(args.credential ?? "");
-    if (!url) notFound("a relay URL is required");
-    if (!credential.includes(".") || credential.split(".")[0] !== store.account_id) {
-      rejection("invalid_input", "this provision credential belongs to a different vault");
-    }
-    const pairing_id = mintId("pair");
-    store.pairings.set(pairing_id, {
-      pairing_id,
-      label: "remstow desktop (relay)",
-      created_at: nowIso(),
-      last_used_at: null,
-      revoked_at: null,
-      expires_at: null,
-      rate_limit_per_minute: 60,
-      auto_accept_hourly_cap: 240,
-    });
-    store.relay = {
-      url,
-      pairing_id,
-      bearer: fakeBearer(pairing_id),
-      provisioned_at: nowIso(),
-      last_push_at: null,
-      last_pull_at: null,
-    };
-    return {
-      enabled: true,
-      url,
-      pairing_id,
-      provisioned_at: store.relay.provisioned_at,
-      last_push_at: null,
-      last_pull_at: null,
-      bearer: store.relay.bearer,
-      shared_folders: sharedFolders(),
-    };
-  },
-  relay_push() {
-    requireUnlocked();
-    if (!store.relay) rejection("invalid_input", "the relay is not enabled");
-    store.relay.last_push_at = nowIso();
-    const shared = [...store.notes.values()].filter((n) =>
-      [...store.folderSettings.values()].some(
-        (f) => f.agent_readable === true && n.path !== null && n.path.startsWith(f.folder_path),
-      ),
-    );
-    return { outcome: "applied", as_of: nowIso(), pushed: shared.length, withheld: 0 };
-  },
-  /** Records the request instead of spawning a file manager. */
-  reveal_in_file_manager(args: Args) {
-    requireUnlocked();
-    store.revealed.push({
-      path: (args.path as string | null) ?? null,
-      isFolder: Boolean(args.isFolder),
-    });
-    return null;
-  },
-  relay_pull() {
-    requireUnlocked();
-    if (!store.relay) rejection("invalid_input", "the relay is not enabled");
-    store.relay.last_pull_at = nowIso();
-    return { received: 0, ingested: 0, duplicates: 0, acknowledged: 0 };
-  },
-  relay_disable() {
-    const reached = store.relay !== null;
-    store.relay = null;
-    return { relay_reached: reached };
-  },
-};
-
 /* ── the dispatch table ───────────────────────────────────────────────── */
 
 type Handler = (args: Args) => unknown;
@@ -899,7 +816,6 @@ const HANDLERS: Record<string, Handler> = {
   ...folderHandlers,
   ...folderSettingHandlers,
   ...pairingHandlers,
-  ...relayHandlers,
   ...accountHandlers,
 };
 

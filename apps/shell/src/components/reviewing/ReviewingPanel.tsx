@@ -11,7 +11,6 @@ import {
   Switch,
 } from "solid-js";
 import { createStore } from "solid-js/store";
-import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
@@ -19,7 +18,6 @@ import type { ConflictDetails, ProposalStatus } from "@/lib/api/types";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { createTypeRegistry } from "@/lib/notes/registry";
 import { refetchNotes } from "@/lib/notes/store";
-import { IS_DESKTOP } from "@/lib/platform";
 import { realtime } from "@/lib/realtime";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { BulkActionBar } from "./BulkActionBar";
@@ -77,11 +75,6 @@ type LoadResult = Awaited<ReturnType<typeof projectProposals>>;
 
 /** Duration the user has to undo an action before it's committed. */
 const UNDO_TIMEOUT_MS = 10_000;
-
-/** The manual pull exists because the desktop polls the relay. The web hears
- *  about new proposals from the server as they land, so it has nothing to
- *  pull. Folded at build time. */
-const HAS_RELAY_PULL = IS_DESKTOP;
 
 async function loadProposals(args: {
   status: ProposalStatus | "pending" | "resolved";
@@ -624,43 +617,6 @@ export function ReviewingPanel(props: Props) {
     setBulkBusy(false);
   }
 
-  /* ── manual pull ───────────────────────────────────────────────────────────
-   *
-   * The desktop is not pushed to. It polls the relay on a timer, so a proposal
-   * an agent wrote a moment ago can sit on the relay until the next tick --
-   * which is exactly when the reviewer is watching for it. This forces the
-   * pull the timer would have done later, then refreshes the queue.
-   */
-  const [pulling, setPulling] = createSignal(false);
-
-  async function pullNow(): Promise<void> {
-    if (pulling()) return;
-    setPulling(true);
-    try {
-      const result = (await transport.relay.pull()) as { ingested?: number } | undefined;
-      const ingested = typeof result?.ingested === "number" ? result.ingested : 0;
-      await refetch();
-      toasts.push({
-        message:
-          ingested > 0
-            ? `Pulled ${ingested} proposal${ingested === 1 ? "" : "s"}.`
-            : "Nothing new on the relay.",
-        tone: "info",
-        durationMs: 3_000,
-      });
-    } catch (err) {
-      // A relay that is not configured is the ordinary case for a local-only
-      // vault, and is not an error worth a red toast.
-      const message =
-        err instanceof ApiErrorResponse && /not enabled/i.test(err.message)
-          ? "No relay is set up for this vault."
-          : "Couldn't reach the relay.";
-      toasts.push({ message, tone: "danger", durationMs: 4_000 });
-    } finally {
-      setPulling(false);
-    }
-  }
-
   const loadError = createMemo<LoadError | null>(() => {
     const err = resource.error as unknown;
     if (err === "unauthorized" || err === "network") return err;
@@ -671,25 +627,6 @@ export function ReviewingPanel(props: Props) {
     <div class="mx-auto w-full max-w-3xl px-8 py-12 flex flex-col gap-8">
       <PageHeader eyebrow="Reviewing" title={heading()} description={subtitle()} />
       <Show when={!isHistory()}>
-        <Show when={HAS_RELAY_PULL}>
-          <div class="flex items-center justify-end -mt-4">
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={pulling()}
-              onClick={() => void pullNow()}
-              data-testid="pull-notes"
-              title="Fetch anything agents have proposed since the last sync"
-            >
-              <span
-                aria-hidden="true"
-                class="i-iconoir-refresh-double icon-sm mr-1.5"
-                classList={{ "animate-spin": pulling() }}
-              />
-              {pulling() ? "Pulling…" : "Pull notes"}
-            </Button>
-          </div>
-        </Show>
         <FilterBar
           open={filterBarOpen()}
           sources={filterSources()}

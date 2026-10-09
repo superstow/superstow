@@ -540,8 +540,8 @@ impl Engine {
             .collect();
 
         // One batched lookup of every target's head snapshot id. When a
-        // proposal records the snapshot the agent read (the relay always
-        // does — the MCP create path captures it), staleness is exact: the
+        // proposal records the snapshot the agent read (the MCP create path
+        // captures it), staleness is exact: the
         // note's current head differs from the base the agent read. A
         // content change always materialises a snapshot, so this cannot
         // miss an edit; conversely a metadata-only touch (frontmatter fix
@@ -655,7 +655,6 @@ mod tests {
                 status: AccountStatus::Active,
                 paid_through_at: None,
                 last_login_at: None,
-                polar_customer_id: None,
                 created_at: EARLY.into(),
             },
         )
@@ -962,7 +961,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_recorded_base_snapshot_makes_staleness_exact() {
-        // The relay always records the snapshot the agent read. Staleness is
+        // The MCP create path records the snapshot the agent read. Staleness is
         // then that base against the note's current head -- so an edit AFTER
         // the read is stale even though the note's updated_at predates the
         // proposal (the host clock says one thing, the content another), and

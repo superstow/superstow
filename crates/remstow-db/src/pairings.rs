@@ -87,21 +87,6 @@ pub async fn insert(pool: &DbPool, row: &PairingRow) -> Result<(), DbError> {
     Ok(())
 }
 
-/// Insert, or replace an existing row with the same id. The relay's desktop
-/// pairing record is written idempotently — a re-provision after a crash
-/// must overwrite, not fail on the primary key.
-pub async fn insert_or_replace(pool: &DbPool, row: &PairingRow) -> Result<(), DbError> {
-    bind_row(
-        sqlx::query(&format!(
-            "INSERT OR REPLACE INTO mcp_pairings {INSERT_COLUMNS} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        )),
-        row,
-    )
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 /// Replace a pairing's bearer hash and expiry, keeping everything else.
 ///
 /// This is a rotation, not a new pairing. The row keeps its id, its label, its

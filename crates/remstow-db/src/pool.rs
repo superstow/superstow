@@ -61,16 +61,6 @@ pub async fn run_migrations(pool: &DbPool) -> Result<(), DbError> {
     Ok(())
 }
 
-/// Run the control-plane migrations against `pool`. Idempotent.
-///
-/// The control plane is a separate database from any tenant's notes: its
-/// schema lives in `control_migrations/` and must never be applied to a
-/// tenant file (or vice versa — the two share no tables).
-pub async fn run_control_migrations(pool: &DbPool) -> Result<(), DbError> {
-    sqlx::migrate!("./control_migrations").run(pool).await?;
-    Ok(())
-}
-
 /// Create an in-memory pool with migrations applied. Intended for tests
 /// only — note that `max_connections=1` so all queries share the same
 /// underlying in-memory DB (separate connections to `:memory:` get
@@ -237,32 +227,15 @@ mod migration_immutability {
                 "024_drop_embeddings.sql",
                 "f71d832136ca6131eafaa76fd3c01db7fd27737fca7beb060d24e57b5de6dd32",
             ),
+            (
+                "025_drop_relay_and_billing_ids.sql",
+                "d90f6a1ac8669dd6330419e8b12e703654af1c1ef4456dafdc45ad0141d2e4fe",
+            ),
         ])
     }
 
     fn actual() -> BTreeMap<String, String> {
         hashes_for("migrations")
-    }
-
-    /// The control plane's migrations, pinned under the same rule. A control
-    /// database runs a different schema from a tenant file, and the same
-    /// "previously applied but has been modified" trap applies to restoring
-    /// one from backup.
-    fn control_expected() -> BTreeMap<&'static str, &'static str> {
-        BTreeMap::from([
-            (
-                "0001_control_plane.sql",
-                "c24b7e8ab4c9d22fbba73979ff977673014b815833763ce1cbd1b1864ce9f23f",
-            ),
-            (
-                "0002_provision_credentials.sql",
-                "56a26182a070cd056c6c9554c80cbf33a610a6a2f40c154d21722ea24e7f3a40",
-            ),
-            (
-                "0003_oauth_edge.sql",
-                "cb7995e42c30feb1918f197e750afdb509729036e5b927411c07655f05726e4f",
-            ),
-        ])
     }
 
     fn hashes_for(dir: &str) -> BTreeMap<String, String> {
@@ -284,11 +257,6 @@ mod migration_immutability {
     #[test]
     fn migrations_are_append_only() {
         assert_append_only(&expected(), &actual());
-    }
-
-    #[test]
-    fn control_migrations_are_append_only() {
-        assert_append_only(&control_expected(), &hashes_for("control_migrations"));
     }
 
     fn assert_append_only(expected: &BTreeMap<&str, &str>, actual: &BTreeMap<String, String>) {

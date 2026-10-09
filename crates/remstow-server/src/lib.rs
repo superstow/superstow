@@ -1,24 +1,18 @@
-//! HTTP entrypoint for remstow: the API and MCP surface the relay exposes.
-//! Routes wired here are the same set the frozen
-//! `apps/shell/src/lib/api/types.ts` contract describes — the TypeScript
-//! client and this Rust server implement the same wire format.
+//! HTTP entrypoint for remstow: the API the web app stores and syncs through.
+//! Routes wired here are the same set `apps/shell/src/lib/api/types.ts`
+//! describes — the TypeScript client and this Rust server implement the same
+//! wire format.
 //!
-//! This server has no user interface. It once also served a browser bundle;
-//! that client was cut, so nothing here falls back to static files.
+//! This server has no user interface and serves no static files.
 
 #![forbid(unsafe_code)]
 
-pub mod at_rest;
 pub mod auth;
 pub mod error;
 pub mod event_bus;
-pub mod oauth;
-pub mod provision;
 pub mod rate_limit;
-pub mod relay;
 pub mod routes;
 pub mod state;
-pub mod tenants;
 pub mod wire;
 pub mod ws;
 
@@ -28,11 +22,9 @@ use axum::{
     Router,
 };
 
-pub use relay::{build_relay_router, RelayState};
 pub use state::AppState;
-pub use tenants::{TenantHandle, TenantMap};
 
-/// Build the API + MCP router. The integration tests use this directly via
+/// Build the API router. The integration tests use this directly via
 /// `tower::ServiceExt::oneshot`, and production uses the same one: this server
 /// serves an API, never a user interface.
 pub fn build_router(state: AppState) -> Router {
@@ -105,13 +97,6 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/proposals/:id", delete(routes::proposals::dismiss))
         .route("/api/v1/proposals/:id/undo", post(routes::proposals::undo))
-        .route("/api/v1/mcp/pairings", post(routes::mcp::create))
-        .route("/api/v1/mcp/pairings", get(routes::mcp::list))
-        .route(
-            "/api/v1/mcp/pairings/:id",
-            delete(routes::mcp::revoke).patch(routes::mcp::update_limits),
-        )
-        .route("/api/v1/mcp/pairings/:id/remint", post(routes::mcp::remint))
         .route("/api/v1/ws", get(ws::handler))
         .route_layer(axum_middleware::from_fn_with_state(
             state.clone(),
@@ -122,7 +107,6 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/auth/signup", post(routes::auth::signup))
         .route("/api/v1/auth/login-params", get(routes::auth::login_params))
         .route("/api/v1/auth/login", post(routes::auth::login))
-        .route("/api/v1/site-config", get(routes::site_config::get))
         .route("/api/v1/health", get(routes::health::get));
 
     Router::new().merge(public).merge(authed).with_state(state)

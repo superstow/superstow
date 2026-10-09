@@ -10,7 +10,7 @@
 //! hosted app, where the server held the notes and the client had to encrypt
 //! before upload; on a machine the user already controls it mostly duplicated
 //! full-disk encryption while making the notes unreadable to every other tool.
-//! Sealing still happens at the boundary that needs it, on the way to a relay.
+//! Sealing happens only at a boundary that needs it.
 //!
 //! **Identifiers are minted here, never accepted from the webview.** The
 //! associated-data builders concatenate their inputs without delimiters, so they

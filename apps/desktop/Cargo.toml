@@ -24,7 +24,6 @@ remstow-db = { version = "0.0.0", path = "../../crates/remstow-db" }
 remstow-engine = { version = "0.0.0", path = "../../crates/remstow-engine" }
 remstow-files = { version = "0.0.0", path = "../../crates/remstow-files" }
 remstow-mcp = { version = "0.0.0", path = "../../crates/remstow-mcp" }
-remstow-sync = { version = "0.0.0", path = "../../crates/remstow-sync" }
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio"] }
 # Loopback only, so no TLS stack: the stdio proxy talks to 127.0.0.1.
 reqwest = { version = "0.12", default-features = false, features = ["json"] }

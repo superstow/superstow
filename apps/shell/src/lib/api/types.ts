@@ -506,65 +506,6 @@ export type McpPairing = {
   readonly auto_accept_hourly_cap: number;
 };
 
-export type PairingLimitsRequest = {
-  readonly rate_limit_per_minute: number;
-  readonly auto_accept_hourly_cap: number;
-};
-
-export type PairingCreateRequest = {
-  readonly label: string;
-  /**
-   * Base64 XChaCha20-Poly1305 envelope of the content key, wrapped under
-   * `pairing_key`. AD binds (account_id || TAG_MCP_WRAPPED).
-   */
-  readonly wrapped_content_key: string;
-  /**
-   * Base64 raw 32-byte pairing key generated client-side. The server
-   * stores it so it can unwrap `wrapped_content_key` at MCP-call time
-   * and discards it on revocation (along with the wrapped key) per the
-   * pairing model's revocation invariant.
-   *
-   * Client-side generation keeps the wrap symmetric: same caller wraps
-   * and chose the wrapping key. Server holds both halves, which is the
-   * accepted trust escalation of the hosted-pairing flow.
-   */
-  readonly pairing_key: string;
-  /**
-   * How long the bearer stays valid, in days. Omitted or `null` never expires,
-   * which is what a client written before expiry existed sends.
-   */
-  readonly ttl_days?: number | null;
-};
-
-export type PairingCreateResponse = {
-  readonly pairing: McpPairing;
-  readonly bearer_token: string; // shown once, never returned again
-};
-
-/* ─────────────────────── Billing & site config ─────────────────────── */
-
-export type SiteConfig = {
-  /** Whether the /api/v1/billing/* routes are mounted on this instance. */
-  readonly billing_enabled: boolean;
-  /** Display pricing — overridable per-deployment. */
-  readonly pricing?: {
-    readonly currency: "EUR";
-    readonly tiers: ReadonlyArray<{
-      readonly duration_days: number;
-      readonly amount: number;
-      readonly label: string;
-    }>;
-  };
-};
-
-export type CheckoutCreateRequest = {
-  readonly duration_days: 30 | 90 | 180 | 365;
-};
-
-export type CheckoutCreateResponse = {
-  readonly checkout_url: string;
-};
-
 /* ─────────────────────── WebSocket events ─────────────────────── */
 
 export type WsEvent =

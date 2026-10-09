@@ -8,7 +8,7 @@ import { SessionsList } from "./SessionsList";
  * The account section — account info, composer defaults, and active sessions.
  * Composed into the merged Settings page under its "Account" heading; rendered
  * without its own page header/padding so it slots into a section. Paired MCP
- * clients and the relay live in the "MCP" section, not here — they answer "who
+ * clients live in the "MCP" section, not here — they answer "who
  * can reach the machine", not "whose account is this". Locking the vault lives
  * on the rail, not here.
  *

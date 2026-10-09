@@ -20,8 +20,8 @@ import { transport } from "@/lib/transport";
 import { install, store } from "../../../support/fake-engine";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
-// These panels carry desktop-only actions (revealing a file on disk, pulling
-// from the relay) that the web build folds away. The suite drives them over
+// These panels carry desktop-only actions (revealing a file on disk, agent
+// surfaces) that the web build folds away. The suite drives them over
 // the IPC fake engine, so it renders the desktop variant.
 vi.mock("@/lib/platform", () => ({ IS_DESKTOP: true }));
 

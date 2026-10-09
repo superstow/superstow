@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "remstow HTTP/REST + WebSocket + MCP server. API only; serves no frontend."
+description = "remstow HTTP/REST + WebSocket server. API only; serves no frontend."
 
 [[bin]]
 name = "remstow-server"
@@ -17,38 +17,22 @@ path = "src/lib.rs"
 
 [dependencies]
 axum = { version = "0.7", features = ["ws"] }
-base64 = "0.22"
 dashmap = "6"
-jsonwebtoken = "9"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-url = "2"
-zeroize = "1"
 tokio = { version = "1", features = ["full"] }
-futures-util = { version = "0.3", default-features = false }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["trace", "fs", "cors"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-sha2 = "0.10"
-hkdf = "0.12"
-hex = "0.4"
 http = "1"
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 remstow-core = { version = "0.0.0", path = "../remstow-core" }
 remstow-db = { version = "0.0.0", path = "../remstow-db" }
 remstow-engine = { version = "0.0.0", path = "../remstow-engine" }
-remstow-mcp = { version = "0.0.0", path = "../remstow-mcp" }
-remstow-sync = { version = "0.0.0", path = "../remstow-sync" }
-tracing = "0.1.44"
 
 [dev-dependencies]
 sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
-base64 = "0.22"
-zeroize = "1"
-tempfile = "3"
 remstow-db = { version = "0.0.0", path = "../remstow-db", features = ["test-support"] }
 tokio-tungstenite = "0.21"
 futures-util = "0.3"

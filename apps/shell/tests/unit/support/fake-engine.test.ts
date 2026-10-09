@@ -187,7 +187,7 @@ describe("fake engine, through the real IPC transport", () => {
     await t.unlock(SECRET);
 
     // The agent named a destination. Accept must honour it rather than
-    // inventing a name from the body, which is what filed relay proposals as
+    // inventing a name from the body, which once filed agent proposals as
     // untitled notes at the vault root.
     const proposal = store.proposals.get("prop-002");
     if (!proposal) throw new Error("seed proposal prop-002 is missing");

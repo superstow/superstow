@@ -24,12 +24,12 @@ mod crockford;
 
 pub use ad::{
     ad_for_key_wrap, ad_for_mcp_wrapped_key, ad_for_op_under_proposal, ad_for_proposal,
-    ad_for_relay_at_rest, ad_for_shared_key_wrap, ad_for_snapshot, ad_for_working_copy,
+    ad_for_shared_key_wrap, ad_for_snapshot, ad_for_working_copy,
 };
 pub use envelope::{decrypt_envelope, encrypt_envelope, EnvelopeError};
 pub use ids::{
-    new_account_id, new_note_id, new_oauth_client_id, new_oauth_code, new_oauth_state, new_op_id,
-    new_pairing_id, new_proposal_id, new_session_id, new_snapshot_id, snapshot_id_for,
+    new_account_id, new_note_id, new_op_id, new_pairing_id, new_proposal_id, new_session_id,
+    new_snapshot_id, snapshot_id_for,
 };
 pub use kdf::{
     compute_passphrase_hash, derive_kek, stored_passphrase_hash, verify_passphrase_hash,

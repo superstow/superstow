@@ -10,7 +10,6 @@ import { ImportCard } from "./ImportCard";
 import { McpClientsList } from "./McpClientsList";
 import { NotesFolderCard } from "./NotesFolderCard";
 import { NoteTypesCard } from "./NoteTypesCard";
-import { RelayCard } from "./RelayCard";
 import { SharedFoldersCard } from "./SharedFoldersCard";
 import { TrustedFoldersCard } from "./TrustedFoldersCard";
 
@@ -91,21 +90,15 @@ export function SettingsPanel() {
         )}
       </section>
 
-      {/* Both answers to "who can reach the machine over MCP": the paired
-          clients that hold keys today, and the relay that keeps the door
-          open when the machine sleeps. One section, so pricing a relay
-          never reads as a separate product from pairing a client. */}
-      {/* Desktop only. MCP clients here are pairings the local engine mints,
-          and the relay is a machine pairing only a desktop build can hold. The
-          web app's agent path is a user-run bridge that is not built yet, so
-          there is nothing to show here on the web. Folded out of the web
+      {/* Desktop only. MCP clients here are pairings the local engine mints.
+          The web app's agent path is a user-run bridge that is not built yet,
+          so there is nothing to show here on the web. Folded out of the web
           bundle for the same reason the folder card is. */}
       {HAS_AGENT_PATH ? (
         <section class="flex flex-col gap-4">
           <span class="eyebrow-label">MCP</span>
           <div class="flex flex-col gap-6">
             <McpClientsList />
-            <RelayCard />
           </div>
         </section>
       ) : null}

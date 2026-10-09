@@ -58,8 +58,7 @@ impl TestCtx {
     }
 
     /// The desktop loopback's wiring: the MCP adapter adopts the app's engine
-    /// and serves PLAINTEXT payloads, because the vault is files on disk and
-    /// sealing happens only on the way to the relay.
+    /// and serves PLAINTEXT payloads, because the vault is files on disk.
     async fn new_local_with_root(root: std::path::PathBuf) -> Self {
         let pool = test_pool().await;
         let state = AppState::for_tests(pool.clone());
@@ -166,19 +165,30 @@ impl TestCtx {
         };
         let wrapped = remstow_core::encrypt_envelope(content_key, &pairing_key, &ad).unwrap();
 
-        let req = Self::req_json(
-            Method::POST,
-            "/api/v1/mcp/pairings",
-            json!({
-                "label": "Test pairing",
-                "wrapped_content_key": wrapped,
-                "pairing_key": STANDARD.encode(pairing_key)
-            }),
-            Some(session_token),
-        );
-        let res = self.router.clone().oneshot(req).await.unwrap();
-        let body = read_json(res.into_body()).await;
-        body["bearer_token"].as_str().unwrap().to_string()
+        // Pairings are minted by whatever hosts the agent edge (today the
+        // desktop), never over this server's HTTP API, so the fixture goes
+        // through the engine directly.
+        let _ = session_token;
+        let (_, bearer) = self
+            .engine()
+            .create_pairing(
+                account_id,
+                remstow_engine::PairingCreateInput {
+                    label: "Test pairing".into(),
+                    wrapped_content_key: wrapped,
+                    pairing_key: STANDARD.encode(pairing_key),
+                    ttl_days: None,
+                },
+            )
+            .await
+            .unwrap();
+        bearer
+    }
+
+    /// An engine over the same database, for the pairing lifecycle the HTTP
+    /// API does not expose.
+    fn engine(&self) -> remstow_engine::Engine {
+        remstow_engine::Engine::without_sink(self.pool.clone())
     }
 
     /// Insert a note + snapshot directly into the DB with properly encrypted content.
@@ -1170,17 +1180,13 @@ async fn pairing_rate_limit_is_configurable_and_enforced() {
     // The bearer is `<pairing_id>.<secret>`; the id is the part before the dot.
     let pairing_id = bearer.split('.').next().unwrap();
 
-    // Tighten the per-minute ceiling to 2 via the PATCH route (session-authed).
-    let (status, updated) = ctx
-        .send_http(
-            Method::PATCH,
-            &format!("/api/v1/mcp/pairings/{pairing_id}"),
-            json!({"rate_limit_per_minute": 2, "auto_accept_hourly_cap": 5}),
-            &session,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(updated["rate_limit_per_minute"], 2);
+    // Tighten the per-minute ceiling to 2.
+    let updated = ctx
+        .engine()
+        .update_pairing_limits(&account_id, pairing_id, 2, 5)
+        .await
+        .unwrap();
+    assert_eq!(updated.rate_limit_per_minute, Some(2));
 
     // Two tool calls pass; the third trips the limit (JSON-RPC -32002).
     for _ in 0..2 {
@@ -1210,15 +1216,14 @@ async fn pairing_rate_limit_rejects_out_of_bounds() {
     let key = [0x36u8; 32];
     let bearer = ctx.create_pairing(&account_id, &session, &key).await;
     let pairing_id = bearer.split('.').next().unwrap();
-    let (status, _) = ctx
-        .send_http(
-            Method::PATCH,
-            &format!("/api/v1/mcp/pairings/{pairing_id}"),
-            json!({"rate_limit_per_minute": 9999, "auto_accept_hourly_cap": 5}),
-            &session,
-        )
+    let refused = ctx
+        .engine()
+        .update_pairing_limits(&account_id, pairing_id, 9999, 5)
         .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(matches!(
+        refused,
+        Err(remstow_engine::EngineError::InvalidInput(_))
+    ));
 }
 
 #[tokio::test]
@@ -1986,19 +1991,12 @@ async fn revoked_pairing_returns_32001() {
         .create_pairing(&account_id, &session, &content_key)
         .await;
 
-    // Revoke the pairing via the REST API.
     let pairing_id = mcp_bearer.split('.').next().unwrap();
-    let req = {
-        let mut req = Request::builder()
-            .method(Method::DELETE)
-            .uri(format!("/api/v1/mcp/pairings/{pairing_id}"))
-            .header(header::AUTHORIZATION, format!("Bearer {session}"))
-            .body(Body::empty())
-            .unwrap();
-        req.extensions_mut().insert(ConnectInfo(fake_addr()));
-        req
-    };
-    ctx.router.clone().oneshot(req).await.unwrap();
+    assert!(ctx
+        .engine()
+        .revoke_pairing(&account_id, pairing_id)
+        .await
+        .unwrap());
 
     // MCP call should now fail with 32001.
     let (_, body) = ctx
@@ -2354,9 +2352,9 @@ async fn ref_validation_does_not_reveal_notes_the_agent_cannot_see() {
 // ─── pairing expiry and rotation ─────────────────────────────────────────────
 //
 // A pairing bearer lives in an agent client's config file in plaintext, because
-// that is how those clients are configured. While the endpoint was loopback
-// only, a leak was bounded by the machine. A relay removes that bound, so the
-// credential needs a way to stop working and a way to be replaced.
+// that is how those clients are configured. A leaked one keeps working from
+// wherever the file ends up, so the credential needs a way to stop working and
+// a way to be replaced.
 
 /// The bearer is refused once its expiry has passed, and the refusal says so.
 ///
@@ -2432,19 +2430,14 @@ async fn re_minting_replaces_the_bearer_without_disturbing_the_pairing() {
     let old = ctx.create_pairing(&account_id, &session, &key).await;
     let pairing_id = old.split('.').next().unwrap().to_string();
 
-    let (status, body) = ctx
-        .send_http(
-            Method::POST,
-            &format!("/api/v1/mcp/pairings/{pairing_id}/remint"),
-            json!({ "ttl_days": 90 }),
-            &session,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    let new = body["bearer_token"].as_str().unwrap().to_string();
+    let (row, new) = ctx
+        .engine()
+        .remint_pairing(&account_id, &pairing_id, Some(90))
+        .await
+        .unwrap();
     assert_ne!(new, old);
-    assert_eq!(body["pairing"]["pairing_id"], pairing_id);
-    assert!(body["pairing"]["expires_at"].is_string());
+    assert_eq!(row.pairing_id, pairing_id);
+    assert!(row.expires_at.is_some());
 
     // The old one is dead.
     let (_, refused) = ctx
@@ -2462,38 +2455,27 @@ async fn re_minting_replaces_the_bearer_without_disturbing_the_pairing() {
 
 /// Re-minting a revoked pairing would resurrect access the user ended.
 #[tokio::test]
-async fn a_revoked_pairing_cannot_be_re_minted_over_http() {
+async fn a_revoked_pairing_cannot_be_re_minted() {
     let ctx = TestCtx::new().await;
     let (account_id, session) = ctx.signup().await;
     let key = [0x84u8; 32];
     let bearer = ctx.create_pairing(&account_id, &session, &key).await;
     let pairing_id = bearer.split('.').next().unwrap().to_string();
 
-    let (status, _) = ctx
-        .send_http(
-            Method::DELETE,
-            &format!("/api/v1/mcp/pairings/{pairing_id}"),
-            json!({}),
-            &session,
-        )
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-
-    let (status, _) = ctx
-        .send_http(
-            Method::POST,
-            &format!("/api/v1/mcp/pairings/{pairing_id}/remint"),
-            json!({}),
-            &session,
-        )
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    let engine = ctx.engine();
+    assert!(engine
+        .revoke_pairing(&account_id, &pairing_id)
+        .await
+        .unwrap());
+    assert!(matches!(
+        engine.remint_pairing(&account_id, &pairing_id, None).await,
+        Err(remstow_engine::EngineError::NotFound(_))
+    ));
 }
 
 // ─── the desktop loopback: plaintext payloads ─────────────────────────────────
 //
-// The desktop vault is files on disk; its snapshots hold plaintext bodies and
-// sealing happens only on the way to the relay. The SAME MCP router serves that
+// The desktop vault is files on disk; its snapshots hold plaintext bodies. The SAME MCP router serves that
 // world in a different payload mode, and these pin its two halves: reads skip
 // the unwrap, and auto-accepted writes persist plaintext rather than sealing
 // bytes the desktop would then treat as a body.
@@ -2615,8 +2597,8 @@ async fn loopback_auto_accept_persists_plaintext_not_sealed_bytes() {
             .await
             .unwrap()
             .expect("snapshot committed");
-    // The payload IS the body — the desktop reads it as one, writes files from
-    // it, and seals it only if a relay ever asks.
+    // The payload IS the body — the desktop reads it as one and writes files
+    // from it.
     assert_eq!(snap.payload, "a plain desktop capture");
 
     // And the file exists: an index row with no file is a note the next rescan

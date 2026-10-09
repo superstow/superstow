@@ -33,10 +33,10 @@ pub struct ProposeCtx<'a> {
     pub agent: &'a AgentView<'a>,
     pub pairing_id: &'a str,
     pub content_key: &'a [u8; 32],
-    /// Whether the materialised snapshot should be sealed (relay) or left as
+    /// Whether the materialised snapshot should be sealed or left as
     /// plaintext (desktop loopback, where the vault is files on disk).
     pub payloads: crate::PayloadMode,
-    /// Where the markdown lives on a local vault; `None` on the relay. A
+    /// Where the markdown lives on a local vault; `None` for a sealed store. A
     /// loopback auto-accept writes the file as well as the index, because an
     /// index row with no file is a note a rescan would tombstone.
     pub notes_root: Option<&'a std::path::Path>,
@@ -55,7 +55,7 @@ enum ScopeCheck {
 
 /// A snapshot's body as bytes, per the deployment's payload mode. Sealed
 /// snapshots unwrap under the pairing's key; plaintext snapshots ARE the body —
-/// the desktop vault is files on disk and seals only on the way to the relay.
+/// the desktop vault is files on disk.
 fn note_body_bytes(
     snapshot: &SnapshotRow,
     content_key: &[u8; 32],
@@ -1118,7 +1118,7 @@ async fn auto_accept_proposal(
     base_snapshot_id: Option<&str>,
     sealed_under: &str,
 ) -> Result<Value, (i32, String)> {
-    // Materialise what the engine will persist. On the relay the SAME plaintext
+    // Materialise what the engine will persist. In sealed mode the SAME plaintext
     // is re-sealed under the committed AD (a fresh snapshot for a new note,
     // plus a `replace_body` op for an edit) so the server never rests
     // plaintext and the committed ciphertext decrypts cleanly on the client.
@@ -1396,7 +1396,6 @@ mod propose_tests {
                 status: AccountStatus::Active,
                 paid_through_at: None,
                 last_login_at: None,
-                polar_customer_id: None,
                 created_at: "2026-01-01T00:00:00Z".into(),
             },
         )
@@ -1566,8 +1565,7 @@ mod propose_tests {
         let (engine, db, key) = harness().await;
         let agent = engine.as_agent("ACRN-T");
         // Shared but NOT trusted: the proposal queues rather than auto-accepting,
-        // which is the route that dropped the path (and the only route a relay
-        // proposal can take, since a sealed payload never auto-accepts).
+        // which is the route that dropped the path.
         share(&db, "captures").await;
         let args = json!({
             "type": "capture",

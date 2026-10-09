@@ -27,11 +27,9 @@ describe("ProposalHint — stale_read", () => {
     expect(screen.getByText("decisions/mock-layer")).toBeInTheDocument();
   });
 
-  /// The relay derivation is whole-note, not paragraph-level: the engine
+  /// The stale-read derivation is whole-note, not paragraph-level: the engine
   /// compares the snapshot the agent read against the note's current head,
-  /// so there is no paragraph to name. The absent field is the signal, and
-  /// the copy must say what the relay decision promised the reviewer would
-  /// see.
+  /// so there is no paragraph to name. The absent field is the signal.
   it("says the proposal was written against an older version when no paragraph is named", () => {
     render(() => (
       <ProposalHint

@@ -3,8 +3,6 @@ pub mod auth;
 pub mod folder_settings;
 pub mod folders;
 pub mod health;
-pub mod mcp;
 pub mod notes;
 pub mod proposals;
 pub mod sessions;
-pub mod site_config;

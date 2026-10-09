@@ -13,7 +13,7 @@ describe("api client — x-client-id header", () => {
       }),
     );
 
-    await api.siteConfig.get();
+    await api.account.get();
 
     expect(fetchSpy).toHaveBeenCalled();
     const init = fetchSpy.mock.calls[0]?.[1] as RequestInit;

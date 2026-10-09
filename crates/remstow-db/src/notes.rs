@@ -387,64 +387,6 @@ pub async fn purge(
     Ok(result.rows_affected() > 0)
 }
 
-/// Delete every note for an account; snapshots and ops follow the foreign
-/// keys. The account-scoped form of [`purge`], for retiring a whole copy.
-pub async fn purge_account(
-    executor: impl Executor<'_, Database = sqlx::Sqlite>,
-    account_id: &str,
-) -> Result<u64, DbError> {
-    let result = sqlx::query("DELETE FROM notes WHERE account_id = ?")
-        .bind(account_id)
-        .execute(executor)
-        .await?;
-    Ok(result.rows_affected())
-}
-
-/// Live note ids for an account. Used by a whole-set apply to find rows the
-/// incoming set no longer contains.
-pub async fn list_ids(
-    executor: impl Executor<'_, Database = sqlx::Sqlite>,
-    account_id: &str,
-) -> Result<Vec<String>, DbError> {
-    let rows: Vec<(String,)> =
-        sqlx::query_as("SELECT note_id FROM notes WHERE account_id = ? AND deleted_at IS NULL")
-            .bind(account_id)
-            .fetch_all(executor)
-            .await?;
-    Ok(rows.into_iter().map(|(id,)| id).collect())
-}
-
-/// Insert or replace a note row. `REPLACE` deletes the old row first, so
-/// snapshot/op cascades fire and the caller writes a fresh snapshot after.
-pub async fn replace(
-    executor: impl Executor<'_, Database = sqlx::Sqlite>,
-    row: &NoteRow,
-) -> Result<(), DbError> {
-    sqlx::query(
-        "INSERT OR REPLACE INTO notes \
-         (note_id, account_id, type, path, frontmatter, structure, \
-          created_at, updated_at, deleted_at, \
-          origin_pairing_id, origin_model, origin_prompt_hint, origin_session_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&row.note_id)
-    .bind(&row.account_id)
-    .bind(row.note_type.as_str())
-    .bind(&row.path)
-    .bind(&row.frontmatter)
-    .bind(&row.structure)
-    .bind(&row.created_at)
-    .bind(&row.updated_at)
-    .bind(&row.deleted_at)
-    .bind(&row.origin_pairing_id)
-    .bind(&row.origin_model)
-    .bind(&row.origin_prompt_hint)
-    .bind(&row.origin_session_id)
-    .execute(executor)
-    .await?;
-    Ok(())
-}
-
 /// Permanently delete all notes whose soft-delete timestamp is older than
 /// `before_when`. FK ON DELETE CASCADE drops snapshots + ops.
 pub async fn purge_expired(

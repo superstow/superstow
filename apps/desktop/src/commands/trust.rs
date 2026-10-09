@@ -283,19 +283,13 @@ pub async fn create_pairing(
     })
 }
 
-/// Revoke a pairing, so a bearer that has leaked stops working. When the
-/// pairing happens to be this vault's relay pairing, the relay hears it
-/// from here — its row and its copy must not outlive the revocation just
-/// because the user pressed the button in the pairings list rather than on
-/// the relay card.
+/// Revoke a pairing, so a bearer that has leaked stops working.
 pub async fn revoke_pairing(
     engine: &Engine,
-    vault_dir: &std::path::Path,
     account_id: &str,
     pairing_id: &str,
 ) -> Result<(), CommandError> {
     engine.revoke_pairing(account_id, pairing_id).await?;
-    crate::commands::relay::revoke_on_relay_if_relay_pairing(vault_dir, pairing_id).await;
     Ok(())
 }
 
@@ -578,7 +572,6 @@ mod tests {
             status: remstow_db::types::AccountStatus::ClosedPending,
             paid_through_at: None,
             last_login_at: None,
-            polar_customer_id: None,
             created_at: "2026-01-01T00:00:00Z".into(),
         };
         let value = serde_json::to_value(Account::from(&row)).unwrap();

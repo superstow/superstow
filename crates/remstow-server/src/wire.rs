@@ -164,9 +164,8 @@ pub struct Op {
 #[derive(Debug, Clone, Deserialize)]
 pub struct InitialSnapshot {
     pub snapshot_id: Option<String>,
-    /// What the client hands over: sealed bytes from a sealing client,
-    /// plaintext from one that seals at the relay instead. The neutral name
-    /// is honest for both; the engine stores what it is handed.
+    /// What the client hands over: sealed bytes from the web client. The
+    /// neutral name matches the engine's, which stores what it is handed.
     pub payload: String,
     pub nonce: String,
     pub associated_data: String,
@@ -443,66 +442,6 @@ pub struct ChangedParagraph {
 pub struct ConflictDetails {
     pub current_head_op_id: String,
     pub changed_paragraphs: Vec<ChangedParagraph>,
-}
-
-/* ─────────────────────── MCP pairings ────────────────────── */
-
-/// Public-facing pairing shape. Secret-material fields (`wrapped_content_key`,
-/// `pairing_key`, `bearer_token_hash`) are never included.
-#[derive(Debug, Clone, Serialize)]
-pub struct McpPairing {
-    pub pairing_id: String,
-    pub label: String,
-    pub created_at: String,
-    pub last_used_at: Option<String>,
-    pub revoked_at: Option<String>,
-    /// When the bearer stops being accepted. `null` never expires.
-    pub expires_at: Option<String>,
-    /// Per-pairing rate limits, resolved (NULL → defaults) for display + editing.
-    pub rate_limit_per_minute: i64,
-    pub auto_accept_hourly_cap: i64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct PairingLimitsRequest {
-    pub rate_limit_per_minute: i64,
-    pub auto_accept_hourly_cap: i64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct PairingCreateRequest {
-    pub label: String,
-    pub wrapped_content_key: String,
-    pub pairing_key: String,
-    /// How long the bearer stays valid. Absent means it never expires, which is
-    /// what a client written before expiry existed sends.
-    #[serde(default)]
-    pub ttl_days: Option<i64>,
-}
-
-/// Rotate a pairing's bearer. The pairing keeps its id, label, limits and key
-/// material; only the credential changes.
-#[derive(Debug, Clone, Deserialize)]
-pub struct PairingRemintRequest {
-    #[serde(default)]
-    pub ttl_days: Option<i64>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct PairingCreateResponse {
-    pub pairing: McpPairing,
-    /// Returned exactly once — the plaintext bearer token. Store securely;
-    /// the server only holds the hash from this point on.
-    pub bearer_token: String,
-}
-
-/* ─────────────────────── Site config ─────────────────────── */
-
-#[derive(Debug, Clone, Serialize)]
-pub struct SiteConfig {
-    pub billing_enabled: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pricing: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -97,26 +97,7 @@ impl Engine {
         account_id: &str,
         input: PairingCreateInput,
     ) -> EngineResult<(PairingRow, String)> {
-        let pairing_id = new_pairing_id();
-        self.create_pairing_with_id(account_id, &pairing_id, input)
-            .await
-    }
-
-    /// Create a pairing under a caller-minted id.
-    ///
-    /// The normal path mints the id internally. The relay's provision path
-    /// is the one caller that needs the id *before* the row exists: it
-    /// seals the pairing's key material under the server's at-rest key with
-    /// an associated-data binding to `(account, pairing)`, so the seal has
-    /// to know the id first. Like [`Engine::create_proposal`], the caller
-    /// mints and the engine still enforces scope — the row lands under
-    /// `account_id` or not at all, whatever id was handed in.
-    pub async fn create_pairing_with_id(
-        &self,
-        account_id: &str,
-        pairing_id: &str,
-        input: PairingCreateInput,
-    ) -> EngineResult<(PairingRow, String)> {
+        let pairing_id = &new_pairing_id();
         if input.label.is_empty() || input.label.len() > 64 {
             return Err(EngineError::invalid_input("label must be 1–64 characters"));
         }
@@ -198,6 +179,10 @@ impl Engine {
 
     /// Retune a pairing's request ceiling and auto-accept budget. Returns the
     /// updated row; `NotFound` when the pairing isn't this account's.
+    ///
+    /// Dormant: no surface sets limits today (the server route went with the
+    /// hosted pairings, and the desktop never had one). Kept because the
+    /// trusted-write hourly cap is a guardrail the bridge will need to expose.
     pub async fn update_pairing_limits(
         &self,
         account_id: &str,
@@ -266,7 +251,6 @@ mod expiry_tests {
                 status: AccountStatus::Active,
                 paid_through_at: None,
                 last_login_at: None,
-                polar_customer_id: None,
                 created_at: "2026-09-03T00:00:00Z".into(),
             },
         )
@@ -282,6 +266,23 @@ mod expiry_tests {
             pairing_key: "k".into(),
             ttl_days,
         }
+    }
+
+    /// A label is what the user reads in the pairings list to tell agents
+    /// apart; an empty or runaway one is refused rather than stored.
+    #[tokio::test]
+    async fn a_pairing_label_must_be_one_to_sixty_four_characters() {
+        let engine = engine().await;
+        for bad in ["", &"x".repeat(65)] {
+            assert!(matches!(
+                engine.create_pairing(ACCOUNT, input(bad, None)).await,
+                Err(EngineError::InvalidInput(_))
+            ));
+        }
+        assert!(engine
+            .create_pairing(ACCOUNT, input(&"x".repeat(64), None))
+            .await
+            .is_ok());
     }
 
     /// Omitting a TTL keeps the behaviour every existing caller has, so adding

@@ -2,7 +2,6 @@
 
 use std::env;
 use std::net::SocketAddr;
-use std::sync::Arc;
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -23,13 +22,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Start the HTTP + MCP server.
-    Serve {
-        /// Serve the remote-copy surface only: health, sync, and MCP. No notes
-        /// HTTP, no login, no frontend bundle.
-        #[arg(long)]
-        relay: bool,
-    },
+    /// Start the HTTP API server.
+    Serve,
     /// Apply (or verify) database migrations.
     Migrate {
         #[arg(long, help = "Verify the schema is current without applying changes.")]
@@ -43,36 +37,6 @@ enum Command {
         )]
         dev: bool,
     },
-    /// Serve the MCP tools over stdio for a local client launched as a
-    /// subprocess. Authenticates via the REMSTOW_MCP_TOKEN env var (a pairing
-    /// bearer). Reads one JSON-RPC message per line on stdin, writes one per
-    /// line on stdout.
-    McpStdio,
-    /// Operator actions on the relay's control plane.
-    Relay {
-        #[command(subcommand)]
-        action: RelayAction,
-    },
-}
-
-#[derive(Subcommand)]
-enum RelayAction {
-    /// Register a tenant: the control-plane account row, an empty tenant
-    /// file, and a per-account provision credential, printed once. Adding a
-    /// tenant is a deliberate act; nothing here creates one as a side effect.
-    AddTenant {
-        /// The vault's own account id (every key wrap binds it).
-        #[arg(long)]
-        account: String,
-        /// Days until the provision credential stops working. Omit for none.
-        #[arg(long)]
-        provision_ttl_days: Option<i64>,
-        /// The immutable numeric GitHub user id to allowlist for this
-        /// account (api.github.com/users/<login> -> "id", never the login).
-        /// Without it the account exists but no agent can OAuth to it.
-        #[arg(long)]
-        github_subject: Option<String>,
-    },
 }
 
 // ── entry point ───────────────────────────────────────────────────────────────
@@ -81,11 +45,7 @@ enum RelayAction {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Load .env if present; silently ignored if the file doesn't exist.
     dotenvy::dotenv().ok();
-    // The relay's identity edges are exactly where an integration fails
-    // invisibly: a connector's probe never reaches the database and no row
-    // ever appears. Log through tracing so RUST_LOG controls the noise, and
-    // default to info — the edges log refusals at warn and successes at
-    // info, which is one line per OAuth interaction.
+    // Log through tracing so RUST_LOG controls the noise; default to info.
     use tracing_subscriber::EnvFilter;
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -98,20 +58,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://./data/remstow.db".to_string());
 
     match cli.command {
-        Command::Serve { relay } => cmd_serve(&database_url, relay).await?,
-        Command::McpStdio => cmd_mcp_stdio(&database_url).await?,
+        Command::Serve => cmd_serve(&database_url).await?,
         Command::Migrate { check } => cmd_migrate(&database_url, check).await?,
         Command::Seed { dev: _ } => cmd_seed(&database_url).await?,
-        Command::Relay { action } => match action {
-            RelayAction::AddTenant {
-                account,
-                provision_ttl_days,
-                github_subject,
-            } => {
-                cmd_relay_add_tenant(&account, provision_ttl_days, github_subject.as_deref())
-                    .await?
-            }
-        },
     }
 
     Ok(())
@@ -119,56 +68,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 // ── serve ─────────────────────────────────────────────────────────────────────
 
-async fn cmd_serve(database_url: &str, relay: bool) -> Result<(), Box<dyn std::error::Error>> {
+async fn cmd_serve(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
     let bind_addr: SocketAddr = env::var("BIND_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:3000".to_string())
         .parse()?;
-    let relay = relay
-        || env::var("REMSTOW_RELAY").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
-    if relay {
-        // The relay does not open DATABASE_URL: a hosted relay has no shared
-        // notes database. Two planes, laid out side by side: the control plane
-        // holds identity and billing; each tenant's notes live in their own
-        // file under RELAY_TENANTS_DIR. Files are created by checkout (or the
-        // one-tenant dogfood equivalent), never by a request.
-        let control_url = env::var("RELAY_CONTROL_URL")
-            .unwrap_or_else(|_| "sqlite://./data/control.db".to_string());
-        let tenants_dir =
-            env::var("RELAY_TENANTS_DIR").unwrap_or_else(|_| "./data/tenants".to_string());
-        let map = remstow_server::TenantMap::open(&control_url, tenants_dir.clone()).await?;
-        let config = relay_config_from_env();
-        let app = remstow_server::build_relay_router(remstow_server::RelayState::new(
-            Arc::new(map),
-            config.clone(),
-        ));
-        println!("remstow relay listening on http://{bind_addr}");
-        println!("  control plane: {control_url}");
-        println!("  tenants:       {tenants_dir}/");
-        println!("  oauth issuer:  {}", config.issuer());
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await?;
-        return Ok(());
-    }
-
     let db = remstow_db::connect(database_url).await?;
     remstow_db::run_migrations(&db).await?;
-    let state = remstow_server::AppState::new(db.clone());
-    let event_bus = state.event_bus.clone();
-    let event_publisher: remstow_mcp::EventPublisher = Arc::new(move |account_id, payload| {
-        event_bus.publish(&account_id, payload);
-    });
-
-    let mcp_state = remstow_mcp::McpState::new(db, event_publisher);
-    // API + MCP only. This binary once also served a browser bundle from
-    // ASSETS_PATH; the browser client was cut, so there is no bundle to serve
-    // and no fallback route. The desktop shell is the only frontend, and it
-    // talks to its own embedded engine over IPC, not to this server.
-    let app = remstow_server::build_router(state).merge(remstow_mcp::build_mcp_router(mcp_state));
+    let state = remstow_server::AppState::new(db);
+    // API only: no MCP endpoint (agents reach notes through a bridge the user
+    // runs, never through this server) and no static files.
+    let app = remstow_server::build_router(state);
 
     println!("remstow listening on http://{bind_addr}");
     axum::serve(
@@ -176,19 +86,6 @@ async fn cmd_serve(database_url: &str, relay: bool) -> Result<(), Box<dyn std::e
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await?;
-    Ok(())
-}
-
-// ── mcp-stdio ───────────────────────────────────────────────────────────────────
-
-async fn cmd_mcp_stdio(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let db = remstow_db::connect(database_url).await?;
-    remstow_db::run_migrations(&db).await?;
-    // No HTTP event bus in stdio mode: events have nowhere to go (no WS
-    // clients).
-    let publisher: remstow_mcp::EventPublisher = Arc::new(|_, _| {});
-    let mcp_state = remstow_mcp::McpState::new(db, publisher);
-    remstow_mcp::run_stdio(mcp_state).await?;
     Ok(())
 }
 
@@ -312,7 +209,6 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
             status: AccountStatus::Active,
             paid_through_at: Some(paid_through),
             last_login_at: Some(now.clone()),
-            polar_customer_id: None,
             created_at: now.clone(),
         },
     )
@@ -418,8 +314,8 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
         .await?;
     }
 
-    // Pairing — bearer generated fresh each seed so the token is live.
-    let (bearer_token, bearer_hash) = remstow_core::generate_pairing_bearer("pair-001");
+    // Pairing — the seeded proposal below needs one to come from.
+    let (_bearer_token, bearer_hash) = remstow_core::generate_pairing_bearer("pair-001");
     remstow_db::pairings::insert(
         &db,
         &PairingRow {
@@ -496,148 +392,7 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
     println!("  account:        {account_id}");
     println!("  passphrase:     {passphrase}");
     println!("  session bearer: sess-dev-001");
-    println!("  mcp bearer:     {bearer_token}");
 
-    Ok(())
-}
-
-/// The OAuth edge's deployment configuration, read once. An empty GitHub
-/// app (or a short token secret) leaves the OAuth door closed with a clear
-/// refusal while sync, the pairing door and provisioning keep working.
-fn relay_config_from_env() -> remstow_server::oauth::RelayConfig {
-    let base_url = env::var("RELAY_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
-    let jwt_secret = env::var("RELAY_JWT_SECRET").unwrap_or_default();
-    // Pairing material is sealed in the tenant files under this. A relay
-    // started without it would write the only key material it holds in the
-    // clear, so relay mode refuses rather than degrading.
-    let at_rest_key = remstow_server::at_rest::derive_at_rest_key(
-        &env::var("RELAY_AT_REST_KEY").unwrap_or_default(),
-    )
-    .unwrap_or_else(|| {
-        eprintln!(
-            "RELAY_AT_REST_KEY is not set: refusing to serve pairing material unsealed at rest. \
-             Provision it from sops (any non-empty secret; it is HKDF-derived before use)."
-        );
-        std::process::exit(2);
-    });
-    remstow_server::oauth::RelayConfig {
-        base_url,
-        github_base: env::var("RELAY_GITHUB_BASE").unwrap_or_else(|_| "https://github.com".into()),
-        github_api_base: env::var("RELAY_GITHUB_API_BASE")
-            .unwrap_or_else(|_| "https://api.github.com".into()),
-        bearer_host: env::var("RELAY_BEARER_HOST").unwrap_or_default(),
-        github_client_id: env::var("GITHUB_CLIENT_ID").unwrap_or_default(),
-        github_client_secret: env::var("GITHUB_CLIENT_SECRET").unwrap_or_default(),
-        jwt_secret: zeroize::Zeroizing::new(jwt_secret.into_bytes()),
-        at_rest_key,
-        token_ttl_days: env::var("RELAY_TOKEN_TTL_DAYS")
-            .ok()
-            .and_then(|s| s.parse::<i64>().ok())
-            .filter(|d| (1..=365).contains(d))
-            .unwrap_or(7),
-    }
-}
-
-// ── relay: add-tenant ────────────────────────────────────────────────────────
-
-/// Register one tenant deliberately: the control-plane account row, an empty
-/// tenant file, and a per-account provision credential. Safe to re-run — a
-/// partial registration (control row without file, say) is completed rather
-/// than duplicated. Polar checkout will perform these same writes when the
-/// buy surface lands; this command is the operator path until then.
-async fn cmd_relay_add_tenant(
-    account: &str,
-    provision_ttl_days: Option<i64>,
-    github_subject: Option<&str>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let control_url =
-        env::var("RELAY_CONTROL_URL").unwrap_or_else(|_| "sqlite://./data/control.db".to_string());
-    let tenants_dir =
-        env::var("RELAY_TENANTS_DIR").unwrap_or_else(|_| "./data/tenants".to_string());
-
-    let map = remstow_server::TenantMap::open(&control_url, &tenants_dir).await?;
-
-    // The map never creates anything on the request path; the operator path
-    // is where the directory comes from in the first place.
-    std::fs::create_dir_all(&tenants_dir)?;
-
-    if !remstow_server::tenants::is_safe_account_id(account) {
-        return Err(format!(
-            "account id {account:?} cannot be used as a file name; expected \
-             letters, digits and dashes"
-        )
-        .into());
-    }
-
-    // The control-plane row that makes the account real.
-    if !remstow_db::control::account_exists(map.control(), account).await? {
-        remstow_db::control::insert_account(map.control(), account, None, &rfc3339_now()).await?;
-        println!("relay: control-plane account {account} created");
-    } else {
-        println!("relay: control-plane account {account} already exists");
-    }
-
-    // The empty tenant file, with the account row its own foreign keys
-    // require. The vault's real account row stays on the desktop; this copy
-    // carries only the id and an active marker.
-    let tenant_path = std::path::Path::new(&tenants_dir).join(format!("{account}.db"));
-    if !tenant_path.exists() {
-        let db = remstow_db::connect(&format!("sqlite://{}", tenant_path.display())).await?;
-        remstow_db::run_migrations(&db).await?;
-        remstow_db::accounts::insert(
-            &db,
-            &AccountRow {
-                account_id: account.to_string(),
-                passphrase_hash: "relay-managed".to_string(),
-                kdf_params: "{}".to_string(),
-                status: AccountStatus::Active,
-                paid_through_at: None,
-                last_login_at: None,
-                polar_customer_id: None,
-                created_at: rfc3339_now(),
-            },
-        )
-        .await?;
-        println!("relay: tenant file {}", tenant_path.display());
-    } else {
-        println!(
-            "relay: tenant file {} already exists",
-            tenant_path.display()
-        );
-    }
-
-    // The per-account provision credential. Keyed by account, so there is no
-    // server-wide bootstrap credential to leak.
-    let (credential, secret_hash) = remstow_core::generate_pairing_bearer(account);
-    let expires_at = match provision_ttl_days {
-        Some(days) => Some(
-            (time::OffsetDateTime::now_utc() + time::Duration::days(days))
-                .format(&time::format_description::well_known::Rfc3339)
-                .map_err(|_| "could not compute an expiry")?,
-        ),
-        None => None,
-    };
-    remstow_db::control::set_provision_credential(
-        map.control(),
-        account,
-        &secret_hash,
-        expires_at.as_deref(),
-        &rfc3339_now(),
-    )
-    .await?;
-
-    println!("relay: provision credential minted for {account} (shown once):");
-    println!("  {credential}");
-    if let Some(at) = expires_at {
-        println!("  expires: {at}");
-    }
-
-    // The OAuth edge's allowlist: one immutable GitHub subject per account.
-    if let Some(subject) = github_subject {
-        remstow_db::control::allowlist_bind(map.control(), subject, account, &rfc3339_now())
-            .await?;
-        println!("relay: GitHub subject {subject} allowlisted for {account}");
-    }
     Ok(())
 }
 

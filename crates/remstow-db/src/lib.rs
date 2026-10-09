@@ -33,7 +33,6 @@
 
 pub mod accounts;
 pub mod auth_failures;
-pub mod control;
 pub mod error;
 pub mod events;
 pub mod folder_settings;
@@ -44,12 +43,11 @@ pub mod ops;
 pub mod pairings;
 pub mod pool;
 pub mod proposals;
-pub mod relay;
 pub mod sessions;
 pub mod snapshots;
 pub mod trash;
 pub mod types;
 
 pub use error::DbError;
-pub use pool::{begin, connect, ping, run_control_migrations, run_migrations, DbPool};
+pub use pool::{begin, connect, ping, run_migrations, DbPool};
 pub use types::{AccountStatus, NoteType, ProposalStatus};

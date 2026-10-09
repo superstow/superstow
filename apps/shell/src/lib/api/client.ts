@@ -20,29 +20,22 @@ import type {
   AuthSignupResponse,
   ChangePassphraseRequest,
   ChangePassphraseResponse,
-  CheckoutCreateRequest,
-  CheckoutCreateResponse,
   CreateKeyWrapRequest,
   Folder,
   FolderDirMoveRequest,
   FolderSetting,
   KeyWrap,
-  McpPairing,
   NoteCreateRequest,
   NoteMetadata,
   NoteMetadataPatchRequest,
   NotePatchRequest,
   NoteSnapshot,
   Op,
-  PairingCreateRequest,
-  PairingCreateResponse,
-  PairingLimitsRequest,
   Proposal,
   ProposalAcceptRequest,
   ProposalRejectRequest,
   RuleKind,
   Session,
-  SiteConfig,
 } from "./types";
 
 const BASE = "/api/v1";
@@ -250,34 +243,6 @@ export function createApiClient(config: ApiClientConfig) {
           return request<void>("DELETE", `/folders/dirs/permanent/${encodeFolderPath(folderPath)}`);
         },
       },
-    },
-
-    pairings: {
-      list: () => request<ReadonlyArray<McpPairing>>("GET", "/mcp/pairings"),
-      create: (body: PairingCreateRequest) =>
-        request<PairingCreateResponse>("POST", "/mcp/pairings", body),
-      revoke: (pairingId: string) => request<void>("DELETE", `/mcp/pairings/${pairingId}`),
-      /**
-       * Rotate a pairing's bearer. The pairing keeps its id, label, limits and
-       * key material, so an agent's configuration needs one field changed —
-       * which is the point: a rotation expensive enough to put off is one
-       * nobody performs.
-       */
-      remint: (pairingId: string, ttlDays: number | null) =>
-        request<PairingCreateResponse>("POST", `/mcp/pairings/${pairingId}/remint`, {
-          ttl_days: ttlDays,
-        }),
-      setLimits: (pairingId: string, body: PairingLimitsRequest) =>
-        request<McpPairing>("PATCH", `/mcp/pairings/${pairingId}`, body),
-    },
-
-    billing: {
-      checkout: (body: CheckoutCreateRequest) =>
-        request<CheckoutCreateResponse>("POST", "/billing/polar-checkout", body),
-    },
-
-    siteConfig: {
-      get: () => request<SiteConfig>("GET", "/site-config"),
     },
   } as const;
 }

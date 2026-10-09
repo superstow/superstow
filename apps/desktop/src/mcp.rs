@@ -58,7 +58,7 @@ pub async fn serve(
     port: u16,
 ) -> std::io::Result<McpEndpoint> {
     // The desktop loopback reads and writes PLAINTEXT payloads: the vault is
-    // files on disk, and sealing happens only on the way to the relay. The
+    // files on disk. The
     // notes root rides along because a loopback auto-accept must write the
     // file as well as the index — an index row with no file is a note a
     // rescan would tombstone.
@@ -93,8 +93,7 @@ pub fn publish(vault_dir: &Path, endpoint: &McpEndpoint) {
 /// open, rather than opening a second engine over the same database — which
 /// would work, but its writes would never reach the window the user is watching.
 ///
-/// The bearer comes from `REMSTOW_MCP_TOKEN`, the same variable the crate's own
-/// stdio transport uses, so an agent config written for one works for the other.
+/// The bearer comes from `REMSTOW_MCP_TOKEN`.
 pub async fn run_stdio_proxy(vault_dir: &Path) -> std::io::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 

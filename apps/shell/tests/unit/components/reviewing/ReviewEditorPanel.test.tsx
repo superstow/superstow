@@ -10,7 +10,6 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
-import { ApiErrorResponse } from "@/lib/api/errors";
 import { jsonToBody } from "@/lib/editor/composer-serialise";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";

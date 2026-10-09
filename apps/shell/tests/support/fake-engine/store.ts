@@ -119,15 +119,6 @@ export type Store = {
   /** Reveal-in-file-manager requests, so a test can assert what was asked for
    *  without a file manager actually opening. */
   revealed: Array<{ path: string | null; isFolder: boolean }>;
-  /** The relay connection, exactly as relay.json beside the vault holds it. */
-  relay: {
-    url: string;
-    pairing_id: string;
-    bearer: string;
-    provisioned_at: string;
-    last_push_at: string | null;
-    last_pull_at: string | null;
-  } | null;
   /** Monotonic id source, reset on seed so fixtures are stable within a file. */
   nextId: number;
   /** What the OS keychain offers this vault, for the desktop-entry suites. */
@@ -156,7 +147,6 @@ function freshStore(): Store {
     drafts: new Map(),
     notesRoot: { ...EMPTY_ROOT },
     revealed: [],
-    relay: null,
     nextId: 1,
     keychain: "empty",
     keyringBackend: "available",

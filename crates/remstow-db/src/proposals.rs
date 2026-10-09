@@ -54,7 +54,7 @@ pub struct ProposalRow {
     /// column existed.
     pub base_snapshot_id: Option<String>,
     /// Which key `body_ciphertext` opens under. `"content"` on the local
-    /// loopback; `"shared"` for a body that arrived from a relay.
+    /// loopback; `"shared"` for a body an agent sealed off this machine.
     pub sealed_under: String,
 }
 
@@ -88,7 +88,8 @@ impl SealedUnder {
 
 /// Loopback proposals, and every row that predates the column.
 pub const SEALED_UNDER_CONTENT: &str = SealedUnder::Content.as_str();
-/// Bodies sealed under the derived shared key, i.e. ones a relay held.
+/// Bodies sealed under the derived shared key, i.e. ones an agent sealed off
+/// this machine.
 pub const SEALED_UNDER_SHARED: &str = SealedUnder::Shared.as_str();
 
 impl ProposalRow {
@@ -139,47 +140,6 @@ pub async fn insert(
     .execute(executor)
     .await?;
     Ok(())
-}
-
-/// Insert a proposal, treating an existing row with the same id as success.
-///
-/// Ingesting a relay proposal is idempotent on the id by design: a desktop
-/// that crashes between pulling and acknowledging re-reads the same
-/// proposals, and the second ingest must leave one queue entry, not fail on
-/// the primary key. Returns whether a new row was written.
-pub async fn insert_idempotent(
-    executor: impl Executor<'_, Database = sqlx::Sqlite>,
-    row: &ProposalRow,
-) -> Result<bool, DbError> {
-    let result = sqlx::query(
-        "INSERT OR IGNORE INTO proposals          (proposal_id, account_id, target_note_id, pairing_id, body_ciphertext,           nonce, associated_data, status, resolution_reason_ciphertext,           created_at, resolved_at, auto_accepted, note_type, frontmatter_json,           schema_status, issues_json, model, prompt_hint, summary, session_id,           base_snapshot_id, sealed_under, path)          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&row.proposal_id)
-    .bind(&row.account_id)
-    .bind(&row.target_note_id)
-    .bind(&row.pairing_id)
-    .bind(&row.body_ciphertext)
-    .bind(&row.nonce)
-    .bind(&row.associated_data)
-    .bind(row.status)
-    .bind(&row.resolution_reason_ciphertext)
-    .bind(&row.created_at)
-    .bind(&row.resolved_at)
-    .bind(row.auto_accepted)
-    .bind(&row.note_type)
-    .bind(&row.frontmatter_json)
-    .bind(&row.schema_status)
-    .bind(&row.issues_json)
-    .bind(&row.model)
-    .bind(&row.prompt_hint)
-    .bind(&row.summary)
-    .bind(&row.session_id)
-    .bind(&row.base_snapshot_id)
-    .bind(&row.sealed_under)
-    .bind(&row.path)
-    .execute(executor)
-    .await?;
-    Ok(result.rows_affected() > 0)
 }
 
 /// Count proposals auto-accepted for a pairing with `resolved_at >= since`.
@@ -269,52 +229,6 @@ pub async fn update_status(
     Ok(result.rows_affected() > 0)
 }
 
-/// Pending proposals for an account, oldest first. The desktop pulls this
-/// list and acknowledges ids after they land locally.
-pub async fn list_pending(
-    executor: impl Executor<'_, Database = sqlx::Sqlite>,
-    account_id: &str,
-) -> Result<Vec<ProposalRow>, DbError> {
-    let rows = sqlx::query_as::<_, ProposalRow>(
-        "SELECT * FROM proposals \
-         WHERE account_id = ? AND status = ? \
-         ORDER BY created_at ASC",
-    )
-    .bind(account_id)
-    .bind(ProposalStatus::Pending)
-    .fetch_all(executor)
-    .await?;
-    Ok(rows)
-}
-
-/// Delete one proposal, gated on `account_id`. A mismatched account is a
-/// no-op (zero rows) rather than a leak that the id exists elsewhere.
-pub async fn delete_id(
-    executor: impl Executor<'_, Database = sqlx::Sqlite>,
-    account_id: &str,
-    proposal_id: &str,
-) -> Result<bool, DbError> {
-    let result = sqlx::query("DELETE FROM proposals WHERE proposal_id = ? AND account_id = ?")
-        .bind(proposal_id)
-        .bind(account_id)
-        .execute(executor)
-        .await?;
-    Ok(result.rows_affected() > 0)
-}
-
-/// Delete every proposal for an account — the relay's copies awaiting
-/// collection, when the whole copy is being retired.
-pub async fn purge_account(
-    executor: impl Executor<'_, Database = sqlx::Sqlite>,
-    account_id: &str,
-) -> Result<u64, DbError> {
-    let result = sqlx::query("DELETE FROM proposals WHERE account_id = ?")
-        .bind(account_id)
-        .execute(executor)
-        .await?;
-    Ok(result.rows_affected())
-}
-
 pub async fn set_hints(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
     proposal_id: &str,
@@ -378,25 +292,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn insert_idempotent_writes_once_and_keeps_the_first_row() {
-        let pool = setup_with_pairing().await;
-        let row = proposal_sample("prop_idem", "ACRN-PROP", "pair_p", ProposalStatus::Pending);
-
-        assert!(insert_idempotent(&pool, &row).await.unwrap());
-        // The re-read (a desktop that crashed between pull and ack) writes
-        // nothing and leaves the first row exactly as it was.
-        let mut again = row.clone();
-        again.body_ciphertext = "a-different-envelope".into();
-        assert!(!insert_idempotent(&pool, &again).await.unwrap());
-
-        let stored = get_by_id(&pool, "prop_idem", "ACRN-PROP")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(stored.body_ciphertext, "envelope");
-    }
-
-    #[tokio::test]
     async fn insert_and_get() {
         let pool = setup_with_pairing().await;
         insert(
@@ -430,8 +325,7 @@ mod tests {
         assert_eq!(got.sealed_under, SEALED_UNDER_SHARED);
     }
 
-    /// The proposed destination survives both write paths -- the loopback
-    /// `insert` and the relay's idempotent ingest -- because accept reads it
+    /// The proposed destination survives the write, because accept reads it
     /// back to decide where the note is filed.
     #[tokio::test]
     async fn round_trips_the_proposed_path() {
@@ -440,15 +334,6 @@ mod tests {
         row.path = Some("work/notes/mcp-connection-test".into());
         insert(&pool, &row).await.unwrap();
         let got = get_by_id(&pool, "prop_path", "ACRN-PROP")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(got.path.as_deref(), Some("work/notes/mcp-connection-test"));
-
-        let mut relayed = row.clone();
-        relayed.proposal_id = "prop_path_relayed".into();
-        assert!(insert_idempotent(&pool, &relayed).await.unwrap());
-        let got = get_by_id(&pool, "prop_path_relayed", "ACRN-PROP")
             .await
             .unwrap()
             .unwrap();

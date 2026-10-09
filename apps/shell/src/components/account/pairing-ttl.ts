@@ -2,9 +2,8 @@
  * How long a pairing bearer should live.
  *
  * A bearer sits in an agent client's config file in plaintext, because that is
- * how those clients are configured. While the endpoint was loopback-only that
- * was bounded by the machine; a relay removes the bound, and a credential with
- * no expiry then works forever from anywhere.
+ * how those clients are configured. A credential with no expiry works forever
+ * from wherever that file ends up.
  *
  * The default is bounded rather than forever, because the failure modes are not
  * symmetric. An expiry that arrives means the agent stops working, which is

@@ -69,22 +69,6 @@ pub fn new_pairing_id() -> String {
     format!("pair_{}", encode_bytes(16))
 }
 
-/// `mcp_<16 Crockford chars>` — a dynamically registered OAuth client.
-pub fn new_oauth_client_id() -> String {
-    format!("mcp_{}", encode_bytes(16))
-}
-
-/// 32 Crockford chars (~160 bits) — an OAuth authorization code.
-pub fn new_oauth_code() -> String {
-    encode_bytes(32)
-}
-
-/// 32 Crockford chars (~160 bits) — the relay's own `state` value on the
-/// GitHub hop, and the CSRF guard for the redirect round trip.
-pub fn new_oauth_state() -> String {
-    encode_bytes(32)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

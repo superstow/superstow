@@ -13,10 +13,10 @@
  * byte-layout keeps mirroring the Rust `ad_for_*` exactly.
  *
  * What the web does not do, it refuses loudly rather than faking: there is no
- * notes directory in a browser, no relay to provision, and minting a
- * server-side pairing is refused because it would hand the server a key it can
- * unwrap. Agents are meant to reach a web vault through a bridge the user runs;
- * that bridge is not built yet, so for now the web app has no agent path.
+ * notes directory in a browser, and minting a server-side pairing is refused
+ * because it would hand the server a key it can unwrap. Agents are meant to
+ * reach a web vault through a bridge the user runs; that bridge is not built
+ * yet, so for now the web app has no agent path.
  */
 
 import { createSignal } from "solid-js";
@@ -355,16 +355,15 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
   // kept in IndexedDB. The key thunk never leaves `lib/transport`.
   const drafts = createDraftsGateway({ getKey: () => key, backend: draftBackend });
 
-  // Listing is harmless and read eagerly (to label a proposal's origin), so it
-  // passes through. Minting is refused: a server-side pairing means handing the
-  // server a key it can unwrap, which is exactly what the web app promises not
-  // to do. Agents will connect through a user-run bridge, not yet built.
+  // The server holds no pairings: one would mean handing it a key it can
+  // unwrap, which is exactly what the web app promises not to do. Agents will
+  // connect through a user-run bridge, not yet built. Listing is read eagerly
+  // (to label a proposal's origin), so it answers "none" rather than failing.
   const pairings: PairingsGateway = {
-    list: api.pairings.list,
-    create: notOnWeb("Creating a server-side MCP pairing") as PairingsGateway["create"],
-    remint: notOnWeb("Re-minting a server-side MCP pairing") as PairingsGateway["remint"],
-    revoke: api.pairings.revoke,
-    setLimits: api.pairings.setLimits,
+    list: async () => [],
+    create: notOnWeb("Creating an MCP pairing") as PairingsGateway["create"],
+    remint: notOnWeb("Re-minting an MCP pairing") as PairingsGateway["remint"],
+    revoke: notOnWeb("Revoking an MCP pairing") as PairingsGateway["revoke"],
   };
 
   return {
@@ -376,8 +375,6 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     sessions: api.sessions,
     account: api.account,
     auth: api.auth,
-    billing: api.billing,
-    siteConfig: api.siteConfig,
 
     // A browser cannot be handed a folder to keep files in.
     vaultLocation: {
@@ -385,14 +382,6 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       setRoot: notOnWeb("A notes directory"),
       reindex: notOnWeb("A notes directory"),
       revealInFileManager: notOnWeb("Revealing files"),
-    },
-    // The desktop's relay connection has no web counterpart.
-    relay: {
-      status: notOnWeb("The relay"),
-      provision: notOnWeb("The relay"),
-      push: notOnWeb("The relay"),
-      pull: notOnWeb("The relay"),
-      disable: notOnWeb("The relay"),
     },
 
     async unlock(secret: UnlockSecret): Promise<void> {

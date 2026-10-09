@@ -283,7 +283,6 @@ mod tests {
                 status: AccountStatus::Active,
                 paid_through_at: None,
                 last_login_at: None,
-                polar_customer_id: None,
                 created_at: now.into(),
             },
         )
@@ -423,7 +422,6 @@ mod tests {
                 status: AccountStatus::Active,
                 paid_through_at: None,
                 last_login_at: None,
-                polar_customer_id: None,
                 created_at: now.into(),
             },
         )
@@ -450,7 +448,7 @@ mod tests {
         .await
         .unwrap();
         // NB `pairings::insert` does not persist the limit columns — they are
-        // only settable via `update_limits`, which is how Settings writes them.
+        // only settable via `update_limits`.
         if let Some(cap) = cap {
             pairings::update_limits(&engine.db, &pairing_id, &account_id, 60, cap)
                 .await

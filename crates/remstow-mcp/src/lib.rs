@@ -72,11 +72,11 @@ impl McpRateLimiter {
 /// Whether the note bodies this adapter reads and writes are sealed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PayloadMode {
-    /// The relay deployment: snapshots hold ciphertext under the shared key,
-    /// so reads unwrap and writes seal.
+    /// Snapshots hold ciphertext under the key a pairing unwraps, so reads
+    /// unwrap and writes seal.
     Sealed,
     /// The desktop loopback: snapshots hold plaintext, because the vault is
-    /// files on disk and sealing happens only on the way to the relay.
+    /// files on disk.
     Plaintext,
 }
 
@@ -89,20 +89,14 @@ pub struct McpState {
     /// same subscribers.
     pub engine: remstow_engine::Engine,
     rate_limiter: Arc<McpRateLimiter>,
-    /// Whether note bodies in the engine's snapshot store are sealed (the
-    /// relay: sealed under the shared key) or plaintext (the desktop loopback:
-    /// the vault is files on disk). Decides whether read tools unwrap and
-    /// write tools seal.
+    /// Whether note bodies in the engine's snapshot store are sealed or
+    /// plaintext (the desktop loopback: the vault is files on disk). Decides
+    /// whether read tools unwrap and write tools seal.
     pub payloads: PayloadMode,
     /// Where the markdown lives, when this adapter serves a local vault whose
     /// snapshots are plaintext. A loopback auto-accept writes the file as well
-    /// as the index; the relay has no filesystem and holds `None`.
+    /// as the index; a sealed store has no filesystem and holds `None`.
     pub notes_root: Option<std::path::PathBuf>,
-    /// How an agent's reads are scoped: by the account's folder rules (the
-    /// desktop loopback and the hosted server, which hold the whole vault) or
-    /// by the mirror guarantee (the relay, which holds only what was shared,
-    /// so everything it holds is readable).
-    pub agent_scope: remstow_engine::AgentScope,
 }
 
 impl McpState {
@@ -122,26 +116,14 @@ impl McpState {
             engine,
             payloads: PayloadMode::Sealed,
             notes_root: None,
-            agent_scope: remstow_engine::AgentScope::FolderRules,
             rate_limiter: Arc::new(McpRateLimiter::new()),
         }
     }
 
-    /// Adopt an engine that already exists, rather than building a second one
-    /// over the same database.
-    ///
-    /// The server owns a pool and constructs its engine here; a local client
-    /// does not. The desktop app opens the vault once, keeps one `Engine` with
-    /// one event sink, and hands it here — so MCP writes fan out to the same
-    /// subscribers as the user's own edits, and there is exactly one engine per
-    /// process, which is what the extraction was for.
-    pub fn from_engine(engine: remstow_engine::Engine) -> Self {
-        Self::with_mode(engine, None, PayloadMode::Sealed)
-    }
-
-    /// A local engine whose snapshots hold plaintext bodies — the desktop
-    /// loopback, where sealing happens at the relay boundary and not before.
-    /// Reads skip the unwrap and writes skip the seal; everything else is
+    /// Adopt an engine that already exists, whose snapshots hold plaintext
+    /// bodies — the desktop loopback. The app opens the vault once and keeps
+    /// one `Engine` with one event sink, so MCP writes fan out to the same
+    /// subscribers as the user's own edits. Reads skip the unwrap and writes skip the seal; everything else is
     /// byte-for-byte the same router.
     pub fn from_engine_local(
         engine: remstow_engine::Engine,
@@ -159,28 +141,15 @@ impl McpState {
             engine,
             payloads,
             notes_root,
-            agent_scope: remstow_engine::AgentScope::FolderRules,
             rate_limiter: Arc::new(McpRateLimiter::new()),
         }
-    }
-
-    /// Adopt a mirror engine — the relay, whose tenant file holds only what
-    /// the desktop pushed because it was shared. Everything held is readable;
-    /// the guarantee is absence, not a rules table this file does not have.
-    pub fn from_engine_mirror(engine: remstow_engine::Engine) -> Self {
-        let mut state = Self::from_engine(engine);
-        state.agent_scope = remstow_engine::AgentScope::Mirror;
-        state
     }
 }
 
 // ── router ─────────────────────────────────────────────────────────────────────
 
-/// Build the MCP sub-router (already state-applied, returns `Router<()>`).
-/// Merge it onto the main router *after* `.with_state(…)` has been called:
-/// ```ignore
-/// let app = build_router(state).merge(build_mcp_router(mcp_state));
-/// ```
+/// Build the MCP router (already state-applied, returns `Router<()>`). The
+/// desktop serves it on loopback.
 pub fn build_mcp_router(state: McpState) -> Router {
     Router::new()
         .route("/mcp", post(mcp_handler))
@@ -193,9 +162,8 @@ fn jrpc_ok(id: &Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-/// A JSON-RPC error body. Public because the relay's doors answer some
-/// failures at this level rather than at the HTTP level.
-pub fn jrpc_err(id: &Value, code: i32, message: &str) -> Value {
+/// A JSON-RPC error body.
+fn jrpc_err(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
@@ -220,14 +188,10 @@ fn jrpc_rate_limited(id: &Value) -> Value {
     })
 }
 
-/// The `initialize` result, shared by the HTTP and stdio transports.
+/// The `initialize` result.
 fn initialize_result() -> Value {
-    initialize_result_with("2025-11-25")
-}
-
-fn initialize_result_with(protocol_version: &str) -> Value {
     json!({
-        "protocolVersion": protocol_version,
+        "protocolVersion": "2025-11-25",
         "capabilities": {"tools": {}},
         "serverInfo": {
             "name": "remstow-mcp",
@@ -236,109 +200,18 @@ fn initialize_result_with(protocol_version: &str) -> Value {
     })
 }
 
-/// Run the MCP server over **stdio** — one JSON-RPC message per line on stdin,
-/// one response per line on stdout — for a local MCP client launched as a
-/// subprocess. Authenticates ONCE from `REMSTOW_MCP_TOKEN` (a pairing bearer),
-/// then reuses the exact same `dispatch` + tool catalogue as the HTTP transport.
-pub async fn run_stdio(state: McpState) -> std::io::Result<()> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-
-    let token = std::env::var("REMSTOW_MCP_TOKEN").unwrap_or_default();
-    let mut headers = HeaderMap::new();
-    if let Ok(v) = format!("Bearer {token}").parse() {
-        headers.insert(header::AUTHORIZATION, v);
-    }
-    // Authenticate once; the result (Ok or the error code/msg) applies to every
-    // auth-gated request for the life of the process.
-    let auth = authenticate(&state.engine, &headers, state.payloads).await;
-
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut stdout = tokio::io::stdout();
-    while let Some(line) = lines.next_line().await? {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let Ok(body) = serde_json::from_str::<Value>(&line) else {
-            continue; // ignore malformed lines (no id to answer to)
-        };
-        let response = respond(&state, &auth, &body).await;
-        let mut out = serde_json::to_string(&response).unwrap_or_default();
-        out.push('\n');
-        stdout.write_all(out.as_bytes()).await?;
-        stdout.flush().await?;
-    }
-    Ok(())
-}
-
-/// Route one JSON-RPC request for the stdio transport against a pre-computed
-/// auth result (stdio authenticates once at startup). `initialize`/`ping` need
-/// no auth; the tool methods reuse the shared `dispatch`.
-async fn respond(
-    state: &McpState,
-    auth: &Result<AuthContext, (i32, &'static str)>,
-    body: &Value,
-) -> Value {
-    let id = body.get("id").cloned().unwrap_or(Value::Null);
-    let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
-    let params = body.get("params").cloned().unwrap_or_else(|| json!({}));
-    match method {
-        "initialize" => jrpc_ok(&id, initialize_result()),
-        "ping" => jrpc_ok(&id, json!({})),
-        "tools/list" | "tools/call" => match auth {
-            Err((code, msg)) => jrpc_err(&id, *code, msg),
-            Ok(a) => {
-                if !state
-                    .rate_limiter
-                    .check_and_record(&a.pairing_id, a.rate_limit_per_minute)
-                {
-                    jrpc_rate_limited(&id)
-                } else {
-                    dispatch(state, a, method, &params, &id).await
-                }
-            }
-        },
-        _ => jrpc_err(&id, -32601, "method not found"),
-    }
-}
-
 // ── authentication ────────────────────────────────────────────────────────────
 
 #[derive(Clone)]
-pub struct AuthContext {
+struct AuthContext {
     account_id: String,
     pairing_id: String,
-    /// Zeroized on drop. Over HTTP this context lives for one request, so it
-    /// mattered little; the desktop build reuses this crate as a local MCP
-    /// adapter in a process that stays up for the whole session, and a key
-    /// left in freed memory there is a much longer-lived exposure.
+    /// Zeroized on drop. The desktop reuses this crate as a local MCP adapter
+    /// in a process that stays up for the whole session, and a key left in
+    /// freed memory there is a long-lived exposure.
     content_key: Zeroizing<[u8; 32]>,
     /// Per-pairing request ceiling (requests/minute); falls back to the default.
     rate_limit_per_minute: usize,
-}
-
-impl AuthContext {
-    /// Build a context for a credential the mounting server has already
-    /// verified. The relay's OAuth edge resolves a GitHub subject to an
-    /// account and unwraps that account's pairing material itself; the
-    /// loopback and stdio transports authenticate through
-    /// [`authenticate`](self) instead and never need this.
-    pub fn new(
-        account_id: String,
-        pairing_id: String,
-        content_key: Zeroizing<[u8; 32]>,
-        rate_limit_per_minute: usize,
-    ) -> Self {
-        Self {
-            account_id,
-            pairing_id,
-            content_key,
-            rate_limit_per_minute,
-        }
-    }
-
-    pub fn pairing_id(&self) -> &str {
-        &self.pairing_id
-    }
 }
 
 async fn authenticate(
@@ -463,12 +336,10 @@ pub const DEFAULT_RATE_LIMIT_PER_MINUTE: usize = 60;
 
 // ── handler ───────────────────────────────────────────────────────────────────
 
-/// The methods that need no authenticated tenant: `initialize`, `ping`, and
-/// the method-not-found reply. Returns `None` for the tool methods, which the
-/// caller must resolve a tenant for first — the shared router authenticates a
-/// pairing against its own engine; the relay resolves the tenant and calls
-/// [`handle`] with that tenant's state.
-pub fn unauthenticated_response(body: &Value) -> Option<Value> {
+/// The methods that need no authentication: `initialize`, `ping`, and
+/// the method-not-found reply. Returns `None` for the tool methods, which
+/// [`handle`] authenticates first.
+fn unauthenticated_response(body: &Value) -> Option<Value> {
     let id = body.get("id").cloned().unwrap_or(Value::Null);
     match body.get("method").and_then(|v| v.as_str()).unwrap_or("") {
         "initialize" => Some(jrpc_ok(&id, initialize_result())),
@@ -478,24 +349,10 @@ pub fn unauthenticated_response(body: &Value) -> Option<Value> {
     }
 }
 
-/// The uniform authentication refusal, in JSON-RPC shape. One message for a
-/// missing, malformed, unknown, revoked or expired credential — naming which
-/// would tell an attacker which of their guesses was close. Public because the
-/// relay's identity edge answers with the same refusal.
-pub fn jrpc_auth_error(id: &Value) -> Value {
-    jrpc_err(id, -32001, "authentication failed")
-}
-
-/// Handle one JSON-RPC request against `state`. Public so the relay can call
-/// it with a per-tenant state after its own identity edge has run. The relay
-/// authenticates first, so initialize and ping arrive here authenticated and
-/// are answered above; the loopback surface answers them before this call,
-/// so on that path only the tool methods reach here.
-pub async fn handle(
-    state: &McpState,
-    headers: &HeaderMap,
-    body: Value,
-) -> axum::response::Response {
+/// Handle one authenticated JSON-RPC request against `state`. `initialize`
+/// and `ping` are answered before this call, so only the tool methods reach
+/// here.
+async fn handle(state: &McpState, headers: &HeaderMap, body: Value) -> axum::response::Response {
     let id = body.get("id").cloned().unwrap_or(Value::Null);
     let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
     let params = body.get("params").cloned().unwrap_or(json!({}));
@@ -547,63 +404,6 @@ async fn mcp_handler(
     }
 }
 
-/// Handle a request whose credential the mounting server has already
-/// verified — the relay's OAuth edge and its pairing door both resolve the
-/// account and unwrap the key material themselves. Rate limiting still
-/// applies here, keyed by the pairing the credential resolved to.
-pub async fn handle_with_auth(
-    state: &McpState,
-    auth: AuthContext,
-    body: Value,
-) -> axum::response::Response {
-    let id = body.get("id").cloned().unwrap_or(Value::Null);
-    let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
-    let params = body.get("params").cloned().unwrap_or(json!({}));
-
-    if method.starts_with("notifications/") {
-        return StatusCode::ACCEPTED.into_response();
-    }
-
-    let response = match method {
-        // Identity-independent methods, served the same way the shared
-        // router serves them unauthenticated: capabilities and liveness
-        // touch no tenant state, so an authenticated client that
-        // re-initializes or pings is answered rather than refused.
-        "initialize" => {
-            let version = params
-                .get("protocolVersion")
-                .and_then(|v| v.as_str())
-                .unwrap_or("2025-11-25");
-            jrpc_ok(&id, initialize_result_with(version))
-        }
-        "ping" => jrpc_ok(&id, json!({})),
-        "tools/list" | "tools/call" => {
-            if !state
-                .rate_limiter
-                .check_and_record(&auth.pairing_id, auth.rate_limit_per_minute)
-            {
-                jrpc_rate_limited(&id)
-            } else {
-                dispatch(state, &auth, method, &params, &id).await
-            }
-        }
-        _ => jrpc_err(&id, -32601, "method not found"),
-    };
-
-    let mut out = HeaderMap::new();
-    if response
-        .get("error")
-        .and_then(|e| e.get("code"))
-        .and_then(Value::as_i64)
-        == Some(-32002)
-    {
-        if let Ok(v) = RATE_LIMIT_WINDOW_SECONDS.to_string().parse() {
-            out.insert(header::RETRY_AFTER, v);
-        }
-    }
-    (StatusCode::OK, out, Json(response)).into_response()
-}
-
 /// Whether an RFC3339 expiry has passed.
 ///
 /// An unparseable timestamp counts as expired. The column is written only by
@@ -634,12 +434,7 @@ async fn dispatch(
             // so a tool cannot read outside the folders the user shared without
             // asking for the engine by name. Built once, here, so no dispatch
             // arm can forget it.
-            let agent = match state.agent_scope {
-                remstow_engine::AgentScope::Mirror => {
-                    state.engine.as_mirror_agent(&auth.account_id)
-                }
-                remstow_engine::AgentScope::FolderRules => state.engine.as_agent(&auth.account_id),
-            };
+            let agent = state.engine.as_agent(&auth.account_id);
             let propose = tools::ProposeCtx {
                 agent: &agent,
                 pairing_id: &auth.pairing_id,
@@ -672,55 +467,12 @@ async fn dispatch(
             };
 
             match result {
-                Ok(value) => {
-                    let value = stamp_as_of(state, &auth.account_id, name, value).await;
-                    jrpc_ok(id, value)
-                }
+                Ok(value) => jrpc_ok(id, value),
                 Err((code, msg)) => jrpc_err(id, code, &msg),
             }
         }
         _ => jrpc_err(id, -32601, "method not found"),
     }
-}
-
-/// Stamp `as_of` onto a successful read from a sealed deployment, so an agent
-/// can see it is reading Monday's notes on Thursday. Loopback is live and
-/// omits the field. Writes are not stamped.
-async fn stamp_as_of(state: &McpState, account_id: &str, tool: &str, mut value: Value) -> Value {
-    const READS: &[&str] = &[
-        "list_notes",
-        "read_note",
-        "vault_info",
-        "vault_search",
-        "vault_get_types",
-        "note_backlinks",
-        "note_related",
-        "account_status",
-    ];
-    if state.payloads != PayloadMode::Sealed || !READS.contains(&tool) {
-        return value;
-    }
-    let Ok(as_of) = state.engine.relay_as_of(account_id).await else {
-        return value;
-    };
-    let Some(text) = value
-        .pointer_mut("/content/0/text")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-    else {
-        return value;
-    };
-    let Ok(mut payload) = serde_json::from_str::<Value>(&text) else {
-        return value;
-    };
-    payload["as_of"] = match as_of {
-        Some(ts) => json!(ts),
-        None => Value::Null,
-    };
-    if let Some(slot) = value.pointer_mut("/content/0/text") {
-        *slot = json!(payload.to_string());
-    }
-    value
 }
 
 // ── tools schema ──────────────────────────────────────────────────────────────
@@ -950,13 +702,8 @@ fn provenance_schema() -> Value {
 }
 
 #[cfg(test)]
-mod stdio_tests {
+mod tests {
     use super::*;
-
-    async fn test_state() -> McpState {
-        let db = remstow_db::pool::test_pool().await;
-        McpState::new(db, Arc::new(|_, _| {}))
-    }
 
     /// Zeroization on drop is not observable from safe Rust — reading freed
     /// memory is undefined behaviour, so no runtime assertion can prove the
@@ -978,29 +725,24 @@ mod stdio_tests {
         assert_eq!(ctx.content_key[0], 0x11);
     }
 
-    #[tokio::test]
-    async fn initialize_and_ping_need_no_auth() {
-        let state = test_state().await;
-        let unauth: Result<AuthContext, (i32, &'static str)> = Err((-32001, "unauthenticated"));
-        let init = respond(&state, &unauth, &json!({"id": 1, "method": "initialize"})).await;
+    #[test]
+    fn initialize_and_ping_need_no_auth() {
+        let init = unauthenticated_response(&json!({"id": 1, "method": "initialize"})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "remstow-mcp");
-        let ping = respond(&state, &unauth, &json!({"id": 2, "method": "ping"})).await;
+        let ping = unauthenticated_response(&json!({"id": 2, "method": "ping"})).unwrap();
         assert_eq!(ping["result"], json!({}));
     }
 
-    #[tokio::test]
-    async fn tool_methods_require_auth_over_stdio() {
-        let state = test_state().await;
-        let unauth: Result<AuthContext, (i32, &'static str)> = Err((-32001, "unauthenticated"));
-        let r = respond(&state, &unauth, &json!({"id": 3, "method": "tools/list"})).await;
-        assert_eq!(r["error"]["code"], -32001);
+    #[test]
+    fn tool_methods_are_left_for_authentication() {
+        for method in ["tools/list", "tools/call"] {
+            assert!(unauthenticated_response(&json!({"id": 3, "method": method})).is_none());
+        }
     }
 
-    #[tokio::test]
-    async fn unknown_method_is_method_not_found() {
-        let state = test_state().await;
-        let unauth: Result<AuthContext, (i32, &'static str)> = Err((-32001, "x"));
-        let r = respond(&state, &unauth, &json!({"id": 4, "method": "frobnicate"})).await;
+    #[test]
+    fn unknown_method_is_method_not_found() {
+        let r = unauthenticated_response(&json!({"id": 4, "method": "frobnicate"})).unwrap();
         assert_eq!(r["error"]["code"], -32601);
     }
 }

@@ -101,8 +101,8 @@ pub struct ChangePassphraseInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct InitialSnapshotInput {
     pub snapshot_id: Option<String>,
-    /// What the adapter hands over. Sealed bytes from the hosted server's web
-    /// clients; plaintext from the desktop, which seals at the relay instead.
+    /// What the adapter hands over. Sealed bytes from the web client;
+    /// plaintext from the desktop, whose vault is files on disk.
     /// The engine stores what it is handed and never interprets it — the
     /// neutral name is the honest one for both.
     #[serde(default)]

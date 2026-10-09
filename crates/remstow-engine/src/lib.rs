@@ -30,12 +30,9 @@ pub mod notes;
 pub mod ops;
 pub mod pairings;
 pub mod proposals;
-pub mod push;
-pub mod relay;
 pub mod validation;
 pub mod vault;
 
-pub use agent::AgentScope;
 pub use auto_accept::{AutoAcceptCommit, SchemaVerdict, DEFAULT_AUTO_ACCEPT_HOURLY_CAP};
 pub use error::{EngineError, EngineResult};
 pub use events::{EventSink, FnEventSink, NullEventSink};
@@ -48,8 +45,6 @@ pub use input::{
 pub use notes::{RelatedNote, RelationKind};
 pub use ops::{build_op_rows, OpInput, OpProvenance, OwnedOpProvenance};
 pub use proposals::{ProposalStatusFilter, ProposalWithTarget};
-pub use push::{RelayPayload, SealedNote};
-pub use relay::{shared_set_digest, ApplyOutcome};
 pub use vault::VaultSummary;
 
 /// How many events per account the durable ring buffer retains for WS replay.

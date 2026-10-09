@@ -425,7 +425,9 @@ describe("HttpTransport", () => {
     await expect(transport.pairings.create({ label: "agent" })).rejects.toThrow(/web app/);
     await expect(transport.pairings.remint("pair_1", null)).rejects.toThrow(/web app/);
     await expect(transport.vaultLocation.root()).rejects.toThrow(/web app/);
-    await expect(transport.relay.status()).rejects.toThrow(/web app/);
+    await expect(transport.pairings.revoke("pair_1")).rejects.toThrow(/web app/);
+    // Listing answers "none": the server holds no pairings to list.
+    await expect(transport.pairings.list()).resolves.toEqual([]);
     // None of those reached the network: a refusal is local.
     expect(server.calls).toHaveLength(before);
   });

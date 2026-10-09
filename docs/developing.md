@@ -1,6 +1,6 @@
 # Developing remstow
 
-For contributors building from source. If you want to run remstow as a user, see [`self-hosting.md`](./self-hosting.md) instead.
+For contributors building from source. There is no packaged release to run yet.
 
 ## Prerequisites
 
@@ -102,7 +102,6 @@ just test    # cargo nextest + bun test
 |---|---|---|
 | `DATABASE_URL` | `sqlite://./data/remstow.db` | SQLite path. File is created on first run; parent directory must exist. |
 | `BIND_ADDR` | `127.0.0.1:3000` | Host and port to listen on. |
-| `BILLING_ENABLED` | `false` | Enables billing enforcement. Leave false during development. |
 | `REMSTOW_ALLOW_SEED` | _(unset)_ | Set to `1` to allow the `seed` command. Guards against accidental use on real data. |
 
 The binary loads `.env` automatically if the file exists in the working directory.
@@ -113,8 +112,7 @@ All commands: `cargo run -p remstow-cli -- <command>` during development, or `./
 
 ### `serve`
 
-Start the API + MCP server. Add `--relay` (or `REMSTOW_RELAY=1`) for relay mode.
-Serves no frontend.
+Start the HTTP API server. It serves no frontend and no MCP endpoint.
 
 ```
 serve

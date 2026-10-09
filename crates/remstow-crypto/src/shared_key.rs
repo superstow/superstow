@@ -1,11 +1,11 @@
-//! The shared key: what a relay is given instead of the vault key.
+//! The shared key: what an agent's side is given instead of the vault key.
 //!
-//! A relay that serves read tools to a generic MCP client has to decrypt on its
-//! own side — the client speaks JSON-RPC and receives text, and cannot do
-//! remstow's crypto. That much is forced. It does **not** follow that the relay
-//! must hold the key to everything, and it does not: the shared set is sealed
-//! under a key derived one-way from the content key, so compromising the relay,
-//! its database, its backups or its host yields the shared key alone.
+//! Whatever serves read tools to a generic MCP client has to decrypt on its own
+//! side — the client speaks JSON-RPC and receives text, and cannot do
+//! remstow's crypto. That much is forced. It does **not** follow that it must
+//! hold the key to everything, and it does not: the shared set is sealed under
+//! a key derived one-way from the content key, so compromising whatever holds
+//! it, its storage, its backups or its host yields the shared key alone.
 //!
 //! ```text
 //! shared_key = HKDF-Expand(content_key, "remstow:shared-key:v1")
@@ -32,7 +32,7 @@ use crate::kdf::OUTPUT_LENGTH_BYTES;
 /// Adding `:v2` is therefore not a change to this constant but a second one
 /// alongside it, introduced together with the storage that records which version
 /// a given blob was sealed under. Editing this value in place would orphan every
-/// blob the relay holds, with no error to say so.
+/// blob sealed under it, with no error to say so.
 pub const SHARED_KEY_LABEL_V1: &[u8] = b"remstow:shared-key:v1";
 
 /// Derive the shared key from the vault's content key.
@@ -71,7 +71,7 @@ mod tests {
     }
 
     /// Ground-truth vector, pinned because rotation is expressed as a *label*
-    /// bump: if the derivation itself drifted, every blob a relay holds would
+    /// bump: if the derivation itself drifted, every shared-key blob would
     /// become undecryptable with no error naming the cause, and the label would
     /// still read `:v1`.
     ///
@@ -90,7 +90,7 @@ mod tests {
         );
     }
 
-    /// The whole point: what the relay is given is not the vault key.
+    /// The whole point: what the agent's side is given is not the vault key.
     #[test]
     fn shared_key_is_not_the_content_key() {
         let content = key(0x2a);
