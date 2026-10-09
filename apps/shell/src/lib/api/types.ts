@@ -72,6 +72,37 @@ export type AuthLoginParamsResponse = {
   readonly kdf_params: KdfParams;
 };
 
+/** How a key wrap is opened. The web only ever creates `passphrase`. */
+export type KeyWrapMethod = "passphrase" | "keyring";
+
+/** One way into the account: the content key sealed under a KEK derived
+ *  with `kdf_params`. The server stores it and cannot open it. */
+export type KeyWrap = {
+  readonly method: KeyWrapMethod;
+  readonly wrapped_key: string;
+  readonly kdf_params: KdfParams;
+};
+
+/** `PUT /account/key-wraps/passphrase`: the first door, on an account
+ *  with none. */
+export type CreateKeyWrapRequest = {
+  readonly wrapped_key: string;
+  readonly kdf_params: KdfParams;
+};
+
+/** `POST /account/passphrase`: replaces the login hash, its KDF params
+ *  and the passphrase door in one step, and signs out other sessions. */
+export type ChangePassphraseRequest = {
+  readonly current_passphrase_hash: string;
+  readonly new_passphrase_hash: string;
+  readonly new_kdf_params: KdfParams;
+  readonly new_wrapped_key: string;
+};
+
+export type ChangePassphraseResponse = {
+  readonly revoked_sessions: number;
+};
+
 export type AuthLoginRequest = {
   readonly account_id: string;
   readonly passphrase_hash: string;

@@ -33,8 +33,9 @@ fn decode_salt(salt_b64: &str) -> Result<Vec<u8>, JsError> {
         .map_err(|_| JsError::new("malformed: salt is not valid base64"))
 }
 
-/// Derive the 32 byte content key. Mirrors `deriveContentKey` in `kdf.ts`.
-#[wasm_bindgen(js_name = deriveContentKey)]
+/// Derive the 32 byte key-encryption key (KEK), which unwraps the random
+/// content key. Mirrors `deriveKek` in `kdf.ts`.
+#[wasm_bindgen(js_name = deriveKek)]
 pub fn derive_kek(
     passphrase: &str,
     salt_b64: &str,

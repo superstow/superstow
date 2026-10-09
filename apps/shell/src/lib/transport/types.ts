@@ -40,15 +40,25 @@ import type {
 import type { EnvelopeErrorCode } from "./errors";
 
 /**
- * What `unlock` accepts: a passphrase, plus the account's KDF parameters on the
- * web, where the browser derives the key itself (they come from the server's
- * login params). The desktop engine reads its parameters from the stored
- * account row and ignores the field. There is deliberately no raw-key variant
- * to tempt key bytes through a component.
+ * What `unlock` accepts: a passphrase, plus, on the web, the account id and
+ * its KDF parameters (from the server's login params). The web opens the
+ * account's key wrap in the browser: the id binds the wrap's AD, and the
+ * parameters are what a first wrap is made under when an unfinished signup
+ * has none. The desktop engine reads both from its own store and ignores the
+ * fields. There is deliberately no raw-key variant to tempt key bytes through
+ * a component.
  */
 export type UnlockSecret = {
   readonly passphrase: string;
+  readonly accountId?: string;
   readonly kdfParams?: KdfParams;
+};
+
+/** What changing the passphrase needs: the current one, to prove it, and the
+ *  new one. Key handling stays inside the transport. */
+export type ChangePassphraseInput = {
+  readonly current: string;
+  readonly next: string;
 };
 
 /** A note body plus the snapshot coordinates a caller needs to write the next
@@ -372,6 +382,12 @@ export interface Transport {
 
   /** Unlock the vault. Async: the passphrase round-trips to the engine. */
   unlock(secret: UnlockSecret): Promise<void>;
+  /**
+   * Change the passphrase while unlocked. Re-wraps the same content key, so
+   * no note is re-encrypted, and signs out every other session. Resolves to
+   * how many sessions were signed out. Web only for now.
+   */
+  changePassphrase(input: ChangePassphraseInput): Promise<{ readonly revokedSessions: number }>;
   lock(): void;
   /** Reactive presence check for guards / resource sources. Mirrors the
    *  engine's state; every state-changing path writes through. */

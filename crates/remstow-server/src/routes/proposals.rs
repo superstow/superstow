@@ -129,6 +129,7 @@ pub async fn accept(
     Path(proposal_id): Path<String>,
     Json(input): Json<ProposalAcceptInput>,
 ) -> ApiResult<Json<Proposal>> {
+    super::account::require_key_wrap(&state, &ctx.account_id).await?;
     let updated = state
         .engine
         .accept_proposal(&ctx.account_id, &proposal_id, input, |row| {

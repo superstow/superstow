@@ -84,7 +84,31 @@ async fn signup_and_token(app: &axum::Router) -> String {
     );
     let res = app.clone().oneshot(req).await.unwrap();
     let body = read_json(res.into_body()).await;
-    body["bearer_token"].as_str().unwrap().to_string()
+    let token = body["bearer_token"].as_str().unwrap().to_string();
+    add_door(app, &token).await;
+    token
+}
+
+/// Give the account its passphrase door, as the web app does right after
+/// signup. Note writes are refused without one.
+async fn add_door(app: &axum::Router, token: &str) {
+    let req = authed(
+        req_json(
+            Method::PUT,
+            "/api/v1/account/key-wraps/passphrase",
+            json!({
+                "wrapped_key": "dGVzdC13cmFw",
+                "kdf_params": {
+                    "algorithm": "argon2id",
+                    "v": 19, "t": 2, "m": 19456, "p": 1,
+                    "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
+                }
+            }),
+        ),
+        token,
+    );
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
 }
 
 async fn declare_folder(app: &axum::Router, token: &str, folder_path: &str) {

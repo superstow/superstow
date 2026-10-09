@@ -69,6 +69,22 @@ pub struct AuthLoginParamsResponse {
     pub kdf_params: KdfParams,
 }
 
+/// One way into the account: the content key wrapped under a key derived
+/// with `kdf_params`. The server returns it to the signed-in account and
+/// cannot open it.
+#[derive(Debug, Clone, Serialize)]
+pub struct KeyWrap {
+    pub method: remstow_db::key_wraps::WrapMethod,
+    pub wrapped_key: String,
+    pub kdf_params: KdfParams,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChangePassphraseResponse {
+    /// How many other sessions were signed out.
+    pub revoked_sessions: u64,
+}
+
 // The login request shape is `remstow_engine::LoginInput` (the handler
 // deserialises into it directly); it is field-identical to the former
 // `AuthLoginRequest`, `remember` included (absent → true).

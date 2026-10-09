@@ -18,11 +18,15 @@ import type {
   AuthLoginResponse,
   AuthSignupRequest,
   AuthSignupResponse,
+  ChangePassphraseRequest,
+  ChangePassphraseResponse,
   CheckoutCreateRequest,
   CheckoutCreateResponse,
+  CreateKeyWrapRequest,
   Folder,
   FolderDirMoveRequest,
   FolderSetting,
+  KeyWrap,
   McpPairing,
   NoteCreateRequest,
   NoteMetadata,
@@ -113,6 +117,11 @@ export function createApiClient(config: ApiClientConfig) {
 
     account: {
       get: () => request<Account>("GET", "/account"),
+      keyWraps: () => request<ReadonlyArray<KeyWrap>>("GET", "/account/key-wraps"),
+      createPassphraseWrap: (body: CreateKeyWrapRequest) =>
+        request<void>("PUT", "/account/key-wraps/passphrase", body),
+      changePassphrase: (body: ChangePassphraseRequest) =>
+        request<ChangePassphraseResponse>("POST", "/account/passphrase", body),
     },
 
     sessions: {

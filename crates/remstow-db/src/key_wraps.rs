@@ -5,7 +5,7 @@
 //! crypto and belong to the adapter that holds the key.
 
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
+use sqlx::{Executor, FromRow};
 
 use crate::error::DbError;
 use crate::pool::DbPool;
@@ -42,7 +42,10 @@ pub struct KeyWrapRow {
 
 /// Create or replace a wrap. Re-wrapping a method replaces it rather than
 /// accumulating, so a passphrase change leaves exactly one passphrase door.
-pub async fn upsert(pool: &DbPool, row: &KeyWrapRow) -> Result<(), DbError> {
+pub async fn upsert(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    row: &KeyWrapRow,
+) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO key_wraps \
          (account_id, method, wrapped_key, kdf_params, created_at, updated_at) \
@@ -58,9 +61,45 @@ pub async fn upsert(pool: &DbPool, row: &KeyWrapRow) -> Result<(), DbError> {
     .bind(&row.kdf_params)
     .bind(&row.created_at)
     .bind(&row.updated_at)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
+}
+
+/// Insert a wrap only if the account has **no** wraps at all. Returns whether
+/// it was inserted.
+///
+/// One statement, so two concurrent first-door requests cannot both win: the
+/// existence check and the insert are atomic under SQLite's write lock. This is
+/// what stops a stolen session from replacing an existing door with one whose
+/// passphrase the thief chose.
+pub async fn insert_if_account_has_none(pool: &DbPool, row: &KeyWrapRow) -> Result<bool, DbError> {
+    let res = sqlx::query(
+        "INSERT INTO key_wraps \
+         (account_id, method, wrapped_key, kdf_params, created_at, updated_at) \
+         SELECT ?, ?, ?, ?, ?, ? \
+         WHERE NOT EXISTS (SELECT 1 FROM key_wraps WHERE account_id = ?)",
+    )
+    .bind(&row.account_id)
+    .bind(row.method.as_str())
+    .bind(&row.wrapped_key)
+    .bind(&row.kdf_params)
+    .bind(&row.created_at)
+    .bind(&row.updated_at)
+    .bind(&row.account_id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() == 1)
+}
+
+/// Whether the account has any door at all.
+pub async fn account_has_any(pool: &DbPool, account_id: &str) -> Result<bool, DbError> {
+    let row: Option<(i64,)> =
+        sqlx::query_as("SELECT 1 FROM key_wraps WHERE account_id = ? LIMIT 1")
+            .bind(account_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.is_some())
 }
 
 /// The wrap for one method, or `None` if that door does not exist.

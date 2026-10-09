@@ -2,11 +2,12 @@
  * Argon2id key derivation for the auth flow.
  *
  * Two derivations from the user's passphrase:
- *   - `deriveContentKey` — 32 bytes used to wrap/unwrap the per-account
- *     content key. Lives in module memory only; never persisted.
+ *   - `deriveKek` — the 32 byte key-encryption key (KEK). It unwraps the
+ *     account's random content key (see `key-wrap.ts`) and never encrypts
+ *     notes itself. Held only for the moment of unwrapping; never persisted.
  *   - `computePassphraseHash` — derived through the same Argon2id but with
  *     a domain-separation tweak so the value the server sees can't be used
- *     as the content key. Sent over the wire to authenticate.
+ *     as the KEK. Sent over the wire to authenticate.
  *
  * The Argon2id implementation lives in `remstow-crypto` (Rust) and runs in
  * the browser via its wasm build, so the client and the server share one
@@ -21,7 +22,7 @@
 
 import {
   computePassphraseHash as wasmComputePassphraseHash,
-  deriveContentKey as wasmDeriveContentKey,
+  deriveKek as wasmDeriveKek,
 } from "remstow-crypto-wasm";
 import type { KdfParams } from "@/lib/api/types";
 
@@ -77,17 +78,18 @@ export function defaultKdfParams(): KdfParams {
 }
 
 /**
- * Derive the 32 byte content key from a passphrase + stored KDF params.
- * Returns raw bytes; caller may wrap in CryptoKey via WebCrypto subtle.
+ * Derive the 32 byte key-encryption key from a passphrase + KDF params.
+ * Not the content key: it only ever opens or seals a key wrap. The caller
+ * should zero it once the wrap is done.
  */
-export async function deriveContentKey(passphrase: string, params: KdfParams): Promise<Uint8Array> {
+export async function deriveKek(passphrase: string, params: KdfParams): Promise<Uint8Array> {
   assertKdfFloor(params);
-  return wasmDeriveContentKey(passphrase, params.salt, params.t, params.m, params.p);
+  return wasmDeriveKek(passphrase, params.salt, params.t, params.m, params.p);
 }
 
 /**
  * Compute the passphrase-hash the server stores for login verification.
- * Domain-separated from the content key via Argon2id's `secret` parameter
+ * Domain-separated from the KEK via Argon2id's `secret` parameter
  * so the wire value is useless for decrypting vault content even if the
  * server were compromised.
  */

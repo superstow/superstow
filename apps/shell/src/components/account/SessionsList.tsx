@@ -8,8 +8,17 @@ import { ApiErrorResponse, transport } from "@/lib/transport";
 
 const CONFIRM_TIMEOUT_MS = 5000;
 
-export function SessionsList() {
-  const [sessions, { refetch }] = createResource(() => transport.sessions.list());
+type Props = {
+  /** Bumped by a sibling that changed the session set (a passphrase change
+   *  signs other devices out), so the list re-reads rather than going stale. */
+  readonly version?: number;
+};
+
+export function SessionsList(props: Props) {
+  const [sessions, { refetch }] = createResource(
+    () => props.version ?? 0,
+    () => transport.sessions.list(),
+  );
   const [armedId, setArmedId] = createSignal<string | null>(null);
   const [pendingId, setPendingId] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);

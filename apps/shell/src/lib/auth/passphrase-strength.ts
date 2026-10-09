@@ -57,6 +57,18 @@ export async function ratePassphrase(passphrase: string): Promise<StrengthLevel>
   return scoreToLevel(passphrase, fn(passphrase).score);
 }
 
+/**
+ * Whether a new passphrase may be set: long enough, and rated fair or
+ * better. One rule for signup and for changing it, so a passphrase refused at
+ * signup cannot be set later through the other door.
+ */
+export function clearsNewPassphraseBar(passphrase: string, level: StrengthLevel): boolean {
+  return (
+    passphrase.length >= MIN_PASSPHRASE_LENGTH &&
+    (level === "fair" || level === "good" || level === "strong")
+  );
+}
+
 /** Whether a level clears the bar for use as the vault's only key. */
 export function isAcceptable(level: StrengthLevel): boolean {
   return level === "good" || level === "strong";

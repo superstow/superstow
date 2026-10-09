@@ -159,7 +159,7 @@ function isEnvelopeErrorCode(value: string): value is EnvelopeErrorCode {
  */
 const TAG_SNAPSHOT = 0x01;
 export const TAG_OP = 0x02;
-// TAG_KEY_WRAP      = 0x03;  the account's wrapped content key; sealed in Rust
+export const TAG_KEY_WRAP = 0x03; // the account's wrapped content key
 export const TAG_PROPOSAL = 0x04;
 // TAG_MCP_WRAPPED   = 0x05;  a pairing's wrapped content key; minted in Rust
 // TAG_EMBEDDING     = 0x06;  embedding vectors; sealed server-side
@@ -218,6 +218,21 @@ export function adForOpUnderProposal(proposalId: string): Uint8Array {
   const out = new Uint8Array(id.length + 1);
   out.set(id, 0);
   out[id.length] = TAG_OP;
+  return out;
+}
+
+/**
+ * AD for the account's wrapped content key. Binds the wrap to its account,
+ * so a wrap copied onto another account's row fails to open there.
+ *
+ * Encoding: UTF-8(account_id) ‖ 0x03. Mirrors Rust's `ad_for_key_wrap`
+ * byte-for-byte; the desktop app seals the same wraps.
+ */
+export function adForKeyWrap(accountId: string): Uint8Array {
+  const id = textEncoder.encode(accountId);
+  const out = new Uint8Array(id.length + 1);
+  out.set(id, 0);
+  out[id.length] = TAG_KEY_WRAP;
   return out;
 }
 

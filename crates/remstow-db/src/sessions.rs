@@ -76,6 +76,22 @@ pub async fn delete(pool: &DbPool, session_id: &str, account_id: &str) -> Result
     Ok(result.rows_affected() > 0)
 }
 
+/// Delete every session of `account_id` except `keep_session_id`. Returns how
+/// many went. Used when a passphrase changes: every other device must sign in
+/// again with the new one.
+pub async fn delete_all_except(
+    executor: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    keep_session_id: &str,
+) -> Result<u64, DbError> {
+    let result = sqlx::query("DELETE FROM sessions WHERE account_id = ? AND session_id != ?")
+        .bind(account_id)
+        .bind(keep_session_id)
+        .execute(executor)
+        .await?;
+    Ok(result.rows_affected())
+}
+
 pub async fn touch_last_seen(
     pool: &DbPool,
     session_id: &str,

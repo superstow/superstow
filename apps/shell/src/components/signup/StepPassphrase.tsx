@@ -1,7 +1,9 @@
 import { createSignal, Show } from "solid-js";
+import { PassphraseStrengthMeter } from "@/components/auth/PassphraseStrengthMeter";
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
-import { ratePassphrase, STRENGTH_BAR_COUNT, STRENGTH_LABEL } from "@/lib/auth/passphrase-strength";
+import type { KdfParams } from "@/lib/api/types";
+import { ratePassphrase } from "@/lib/auth/passphrase-strength";
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
 import { sessionStore } from "@/lib/session";
 import type { SignupController } from "@/lib/signup/state";
@@ -11,16 +13,41 @@ type Props = {
   controller: SignupController;
 };
 
+/** An account the server has created whose key is not set up yet. */
+type PendingAccount = {
+  readonly accountId: string;
+  readonly kdfParams: KdfParams;
+};
+
 export function StepPassphrase(props: Props) {
   const { state, setState, passphraseValid, recordMintedAccount } = props.controller;
   const [showPassphrase, setShowPassphrase] = createSignal(false);
   const [submitting, setSubmitting] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  // Set between a successful signup and a successful key setup. While set,
+  // Continue retries the key setup for this account rather than signing up
+  // again (which would orphan it), and the passphrase is locked: the account's
+  // login hash was made from it, so its key must be wrapped under the same one.
+  const [pending, setPending] = createSignal<PendingAccount | null>(null);
 
   async function onPassphraseInput(e: Event) {
     const value = (e.currentTarget as HTMLInputElement).value;
     setState("passphrase", value);
-    setState("strength", await ratePassphrase(value));
+    const level = await ratePassphrase(value);
+    // A slower verdict for an older value must not overwrite a newer one.
+    if (state.passphrase === value) setState("strength", level);
+  }
+
+  async function finishKeySetup(account: PendingAccount): Promise<void> {
+    // The transport makes the random content key and uploads its door; no key
+    // bytes here.
+    await transport.unlock({
+      passphrase: state.passphrase,
+      accountId: account.accountId,
+      kdfParams: account.kdfParams,
+    });
+    setPending(null);
+    recordMintedAccount(account.accountId);
   }
 
   async function onContinue() {
@@ -34,15 +61,22 @@ export function StepPassphrase(props: Props) {
     setSubmitting(true);
     setError(null);
     try {
-      const params = defaultKdfParams();
-      const hash = await computePassphraseHash(state.passphrase, params);
-      const response = await transport.auth.signup({ passphrase_hash: hash, kdf_params: params });
-      sessionStore.signIn(response.bearer_token, response.account.account_id);
-      // The transport derives + holds the content key; no key bytes here.
-      await transport.unlock({ passphrase: state.passphrase, kdfParams: params });
-      recordMintedAccount(response.account.account_id);
+      let account = pending();
+      if (account === null) {
+        const params = defaultKdfParams();
+        const hash = await computePassphraseHash(state.passphrase, params);
+        const response = await transport.auth.signup({ passphrase_hash: hash, kdf_params: params });
+        sessionStore.signIn(response.bearer_token, response.account.account_id);
+        account = { accountId: response.account.account_id, kdfParams: params };
+        setPending(account);
+      }
+      await finishKeySetup(account);
     } catch (err) {
-      if (err instanceof ApiErrorResponse) {
+      if (pending() !== null) {
+        setError(
+          "Your account was created, but its key could not be saved. Check your connection and press Continue to try again.",
+        );
+      } else if (err instanceof ApiErrorResponse) {
         setError(err.message);
       } else {
         setError("Couldn't create your account. Check your connection and try again.");
@@ -73,6 +107,7 @@ export function StepPassphrase(props: Props) {
               type={showPassphrase() ? "text" : "password"}
               value={state.passphrase}
               onInput={onPassphraseInput}
+              readOnly={pending() !== null}
               aria-describedby="pp-meter"
               autocomplete="new-password"
               spellcheck={false}
@@ -86,24 +121,7 @@ export function StepPassphrase(props: Props) {
               {showPassphrase() ? "hide" : "show"}
             </button>
           </div>
-          <div id="pp-meter" class="flex items-center gap-3" aria-live="polite">
-            <div
-              class="flex gap-1"
-              role="img"
-              aria-label={`Passphrase strength: ${STRENGTH_LABEL[state.strength]}`}
-            >
-              {Array.from({ length: 4 }).map((_, i) => (
-                <span
-                  class={`block w-8 h-1 rounded-sm ${
-                    i < STRENGTH_BAR_COUNT[state.strength] ? "bg-accent" : "bg-hairline-3"
-                  }`}
-                />
-              ))}
-            </div>
-            <span class="font-mono text-caption text-fg-tertiary">
-              {STRENGTH_LABEL[state.strength]}
-            </span>
-          </div>
+          <PassphraseStrengthMeter id="pp-meter" level={state.strength} />
         </div>
 
         <div class="flex flex-col gap-2">
@@ -115,6 +133,7 @@ export function StepPassphrase(props: Props) {
             type={showPassphrase() ? "text" : "password"}
             value={state.confirm}
             onInput={(e) => setState("confirm", (e.currentTarget as HTMLInputElement).value)}
+            readOnly={pending() !== null}
             invalid={state.confirm.length > 0 && state.confirm !== state.passphrase}
             autocomplete="new-password"
             spellcheck={false}

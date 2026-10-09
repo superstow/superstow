@@ -6,6 +6,7 @@ import { Toggle } from "@/components/primitives/Toggle";
 import type { KdfParams } from "@/lib/api/types";
 import { normalizeAccountNumber } from "@/lib/auth/normalize-account-number";
 import { saveRememberChoice } from "@/lib/auth/remember";
+import { NO_KEY_WRAP_COPY, unlockErrorCode } from "@/lib/auth/unlock-error";
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
 import { createLoginState } from "@/lib/login/state";
 import { sessionStore } from "@/lib/session";
@@ -30,6 +31,8 @@ function errorCopy(code: string | null): string {
       return VAGUE_ERROR;
     case "invalid_input":
       return INVALID_FORMAT_ERROR;
+    case "no_key_wrap":
+      return NO_KEY_WRAP_COPY;
     default:
       return NETWORK_ERROR;
   }
@@ -86,15 +89,11 @@ export function LoginForm(props: Props) {
       });
       sessionStore.signIn(response.bearer_token, accountId);
       saveRememberChoice(remember());
-      // The transport derives + holds the content key; no key bytes here.
-      await transport.unlock({ passphrase: state.passphrase, kdfParams });
+      // The transport opens + holds the content key; no key bytes here.
+      await transport.unlock({ passphrase: state.passphrase, accountId, kdfParams });
       props.onSuccess();
     } catch (err) {
-      if (err instanceof ApiErrorResponse) {
-        failWith(err.code);
-      } else {
-        failWith("server_error");
-      }
+      failWith(unlockErrorCode(err));
     }
   }
 

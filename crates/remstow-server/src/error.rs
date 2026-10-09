@@ -26,6 +26,9 @@ pub enum ApiErrorCode {
     AccountLapsed,
     AccountClosed,
     DecryptionFailed,
+    /// A note write from an account with no key wrap: the content key that
+    /// sealed it could not be recovered once the tab closed.
+    NoKeyWrap,
     ServerError,
 }
 
@@ -105,6 +108,14 @@ impl ApiError {
 
     pub fn conflict(message: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, ApiErrorCode::Conflict, message)
+    }
+
+    pub fn no_key_wrap() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            ApiErrorCode::NoKeyWrap,
+            "finish setting up this account's key before writing notes",
+        )
     }
 }
 

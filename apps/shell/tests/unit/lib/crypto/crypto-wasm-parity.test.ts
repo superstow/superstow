@@ -12,7 +12,7 @@
 import {
   computePassphraseHash,
   decryptEnvelope,
-  deriveContentKey,
+  deriveKek,
   encryptEnvelope,
 } from "remstow-crypto-wasm";
 import { describe, expect, it } from "vitest";
@@ -26,8 +26,8 @@ const KEY = new Uint8Array(Array.from({ length: 32 }, (_, i) => i)); // 0x00..0x
 const SNAPSHOT_AD = new TextEncoder().encode("note-001snap-001\x01");
 
 describe("crypto wasm parity", () => {
-  it("deriveContentKey matches the pinned hash-wasm vector", () => {
-    const key = deriveContentKey("correcthorsebatterystaple", SALT_B64, 2, 19456, 1);
+  it("deriveKek matches the pinned hash-wasm vector", () => {
+    const key = deriveKek("correcthorsebatterystaple", SALT_B64, 2, 19456, 1);
     expect(toHex(key)).toBe("d5242142629798ec1db8b3e52fe0c2c527b5710413d5f52dc21991df1bb9411c");
   });
 

@@ -10,6 +10,7 @@
  */
 
 export {
+  adForKeyWrap,
   adForOpUnderProposal,
   adForProposal,
   adForSnapshot,
@@ -21,6 +22,7 @@ export {
   type ParsedEnvelope,
   parse,
   serialise,
+  TAG_KEY_WRAP,
   TAG_OP,
   TAG_PROPOSAL,
   TAG_WORKING_COPY,
@@ -30,7 +32,13 @@ export {
   bytesToBase64,
   computePassphraseHash,
   defaultKdfParams,
-  deriveContentKey,
+  deriveKek,
   KDF_FLOOR,
   WeakKdfParamsError,
 } from "./kdf";
+export {
+  generateContentKey,
+  unwrapContentKey,
+  WrongPassphraseError,
+  wrapContentKey,
+} from "./key-wrap";

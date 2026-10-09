@@ -2,9 +2,12 @@
 //!
 //! Two derivations from the user's passphrase, distinguished by Argon2id's
 //! `secret` parameter (RFC 9106 §3.1) so the value the server sees can never
-//! be used as the content key:
-//!   - the 32 byte **content key** (wraps/unwraps vault content), and
-//!   - the **passphrase hash** (sent to authenticate).
+//! be used to open anything:
+//!   - the 32 byte **key-encryption key** (KEK), which wraps the random
+//!     content key; it never encrypts notes itself, and
+//!   - the **passphrase hash** (sent to authenticate). The server stores a
+//!     further hash of it ([`stored_passphrase_hash`]), never the value
+//!     itself, so a copied database cannot be replayed at login.
 //!
 //! Derived key material is returned wrapped in [`Zeroizing`] so the bytes are
 //! scrubbed from memory when the caller drops them.
@@ -18,13 +21,17 @@ use zeroize::Zeroizing;
 /// Argon2id domain separator for the key-encryption key.
 ///
 /// Distinct from the passphrase-hash separator so the value a server sees can
-/// never be used as the KEK. Stable from this rename onward; a later bump is
-/// a new `:v2` label, not a rewrite of these bytes.
+/// never be used as the KEK. The bytes still say "content-key" because the
+/// KEK once was the content key; changing them would re-key every vault, so a
+/// later bump is a new `:v2` label, not a rewrite of these bytes.
 pub const SECRET_CONTENT_KEY: &[u8] = b"remstow:content-key:v1";
 /// Domain-separation secret for the passphrase hash.
 pub const SECRET_PASSPHRASE_HASH: &[u8] = b"remstow:passphrase-hash:v1";
 
-/// Derived output length in bytes (32 = a 256 bit content key).
+/// Domain label for the server-side hash of the passphrase hash.
+pub const STORED_PASSPHRASE_HASH_LABEL: &[u8] = b"remstow:stored-passphrase-hash:v1";
+
+/// Derived output length in bytes (32 = a 256 bit key).
 pub const OUTPUT_LENGTH_BYTES: usize = 32;
 
 #[derive(Debug, thiserror::Error)]
@@ -61,8 +68,8 @@ pub fn argon2id_raw(
     Ok(out)
 }
 
-/// Derive the 32 byte content key from a passphrase + KDF params.
-/// Derives the **key-encryption key**, not the content key.
+/// Derive the 32 byte **key-encryption key** from a passphrase + KDF params.
+/// Not the content key.
 ///
 /// The content key is random and lives wrapped under this; see
 /// `ad_for_key_wrap`. The name matters: while this returned the key that
@@ -94,11 +101,29 @@ pub fn compute_passphrase_hash(
     Ok(hex::encode(&bytes[..]))
 }
 
+/// What the server stores for a client passphrase hash, and compares against.
+///
+/// The client hash is an Argon2id output, so it is already expensive to guess
+/// from; what it lacked was protection from **replay**. Stored verbatim, a
+/// copy of the database was a working login for every account: send the
+/// stored value and it matched. Storing SHA-256 of it (domain-labelled) means
+/// the stored value is not the thing login accepts. A fast hash is enough
+/// because the input already carries Argon2id's cost.
+///
+/// Returns 64 lowercase hex characters, the same shape as the client hash.
+pub fn stored_passphrase_hash(client_hash: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(STORED_PASSPHRASE_HASH_LABEL);
+    h.update(client_hash.as_bytes());
+    hex::encode(h.finalize())
+}
+
 /// Constant-time comparison of two passphrase hashes.
 ///
-/// Both inputs are hex-encoded Argon2id outputs computed client-side. The
-/// server never runs Argon2id — it only compares the hex strings the client
-/// sends. Constant-time compare prevents timing attacks from distinguishing
+/// Both inputs are hex strings of the same shape. The server never runs
+/// Argon2id: it compares [`stored_passphrase_hash`] of what the client sends
+/// against what it stored. Constant-time compare prevents timing attacks from distinguishing
 /// "wrong first byte" vs "wrong last byte."
 ///
 /// Returns `false` if either input is empty — an empty stored hash almost
@@ -166,6 +191,22 @@ mod tests {
         let passhash = compute_passphrase_hash(b"same-pass", &salt, 2, 19456, 1).unwrap();
         assert_ne!(hex::encode(&content[..]), passhash);
     }
+
+    /// Pinned, so the stored form cannot change silently and lock everyone out.
+    #[test]
+    fn stored_passphrase_hash_is_pinned_and_not_the_input() {
+        let client = "26561552d7386c44b03f41d98c1dd58586e5d9e5f7fcd1ca2e662205d46a8e15";
+        let stored = stored_passphrase_hash(client);
+        assert_eq!(stored.len(), 64);
+        assert_ne!(stored, client);
+        assert_eq!(stored, stored_passphrase_hash(client));
+        // Replaying the stored value does not reproduce it.
+        assert_ne!(stored_passphrase_hash(&stored), stored);
+        assert_eq!(stored, STORED_VECTOR);
+    }
+
+    /// Computed independently: `printf "remstow:stored-passphrase-hash:v1<client>" | sha256sum`.
+    const STORED_VECTOR: &str = "0e2f6031c32a2285a74b380b45a8561e4fff9627f36be660227e8b17929aedfe";
 
     #[test]
     fn matching_hashes_accepted() {

@@ -2,12 +2,13 @@ import { createEffect, createResource, createSignal, Show } from "solid-js";
 import { AuthPassphraseRow } from "@/components/auth/AuthPassphraseRow";
 import { EncryptionCue } from "@/components/auth/EncryptionCue";
 import { loadRememberChoice } from "@/lib/auth/remember";
+import { NO_KEY_WRAP_COPY, unlockErrorCode } from "@/lib/auth/unlock-error";
 import { computePassphraseHash } from "@/lib/crypto";
 import { sessionStore } from "@/lib/session";
-import { ApiErrorResponse, transport } from "@/lib/transport";
+import { transport } from "@/lib/transport";
 
 type Props = {
-  /** The key was re-derived and set. The route navigates back to where the user was. */
+  /** The key was re-opened and set. The route navigates back to where the user was. */
   onUnlocked: () => void;
   /** No valid session (the `GET /account` probe failed) — fall through to full sign-in. */
   onNoSession: () => void;
@@ -24,6 +25,8 @@ function errorCopy(code: string | null): string {
     case "not_found":
     case "invalid_input":
       return WRONG_PASSPHRASE;
+    case "no_key_wrap":
+      return NO_KEY_WRAP_COPY;
     default:
       return NETWORK_ERROR;
   }
@@ -37,7 +40,7 @@ function accountSuffix(accountId: string): string {
 /**
  * The unlock surface: the session is still valid (cookie), but the memory-only
  * content key was lost on reload. The account is already known from the live
- * session, so this asks for the passphrase only, re-derives the key, and
+ * session, so this asks for the passphrase only, re-opens the key, and
  * returns the user to where they were — no account-number re-entry, no full
  * re-login ceremony. Verifies the passphrase by re-running the existing login
  * call. That mints a fresh server session, so the one it replaces is revoked
@@ -88,11 +91,15 @@ export function UnlockForm(props: Props) {
       });
       sessionStore.signIn(response.bearer_token, current.account_id);
       if (previous) void transport.sessions.revoke(previous).catch(() => undefined);
-      // The transport derives + holds the content key; no key bytes here.
-      await transport.unlock({ passphrase: passphrase(), kdfParams: params.kdf_params });
+      // The transport opens + holds the content key; no key bytes here.
+      await transport.unlock({
+        passphrase: passphrase(),
+        accountId: current.account_id,
+        kdfParams: params.kdf_params,
+      });
       props.onUnlocked();
     } catch (err) {
-      setErrorCode(err instanceof ApiErrorResponse ? err.code : "server_error");
+      setErrorCode(unlockErrorCode(err));
     } finally {
       setSubmitting(false);
     }

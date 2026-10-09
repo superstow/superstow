@@ -38,10 +38,13 @@ pub async fn insert(pool: &DbPool, row: &AccountRow) -> Result<(), DbError> {
     Ok(())
 }
 
-pub async fn get_by_id(pool: &DbPool, account_id: &str) -> Result<Option<AccountRow>, DbError> {
+pub async fn get_by_id(
+    executor: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+) -> Result<Option<AccountRow>, DbError> {
     let row = sqlx::query_as::<_, AccountRow>("SELECT * FROM accounts WHERE account_id = ?")
         .bind(account_id)
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await?;
     Ok(row)
 }
@@ -76,6 +79,22 @@ pub async fn touch_last_login(pool: &DbPool, account_id: &str, when: &str) -> Re
         .bind(when)
         .bind(account_id)
         .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Replace the stored login hash and the KDF parameters it was made under.
+pub async fn set_passphrase(
+    executor: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    stored_hash: &str,
+    kdf_params_json: &str,
+) -> Result<(), DbError> {
+    sqlx::query("UPDATE accounts SET passphrase_hash = ?, kdf_params = ? WHERE account_id = ?")
+        .bind(stored_hash)
+        .bind(kdf_params_json)
+        .bind(account_id)
+        .execute(executor)
         .await?;
     Ok(())
 }

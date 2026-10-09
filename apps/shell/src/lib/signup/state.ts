@@ -1,4 +1,4 @@
-import type { StrengthLevel } from "@/lib/auth/passphrase-strength";
+import { clearsNewPassphraseBar, type StrengthLevel } from "@/lib/auth/passphrase-strength";
 /**
  * Signup state machine. Pure state — no DOM, no async work.
  *
@@ -72,9 +72,7 @@ export function createSignupState() {
 
   function passphraseValid(): boolean {
     return (
-      state.passphrase.length >= 12 &&
-      state.passphrase === state.confirm &&
-      (state.strength === "fair" || state.strength === "good" || state.strength === "strong")
+      state.passphrase === state.confirm && clearsNewPassphraseBar(state.passphrase, state.strength)
     );
   }
 

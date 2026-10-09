@@ -1,0 +1,41 @@
+{
+  "_comment": "Request and response bodies for the key-wrap routes, shared by the Rust and TypeScript test suites. The Rust side deserialises each request into the engine input type, which refuses unknown fields; the TypeScript side checks the client sends exactly these keys. A renamed field fails one of them instead of being silently ignored.",
+  "create_passphrase_wrap_request": {
+    "wrapped_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QEFCQ0RFRkdISQ==",
+    "kdf_params": {
+      "algorithm": "argon2id",
+      "v": 19,
+      "t": 2,
+      "m": 19456,
+      "p": 1,
+      "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
+    }
+  },
+  "change_passphrase_request": {
+    "current_passphrase_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+    "new_passphrase_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+    "new_kdf_params": {
+      "algorithm": "argon2id",
+      "v": 19,
+      "t": 2,
+      "m": 19456,
+      "p": 1,
+      "salt": "BBBBBBBBBBBBBBBBBBBBBB=="
+    },
+    "new_wrapped_key": "ZGlmZmVyZW50IHdyYXAgZGlmZmVyZW50IHdyYXAgZGlmZmVyZW50IHdyYXAgZGlmZmVyZW50IHdyYXAgZGlmZmVyZW50IHdyYXA="
+  },
+  "key_wraps_response": [
+    {
+      "method": "passphrase",
+      "wrapped_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QEFCQ0RFRkdISQ==",
+      "kdf_params": {
+        "algorithm": "argon2id",
+        "v": 19,
+        "t": 2,
+        "m": 19456,
+        "p": 1,
+        "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
+      }
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "_comment": "Key-wrap parity vectors. kek is bytes 0x00..0x1f, content_key is 0xa0..0xbf. rust_sealed was sealed by remstow-crypto, ts_sealed by the web client; both suites must open both, and must fail to open either under another account's AD.",
+  "account_id": "ACRN-0001",
+  "other_account_id": "ACRN-0002",
+  "kek_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "content_key_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+  "ad_hex": "4143524e2d3030303103",
+  "rust_sealed": "ARr2cJPG9zvBlxT2He2JMfIUNE8mxJzgBgAKQUNSTi0wMDAxA8THNq/tC8oPmgFxpUKPcTmLcS4U2pi8QWDslCl1ZPztnUEKGQXjGISG27EoD8lFqQ==",
+  "ts_sealed": "AYVBechibBimc/LKchZfE/V5or/OGFDyyAAKQUNSTi0wMDAxA+HFWinMt5VZvbP/ta56nvPunBuZ81BJK9GMNOIhy1QuNkKZXWRRXsC2cRj9nHo9gw=="
+}

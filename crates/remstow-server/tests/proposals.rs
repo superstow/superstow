@@ -58,9 +58,11 @@ impl TestApp {
         );
         let res = self.router.clone().oneshot(req).await.unwrap();
         let body = read_json(res.into_body()).await;
+        let token = body["bearer_token"].as_str().unwrap().to_string();
+        add_door(&self.router, &token).await;
         (
             body["account"]["account_id"].as_str().unwrap().to_string(),
-            body["bearer_token"].as_str().unwrap().to_string(),
+            token,
         )
     }
 
@@ -1535,4 +1537,26 @@ fn ws_masked_text_frame(payload: &[u8]) -> Vec<u8> {
     frame.extend_from_slice(&mask);
     frame.extend(payload.iter().enumerate().map(|(i, &b)| b ^ mask[i % 4]));
     frame
+}
+
+/// Give the account its passphrase door, as the web app does right after
+/// signup. Note writes are refused without one.
+async fn add_door(app: &axum::Router, token: &str) {
+    let req = authed(
+        req_json(
+            Method::PUT,
+            "/api/v1/account/key-wraps/passphrase",
+            json!({
+                "wrapped_key": "dGVzdC13cmFw",
+                "kdf_params": {
+                    "algorithm": "argon2id",
+                    "v": 19, "t": 2, "m": 19456, "p": 1,
+                    "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
+                }
+            }),
+        ),
+        token,
+    );
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
 }

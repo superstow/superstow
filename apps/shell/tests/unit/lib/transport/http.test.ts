@@ -6,17 +6,26 @@
  * what it refuses, and what it never sends.
  */
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import { createApiClient } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { KdfParams, Proposal } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
-import { adForProposal, encryptEnvelope } from "@/lib/crypto";
+import {
+  adForProposal,
+  deriveKek,
+  encryptEnvelope,
+  unwrapContentKey,
+  WrongPassphraseError,
+} from "@/lib/crypto";
 import { createTestSessionStore } from "@/lib/session/store";
 import { TransportLockedError } from "@/lib/transport";
 import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
+import { MissingKeyWrapError } from "@/lib/transport/web-key";
 
 /** The client's floor: anything cheaper is refused (see the KDF test below). */
 const KDF: KdfParams = {
@@ -28,6 +37,15 @@ const KDF: KdfParams = {
   salt: "AAECAwQFBgcICQoLDA0ODw==",
 };
 const PASSPHRASE = "correct horse battery staple";
+const ACCOUNT = "ACRN-TEST-0001";
+
+/** Request bodies the Rust suite deserialises with unknown fields refused. */
+const fixtures: {
+  create_passphrase_wrap_request: Record<string, unknown> & { kdf_params: object };
+  change_passphrase_request: Record<string, unknown>;
+} = JSON.parse(readFileSync(resolve(process.cwd(), "../../fixtures/wire/key-wraps.json"), "utf8"));
+
+type FakeWrap = { method: string; wrapped_key: string; kdf_params: KdfParams };
 
 type Recorded = { method: string; path: string; body: Record<string, unknown> | undefined };
 
@@ -37,6 +55,8 @@ function installFakeServer() {
   const calls: Recorded[] = [];
   const snapshots = new Map<string, { snapshot_id: string; payload: string; op_count: number }>();
   let substitute: string | null = null;
+  const wraps: FakeWrap[] = [];
+  let kdf: KdfParams = KDF;
 
   const json = (status: number, value: unknown) =>
     new Response(value === undefined ? null : JSON.stringify(value), {
@@ -104,13 +124,38 @@ function installFakeServer() {
     }
 
     if (/^\/proposals\/[^/]+\/accept$/.test(path) && method === "POST") return json(200, {});
+
+    if (path === "/account/key-wraps" && method === "GET") return json(200, wraps);
+    if (path === "/account/key-wraps/passphrase" && method === "PUT") {
+      if (wraps.length > 0) return json(409, { code: "conflict", message: "has a door" });
+      wraps.push({ method: "passphrase", ...(body as Omit<FakeWrap, "method">) });
+      return new Response(null, { status: 204 });
+    }
+    if (path === "/account/notes" && method === "GET") {
+      return json(200, [...snapshots.keys()].map(meta));
+    }
+    if (path === "/auth/login-params" && method === "GET") return json(200, { kdf_params: kdf });
+    if (path === "/account/passphrase" && method === "POST") {
+      kdf = body?.new_kdf_params as KdfParams;
+      wraps.splice(0, wraps.length, {
+        method: "passphrase",
+        wrapped_key: body?.new_wrapped_key as string,
+        kdf_params: kdf,
+      });
+      return json(200, { revoked_sessions: 2 });
+    }
     return json(404, { code: "not_found", message: `unrouted ${method} ${path}` });
   });
 
   return {
     calls,
+    wraps,
     substituteNoteId(id: string) {
       substitute = id;
+    },
+    /** Pretend notes exist on the account. */
+    seedNote(noteId: string) {
+      snapshots.set(noteId, { snapshot_id: "s", payload: "x", op_count: 0 });
     },
   };
 }
@@ -151,8 +196,17 @@ describe("HttpTransport", () => {
   beforeEach(async () => {
     server = installFakeServer();
     transport = makeTransport();
-    await transport.unlock({ passphrase: PASSPHRASE, kdfParams: KDF });
+    await transport.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
   });
+
+  /** The content key the transport holds, recovered the way a second device
+   *  would: from the door the server stores. */
+  async function contentKeyFromServer(passphrase = PASSPHRASE): Promise<Uint8Array> {
+    const door = server.wraps[0];
+    if (!door) throw new Error("the account has no door");
+    const kek = await deriveKek(passphrase, door.kdf_params);
+    return unwrapContentKey(door.wrapped_key, kek, ACCOUNT);
+  }
 
   afterEach(() => {
     transport.lock();
@@ -197,19 +251,124 @@ describe("HttpTransport", () => {
 
   it("refuses key-derivation parameters weaker than its floor", async () => {
     // A server that served these would get a passphrase hash it could crack
-    // offline, and from the passphrase derive the content key.
-    const fresh = makeTransport();
+    // offline, and from the passphrase derive the KEK that opens the key.
+    const door = server.wraps[0];
+    if (!door) throw new Error("the account has no door");
+    const original = door.kdf_params;
     for (const weak of [
       { ...KDF, m: 8 },
       { ...KDF, t: 1 },
       { ...KDF, salt: "AAEC" },
       { ...KDF, algorithm: "argon2i" } as unknown as KdfParams,
     ]) {
-      await expect(fresh.unlock({ passphrase: PASSPHRASE, kdfParams: weak })).rejects.toThrow(
-        /weak key-derivation parameters/,
-      );
+      const fresh = makeTransport();
+      door.kdf_params = weak;
+      await expect(
+        fresh.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF }),
+      ).rejects.toThrow(/weak key-derivation parameters/);
+      expect(fresh.isUnlocked()).toBe(false);
     }
+    door.kdf_params = original;
+  });
+
+  it("gives a new account a random key and a door, never the passphrase-derived key", async () => {
+    expect(server.wraps).toHaveLength(1);
+    const put = server.calls.find((c) => c.path === "/account/key-wraps/passphrase");
+    expect(put?.method).toBe("PUT");
+    const key = await contentKeyFromServer();
+    const kek = await deriveKek(PASSPHRASE, KDF);
+    expect(Array.from(key)).not.toEqual(Array.from(kek));
+    // The wrap holds no plaintext key bytes.
+    expect(JSON.stringify(put?.body)).not.toContain(btoa(String.fromCharCode(...key)));
+  });
+
+  it("opens the same key on a second device with the passphrase alone", async () => {
+    const meta = await transport.notes.createNote({ type: "capture", body: "from device one" });
+    const second = makeTransport();
+    await second.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+    expect((await second.notes.readBody(meta.note_id)).body).toBe("from device one");
+    // The second unlock opened the existing door; it did not make another.
+    expect(server.calls.filter((c) => c.path === "/account/key-wraps/passphrase")).toHaveLength(1);
+    second.lock();
+  });
+
+  it("reports a wrong passphrase as such and stays locked", async () => {
+    const fresh = makeTransport();
+    await expect(
+      fresh.unlock({ passphrase: "not the passphrase", accountId: ACCOUNT, kdfParams: KDF }),
+    ).rejects.toThrow(WrongPassphraseError);
     expect(fresh.isUnlocked()).toBe(false);
+  });
+
+  it("refuses to mint a fresh key for an account that has notes but no door", async () => {
+    server.wraps.splice(0);
+    server.seedNote("note_existing");
+    const fresh = makeTransport();
+    const puts = () => server.calls.filter((c) => c.method === "PUT").length;
+    const before = puts();
+    await expect(
+      fresh.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF }),
+    ).rejects.toThrow(MissingKeyWrapError);
+    expect(puts()).toBe(before);
+    expect(fresh.isUnlocked()).toBe(false);
+  });
+
+  it("changes the passphrase by re-wrapping the same key", async () => {
+    const meta = await transport.notes.createNote({ type: "capture", body: "survives" });
+    const before = await contentKeyFromServer();
+    const result = await transport.changePassphrase({
+      current: PASSPHRASE,
+      next: "a brand new passphrase",
+    });
+    expect(result.revokedSessions).toBe(2);
+
+    const change = server.calls.find((c) => c.path === "/account/passphrase");
+    expect(Object.keys(change?.body ?? {}).sort()).toEqual(
+      Object.keys(fixtures.change_passphrase_request).sort(),
+    );
+    expect(change?.body?.current_passphrase_hash).not.toBe(change?.body?.new_passphrase_hash);
+    expect((change?.body?.new_kdf_params as KdfParams).salt).not.toBe(KDF.salt);
+    // Neither passphrase travels; only hashes and a sealed wrap do.
+    expect(JSON.stringify(change?.body)).not.toContain(PASSPHRASE);
+    expect(JSON.stringify(change?.body)).not.toContain("a brand new passphrase");
+
+    // The new door opens to the very same key, and the old passphrase no
+    // longer opens it.
+    const after = await contentKeyFromServer("a brand new passphrase");
+    expect(Array.from(after)).toEqual(Array.from(before));
+    await expect(contentKeyFromServer()).rejects.toThrow(WrongPassphraseError);
+
+    const second = makeTransport();
+    await second.unlock({
+      passphrase: "a brand new passphrase",
+      accountId: ACCOUNT,
+      kdfParams: server.wraps[0]?.kdf_params ?? KDF,
+    });
+    expect((await second.notes.readBody(meta.note_id)).body).toBe("survives");
+    second.lock();
+  });
+
+  it("aborts a passphrase change if the vault locks mid-way, rather than wrapping a zeroed key", async () => {
+    const doorBefore = server.wraps[0]?.wrapped_key;
+    const pending = transport.changePassphrase({
+      current: PASSPHRASE,
+      next: "a brand new passphrase",
+    });
+    // The idle lock or "Lock vault" landing while Argon2id runs.
+    transport.lock();
+    await expect(pending).rejects.toThrow(TransportLockedError);
+    expect(server.calls.some((c) => c.path === "/account/passphrase")).toBe(false);
+    expect(server.wraps[0]?.wrapped_key).toBe(doorBefore);
+  });
+
+  it("sends exactly the fields the server expects for a first door", () => {
+    const put = server.calls.find((c) => c.path === "/account/key-wraps/passphrase");
+    expect(Object.keys(put?.body ?? {}).sort()).toEqual(
+      Object.keys(fixtures.create_passphrase_wrap_request).sort(),
+    );
+    expect(Object.keys((put?.body?.kdf_params as object) ?? {}).sort()).toEqual(
+      Object.keys(fixtures.create_passphrase_wrap_request.kdf_params).sort(),
+    );
   });
 
   it("round-trips what it sealed", async () => {
@@ -255,22 +414,25 @@ describe("HttpTransport", () => {
   it("cannot unlock without the account's KDF parameters", async () => {
     const fresh = makeTransport();
     await expect(fresh.unlock({ passphrase: PASSPHRASE })).rejects.toThrow(/KDF parameters/);
+    await expect(fresh.unlock({ passphrase: PASSPHRASE, kdfParams: KDF })).rejects.toThrow(
+      /account id/,
+    );
     expect(fresh.isUnlocked()).toBe(false);
   });
 
   it("refuses what only the desktop can do, rather than faking it", async () => {
+    const before = server.calls.length;
     await expect(transport.pairings.create({ label: "agent" })).rejects.toThrow(/web app/);
     await expect(transport.pairings.remint("pair_1", null)).rejects.toThrow(/web app/);
     await expect(transport.vaultLocation.root()).rejects.toThrow(/web app/);
     await expect(transport.relay.status()).rejects.toThrow(/web app/);
     // None of those reached the network: a refusal is local.
-    expect(server.calls).toHaveLength(0);
+    expect(server.calls).toHaveLength(before);
   });
 
   it("accepts a new-note proposal with the reviewer's type, path and frontmatter", async () => {
     // The proposal is sealed under the same key the transport derived.
-    const { deriveContentKey } = await import("@/lib/crypto");
-    const key = await deriveContentKey(PASSPHRASE, KDF);
+    const key = await contentKeyFromServer();
     const p = proposal({ type: "mystery", path: "agent/guess" }, "agent wrote this", key);
     const item = { proposal: p, body: "agent wrote this" } as unknown as DecryptedProposal;
 
@@ -290,8 +452,7 @@ describe("HttpTransport", () => {
   });
 
   it("accepts an edit with a sealed `payload` head snapshot", async () => {
-    const { deriveContentKey } = await import("@/lib/crypto");
-    const key = await deriveContentKey(PASSPHRASE, KDF);
+    const key = await contentKeyFromServer();
     const p = proposal({ target_note_id: "note_target" }, "edited body", key);
     const item = { proposal: p, body: "edited body" } as unknown as DecryptedProposal;
 

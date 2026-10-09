@@ -32,6 +32,8 @@ pub use ids::{
     new_account_id, new_note_id, new_oauth_client_id, new_oauth_code, new_oauth_state, new_op_id,
     new_pairing_id, new_proposal_id, new_session_id, new_snapshot_id, snapshot_id_for,
 };
-pub use kdf::{compute_passphrase_hash, derive_kek, verify_passphrase_hash};
+pub use kdf::{
+    compute_passphrase_hash, derive_kek, stored_passphrase_hash, verify_passphrase_hash,
+};
 pub use shared_key::{derive_shared_key, SHARED_KEY_LABEL_V1};
 pub use token::{generate_pairing_bearer, verify_pairing_bearer};

@@ -133,6 +133,7 @@ pub async fn create(
     Extension(ctx): Extension<AuthContext>,
     Json(input): Json<NoteCreateInput>,
 ) -> ApiResult<(StatusCode, Json<NoteMetadata>)> {
+    super::account::require_key_wrap(&state, &ctx.account_id).await?;
     let row = state.engine.create_note(&ctx.account_id, input).await?;
     Ok((StatusCode::CREATED, Json(note_metadata_from_row(&row)?)))
 }
@@ -157,6 +158,7 @@ pub async fn patch(
     headers: HeaderMap,
     Json(input): Json<NotePatchInput>,
 ) -> ApiResult<Json<NoteSnapshot>> {
+    super::account::require_key_wrap(&state, &ctx.account_id).await?;
     let origin = client_origin(&headers);
     let snap = state
         .engine

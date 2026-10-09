@@ -1,4 +1,4 @@
-import { createResource, Show } from "solid-js";
+import { createResource, createSignal, lazy, Show, Suspense } from "solid-js";
 import { transport } from "@/lib/transport";
 import { AccountInfoCard } from "./AccountInfoCard";
 import { ComposerDefaultsCard } from "./ComposerDefaultsCard";
@@ -18,8 +18,25 @@ import { SessionsList } from "./SessionsList";
  * rather than merely skipped.
  */
 const SHOW_SERVER_SESSIONS = import.meta.env.VITE_DESKTOP !== "true";
+
+/**
+ * Lazy, inside the folded branch, so the desktop bundle carries neither the
+ * card nor the browser key-wrap code it pulls in: a static import would keep
+ * the crypto wasm alive through its side effects even with the JSX folded.
+ * The flag is tested inline, not through `SHOW_SERVER_SESSIONS`: through the
+ * constant, the dynamic import survived and the desktop build emitted the
+ * wasm (the bundle guard caught it).
+ */
+const ChangePassphraseCard =
+  import.meta.env.VITE_DESKTOP !== "true"
+    ? lazy(() =>
+        import("./ChangePassphraseCard").then((m) => ({ default: m.ChangePassphraseCard })),
+      )
+    : () => null;
+
 export function AccountPanel() {
   const [account] = createResource(() => transport.account.get());
+  const [sessionsVersion, setSessionsVersion] = createSignal(0);
 
   return (
     <div class="flex flex-col gap-6">
@@ -31,8 +48,13 @@ export function AccountPanel() {
           <>
             <AccountInfoCard account={acc()} />
             <ComposerDefaultsCard />
+            {/* Its own boundary, so loading the lazy card never blanks the
+                settings page around it. */}
+            <Suspense>
+              <ChangePassphraseCard onChanged={() => setSessionsVersion((v) => v + 1)} />
+            </Suspense>
             <Show when={SHOW_SERVER_SESSIONS}>
-              <SessionsList />
+              <SessionsList version={sessionsVersion()} />
             </Show>
           </>
         )}

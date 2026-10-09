@@ -5,11 +5,15 @@
 //! identical failure-path DB work for wrong-account vs wrong-passphrase, the
 //! hash-shape gate before the DB lookup) is preserved deliberately.
 //!
-//! The server never runs Argon2id; it compares the client-computed hex hashes.
+//! The server never runs Argon2id. It stores a SHA-256 of the client's hex
+//! hash (`stored_passphrase_hash`) and compares against that, so the stored
+//! value is not itself a working login.
 //! Per-IP rate limiting and `Set-Cookie` stay in the transport adapter — they
 //! need the socket address; only the account-level rules live here.
 
-use remstow_core::{new_account_id, new_session_id, verify_passphrase_hash};
+use remstow_core::{
+    new_account_id, new_session_id, stored_passphrase_hash, verify_passphrase_hash,
+};
 use remstow_db::{
     accounts::{self, AccountRow},
     auth_failures,
@@ -34,9 +38,10 @@ const DUMMY_HASH: &str = "000000000000000000000000000000000000000000000000000000
 /// account and a wrong passphrase so it can't distinguish the two.
 const LOGIN_FAILED_MESSAGE: &str = "Account number or passphrase didn't match.";
 
-// OWASP lower bounds for Argon2id; upper bounds stop a malicious/buggy client
-// from setting parameters that would lock the account forever.
-const MIN_ARGON2_T: u32 = 1;
+// OWASP lower bounds for Argon2id (the client's own floor, t=2); upper bounds
+// stop a malicious/buggy client from setting parameters that would lock the
+// account forever.
+const MIN_ARGON2_T: u32 = 2;
 const MAX_ARGON2_T: u32 = 32;
 const MIN_ARGON2_M_KIB: u32 = 19_456;
 const MAX_ARGON2_M_KIB: u32 = 1_048_576; // 1 GiB
@@ -49,14 +54,23 @@ const MAX_SALT_B64_LEN: usize = 24;
 
 /// Validate signup input: passphrase-hash shape + KDF parameter bounds.
 fn validate_signup(input: &SignupInput) -> EngineResult<()> {
-    if input.passphrase_hash.len() != PASSPHRASE_HASH_LENGTH
-        || !input.passphrase_hash.chars().all(|c| c.is_ascii_hexdigit())
-    {
+    validate_client_hash(&input.passphrase_hash)?;
+    validate_kdf_params(&input.kdf_params)
+}
+
+/// A client passphrase hash must be a 64 character hex Argon2id output.
+pub(crate) fn validate_client_hash(hash: &str) -> EngineResult<()> {
+    if hash.len() != PASSPHRASE_HASH_LENGTH || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(EngineError::passphrase_too_weak(
             "passphrase_hash must be 64 hex characters",
         ));
     }
-    let kdf = &input.kdf_params;
+    Ok(())
+}
+
+/// KDF parameters must meet the floor the client signs up with, so a weak
+/// login hash or key wrap cannot be stored on the client's behalf.
+pub(crate) fn validate_kdf_params(kdf: &KdfParams) -> EngineResult<()> {
     if kdf.algorithm != "argon2id" {
         return Err(EngineError::invalid_input(
             "kdf_params.algorithm must be 'argon2id'",
@@ -108,7 +122,7 @@ impl Engine {
         let kdf_json = serde_json::to_string(&input.kdf_params)?;
         let account_row = AccountRow {
             account_id: account_id.clone(),
-            passphrase_hash: input.passphrase_hash,
+            passphrase_hash: stored_passphrase_hash(&input.passphrase_hash),
             kdf_params: kdf_json,
             status: AccountStatus::Active,
             paid_through_at: None,
@@ -189,25 +203,15 @@ impl Engine {
             .map(|row| row.passphrase_hash.as_str())
             .unwrap_or(DUMMY_HASH);
 
-        let hash_ok = verify_passphrase_hash(&passphrase_hash, stored_hash);
+        let hash_ok =
+            verify_passphrase_hash(&stored_passphrase_hash(&passphrase_hash), stored_hash);
 
         if !hash_ok || account.is_none() {
             // Identical DB work on every failure path so an attacker can't tell
             // "known account, wrong hash" from "unknown account" by timing. The
             // failure is counted against the *submitted* account_id (real or
             // not) — a non-existent account has no legitimate user to lock out.
-            auth_failures::insert(&self.db, Some(&account_id), None, None, &now_string).await?;
-            let window_start = (now_dt - self.auth.login_failure_window)
-                .format(&Rfc3339)
-                .expect("Rfc3339 formatting infallible");
-            let recent =
-                auth_failures::count_recent_for_account(&self.db, &account_id, &window_start)
-                    .await?;
-            // Strict `>`: the Nth failure still fails auth; the (N+1)th is blocked.
-            if recent > self.auth.login_failure_threshold as i64 {
-                return Err(EngineError::rate_limited("too many failed logins"));
-            }
-            return Err(EngineError::not_authenticated(LOGIN_FAILED_MESSAGE));
+            return Err(self.record_auth_failure(&account_id, now_dt).await?);
         }
 
         let row = account.expect("checked above");
@@ -244,6 +248,31 @@ impl Engine {
         sessions::insert(&self.db, &session_row).await?;
 
         Ok((refreshed_account, session_row))
+    }
+
+    /// Count a failed passphrase proof against `account_id` and return the
+    /// error to surface: `RateLimited` once the window's threshold is passed,
+    /// otherwise the uniform `NotAuthenticated`. Shared by login and
+    /// change-passphrase, so a guess costs the same budget through either.
+    pub(crate) async fn record_auth_failure(
+        &self,
+        account_id: &str,
+        now_dt: OffsetDateTime,
+    ) -> EngineResult<EngineError> {
+        let now_string = now_dt
+            .format(&Rfc3339)
+            .expect("Rfc3339 formatting infallible");
+        auth_failures::insert(&self.db, Some(account_id), None, None, &now_string).await?;
+        let window_start = (now_dt - self.auth.login_failure_window)
+            .format(&Rfc3339)
+            .expect("Rfc3339 formatting infallible");
+        let recent =
+            auth_failures::count_recent_for_account(&self.db, account_id, &window_start).await?;
+        // Strict `>`: the Nth failure still fails auth; the (N+1)th is blocked.
+        if recent > self.auth.login_failure_threshold as i64 {
+            return Ok(EngineError::rate_limited("too many failed logins"));
+        }
+        Ok(EngineError::not_authenticated(LOGIN_FAILED_MESSAGE))
     }
 
     /* ───────────────────────────── reads ───────────────────────────── */
@@ -324,6 +353,42 @@ mod tests {
             login_sess.session_id, sess.session_id,
             "fresh session minted"
         );
+    }
+
+    /// A copy of the database is not a login: the stored value is a hash of
+    /// what the client sends, so sending the stored value fails.
+    #[tokio::test]
+    async fn the_stored_hash_cannot_be_replayed_at_login() {
+        let e = engine().await;
+        let (acct, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let stored = e
+            .get_account(&acct.account_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .passphrase_hash;
+        assert_ne!(stored, HASH_A, "the client hash is never stored verbatim");
+
+        let err = e
+            .login(login_input(&acct.account_id, &stored, true), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::NotAuthenticated(_)));
+        assert!(e
+            .login(login_input(&acct.account_id, HASH_A, true), None)
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn signup_refuses_a_single_pass_kdf() {
+        let e = engine().await;
+        let mut input = signup_input(HASH_A);
+        input.kdf_params.t = 1;
+        assert!(matches!(
+            e.signup(input, None).await.unwrap_err(),
+            EngineError::InvalidInput(_)
+        ));
     }
 
     #[tokio::test]

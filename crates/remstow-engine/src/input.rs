@@ -57,6 +57,30 @@ fn default_true() -> bool {
     true
 }
 
+/// Create a key wrap ("door"): the content key sealed under a KEK, and the KDF
+/// parameters that KEK was derived with. The engine stores it and never opens
+/// it. Field-identical to the wire request.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyWrapInput {
+    pub wrapped_key: String,
+    pub kdf_params: KdfParams,
+}
+
+/// Change the passphrase. Proves the current one, then replaces the login hash,
+/// its KDF parameters and the passphrase door together, so the three can never
+/// disagree. The new wrap is sealed under a KEK derived with `new_kdf_params`.
+/// Unknown fields are refused: a renamed field must fail loudly, not be
+/// silently dropped and leave the old door in place.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangePassphraseInput {
+    pub current_passphrase_hash: String,
+    pub new_passphrase_hash: String,
+    pub new_kdf_params: KdfParams,
+    pub new_wrapped_key: String,
+}
+
 /// A snapshot the client supplies on note create. `snapshot_id` is optional —
 /// the client may mint it so the AD envelope can be built before the request is
 /// sent; when absent the engine mints one. `created_at` is always engine-minted.

@@ -34,10 +34,13 @@ import {
   adForOpUnderProposal,
   adForProposal,
   adForSnapshot,
+  computePassphraseHash,
   decryptEnvelope,
-  deriveContentKey,
+  defaultKdfParams,
+  deriveKek,
   EnvelopeError,
   encryptEnvelope,
+  wrapContentKey,
 } from "@/lib/crypto";
 import { createDraftsGateway } from "./drafts";
 import type { DraftBackend } from "./drafts-store";
@@ -51,6 +54,7 @@ import type {
   Transport,
   UnlockSecret,
 } from "./types";
+import { openContentKey } from "./web-key";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -94,6 +98,9 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
   // The unlocked content key. Private to this closure — never exported, never
   // handed to a caller, and the only copy in the app. Zeroed on lock/replace.
   let key: Uint8Array | null = null;
+  // Whose key it is. The wrap's AD is bound to the account, so re-wrapping on
+  // a passphrase change needs the id the key was opened for.
+  let keyAccountId: string | null = null;
   // Reactive "is unlocked" flag, kept in lock-step with `key` so guards reading
   // `isUnlocked()` react to this transport's own custody state.
   const [unlocked, setUnlocked] = createSignal(false);
@@ -389,20 +396,71 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     },
 
     async unlock(secret: UnlockSecret): Promise<void> {
-      // The web derives the key here, never in a component, so it only ever
-      // exists inside this closure. The KDF parameters come from the server's
-      // login params; without them there is nothing to derive against.
-      if (!secret.kdfParams) {
-        throw new Error("the web app needs the account's KDF parameters to unlock");
+      // The web opens the key here, never in a component, so it only ever
+      // exists inside this closure. The passphrase derives a KEK, which opens
+      // the account's wrap; an unfinished signup gets its key and door now.
+      if (!secret.kdfParams || !secret.accountId) {
+        throw new Error("the web app needs the account id and KDF parameters to unlock");
       }
-      const newKey = await deriveContentKey(secret.passphrase, secret.kdfParams);
+      const accountId = secret.accountId;
+      const newKey = await openContentKey(
+        {
+          listWraps: api.account.keyWraps,
+          createPassphraseWrap: api.account.createPassphraseWrap,
+          hasNotes: async () => (await api.notes.list({ include_deleted: true })).length > 0,
+        },
+        { passphrase: secret.passphrase, accountId, kdfParams: secret.kdfParams },
+      );
       if (key && key !== newKey) key.fill(0);
       key = newKey;
+      keyAccountId = accountId;
       setUnlocked(true);
+    },
+    async changePassphrase({ current, next }) {
+      // A private copy, not the live buffer: the Argon2id runs below take
+      // seconds, and a lock in that gap zeroes `key` in place. Wrapping the
+      // live buffer then would upload a door onto an all-zero key and make
+      // every note unreadable. The copy is checked against the live key after
+      // the wait, so a lock or an account switch aborts the change instead.
+      const live = requireKey();
+      const accountId = keyAccountId;
+      if (!accountId) throw new TransportLockedError();
+      const contentKey = live.slice();
+      try {
+        // The current hash is computed under the account's current
+        // parameters; the new one, and the new door, under fresh ones with a
+        // new salt.
+        const { kdf_params: currentParams } = await api.auth.loginParams(accountId);
+        const newParams = defaultKdfParams();
+        const kek = await deriveKek(next, newParams);
+        let wrapped: string;
+        let currentHash: string;
+        let newHash: string;
+        try {
+          [currentHash, newHash] = await Promise.all([
+            computePassphraseHash(current, currentParams),
+            computePassphraseHash(next, newParams),
+          ]);
+          if (key !== live || keyAccountId !== accountId) throw new TransportLockedError();
+          wrapped = wrapContentKey(contentKey, kek, accountId);
+        } finally {
+          kek.fill(0);
+        }
+        const res = await api.account.changePassphrase({
+          current_passphrase_hash: currentHash,
+          new_passphrase_hash: newHash,
+          new_kdf_params: newParams,
+          new_wrapped_key: wrapped,
+        });
+        return { revokedSessions: res.revoked_sessions };
+      } finally {
+        contentKey.fill(0);
+      }
     },
     lock(): void {
       if (key) key.fill(0);
       key = null;
+      keyAccountId = null;
       setUnlocked(false);
     },
     isUnlocked(): boolean {

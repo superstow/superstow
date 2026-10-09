@@ -269,6 +269,12 @@ export function createIpcTransport(): Transport {
     billing: notOnDesktop<Transport["billing"]>("billing"),
     siteConfig: notOnDesktop<Transport["siteConfig"]>("site configuration"),
 
+    // Not wired here: the desktop's passphrase door lives in its local engine,
+    // not behind this hosted-account route.
+    changePassphrase: async () => {
+      throw new Error("changing the passphrase here is not available on the desktop app");
+    },
+
     async unlock(secret): Promise<void> {
       if ("key" in secret) {
         throw new Error(

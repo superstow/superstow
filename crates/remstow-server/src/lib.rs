@@ -38,6 +38,15 @@ pub use tenants::{TenantHandle, TenantMap};
 pub fn build_router(state: AppState) -> Router {
     let authed = Router::new()
         .route("/api/v1/account", get(routes::account::get))
+        .route("/api/v1/account/key-wraps", get(routes::account::key_wraps))
+        .route(
+            "/api/v1/account/key-wraps/passphrase",
+            put(routes::account::create_passphrase_wrap),
+        )
+        .route(
+            "/api/v1/account/passphrase",
+            post(routes::account::change_passphrase),
+        )
         .route("/api/v1/account/notes", get(routes::notes::list))
         .route("/api/v1/account/notes/search", get(routes::notes::search))
         .route("/api/v1/account/proposals", get(routes::proposals::list))
