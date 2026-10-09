@@ -513,6 +513,70 @@ mod tests {
         assert_eq!(Access::from("nonsense".to_string()), Access::Private);
     }
 
+    /* ───────────────── the backfill ───────────────── */
+
+    /// Migration 027, run against the table shape it replaces: each old
+    /// combination of the two flags lands on the level the spec gives it.
+    #[tokio::test]
+    async fn the_backfill_maps_each_old_combination() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE accounts (account_id TEXT PRIMARY KEY) STRICT;
+             INSERT INTO accounts VALUES ('A');
+             CREATE TABLE folder_settings (
+                 account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+                 folder_path TEXT NOT NULL,
+                 auto_accept INTEGER NOT NULL DEFAULT 0 CHECK (auto_accept IN (0, 1)),
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL,
+                 agent_readable INTEGER CHECK (agent_readable IS NULL OR agent_readable IN (0, 1)),
+                 kind TEXT NOT NULL DEFAULT 'folder' CHECK (kind IN ('folder', 'file')),
+                 PRIMARY KEY (account_id, folder_path)
+             ) STRICT;
+             INSERT INTO folder_settings VALUES
+                 ('A', 'withheld',         0, 't', 't', 0,    'folder'),
+                 ('A', 'withheld-trusted', 1, 't', 't', 0,    'file'),
+                 ('A', 'shared',           0, 't', 't', 1,    'folder'),
+                 ('A', 'shared-trusted',   1, 't', 't', 1,    'folder'),
+                 ('A', 'trust-only',       1, 't', 't', NULL, 'folder'),
+                 ('A', 'said-nothing',     0, 't', 't', NULL, 'folder');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/027_agent_access_level.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT folder_path, access, kind FROM folder_settings ORDER BY folder_path",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let got: Vec<(&str, &str, &str)> = rows
+            .iter()
+            .map(|(p, a, k)| (p.as_str(), a.as_str(), k.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("shared", "shared", "folder"),
+                ("shared-trusted", "trusted", "folder"),
+                ("trust-only", "trusted", "folder"),
+                ("withheld", "private", "folder"),
+                ("withheld-trusted", "private", "file"),
+            ],
+            "and the row that said nothing is gone"
+        );
+    }
+
     /* ───────────────── storage ───────────────── */
 
     #[tokio::test]
