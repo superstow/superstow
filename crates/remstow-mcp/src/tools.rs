@@ -626,6 +626,11 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
     // the agent was reading so a later review can say when that copy is stale.
     let mut target_path: Option<String> = None;
     let mut base_snapshot_id: Option<String> = None;
+    // Whether the agent wrote this against an older copy than the note now
+    // holds. Only knowable when it says which snapshot it read; a stale edit
+    // never lands directly, even in a trusted folder, because applying it would
+    // overwrite whatever changed since.
+    let mut stale = false;
     if let Some(ref nid) = target_note_id {
         let note = engine
             .get_note(account_id, nid)
@@ -633,11 +638,20 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
             .map_err(|_| (-32000, "database error".to_string()))?
             .ok_or((-32602i32, "target_note_id not found".to_string()))?;
         target_path = note.path;
-        base_snapshot_id = engine
+        let head = engine
             .get_head_snapshot(account_id, nid)
             .await
             .map_err(db_err)?
             .map(|s| s.snapshot_id);
+        let read = args
+            .get("base_snapshot_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        stale = read.is_some() && read != head;
+        // Record what the agent actually read when it said, so the review
+        // queue's stale marker compares the right thing.
+        base_snapshot_id = read.or(head);
     }
     let sealed_under = match payloads {
         crate::PayloadMode::Sealed => remstow_db::proposals::SEALED_UNDER_SHARED,
@@ -668,7 +682,7 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
     // pending review queue. Both need the database, so the engine owns them.
     // A remote copy has no files and no reviewer in front of it. Trusted-folder
     // auto-accept needs the real vault, so sealed deployments always queue.
-    let auto_accept = if *payloads == crate::PayloadMode::Sealed {
+    let auto_accept = if *payloads == crate::PayloadMode::Sealed || stale {
         false
     } else {
         engine
@@ -1314,16 +1328,74 @@ mod propose_tests {
     /// Share a folder with agents. Tests that expect an agent to see or write
     /// anything have to say so now: the default is that it sees nothing.
     async fn share(db: &remstow_db::DbPool, folder: &str) {
-        remstow_db::folder_settings::set_agent_readable(
+        set_level(db, folder, remstow_db::folder_settings::Access::Shared).await;
+    }
+
+    /// Trust a folder: agents read it and their proposals there auto-accept.
+    async fn trust(db: &remstow_db::DbPool, folder: &str) {
+        set_level(db, folder, remstow_db::folder_settings::Access::Trusted).await;
+    }
+
+    async fn set_level(
+        db: &remstow_db::DbPool,
+        folder: &str,
+        access: remstow_db::folder_settings::Access,
+    ) {
+        remstow_db::folder_settings::set_access(
             db,
             "ACRN-T",
             folder,
-            Some(true),
+            Some(access),
             remstow_db::folder_settings::RuleKind::Folder,
             "2026-01-01T00:00:00Z",
         )
         .await
         .unwrap();
+    }
+
+    /// An edit written against an older copy never lands directly, even in a
+    /// trusted folder: applying it would overwrite what changed since.
+    #[tokio::test]
+    async fn a_stale_edit_into_a_trusted_folder_goes_to_review() {
+        let (engine, db, key) = harness().await;
+        let agent = engine.as_agent("ACRN-T");
+        trust(&db, "captures").await;
+        let created = propose_note(
+            &ctx(&agent, &key),
+            &json!({ "path": "captures/x", "body": "v1" }),
+        )
+        .await
+        .unwrap();
+        let note_id = response_text(&created)["note_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let fresh = propose_note(
+            &ctx(&agent, &key),
+            &json!({ "target_note_id": note_id, "body": "v2" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fresh["auto_accepted"],
+            json!(true),
+            "a current edit still lands"
+        );
+
+        let stale = propose_note(
+            &ctx(&agent, &key),
+            &json!({ "target_note_id": note_id, "body": "v3", "base_snapshot_id": "snap_old" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response_text(&stale)["status"], "pending");
+        let pid = stale["proposal_id"].as_str().unwrap();
+        let row = remstow_db::proposals::get_by_id(&db, pid, "ACRN-T")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.base_snapshot_id.as_deref(), Some("snap_old"));
     }
 
     /// Agent frontmatter is held to the same rules as a person's edit, and the
@@ -1428,20 +1500,7 @@ mod propose_tests {
     async fn clean_into_trusted_folder_auto_accepts() {
         let (engine, db, key) = harness().await;
         let agent = engine.as_agent("ACRN-T");
-        remstow_db::folder_settings::upsert(
-            &db,
-            "ACRN-T",
-            "captures",
-            true,
-            remstow_db::folder_settings::RuleKind::Folder,
-            "2026-01-01T00:00:00Z",
-        )
-        .await
-        .unwrap();
-        // Trusted is not the same as shared, and an agent may only propose
-        // where it can see. A folder that is trusted but unshared cannot be
-        // proposed into at all, which is why the two are set together here.
-        share(&db, "captures").await;
+        trust(&db, "captures").await;
         let args = json!({
             "path": "captures/x.md",
             "body": "b",
@@ -1483,17 +1542,7 @@ mod propose_tests {
     async fn auto_accept_writes_the_agents_frontmatter_into_the_file() {
         let (engine, db, key) = harness().await;
         let agent = engine.as_agent("ACRN-T");
-        remstow_db::folder_settings::upsert(
-            &db,
-            "ACRN-T",
-            "decisions",
-            true,
-            remstow_db::folder_settings::RuleKind::Folder,
-            "2026-01-01T00:00:00Z",
-        )
-        .await
-        .unwrap();
-        share(&db, "decisions").await;
+        trust(&db, "decisions").await;
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = ctx(&agent, &key);
         ctx.notes_root = Some(dir.path());
@@ -1532,17 +1581,7 @@ mod propose_tests {
     async fn sealed_mode_never_auto_accepts_even_into_a_trusted_folder() {
         let (engine, db, key) = harness().await;
         let agent = engine.as_agent("ACRN-T");
-        remstow_db::folder_settings::upsert(
-            &db,
-            "ACRN-T",
-            "captures",
-            true,
-            remstow_db::folder_settings::RuleKind::Folder,
-            "2026-01-01T00:00:00Z",
-        )
-        .await
-        .unwrap();
-        share(&db, "captures").await;
+        trust(&db, "captures").await;
         let args = json!({
             "path": "captures/x.md",
             "body": "b",

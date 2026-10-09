@@ -18,7 +18,6 @@
  * the way the engine emits domain events for every write.
  */
 
-import { isAgentReadable } from "@/lib/folders/sharing";
 import { publish } from "@/lib/realtime/bus";
 import {
   type FakeFolderSetting,
@@ -641,17 +640,6 @@ function ruleKindArg(args: Args): "folder" | "file" {
   return args.kind === "file" ? "file" : "folder";
 }
 
-/** The rules as the client resolver wants them. */
-function currentRules() {
-  return [...store.folderSettings.values()]
-    .filter((s) => s.agent_readable !== null)
-    .map((s) => ({
-      folderPath: s.folder_path,
-      agentReadable: s.agent_readable === true,
-      kind: s.kind,
-    }));
-}
-
 /**
  * Move or drop the rule for a note whose path changed.
  *
@@ -674,46 +662,25 @@ const folderSettingHandlers = {
   list_folder_settings() {
     return [...store.folderSettings.values()];
   },
-  upsert_folder_setting(args: Args) {
+  set_access(args: Args): FakeFolderSetting | null {
     const key = String(args.folderPath);
+    const kind = ruleKindArg(args);
+    // Like the engine: a missing level is refused, never read as "clear".
+    if (!("access" in args)) rejection("invalid_input", "access is required");
+    const access = (args.access ?? null) as FakeFolderSetting["access"] | null;
     const existing = store.folderSettings.get(key);
-    const setting: FakeFolderSetting = {
-      folder_path: key,
-      auto_accept: args.autoAccept === true,
-      agent_readable: existing?.agent_readable ?? null,
-      // Like the engine: `kind` is set on insert and left alone on conflict, so
-      // a trust write can never widen a file rule into a folder one.
-      kind: existing?.kind ?? ruleKindArg(args),
-    };
+    // A note and a folder can share a path; one never rewrites or clears the
+    // other's rule.
+    if (access === null) {
+      if (existing?.kind === kind) store.folderSettings.delete(key);
+      return null;
+    }
+    if (existing !== undefined && existing.kind !== kind) {
+      rejection("conflict", `${key} already has a rule of the other kind`);
+    }
+    const setting: FakeFolderSetting = { folder_path: key, access, kind };
     store.folderSettings.set(key, setting);
     return setting;
-  },
-  set_folder_agent_readable(args: Args) {
-    const key = String(args.folderPath);
-    const existing = store.folderSettings.get(key);
-    const agentReadable = (args.agentReadable ?? null) as boolean | null;
-    store.folderSettings.set(key, {
-      folder_path: key,
-      auto_accept: existing?.auto_accept ?? false,
-      agent_readable: agentReadable,
-      kind: existing?.kind ?? ruleKindArg(args),
-    });
-    // Mirror the engine: what agents cannot see cannot stay trusted.
-    const rules = currentRules();
-    for (const [path, s] of store.folderSettings) {
-      if (!s.auto_accept) continue;
-      if (!isAgentReadable(path, rules)) {
-        store.folderSettings.set(path, { ...s, auto_accept: false });
-      }
-    }
-    return (
-      store.folderSettings.get(key) ?? {
-        folder_path: key,
-        auto_accept: false,
-        agent_readable: agentReadable,
-        kind: ruleKindArg(args),
-      }
-    );
   },
   delete_folder_setting(args: Args): void {
     store.folderSettings.delete(String(args.folderPath));

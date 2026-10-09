@@ -21,18 +21,19 @@ import { type RowBadge, RowBadges } from "@/components/primitives/RowBadges";
 import { SearchInput } from "@/components/primitives/SearchInput";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
 import { Wordmark } from "@/components/primitives/Wordmark";
-import type { NoteMetadata, RuleKind } from "@/lib/api/types";
+import type { Access, NoteMetadata, RuleKind } from "@/lib/api/types";
+import { ACCESS_LEVELS, levelInfo } from "@/lib/folders/access-levels";
 import {
   createFolderSettingsStore,
   enableFolderSettingsOnClient,
   refreshFolderSettings,
 } from "@/lib/folders/settings-store";
 import {
-  isAgentReadable,
+  accessStateOf,
+  mayRead,
   needsShareConfirmation,
+  parentLevelOf,
   rulesFrom,
-  sharingStateOf,
-  writeToStopSharing,
 } from "@/lib/folders/sharing";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
@@ -214,61 +215,34 @@ export function Sidebar(props: Props) {
     () => transport.folders.dirs.list({ include_deleted: true }),
     { initialValue: [] },
   );
-  // Per-folder trust (auto-accept) + sharing settings, shared with the
-  // settings cards and pairing flow via the module store — a share or unshare
-  // made here is visible there the moment it lands, and vice versa. Read via
-  // `.latest` (the explorer-reactivity guardrail) so a refetch never suspends
-  // the root <Suspense>.
+  // Agent access rules, shared with the settings card and pairing flow via
+  // the module store: a change made here is visible there the moment it lands,
+  // and vice versa. Read via `.latest` (the explorer-reactivity guardrail) so a
+  // refetch never suspends the root <Suspense>.
   const folderSettings = createFolderSettingsStore().resource;
-  const trustedPaths = createMemo<ReadonlySet<string>>(() => {
-    const rows = folderSettings.latest ?? [];
-    const rules = rulesFrom(rows);
-    return new Set(
-      rows
-        .filter((s) => s.auto_accept && isAgentReadable(s.folder_path, rules))
-        .map((s) => s.folder_path),
-    );
-  });
-  // The folders the user has shared with agents, as rules the client resolves
-  // for labelling. The engine resolves its own copy for anything that guards
-  // data; a wrong answer here is a wrong label, never a disclosure.
-  const sharingRules = createMemo(() => rulesFrom(folderSettings.latest ?? []));
+  // The rules as the client resolves them, for labelling. The engine resolves
+  // its own copy for anything that guards data; a wrong answer here is a wrong
+  // label, never a disclosure.
+  const accessRules = createMemo(() => rulesFrom(folderSettings.latest ?? []));
 
   /**
-   * The markers a row carries, so sharing and trust are visible rather than
-   * remembered. Folders and notes both use this: the state means the same
-   * thing either way, and only the key and the kind differ.
+   * The marker a row carries, so its agent access is visible rather than
+   * remembered. Folders and notes both use this.
    *
-   * Only the states a user acts on are marked -- something explicitly shared,
-   * and something deliberately held back inside a shared parent. An inherited
-   * share is left unmarked so a badge means "a decision was made here", and a
-   * private row is unmarked because private is the default and marking every
-   * one of them would be noise on the common case.
-   *
-   * Trust rides alongside rather than replacing sharing: they are independent
-   * decisions, and a row that is both shared and trusted has to say so, or the
-   * review-queue bypass becomes the one thing you cannot see.
+   * Only rows with a rule of their own are marked, so a badge means "a
+   * decision was made here"; an inherited level is left unmarked. Private is
+   * the default and goes unmarked too, except where it is an exception: a
+   * private rule inside a shared or trusted parent always shows, because an
+   * exception that cannot be seen is the one a person forgets.
    */
   const rowBadges = (key: string | null, kind: RuleKind): ReadonlyArray<RowBadge> => {
     if (key === null || !HAS_AGENT_PATH) return [];
-    const badges: RowBadge[] = [];
-    switch (sharingStateOf(key, sharingRules(), kind)) {
-      case "shared":
-        badges.push({ icon: "i-iconoir-eye", title: "Shared with agents" });
-        break;
-      case "withheld":
-        badges.push({ icon: "i-iconoir-eye-closed", title: "Held back from agents" });
-        break;
-      default:
-        break;
-    }
-    if (trustedPaths().has(key)) {
-      badges.push({
-        icon: "i-iconoir-shield-check",
-        title: "Trusted: agent edits here skip review",
-      });
-    }
-    return badges;
+    const rules = accessRules();
+    const state = accessStateOf(key, rules, kind);
+    if (!state.own) return [];
+    if (state.level === "private" && !mayRead(parentLevelOf(key, rules, kind))) return [];
+    const info = levelInfo(state.level);
+    return [{ icon: info.icon, title: `${info.label}: ${info.description}` }];
   };
   // Feed the builder live notes AND trashed notes: it routes deleted_at rows
   // into `.trash` and the rest into the live tree, so the bin surfaces trashed
@@ -576,6 +550,20 @@ export function Sidebar(props: Props) {
   const [shareConfirm, setShareConfirm] = createSignal<{
     folderPath: string;
     noteCount: number;
+    level: "shared" | "trusted";
+    /** Confirming clears the row's rule (it inherits the level) rather than
+     *  setting the level on it. */
+    inherit?: boolean;
+  } | null>(null);
+  // The Agent access level menu, opened from a row's context menu at the same
+  // spot. Two steps rather than a nested submenu, so it works the same from
+  // the keyboard as from the pointer.
+  const [accessMenu, setAccessMenu] = createSignal<{
+    x: number;
+    y: number;
+    key: string;
+    kind: RuleKind;
+    noteCount: number;
   } | null>(null);
   const [mutationError, setMutationError] = createSignal<string | null>(null);
 
@@ -829,53 +817,87 @@ export function Sidebar(props: Props) {
     }
   }
 
-  /**
-   * Trust / untrust a folder or a single note for the agent review-queue bypass
-   * (auto-accept).
-   *
-   * Untrusting deletes the whole row rather than clearing the flag, which also
-   * drops any sharing opinion on it. That is deliberate and long-standing for
-   * folders: "untrust" here is reached from a row that the user is stepping
-   * back from entirely, and a leftover rule that grants nothing is worse than
-   * no rule at all.
-   */
-  async function toggleTrust(key: string, kind: RuleKind) {
+  /** Write a level, or clear the row's own rule with `null` so it inherits. */
+  async function writeAccess(key: string, kind: RuleKind, access: Access | null) {
     setMutationError(null);
     try {
-      if (trustedPaths().has(key)) {
-        await transport.folders.settings.delete(key);
-      } else {
-        await transport.folders.settings.upsert(key, true, kind);
-      }
+      await transport.folders.settings.set(key, access, kind);
       refreshFolderSettings();
     } catch (err) {
-      setMutationError(messageFor(err, "Couldn't update the trust setting."));
+      setMutationError(messageFor(err, "Couldn't change what agents can do here."));
     }
   }
 
   /**
-   * Share a folder or a single note with agents, or stop sharing it.
-   *
-   * Two different writes stop sharing and the interface must pick the right
-   * one: something inside a shared parent has to be explicitly withheld, while
-   * something with no shared ancestor only needs its own opinion cleared.
-   * Withholding where clearing would do leaves a rule behind that does nothing;
-   * clearing where withholding is needed leaves it shared and the control
-   * looking broken. Unsharing one note inside a shared folder is the case that
-   * makes this visible, because it is always the withhold.
+   * Choose a level for a row. Opening a large folder to agents (from private
+   * to shared or trusted) asks first: that is the moment the most leaves at
+   * once, and it should be a decision rather than a side effect of a menu.
    */
-  async function setSharing(key: string, share: boolean, kind: RuleKind) {
-    setMutationError(null);
-    try {
-      await transport.folders.settings.setAgentReadable(
-        key,
-        share ? true : writeToStopSharing(key, sharingRules(), kind),
-        kind,
-      );
-      refreshFolderSettings();
-    } catch (err) {
-      setMutationError(messageFor(err, "Couldn't update what agents can read."));
+  function chooseAccess(key: string, kind: RuleKind, access: Access | null, noteCount: number) {
+    const rules = accessRules();
+    // Inheriting is a level too: the parent's.
+    const next = access ?? parentLevelOf(key, rules, kind);
+    const opening = next !== "private" && !mayRead(accessStateOf(key, rules, kind).level);
+    if (kind === "folder" && opening && needsShareConfirmation(noteCount)) {
+      setShareConfirm({ folderPath: key, noteCount, level: next, inherit: access === null });
+      return;
     }
+    void writeAccess(key, kind, access);
+  }
+
+  /** The level choices for one row, current one checked, plus "inherit" when
+   *  the row has a rule of its own to clear. */
+  function accessLevelItems(key: string, kind: RuleKind, noteCount: number): ContextMenuItem[] {
+    const rules = accessRules();
+    const state = accessStateOf(key, rules, kind);
+    const items: ContextMenuItem[] = ACCESS_LEVELS.map((level) => ({
+      label: level.label,
+      description: level.description,
+      checked: state.own && state.level === level.access,
+      onSelect: () => chooseAccess(key, kind, level.access, noteCount),
+    }));
+    if (state.own) {
+      const parent = parentLevelOf(key, rules, kind);
+      const from = accessStateOf(
+        key,
+        rules.filter((r) => !(r.folderPath === key && r.kind === kind)),
+        kind,
+      ).from;
+      items.push({
+        label: from ? `Inherit from ${displayNameFromPath(from) ?? from}` : "Inherit (private)",
+        description: `Drop this setting and use the parent's: ${levelInfo(parent).label.toLowerCase()}.`,
+        checked: false,
+        onSelect: () => chooseAccess(key, kind, null, noteCount),
+      });
+    } else {
+      // Nothing is checked among the levels, so say what applies now.
+      const now = levelInfo(state.level).label.toLowerCase();
+      items.unshift({
+        label: state.from ? `Inherited: ${now}` : `Default: ${now}`,
+        description: state.from
+          ? `From ${displayNameFromPath(state.from) ?? state.from}. Pick a level to set one here.`
+          : "Nothing above sets a level. Pick one to set it here.",
+        checked: true,
+        disabled: true,
+        onSelect: () => {},
+      });
+    }
+    return items;
+  }
+
+  /** The single "Agent access" entry a row's context menu carries. */
+  function accessMenuItem(
+    key: string,
+    kind: RuleKind,
+    noteCount: number,
+    anchor: { x: number; y: number },
+  ): ContextMenuItem {
+    const level = accessStateOf(key, accessRules(), kind).level;
+    return {
+      label: `Agent access: ${levelInfo(level).label.toLowerCase()}`,
+      icon: levelInfo(level).icon,
+      onSelect: () => setAccessMenu({ ...anchor, key, kind, noteCount }),
+    };
   }
 
   // True when any ancestor folder of `path` currently has a trashed marker —
@@ -956,43 +978,7 @@ export function Sidebar(props: Props) {
     }
   }
 
-  /**
-   * The share/trust pair for one note, or nothing when the note is unfiled.
-   *
-   * Unfiled notes stay private: there is no path to key a rule on, so the
-   * question "may agents read this" has one answer and no control to offer.
-   */
-  function noteSharingItems(path: string | null): ContextMenuItem[] {
-    if (path === null || !HAS_AGENT_PATH) return [];
-    const shared = isAgentReadable(path, sharingRules());
-    return [
-      shared
-        ? {
-            label: "Stop sharing this note",
-            icon: "i-iconoir-eye-closed",
-            onSelect: () => void setSharing(path, false, "file"),
-          }
-        : {
-            label: "Share this note with agents",
-            icon: "i-iconoir-eye",
-            onSelect: () => void setSharing(path, true, "file"),
-          },
-      trustedPaths().has(path)
-        ? {
-            label: "Untrust note",
-            icon: "i-iconoir-shield-check",
-            onSelect: () => void toggleTrust(path, "file"),
-          }
-        : {
-            label: "Trust this note",
-            icon: "i-iconoir-shield-check",
-            disabled: !shared,
-            onSelect: () => void toggleTrust(path, "file"),
-          },
-    ];
-  }
-
-  function menuItemsFor(target: MenuTarget): ContextMenuItem[] {
+  function menuItemsFor(target: MenuTarget, anchor: { x: number; y: number }): ContextMenuItem[] {
     if (target.kind === "folder") {
       const folderPath = target.folderPath;
       const noteCount = liveNotes().filter((n) => isUnderPath(n.path, folderPath)).length;
@@ -1044,50 +1030,7 @@ export function Sidebar(props: Props) {
             ]
           : []),
       ];
-      if (HAS_AGENT_PATH) {
-        // Sharing sits directly above trust: one decides whether agents can see
-        // the folder, the other what happens to what they propose into it, and
-        // the second is refused until the first is set.
-        const shared = isAgentReadable(folderPath, sharingRules());
-        items.push(
-          shared
-            ? {
-                label: "Stop sharing with agents",
-                icon: "i-iconoir-eye-closed",
-                onSelect: () => void setSharing(folderPath, false, "folder"),
-              }
-            : {
-                label: "Share with agents",
-                icon: "i-iconoir-eye",
-                onSelect: () => {
-                  // A large first push is a choice, not a side effect of a
-                  // right-click.
-                  if (needsShareConfirmation(noteCount)) {
-                    setShareConfirm({ folderPath, noteCount });
-                    closeMenu();
-                  } else {
-                    void setSharing(folderPath, true, "folder");
-                  }
-                },
-              },
-        );
-        items.push(
-          trustedPaths().has(folderPath)
-            ? {
-                label: "Untrust folder",
-                icon: "i-iconoir-shield-check",
-                onSelect: () => void toggleTrust(folderPath, "folder"),
-              }
-            : {
-                label: "Trust this folder",
-                icon: "i-iconoir-shield-check",
-                // Trusting an unshared folder is refused by the engine, since
-                // auto-accept applies to proposals and none can arrive.
-                disabled: !shared,
-                onSelect: () => void toggleTrust(folderPath, "folder"),
-              },
-        );
-      }
+      if (HAS_AGENT_PATH) items.push(accessMenuItem(folderPath, "folder", noteCount, anchor));
       items.push({
         label: "Move to trash",
         icon: "i-iconoir-trash",
@@ -1153,16 +1096,13 @@ export function Sidebar(props: Props) {
             },
           ]
         : []),
-      // Sharing then trust, the same order and the same wording as the folder
-      // menu: one decides whether agents can see this note, the other what
-      // happens to what they propose into it, and the second is refused until
-      // the first is set.
-      //
-      // Both are hidden for an unfiled note rather than disabled. A rule is
-      // keyed on a path and an unfiled note has none, so there is nothing to
-      // attach one to -- a greyed-out "Share with agents" would suggest the
-      // note is merely ineligible today, when the fix is to file it.
-      ...noteSharingItems(target.currentPath),
+      // Hidden for an unfiled note rather than disabled. A rule is keyed on a
+      // path and an unfiled note has none, so there is nothing to attach one
+      // to -- a greyed-out entry would suggest the note is merely ineligible
+      // today, when the fix is to file it.
+      ...(HAS_AGENT_PATH && target.currentPath !== null
+        ? [accessMenuItem(target.currentPath, "file", 1, anchor)]
+        : []),
       {
         label: "Move to trash",
         icon: "i-iconoir-trash",
@@ -1522,7 +1462,23 @@ export function Sidebar(props: Props) {
 
       <Show when={menu()}>
         {(m) => (
-          <ContextMenu x={m().x} y={m().y} items={menuItemsFor(m().target)} onClose={closeMenu} />
+          <ContextMenu
+            x={m().x}
+            y={m().y}
+            items={menuItemsFor(m().target, { x: m().x, y: m().y })}
+            onClose={closeMenu}
+          />
+        )}
+      </Show>
+
+      <Show when={accessMenu()}>
+        {(m) => (
+          <ContextMenu
+            x={m().x}
+            y={m().y}
+            items={accessLevelItems(m().key, m().kind, m().noteCount)}
+            onClose={() => setAccessMenu(null)}
+          />
         )}
       </Show>
 
@@ -1559,11 +1515,12 @@ export function Sidebar(props: Props) {
             open
             folderPath={p().folderPath}
             noteCount={p().noteCount}
+            level={p().level}
             onCancel={() => setShareConfirm(null)}
             onConfirm={() => {
-              const path = p().folderPath;
+              const { folderPath, level, inherit } = p();
               setShareConfirm(null);
-              void setSharing(path, true, "folder");
+              void writeAccess(folderPath, "folder", inherit ? null : level);
             }}
           />
         )}

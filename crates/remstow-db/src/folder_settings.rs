@@ -1,16 +1,10 @@
-//! Per-folder settings. Two independent flags on the same row:
+//! Agent access rules: one level per folder or per note.
 //!
-//! - `auto_accept` — the trusted-folder review-queue bypass (an MCP proposal
-//!   targeting the folder is committed without landing in the pending queue).
-//! - `agent_readable` — whether a paired agent may read the folder at all.
-//!
-//! They are independent while a folder stays readable. Trusting a folder no
-//! agent can see is refused a layer up; unsharing a folder turns trust off
-//! there too, because a leftover auto-accept on an unreadable folder still
-//! showed in the trusted list.
-//!
-//! Folder paths are plaintext server-side (the `notes.path` column is not
-//! encrypted), so both are plain indexed lookups on the hot propose path.
+//! - `private` — agents cannot see it.
+//! - `shared` — agents read it; what they write goes to the review queue.
+//! - `trusted` — agents read it and their writes land directly (deletes and
+//!   stale edits still go to review, and the hourly cap still applies; those
+//!   checks live a layer up).
 //!
 //! **Rules are keyed on a folder path or on a single note path**, and `kind`
 //! says which. A folder rule covers itself and everything beneath it; a file
@@ -18,12 +12,13 @@
 //! through one function, because two implementations of nearest-covering-wins
 //! would eventually disagree, and a disagreement here is a disclosure.
 //!
-//! **The two flags resolve differently, and the difference is the point.**
-//! Trust is one-directional: a row on `captures` covers `captures/2026-06`, and
-//! there is no way to mark a folder explicitly untrusted because nobody needs
-//! one. Sharing is two-directional: the whole reason to have it is holding one
-//! sensitive child back from a shared parent, so `agent_readable` is a nullable
-//! tri-state and the *nearest* ancestor holding an opinion wins.
+//! **The nearest rule wins, in either direction.** The reason to have rules at
+//! all is the exception: one private note inside a trusted folder, one shared
+//! note inside a private one. No covering rule means private, and an unfiled
+//! note is always private.
+//!
+//! Folder paths are plaintext server-side (the `notes.path` column is not
+//! encrypted), so these are plain indexed lookups on the hot propose path.
 
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
@@ -34,8 +29,8 @@ use crate::pool::DbPool;
 /// What a rule is attached to.
 ///
 /// The distinction is only about reach: a folder rule covers its subtree, a
-/// file rule covers one path. Everything else -- the two flags, the
-/// nearest-wins resolution, the storage -- is shared.
+/// file rule covers one path. Everything else -- the level, the nearest-wins
+/// resolution, the storage -- is shared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RuleKind {
@@ -55,11 +50,8 @@ impl RuleKind {
 }
 
 impl From<String> for RuleKind {
-    /// Anything unrecognised reads as a folder rule, which is the wider
-    /// interpretation and therefore never silently *narrows* an existing share
-    /// into something the user cannot see in the settings list. It cannot
-    /// happen while the CHECK constraint holds; this only decides what a
-    /// corrupted row does.
+    /// Anything unrecognised reads as a folder rule. It cannot happen while the
+    /// CHECK constraint holds; this only decides what a corrupted row does.
     fn from(raw: String) -> Self {
         if raw == "file" {
             RuleKind::File
@@ -69,16 +61,55 @@ impl From<String> for RuleKind {
     }
 }
 
+/// How far agents may go with what a rule covers. Ordered: each level grants
+/// everything the one below it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    Private,
+    Shared,
+    Trusted,
+}
+
+impl Access {
+    /// The stored spelling, matching the column's CHECK constraint.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Access::Private => "private",
+            Access::Shared => "shared",
+            Access::Trusted => "trusted",
+        }
+    }
+
+    /// Whether an agent may read what this covers.
+    pub fn may_read(self) -> bool {
+        self >= Access::Shared
+    }
+
+    /// Whether an agent's writes here may skip review.
+    pub fn trusted(self) -> bool {
+        self == Access::Trusted
+    }
+}
+
+impl From<String> for Access {
+    /// Anything unrecognised reads as private: a corrupted row must never
+    /// widen what agents can see.
+    fn from(raw: String) -> Self {
+        match raw.as_str() {
+            "shared" => Access::Shared,
+            "trusted" => Access::Trusted,
+            _ => Access::Private,
+        }
+    }
+}
+
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct FolderSettingRow {
     pub account_id: String,
     pub folder_path: String,
-    /// SQLite has no bool; the column is `INTEGER CHECK (auto_accept IN (0,1))`.
-    pub auto_accept: bool,
-    /// Tri-state. `None` means this folder holds no opinion and resolution
-    /// continues up the tree; `Some(false)` withholds it from agents even
-    /// inside a shared parent.
-    pub agent_readable: Option<bool>,
+    #[sqlx(try_from = "String")]
+    pub access: Access,
     /// Whether `folder_path` is a folder or a single note path.
     #[sqlx(try_from = "String")]
     pub kind: RuleKind,
@@ -86,30 +117,48 @@ pub struct FolderSettingRow {
     pub updated_at: String,
 }
 
-/// Create or update a rule's auto-accept flag. Keyed on `(account_id, key)`.
+/// Set or clear the access level on a folder or a note. Keyed on
+/// `(account_id, key)`.
 ///
-/// `kind` is written on insert and left alone on conflict: an existing rule's
-/// reach is not something a trust write gets to change, and a caller that got
-/// the kind wrong should not be able to silently widen a file rule into a
+/// `None` removes the rule, so the item inherits from whatever covers it. That
+/// is different from `Some(Access::Private)`, which holds it back even inside
+/// a shared or trusted parent, and the signature keeps the two apart.
+///
+/// `kind` is written on insert and left alone on conflict: a caller that got
+/// the kind wrong must not be able to silently widen a file rule into a
 /// folder one.
-pub async fn upsert(
+pub async fn set_access(
     pool: &DbPool,
     account_id: &str,
     key: &str,
-    auto_accept: bool,
+    access: Option<Access>,
     kind: RuleKind,
     now: &str,
 ) -> Result<(), DbError> {
+    let Some(access) = access else {
+        // Only this kind's rule: a note and a folder can share a path, and
+        // clearing one must never take the other's rule with it.
+        sqlx::query(
+            "DELETE FROM folder_settings WHERE account_id = ? AND folder_path = ? AND kind = ?",
+        )
+        .bind(account_id)
+        .bind(key)
+        .bind(kind.as_str())
+        .execute(pool)
+        .await?;
+        return Ok(());
+    };
     sqlx::query(
         "INSERT INTO folder_settings \
-         (account_id, folder_path, auto_accept, kind, created_at, updated_at) \
+         (account_id, folder_path, access, kind, created_at, updated_at) \
          VALUES (?, ?, ?, ?, ?, ?) \
          ON CONFLICT(account_id, folder_path) \
-         DO UPDATE SET auto_accept = excluded.auto_accept, updated_at = excluded.updated_at",
+         DO UPDATE SET access = excluded.access, updated_at = excluded.updated_at \
+         WHERE folder_settings.kind = excluded.kind",
     )
     .bind(account_id)
     .bind(key)
-    .bind(auto_accept)
+    .bind(access.as_str())
     .bind(kind.as_str())
     .bind(now)
     .bind(now)
@@ -118,7 +167,7 @@ pub async fn upsert(
     Ok(())
 }
 
-/// Remove a folder's settings. Returns `true` if a row was deleted.
+/// Remove a rule. Returns `true` if a row was deleted.
 pub async fn delete(pool: &DbPool, account_id: &str, folder_path: &str) -> Result<bool, DbError> {
     let result =
         sqlx::query("DELETE FROM folder_settings WHERE account_id = ? AND folder_path = ?")
@@ -129,7 +178,7 @@ pub async fn delete(pool: &DbPool, account_id: &str, folder_path: &str) -> Resul
     Ok(result.rows_affected() > 0)
 }
 
-/// All folder settings for an account, ordered by path.
+/// All rules for an account, ordered by path.
 pub async fn list_for_account(
     pool: &DbPool,
     account_id: &str,
@@ -143,57 +192,52 @@ pub async fn list_for_account(
     Ok(rows)
 }
 
-/// Whether a note at `path` falls inside a trusted (auto-accept) folder.
+/// One rule, as resolution needs it.
+#[derive(Debug, Clone, FromRow)]
+pub struct AccessRule {
+    /// The rule key: a folder path, or a note path when `kind` is `File`.
+    pub folder_path: String,
+    #[sqlx(try_from = "String")]
+    pub access: Access,
+    #[sqlx(try_from = "String")]
+    pub kind: RuleKind,
+}
+
+/// Every rule for this account.
 ///
-/// A `None` path (unfiled note) is never trusted. Matching is longest-prefix
-/// over the path's folder ancestry: the note `captures/2026-06/x` is trusted
-/// if a row exists for `captures`, `captures/2026-06`, or the full path, with
-/// `auto_accept = 1`. The lookup loads the account's trusted folders once and
-/// matches in memory (an account has at most a handful of trusted folders).
-pub async fn is_path_trusted(
+/// Loaded once and resolved in memory: an account has a handful of these, and
+/// a query per note would be the wrong shape for a filter that runs over every
+/// row of a listing.
+pub async fn list_access_rules(
     pool: &DbPool,
     account_id: &str,
-    path: Option<&str>,
-) -> Result<bool, DbError> {
-    let Some(path) = path else {
-        return Ok(false);
-    };
-    // Unsharing takes precedence: a leftover auto_accept row on a folder
-    // agents cannot see must not auto-accept.
-    let rules = list_agent_readable_rules(pool, account_id).await?;
-    if !resolve_agent_readable(Some(path), &rules) {
-        return Ok(false);
-    }
-    let trusted: Vec<(String, String)> = sqlx::query_as(
-        "SELECT folder_path, kind FROM folder_settings \
-         WHERE account_id = ? AND auto_accept = 1",
+) -> Result<Vec<AccessRule>, DbError> {
+    let rows = sqlx::query_as::<_, AccessRule>(
+        "SELECT folder_path, access, kind FROM folder_settings WHERE account_id = ?",
     )
     .bind(account_id)
     .fetch_all(pool)
     .await?;
-    let trusted: Vec<TrustKey> = trusted
-        .into_iter()
-        .map(|(key, kind)| TrustKey {
-            key,
-            kind: RuleKind::from(kind),
-        })
-        .collect();
-    Ok(path_is_trusted(path, &trusted))
+    Ok(rows)
 }
 
-/// A key that grants trust, and how far it reaches.
-#[derive(Debug, Clone)]
-struct TrustKey {
-    key: String,
-    kind: RuleKind,
+/// The access level at one path, loading the account's rules.
+pub async fn access_at(
+    pool: &DbPool,
+    account_id: &str,
+    path: Option<&str>,
+) -> Result<Access, DbError> {
+    Ok(resolve_access(
+        path,
+        &list_access_rules(pool, account_id).await?,
+    ))
 }
 
 /// Whether `folder` is `path` itself or one of its ancestors.
 ///
 /// The `/` requirement is what stops a sibling that merely shares a prefix
 /// string from matching: `captures` covers `captures/x` but not
-/// `captures-archive/x`. Both flags resolve through this, so the two can never
-/// disagree about what "inside a folder" means.
+/// `captures-archive/x`.
 fn folder_covers(folder: &str, path: &str) -> bool {
     path == folder
         || path
@@ -214,13 +258,30 @@ fn rule_covers(kind: RuleKind, key: &str, path: &str) -> bool {
     }
 }
 
-/// Pure trust-match helper (extracted for unit testing).
+/// The access level at `path`. **Nearest covering rule wins**, in either
+/// direction.
 ///
-/// Any covering key is enough. Trust stays one-directional -- there is no
-/// explicitly-untrusted row to override with -- so unlike sharing there is no
-/// nearest-wins tiebreak to run.
-fn path_is_trusted(path: &str, trusted: &[TrustKey]) -> bool {
-    trusted.iter().any(|t| rule_covers(t.kind, &t.key, path))
+/// Among the rules covering `path`, the one with the longest key decides, so a
+/// private child overrides a trusted parent, a shared grandchild overrides a
+/// private parent, and a rule on the note itself overrides every folder above
+/// it. With no rule above it at all, a note is private: absence of a decision
+/// is a refusal, never a permission.
+///
+/// An unfiled note (`None`) is always private. It sits in no folder, so no
+/// folder can have shared it, and defaulting the other way would make "share a
+/// folder" quietly mean "share a folder and everything homeless".
+pub fn resolve_access(path: Option<&str>, rules: &[AccessRule]) -> Access {
+    let Some(path) = path else {
+        return Access::Private;
+    };
+    rules
+        .iter()
+        .filter(|rule| rule_covers(rule.kind, &rule.folder_path, path))
+        // Longest key wins, and a file rule ties with a folder rule of the same
+        // length only when they are the same string, which the primary key
+        // forbids. So a note's own rule always beats the folder holding it.
+        .max_by_key(|rule| rule.folder_path.len())
+        .map_or(Access::Private, |rule| rule.access)
 }
 
 /* ─────────────────────── rule cascades ───────────────────────── */
@@ -350,100 +411,6 @@ pub async fn move_rules_by_prefix(
     Ok(())
 }
 
-/// A folder that holds an opinion about agent readability.
-///
-/// Only rows with a non-null `agent_readable` are rules; the rest are
-/// auto-accept settings that happen to live on the same table.
-#[derive(Debug, Clone, FromRow)]
-pub struct AgentReadableRule {
-    /// The rule key: a folder path, or a note path when `kind` is `File`.
-    pub folder_path: String,
-    pub agent_readable: bool,
-    #[sqlx(try_from = "String")]
-    pub kind: RuleKind,
-}
-
-/// Set, clear or invert a folder's agent-readable opinion.
-///
-/// `None` removes the opinion rather than withholding the folder, so the
-/// setting falls back to whatever an ancestor says. That is a different thing
-/// from `Some(false)`, which withholds it even inside a shared parent, and the
-/// interface has to keep them distinct.
-///
-/// Touches only its own column: a folder's trust setting and its sharing
-/// setting are independent, and writing one must never silently reset the
-/// other.
-pub async fn set_agent_readable(
-    pool: &DbPool,
-    account_id: &str,
-    key: &str,
-    agent_readable: Option<bool>,
-    kind: RuleKind,
-    now: &str,
-) -> Result<(), DbError> {
-    sqlx::query(
-        "INSERT INTO folder_settings \
-         (account_id, folder_path, auto_accept, agent_readable, kind, created_at, updated_at) \
-         VALUES (?, ?, 0, ?, ?, ?, ?) \
-         ON CONFLICT(account_id, folder_path) \
-         DO UPDATE SET agent_readable = excluded.agent_readable, \
-                       updated_at = excluded.updated_at",
-    )
-    .bind(account_id)
-    .bind(key)
-    .bind(agent_readable)
-    .bind(kind.as_str())
-    .bind(now)
-    .bind(now)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-/// Every folder for this account that holds an agent-readable opinion.
-///
-/// Loaded once and resolved in memory, like the trusted-folder lookup: an
-/// account has a handful of these, and a query per note read would be the wrong
-/// shape for a filter that runs over every row of a listing.
-pub async fn list_agent_readable_rules(
-    pool: &DbPool,
-    account_id: &str,
-) -> Result<Vec<AgentReadableRule>, DbError> {
-    let rows = sqlx::query_as::<_, AgentReadableRule>(
-        "SELECT folder_path, agent_readable, kind FROM folder_settings \
-         WHERE account_id = ? AND agent_readable IS NOT NULL",
-    )
-    .bind(account_id)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows)
-}
-
-/// Whether an agent may read a note at `path`. **Nearest covering rule wins.**
-///
-/// Among the rules covering `path`, the one with the longest key decides, so an
-/// explicitly-withheld child overrides a shared parent, a shared grandchild
-/// overrides a withheld parent, and a rule on the note itself overrides every
-/// folder above it in either direction. With no rule above it at all,
-/// a note is unshared: absence of a decision is a refusal, never a permission.
-///
-/// An unfiled note (`None`) is never readable. It sits in no folder, so no
-/// folder can have shared it, and defaulting the other way would make "share a
-/// folder" quietly mean "share a folder and everything homeless".
-pub fn resolve_agent_readable(path: Option<&str>, rules: &[AgentReadableRule]) -> bool {
-    let Some(path) = path else {
-        return false;
-    };
-    rules
-        .iter()
-        .filter(|rule| rule_covers(rule.kind, &rule.folder_path, path))
-        // Longest key wins, and a file rule ties with a folder rule of the same
-        // length only when they are the same string, which the primary key
-        // forbids. So a note's own rule always beats the folder holding it.
-        .max_by_key(|rule| rule.folder_path.len())
-        .is_some_and(|rule| rule.agent_readable)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,203 +429,163 @@ mod tests {
         pool
     }
 
-    fn folder_key(key: &str) -> TrustKey {
-        TrustKey {
-            key: key.to_string(),
-            kind: RuleKind::Folder,
+    /// Shorthand for the cascade tests below, which were written against the
+    /// boolean sharing flag: `true` is shared, `false` is private.
+    async fn set_agent_readable(
+        pool: &DbPool,
+        account_id: &str,
+        key: &str,
+        readable: Option<bool>,
+        kind: RuleKind,
+        now: &str,
+    ) -> Result<(), DbError> {
+        let access = readable.map(|r| if r { Access::Shared } else { Access::Private });
+        set_access(pool, account_id, key, access, kind, now).await
+    }
+
+    async fn list_agent_readable_rules(
+        pool: &DbPool,
+        account_id: &str,
+    ) -> Result<Vec<AccessRule>, DbError> {
+        list_access_rules(pool, account_id).await
+    }
+
+    fn resolve_agent_readable(path: Option<&str>, rules: &[AccessRule]) -> bool {
+        resolve_access(path, rules).may_read()
+    }
+
+    /* ───────────────── the shared resolution cases ───────────────── */
+
+    #[derive(Deserialize)]
+    struct Case {
+        name: String,
+        rules: Vec<CaseRule>,
+        path: Option<String>,
+        expect: Access,
+    }
+
+    #[derive(Deserialize)]
+    struct CaseRule {
+        key: String,
+        kind: RuleKind,
+        access: Access,
+    }
+
+    #[derive(Deserialize)]
+    struct Cases {
+        cases: Vec<Case>,
+    }
+
+    /// The same file drives the web mirror's tests, so the two resolvers
+    /// cannot disagree about what an agent may see.
+    #[test]
+    fn resolution_matches_the_shared_cases() {
+        let raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/access-resolution-cases.json"
+        ));
+        let cases: Cases = serde_json::from_str(raw).expect("fixture parses");
+        assert!(!cases.cases.is_empty());
+        for case in cases.cases {
+            let rules: Vec<AccessRule> = case
+                .rules
+                .into_iter()
+                .map(|r| AccessRule {
+                    folder_path: r.key,
+                    access: r.access,
+                    kind: r.kind,
+                })
+                .collect();
+            assert_eq!(
+                resolve_access(case.path.as_deref(), &rules),
+                case.expect,
+                "{}",
+                case.name
+            );
         }
     }
 
-    fn file_key(key: &str) -> TrustKey {
-        TrustKey {
-            key: key.to_string(),
-            kind: RuleKind::File,
-        }
-    }
-
     #[test]
-    fn prefix_match_semantics() {
-        let trusted = vec![folder_key("captures"), folder_key("work/notes")];
-        assert!(path_is_trusted("captures", &trusted));
-        assert!(path_is_trusted("captures/2026-06/x", &trusted));
-        assert!(path_is_trusted("work/notes/deep/here", &trusted));
-        // Sibling that merely shares a prefix string is NOT trusted.
-        assert!(!path_is_trusted("captures-archive/x", &trusted));
-        assert!(!path_is_trusted("work", &trusted));
-        assert!(!path_is_trusted("other/x", &trusted));
+    fn levels_are_ordered_and_grant_upwards() {
+        assert!(!Access::Private.may_read());
+        assert!(Access::Shared.may_read() && !Access::Shared.trusted());
+        assert!(Access::Trusted.may_read() && Access::Trusted.trusted());
+        assert_eq!(Access::from("nonsense".to_string()), Access::Private);
     }
 
-    /// A trusted file trusts one note. Anything filed beneath that path is a
-    /// different note the user never named, and must not inherit the bypass.
-    #[test]
-    fn a_trusted_file_reaches_exactly_itself() {
-        let trusted = vec![file_key("work/report")];
-        assert!(path_is_trusted("work/report", &trusted));
-        assert!(!path_is_trusted("work/report/appendix", &trusted));
-        assert!(!path_is_trusted("work", &trusted));
-        assert!(!path_is_trusted("work/report-draft", &trusted));
-    }
+    /* ───────────────── storage ───────────────── */
 
-    fn rule(folder: &str, readable: bool) -> AgentReadableRule {
-        AgentReadableRule {
-            folder_path: folder.to_string(),
-            agent_readable: readable,
-            kind: RuleKind::Folder,
-        }
-    }
-
-    fn file_rule(path: &str, readable: bool) -> AgentReadableRule {
-        AgentReadableRule {
-            folder_path: path.to_string(),
-            agent_readable: readable,
-            kind: RuleKind::File,
-        }
-    }
-
-    /// The default the whole opt-in model rests on. A vault that has never been
-    /// configured shares nothing, so forgetting to set anything cannot disclose.
-    #[test]
-    fn nothing_is_readable_without_a_rule() {
-        assert!(!resolve_agent_readable(Some("work/notes/x"), &[]));
-        assert!(!resolve_agent_readable(
-            Some("private/x"),
-            &[rule("work", true)]
-        ));
-    }
-
-    #[test]
-    fn a_shared_folder_covers_its_descendants() {
-        let rules = [rule("work", true)];
-        assert!(resolve_agent_readable(Some("work"), &rules));
-        assert!(resolve_agent_readable(Some("work/notes"), &rules));
-        assert!(resolve_agent_readable(Some("work/notes/deep/x"), &rules));
-    }
-
-    /// The case the tri-state exists for: one sensitive child must not force
-    /// unsharing the parent.
-    #[test]
-    fn a_withheld_child_overrides_a_shared_parent() {
-        let rules = [rule("work", true), rule("work/salaries", false)];
-        assert!(resolve_agent_readable(Some("work/notes/x"), &rules));
-        assert!(!resolve_agent_readable(Some("work/salaries"), &rules));
-        assert!(!resolve_agent_readable(
-            Some("work/salaries/2026/x"),
-            &rules
-        ));
-    }
-
-    /// And the same rule in the other direction, which a one-directional model
-    /// like trust could not express at all.
-    #[test]
-    fn a_shared_grandchild_overrides_a_withheld_parent() {
-        let rules = [
-            rule("work", true),
-            rule("work/salaries", false),
-            rule("work/salaries/public-bands", true),
-        ];
-        assert!(!resolve_agent_readable(Some("work/salaries/x"), &rules));
-        assert!(resolve_agent_readable(
-            Some("work/salaries/public-bands/x"),
-            &rules
-        ));
-    }
-
-    /// Nearest-ancestor-wins must not degrade into first-match-wins, so the
-    /// answer cannot depend on the order rows come back from the database.
-    #[test]
-    fn resolution_does_not_depend_on_rule_order() {
-        let near_first = [rule("work/salaries", false), rule("work", true)];
-        let far_first = [rule("work", true), rule("work/salaries", false)];
-        assert_eq!(
-            resolve_agent_readable(Some("work/salaries/x"), &near_first),
-            resolve_agent_readable(Some("work/salaries/x"), &far_first)
-        );
-        assert!(!resolve_agent_readable(
-            Some("work/salaries/x"),
-            &near_first
-        ));
-    }
-
-    /// A sibling that merely starts with the same characters is a different
-    /// folder. Getting this wrong would share `work-private` along with `work`.
-    #[test]
-    fn a_prefix_sibling_is_not_inside_the_shared_folder() {
-        let rules = [rule("work", true)];
-        assert!(!resolve_agent_readable(Some("work-private/x"), &rules));
-        assert!(!resolve_agent_readable(Some("workshop"), &rules));
-    }
-
-    /// An unfiled note sits in no folder, so no folder can have shared it.
-    #[test]
-    fn an_unfiled_note_is_never_readable() {
-        assert!(!resolve_agent_readable(None, &[rule("work", true)]));
-    }
-
-    #[test]
-    fn a_withheld_rule_with_no_shared_ancestor_is_still_unreadable() {
-        assert!(!resolve_agent_readable(
-            Some("work/x"),
-            &[rule("work", false)]
-        ));
-    }
-
-    /// The two flags share a row and must not overwrite each other: sharing a
-    /// folder must not silently trust it, and trusting one must not silently
-    /// share it.
     #[tokio::test]
-    async fn the_two_flags_are_independent_on_one_row() {
-        let pool = pool_with_account("ACRN-IND").await;
-        let t = "2026-09-03T00:00:00Z";
+    async fn setting_a_level_replaces_the_last_one_and_none_clears_it() {
+        let pool = pool_with_account("ACRN-SET").await;
+        let t = "2026-10-09T00:00:00Z";
 
-        upsert(&pool, "ACRN-IND", "work", true, RuleKind::Folder, t)
-            .await
-            .unwrap();
-        set_agent_readable(&pool, "ACRN-IND", "work", Some(true), RuleKind::Folder, t)
-            .await
-            .unwrap();
-
-        let rows = list_for_account(&pool, "ACRN-IND").await.unwrap();
-        assert_eq!(rows.len(), 1, "one folder, one row");
-        assert!(rows[0].auto_accept, "sharing must not clear trust");
-        assert_eq!(rows[0].agent_readable, Some(true));
-
-        // Writing trust again must not disturb the sharing opinion.
-        upsert(&pool, "ACRN-IND", "work", false, RuleKind::Folder, t)
-            .await
-            .unwrap();
-        let rows = list_for_account(&pool, "ACRN-IND").await.unwrap();
-        assert!(!rows[0].auto_accept);
-        assert_eq!(
-            rows[0].agent_readable,
-            Some(true),
-            "clearing trust must not unshare the folder"
-        );
-    }
-
-    /// Clearing an opinion is not the same as withholding: the folder goes back
-    /// to inheriting, rather than being pinned closed.
-    #[tokio::test]
-    async fn clearing_an_opinion_falls_back_to_the_ancestor() {
-        let pool = pool_with_account("ACRN-CLR").await;
-        let t = "2026-09-03T00:00:00Z";
-
-        set_agent_readable(&pool, "ACRN-CLR", "work", Some(true), RuleKind::Folder, t)
-            .await
-            .unwrap();
-        set_agent_readable(
+        set_access(
             &pool,
-            "ACRN-CLR",
-            "work/salaries",
-            Some(false),
+            "ACRN-SET",
+            "work",
+            Some(Access::Trusted),
             RuleKind::Folder,
             t,
         )
         .await
         .unwrap();
-        let rules = list_agent_readable_rules(&pool, "ACRN-CLR").await.unwrap();
-        assert!(!resolve_agent_readable(Some("work/salaries/x"), &rules));
+        // Choosing shared on a trusted item keeps it shared: it must not drop
+        // the whole rule, which is what turning trust off used to do.
+        set_access(
+            &pool,
+            "ACRN-SET",
+            "work",
+            Some(Access::Shared),
+            RuleKind::Folder,
+            t,
+        )
+        .await
+        .unwrap();
+        let rows = list_for_account(&pool, "ACRN-SET").await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].access, Access::Shared);
 
-        set_agent_readable(
+        set_access(&pool, "ACRN-SET", "work", None, RuleKind::Folder, t)
+            .await
+            .unwrap();
+        assert!(list_for_account(&pool, "ACRN-SET")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn clearing_a_rule_falls_back_to_the_ancestor() {
+        let pool = pool_with_account("ACRN-CLR").await;
+        let t = "2026-09-03T00:00:00Z";
+        set_access(
+            &pool,
+            "ACRN-CLR",
+            "work",
+            Some(Access::Trusted),
+            RuleKind::Folder,
+            t,
+        )
+        .await
+        .unwrap();
+        set_access(
+            &pool,
+            "ACRN-CLR",
+            "work/salaries",
+            Some(Access::Private),
+            RuleKind::Folder,
+            t,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            access_at(&pool, "ACRN-CLR", Some("work/salaries/x"))
+                .await
+                .unwrap(),
+            Access::Private
+        );
+        set_access(
             &pool,
             "ACRN-CLR",
             "work/salaries",
@@ -668,12 +595,14 @@ mod tests {
         )
         .await
         .unwrap();
-        let rules = list_agent_readable_rules(&pool, "ACRN-CLR").await.unwrap();
-        assert_eq!(rules.len(), 1, "a cleared opinion is not a rule");
-        assert!(resolve_agent_readable(Some("work/salaries/x"), &rules));
+        assert_eq!(
+            access_at(&pool, "ACRN-CLR", Some("work/salaries/x"))
+                .await
+                .unwrap(),
+            Access::Trusted
+        );
     }
 
-    /// Sharing is per account, like everything else on this table.
     #[tokio::test]
     async fn rules_do_not_cross_accounts() {
         let pool = pool_with_account("ACRN-ONE").await;
@@ -684,116 +613,59 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-
-        set_agent_readable(
+        set_access(
             &pool,
             "ACRN-ONE",
             "work",
-            Some(true),
+            Some(Access::Trusted),
             RuleKind::Folder,
             "2026-09-03T00:00:00Z",
         )
         .await
         .unwrap();
-
-        let theirs = list_agent_readable_rules(&pool, "ACRN-TWO").await.unwrap();
-        assert!(theirs.is_empty());
-        assert!(!resolve_agent_readable(Some("work/x"), &theirs));
+        assert!(list_access_rules(&pool, "ACRN-TWO")
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            access_at(&pool, "ACRN-TWO", Some("work/x")).await.unwrap(),
+            Access::Private
+        );
     }
 
-    /* ───────────────── file rules ───────────────── */
-
-    /// The whole point of a file rule: it decides one note and leaves the rest
-    /// of the folder alone.
-    #[test]
-    fn a_file_rule_reaches_exactly_its_own_path() {
-        let rules = [file_rule("work/report", true)];
-        assert!(resolve_agent_readable(Some("work/report"), &rules));
-        assert!(!resolve_agent_readable(
-            Some("work/report/appendix"),
-            &rules
-        ));
-        assert!(!resolve_agent_readable(Some("work/other"), &rules));
-        assert!(!resolve_agent_readable(Some("work"), &rules));
-    }
-
-    /// Share one note out of a private folder, without sharing the folder.
-    #[test]
-    fn a_shared_file_beats_its_private_folder() {
-        let rules = [file_rule("private/one-note", true)];
-        assert!(resolve_agent_readable(Some("private/one-note"), &rules));
-        assert!(!resolve_agent_readable(Some("private/another"), &rules));
-    }
-
-    /// And the carve-out in the other direction: hold one note back without
-    /// unsharing everything around it.
-    #[test]
-    fn a_withheld_file_beats_its_shared_folder() {
-        let rules = [rule("work", true), file_rule("work/salary-review", false)];
-        assert!(resolve_agent_readable(Some("work/anything"), &rules));
-        assert!(!resolve_agent_readable(Some("work/salary-review"), &rules));
-    }
-
-    /// The tiebreak is longest-key, and a note's key is strictly longer than
-    /// the folder holding it, so order out of the database cannot decide this.
-    #[test]
-    fn a_file_rule_wins_regardless_of_row_order() {
-        let file_first = [file_rule("work/x", false), rule("work", true)];
-        let folder_first = [rule("work", true), file_rule("work/x", false)];
-        assert!(!resolve_agent_readable(Some("work/x"), &file_first));
-        assert!(!resolve_agent_readable(Some("work/x"), &folder_first));
-    }
-
-    /// Trust on a shared file is enough on its own: the file rule makes the
-    /// note readable, so auto-accept there describes something that can happen.
+    /// `kind` is written on insert and kept: a later write of the other kind
+    /// neither widens a file rule into a folder one nor changes its level.
     #[tokio::test]
-    async fn a_shared_and_trusted_file_auto_accepts_without_its_folder() {
-        let pool = pool_with_account("ACRN-FILE").await;
+    async fn kind_is_kept_across_rewrites() {
+        let pool = pool_with_account("ACRN-KIND").await;
         let t = "2026-09-16T00:00:00Z";
-
-        set_agent_readable(
+        set_access(
             &pool,
-            "ACRN-FILE",
-            "work/report",
-            Some(true),
+            "ACRN-KIND",
+            "work/x",
+            Some(Access::Shared),
             RuleKind::File,
             t,
         )
         .await
         .unwrap();
-        upsert(&pool, "ACRN-FILE", "work/report", true, RuleKind::File, t)
-            .await
-            .unwrap();
-
-        assert!(is_path_trusted(&pool, "ACRN-FILE", Some("work/report"))
-            .await
-            .unwrap());
-        assert!(
-            !is_path_trusted(&pool, "ACRN-FILE", Some("work/other"))
-                .await
-                .unwrap(),
-            "a trusted note must not trust its neighbours"
-        );
-    }
-
-    /// `kind` survives the round trip, because the settings list and the agent
-    /// summary both classify rows by it rather than guessing.
-    #[tokio::test]
-    async fn kind_round_trips_and_defaults_to_folder() {
-        let pool = pool_with_account("ACRN-KIND").await;
-        let t = "2026-09-16T00:00:00Z";
-
-        upsert(&pool, "ACRN-KIND", "work", false, RuleKind::Folder, t)
-            .await
-            .unwrap();
-        set_agent_readable(&pool, "ACRN-KIND", "work/x", Some(true), RuleKind::File, t)
-            .await
-            .unwrap();
-
+        set_access(
+            &pool,
+            "ACRN-KIND",
+            "work/x",
+            Some(Access::Trusted),
+            RuleKind::Folder,
+            t,
+        )
+        .await
+        .unwrap();
         let rows = list_for_account(&pool, "ACRN-KIND").await.unwrap();
-        let by_key = |k: &str| rows.iter().find(|r| r.folder_path == k).unwrap().kind;
-        assert_eq!(by_key("work"), RuleKind::Folder);
-        assert_eq!(by_key("work/x"), RuleKind::File);
+        assert_eq!(rows[0].kind, RuleKind::File);
+        assert_eq!(
+            rows[0].access,
+            Access::Shared,
+            "a write of the other kind does not touch this rule"
+        );
     }
 
     /* ───────────────── cascades ───────────────── */
@@ -849,9 +721,9 @@ mod tests {
         assert_eq!(rows.len(), 1, "the source row does not survive the move");
         assert_eq!(rows[0].folder_path, "b");
         assert_eq!(
-            rows[0].agent_readable,
-            Some(false),
-            "the destination kept its own opinion"
+            rows[0].access,
+            Access::Private,
+            "the destination kept its own level"
         );
     }
 
@@ -948,72 +820,5 @@ mod tests {
         let rows = list_for_account(&pool, "ACRN-SUB").await.unwrap();
         assert_eq!(rows.len(), 1, "and nothing was lost");
         assert_eq!(rows[0].folder_path, "work");
-    }
-
-    #[tokio::test]
-    async fn upsert_list_delete_roundtrip() {
-        let pool = pool_with_account("ACRN-FS").await;
-
-        upsert(
-            &pool,
-            "ACRN-FS",
-            "captures",
-            true,
-            RuleKind::Folder,
-            "2026-06-13T00:00:00Z",
-        )
-        .await
-        .unwrap();
-        // Upsert again flips the flag.
-        upsert(
-            &pool,
-            "ACRN-FS",
-            "captures",
-            false,
-            RuleKind::Folder,
-            "2026-06-13T00:01:00Z",
-        )
-        .await
-        .unwrap();
-        let rows = list_for_account(&pool, "ACRN-FS").await.unwrap();
-        assert_eq!(rows.len(), 1);
-        assert!(!rows[0].auto_accept);
-
-        upsert(
-            &pool,
-            "ACRN-FS",
-            "captures",
-            true,
-            RuleKind::Folder,
-            "2026-06-13T00:02:00Z",
-        )
-        .await
-        .unwrap();
-        assert!(
-            !is_path_trusted(&pool, "ACRN-FS", Some("captures/x"))
-                .await
-                .unwrap(),
-            "trust without sharing does not auto-accept"
-        );
-        set_agent_readable(
-            &pool,
-            "ACRN-FS",
-            "captures",
-            Some(true),
-            RuleKind::Folder,
-            "2026-06-13T00:02:00Z",
-        )
-        .await
-        .unwrap();
-        assert!(is_path_trusted(&pool, "ACRN-FS", Some("captures/x"))
-            .await
-            .unwrap());
-        assert!(!is_path_trusted(&pool, "ACRN-FS", Some("elsewhere/x"))
-            .await
-            .unwrap());
-        assert!(!is_path_trusted(&pool, "ACRN-FS", None).await.unwrap());
-
-        assert!(delete(&pool, "ACRN-FS", "captures").await.unwrap());
-        assert!(list_for_account(&pool, "ACRN-FS").await.unwrap().is_empty());
     }
 }

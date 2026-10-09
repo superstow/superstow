@@ -59,6 +59,22 @@ function rowButton(label: string): HTMLButtonElement {
   return screen.getByText(label).closest("button") as HTMLButtonElement;
 }
 
+/** Open a row's Agent access level menu: the row menu, then its one entry. */
+async function openAccessMenu(rowText: string) {
+  fireEvent.contextMenu(screen.getByText(rowText), { clientX: 50, clientY: 50 });
+  await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
+  fireEvent.click(screen.getByRole("menuitem", { name: /^Agent access/ }));
+  await waitFor(() =>
+    expect(screen.getByRole("menuitemradio", { name: "Trusted" })).toBeInTheDocument(),
+  );
+}
+
+/** Choose a level for a row through the explorer's menus. */
+async function chooseLevel(rowText: string, level: RegExp) {
+  await openAccessMenu(rowText);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: level }));
+}
+
 describe("Sidebar", () => {
   it("renders the real folder tree (folders-first, the only spatial view)", async () => {
     renderAt("/welcome", () => <Sidebar />);
@@ -287,86 +303,70 @@ describe("Sidebar", () => {
     );
   });
 
-  it("'Trust this folder' from the folder menu persists via the settings API", async () => {
-    // Trust has a prerequisite now: an agent that cannot read a folder cannot
-    // propose into it, so auto-accept there could never fire.
-    await transport.folders.settings.setAgentReadable("decisions", true);
+  it("Agent access → Trusted persists in one step, and the row is marked", async () => {
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
       timeout: 3000,
     });
 
-    fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Trust this folder" }));
+    await chooseLevel("decisions", /^Trusted$/);
 
     await waitFor(async () =>
       expect(await transport.folders.settings.list()).toEqual([
-        { folder_path: "decisions", auto_accept: true, agent_readable: true, kind: "folder" },
+        { folder_path: "decisions", access: "trusted", kind: "folder" },
       ]),
     );
-
-    // Re-opening the menu now offers Untrust.
-    fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
-    await waitFor(() =>
-      expect(screen.getByRole("menuitem", { name: "Untrust folder" })).toBeInTheDocument(),
-    );
-  });
-
-  it("refuses to offer Trust on a folder agents cannot read", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-
-    fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-
-    // Disabled rather than absent: the action still needs to be findable, so a
-    // user can see that trust exists and why it is not available yet.
-    expect(screen.getByRole("menuitem", { name: "Trust this folder" })).toBeDisabled();
-  });
-
-  it("'Share with agents' persists, and the row is then marked", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-
-    fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Share with agents" }));
-
-    await waitFor(async () =>
-      expect(await transport.folders.settings.list()).toEqual([
-        { folder_path: "decisions", auto_accept: false, agent_readable: true, kind: "folder" },
-      ]),
-    );
-
-    // Visible in the tree, so the state is something the user can see rather
+    // Visible in the tree, so the level is something the user can see rather
     // than remember.
-    await waitFor(() =>
-      expect(screen.getByRole("img", { name: "Shared with agents" })).toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.getByRole("img", { name: /^Trusted:/ })).toBeInTheDocument());
   });
 
-  it("stops sharing a folder that no ancestor shares by clearing its opinion", async () => {
-    await transport.folders.settings.setAgentReadable("decisions", true);
+  it("the level menu says what applies when the row has no rule of its own", async () => {
+    await transport.folders.settings.set("decisions", "shared");
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    await openAccessMenu("mock-layer");
+    const current = screen.getByRole("menuitemradio", { name: "Inherited: shared" });
+    expect(current).toBeDisabled();
+    expect(current).toHaveAttribute("aria-checked", "true");
+    // Every level is offered, each with its one-line description.
+    for (const name of ["Private", "Shared", "Trusted"]) {
+      const item = screen.getByRole("menuitemradio", { name });
+      expect(item).toHaveAccessibleDescription(/./);
+      expect(item).toHaveAttribute("aria-checked", "false");
+    }
+  });
+
+  it("stepping a trusted folder down to Shared keeps it shared", async () => {
+    // The old trust toggle deleted the whole rule, so "untrust" made a shared
+    // folder private.
+    await transport.folders.settings.set("decisions", "trusted");
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
       timeout: 3000,
     });
 
-    fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Stop sharing with agents" }));
+    await chooseLevel("decisions", /^Shared$/);
 
-    // Cleared, not withheld: nothing above it shares the folder, so a withhold
-    // rule would sit there doing nothing.
-    await waitFor(async () => {
-      const listed = await transport.folders.settings.list();
-      expect(listed[0]?.agent_readable).toBeNull();
+    await waitFor(async () =>
+      expect(await transport.folders.settings.list()).toEqual([
+        { folder_path: "decisions", access: "shared", kind: "folder" },
+      ]),
+    );
+  });
+
+  it("Inherit drops the row's own rule", async () => {
+    await transport.folders.settings.set("decisions", "shared");
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+      timeout: 3000,
     });
+
+    await chooseLevel("decisions", /^Inherit/);
+
+    await waitFor(async () => expect(await transport.folders.settings.list()).toEqual([]));
   });
 
   it("right-clicking a note offers create items that create as a sibling", async () => {
@@ -683,97 +683,57 @@ describe("Sidebar — folder expansion default + persistence", () => {
  * cases a user actually hits are the two directions: getting one note out of a
  * private folder, and holding one note back inside a shared one.
  */
-describe("Sidebar per-note sharing", () => {
-  it("shares one note without sharing its folder, and marks the row", async () => {
+describe("Sidebar per-note access", () => {
+  it("shares one note without sharing its folder, and marks only that row", async () => {
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
       timeout: 3000,
     });
 
-    fireEvent.contextMenu(screen.getByText("mock-layer"), { clientX: 50, clientY: 50 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Share this note with agents" }));
+    await chooseLevel("mock-layer", /^Shared$/);
 
     await waitFor(async () =>
       expect(await transport.folders.settings.list()).toEqual([
-        {
-          folder_path: "decisions/mock-layer",
-          auto_accept: false,
-          agent_readable: true,
-          // A file rule, so it reaches this note and nothing else.
-          kind: "file",
-        },
+        // A file rule, so it reaches this note and nothing else.
+        { folder_path: "decisions/mock-layer", access: "shared", kind: "file" },
       ]),
     );
-
-    await waitFor(() =>
-      expect(screen.getByRole("img", { name: "Shared with agents" })).toBeInTheDocument(),
-    );
-    // The folder it sits in is untouched: sharing one note is not sharing a
-    // folder, which is the entire point of the feature.
-    expect(screen.getAllByRole("img", { name: "Shared with agents" })).toHaveLength(1);
+    await waitFor(() => expect(screen.getAllByRole("img", { name: /^Shared:/ })).toHaveLength(1));
   });
 
-  it("withholds rather than clears when unsharing a note inside a shared folder", async () => {
-    await transport.folders.settings.setAgentReadable("decisions", true);
+  it("holds one note back inside a shared folder, and the exception is visible", async () => {
+    await transport.folders.settings.set("decisions", "shared");
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
       timeout: 3000,
     });
 
-    fireEvent.contextMenu(screen.getByText("mock-layer"), { clientX: 50, clientY: 50 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    // The note is readable through its folder, so the menu offers to stop.
-    fireEvent.click(screen.getByRole("menuitem", { name: "Stop sharing this note" }));
-
-    // Withheld, not cleared. Clearing would leave it readable through the
-    // folder and the control would appear to have done nothing.
-    await waitFor(async () => {
-      const listed = await transport.folders.settings.list();
-      const own = listed.find((s) => s.folder_path === "decisions/mock-layer");
-      expect(own?.agent_readable).toBe(false);
-      expect(own?.kind).toBe("file");
-    });
-    await waitFor(() =>
-      expect(screen.getByRole("img", { name: "Held back from agents" })).toBeInTheDocument(),
-    );
-  });
-
-  it("refuses to offer Trust on a note agents cannot read", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-
-    fireEvent.contextMenu(screen.getByText("mock-layer"), { clientX: 50, clientY: 50 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    expect(screen.getByRole("menuitem", { name: "Trust this note" })).toBeDisabled();
-  });
-
-  it("trusts a shared note and marks the row with the trust badge too", async () => {
-    await transport.folders.settings.setAgentReadable("decisions/mock-layer", true, "file");
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-
-    fireEvent.contextMenu(screen.getByText("mock-layer"), { clientX: 50, clientY: 50 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Trust this note" }));
+    await chooseLevel("mock-layer", /^Private$/);
 
     await waitFor(async () => {
-      const listed = await transport.folders.settings.list();
-      expect(listed[0]?.auto_accept).toBe(true);
-      expect(listed[0]?.kind).toBe("file");
+      const own = (await transport.folders.settings.list()).find(
+        (s) => s.folder_path === "decisions/mock-layer",
+      );
+      expect(own).toEqual({ folder_path: "decisions/mock-layer", access: "private", kind: "file" });
+    });
+    // Private is normally unmarked, but an exception inside a shared parent
+    // always shows.
+    await waitFor(() => expect(screen.getByRole("img", { name: /^Private:/ })).toBeInTheDocument());
+  });
+
+  it("trusts a single note", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
     });
 
-    // Both badges, because sharing and trust are independent decisions and a
-    // row that is both has to say so.
-    await waitFor(() =>
-      expect(
-        screen.getByRole("img", { name: "Trusted: agent edits here skip review" }),
-      ).toBeInTheDocument(),
+    await chooseLevel("mock-layer", /^Trusted$/);
+
+    await waitFor(async () =>
+      expect(await transport.folders.settings.list()).toEqual([
+        { folder_path: "decisions/mock-layer", access: "trusted", kind: "file" },
+      ]),
     );
-    expect(screen.getByRole("img", { name: "Shared with agents" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("img", { name: /^Trusted:/ })).toBeInTheDocument());
   });
 });

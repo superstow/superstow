@@ -12,6 +12,7 @@ import { type ClientIdStore, clientIdStore } from "@/lib/client-id/store";
 import { type SessionStore, sessionStore } from "@/lib/session/store";
 import { type ApiError, ApiErrorResponse } from "./errors";
 import type {
+  Access,
   Account,
   AuthLoginParamsResponse,
   AuthLoginRequest,
@@ -22,6 +23,7 @@ import type {
   ChangePassphraseResponse,
   CreateKeyWrapRequest,
   Folder,
+  FolderAccessRequest,
   FolderDirMoveRequest,
   FolderSetting,
   KeyWrap,
@@ -166,34 +168,17 @@ export function createApiClient(config: ApiClientConfig) {
     folders: {
       settings: {
         list: () => request<ReadonlyArray<FolderSetting>>("GET", "/folders/settings"),
-        // Upsert carries the folder_path in the body; the server keys on it.
-        upsert: (folderPath: string, autoAccept: boolean, kind: RuleKind = "folder") =>
-          request<FolderSetting>("PUT", "/folders/settings", {
-            folder_path: folderPath,
-            auto_accept: autoAccept,
-            kind,
-          }),
         /**
-         * Share a folder with agents, withhold it, or clear the opinion.
-         *
-         * Its own endpoint rather than a field on `upsert`. The two settings are
-         * independent, and folding them together would mean every trust change
-         * had to restate the sharing decision, with a stale client silently
-         * reverting the other one.
-         *
-         * `null` clears rather than withholds: a cleared folder inherits again,
-         * a withheld one stays closed inside a shared parent.
+         * Set the level on a folder or a note. `null` clears rather than makes
+         * private: a cleared target inherits again, a private one stays closed
+         * inside a shared or trusted parent.
          */
-        setAgentReadable: (
-          folderPath: string,
-          agentReadable: boolean | null,
-          kind: RuleKind = "folder",
-        ) =>
-          request<FolderSetting>("PUT", "/folders/settings/sharing", {
+        set: (folderPath: string, access: Access | null, kind: RuleKind = "folder") =>
+          request<FolderSetting | null>("PUT", "/folders/settings", {
             folder_path: folderPath,
-            agent_readable: agentReadable,
+            access,
             kind,
-          }),
+          } satisfies FolderAccessRequest),
         // The path rides in the URL; encode each segment but keep the slashes so
         // it matches the server's wildcard route (`/folders/settings/*path`).
         delete: (folderPath: string) => {

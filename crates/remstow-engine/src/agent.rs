@@ -22,7 +22,7 @@
 //! agent something true to report: *I am not permitted to read that*, instead
 //! of *your vault has nothing on that subject*.
 
-use remstow_db::folder_settings::{self, AgentReadableRule, RuleKind};
+use remstow_db::folder_settings::{self, Access, AccessRule, RuleKind};
 use remstow_db::notes::NoteRow;
 use remstow_db::snapshots::SnapshotRow;
 
@@ -107,18 +107,20 @@ impl<'a> AgentView<'a> {
         self.engine
     }
 
-    async fn rules(&self) -> EngineResult<Vec<AgentReadableRule>> {
-        Ok(folder_settings::list_agent_readable_rules(&self.engine.db, self.account_id).await?)
+    async fn rules(&self) -> EngineResult<Vec<AccessRule>> {
+        Ok(folder_settings::list_access_rules(&self.engine.db, self.account_id).await?)
+    }
+
+    /// Whether the rules let an agent read a note at `path`.
+    fn readable(path: Option<&str>, rules: &[AccessRule]) -> bool {
+        folder_settings::resolve_access(path, rules).may_read()
     }
 
     /// Whether an agent may read notes at `path`. Exposed because the write
     /// side needs it too: proposing into a folder an agent cannot see would
     /// create a note it could never read back.
     pub async fn may_read_path(&self, path: Option<&str>) -> EngineResult<bool> {
-        Ok(folder_settings::resolve_agent_readable(
-            path,
-            &self.rules().await?,
-        ))
+        Ok(Self::readable(path, &self.rules().await?))
     }
 
     /// What this agent may see, in the terms it should report to the user.
@@ -127,14 +129,17 @@ impl<'a> AgentView<'a> {
         let shared = |want: RuleKind| {
             let mut keys: Vec<String> = rules
                 .iter()
-                .filter(|rule| rule.agent_readable && rule.kind == want)
+                .filter(|rule| rule.access.may_read() && rule.kind == want)
                 .map(|rule| rule.folder_path.clone())
                 .collect();
             keys.sort();
             keys
         };
         Ok(SharingSummary {
-            excluded_folders: rules.iter().filter(|rule| !rule.agent_readable).count(),
+            excluded_folders: rules
+                .iter()
+                .filter(|rule| rule.access == Access::Private)
+                .count(),
             readable_folders: shared(RuleKind::Folder),
             readable_files: shared(RuleKind::File),
         })
@@ -142,11 +147,11 @@ impl<'a> AgentView<'a> {
 
     /// Narrow rows to what the agent may read, keeping the count of what was
     /// removed.
-    fn scope_rows(&self, rows: Vec<NoteRow>, rules: &[AgentReadableRule]) -> ScopedNotes {
+    fn scope_rows(&self, rows: Vec<NoteRow>, rules: &[AccessRule]) -> ScopedNotes {
         let before = rows.len();
         let readable: Vec<NoteRow> = rows
             .into_iter()
-            .filter(|row| folder_settings::resolve_agent_readable(row.path.as_deref(), rules))
+            .filter(|row| Self::readable(row.path.as_deref(), rules))
             .collect();
         ScopedNotes {
             withheld: before - readable.len(),
@@ -248,7 +253,7 @@ impl<'a> AgentView<'a> {
             .await?;
         Ok(related
             .into_iter()
-            .filter(|r| folder_settings::resolve_agent_readable(r.note.path.as_deref(), &rules))
+            .filter(|r| Self::readable(r.note.path.as_deref(), &rules))
             .collect())
     }
 }
@@ -315,21 +320,21 @@ mod tests {
             .unwrap();
         }
 
-        folder_settings::set_agent_readable(
+        folder_settings::set_access(
             &engine.db,
             ACCOUNT,
             "work",
-            Some(true),
+            Some(folder_settings::Access::Shared),
             RuleKind::Folder,
             NOW,
         )
         .await
         .unwrap();
-        folder_settings::set_agent_readable(
+        folder_settings::set_access(
             &engine.db,
             ACCOUNT,
             "work/salaries",
-            Some(false),
+            Some(folder_settings::Access::Private),
             RuleKind::Folder,
             NOW,
         )
@@ -508,11 +513,11 @@ mod tests {
         let agent = engine.as_agent(ACCOUNT);
         assert_eq!(agent.list_notes(false).await.unwrap().rows.len(), 2);
 
-        folder_settings::set_agent_readable(
+        folder_settings::set_access(
             &engine.db,
             ACCOUNT,
             "work",
-            Some(false),
+            Some(folder_settings::Access::Private),
             RuleKind::Folder,
             NOW,
         )

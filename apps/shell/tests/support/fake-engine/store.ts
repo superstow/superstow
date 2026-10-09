@@ -61,8 +61,7 @@ export type FakeProposal = {
 
 export type FakeFolderSetting = {
   folder_path: string;
-  auto_accept: boolean;
-  agent_readable: boolean | null;
+  access: "private" | "shared" | "trusted";
   /** A folder rule reaches its subtree; a file rule reaches one note path. */
   kind: "folder" | "file";
 };

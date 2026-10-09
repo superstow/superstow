@@ -149,13 +149,20 @@ impl Engine {
 
     /// Decide whether an agent proposal may bypass the review queue.
     ///
-    /// Two independent gates, both of which must hold: the destination folder
-    /// is **trusted**, and the pairing is **under its rolling-hour budget**.
-    /// Either failure falls the proposal back to the normal pending queue.
+    /// Two independent gates, both of which must hold: the destination resolves
+    /// to **trusted** (the nearest folder or note rule says so), and the pairing
+    /// is **under its rolling-hour budget**. Either failure falls the proposal
+    /// back to the normal pending queue.
     ///
-    /// `path` is the destination the trust decision anchors to (the target
-    /// note's path for an edit, the proposed path for a new note). `None` means
-    /// unfiled, which is never trusted.
+    /// The other two guardrails on a trusted write -- deletes and stale edits
+    /// always go to review -- have nothing to act on here yet: agents cannot
+    /// propose a delete, and a proposal's base is the note's head at the moment
+    /// it is made. They belong with the bridge, which writes from a copy that
+    /// can fall behind.
+    ///
+    /// `path` is the destination the decision anchors to (the target note's
+    /// path for an edit, the proposed path for a new note). `None` means
+    /// unfiled, which is private and so never trusted.
     ///
     /// Preserved from the MCP adapter verbatim: the trust check runs
     /// unconditionally, the budget queries run **only** when the folder is
@@ -173,7 +180,9 @@ impl Engine {
         pairing_id: &str,
         path: Option<&str>,
     ) -> EngineResult<bool> {
-        let folder_trusted = folder_settings::is_path_trusted(&self.db, account_id, path).await?;
+        let folder_trusted = folder_settings::access_at(&self.db, account_id, path)
+            .await?
+            .trusted();
 
         let under_budget = if folder_trusted {
             // `expect`, not `unwrap_or_default`: an empty `since` would make
@@ -234,7 +243,7 @@ mod tests {
         ad_for_snapshot, decrypt_envelope, encrypt_envelope, new_note_id, new_proposal_id,
         new_snapshot_id,
     };
-    use remstow_db::folder_settings::RuleKind;
+    use remstow_db::folder_settings::{Access, RuleKind};
     use remstow_db::{
         accounts::{self, AccountRow},
         pairings::{self, PairingRow},
@@ -441,14 +450,13 @@ mod tests {
             .await
             .unwrap());
         // Unfiled is never trusted, even with trusted folders configured.
-        // Shared first: trusting a folder no agent can see is refused, since
-        // auto-accept applies to proposals and none can arrive.
         engine
-            .set_folder_agent_readable(&account, "captures", Some(true), RuleKind::Folder)
-            .await
-            .unwrap();
-        engine
-            .upsert_folder_setting(&account, "captures", true, RuleKind::Folder)
+            .set_access(
+                &account,
+                "captures",
+                RuleKind::Folder,
+                Some(Access::Trusted),
+            )
             .await
             .unwrap();
         assert!(!engine
@@ -466,14 +474,13 @@ mod tests {
     async fn the_per_pairing_cap_bounds_the_rolling_hour() {
         // Cap of 1: the first auto-accept is allowed, the second is not.
         let (engine, account, pairing) = decision_fixture(Some(1)).await;
-        // Shared first: trusting a folder no agent can see is refused, since
-        // auto-accept applies to proposals and none can arrive.
         engine
-            .set_folder_agent_readable(&account, "captures", Some(true), RuleKind::Folder)
-            .await
-            .unwrap();
-        engine
-            .upsert_folder_setting(&account, "captures", true, RuleKind::Folder)
+            .set_access(
+                &account,
+                "captures",
+                RuleKind::Folder,
+                Some(Access::Trusted),
+            )
             .await
             .unwrap();
         assert!(engine
@@ -523,14 +530,13 @@ mod tests {
         // A negative stored cap must fall back to the default, not block
         // everything (which a naive `used < cap` would do).
         let (engine, account, pairing) = decision_fixture(Some(-1)).await;
-        // Shared first: trusting a folder no agent can see is refused, since
-        // auto-accept applies to proposals and none can arrive.
         engine
-            .set_folder_agent_readable(&account, "captures", Some(true), RuleKind::Folder)
-            .await
-            .unwrap();
-        engine
-            .upsert_folder_setting(&account, "captures", true, RuleKind::Folder)
+            .set_access(
+                &account,
+                "captures",
+                RuleKind::Folder,
+                Some(Access::Trusted),
+            )
             .await
             .unwrap();
         assert!(engine
@@ -545,14 +551,13 @@ mod tests {
         // adapter never had (pairing not owned by this account). Treating that
         // as "no cap configured" would fall back to the default and fail OPEN.
         let (engine, account, _pairing) = decision_fixture(None).await;
-        // Shared first: trusting a folder no agent can see is refused, since
-        // auto-accept applies to proposals and none can arrive.
         engine
-            .set_folder_agent_readable(&account, "captures", Some(true), RuleKind::Folder)
-            .await
-            .unwrap();
-        engine
-            .upsert_folder_setting(&account, "captures", true, RuleKind::Folder)
+            .set_access(
+                &account,
+                "captures",
+                RuleKind::Folder,
+                Some(Access::Trusted),
+            )
             .await
             .unwrap();
         assert!(!engine
@@ -566,14 +571,13 @@ mod tests {
         // 0 is the strictest setting the UI allows and must block everything,
         // even with nothing yet auto-accepted in the window.
         let (engine, account, pairing) = decision_fixture(Some(0)).await;
-        // Shared first: trusting a folder no agent can see is refused, since
-        // auto-accept applies to proposals and none can arrive.
         engine
-            .set_folder_agent_readable(&account, "captures", Some(true), RuleKind::Folder)
-            .await
-            .unwrap();
-        engine
-            .upsert_folder_setting(&account, "captures", true, RuleKind::Folder)
+            .set_access(
+                &account,
+                "captures",
+                RuleKind::Folder,
+                Some(Access::Trusted),
+            )
             .await
             .unwrap();
         assert!(!engine
@@ -588,14 +592,13 @@ mod tests {
         // every other test stamps `resolved_at` at "now". An auto-accept from two
         // hours ago must have aged out of the window and stop counting.
         let (engine, account, pairing) = decision_fixture(Some(1)).await;
-        // Shared first: trusting a folder no agent can see is refused, since
-        // auto-accept applies to proposals and none can arrive.
         engine
-            .set_folder_agent_readable(&account, "captures", Some(true), RuleKind::Folder)
-            .await
-            .unwrap();
-        engine
-            .upsert_folder_setting(&account, "captures", true, RuleKind::Folder)
+            .set_access(
+                &account,
+                "captures",
+                RuleKind::Folder,
+                Some(Access::Trusted),
+            )
             .await
             .unwrap();
         let two_hours_ago = (OffsetDateTime::now_utc() - Duration::hours(2))

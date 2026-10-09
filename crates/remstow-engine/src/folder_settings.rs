@@ -1,14 +1,14 @@
-//! Sharing and trust rules — the auto-accept flag and the agent-readable
-//! opinion. Single-write, no events.
+//! Agent access rules: one level (private, shared, trusted) per folder or per
+//! note. Single-write, no events.
 //!
 //! A rule is keyed on a folder path or on a single note path, and `kind` says
 //! which. The two behave identically here; the only difference is how far the
 //! key reaches, which the db layer resolves.
 //!
-//! Reading the sharing rules to decide what an agent may see is not here: that
-//! is [`crate::agent::AgentView`], so the boundary has one home.
+//! Reading the rules to decide what an agent may see is not here: that is
+//! [`crate::agent::AgentView`], so the boundary has one home.
 
-use remstow_db::folder_settings::{self, RuleKind};
+use remstow_db::folder_settings::{self, Access, RuleKind};
 
 use crate::error::{EngineError, EngineResult};
 use crate::{now_iso, validation, Engine};
@@ -29,43 +29,44 @@ fn validate_rule_key(key: &str, kind: RuleKind) -> EngineResult<()> {
 }
 
 impl Engine {
-    /// Create or update the auto-accept setting on a folder or a single note.
+    /// Set the access level on a folder or a single note, or clear it.
     ///
-    /// Trusting something no agent can see is refused. Auto-accept means
-    /// "commit an agent's proposal here without review", and an agent that
-    /// cannot read the target cannot propose into it either, so the setting
-    /// would describe something that can never happen. Worse, it reads as a
-    /// grant: a user looking at a trusted row reasonably believes agents are
-    /// working in it.
-    ///
-    /// Turning trust *off* is always allowed. Un-sharing something that is no
-    /// longer readable also turns trust off: what agents cannot see cannot stay
-    /// on the trusted list.
-    pub async fn upsert_folder_setting(
+    /// `None` removes the rule so the item inherits from whatever covers it;
+    /// `Some(Access::Private)` holds it back even inside a shared or trusted
+    /// parent. Every level is one write: there is no second flag to fall out
+    /// of step, so no state exists in which something is trusted but unseen.
+    pub async fn set_access(
         &self,
         account_id: &str,
         key: &str,
-        auto_accept: bool,
         kind: RuleKind,
+        access: Option<Access>,
     ) -> EngineResult<()> {
         validate_rule_key(key, kind)?;
-        if auto_accept
-            && !folder_settings::resolve_agent_readable(
-                Some(key),
-                &folder_settings::list_agent_readable_rules(&self.db, account_id).await?,
-            )
-        {
-            let subject = match kind {
-                RuleKind::Folder => "folder",
-                RuleKind::File => "note",
-            };
-            return Err(EngineError::invalid_input(format!(
-                "share this {subject} with agents before trusting it: \
-                 auto-accept applies to proposals, and an agent cannot propose \
-                 into a {subject} it cannot see"
-            )));
+        // A note and a folder can share a path (`work.md` beside `work/`), but
+        // one row holds one rule per path. Writing the folder's level onto the
+        // note's row would quietly change the note -- trusting a note the user
+        // had made private -- so a clash is refused rather than resolved.
+        let existing = folder_settings::list_for_account(&self.db, account_id)
+            .await?
+            .into_iter()
+            .find(|row| row.folder_path == key);
+        // Clearing is kind-aware below, so only setting a level can clash.
+        if let (Some(row), Some(_)) = (existing, access) {
+            if row.kind != kind {
+                return Err(EngineError::conflict(
+                    format!(
+                        "{key} already has a rule for the {} of that name; change that one instead",
+                        match row.kind {
+                            RuleKind::Folder => "folder",
+                            RuleKind::File => "note",
+                        }
+                    ),
+                    serde_json::Value::Null,
+                ));
+            }
         }
-        folder_settings::upsert(&self.db, account_id, key, auto_accept, kind, &now_iso()).await?;
+        folder_settings::set_access(&self.db, account_id, key, access, kind, &now_iso()).await?;
         Ok(())
     }
 
@@ -79,67 +80,9 @@ impl Engine {
         Ok(folder_settings::delete(&self.db, account_id, folder_path).await?)
     }
 
-    /// Set, clear or invert a folder's agent-readable opinion.
-    ///
-    /// `None` clears the opinion so the folder inherits again; `Some(false)`
-    /// withholds it even inside a shared parent. Keeping those distinct is the
-    /// whole reason the column is a tri-state, so this signature does not
-    /// collapse them into a bool.
-    ///
-    /// Independent of `auto_accept` while the folder stays readable. Once it
-    /// is not, trust is cleared — unsharing takes precedence, including on
-    /// descendants that only inherited the share.
-    pub async fn set_folder_agent_readable(
-        &self,
-        account_id: &str,
-        key: &str,
-        agent_readable: Option<bool>,
-        kind: RuleKind,
-    ) -> EngineResult<()> {
-        validate_rule_key(key, kind)?;
-        folder_settings::set_agent_readable(
-            &self.db,
-            account_id,
-            key,
-            agent_readable,
-            kind,
-            &now_iso(),
-        )
-        .await?;
-        self.drop_trust_where_unreadable(account_id).await?;
-        Ok(())
-    }
-
-    /// Any leftover `auto_accept` on a folder agents cannot see is turned
-    /// off. Called after a sharing write so the trusted list cannot disagree
-    /// with what agents can actually reach.
-    async fn drop_trust_where_unreadable(&self, account_id: &str) -> EngineResult<()> {
-        let rules = folder_settings::list_agent_readable_rules(&self.db, account_id).await?;
-        let rows = folder_settings::list_for_account(&self.db, account_id).await?;
-        let now = now_iso();
-        for row in rows {
-            if !row.auto_accept {
-                continue;
-            }
-            if folder_settings::resolve_agent_readable(Some(&row.folder_path), &rules) {
-                continue;
-            }
-            folder_settings::upsert(
-                &self.db,
-                account_id,
-                &row.folder_path,
-                false,
-                row.kind,
-                &now,
-            )
-            .await?;
-        }
-        Ok(())
-    }
-
     /* ───────────────────────────── reads ───────────────────────────── */
 
-    /// Every folder setting for the account.
+    /// Every rule for the account.
     pub async fn list_folder_settings(
         &self,
         account_id: &str,
@@ -147,20 +90,15 @@ impl Engine {
         Ok(folder_settings::list_for_account(&self.db, account_id).await?)
     }
 
-    /// Whether `path` sits under a trusted (auto-accept) folder. `None` path =
-    /// unfiled, which is never trusted.
-    pub async fn is_path_trusted(
-        &self,
-        account_id: &str,
-        path: Option<&str>,
-    ) -> EngineResult<bool> {
-        Ok(folder_settings::is_path_trusted(&self.db, account_id, path).await?)
+    /// The access level at `path`. `None` path = unfiled, which is private.
+    pub async fn access_at(&self, account_id: &str, path: Option<&str>) -> EngineResult<Access> {
+        Ok(folder_settings::access_at(&self.db, account_id, path).await?)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use remstow_db::folder_settings::RuleKind;
+    use remstow_db::folder_settings::{Access, RuleKind};
     use remstow_db::{
         accounts::{self, AccountRow},
         notes::{self, NoteRow},
@@ -168,7 +106,6 @@ mod tests {
         AccountStatus,
     };
 
-    use crate::error::EngineError;
     use crate::input::NoteMetadataPatchInput;
     use crate::Engine;
 
@@ -235,11 +172,16 @@ mod tests {
         let engine = engine().await;
         note_at(&engine, "note_rename_001", "work/salary").await;
         engine
-            .set_folder_agent_readable(ACCOUNT, "work", Some(true), RuleKind::Folder)
+            .set_access(ACCOUNT, "work", RuleKind::Folder, Some(Access::Shared))
             .await
             .unwrap();
         engine
-            .set_folder_agent_readable(ACCOUNT, "work/salary", Some(false), RuleKind::File)
+            .set_access(
+                ACCOUNT,
+                "work/salary",
+                RuleKind::File,
+                Some(Access::Private),
+            )
             .await
             .unwrap();
 
@@ -263,7 +205,7 @@ mod tests {
         let engine = engine().await;
         note_at(&engine, "note_rename_002", "private/one").await;
         engine
-            .set_folder_agent_readable(ACCOUNT, "private/one", Some(true), RuleKind::File)
+            .set_access(ACCOUNT, "private/one", RuleKind::File, Some(Access::Shared))
             .await
             .unwrap();
 
@@ -291,7 +233,7 @@ mod tests {
         let engine = engine().await;
         note_at(&engine, "note_unfile_0001", "private/one").await;
         engine
-            .set_folder_agent_readable(ACCOUNT, "private/one", Some(true), RuleKind::File)
+            .set_access(ACCOUNT, "private/one", RuleKind::File, Some(Access::Shared))
             .await
             .unwrap();
 
@@ -320,11 +262,16 @@ mod tests {
         let engine = engine().await;
         note_at(&engine, "note_movefld_001", "work/salary").await;
         engine
-            .set_folder_agent_readable(ACCOUNT, "work", Some(true), RuleKind::Folder)
+            .set_access(ACCOUNT, "work", RuleKind::Folder, Some(Access::Shared))
             .await
             .unwrap();
         engine
-            .set_folder_agent_readable(ACCOUNT, "work/salary", Some(false), RuleKind::File)
+            .set_access(
+                ACCOUNT,
+                "work/salary",
+                RuleKind::File,
+                Some(Access::Private),
+            )
             .await
             .unwrap();
 
@@ -352,7 +299,7 @@ mod tests {
     async fn sharing_one_note_does_not_share_its_folder() {
         let engine = engine().await;
         engine
-            .set_folder_agent_readable(ACCOUNT, "private/one", Some(true), RuleKind::File)
+            .set_access(ACCOUNT, "private/one", RuleKind::File, Some(Access::Shared))
             .await
             .unwrap();
 
@@ -367,11 +314,16 @@ mod tests {
     async fn withholding_one_note_leaves_the_rest_of_the_folder_shared() {
         let engine = engine().await;
         engine
-            .set_folder_agent_readable(ACCOUNT, "work", Some(true), RuleKind::Folder)
+            .set_access(ACCOUNT, "work", RuleKind::Folder, Some(Access::Shared))
             .await
             .unwrap();
         engine
-            .set_folder_agent_readable(ACCOUNT, "work/salary", Some(false), RuleKind::File)
+            .set_access(
+                ACCOUNT,
+                "work/salary",
+                RuleKind::File,
+                Some(Access::Private),
+            )
             .await
             .unwrap();
 
@@ -380,65 +332,13 @@ mod tests {
         assert!(!agent.may_read_path(Some("work/salary")).await.unwrap());
     }
 
-    /// Trust follows sharing at this granularity too: a note shared only by its
-    /// own rule is readable, so trusting it describes something that can happen.
-    #[tokio::test]
-    async fn a_note_shared_by_its_own_rule_can_be_trusted() {
-        let engine = engine().await;
-        assert!(
-            engine
-                .upsert_folder_setting(ACCOUNT, "private/one", true, RuleKind::File)
-                .await
-                .is_err(),
-            "trusting an unshared note is refused, like an unshared folder"
-        );
-
-        engine
-            .set_folder_agent_readable(ACCOUNT, "private/one", Some(true), RuleKind::File)
-            .await
-            .unwrap();
-        engine
-            .upsert_folder_setting(ACCOUNT, "private/one", true, RuleKind::File)
-            .await
-            .unwrap();
-
-        assert!(engine
-            .is_path_trusted(ACCOUNT, Some("private/one"))
-            .await
-            .unwrap());
-        assert!(
-            !engine
-                .is_path_trusted(ACCOUNT, Some("private/two"))
-                .await
-                .unwrap(),
-            "a trusted note must not trust its neighbours"
-        );
-    }
-
-    /// The refusal names what the user was looking at. "share this folder"
-    /// when they clicked a note is the kind of message that makes people think
-    /// the app did something else.
-    #[tokio::test]
-    async fn the_refusal_says_note_when_the_rule_is_a_note() {
-        let engine = engine().await;
-        let err = engine
-            .upsert_folder_setting(ACCOUNT, "private/one", true, RuleKind::File)
-            .await
-            .unwrap_err();
-        let EngineError::InvalidInput(message) = err else {
-            panic!("expected invalid input");
-        };
-        assert!(message.contains("note"), "{message}");
-        assert!(!message.contains("folder"), "{message}");
-    }
-
     /// Withholding the folder still beats nothing, but a note's own share beats
     /// the folder. Unfiled stays refused at the seam, not only in the db.
     #[tokio::test]
     async fn an_unfiled_note_is_refused_however_much_is_shared() {
         let engine = engine().await;
         engine
-            .set_folder_agent_readable(ACCOUNT, "work", Some(true), RuleKind::Folder)
+            .set_access(ACCOUNT, "work", RuleKind::Folder, Some(Access::Shared))
             .await
             .unwrap();
         assert!(!engine.as_agent(ACCOUNT).may_read_path(None).await.unwrap());
@@ -450,15 +350,20 @@ mod tests {
     async fn the_summary_reports_notes_apart_from_folders() {
         let engine = engine().await;
         engine
-            .set_folder_agent_readable(ACCOUNT, "work", Some(true), RuleKind::Folder)
+            .set_access(ACCOUNT, "work", RuleKind::Folder, Some(Access::Shared))
             .await
             .unwrap();
         engine
-            .set_folder_agent_readable(ACCOUNT, "private/one", Some(true), RuleKind::File)
+            .set_access(ACCOUNT, "private/one", RuleKind::File, Some(Access::Shared))
             .await
             .unwrap();
         engine
-            .set_folder_agent_readable(ACCOUNT, "private/two", Some(false), RuleKind::File)
+            .set_access(
+                ACCOUNT,
+                "private/two",
+                RuleKind::File,
+                Some(Access::Private),
+            )
             .await
             .unwrap();
 
@@ -471,151 +376,133 @@ mod tests {
         );
     }
 
-    /// Auto-accept describes what happens to an agent's proposal. An agent that
-    /// cannot see the folder cannot propose into it, so the setting would
-    /// describe something that can never happen while reading, to the user, like
-    /// a grant.
+    /* ───────────── levels ───────────── */
+
+    /// A trusted item is readable and trusted; its neighbours are neither.
     #[tokio::test]
-    async fn a_folder_cannot_be_trusted_before_it_is_shared() {
+    async fn a_trusted_note_is_readable_and_trusted_on_its_own() {
         let engine = engine().await;
-        assert!(matches!(
+        engine
+            .set_access(
+                ACCOUNT,
+                "private/one",
+                RuleKind::File,
+                Some(Access::Trusted),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
             engine
-                .upsert_folder_setting(ACCOUNT, "captures", true, RuleKind::Folder)
-                .await,
-            Err(EngineError::InvalidInput(_))
-        ));
-
-        engine
-            .set_folder_agent_readable(ACCOUNT, "captures", Some(true), RuleKind::Folder)
-            .await
-            .unwrap();
-        engine
-            .upsert_folder_setting(ACCOUNT, "captures", true, RuleKind::Folder)
-            .await
-            .unwrap();
-    }
-
-    /// Inherited sharing counts: a child of a shared folder is readable, so it
-    /// is trustable without a rule of its own.
-    #[tokio::test]
-    async fn a_child_of_a_shared_folder_can_be_trusted() {
-        let engine = engine().await;
-        engine
-            .set_folder_agent_readable(ACCOUNT, "work", Some(true), RuleKind::Folder)
-            .await
-            .unwrap();
-        engine
-            .upsert_folder_setting(ACCOUNT, "work/inbox", true, RuleKind::Folder)
-            .await
-            .unwrap();
-    }
-
-    /// A withheld child is not readable however shared its parent is.
-    #[tokio::test]
-    async fn a_withheld_child_cannot_be_trusted() {
-        let engine = engine().await;
-        engine
-            .set_folder_agent_readable(ACCOUNT, "work", Some(true), RuleKind::Folder)
-            .await
-            .unwrap();
-        engine
-            .set_folder_agent_readable(ACCOUNT, "work/salaries", Some(false), RuleKind::Folder)
-            .await
-            .unwrap();
+                .access_at(ACCOUNT, Some("private/one"))
+                .await
+                .unwrap(),
+            Access::Trusted
+        );
+        assert_eq!(
+            engine
+                .access_at(ACCOUNT, Some("private/two"))
+                .await
+                .unwrap(),
+            Access::Private,
+            "a trusted note must not trust its neighbours"
+        );
         assert!(engine
-            .upsert_folder_setting(ACCOUNT, "work/salaries", true, RuleKind::Folder)
+            .as_agent(ACCOUNT)
+            .may_read_path(Some("private/one"))
             .await
-            .is_err());
+            .unwrap());
     }
 
-    /// Unsharing a trusted folder takes it off the trusted list. A folder
-    /// agents cannot see cannot stay trusted.
+    /// The old model deleted the whole rule when trust was turned off, so a
+    /// trusted folder "untrusted" became private. Choosing shared keeps it
+    /// shared.
     #[tokio::test]
-    async fn unsharing_a_trusted_folder_clears_trust() {
+    async fn stepping_down_from_trusted_keeps_the_item_shared() {
         let engine = engine().await;
         engine
-            .set_folder_agent_readable(ACCOUNT, "captures", Some(true), RuleKind::Folder)
+            .set_access(ACCOUNT, "work", RuleKind::Folder, Some(Access::Trusted))
             .await
             .unwrap();
         engine
-            .upsert_folder_setting(ACCOUNT, "captures", true, RuleKind::Folder)
+            .set_access(ACCOUNT, "work", RuleKind::Folder, Some(Access::Shared))
             .await
             .unwrap();
-        engine
-            .set_folder_agent_readable(ACCOUNT, "captures", None, RuleKind::Folder)
-            .await
-            .unwrap();
+        assert_eq!(
+            engine.access_at(ACCOUNT, Some("work/x")).await.unwrap(),
+            Access::Shared
+        );
+    }
 
+    /// Clearing a rule makes the item inherit again, rather than pinning it.
+    #[tokio::test]
+    async fn clearing_a_rule_inherits_from_the_parent() {
+        let engine = engine().await;
+        engine
+            .set_access(ACCOUNT, "work", RuleKind::Folder, Some(Access::Trusted))
+            .await
+            .unwrap();
+        engine
+            .set_access(
+                ACCOUNT,
+                "work/careful",
+                RuleKind::Folder,
+                Some(Access::Shared),
+            )
+            .await
+            .unwrap();
+        engine
+            .set_access(ACCOUNT, "work/careful", RuleKind::Folder, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            engine
+                .access_at(ACCOUNT, Some("work/careful/x"))
+                .await
+                .unwrap(),
+            Access::Trusted
+        );
+    }
+
+    /// A note and a folder named alike cannot overwrite each other's rule.
+    #[tokio::test]
+    async fn a_note_rule_and_a_folder_rule_on_one_path_do_not_collide() {
+        let engine = engine().await;
+        engine
+            .set_access(ACCOUNT, "work", RuleKind::File, Some(Access::Private))
+            .await
+            .unwrap();
+        let err = engine
+            .set_access(ACCOUNT, "work", RuleKind::Folder, Some(Access::Trusted))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, crate::error::EngineError::Conflict { .. }),
+            "{err:?}"
+        );
+        // Clearing the folder's (absent) rule leaves the note's alone.
+        engine
+            .set_access(ACCOUNT, "work", RuleKind::Folder, None)
+            .await
+            .unwrap();
         let rows = engine.list_folder_settings(ACCOUNT).await.unwrap();
         assert_eq!(rows.len(), 1);
-        assert!(!rows[0].auto_accept);
-        assert!(!engine
-            .is_path_trusted(ACCOUNT, Some("captures/x"))
-            .await
-            .unwrap());
+        assert_eq!(rows[0].kind, RuleKind::File);
+        assert_eq!(rows[0].access, Access::Private);
     }
 
-    /// Trusting a parent, then withholding a child, must not leave the child
-    /// auto-accepting through the parent's prefix.
+    /// A rule key is a path: traversal and empty folder keys are refused.
     #[tokio::test]
-    async fn withholding_a_child_of_a_trusted_folder_clears_the_childs_trust() {
+    async fn a_bad_key_is_refused() {
         let engine = engine().await;
-        engine
-            .set_folder_agent_readable(ACCOUNT, "work", Some(true), RuleKind::Folder)
-            .await
-            .unwrap();
-        engine
-            .upsert_folder_setting(ACCOUNT, "work", true, RuleKind::Folder)
-            .await
-            .unwrap();
-        engine
-            .upsert_folder_setting(ACCOUNT, "work/inbox", true, RuleKind::Folder)
-            .await
-            .unwrap();
-        engine
-            .set_folder_agent_readable(ACCOUNT, "work/inbox", Some(false), RuleKind::Folder)
-            .await
-            .unwrap();
-
-        let inbox = engine
-            .list_folder_settings(ACCOUNT)
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|r| r.folder_path == "work/inbox")
-            .unwrap();
-        assert!(!inbox.auto_accept);
-        assert!(!engine
-            .is_path_trusted(ACCOUNT, Some("work/inbox/x"))
-            .await
-            .unwrap());
-        assert!(engine
-            .is_path_trusted(ACCOUNT, Some("work/other"))
-            .await
-            .unwrap());
-    }
-
-    /// Turning trust off is always allowed. Refusing it would strand a folder
-    /// that was trusted and then un-shared.
-    #[tokio::test]
-    async fn trust_can_always_be_turned_off() {
-        let engine = engine().await;
-        engine
-            .set_folder_agent_readable(ACCOUNT, "captures", Some(true), RuleKind::Folder)
-            .await
-            .unwrap();
-        engine
-            .upsert_folder_setting(ACCOUNT, "captures", true, RuleKind::Folder)
-            .await
-            .unwrap();
-        engine
-            .set_folder_agent_readable(ACCOUNT, "captures", None, RuleKind::Folder)
-            .await
-            .unwrap();
-
-        engine
-            .upsert_folder_setting(ACCOUNT, "captures", false, RuleKind::Folder)
-            .await
-            .unwrap();
+        for (key, kind) in [
+            ("", RuleKind::Folder),
+            ("a/../b", RuleKind::Folder),
+            ("", RuleKind::File),
+        ] {
+            assert!(engine
+                .set_access(ACCOUNT, key, kind, Some(Access::Shared))
+                .await
+                .is_err());
+        }
     }
 }

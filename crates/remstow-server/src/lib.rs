@@ -46,11 +46,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/sessions/:id", delete(routes::sessions::delete))
         .route(
             "/api/v1/folders/settings",
-            get(routes::folder_settings::list).put(routes::folder_settings::upsert),
-        )
-        .route(
-            "/api/v1/folders/settings/sharing",
-            put(routes::folder_settings::set_sharing),
+            get(routes::folder_settings::list).put(routes::folder_settings::set_access),
         )
         .route(
             "/api/v1/folders/settings/*folder_path",

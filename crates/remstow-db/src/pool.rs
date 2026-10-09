@@ -235,6 +235,10 @@ mod migration_immutability {
                 "026_drop_note_types.sql",
                 "94d14c01f1d83d89be4ede6f7f5e16fbc57581210a295707d02d9566b5ac6aed",
             ),
+            (
+                "027_agent_access_level.sql",
+                "fe12e426e9d467dd4e0fc3b989f096e9320c01ce92a04d0296d6b33ebb6f378d",
+            ),
         ])
     }
 

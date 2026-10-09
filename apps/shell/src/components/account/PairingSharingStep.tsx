@@ -9,10 +9,11 @@ import {
   refreshFolderSettings,
 } from "@/lib/folders/settings-store";
 import {
-  isAgentReadable,
+  mayRead,
   needsShareConfirmation,
+  privateWrite,
+  resolveAccess,
   rulesFrom,
-  writeToStopSharing,
 } from "@/lib/folders/sharing";
 import { isUnderPath } from "@/lib/notes/paths";
 import { createNotesStore } from "@/lib/notes/store";
@@ -76,20 +77,20 @@ export function PairingSharingStep(props: Props) {
   );
 
   const sharedCount = createMemo(
-    () => allFolders().filter((p) => isAgentReadable(p, rules())).length,
+    () => allFolders().filter((p) => mayRead(resolveAccess(p, rules()))).length,
   );
 
   async function toggle(folderPath: string, share: boolean) {
     setBusy(true);
     setError(null);
     try {
-      // Clearing an opinion is not the same as withholding, and only one of
-      // them actually stops sharing. A folder readable through an ancestor needs
-      // an explicit withhold; clearing there leaves it shared and the checkbox
-      // silently re-checks itself. Same rule the explorer uses, same helper.
-      await transport.folders.settings.setAgentReadable(
+      // Clearing a rule is not the same as making something private, and only
+      // one of them stops sharing. A folder readable through an ancestor needs
+      // an explicit private rule; clearing there leaves it shared and the
+      // checkbox silently re-checks itself.
+      await transport.folders.settings.set(
         folderPath,
-        share ? true : writeToStopSharing(folderPath, rules()),
+        share ? "shared" : privateWrite(folderPath, rules()),
       );
       refreshFolderSettings();
     } catch (err) {
@@ -120,7 +121,7 @@ export function PairingSharingStep(props: Props) {
     setError(null);
     try {
       await transport.folders.dirs.create(path);
-      await transport.folders.settings.setAgentReadable(path, true);
+      await transport.folders.settings.set(path, "shared");
       setNewFolder("");
       await refetchDirs();
       refreshFolderSettings();
@@ -159,7 +160,7 @@ export function PairingSharingStep(props: Props) {
           >
             <For each={allFolders()}>
               {(path) => {
-                const shared = () => isAgentReadable(path, rules());
+                const shared = () => mayRead(resolveAccess(path, rules()));
                 return (
                   <li class="flex items-center gap-2 py-1">
                     <input
@@ -244,6 +245,7 @@ export function PairingSharingStep(props: Props) {
             open
             folderPath={c().folderPath}
             noteCount={c().noteCount}
+            level="shared"
             onCancel={() => setConfirm(null)}
             onConfirm={() => {
               const path = c().folderPath;

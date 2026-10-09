@@ -15,6 +15,7 @@
 
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type {
+  Access,
   Account,
   AuthLoginParamsResponse,
   AuthLoginRequest,
@@ -247,12 +248,9 @@ export interface FolderDirsGateway {
  */
 export interface FolderSettingsGateway {
   list(): Promise<ReadonlyArray<FolderSetting>>;
-  upsert(key: string, autoAccept: boolean, kind?: RuleKind): Promise<FolderSetting>;
-  setAgentReadable(
-    key: string,
-    agentReadable: boolean | null,
-    kind?: RuleKind,
-  ): Promise<FolderSetting>;
+  /** Set the level on a folder or a note, or clear it with `null` so it
+   *  inherits again. Answers with the rule as it now stands, or `null`. */
+  set(key: string, access: Access | null, kind?: RuleKind): Promise<FolderSetting | null>;
   delete(key: string): Promise<void>;
 }
 

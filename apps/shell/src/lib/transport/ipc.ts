@@ -16,7 +16,7 @@
  */
 
 import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
-import type { Proposal, RuleKind } from "@/lib/api/types";
+import type { Access, Proposal, RuleKind } from "@/lib/api/types";
 import { call, isUnlockedNow, setUnlocked } from "./ipc-call";
 import type {
   CreateNoteInput,
@@ -186,20 +186,13 @@ export function createIpcTransport(): Transport {
     // mount the stub took the whole explorer down rather than degrading.
     settings: {
       list: (() => call("list_folder_settings")) as Transport["folders"]["settings"]["list"],
-      // `kind` is optional on the wire and defaults to a folder rule in Rust,
-      // so a call that does not care reads exactly as it always did.
-      upsert: ((key: string, autoAccept: boolean, kind: RuleKind = "folder") =>
-        call("upsert_folder_setting", {
+      // `kind` is optional on the wire and defaults to a folder rule in Rust.
+      set: ((key: string, access: Access | null, kind: RuleKind = "folder") =>
+        call("set_access", {
           folderPath: key,
-          autoAccept,
+          access,
           kind,
-        })) as Transport["folders"]["settings"]["upsert"],
-      setAgentReadable: ((key: string, agentReadable: boolean | null, kind: RuleKind = "folder") =>
-        call("set_folder_agent_readable", {
-          folderPath: key,
-          agentReadable,
-          kind,
-        })) as Transport["folders"]["settings"]["setAgentReadable"],
+        })) as Transport["folders"]["settings"]["set"],
       delete: (key: string) => call<void>("delete_folder_setting", { folderPath: key }),
     },
   };

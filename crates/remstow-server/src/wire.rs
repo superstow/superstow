@@ -2,7 +2,10 @@
 //! TypeScript `apps/shell/src/lib/api/types.ts` contract byte-for-byte —
 //! these structs are the Rust side of the same wire format.
 
-use remstow_db::{folder_settings::RuleKind, AccountStatus, ProposalStatus};
+use remstow_db::{
+    folder_settings::{Access, RuleKind},
+    AccountStatus, ProposalStatus,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Deserializer for `Option<Option<T>>` that distinguishes "field absent"
@@ -309,45 +312,40 @@ pub struct Proposal {
 
 /* ─────────────────────── Folder settings ─────────────────────── */
 
-/// One sharing/trust rule.
+/// One agent access rule.
 ///
 /// `folder_path` is the rule key and `kind` says what it is keyed on: a folder
 /// path, whose rule reaches everything beneath it, or a single note path, whose
 /// rule reaches exactly that note. The field keeps its name because it is the
-/// established wire contract and renaming it would break every stored client.
+/// established wire contract.
 #[derive(Debug, Clone, Serialize)]
 pub struct FolderSetting {
     pub folder_path: String,
-    pub auto_accept: bool,
-    /// Tri-state, and the three values mean different things. `null` is no
-    /// opinion, so the target inherits from its nearest ancestor that has one;
-    /// `false` withholds it from agents even inside a shared parent.
-    pub agent_readable: Option<bool>,
+    pub access: Access,
     pub kind: RuleKind,
 }
 
-/// Defaulted rather than required, so a client written before per-file rules
-/// existed keeps working unchanged: everything it sends is a folder rule, which
-/// is exactly what it meant.
+/// Defaulted rather than required, so a client that only knows folder rules
+/// keeps working: everything it sends is a folder rule, which is what it meant.
 fn default_rule_kind() -> RuleKind {
     RuleKind::Folder
 }
 
+/// Set a rule's access level, or clear it with `null` so the target inherits
+/// again. Clearing is not the same as `private`, which holds the target back
+/// even inside a shared or trusted parent.
+///
+/// `access` must be present. Read as optional, a missing field would mean
+/// "clear", so a client still sending an older shape would silently delete a
+/// private rule and open what it held back. Unknown fields are refused for the
+/// same reason.
 #[derive(Debug, Clone, Deserialize)]
-pub struct FolderSettingUpsertRequest {
+#[serde(deny_unknown_fields)]
+pub struct FolderAccessRequest {
     pub folder_path: String,
-    pub auto_accept: bool,
-    #[serde(default = "default_rule_kind")]
-    pub kind: RuleKind,
-}
-
-/// Set, clear or invert the agent-readable opinion on a folder or one note.
-/// `null` clears it, which is not the same as withholding: a cleared target
-/// inherits again.
-#[derive(Debug, Clone, Deserialize)]
-pub struct FolderSharingRequest {
-    pub folder_path: String,
-    pub agent_readable: Option<bool>,
+    /// Outer `None`: the field was missing (refused). Inner `None`: clear.
+    #[serde(default, deserialize_with = "deser_opt_nullable")]
+    pub access: Option<Option<Access>>,
     #[serde(default = "default_rule_kind")]
     pub kind: RuleKind,
 }

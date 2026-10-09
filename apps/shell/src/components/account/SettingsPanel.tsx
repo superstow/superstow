@@ -3,14 +3,13 @@ import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { vaultHasPassphrase } from "@/lib/desktop/vault";
 import { AccountPanel } from "./AccountPanel";
+import { AgentAccessCard } from "./AgentAccessCard";
 import { AppearanceCard } from "./AppearanceCard";
 import { ExportCard } from "./ExportCard";
 import { IdleLockCard } from "./IdleLockCard";
 import { ImportCard } from "./ImportCard";
 import { McpClientsList } from "./McpClientsList";
 import { NotesFolderCard } from "./NotesFolderCard";
-import { SharedFoldersCard } from "./SharedFoldersCard";
-import { TrustedFoldersCard } from "./TrustedFoldersCard";
 
 /**
  * Whether this build keeps notes in a directory the user can open.
@@ -62,21 +61,15 @@ export function SettingsPanel() {
         </div>
       </section>
 
-      {/* Sharing before trust, and in its own section: one decides whether
-          agents can see a folder at all, the other only what happens to what
-          they propose into it, and the second is refused until the first is
-          set. Reading them in the other order invites the assumption that a
-          trusted folder is one agents are already working in. */}
+      {/* Agent access in its own section: one level per folder or note, from
+          private through shared to trusted. */}
       {/* On the web there is no agent path yet (it arrives with the user-run
           bridge), so the section says so instead of offering switches wired
           to nothing. */}
       <section class="flex flex-col gap-4">
         <span class="eyebrow-label">Agents</span>
         {HAS_AGENT_PATH ? (
-          <div class="flex flex-col gap-6">
-            <SharedFoldersCard />
-            <TrustedFoldersCard />
-          </div>
+          <AgentAccessCard />
         ) : (
           <Card elevation="flat" data-testid="agents-not-yet">
             <p class="font-sans text-caption text-fg-tertiary max-w-prose">

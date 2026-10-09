@@ -4,9 +4,9 @@ import type { FolderSetting } from "@/lib/api/types";
 import { transport } from "@/lib/transport";
 
 /**
- * Folder-settings state (agent-readability + trust) shared across every
- * surface that reads or writes it: the explorer's share/trust actions and
- * badges, the settings cards, and the pairing flow.
+ * Agent access rules, shared across every surface that reads or writes them:
+ * the explorer's Agent access menu and badges, the settings card, and the
+ * pairing flow.
  *
  * The same problem the notes store solved, the same solution: the Solid
  * resource is per-instance (a module-scoped one has no owner and trips
@@ -46,7 +46,7 @@ export function enableFolderSettingsOnClient(): void {
 
 /**
  * Refetch the settings into every live store instance. Call after ANY write
- * to folder settings (`setAgentReadable`, `upsert`, `delete`) wherever it
+ * to agent access (`set`, `delete`) wherever it
  * happens — explorer menu, settings card, pairing flow — so no surface is
  * left showing a stale view of what agents can read.
  */

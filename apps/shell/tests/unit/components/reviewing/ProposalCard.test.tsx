@@ -93,7 +93,7 @@ describe("ProposalCard", () => {
       }),
     });
     render(() => <ProposalCard item={item} mode="readonly" />);
-    expect(screen.getByText(/auto-accepted \(trusted folder\)/i)).toHaveAttribute(
+    expect(screen.getByText(/auto-accepted \(trusted\)/i)).toHaveAttribute(
       "data-badge",
       "auto-accepted",
     );

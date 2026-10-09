@@ -369,23 +369,12 @@ export type Folder = {
 /* ─────────────────────── Folder settings ─────────────────────── */
 
 /**
- * Per-folder settings. Two independent flags on one row.
- *
- * `auto_accept` opts a folder into the trusted-folder review-queue bypass: an
- * MCP proposal targeting it is committed without landing in the pending queue.
- *
- * `agent_readable` decides whether a paired agent may read the folder at all,
- * and it is a tri-state rather than a boolean because sharing needs both
- * directions: `null` is no opinion and inherits from the nearest ancestor that
- * has one, `false` withholds the folder even inside a shared parent, `true`
- * shares it and everything beneath. Trust needs only one direction, which is
- * why it stays a plain boolean.
- *
- * Both off by default; explicit per folder; folder paths are routing-visible,
- * same posture as `path`.
+ * Agent access rules, one level per folder or note. The nearest rule covering
+ * a path decides, in either direction; with none, it is private. Rule keys are
+ * routing-visible, same posture as `path`.
  */
 /**
- * What a sharing/trust rule is attached to.
+ * What an agent access rule is attached to.
  *
  * A folder rule reaches everything beneath its key; a file rule reaches exactly
  * its own note path and nothing filed under it.
@@ -393,7 +382,15 @@ export type Folder = {
 export type RuleKind = "folder" | "file";
 
 /**
- * One sharing/trust rule.
+ * How far agents may go with what a rule covers. `private`: they cannot see
+ * it. `shared`: they read it and what they write goes to the review queue.
+ * `trusted`: they read it and their writes land directly (deletes and stale
+ * edits still go to review).
+ */
+export type Access = "private" | "shared" | "trusted";
+
+/**
+ * One agent access rule.
  *
  * `folder_path` is the rule key whichever kind it is -- a folder path, or a
  * note path when `kind` is `"file"`. The field keeps its name because it is the
@@ -401,14 +398,14 @@ export type RuleKind = "folder" | "file";
  */
 export type FolderSetting = {
   readonly folder_path: string;
-  readonly auto_accept: boolean;
-  readonly agent_readable: boolean | null;
+  readonly access: Access;
   readonly kind: RuleKind;
 };
 
-export type FolderSettingUpsertRequest = {
+/** Set a rule's level, or clear it with `null` so the target inherits again. */
+export type FolderAccessRequest = {
   readonly folder_path: string;
-  readonly auto_accept: boolean;
+  readonly access: Access | null;
   readonly kind: RuleKind;
 };
 

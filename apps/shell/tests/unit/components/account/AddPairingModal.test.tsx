@@ -61,7 +61,7 @@ describe("AddPairingModal", () => {
   it("advances name → reveal and surfaces the bearer token", async () => {
     // Something already shared, so the sharing step is not shown: it exists to
     // explain a decision this vault has already made.
-    await transport.folders.settings.setAgentReadable("captures", true);
+    await transport.folders.settings.set("captures", "shared");
     const { onCreated } = renderModal();
 
     const labelInput = screen.getByPlaceholderText(/Claude Code on laptop/) as HTMLInputElement;
@@ -133,7 +133,7 @@ describe("AddPairingModal", () => {
 
     await waitFor(async () => {
       const listed = await transport.folders.settings.list();
-      expect(listed.find((s) => s.folder_path === "captures")?.agent_readable).toBe(true);
+      expect(listed.find((s) => s.folder_path === "captures")?.access).toBe("shared");
     });
     await waitFor(() =>
       expect(screen.getByTestId("sharing-summary").textContent).toMatch(/1 folder shared/i),
@@ -158,7 +158,7 @@ describe("AddPairingModal", () => {
 
     await waitFor(async () => {
       const listed = await transport.folders.settings.list();
-      expect(listed.find((s) => s.folder_path === "agent-inbox")?.agent_readable).toBe(true);
+      expect(listed.find((s) => s.folder_path === "agent-inbox")?.access).toBe("shared");
     });
   }, 15000);
 
@@ -192,7 +192,7 @@ describe("AddPairingModal", () => {
 
   it("stays put when the pairing request rejects, without minting", async () => {
     // Already sharing, so this exercises the mint path rather than onboarding.
-    await transport.folders.settings.setAgentReadable("captures", true);
+    await transport.folders.settings.set("captures", "shared");
     failCommand("create_pairing", "Synthetic backend failure");
 
     const { onCreated } = renderModal();

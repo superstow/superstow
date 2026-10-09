@@ -1,0 +1,155 @@
+{
+  "_comment": "Agent access resolution cases. Read by both the Rust resolver tests and the web mirror's tests so the two cannot drift. A folder rule covers its key and everything beneath it; a file rule covers exactly its key. The nearest (longest) covering key wins in either direction; no covering rule, or an unfiled note (path null), is private.",
+  "cases": [
+    {
+      "name": "nothing is visible without a rule",
+      "rules": [],
+      "path": "work/x",
+      "expect": "private"
+    },
+    {
+      "name": "an unfiled note is private even when everything else is shared",
+      "rules": [{ "key": "work", "kind": "folder", "access": "trusted" }],
+      "path": null,
+      "expect": "private"
+    },
+    {
+      "name": "a shared folder covers its descendants",
+      "rules": [{ "key": "work", "kind": "folder", "access": "shared" }],
+      "path": "work/a/b",
+      "expect": "shared"
+    },
+    {
+      "name": "a folder rule covers its own key",
+      "rules": [{ "key": "work", "kind": "folder", "access": "shared" }],
+      "path": "work",
+      "expect": "shared"
+    },
+    {
+      "name": "a prefix sibling is a different folder",
+      "rules": [{ "key": "work", "kind": "folder", "access": "shared" }],
+      "path": "workshop/x",
+      "expect": "private"
+    },
+    {
+      "name": "a private child overrides a shared parent",
+      "rules": [
+        { "key": "work", "kind": "folder", "access": "shared" },
+        { "key": "work/salaries", "kind": "folder", "access": "private" }
+      ],
+      "path": "work/salaries/x",
+      "expect": "private"
+    },
+    {
+      "name": "a shared grandchild overrides a private parent",
+      "rules": [
+        { "key": "work", "kind": "folder", "access": "private" },
+        { "key": "work/public/docs", "kind": "folder", "access": "shared" }
+      ],
+      "path": "work/public/docs/x",
+      "expect": "shared"
+    },
+    {
+      "name": "a shared child narrows a trusted parent",
+      "rules": [
+        { "key": "inbox", "kind": "folder", "access": "trusted" },
+        { "key": "inbox/careful", "kind": "folder", "access": "shared" }
+      ],
+      "path": "inbox/careful/x",
+      "expect": "shared"
+    },
+    {
+      "name": "a trusted child widens a shared parent",
+      "rules": [
+        { "key": "work", "kind": "folder", "access": "shared" },
+        { "key": "work/scratch", "kind": "folder", "access": "trusted" }
+      ],
+      "path": "work/scratch/x",
+      "expect": "trusted"
+    },
+    {
+      "name": "a trusted folder trusts its descendants",
+      "rules": [{ "key": "inbox", "kind": "folder", "access": "trusted" }],
+      "path": "inbox/2026/x",
+      "expect": "trusted"
+    },
+    {
+      "name": "a private rule with no ancestor is still private",
+      "rules": [{ "key": "work/salaries", "kind": "folder", "access": "private" }],
+      "path": "work/x",
+      "expect": "private"
+    },
+    {
+      "name": "a file rule reaches exactly its own path",
+      "rules": [{ "key": "work/report", "kind": "file", "access": "shared" }],
+      "path": "work/report",
+      "expect": "shared"
+    },
+    {
+      "name": "a file rule does not reach a path beneath it",
+      "rules": [{ "key": "work/report", "kind": "file", "access": "shared" }],
+      "path": "work/report/appendix",
+      "expect": "private"
+    },
+    {
+      "name": "a file rule does not reach its folder",
+      "rules": [{ "key": "work/report", "kind": "file", "access": "shared" }],
+      "path": "work",
+      "expect": "private"
+    },
+    {
+      "name": "a shared note in a private folder",
+      "rules": [
+        { "key": "private", "kind": "folder", "access": "private" },
+        { "key": "private/one", "kind": "file", "access": "shared" }
+      ],
+      "path": "private/one",
+      "expect": "shared"
+    },
+    {
+      "name": "its neighbour stays private",
+      "rules": [
+        { "key": "private", "kind": "folder", "access": "private" },
+        { "key": "private/one", "kind": "file", "access": "shared" }
+      ],
+      "path": "private/two",
+      "expect": "private"
+    },
+    {
+      "name": "a private note in a trusted folder",
+      "rules": [
+        { "key": "work", "kind": "folder", "access": "trusted" },
+        { "key": "work/salary-review", "kind": "file", "access": "private" }
+      ],
+      "path": "work/salary-review",
+      "expect": "private"
+    },
+    {
+      "name": "a trusted note in a shared folder",
+      "rules": [
+        { "key": "work", "kind": "folder", "access": "shared" },
+        { "key": "work/todo", "kind": "file", "access": "trusted" }
+      ],
+      "path": "work/todo",
+      "expect": "trusted"
+    },
+    {
+      "name": "rule order does not decide (file first)",
+      "rules": [
+        { "key": "work/x", "kind": "file", "access": "private" },
+        { "key": "work", "kind": "folder", "access": "trusted" }
+      ],
+      "path": "work/x",
+      "expect": "private"
+    },
+    {
+      "name": "rule order does not decide (folder first)",
+      "rules": [
+        { "key": "work", "kind": "folder", "access": "trusted" },
+        { "key": "work/x", "kind": "file", "access": "private" }
+      ],
+      "path": "work/x",
+      "expect": "private"
+    }
+  ]
+}

@@ -2,6 +2,9 @@
 
 - Status: accepted
 - Date: 2026-09-16
+- Updated: 2026-10-09. The two flags described below were later replaced by one
+  access level per rule (see 0004). The decision here, one table with a `kind`
+  column, is unchanged.
 
 ## Context
 

@@ -475,7 +475,7 @@ check(
 );
 
 // And once the folder is shared, the filed proposal lands.
-await invoke("set_folder_agent_readable", { folderPath: "inbox", agentReadable: true });
+await invoke("set_access", { folderPath: "inbox", access: "shared" });
 await proposeInto("inbox/from-an-agent.md");
 const after = await invoke<unknown[]>("list_proposals", { status: "pending" });
 check(

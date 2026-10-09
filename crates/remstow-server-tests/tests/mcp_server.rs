@@ -391,16 +391,14 @@ async fn account_status_reports_a_shared_note_apart_from_folders() {
     let key = [0x13u8; 32];
     let bearer = ctx.create_pairing(&account_id, &session, &key).await;
 
-    remstow_db::folder_settings::set_agent_readable(
+    set_level(
         &ctx.pool,
         &account_id,
         "private/one",
-        Some(true),
         remstow_db::folder_settings::RuleKind::File,
-        "2026-09-16T00:00:00Z",
+        remstow_db::folder_settings::Access::Shared,
     )
-    .await
-    .unwrap();
+    .await;
 
     let out = call_simple_tool(&ctx, &bearer, "account_status").await;
     assert_eq!(out["can_read"], true);
@@ -1291,41 +1289,50 @@ async fn propose_note_invalid_target_returns_error() {
 
 // ─── trusted-folder auto-accept ────────────────────────────────────────────────
 
-/// Mark a folder trusted by inserting a folder_settings row directly (the
-/// HTTP route is covered separately); auto-accept is decided server-side in
-/// propose_note.
-///
-/// Shares the folder with agents at the same time. The two settings are
-/// independent in the schema, but an agent can only propose where it can see,
-/// so a folder that is trusted and unshared cannot receive a proposal at all
-/// and could never auto-accept one.
-async fn trust_folder(pool: &DbPool, account_id: &str, folder: &str) {
-    remstow_db::folder_settings::upsert(
+/// Set a rule's level directly. The engine has its own tests for setting
+/// levels; these tests are about what agents can then do.
+async fn set_level(
+    pool: &DbPool,
+    account_id: &str,
+    key: &str,
+    kind: remstow_db::folder_settings::RuleKind,
+    access: remstow_db::folder_settings::Access,
+) {
+    remstow_db::folder_settings::set_access(
         pool,
         account_id,
-        folder,
-        true,
-        remstow_db::folder_settings::RuleKind::Folder,
+        key,
+        Some(access),
+        kind,
         "2026-06-13T00:00:00Z",
     )
     .await
     .unwrap();
-    share_folder(pool, account_id, folder).await;
+}
+
+/// Trust a folder: agents read it and their proposals there auto-accept.
+async fn trust_folder(pool: &DbPool, account_id: &str, folder: &str) {
+    set_level(
+        pool,
+        account_id,
+        folder,
+        remstow_db::folder_settings::RuleKind::Folder,
+        remstow_db::folder_settings::Access::Trusted,
+    )
+    .await;
 }
 
 /// Share a folder with agents. Tests that expect an agent to read or write
 /// anything have to say so: the default is that it sees nothing.
 async fn share_folder(pool: &DbPool, account_id: &str, folder: &str) {
-    remstow_db::folder_settings::set_agent_readable(
+    set_level(
         pool,
         account_id,
         folder,
-        Some(true),
         remstow_db::folder_settings::RuleKind::Folder,
-        "2026-06-13T00:00:00Z",
+        remstow_db::folder_settings::Access::Shared,
     )
-    .await
-    .unwrap();
+    .await;
 }
 
 #[tokio::test]
@@ -1762,6 +1769,14 @@ async fn undo_auto_accepted_edit_reverses_op_without_window() {
 async fn folder_settings_crud_roundtrip() {
     let ctx = TestCtx::new().await;
     let (_account_id, session) = ctx.signup().await;
+    let put = |body: serde_json::Value| {
+        let ctx = &ctx;
+        let session = &session;
+        async move {
+            ctx.send_http(Method::PUT, "/api/v1/folders/settings", body, session)
+                .await
+        }
+    };
 
     // Empty initially.
     let (status, list) = ctx
@@ -1770,76 +1785,59 @@ async fn folder_settings_crud_roundtrip() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list.as_array().unwrap().len(), 0);
 
-    // Trusting an unshared folder is refused: auto-accept applies to
-    // proposals, and an agent cannot propose into a folder it cannot see.
-    let (status, _) = ctx
-        .send_http(
+    // Trusted in one step: there is no separate share to do first.
+    let (status, row) = put(json!({ "folder_path": "captures/inbox", "access": "trusted" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(row["folder_path"], "captures/inbox");
+    assert_eq!(row["access"], "trusted");
+    assert_eq!(row["kind"], "folder");
+
+    // Stepping down keeps the rule: shared, not gone.
+    let (_, row) = put(json!({ "folder_path": "captures/inbox", "access": "shared" })).await;
+    assert_eq!(row["access"], "shared");
+
+    // A single note, held back.
+    let (_, row) = put(json!({
+        "folder_path": "captures/inbox/secret",
+        "kind": "file",
+        "access": "private"
+    }))
+    .await;
+    assert_eq!(row["access"], "private");
+    assert_eq!(row["kind"], "file");
+
+    // An unknown level is refused rather than read as something else. The
+    // refusal is the body extractor's plain-text one, so only the status is read.
+    let status = ctx
+        .router
+        .clone()
+        .oneshot(TestCtx::req_json(
             Method::PUT,
             "/api/v1/folders/settings",
-            json!({ "folder_path": "captures/inbox", "auto_accept": true }),
-            &session,
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+            json!({ "folder_path": "captures/inbox", "access": "everyone" }),
+            Some(&session),
+        ))
+        .await
+        .unwrap()
+        .status();
+    assert!(status.is_client_error(), "got {status}");
 
-    // Share it, then trust it.
-    let (status, shared) = ctx
-        .send_http(
-            Method::PUT,
-            "/api/v1/folders/settings/sharing",
-            json!({ "folder_path": "captures/inbox", "agent_readable": true }),
-            &session,
-        )
-        .await;
+    // Clearing answers null and the rule is gone, so the note inherits again.
+    let (status, cleared) = put(json!({
+        "folder_path": "captures/inbox/secret",
+        "kind": "file",
+        "access": null
+    }))
+    .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(shared["agent_readable"], true);
-    assert_eq!(shared["auto_accept"], false, "sharing must not trust");
-
-    let (status, created) = ctx
-        .send_http(
-            Method::PUT,
-            "/api/v1/folders/settings",
-            json!({ "folder_path": "captures/inbox", "auto_accept": true }),
-            &session,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(created["folder_path"], "captures/inbox");
-    assert_eq!(created["auto_accept"], true);
-    assert_eq!(
-        created["agent_readable"], true,
-        "the response reports the row, not just what was sent"
-    );
-
-    // Clearing the opinion is not the same as withholding it.
-    let (_, cleared) = ctx
-        .send_http(
-            Method::PUT,
-            "/api/v1/folders/settings/sharing",
-            json!({ "folder_path": "captures/inbox", "agent_readable": null }),
-            &session,
-        )
-        .await;
-    assert!(cleared["agent_readable"].is_null());
-    assert_eq!(
-        cleared["auto_accept"], false,
-        "unsharing takes precedence: a folder agents cannot see cannot stay trusted"
-    );
-
+    assert!(cleared.is_null());
     let (_, list) = ctx
         .send_http(Method::GET, "/api/v1/folders/settings", json!({}), &session)
         .await;
     assert_eq!(list.as_array().unwrap().len(), 1);
 
     // Invalid path is rejected.
-    let (status, _) = ctx
-        .send_http(
-            Method::PUT,
-            "/api/v1/folders/settings",
-            json!({ "folder_path": "/leading-slash", "auto_accept": true }),
-            &session,
-        )
-        .await;
+    let (status, _) = put(json!({ "folder_path": "/leading-slash", "access": "shared" })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // Delete (the path contains a slash → exercises the wildcard route).
@@ -1939,16 +1937,14 @@ async fn rate_limit_enforced_after_60_calls() {
 
 /// Withhold a folder from agents, even inside a shared parent.
 async fn withhold_folder(pool: &DbPool, account_id: &str, folder: &str) {
-    remstow_db::folder_settings::set_agent_readable(
+    set_level(
         pool,
         account_id,
         folder,
-        Some(false),
         remstow_db::folder_settings::RuleKind::Folder,
-        "2026-06-13T00:00:00Z",
+        remstow_db::folder_settings::Access::Private,
     )
-    .await
-    .unwrap();
+    .await;
 }
 
 /// Refusal and absence are different answers, and the difference survives the

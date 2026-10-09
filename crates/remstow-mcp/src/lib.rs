@@ -606,6 +606,10 @@ fn tools_schema() -> Value {
                         "type": "string",
                         "description": "Optional: the note this proposal edits. Omit to propose a new note."
                     },
+                    "base_snapshot_id": {
+                        "type": "string",
+                        "description": "Optional (edits): the snapshot_id read_note returned. If the note has changed since, the edit goes to the review queue even in a trusted folder."
+                    },
                     "path": {
                         "type": "string",
                         "description": "Optional (new notes only): the suggested destination folder/path, e.g. 'captures/2026-06'. Used to match trusted-folder auto-accept."
@@ -643,6 +647,7 @@ fn tools_schema() -> Value {
                     "note_id": {"type": "string", "description": "The note to edit."},
                     "body": {"type": "string", "description": "The full new body as plaintext markdown."},
                     "head_op_id": {"type": "string", "description": "Optional: the head op id you saw when reading the note. If it no longer matches, the proposal is refused with head_op_mismatch."},
+                    "base_snapshot_id": {"type": "string", "description": "Optional: the snapshot_id read_note returned. If the note has changed since, the edit goes to the review queue even in a trusted folder."},
                     "summary": {"type": "string", "description": "Short (<=120 char) summary for the queue card."},
                     "provenance": provenance_schema()
                 },

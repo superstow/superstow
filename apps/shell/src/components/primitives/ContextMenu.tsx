@@ -1,4 +1,4 @@
-import { For, onCleanup, onMount } from "solid-js";
+import { createUniqueId, For, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 
 export type ContextMenuItem = {
@@ -11,6 +11,9 @@ export type ContextMenuItem = {
   disabled?: boolean;
   /** When set, the item is a toggle: a check shows in the leading slot when true. */
   checked?: boolean;
+  /** A one-line explanation under the label, for choices that need one. It
+   *  describes the item to assistive tech rather than joining its name. */
+  description?: string;
   onSelect: () => void;
 };
 
@@ -38,6 +41,7 @@ const MENU_MIN_WIDTH = 180;
  */
 export function ContextMenu(props: Props) {
   let containerRef: HTMLDivElement | undefined;
+  const menuId = `menu-${createUniqueId()}`;
 
   function close() {
     props.onClose();
@@ -99,7 +103,8 @@ export function ContextMenu(props: Props) {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const estW = MENU_MIN_WIDTH;
-    const estH = Math.min(40 * props.items.length + 8, 320);
+    const rowH = props.items.some((i) => i.description) ? 52 : 40;
+    const estH = Math.min(rowH * props.items.length + 8, 360);
     const left = Math.min(props.x, vw - estW - 8);
     const top = Math.min(props.y, vh - estH - 8);
     return { left: `${Math.max(8, left)}px`, top: `${Math.max(8, top)}px` };
@@ -116,10 +121,14 @@ export function ContextMenu(props: Props) {
         data-testid="context-menu"
       >
         <For each={props.items}>
-          {(item) => (
+          {(item, index) => (
+            // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is menuitemradio whenever aria-checked is set; the rule cannot see a computed role
             <button
               type="button"
-              role="menuitem"
+              // A checkable item is one of a set of choices; say which is current.
+              role={item.checked !== undefined ? "menuitemradio" : "menuitem"}
+              aria-checked={item.checked !== undefined ? item.checked : undefined}
+              aria-describedby={item.description ? `${menuId}-desc-${index()}` : undefined}
               disabled={item.disabled}
               onClick={() => activate(item)}
               class="flex items-center gap-2 w-full px-3 py-1.5 font-sans text-caption text-left rounded-sm transition-colors duration-fast ease-remstow disabled:opacity-50 disabled:cursor-not-allowed enabled:hover:bg-accent-soft focus:outline-none focus:bg-accent-soft focus-ring"
@@ -138,7 +147,22 @@ export function ContextMenu(props: Props) {
               ) : (
                 <span aria-hidden="true" class="icon-sm" />
               )}
-              <span class="truncate">{item.label}</span>
+              {item.description ? (
+                <span class="flex flex-col min-w-0 max-w-[280px]">
+                  <span class="truncate">{item.label}</span>
+                  {/* Hidden from the name, still read as the description:
+                      aria-describedby resolves hidden text. */}
+                  <span
+                    id={`${menuId}-desc-${index()}`}
+                    aria-hidden="true"
+                    class="text-[11.5px] leading-snug text-fg-tertiary whitespace-normal"
+                  >
+                    {item.description}
+                  </span>
+                </span>
+              ) : (
+                <span class="truncate">{item.label}</span>
+              )}
             </button>
           )}
         </For>

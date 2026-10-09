@@ -37,7 +37,7 @@ const BADGE_LABEL: Record<DecryptedProposal["badge"], string> = {
   new: "new note",
   edit: "edit",
   delete: "delete",
-  "auto-accepted": "auto-accepted (trusted folder)",
+  "auto-accepted": "auto-accepted (trusted)",
 };
 
 export function ProposalCard(props: Props) {

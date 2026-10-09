@@ -17,7 +17,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use remstow_core::{ad_for_mcp_wrapped_key, encrypt_envelope};
 use remstow_db::accounts::AccountRow;
-use remstow_db::folder_settings::RuleKind;
+use remstow_db::folder_settings::{Access, RuleKind};
 use remstow_db::pairings::PairingRow;
 use remstow_engine::Engine;
 use serde::Serialize;
@@ -30,16 +30,13 @@ use crate::keyholder::KeyHolder;
 const DEFAULT_RATE_LIMIT_PER_MINUTE: i64 = 60;
 const DEFAULT_AUTO_ACCEPT_HOURLY_CAP: i64 = 240;
 
-/// One sharing/trust rule. `folder_path` is the rule key; `kind` says whether
+/// One agent access rule. `folder_path` is the rule key; `kind` says whether
 /// it is keyed on a folder (reaching everything beneath) or on one note
-/// (reaching exactly itself). The field name is the wire contract.
+/// (reaching exactly itself). The field names are the wire contract.
 #[derive(Debug, Serialize)]
 pub struct FolderSetting {
     pub folder_path: String,
-    pub auto_accept: bool,
-    /// Tri-state: `null` is no opinion and inherits, `false` withholds the
-    /// target from agents even inside a shared parent.
-    pub agent_readable: Option<bool>,
+    pub access: Access,
     pub kind: RuleKind,
 }
 
@@ -47,8 +44,7 @@ impl From<&remstow_db::folder_settings::FolderSettingRow> for FolderSetting {
     fn from(row: &remstow_db::folder_settings::FolderSettingRow) -> Self {
         Self {
             folder_path: row.folder_path.clone(),
-            auto_accept: row.auto_accept,
-            agent_readable: row.agent_readable,
+            access: row.access,
             kind: row.kind,
         }
     }
@@ -123,7 +119,7 @@ pub async fn get_account(engine: &Engine, account_id: &str) -> Result<Account, C
         .ok_or_else(|| CommandError::not_found("this vault has no account"))
 }
 
-/// Every trusted-folder setting for the account.
+/// Every agent access rule for the account.
 pub async fn list_folder_settings(
     engine: &Engine,
     account_id: &str,
@@ -136,57 +132,27 @@ pub async fn list_folder_settings(
         .collect())
 }
 
-/// Trust or untrust a folder, or a single note. The engine validates the key.
+/// Set the access level on a folder or a single note, or clear it with `None`
+/// so it inherits again. The engine validates the key.
 ///
-/// Returns the resulting setting because the HTTP route does, and the shared
-/// gateway type is written against that.
-pub async fn upsert_folder_setting(
+/// Answers with the rule as it now stands, or `None` once cleared, matching
+/// the HTTP route.
+pub async fn set_access(
     engine: &Engine,
     account_id: &str,
     folder_path: &str,
-    auto_accept: bool,
     kind: RuleKind,
-) -> Result<FolderSetting, CommandError> {
+    access: Option<Access>,
+) -> Result<Option<FolderSetting>, CommandError> {
     engine
-        .upsert_folder_setting(account_id, folder_path, auto_accept, kind)
+        .set_access(account_id, folder_path, kind, access)
         .await?;
-    read_back(engine, account_id, folder_path).await
-}
-
-/// Share a folder or a single note with agents, withhold it, or clear the
-/// opinion.
-///
-/// `None` clears rather than withholds, and the difference matters: a cleared
-/// target inherits from its nearest ancestor with an opinion, while a withheld
-/// one stays closed inside a shared parent.
-pub async fn set_folder_agent_readable(
-    engine: &Engine,
-    account_id: &str,
-    folder_path: &str,
-    agent_readable: Option<bool>,
-    kind: RuleKind,
-) -> Result<FolderSetting, CommandError> {
-    engine
-        .set_folder_agent_readable(account_id, folder_path, agent_readable, kind)
-        .await?;
-    read_back(engine, account_id, folder_path).await
-}
-
-/// Return the row as it now stands rather than echoing the request: the two
-/// flags share a row, and echoing back only what was sent would report a stale
-/// value for the other one.
-async fn read_back(
-    engine: &Engine,
-    account_id: &str,
-    folder_path: &str,
-) -> Result<FolderSetting, CommandError> {
-    engine
+    Ok(engine
         .list_folder_settings(account_id)
         .await?
         .iter()
         .find(|row| row.folder_path == folder_path)
-        .map(FolderSetting::from)
-        .ok_or_else(|| CommandError::not_found("folder setting not found"))
+        .map(FolderSetting::from))
 }
 
 /// Rotate a pairing's bearer, keeping its id, label, limits and key material.
@@ -324,8 +290,7 @@ mod tests {
     fn folder_setting_keys_match_the_server_wire() {
         let value = serde_json::to_value(FolderSetting {
             folder_path: "projects".into(),
-            auto_accept: true,
-            agent_readable: Some(true),
+            access: Access::Trusted,
             kind: RuleKind::Folder,
         })
         .unwrap();
@@ -336,10 +301,7 @@ mod tests {
             .map(String::as_str)
             .collect();
         keys.sort_unstable();
-        assert_eq!(
-            keys,
-            ["agent_readable", "auto_accept", "folder_path", "kind"]
-        );
+        assert_eq!(keys, ["access", "folder_path", "kind"]);
         // The spelling matters too: it is what the CHECK constraint stores and
         // what the settings UI switches on.
         assert_eq!(value["kind"], "folder");
@@ -429,20 +391,21 @@ mod tests {
     #[tokio::test]
     async fn trusting_a_folder_round_trips_and_can_be_cleared() {
         let (engine, account) = fixture().await;
-        // Shared first: trusting a folder no agent can see is refused, because
-        // auto-accept applies to proposals and none can arrive.
-        set_folder_agent_readable(&engine, &account, "projects", Some(true), RuleKind::Folder)
-            .await
-            .unwrap();
-        upsert_folder_setting(&engine, &account, "projects", true, RuleKind::Folder)
-            .await
-            .unwrap();
+        let row = set_access(
+            &engine,
+            &account,
+            "projects",
+            RuleKind::Folder,
+            Some(Access::Trusted),
+        )
+        .await
+        .unwrap()
+        .expect("the rule exists");
+        assert_eq!(row.access, Access::Trusted);
 
         let settings = list_folder_settings(&engine, &account).await.unwrap();
         assert_eq!(settings.len(), 1);
         assert_eq!(settings[0].folder_path, "projects");
-        assert!(settings[0].auto_accept);
-        assert_eq!(settings[0].agent_readable, Some(true));
 
         assert!(delete_folder_setting(&engine, &account, "projects")
             .await
@@ -457,67 +420,54 @@ mod tests {
             .unwrap());
     }
 
-    /// The two flags share a row and are written by separate commands, so each
-    /// has to leave the other alone.
+    /// Clearing with `None` answers `None` and leaves no rule behind; stepping
+    /// down from trusted keeps the rule rather than dropping it.
     #[tokio::test]
-    async fn sharing_and_trust_do_not_overwrite_each_other() {
+    async fn a_level_can_step_down_and_be_cleared() {
         let (engine, account) = fixture().await;
-        set_folder_agent_readable(&engine, &account, "work", Some(true), RuleKind::Folder)
-            .await
-            .unwrap();
-        let trusted = upsert_folder_setting(&engine, &account, "work", true, RuleKind::Folder)
-            .await
-            .unwrap();
-        assert_eq!(
-            trusted.agent_readable,
-            Some(true),
-            "the response reports the row, not just what was sent"
-        );
-
-        let cleared = set_folder_agent_readable(&engine, &account, "work", None, RuleKind::Folder)
-            .await
-            .unwrap();
-        assert_eq!(cleared.agent_readable, None);
-        assert!(
-            !cleared.auto_accept,
-            "unsharing takes precedence: a folder agents cannot see cannot stay trusted"
-        );
-    }
-
-    /// Withholding is not the same as clearing, and the command has to carry
-    /// the difference.
-    #[tokio::test]
-    async fn a_folder_can_be_withheld_inside_a_shared_parent() {
-        let (engine, account) = fixture().await;
-        set_folder_agent_readable(&engine, &account, "work", Some(true), RuleKind::Folder)
-            .await
-            .unwrap();
-        let withheld = set_folder_agent_readable(
+        set_access(
             &engine,
             &account,
-            "work/salaries",
-            Some(false),
+            "work",
             RuleKind::Folder,
+            Some(Access::Trusted),
         )
         .await
         .unwrap();
-        assert_eq!(withheld.agent_readable, Some(false));
-
-        assert!(
-            upsert_folder_setting(&engine, &account, "work/salaries", true, RuleKind::Folder)
-                .await
-                .is_err(),
-            "a withheld folder cannot be trusted however shared its parent is"
-        );
+        let shared = set_access(
+            &engine,
+            &account,
+            "work",
+            RuleKind::Folder,
+            Some(Access::Shared),
+        )
+        .await
+        .unwrap()
+        .expect("still a rule");
+        assert_eq!(shared.access, Access::Shared);
+        let cleared = set_access(&engine, &account, "work", RuleKind::Folder, None)
+            .await
+            .unwrap();
+        assert!(cleared.is_none());
+        assert!(list_folder_settings(&engine, &account)
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
     async fn an_invalid_folder_path_is_refused() {
         let (engine, account) = fixture().await;
         assert!(
-            upsert_folder_setting(&engine, &account, "../escape", true, RuleKind::Folder)
-                .await
-                .is_err(),
+            set_access(
+                &engine,
+                &account,
+                "../escape",
+                RuleKind::Folder,
+                Some(Access::Trusted)
+            )
+            .await
+            .is_err(),
             "the engine's path validation must still apply over IPC"
         );
     }

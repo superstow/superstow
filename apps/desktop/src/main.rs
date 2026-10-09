@@ -25,7 +25,7 @@ mod watcher;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use remstow_db::folder_settings::RuleKind;
+use remstow_db::folder_settings::{Access, RuleKind};
 use remstow_engine::Engine;
 use tauri::{Emitter, Manager, State};
 
@@ -682,38 +682,27 @@ async fn list_folder_settings(
     trust_cmds::list_folder_settings(&state.engine, &state.account()?).await
 }
 
-/// `kind` is optional on the wire so a frontend that predates per-file rules
+/// `kind` is optional on the wire so a frontend that only knows folder rules
 /// keeps working: everything it sends is a folder rule, which is what it meant.
 #[tauri::command]
-async fn upsert_folder_setting(
+async fn set_access(
     state: State<'_, AppState>,
     folder_path: String,
-    auto_accept: bool,
+    // Not `Option<Access>`: Tauri reads a missing optional argument as `None`,
+    // and `None` clears the rule, so an older caller would silently open what
+    // a private rule held back. `null` still clears; absent is refused.
+    access: serde_json::Value,
     kind: Option<RuleKind>,
-) -> Result<trust_cmds::FolderSetting, CommandError> {
-    trust_cmds::upsert_folder_setting(
+) -> Result<Option<trust_cmds::FolderSetting>, CommandError> {
+    let access: Option<Access> = serde_json::from_value(access).map_err(|_| {
+        CommandError::invalid_input("access must be private, shared, trusted or null")
+    })?;
+    trust_cmds::set_access(
         &state.engine,
         &state.account()?,
         &folder_path,
-        auto_accept,
         kind.unwrap_or(RuleKind::Folder),
-    )
-    .await
-}
-
-#[tauri::command]
-async fn set_folder_agent_readable(
-    state: State<'_, AppState>,
-    folder_path: String,
-    agent_readable: Option<bool>,
-    kind: Option<RuleKind>,
-) -> Result<trust_cmds::FolderSetting, CommandError> {
-    trust_cmds::set_folder_agent_readable(
-        &state.engine,
-        &state.account()?,
-        &folder_path,
-        agent_readable,
-        kind.unwrap_or(RuleKind::Folder),
+        access,
     )
     .await
 }
@@ -870,8 +859,7 @@ fn main() {
         restore_folder,
         purge_folder,
         list_folder_settings,
-        upsert_folder_setting,
-        set_folder_agent_readable,
+        set_access,
         delete_folder_setting,
         list_pairings,
         get_account,
@@ -923,8 +911,7 @@ fn main() {
         restore_folder,
         purge_folder,
         list_folder_settings,
-        upsert_folder_setting,
-        set_folder_agent_readable,
+        set_access,
         delete_folder_setting,
         list_pairings,
         get_account,

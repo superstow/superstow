@@ -186,25 +186,31 @@ describe("IpcTransport", () => {
    * four surfaces down at boot rather than degrading.
    */
   it("answers folder trust locally instead of throwing", async () => {
-    invoke.mockResolvedValue([{ folder_path: "projects", auto_accept: true }]);
+    invoke.mockResolvedValue([{ folder_path: "projects", access: "trusted", kind: "folder" }]);
     const t = createIpcTransport();
 
     await expect(t.folders.settings.list()).resolves.toEqual([
-      { folder_path: "projects", auto_accept: true },
+      { folder_path: "projects", access: "trusted", kind: "folder" },
     ]);
     expect(invoke).toHaveBeenCalledWith("list_folder_settings", {});
   });
 
   it("sends the camelCase argument names the trust commands deserialise", async () => {
-    invoke.mockResolvedValue({ folder_path: "projects", auto_accept: true });
+    invoke.mockResolvedValue({ folder_path: "projects", access: "trusted", kind: "folder" });
     const t = createIpcTransport();
 
-    await t.folders.settings.upsert("projects", true);
-    expect(invoke).toHaveBeenCalledWith("upsert_folder_setting", {
+    await t.folders.settings.set("projects", "trusted");
+    expect(invoke).toHaveBeenCalledWith("set_access", {
       folderPath: "projects",
-      autoAccept: true,
-      // Defaulted, so an existing call site keeps meaning a folder rule.
+      access: "trusted",
+      // Defaulted, so a call that does not care means a folder rule.
       kind: "folder",
+    });
+    await t.folders.settings.set("projects/x", null, "file");
+    expect(invoke).toHaveBeenLastCalledWith("set_access", {
+      folderPath: "projects/x",
+      access: null,
+      kind: "file",
     });
 
     await t.folders.settings.delete("projects");

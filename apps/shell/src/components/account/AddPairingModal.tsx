@@ -6,7 +6,7 @@ import {
   createFolderSettingsStore,
   enableFolderSettingsOnClient,
 } from "@/lib/folders/settings-store";
-import { rulesFrom } from "@/lib/folders/sharing";
+import { mayRead, rulesFrom } from "@/lib/folders/sharing";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { BearerReveal } from "./BearerReveal";
 import { PairingSharingStep } from "./PairingSharingStep";
@@ -37,7 +37,8 @@ export function AddPairingModal(props: Props) {
   // told.
   const sharingSettings = createFolderSettingsStore().resource;
   onMount(() => enableFolderSettingsOnClient());
-  const nothingShared = () => !rulesFrom(sharingSettings.latest ?? []).some((r) => r.agentReadable);
+  const nothingShared = () =>
+    !rulesFrom(sharingSettings.latest ?? []).some((r) => mayRead(r.access));
   // Until that answer is in, the next step is unknown, so Continue waits rather
   // than guessing. Guessing either way is worse than a moment's delay: guessing
   // "nothing shared" walks a returning user through an explanation they have
