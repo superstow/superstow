@@ -13,8 +13,8 @@ For anything beyond a typo fix or a docs tweak, please open an issue first to di
 ```sh
 bun install
 just build-crypto-wasm    # once on a fresh clone (and after any crypto change)
-just check                # cargo fmt + clippy + biome ci + tsc --noEmit
-just test                 # cargo nextest + bun test
+just check                # cargo fmt + clippy + biome ci + tsc, without the desktop app
+just test                 # cargo nextest + vitest, without the desktop app
 ```
 
 The web app's crypto is one Rust crate (`remstow-crypto`) compiled to wasm.

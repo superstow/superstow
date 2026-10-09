@@ -22,12 +22,14 @@ just build-crypto-wasm
 just dev-web        # the web app, at http://localhost:3007
 ```
 
-`just dev-desktop` runs the desktop build instead. See
-[`docs/developing.md`](./docs/developing.md) for the full contributor runbook.
+The desktop app is parked: it is kept compiling and its tests run in CI when
+something it is built from changes, but it is not being developed. `just
+dev-desktop` still runs it. See [`docs/developing.md`](./docs/developing.md)
+for the full contributor runbook.
 
 ```sh
-just check   # cargo fmt + clippy + biome + tsc
-just test    # cargo nextest + bun test
+just check   # cargo fmt + clippy + biome + tsc, without the desktop app
+just test    # cargo nextest + vitest, without the desktop app
 ```
 
 See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for the contribution workflow.

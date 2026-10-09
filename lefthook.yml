@@ -91,7 +91,8 @@ pre-commit:
     # invocation. Scoped to its own sources deliberately: a contributor without
     # GTK can still work on the crates. The gap that leaves -- a crate change
     # that breaks desktop clippy without touching apps/desktop -- is caught by
-    # the desktop CI job on push rather than here.
+    # the desktop CI workflow, which runs when any crate the desktop is built
+    # from changes (see .github/workflows/desktop.yml).
     rust-clippy-desktop:
       glob: "apps/desktop/**/*.rs"
       run: cargo clippy -p remstow-desktop --all-targets -- -D warnings

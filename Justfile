@@ -134,11 +134,12 @@ build:
     fi
     cargo build --release
 
+# Lint everything but the parked desktop app (no GTK needed, matching CI)
 check:
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo fmt --check
-    cargo clippy --workspace --all-targets -- -D warnings
+    cargo fmt --all --check
+    cargo clippy --all-targets -- -D warnings
     if [ -d node_modules ]; then
         bun run biome ci .
     else
@@ -150,15 +151,28 @@ check:
         echo "[skip] tsc — apps/shell/tsconfig.json absent"
     fi
 
+# Test everything but the parked desktop app (no GTK needed, matching CI)
 test:
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo nextest run --workspace --no-tests=pass
+    cargo nextest run --no-tests=pass
     if [ -d node_modules ] && [ -f apps/shell/package.json ]; then
         (cd apps/shell && bun run test)
     else
         echo "[skip] bun test — frontend not scaffolded"
     fi
+
+# The desktop app is parked: kept compiling, not developed. Its recipes need
+# the GTK and webkit dev libraries and the web dist built first, because the
+# desktop embeds it: `just build-crypto-wasm && (cd apps/shell && bun run build)`.
+
+# Lint the parked desktop app (needs GTK and the built web dist)
+check-desktop:
+    cargo clippy -p remstow-desktop --all-targets -- -D warnings
+
+# Test the parked desktop app (needs GTK and the built web dist)
+test-desktop:
+    dbus-run-session -- cargo nextest run -p remstow-desktop --no-tests=pass
 
 migrate *args:
     cargo run -p remstow-cli -- migrate {{ args }}

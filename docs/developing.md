@@ -48,7 +48,21 @@ visible effects in development:
   reloading" in the terminal). That relocks the vault. It happens once per
   dependency and never in a production build.
 
-### The desktop app
+### The desktop app (parked)
+
+The desktop app is parked: kept compiling, not developed. Its CI job runs only
+when the app, a crate it is built from, or the lockfile changes, plus once a
+week, and `just check` and `just test` leave it out so they run without GTK.
+Check it on its own when you touch something it uses:
+
+```sh
+just check-desktop   # clippy for the desktop crate
+just test-desktop    # its tests, under a session bus for the keyring
+```
+
+Both need the GTK and webkit development libraries and the web dist built
+first, because the desktop embeds it (`just build-crypto-wasm`, then
+`bun run build` in `apps/shell`). To run it:
 
 ```sh
 just dev-desktop
@@ -92,9 +106,12 @@ These are public fixtures. Never use them against a real database.
 ## Running checks and tests
 
 ```sh
-just check   # cargo fmt + clippy + biome + tsc
-just test    # cargo nextest + bun test
+just check   # cargo fmt + clippy + biome + tsc, without the desktop app
+just test    # cargo nextest + vitest, without the desktop app
 ```
+
+The desktop app has its own recipes, `just check-desktop` and
+`just test-desktop` (see above).
 
 ## Environment variables
 
