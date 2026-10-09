@@ -186,6 +186,13 @@ jobs:
       - name: vitest
         run: bun run --cwd apps/shell test
 
+      # Builds the web and desktop bundles and checks neither carries the
+      # other's wiring (the desktop must not ship the browser crypto or the
+      # web auth screens, and the web must not ship IPC). Invisible to tsc and
+      # to every unit test, so it runs against real build output.
+      - name: bundle guard
+        run: bash scripts/bundle-guard.sh
+
   security:
     name: security (trufflehog, semgrep)
     runs-on: ubuntu-latest
