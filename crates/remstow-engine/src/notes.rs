@@ -780,8 +780,6 @@ mod tests {
         assert_eq!(empty.total_notes, 0);
         assert_eq!(empty.pending_proposals, 0);
         assert!(empty.last_modified_at.is_none());
-        // No vectors and nothing queued.
-        assert_eq!(empty.embedding_status, crate::EmbeddingStatus::Unavailable);
         assert_eq!(empty.vault_created_at, NOW);
 
         add_note(&engine, &new_note_id(), "{}").await;

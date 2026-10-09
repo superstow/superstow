@@ -62,7 +62,7 @@ pub async fn serve(
     // notes root rides along because a loopback auto-accept must write the
     // file as well as the index — an index row with no file is a note a
     // rescan would tombstone.
-    let state = remstow_mcp::McpState::from_engine_local(engine, Some(notes_root), None);
+    let state = remstow_mcp::McpState::from_engine_local(engine, Some(notes_root));
     let router = remstow_mcp::build_mcp_router(state);
 
     // Loopback, explicitly. See the module note.

@@ -110,9 +110,7 @@ describe("ReviewingPanel — history", () => {
     await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(3), {
       timeout: 5000,
     });
-    // desktop wire: no hints on proposals — the desktop ProposalWire
-    // deliberately omits `hints` (it means "not yet computed"), so no card
-    // can carry the seeded overlap hint this test used to assert on.
+    // The seeded proposals carry no stored hints.
     expect(screen.queryByTestId("proposal-hints")).not.toBeInTheDocument();
     expect(screen.queryByTestId("proposal-hint")).not.toBeInTheDocument();
   });
@@ -486,28 +484,6 @@ describe("ReviewingPanel — quick view", () => {
 
     await waitFor(() => expect(screen.queryByTestId("quick-view-body")).not.toBeInTheDocument());
     expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded.");
-  });
-});
-
-describe("ReviewingPanel — side by side", () => {
-  // desktop wire: no hints on proposals. The desktop ProposalWire
-  // (apps/desktop/src/commands/proposals.rs) has no `hints` field — the
-  // overlap hint is the only entry point to the side-by-side comparison,
-  // so the keep-both / supersede / merge resolution flows the old suite
-  // drove through it are unreachable end-to-end on this wire. Those five
-  // tests were removed rather than weakened; what remains asserts the
-  // desktop reality — the affordance never renders.
-  it("exposes no overlap hint or side-by-side affordance on any card", async () => {
-    await unlockForTest();
-    render(() => <ReviewingPanel />);
-    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(3), {
-      timeout: 5000,
-    });
-    expect(screen.queryByTestId("proposal-hint")).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /Overlaps existing notes/ }),
-    ).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Open side by side/ })).not.toBeInTheDocument();
   });
 });
 

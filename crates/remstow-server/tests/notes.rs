@@ -528,24 +528,6 @@ async fn patch_metadata_rejects_deep_frontmatter_object() {
 }
 
 #[tokio::test]
-async fn embeddings_status_returns_zeros() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
-
-    let res = app
-        .oneshot(authed(
-            req_empty(Method::GET, "/api/v1/account/embeddings/status"),
-            &token,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let body = read_json(res.into_body()).await;
-    assert_eq!(body["pending"], 0);
-    assert_eq!(body["indexed"], 0);
-}
-
-#[tokio::test]
 async fn list_ops_returns_ops_since_timestamp() {
     let app = build_app().await;
     let token = signup_and_token(&app).await;

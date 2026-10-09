@@ -258,18 +258,8 @@ pub struct NoteSearchQuery {
 /* ─────────────────────── Proposals ───────────────────────── */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SimilarNote {
-    pub note_id: String,
-    pub path: String,
-    pub similarity: f32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProposalHint {
-    Overlap {
-        similar_notes: Vec<SimilarNote>,
-    },
     StaleRead {
         note_id: String,
         note_path: String,

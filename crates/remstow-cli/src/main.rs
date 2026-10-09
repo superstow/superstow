@@ -11,7 +11,6 @@ use remstow_db::{
     accounts::AccountRow, notes::NoteRow, pairings::PairingRow, proposals::ProposalRow,
     sessions::SessionRow, snapshots::SnapshotRow, AccountStatus, NoteType, ProposalStatus,
 };
-use remstow_embeddings::EmbeddingWorker;
 
 // ── CLI definition ────────────────────────────────────────────────────────────
 
@@ -26,10 +25,6 @@ struct Cli {
 enum Command {
     /// Start the HTTP + MCP server.
     Serve {
-        /// Optional path to a directory containing the BGE-small-en-v1.5 model.
-        /// When provided the embedding worker is loaded on startup.
-        #[arg(long)]
-        model_path: Option<std::path::PathBuf>,
         /// Serve the remote-copy surface only: health, sync, and MCP. No notes
         /// HTTP, no login, no frontend bundle.
         #[arg(long)]
@@ -53,10 +48,6 @@ enum Command {
     /// bearer). Reads one JSON-RPC message per line on stdin, writes one per
     /// line on stdout.
     McpStdio,
-    /// Print embedding-queue statistics (Phase 7 placeholder).
-    QueueStats,
-    /// Print embedding model status (Phase 7 placeholder).
-    ModelStatus,
     /// Operator actions on the relay's control plane.
     Relay {
         #[command(subcommand)]
@@ -107,18 +98,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://./data/remstow.db".to_string());
 
     match cli.command {
-        Command::Serve { model_path, relay } => cmd_serve(&database_url, model_path, relay).await?,
+        Command::Serve { relay } => cmd_serve(&database_url, relay).await?,
         Command::McpStdio => cmd_mcp_stdio(&database_url).await?,
         Command::Migrate { check } => cmd_migrate(&database_url, check).await?,
         Command::Seed { dev: _ } => cmd_seed(&database_url).await?,
-        Command::QueueStats => {
-            let db = remstow_db::connect(&database_url).await?;
-            remstow_db::run_migrations(&db).await?;
-            println!("queue-stats: use the embeddings status endpoint for per-account data");
-        }
-        Command::ModelStatus => {
-            println!("model-status: embedding model not yet loaded (Phase 7)");
-        }
         Command::Relay { action } => match action {
             RelayAction::AddTenant {
                 account,
@@ -136,20 +119,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 // ── serve ─────────────────────────────────────────────────────────────────────
 
-async fn cmd_serve(
-    database_url: &str,
-    model_path: Option<std::path::PathBuf>,
-    relay: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn cmd_serve(database_url: &str, relay: bool) -> Result<(), Box<dyn std::error::Error>> {
     let bind_addr: SocketAddr = env::var("BIND_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:3000".to_string())
         .parse()?;
-    let embedding_worker = model_path.as_ref().and_then(|p| {
-        EmbeddingWorker::try_new(Some(p.as_path()))
-            .map_err(|e| eprintln!("warn: embedding model failed to load: {e}"))
-            .ok()
-    });
-
     let relay = relay
         || env::var("REMSTOW_RELAY").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
 
@@ -164,9 +137,7 @@ async fn cmd_serve(
             .unwrap_or_else(|_| "sqlite://./data/control.db".to_string());
         let tenants_dir =
             env::var("RELAY_TENANTS_DIR").unwrap_or_else(|_| "./data/tenants".to_string());
-        let map =
-            remstow_server::TenantMap::open(&control_url, tenants_dir.clone(), embedding_worker)
-                .await?;
+        let map = remstow_server::TenantMap::open(&control_url, tenants_dir.clone()).await?;
         let config = relay_config_from_env();
         let app = remstow_server::build_relay_router(remstow_server::RelayState::new(
             Arc::new(map),
@@ -192,7 +163,7 @@ async fn cmd_serve(
         event_bus.publish(&account_id, payload);
     });
 
-    let mcp_state = remstow_mcp::McpState::new(db, event_publisher, embedding_worker);
+    let mcp_state = remstow_mcp::McpState::new(db, event_publisher);
     // API + MCP only. This binary once also served a browser bundle from
     // ASSETS_PATH; the browser client was cut, so there is no bundle to serve
     // and no fallback route. The desktop shell is the only frontend, and it
@@ -213,10 +184,10 @@ async fn cmd_serve(
 async fn cmd_mcp_stdio(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
     let db = remstow_db::connect(database_url).await?;
     remstow_db::run_migrations(&db).await?;
-    // No HTTP event bus or embedding worker in stdio mode: events have nowhere to
-    // go (no WS clients) and embeddings are computed by the running server.
+    // No HTTP event bus in stdio mode: events have nowhere to go (no WS
+    // clients).
     let publisher: remstow_mcp::EventPublisher = Arc::new(|_, _| {});
-    let mcp_state = remstow_mcp::McpState::new(db, publisher, None);
+    let mcp_state = remstow_mcp::McpState::new(db, publisher);
     remstow_mcp::run_stdio(mcp_state).await?;
     Ok(())
 }
@@ -584,7 +555,7 @@ async fn cmd_relay_add_tenant(
     let tenants_dir =
         env::var("RELAY_TENANTS_DIR").unwrap_or_else(|_| "./data/tenants".to_string());
 
-    let map = remstow_server::TenantMap::open(&control_url, &tenants_dir, None).await?;
+    let map = remstow_server::TenantMap::open(&control_url, &tenants_dir).await?;
 
     // The map never creates anything on the request path; the operator path
     // is where the directory comes from in the first place.

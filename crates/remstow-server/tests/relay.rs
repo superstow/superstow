@@ -98,9 +98,7 @@ async fn harness() -> Harness {
     let mut token_b = String::new();
 
     // Checkout: the control-plane row and the empty tenant file, together.
-    let map = TenantMap::open(&control_url, &tenants_dir, None)
-        .await
-        .unwrap();
+    let map = TenantMap::open(&control_url, &tenants_dir).await.unwrap();
     for (account, content_key) in [(ACCOUNT_A, CONTENT_KEY_A), (ACCOUNT_B, CONTENT_KEY_B)] {
         control::insert_account(map.control(), account, None, NOW)
             .await
@@ -1130,9 +1128,7 @@ async fn provision_harness() -> ProvisionHarness {
     let account = "ACRN-PROVISION-0001".to_string();
     let content_key = [0x51u8; 32];
 
-    let map = TenantMap::open(&control_url, &tenants_dir, None)
-        .await
-        .unwrap();
+    let map = TenantMap::open(&control_url, &tenants_dir).await.unwrap();
     control::insert_account(map.control(), &account, None, NOW)
         .await
         .unwrap();
@@ -1824,9 +1820,7 @@ async fn oauth_harness(stub_subject: i64, allowlisted: Option<&str>) -> OAuthHar
     let tenants_dir = dir.path().join("tenants");
     std::fs::create_dir_all(&tenants_dir).unwrap();
 
-    let map = TenantMap::open(&control_url, &tenants_dir, None)
-        .await
-        .unwrap();
+    let map = TenantMap::open(&control_url, &tenants_dir).await.unwrap();
     control::insert_account(map.control(), ACCOUNT_A, None, NOW)
         .await
         .unwrap();

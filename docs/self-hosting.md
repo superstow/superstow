@@ -36,7 +36,6 @@ All configuration is via environment variables or a `.env` file in the working d
 | `DATABASE_URL` | `sqlite://./data/remstow.db` | Path to the SQLite database. The parent directory must exist. |
 | `BIND_ADDR` | `127.0.0.1:3000` | Address the HTTP server binds to. |
 | `BILLING_ENABLED` | `false` | Set to `true` to enable subscription enforcement. |
-| `REMSTOW_MODEL_PATH` | _(unset)_ | Cache directory for the BGE-small embedding model (~33 MB, downloaded on first use). |
 
 ## Systemd unit
 

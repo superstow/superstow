@@ -1048,10 +1048,8 @@ async fn stored_hints_are_merged_and_the_stale_hint_appended_last() {
     app.insert_pairing("pair_m", &account_id).await;
 
     let stored = json!([{
-        "kind": "overlap",
-        "similar_notes": [
-            { "note_id": "note_other", "path": "captures/other", "similarity": 0.9 }
-        ]
+        "kind": "refs_deleted",
+        "deleted_note_paths": ["captures/other"]
     }])
     .to_string();
 
@@ -1104,7 +1102,7 @@ async fn stored_hints_are_merged_and_the_stale_hint_appended_last() {
     );
     assert_eq!(
         hints[0]["kind"],
-        json!("overlap"),
+        json!("refs_deleted"),
         "stored hints come first"
     );
     assert_eq!(

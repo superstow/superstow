@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "remstow admin CLI: serve, migrate, seed, queue-stats."
+description = "remstow admin CLI: serve, migrate, seed."
 
 [[bin]]
 name = "remstow-cli"
@@ -15,7 +15,6 @@ path = "src/main.rs"
 [dependencies]
 remstow-core = { version = "0.0.0", path = "../remstow-core" }
 remstow-db = { version = "0.0.0", path = "../remstow-db" }
-remstow-embeddings = { version = "0.0.0", path = "../remstow-embeddings" }
 remstow-mcp = { version = "0.0.0", path = "../remstow-mcp" }
 remstow-server = { version = "0.0.0", path = "../remstow-server" }
 argon2 = "0.5"

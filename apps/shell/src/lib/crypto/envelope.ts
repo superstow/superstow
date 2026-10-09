@@ -162,7 +162,7 @@ export const TAG_OP = 0x02;
 export const TAG_KEY_WRAP = 0x03; // the account's wrapped content key
 export const TAG_PROPOSAL = 0x04;
 // TAG_MCP_WRAPPED   = 0x05;  a pairing's wrapped content key; minted in Rust
-// TAG_EMBEDDING     = 0x06;  embedding vectors; sealed server-side
+// TAG_EMBEDDING     = 0x06;  retired with server-side embeddings; never reuse
 export const TAG_WORKING_COPY = 0x07;
 // TAG_SHARED_KEY_WRAP = 0x08;  a pairing's wrapped shared key; sealed in Rust
 

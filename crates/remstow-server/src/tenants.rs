@@ -45,7 +45,6 @@ pub struct TenantMap {
     control: DbPool,
     dir: PathBuf,
     handles: Arc<DashMap<String, Arc<TenantHandle>>>,
-    embedding_worker: Option<Arc<remstow_embeddings::EmbeddingWorker>>,
 }
 
 impl TenantMap {
@@ -55,7 +54,6 @@ impl TenantMap {
     pub async fn open(
         control_url: &str,
         tenants_dir: impl Into<PathBuf>,
-        embedding_worker: Option<Arc<remstow_embeddings::EmbeddingWorker>>,
     ) -> Result<Self, remstow_db::DbError> {
         let control = remstow_db::connect(control_url).await?;
         remstow_db::run_control_migrations(&control).await?;
@@ -63,7 +61,6 @@ impl TenantMap {
             control,
             dir: tenants_dir.into(),
             handles: Arc::new(DashMap::new()),
-            embedding_worker,
         })
     }
 
@@ -155,7 +152,7 @@ impl TenantMap {
         let engine = Engine::without_sink(pool);
         // A mirror: this file holds only what the desktop pushed because it
         // was shared, so every read through MCP may read it.
-        let mcp = McpState::from_engine_mirror(engine.clone(), self.embedding_worker.clone());
+        let mcp = McpState::from_engine_mirror(engine.clone());
         let handle = Arc::new(TenantHandle { engine, mcp });
 
         // A concurrent first request may open the same file twice; both
@@ -207,7 +204,7 @@ mod tests {
     async fn map_in(dir: &Path) -> TenantMap {
         let control_url = format!("sqlite://{}/control.db", dir.display());
         std::fs::create_dir_all(dir.join("tenants")).unwrap();
-        let map = TenantMap::open(&control_url, dir.join("tenants"), None)
+        let map = TenantMap::open(&control_url, dir.join("tenants"))
             .await
             .unwrap();
         control::insert_account(map.control(), "ACRN-REAL-0001", None, NOW)

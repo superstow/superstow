@@ -73,8 +73,8 @@ fn proposal_with_hints(item: &ProposalWithTarget) -> Proposal {
 
     let mut hints: Vec<ProposalHint> = vec![];
 
-    // Merge stored hints (computed during MCP propose_note). Unparseable
-    // entries are dropped silently, as before.
+    // Merge stored hints, if any were written. Unparseable or retired kinds
+    // are dropped silently.
     if let Some(ref hj) = row.hints_json {
         if let Ok(stored) = serde_json::from_str::<Vec<serde_json::Value>>(hj) {
             for v in stored {

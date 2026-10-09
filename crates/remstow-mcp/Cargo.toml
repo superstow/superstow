@@ -19,7 +19,6 @@ base64 = "0.22"
 remstow-files = { version = "0.0.0", path = "../remstow-files" }
 remstow-core = { version = "0.0.0", path = "../remstow-core" }
 remstow-db = { version = "0.0.0", path = "../remstow-db" }
-remstow-embeddings = { version = "0.0.0", path = "../remstow-embeddings" }
 remstow-engine = { version = "0.0.0", path = "../remstow-engine" }
 tracing = "0.1"
 zeroize = "1"

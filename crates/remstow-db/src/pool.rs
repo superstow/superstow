@@ -233,6 +233,10 @@ mod migration_immutability {
                 "023_rule_kind.sql",
                 "58b134bfccce42c075c98d2ee6a5ab8b0dabbdafa57eb672a9edf22621abe83a",
             ),
+            (
+                "024_drop_embeddings.sql",
+                "f71d832136ca6131eafaa76fd3c01db7fd27737fca7beb060d24e57b5de6dd32",
+            ),
         ])
     }
 

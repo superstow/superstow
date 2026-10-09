@@ -600,11 +600,9 @@ impl Engine {
     /// write where an adapter's mistake reaches storage unchallenged. The engine
     /// is meant to be the backstop, not to trust its callers.
     ///
-    /// **`proposals::insert` does not persist `hints_json`.** That is not a
-    /// problem here, because hints are computed *after* the insert (they depend
-    /// on the stored row) and written by [`Engine::set_proposal_hints`]. But a
-    /// caller that sets `hints_json` on the row it passes will find the value
-    /// silently dropped.
+    /// **`proposals::insert` does not persist `hints_json`.** Stored hints are
+    /// written separately, by [`Engine::set_proposal_hints`]; a caller that sets
+    /// `hints_json` on the row it passes will find the value silently dropped.
     pub async fn create_proposal(&self, account_id: &str, row: &ProposalRow) -> EngineResult<()> {
         if row.account_id != account_id {
             return Err(EngineError::not_authorized(
@@ -779,15 +777,13 @@ mod tests {
         .unwrap();
     }
 
-    /// The MCP overlap-hint path only runs when an embedding worker is present,
-    /// and every MCP test constructs the server without one — so this write has
-    /// no coverage there. Cover it at the engine instead.
+    /// No MCP path writes stored hints today, so cover the write at the engine.
     #[tokio::test]
     async fn hints_round_trip_onto_a_proposal() {
         let engine = queue_fixture().await;
         let id = insert_proposal(&engine, None, ProposalStatus::Pending, EARLY).await;
 
-        let hints = r#"[{"kind":"overlap","similar_notes":[]}]"#;
+        let hints = r#"[{"kind":"refs_deleted","deleted_note_paths":[]}]"#;
         engine
             .set_proposal_hints(ACCOUNT, &id, hints)
             .await
@@ -850,7 +846,11 @@ mod tests {
 
         // A mismatched account is a silent no-op, not a cross-account write.
         engine
-            .set_proposal_hints("ACRN-SOMEONE-ELSE-0001", &id, r#"[{"kind":"overlap"}]"#)
+            .set_proposal_hints(
+                "ACRN-SOMEONE-ELSE-0001",
+                &id,
+                r#"[{"kind":"refs_deleted"}]"#,
+            )
             .await
             .unwrap();
 

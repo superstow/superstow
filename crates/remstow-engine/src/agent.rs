@@ -312,17 +312,6 @@ impl<'a> AgentView<'a> {
         Ok(self.scope_rows(rows, &rules))
     }
 
-    /// Batch-fetch by id. Unreadable ids are omitted rather than refused: a
-    /// batch is a listing, and the caller supplied ids it got from one.
-    pub async fn get_notes_by_ids(&self, note_ids: &[&str]) -> EngineResult<Vec<NoteRow>> {
-        let rules = self.rules().await?;
-        let rows = self
-            .engine
-            .get_notes_by_ids(self.account_id, note_ids)
-            .await?;
-        Ok(self.scope_rows(rows, &rules).rows)
-    }
-
     /// Metadata search, narrowed to the shared set.
     ///
     /// The narrowing happens after the search, so a shared-set result can be
@@ -542,19 +531,6 @@ mod tests {
             scoped.rows.is_empty(),
             "a withheld folder must not surface through search"
         );
-    }
-
-    /// A batch is a listing, so unreadable ids drop out rather than refusing
-    /// the whole call.
-    #[tokio::test]
-    async fn a_batch_omits_unreadable_ids_rather_than_failing() {
-        let engine = vault().await;
-        let rows = engine
-            .as_agent(ACCOUNT)
-            .get_notes_by_ids(&["note_shared_0001", "note_withheld_00", "note_private_000"])
-            .await
-            .unwrap();
-        assert_eq!(ids(&rows), ["note_shared_0001"]);
     }
 
     /// The case that distinguishes a boundary from a filtered list. An explicit

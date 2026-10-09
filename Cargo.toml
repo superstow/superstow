@@ -14,5 +14,5 @@ repository = "https://github.com/dparksy/remstow"
 authors = ["remstow contributors"]
 # Verified, not aspirational: CI builds and tests at exactly this version, so a
 # dependency that raises the floor fails there rather than silently making this
-# a false claim. Today the binding constraints are image and time, both 1.88.
+# a false claim. Today the binding constraint is time, at 1.88.
 rust-version = "1.88"

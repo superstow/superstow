@@ -20,7 +20,6 @@ import { relativeTime } from "@/lib/format/datetime";
 import { applyNormalise } from "@/lib/notes/frontmatter-normalise";
 import { validateNote } from "@/lib/notes/frontmatter-validate";
 import { createTypeRegistry } from "@/lib/notes/registry";
-import { refetchNotes } from "@/lib/notes/store";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { type DecryptedProposal, projectProposals, schemaForProposal } from "./proposal-data";
 import { ReviewEditor } from "./ReviewEditor";
@@ -34,24 +33,13 @@ const editPath = (id: string) => `/reviewing/edit/${id}`;
 
 type Props = {
   proposalId: string;
-  /** When set, the surface is in merge mode: the proposal's content is folded
-   *  into this existing note, which is edited (not a new note created). */
-  mergeInto?: string;
   onUnauthorized?: () => void;
-};
-
-/** Merge mode: edit an existing note with the proposal folded in. */
-type MergeTarget = {
-  readonly targetNoteId: string;
-  readonly targetSnapshotId: string;
-  readonly targetOpCount: number;
 };
 
 type Loaded = {
   readonly kind: "ok";
   readonly item: DecryptedProposal;
-  /** Working-copy store key. Namespaced in merge mode so a plain-edit draft and
-   *  a merge draft for the same proposal can't collide. */
+  /** Working-copy store key. */
   readonly wcKey: string;
   readonly initialBody: string;
   /** Seed frontmatter: the working copy's if a draft exists, else the
@@ -61,12 +49,9 @@ type Loaded = {
    *  from the proposal's, so the schema is recomputed client-side, not trusted
    *  from the (stale) server verdict. */
   readonly draftLoaded: boolean;
-  /** The body the suggestion-mark diff is computed against. For an edit this is
-   *  the target note's current body; for a merge it's the existing note's body
-   *  (so the folded-in proposal shows as additions). Null = no diff available. */
+  /** The body the suggestion-mark diff is computed against: the target note's
+   *  current body. Null = no diff available. */
   readonly targetBody: string | null;
-  /** Present in merge mode only. */
-  readonly merge?: MergeTarget;
   readonly index: number; // 0-based position in the pending queue
   readonly total: number;
   readonly prevId: string | null;
@@ -75,15 +60,11 @@ type Loaded = {
 type LoadFail =
   | { readonly kind: "not_found" }
   | { readonly kind: "unreadable" }
-  | { readonly kind: "merge_unreadable" }
   | { readonly kind: "network" }
   | { readonly kind: "unauthorized" };
 type LoadState = Loaded | LoadFail;
 
-type LoadArgs = { proposalId: string; mergeInto?: string };
-
-async function loadForReview(args: LoadArgs): Promise<LoadState> {
-  const { proposalId, mergeInto } = args;
+async function loadForReview(proposalId: string): Promise<LoadState> {
   if (!transport.isUnlocked()) return { kind: "unauthorized" };
   let items: ReadonlyArray<DecryptedProposal>;
   try {
@@ -102,11 +83,9 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
   const item = index === -1 ? undefined : items[index];
   if (!item) return { kind: "not_found" };
   if (item.body === null) return { kind: "unreadable" };
-  // A working copy, if present, takes precedence over the freshly-folded body —
-  // that is the whole point of durable review drafts. Namespace the key in
-  // merge mode so a plain-edit draft for the same proposal can't seed (and then
-  // overwrite) the merge, or vice versa.
-  const wcKey = mergeInto !== undefined ? `${proposalId}::merge:${mergeInto}` : proposalId;
+  // A working copy, if present, takes precedence over the proposal's body —
+  // that is the whole point of durable review drafts.
+  const wcKey = proposalId;
   const wc = await transport.drafts.load(wcKey);
   const initialFrontmatter = (wc?.frontmatter ?? item.proposal.frontmatter ?? {}) as Frontmatter;
   const draftLoaded = wc !== null;
@@ -116,27 +95,6 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
     prevId: items[index - 1]?.proposal.proposal_id ?? null,
     nextId: items[index + 1]?.proposal.proposal_id ?? null,
   };
-
-  if (mergeInto !== undefined) {
-    const base = await loadSnapshot(mergeInto);
-    if (!base) return { kind: "merge_unreadable" };
-    return {
-      kind: "ok",
-      item,
-      wcKey,
-      // Fold the proposal in after the existing body; the user edits from there.
-      initialBody: wc?.body ?? `${base.body}\n\n${item.body}`,
-      initialFrontmatter,
-      draftLoaded,
-      targetBody: base.body,
-      merge: {
-        targetNoteId: mergeInto,
-        targetSnapshotId: base.snapshotId,
-        targetOpCount: base.opCount,
-      },
-      ...position,
-    };
-  }
 
   return {
     kind: "ok",
@@ -151,20 +109,16 @@ async function loadForReview(args: LoadArgs): Promise<LoadState> {
 }
 
 /**
- * Decrypt a note's current snapshot (body + id + op_count). Returns null for a
- * null id or when the note can't be loaded/decrypted. Used both for the edit
- * diff base (body only) and merge mode (needs the snapshot id + op_count to
- * write the edit).
+ * Decrypt a note's current body, the edit diff base. Returns null for a null id
+ * or when the note can't be loaded/decrypted.
  */
-async function loadSnapshot(
-  noteId: string | null,
-): Promise<{ body: string; snapshotId: string; opCount: number } | null> {
+async function loadSnapshot(noteId: string | null): Promise<{ body: string } | null> {
   if (noteId === null) return null;
   try {
     // The transport owns the key + AD and guards the note-id substitution; any
     // failure (locked / not-found / decrypt) collapses to null, as before.
-    const { body, snapshotId, opCount } = await transport.notes.readBody(noteId);
-    return { body, snapshotId, opCount };
+    const { body } = await transport.notes.readBody(noteId);
+    return { body };
   } catch {
     return null;
   }
@@ -175,10 +129,7 @@ export function ReviewEditorPanel(props: Props) {
     if (!transport.isUnlocked()) props.onUnauthorized?.();
   });
 
-  const [state] = createResource(
-    () => ({ proposalId: props.proposalId, mergeInto: props.mergeInto }),
-    loadForReview,
-  );
+  const [state] = createResource(() => props.proposalId, loadForReview);
 
   return (
     <Switch>
@@ -215,11 +166,6 @@ function ReviewLoadFailure(props: { kind: LoadFail["kind"] }) {
         return {
           title: "Couldn't decrypt this proposal.",
           body: "The proposal body could not be decrypted, so it can't be edited here.",
-        };
-      case "merge_unreadable":
-        return {
-          title: "Couldn't load the note to merge into.",
-          body: "The existing note could not be loaded or decrypted, so there's nothing to merge into.",
         };
       case "network":
         return {
@@ -442,8 +388,6 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     }
   }
 
-  const merge = () => props.loaded.merge;
-
   function onAccept(): void {
     if (!transport.isUnlocked()) {
       props.onUnauthorized?.();
@@ -460,55 +404,32 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
       );
       return;
     }
-    const m = merge();
-    const action = m
-      ? // Merge: write the folded body as an edit to the existing note, then
-        // dismiss the (new-note) proposal — it's been merged, not created.
-        async () => {
-          // Phase 1: write the merged body to the existing note. A failure here
-          // is retryable (nothing committed) and surfaces via resolveWith. The
-          // transport seals + PATCHes; the caller keeps the op-count increment.
-          await transport.notes.patchBody(m.targetNoteId, {
-            body: body(),
-            previousSnapshotId: m.targetSnapshotId,
-            opCount: m.targetOpCount + 1,
-          });
-          // Phase 2: the note is merged. Dismiss the now-redundant proposal, but
-          // don't let a dismiss failure bubble — re-running the merge would fold
-          // the content in twice (and 409 on the stale snapshot). On failure the
-          // proposal stays pending in the queue for a manual discard.
-          await transport.proposals.dismiss(proposalId).catch(() => {});
-          refetchNotes();
-        }
-      : async () => {
-          // Materialise the edited body + frontmatter (the rail's live state,
-          // seeded from the proposal's and edited by the reviewer).
-          await transport.proposals.accept(props.loaded.item, {
-            // A composer's body is a JSON envelope, not markdown. The agent
-            // wrote prose, so the envelope is built here rather than storing
-            // the markdown verbatim under a type whose surface would then
-            // refuse to open it.
-            ...(isNewComposer() ? { body: composerJsonFromMarkdown(body()) } : {}),
-            frontmatter: frontmatter(),
-            // Sent only when the reviewer actually retyped, so an untouched
-            // accept still commits exactly what the proposal said.
-            ...(noteType() && noteType() !== props.loaded.item.proposal.type
-              ? { type: noteType() as string }
-              : {}),
-            // Sent only when the reviewer actually retargeted, so an untouched
-            // accept still files it exactly where the proposal said.
-            ...(notePath().trim() !== (props.loaded.item.proposal.path ?? "")
-              ? { path: notePath().trim() }
-              : {}),
-          });
-        };
+    const action = async () => {
+      // Materialise the edited body + frontmatter (the rail's live state,
+      // seeded from the proposal's and edited by the reviewer).
+      await transport.proposals.accept(props.loaded.item, {
+        // A composer's body is a JSON envelope, not markdown. The agent
+        // wrote prose, so the envelope is built here rather than storing
+        // the markdown verbatim under a type whose surface would then
+        // refuse to open it.
+        ...(isNewComposer() ? { body: composerJsonFromMarkdown(body()) } : {}),
+        frontmatter: frontmatter(),
+        // Sent only when the reviewer actually retyped, so an untouched
+        // accept still commits exactly what the proposal said.
+        ...(noteType() && noteType() !== props.loaded.item.proposal.type
+          ? { type: noteType() as string }
+          : {}),
+        // Sent only when the reviewer actually retargeted, so an untouched
+        // accept still files it exactly where the proposal said.
+        ...(notePath().trim() !== (props.loaded.item.proposal.path ?? "")
+          ? { path: notePath().trim() }
+          : {}),
+      });
+    };
     void resolveWith(action).catch((err) => {
-      const conflictMsg = merge()
-        ? "The note changed since you opened it. Go back and try the merge again."
-        : "This note changed since the proposal was made. Go back to the queue to resolve the conflict.";
       setError(
         err instanceof ApiErrorResponse && err.code === "conflict"
-          ? conflictMsg
+          ? "This note changed since the proposal was made. Go back to the queue to resolve the conflict."
           : err instanceof ApiErrorResponse
             ? err.message
             : "Couldn't accept the proposal.",
@@ -544,38 +465,29 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           <span aria-hidden="true" class="i-iconoir-arrow-left icon-sm mr-1.5" />
           Back to queue
         </Button>
-        <Show
-          when={!merge()}
-          fallback={
-            <span class="font-mono text-[11.5px] text-fg-tertiary truncate">
-              Merging into {merge()?.targetNoteId}
-            </span>
-          }
-        >
-          <span class="font-mono text-[11.5px] text-fg-tertiary flex items-center gap-2">
-            {props.loaded.index + 1} of {props.loaded.total}
-            <span class="inline-flex gap-0.5">
-              <button
-                type="button"
-                aria-label="Previous proposal"
-                disabled={props.loaded.prevId === null || busy()}
-                onClick={() => props.loaded.prevId && navigate(editPath(props.loaded.prevId))}
-                class="p-1 rounded-sm text-fg-tertiary enabled:hover:text-fg enabled:hover:bg-[rgba(234,236,238,0.05)] disabled:opacity-40 disabled:cursor-not-allowed focus-ring border-none bg-transparent"
-              >
-                <span aria-hidden="true" class="i-iconoir-nav-arrow-up icon-sm" />
-              </button>
-              <button
-                type="button"
-                aria-label="Next proposal"
-                disabled={props.loaded.nextId === null || busy()}
-                onClick={() => props.loaded.nextId && navigate(editPath(props.loaded.nextId))}
-                class="p-1 rounded-sm text-fg-tertiary enabled:hover:text-fg enabled:hover:bg-[rgba(234,236,238,0.05)] disabled:opacity-40 disabled:cursor-not-allowed focus-ring border-none bg-transparent"
-              >
-                <span aria-hidden="true" class="i-iconoir-nav-arrow-down icon-sm" />
-              </button>
-            </span>
+        <span class="font-mono text-[11.5px] text-fg-tertiary flex items-center gap-2">
+          {props.loaded.index + 1} of {props.loaded.total}
+          <span class="inline-flex gap-0.5">
+            <button
+              type="button"
+              aria-label="Previous proposal"
+              disabled={props.loaded.prevId === null || busy()}
+              onClick={() => props.loaded.prevId && navigate(editPath(props.loaded.prevId))}
+              class="p-1 rounded-sm text-fg-tertiary enabled:hover:text-fg enabled:hover:bg-[rgba(234,236,238,0.05)] disabled:opacity-40 disabled:cursor-not-allowed focus-ring border-none bg-transparent"
+            >
+              <span aria-hidden="true" class="i-iconoir-nav-arrow-up icon-sm" />
+            </button>
+            <button
+              type="button"
+              aria-label="Next proposal"
+              disabled={props.loaded.nextId === null || busy()}
+              onClick={() => props.loaded.nextId && navigate(editPath(props.loaded.nextId))}
+              class="p-1 rounded-sm text-fg-tertiary enabled:hover:text-fg enabled:hover:bg-[rgba(234,236,238,0.05)] disabled:opacity-40 disabled:cursor-not-allowed focus-ring border-none bg-transparent"
+            >
+              <span aria-hidden="true" class="i-iconoir-nav-arrow-down icon-sm" />
+            </button>
           </span>
-        </Show>
+        </span>
         <SchemaIssuesChip schema={schema()} />
         <span class="flex-1" />
         <Show when={canDiff}>

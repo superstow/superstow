@@ -5,6 +5,9 @@ const TAG_OP: u8 = 0x02;
 const TAG_KEY_WRAP: u8 = 0x03;
 const TAG_PROPOSAL: u8 = 0x04;
 const TAG_MCP_WRAPPED: u8 = 0x05;
+/// Retired with server-side embeddings. Reserved: a reused tag would let an old
+/// blob authenticate in a new role, so it stays in the distinctness test below.
+#[cfg_attr(not(test), allow(dead_code))]
 const TAG_EMBEDDING: u8 = 0x06;
 const TAG_WORKING_COPY: u8 = 0x07;
 const TAG_SHARED_KEY_WRAP: u8 = 0x08;
@@ -110,22 +113,6 @@ pub fn ad_for_proposal(proposal_id: &str, pairing_id: &str) -> Vec<u8> {
     out.extend_from_slice(proposal_id.as_bytes());
     out.extend_from_slice(pairing_id.as_bytes());
     out.push(TAG_PROPOSAL);
-    out
-}
-
-/// AD for an embedding vector stored under a note.
-///
-/// Encoding: `UTF-8(note_id) ‖ 0x00 ‖ UTF-8(model_version) ‖ 0x06`
-///
-/// The `\0` separator prevents delimiter-free collisions when `model_version`
-/// has a different length across versions (unlike the fixed-length IDs used in
-/// other AD constructors).
-pub fn ad_for_embedding(note_id: &str, model_version: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(note_id.len() + 1 + model_version.len() + 1);
-    out.extend_from_slice(note_id.as_bytes());
-    out.push(0x00);
-    out.extend_from_slice(model_version.as_bytes());
-    out.push(TAG_EMBEDDING);
     out
 }
 
@@ -274,19 +261,6 @@ mod tests {
             ad_for_relay_at_rest("ACRN-001", "pair-001"),
             ad_for_relay_at_rest("ACRN-002", "pair-001")
         );
-    }
-
-    #[test]
-    fn embedding_ad_layout() {
-        let ad = ad_for_embedding("note_A", "bge");
-        assert_eq!(ad, b"note_A\x00bge\x06".as_ref());
-    }
-
-    #[test]
-    fn embedding_ad_no_collision_with_variable_model_version() {
-        let a = ad_for_embedding("note_Abge-small", "en-v1.5");
-        let b = ad_for_embedding("note_A", "bge-small-en-v1.5");
-        assert_ne!(a, b, "null separator prevents delimiter-free collision");
     }
 
     #[test]

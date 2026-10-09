@@ -10,9 +10,6 @@ export default function ReviewingRoute() {
     <ReviewingPanel
       onUnauthorized={onUnauthorized}
       onEditProposal={(id) => navigate(`/reviewing/edit/${id}`)}
-      onMergeProposal={(id, existingId) =>
-        navigate(`/reviewing/edit/${id}?mergeInto=${encodeURIComponent(existingId)}`)
-      }
     />
   );
 }

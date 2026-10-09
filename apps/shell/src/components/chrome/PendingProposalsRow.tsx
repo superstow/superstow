@@ -8,7 +8,7 @@ import { transport } from "@/lib/transport";
 /**
  * Sidebar row that surfaces the pending-review count and a secondary
  * "conflicted" line when any pending proposal carries a blocking
- * hint (overlap or stale_read). Owns its own pending-proposals
+ * hint (stale_read). Owns its own pending-proposals
  * resource and subscribes to the realtime bus so the count updates
  * the moment a proposal lands or resolves, without waiting for a
  * route change.
@@ -26,7 +26,7 @@ function isConflicted(p: Proposal): boolean {
   const hints = p.hints;
   if (!hints) return false;
   for (const h of hints) {
-    if (h.kind === "overlap" || h.kind === "stale_read") return true;
+    if (h.kind === "stale_read") return true;
   }
   return false;
 }

@@ -56,25 +56,6 @@ function renderAtInShell(proposalId: string) {
   return { ui, ...utils };
 }
 
-function renderMerge(proposalId: string, mergeInto: string) {
-  const history = createMemoryHistory();
-  history.set({ value: `/reviewing/edit/${proposalId}` });
-  return render(() => (
-    <MemoryRouter history={history}>
-      <Route
-        path="/reviewing"
-        component={(): JSX.Element => <div data-testid="queue-sentinel">QUEUE</div>}
-      />
-      <Route
-        path="/reviewing/edit/:id"
-        component={(): JSX.Element => (
-          <ReviewEditorPanel proposalId={proposalId} mergeInto={mergeInto} />
-        )}
-      />
-    </MemoryRouter>
-  ));
-}
-
 beforeEach(() => {
   sessionStore.signOut();
   lockForTest();
@@ -210,67 +191,6 @@ describe("ReviewEditorPanel — suggestion marks", () => {
       ...screen.getByTestId("suggestion-view").querySelectorAll('[data-diff="added"]'),
     ];
     expect(added.some((el) => el.textContent?.includes("freshly-typed-token"))).toBe(true);
-  });
-
-  it("merge mode folds the proposal into the existing note and writes an edit on accept", async () => {
-    await unlockForTest();
-    const patchSpy = vi.spyOn(transport.notes, "patchBody");
-    const dismissSpy = vi.spyOn(transport.proposals, "dismiss");
-    // Merge prop-001 (decryptable) into note-003 (decryptable under the seed key).
-    renderMerge("prop-001", "note-003");
-
-    await waitFor(() => expect(screen.getByText(/Merging into note-003/)).toBeInTheDocument(), {
-      timeout: 5000,
-    });
-    // The folded-in proposal content shows as an addition in the default Changes view.
-    expect(screen.getByTestId("suggestion-view").textContent).toContain(
-      "Proposed addition: latency simulator",
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
-    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
-    // Accept wrote an edit to the existing note (not a new note) and dismissed
-    // the merged proposal.
-    expect(patchSpy.mock.calls[0]?.[0]).toBe("note-003");
-    expect(dismissSpy).toHaveBeenCalledWith("prop-001");
-  });
-
-  it("merge mode ignores a plain-edit working copy (namespaced key)", async () => {
-    await unlockForTest();
-    // A plain-edit draft for prop-001 must NOT seed the merge (which would
-    // overwrite the existing note with just the draft).
-    await transport.drafts.save({
-      proposalId: "prop-001",
-      body: "PLAIN-EDIT-DRAFT-SENTINEL",
-      frontmatter: {},
-      path: null,
-      updatedAt: 1,
-    });
-    renderMerge("prop-001", "note-003");
-    await waitFor(() => expect(screen.getByTestId("suggestion-view")).toBeInTheDocument(), {
-      timeout: 5000,
-    });
-    // The fold (existing + proposal) is seeded, not the plain draft.
-    const text = screen.getByTestId("suggestion-view").textContent ?? "";
-    expect(text).toContain("Proposed addition: latency simulator");
-    expect(text).not.toContain("PLAIN-EDIT-DRAFT-SENTINEL");
-  });
-
-  it("merge commits the note edit even if dismissing the proposal fails", async () => {
-    await unlockForTest();
-    const patchSpy = vi.spyOn(transport.notes, "patchBody");
-    vi.spyOn(transport.proposals, "dismiss").mockRejectedValue(
-      new ApiErrorResponse(500, { code: "server_error", message: "boom" }),
-    );
-    renderMerge("prop-001", "note-003");
-    await waitFor(() => expect(screen.getByText(/Merging into note-003/)).toBeInTheDocument(), {
-      timeout: 5000,
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
-    // The patch (the real merge) committed and we navigated away — a dismiss
-    // failure must not strand the user on a screen whose retry re-folds.
-    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
-    expect(patchSpy.mock.calls[0]?.[0]).toBe("note-003");
   });
 
   it("a new-note proposal has no Changes/Result toggle", async () => {

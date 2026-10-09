@@ -104,7 +104,6 @@ just test    # cargo nextest + bun test
 | `BIND_ADDR` | `127.0.0.1:3000` | Host and port to listen on. |
 | `BILLING_ENABLED` | `false` | Enables billing enforcement. Leave false during development. |
 | `REMSTOW_ALLOW_SEED` | _(unset)_ | Set to `1` to allow the `seed` command. Guards against accidental use on real data. |
-| `REMSTOW_MODEL_PATH` | _(unset)_ | Directory for the BGE-small embedding model cache. Defaults to a temp directory. |
 
 The binary loads `.env` automatically if the file exists in the working directory.
 
@@ -118,10 +117,10 @@ Start the API + MCP server. Add `--relay` (or `REMSTOW_RELAY=1`) for relay mode.
 Serves no frontend.
 
 ```
-serve [--model-path <PATH>]
+serve
 ```
 
-`--model-path` overrides `REMSTOW_MODEL_PATH`. All other configuration is via env vars or `.env`.
+All configuration is via env vars or `.env`.
 
 ### `migrate`
 
@@ -137,10 +136,3 @@ migrate [--check]
 
 Insert the dev fixture account. Requires `REMSTOW_ALLOW_SEED=1`. Idempotent.
 
-### `queue-stats`
-
-Print the embedding job queue depth per account.
-
-### `model-status`
-
-Report whether the BGE-small model is downloaded and ready.

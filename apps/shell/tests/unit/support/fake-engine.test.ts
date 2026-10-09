@@ -287,8 +287,8 @@ describe("fake engine, through the real IPC transport", () => {
     expect(wire).not.toHaveProperty("hints");
     store.proposals.get("prop-001")!.hints = [
       {
-        kind: "overlap",
-        similar_notes: [{ note_id: "note-001", path: "captures/2026-05-16", similarity: 0.9 }],
+        kind: "refs_deleted",
+        deleted_note_paths: ["captures/2026-05-16"],
       },
     ];
     const rewarmed = (await t.proposals.list()).find(
@@ -296,8 +296,8 @@ describe("fake engine, through the real IPC transport", () => {
     ) as unknown as Record<string, unknown>;
     expect(rewarmed.hints).toEqual([
       {
-        kind: "overlap",
-        similar_notes: [{ note_id: "note-001", path: "captures/2026-05-16", similarity: 0.9 }],
+        kind: "refs_deleted",
+        deleted_note_paths: ["captures/2026-05-16"],
       },
     ]);
     // `type` is absent on edits, present on the new-note proposal.

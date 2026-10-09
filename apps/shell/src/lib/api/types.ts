@@ -305,19 +305,10 @@ export type ProposalStatus = "pending" | "accepted" | "rejected" | "dismissed";
 /**
  * Server-computed hints attached to a proposal that the reviewing
  * surface renders inline below the body. The server's analysis (e.g.
- * embedding similarity for overlap, head_op_id comparison for stale
- * reads, broken-link resolution for refs_deleted) lives in the
- * backend; the client just renders. Threshold tuning lives there too.
+ * head comparison for stale reads, broken-link resolution for
+ * refs_deleted) lives in the backend; the client just renders.
  */
 export type ProposalHint =
-  | {
-      readonly kind: "overlap";
-      readonly similar_notes: ReadonlyArray<{
-        readonly note_id: string;
-        readonly path: string;
-        readonly similarity: number;
-      }>;
-    }
   | {
       readonly kind: "stale_read";
       readonly note_id: string;

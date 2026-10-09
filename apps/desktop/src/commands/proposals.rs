@@ -34,11 +34,8 @@ use crate::keyholder::KeyHolder;
 /// directly. A `rename_all = "camelCase"` here made every one of those
 /// `undefined`. The test below pins the key set.
 ///
-/// `hints` carries the stored review hints (overlap with existing notes and
-/// the like) when the propose path computed any — the loopback MCP propose
-/// writes them. Absent means none were computed, which is the honest answer
-/// for a proposal that predates hint computation or a seeded test row. The
-/// review surface uses them to offer "open side by side" and the like.
+/// `hints` carries any stored review hints. Absent means none were stored,
+/// which is the honest answer for most proposals and every seeded test row.
 #[derive(Debug, Serialize)]
 pub struct ProposalWire {
     pub proposal_id: String,
@@ -853,12 +850,11 @@ mod tests {
             ]
         );
 
-        // Hints ride along when the propose path computed any; the review
-        // surface's side-by-side affordance hangs off them.
+        // Stored hints ride along on the wire.
         let mut hinted = row.clone();
-        hinted.hints_json = Some(r#"[{"kind":"overlap","similar_notes":[]}]"#.into());
+        hinted.hints_json = Some(r#"[{"kind":"refs_deleted","deleted_note_paths":[]}]"#.into());
         let value = serde_json::to_value(ProposalWire::from(&hinted)).unwrap();
-        assert_eq!(value["hints"][0]["kind"], "overlap");
+        assert_eq!(value["hints"][0]["kind"], "refs_deleted");
     }
 
     /// The review UI asks for `"pending"` or `"resolved"`. A hand-rolled match

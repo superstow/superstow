@@ -19,7 +19,6 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 pub mod agent;
 pub mod auth;
 pub mod auto_accept;
-pub mod embeddings;
 pub mod error;
 pub mod events;
 pub mod folder_settings;
@@ -42,16 +41,16 @@ pub use error::{EngineError, EngineResult};
 pub use events::{EventSink, FnEventSink, NullEventSink};
 pub use input::{ChangePassphraseInput, KeyWrapInput};
 pub use input::{
-    EmbeddingStoreInput, InitialSnapshotInput, KdfParams, LoginInput, MaterializedSnapshotInput,
-    NoteCreateInput, NoteMetadataPatchInput, NotePatchInput, NoteQuery, PairingCreateInput,
-    PatchSnapshotInput, ProposalAcceptInput, SignupInput,
+    InitialSnapshotInput, KdfParams, LoginInput, MaterializedSnapshotInput, NoteCreateInput,
+    NoteMetadataPatchInput, NotePatchInput, NoteQuery, PairingCreateInput, PatchSnapshotInput,
+    ProposalAcceptInput, SignupInput,
 };
 pub use notes::{RelatedNote, RelationKind};
 pub use ops::{build_op_rows, OpInput, OpProvenance, OwnedOpProvenance};
 pub use proposals::{ProposalStatusFilter, ProposalWithTarget};
 pub use push::{RelayPayload, SealedNote};
 pub use relay::{shared_set_digest, ApplyOutcome};
-pub use vault::{EmbeddingStatus, VaultSummary};
+pub use vault::VaultSummary;
 
 /// How many events per account the durable ring buffer retains for WS replay.
 pub const EVENT_RING_CAPACITY: i64 = 1000;

@@ -48,7 +48,7 @@ export type FakeProposal = {
    */
   path?: string | null;
   frontmatter?: import("@/lib/api/types").Frontmatter;
-  /** Stored review hints (overlap etc.), as the wire carries them. */
+  /** Stored review hints, as the wire carries them. */
   hints?: import("@/lib/api/types").ProposalHint[];
   /**
    * The snapshot id of the note version the agent read, exactly as the

@@ -181,21 +181,6 @@ pub struct NoteMetadataPatchInput {
     pub structure: Option<Option<Value>>,
 }
 
-/// A computed note embedding, already sealed by the caller.
-///
-/// Mirrors `remstow_embeddings::SealedEmbedding` without depending on that
-/// crate — the engine persists embeddings but never computes or encrypts them,
-/// so it has no reason to know how one is produced. Timestamps are absent
-/// because the engine stamps them, and the account id is absent because it is
-/// the caller's scope, not a field of the data.
-#[derive(Debug, Clone)]
-pub struct EmbeddingStoreInput {
-    pub note_id: String,
-    pub model_version: String,
-    pub vector_ciphertext: String,
-    pub associated_data: String,
-}
-
 /// Create an MCP pairing. The wrapped key and the pairing key are minted by the
 /// client (the browser wraps the content key under a fresh random pairing key);
 /// the engine mints only the pairing id and the bearer token.

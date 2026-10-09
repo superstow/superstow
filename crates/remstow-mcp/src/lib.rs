@@ -82,7 +82,6 @@ pub enum PayloadMode {
 
 #[derive(Clone)]
 pub struct McpState {
-    pub embedding_worker: Option<Arc<remstow_embeddings::EmbeddingWorker>>,
     /// The shared domain engine. MCP seals server-side, then routes its write
     /// primitives through this so op-build / materialisation / event emission
     /// aren't reimplemented here. Its live event sink wraps the `event_publisher`
@@ -107,11 +106,7 @@ pub struct McpState {
 }
 
 impl McpState {
-    pub fn new(
-        db: DbPool,
-        event_publisher: EventPublisher,
-        embedding_worker: Option<Arc<remstow_embeddings::EmbeddingWorker>>,
-    ) -> Self {
+    pub fn new(db: DbPool, event_publisher: EventPublisher) -> Self {
         // Adapt the server's `EventPublisher` callback into the engine's event
         // sink; engine-committed MCP writes then fan out to the same subscribers.
         let sink = Arc::new(remstow_engine::FnEventSink(
@@ -124,7 +119,6 @@ impl McpState {
         let engine =
             remstow_engine::Engine::new(db.clone(), sink, remstow_engine::AuthPolicy::default());
         Self {
-            embedding_worker,
             engine,
             payloads: PayloadMode::Sealed,
             notes_root: None,
@@ -141,11 +135,8 @@ impl McpState {
     /// one event sink, and hands it here — so MCP writes fan out to the same
     /// subscribers as the user's own edits, and there is exactly one engine per
     /// process, which is what the extraction was for.
-    pub fn from_engine(
-        engine: remstow_engine::Engine,
-        embedding_worker: Option<Arc<remstow_embeddings::EmbeddingWorker>>,
-    ) -> Self {
-        Self::with_mode(engine, None, embedding_worker, PayloadMode::Sealed)
+    pub fn from_engine(engine: remstow_engine::Engine) -> Self {
+        Self::with_mode(engine, None, PayloadMode::Sealed)
     }
 
     /// A local engine whose snapshots hold plaintext bodies — the desktop
@@ -155,19 +146,16 @@ impl McpState {
     pub fn from_engine_local(
         engine: remstow_engine::Engine,
         notes_root: Option<std::path::PathBuf>,
-        embedding_worker: Option<Arc<remstow_embeddings::EmbeddingWorker>>,
     ) -> Self {
-        Self::with_mode(engine, notes_root, embedding_worker, PayloadMode::Plaintext)
+        Self::with_mode(engine, notes_root, PayloadMode::Plaintext)
     }
 
     fn with_mode(
         engine: remstow_engine::Engine,
         notes_root: Option<std::path::PathBuf>,
-        embedding_worker: Option<Arc<remstow_embeddings::EmbeddingWorker>>,
         payloads: PayloadMode,
     ) -> Self {
         Self {
-            embedding_worker,
             engine,
             payloads,
             notes_root,
@@ -179,11 +167,8 @@ impl McpState {
     /// Adopt a mirror engine — the relay, whose tenant file holds only what
     /// the desktop pushed because it was shared. Everything held is readable;
     /// the guarantee is absence, not a rules table this file does not have.
-    pub fn from_engine_mirror(
-        engine: remstow_engine::Engine,
-        embedding_worker: Option<Arc<remstow_embeddings::EmbeddingWorker>>,
-    ) -> Self {
-        let mut state = Self::from_engine(engine, embedding_worker);
+    pub fn from_engine_mirror(engine: remstow_engine::Engine) -> Self {
+        let mut state = Self::from_engine(engine);
         state.agent_scope = remstow_engine::AgentScope::Mirror;
         state
     }
@@ -659,7 +644,6 @@ async fn dispatch(
                 agent: &agent,
                 pairing_id: &auth.pairing_id,
                 content_key: &auth.content_key,
-                embedding_worker: &state.embedding_worker,
                 payloads: state.payloads,
                 notes_root: state.notes_root.as_deref(),
             };
@@ -673,14 +657,7 @@ async fn dispatch(
                 "note_backlinks" => tools::note_backlinks(&agent, &args).await,
                 "note_related" => tools::note_related(&agent, &args).await,
                 "read_note" => {
-                    tools::read_note(
-                        &agent,
-                        &auth.content_key,
-                        &state.embedding_worker,
-                        state.payloads,
-                        &args,
-                    )
-                    .await
+                    tools::read_note(&agent, &auth.content_key, state.payloads, &args).await
                 }
                 // Every propose tool takes the same four things, so they
                 // travel as one. Passed separately they were a clump that had
@@ -825,7 +802,7 @@ fn tools_schema() -> Value {
         },
         {
             "name": "vault_info",
-            "description": "Vault statistics for the folders shared with you: total notes, last-modified time, plus pending proposals, embedding status and when the vault was created. notes_withheld_unshared counts what you were not shown, so totals here are not the size of the vault.",
+            "description": "Vault statistics for the folders shared with you: total notes, last-modified time, plus pending proposals and when the vault was created. notes_withheld_unshared counts what you were not shown, so totals here are not the size of the vault.",
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
@@ -978,7 +955,7 @@ mod stdio_tests {
 
     async fn test_state() -> McpState {
         let db = remstow_db::pool::test_pool().await;
-        McpState::new(db, Arc::new(|_, _| {}), None)
+        McpState::new(db, Arc::new(|_, _| {}))
     }
 
     /// Zeroization on drop is not observable from safe Rust — reading freed

@@ -37,7 +37,6 @@ http = "1"
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 remstow-core = { version = "0.0.0", path = "../remstow-core" }
 remstow-db = { version = "0.0.0", path = "../remstow-db" }
-remstow-embeddings = { version = "0.0.0", path = "../remstow-embeddings" }
 remstow-engine = { version = "0.0.0", path = "../remstow-engine" }
 remstow-mcp = { version = "0.0.0", path = "../remstow-mcp" }
 remstow-sync = { version = "0.0.0", path = "../remstow-sync" }

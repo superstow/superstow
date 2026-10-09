@@ -3,22 +3,18 @@
 //! note_backlinks, note_related. Write split: propose_note_create / _edit /
 //! _append (thin wrappers over propose_note).
 
-use std::sync::Arc;
-
 use remstow_db::{
-    embeddings::EmbeddingRow, notes::NoteRow, proposals::ProposalRow, snapshots::SnapshotRow,
-    AccountStatus, NoteType, ProposalStatus,
+    notes::NoteRow, proposals::ProposalRow, snapshots::SnapshotRow, AccountStatus, NoteType,
+    ProposalStatus,
 };
-use remstow_embeddings::EmbeddingWorker;
 use remstow_engine::agent::AgentView;
 use remstow_engine::error::EngineError;
 use remstow_engine::{
-    AutoAcceptCommit, EmbeddingStatus, EmbeddingStoreInput, Engine, MaterializedSnapshotInput,
-    NoteQuery, OpInput, OwnedOpProvenance, RelationKind, SchemaVerdict,
+    AutoAcceptCommit, Engine, MaterializedSnapshotInput, NoteQuery, OpInput, OwnedOpProvenance,
+    RelationKind, SchemaVerdict,
 };
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
-use zeroize::Zeroizing;
 
 use crate::{schema_validate, sections};
 
@@ -29,16 +25,14 @@ fn db_err<E>(_: E) -> (i32, String) {
 
 /// What a propose call needs, travelling together.
 ///
-/// The four fields were four parameters repeated verbatim across the propose
-/// tools and their dispatch arms, which made any change to what a propose call
-/// needs an edit in eight places. They are one thing: the authenticated agent,
-/// the pairing it is acting as, the key it seals under, and the optional worker
-/// that indexes what it writes.
+/// These were parameters repeated verbatim across the propose tools and their
+/// dispatch arms, which made any change to what a propose call needs an edit in
+/// eight places. They are one thing: the authenticated agent, the pairing it is
+/// acting as, the key it seals under, and where and how it writes.
 pub struct ProposeCtx<'a> {
     pub agent: &'a AgentView<'a>,
     pub pairing_id: &'a str,
     pub content_key: &'a [u8; 32],
-    pub embedding_worker: &'a Option<Arc<EmbeddingWorker>>,
     /// Whether the materialised snapshot should be sealed (relay) or left as
     /// plaintext (desktop loopback, where the vault is files on disk).
     pub payloads: crate::PayloadMode,
@@ -264,18 +258,12 @@ pub async fn vault_info(agent: &AgentView<'_>) -> Result<Value, (i32, String)> {
     let scoped = agent.list_notes(false).await.map_err(db_err)?;
     let total_notes = scoped.rows.len();
     let last_modified_at = scoped.rows.iter().map(|n| n.updated_at.clone()).max();
-    let embedding_status = match summary.embedding_status {
-        EmbeddingStatus::CatchingUp => "catching_up",
-        EmbeddingStatus::Current => "current",
-        EmbeddingStatus::Unavailable => "unavailable",
-    };
     Ok(text_content(
         json!({
             "total_notes": total_notes,
             "notes_withheld_unshared": scoped.withheld,
             "total_proposals_pending": summary.pending_proposals,
             "last_modified_at": last_modified_at,
-            "embedding_status": embedding_status,
             "vault_created_at": summary.vault_created_at,
         })
         .to_string(),
@@ -496,7 +484,6 @@ pub async fn note_related(agent: &AgentView<'_>, args: &Value) -> Result<Value, 
 pub async fn read_note(
     agent: &AgentView<'_>,
     content_key: &[u8; 32],
-    embedding_worker: &Option<Arc<EmbeddingWorker>>,
     payloads: crate::PayloadMode,
     args: &Value,
 ) -> Result<Value, (i32, String)> {
@@ -547,43 +534,6 @@ pub async fn read_note(
         body
     };
 
-    // Compute and store the embedding if a worker is available. Compute and
-    // seal here (this is where the content key is), persist through the engine.
-    if let Some(worker) = embedding_worker {
-        let worker_clone = Arc::clone(worker);
-        // Writing an embedding for a note the agent has already been permitted
-        // to read; the scope check happened above.
-        let engine_clone = agent.engine_unscoped().clone();
-        let account_id_str = agent.account_id().to_string();
-        let note_id_str = note_id.to_string();
-        let text_for_embedding = content.clone();
-        let ck = Zeroizing::new(*content_key);
-        tokio::spawn(async move {
-            let sealed = match worker_clone.embed(&text_for_embedding).await {
-                Ok(vector) => EmbeddingWorker::seal(&vector, &ck, &note_id_str),
-                Err(e) => Err(e),
-            };
-            let result = match sealed {
-                Ok(s) => engine_clone
-                    .store_embedding(
-                        &account_id_str,
-                        EmbeddingStoreInput {
-                            note_id: s.note_id,
-                            model_version: s.model_version,
-                            vector_ciphertext: s.vector_ciphertext,
-                            associated_data: s.associated_data,
-                        },
-                    )
-                    .await
-                    .map_err(|e| e.to_string()),
-                Err(e) => Err(e.to_string()),
-            };
-            if let Err(e) = result {
-                tracing::warn!(note_id = %note_id_str, error = %e, "embedding computation failed");
-            }
-        });
-    }
-
     // The head marker the agent should echo back on an edit for conflict
     // detection: the latest op id, else the head snapshot id (a note with no ops).
     let head_op_id = agent
@@ -605,34 +555,6 @@ pub async fn read_note(
     }))
 }
 
-/// Cosine similarity above which two notes are flagged as overlapping.
-const OVERLAP_THRESHOLD: f32 = 0.85;
-
-/// Score every stored embedding against the target's vector and keep the close
-/// ones, in the order supplied.
-///
-/// Pure: no database, no model. The similarity rule is the part worth testing,
-/// and keeping it out of the async fetch path is what makes that possible.
-/// Vectors that fail to decrypt are skipped rather than failing the propose —
-/// a hint is an aid, not a precondition.
-fn score_overlaps(
-    embeddings: &[EmbeddingRow],
-    target_id: &str,
-    target_vec: &[f32],
-    content_key: &[u8; 32],
-) -> Vec<(String, f32)> {
-    embeddings
-        .iter()
-        .filter(|emb| emb.note_id != target_id)
-        .filter_map(|emb| {
-            let vec =
-                EmbeddingWorker::decrypt_vector(&emb.vector_ciphertext, content_key, &emb.note_id)?;
-            let sim = EmbeddingWorker::cosine_similarity(target_vec, &vec);
-            (sim > OVERLAP_THRESHOLD).then(|| (emb.note_id.clone(), sim))
-        })
-        .collect()
-}
-
 // ── propose_note ─────────────────────────────────────────────────────────────
 
 /// Max plaintext proposal body, mirroring the snapshot/op body posture.
@@ -647,7 +569,6 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
         agent,
         pairing_id,
         content_key,
-        embedding_worker,
         payloads,
         notes_root,
     } = ctx;
@@ -935,65 +856,6 @@ pub async fn propose_note(ctx: &ProposeCtx<'_>, args: &Value) -> Result<Value, (
         .create_proposal(account_id, &row)
         .await
         .map_err(|_| (-32000, "database error".to_string()))?;
-
-    // Compute overlap hints if embeddings available.
-    let mut computed_hints: Vec<serde_json::Value> = vec![];
-    if let (Some(_worker), Some(ref target_id)) = (embedding_worker, &row.target_note_id) {
-        if let Ok(Some(target_emb)) = engine.get_note_embedding(account_id, target_id).await {
-            if let Some(target_vec) = EmbeddingWorker::decrypt_vector(
-                &target_emb.vector_ciphertext,
-                content_key,
-                target_id,
-            ) {
-                if let Ok(all_embs) = engine.list_embeddings(account_id).await {
-                    let scored = score_overlaps(&all_embs, target_id, &target_vec, content_key);
-                    // One fetch for every match, rather than one per match: this
-                    // runs on the propose path, so its cost tracked vault size.
-                    let ids: Vec<&str> = scored.iter().map(|(id, _)| id.as_str()).collect();
-                    // Through the agent view, not the engine. This block reports
-                    // which existing notes resemble what is being proposed, and
-                    // it reports their PATHS -- so unscoped it hands over the
-                    // shape of the unshared vault without any read tool being
-                    // called. A scored id with no readable row simply drops out
-                    // below, exactly as a deleted one does.
-                    let paths: std::collections::HashMap<String, String> = agent
-                        .get_notes_by_ids(&ids)
-                        .await
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|n| (n.note_id, n.path.unwrap_or_default()))
-                        .collect();
-                    // A scored id with no row (deleted since indexing) is
-                    // dropped, as it was when each was fetched individually.
-                    let similar: Vec<Value> = scored
-                        .iter()
-                        .filter_map(|(id, sim)| {
-                            paths.get(id).map(|path| {
-                                serde_json::json!({
-                                    "note_id": id,
-                                    "path": path,
-                                    "similarity": sim
-                                })
-                            })
-                        })
-                        .collect();
-                    if !similar.is_empty() {
-                        computed_hints.push(serde_json::json!({
-                            "kind": "overlap",
-                            "similar_notes": similar
-                        }));
-                    }
-                }
-            }
-        }
-    }
-    // Store hints in proposal row if computed.
-    if !computed_hints.is_empty() {
-        let hints_json = serde_json::to_string(&computed_hints).unwrap_or_default();
-        let _ = engine
-            .set_proposal_hints(account_id, &proposal_id, &hints_json)
-            .await;
-    }
 
     // Emit a proposal.created event through the engine (durable ring-buffer for
     // WS replay + live fan-out to connected clients). Best-effort: an emit
@@ -1520,54 +1382,6 @@ mod propose_tests {
     use remstow_db::{accounts::AccountRow, pairings::PairingRow, AccountStatus};
     use serde_json::json;
 
-    /// Build a stored embedding row the way the worker would, so the scan is
-    /// exercised against real ciphertext rather than a stub.
-    fn sealed_row(note_id: &str, vector: &[f32], key: &[u8; 32]) -> EmbeddingRow {
-        let sealed = EmbeddingWorker::seal(vector, key, note_id).unwrap();
-        EmbeddingRow {
-            note_id: sealed.note_id,
-            account_id: "ACRN-T".into(),
-            model_version: sealed.model_version,
-            vector_ciphertext: sealed.vector_ciphertext,
-            associated_data: sealed.associated_data,
-            created_at: "2026-01-01T00:00:00Z".into(),
-            updated_at: "2026-01-01T00:00:00Z".into(),
-        }
-    }
-
-    #[test]
-    fn score_overlaps_keeps_only_close_vectors_and_skips_the_target() {
-        let key = [0x77u8; 32];
-        let target = vec![1.0f32, 0.0, 0.0];
-
-        let rows = vec![
-            // Identical direction: similarity 1.0, well over the threshold.
-            sealed_row("note-same", &[2.0, 0.0, 0.0], &key),
-            // Orthogonal: similarity 0.0, nowhere near it.
-            sealed_row("note-far", &[0.0, 1.0, 0.0], &key),
-            // The target itself must never appear in its own overlap hint.
-            sealed_row("note-target", &target, &key),
-        ];
-
-        let scored = score_overlaps(&rows, "note-target", &target, &key);
-        let ids: Vec<&str> = scored.iter().map(|(id, _)| id.as_str()).collect();
-        assert_eq!(ids, vec!["note-same"]);
-        assert!(scored[0].1 > OVERLAP_THRESHOLD);
-    }
-
-    /// A row sealed for a different note (or under another key) cannot be
-    /// decrypted here; it must be skipped, not treated as a match.
-    #[test]
-    fn score_overlaps_skips_vectors_it_cannot_decrypt() {
-        let key = [0x77u8; 32];
-        let target = vec![1.0f32, 0.0, 0.0];
-
-        let mut row = sealed_row("note-a", &[1.0, 0.0, 0.0], &key);
-        row.note_id = "note-relabelled".into(); // AD no longer matches
-
-        assert!(score_overlaps(&[row], "note-target", &target, &key).is_empty());
-    }
-
     /// In-memory engine (no live sink) with one account + pairing and a
     /// throwaway content key — the minimum propose_note needs. Returns the pool
     /// too, for read-back assertions.
@@ -1638,7 +1452,6 @@ mod propose_tests {
             agent,
             pairing_id: "pair-t",
             content_key: key,
-            embedding_worker: &None,
             payloads,
             notes_root: None,
         }
