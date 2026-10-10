@@ -70,6 +70,10 @@ impl Engine {
             ));
         }
 
+        if let Some(meta) = &input.meta {
+            crate::sealed::validate_meta(meta)?;
+        }
+
         let now = now_iso();
 
         // Uniqueness of a client-supplied note_id is checked before the tx (a
@@ -127,7 +131,37 @@ impl Engine {
         );
 
         let mut tx = self.begin().await?;
+        if let Some(version) = input.rules_version {
+            let current = remstow_db::sealed::doc_version_is(
+                &mut *tx,
+                account_id,
+                remstow_db::sealed::DocName::AccessRules,
+                version,
+            )
+            .await?;
+            if !current {
+                return Err(EngineError::conflict(
+                    "the access rules changed since they were read",
+                    json!({ "docs": ["access_rules"] }),
+                ));
+            }
+        }
         notes::insert(&mut *tx, &note_row).await?;
+        if input.meta.is_some() || input.access.is_some() {
+            remstow_db::sealed::update_note(
+                &mut *tx,
+                account_id,
+                &note_id,
+                0,
+                &remstow_db::sealed::NoteChange {
+                    meta: input.meta.as_deref(),
+                    access: input.access,
+                    trashed: None,
+                },
+                &now,
+            )
+            .await?;
+        }
         snapshots::insert(&mut *tx, &snapshot_row).await?;
         if !op_rows.is_empty() {
             ops::insert_batch(&mut *tx, &op_rows).await?;

@@ -12,32 +12,29 @@ import { type ClientIdStore, clientIdStore } from "@/lib/client-id/store";
 import { type SessionStore, sessionStore } from "@/lib/session/store";
 import { type ApiError, ApiErrorResponse } from "./errors";
 import type {
-  Access,
   Account,
   AuthLoginParamsResponse,
   AuthLoginRequest,
   AuthLoginResponse,
   AuthSignupRequest,
   AuthSignupResponse,
+  BatchRequest,
+  BatchResponse,
   ChangePassphraseRequest,
   ChangePassphraseResponse,
   CreateKeyWrapRequest,
-  Folder,
-  FolderAccessRequest,
-  FolderDirMoveRequest,
-  FolderSetting,
   KeyWrap,
+  LegacyMetadata,
   NoteCreateRequest,
-  NoteMetadata,
-  NoteMetadataPatchRequest,
   NotePatchRequest,
+  NoteRecord,
   NoteSnapshot,
   Op,
   Proposal,
   ProposalAcceptRequest,
   ProposalRejectRequest,
-  RuleKind,
   Session,
+  VaultDoc,
 } from "./types";
 
 const BASE = "/api/v1";
@@ -49,10 +46,6 @@ function buildUrl(path: string): string {
     return `${window.location.origin}${BASE}${path}`;
   }
   return `http://localhost${BASE}${path}`;
-}
-
-function encodeFolderPath(folderPath: string): string {
-  return folderPath.split("/").map(encodeURIComponent).join("/");
 }
 
 /**
@@ -117,6 +110,8 @@ export function createApiClient(config: ApiClientConfig) {
         request<void>("PUT", "/account/key-wraps/passphrase", body),
       changePassphrase: (body: ChangePassphraseRequest) =>
         request<ChangePassphraseResponse>("POST", "/account/passphrase", body),
+      legacyMetadata: () => request<LegacyMetadata>("GET", "/account/legacy-metadata"),
+      clearLegacyMetadata: () => request<void>("DELETE", "/account/legacy-metadata"),
     },
 
     sessions: {
@@ -126,29 +121,25 @@ export function createApiClient(config: ApiClientConfig) {
 
     notes: {
       list: (opts?: { include_deleted?: boolean }) =>
-        request<ReadonlyArray<NoteMetadata>>(
+        request<ReadonlyArray<NoteRecord>>(
           "GET",
           `/account/notes${opts?.include_deleted ? "?include_deleted=1" : ""}`,
         ),
-      restore: (noteId: string) => request<NoteMetadata>("POST", `/notes/${noteId}/restore`),
-      purge: (noteId: string) => request<void>("DELETE", `/notes/${noteId}/permanent`),
       get: (noteId: string) => request<NoteSnapshot>("GET", `/notes/${noteId}`),
-      create: (body: NoteCreateRequest) => request<NoteMetadata>("POST", "/notes", body),
+      create: (body: NoteCreateRequest) => request<NoteRecord>("POST", "/notes", body),
       patch: (noteId: string, body: NotePatchRequest) =>
         request<NoteSnapshot>("PATCH", `/notes/${noteId}`, body),
-      updateMetadata: (noteId: string, body: NoteMetadataPatchRequest) =>
-        request<NoteMetadata>("PATCH", `/notes/${noteId}/metadata`, body),
       opsSince: (noteId: string, since: string) =>
         request<ReadonlyArray<Op>>(
           "GET",
           `/notes/${noteId}/ops?since=${encodeURIComponent(since)}`,
         ),
-      delete: (noteId: string) => request<void>("DELETE", `/notes/${noteId}`),
-      search: (q: string, limit = 20) =>
-        request<ReadonlyArray<NoteMetadata>>(
-          "GET",
-          `/account/notes/search?q=${encodeURIComponent(q)}&limit=${limit}`,
-        ),
+      /** Note changes and document writes, all or nothing (409 if any is stale). */
+      batch: (body: BatchRequest) => request<BatchResponse>("POST", "/notes/batch", body),
+    },
+
+    vaultDocs: {
+      list: () => request<ReadonlyArray<VaultDoc>>("GET", "/vault-docs"),
     },
 
     proposals: {
@@ -163,71 +154,6 @@ export function createApiClient(config: ApiClientConfig) {
         request<Proposal>("POST", `/proposals/${proposalId}/reject`, body),
       dismiss: (proposalId: string) => request<void>("DELETE", `/proposals/${proposalId}`),
       undo: (proposalId: string) => request<Proposal>("POST", `/proposals/${proposalId}/undo`),
-    },
-
-    folders: {
-      settings: {
-        list: () => request<ReadonlyArray<FolderSetting>>("GET", "/folders/settings"),
-        /**
-         * Set the level on a folder or a note. `null` clears rather than makes
-         * private: a cleared target inherits again, a private one stays closed
-         * inside a shared or trusted parent.
-         */
-        set: (folderPath: string, access: Access | null, kind: RuleKind = "folder") =>
-          request<FolderSetting | null>("PUT", "/folders/settings", {
-            folder_path: folderPath,
-            access,
-            kind,
-          } satisfies FolderAccessRequest),
-        // The path rides in the URL; encode each segment but keep the slashes so
-        // it matches the server's wildcard route (`/folders/settings/*path`).
-        delete: (folderPath: string) => {
-          if (folderPath.trim().length === 0) {
-            throw new Error("folder path is required to delete a folder setting");
-          }
-          return request<void>("DELETE", `/folders/settings/${encodeFolderPath(folderPath)}`);
-        },
-      },
-      // Declared folders — empty folders that exist with no notes in them.
-      dirs: {
-        list: (opts?: { include_deleted?: boolean }) =>
-          request<ReadonlyArray<Folder>>(
-            "GET",
-            `/folders/dirs${opts?.include_deleted ? "?include_deleted=1" : ""}`,
-          ),
-        create: (folderPath: string) =>
-          request<Folder>("PUT", "/folders/dirs", { folder_path: folderPath }),
-        delete: (folderPath: string) => {
-          if (folderPath.trim().length === 0) {
-            throw new Error("folder path is required to delete a folder");
-          }
-          return request<void>("DELETE", `/folders/dirs/${encodeFolderPath(folderPath)}`);
-        },
-        restore: (folderPath: string) => {
-          if (folderPath.trim().length === 0) {
-            throw new Error("folder path is required to restore a folder");
-          }
-          return request<Folder>("POST", `/folders/dirs/restore/${encodeFolderPath(folderPath)}`);
-        },
-        // Non-cascading move (drag/drop reorg): upsert the `to` marker and
-        // hard-delete the `from` row. Note-path rewrites are separate calls.
-        move: (from: string, to: string) => {
-          if (from.trim().length === 0) {
-            throw new Error("source folder path is required to move a folder");
-          }
-          if (to.trim().length === 0) {
-            throw new Error("target folder path is required to move a folder");
-          }
-          const body: FolderDirMoveRequest = { from, to };
-          return request<Folder>("POST", "/folders/dirs/move", body);
-        },
-        purge: (folderPath: string) => {
-          if (folderPath.trim().length === 0) {
-            throw new Error("folder path is required to permanently delete a folder");
-          }
-          return request<void>("DELETE", `/folders/dirs/permanent/${encodeFolderPath(folderPath)}`);
-        },
-      },
     },
   } as const;
 }

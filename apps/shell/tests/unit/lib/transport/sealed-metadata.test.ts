@@ -1,0 +1,276 @@
+/**
+ * The web transport with sealed metadata: what the server can and cannot see,
+ * and the folder, rule and search features that moved into the browser
+ * because the server can no longer read what they need.
+ */
+
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createApiClient } from "@/lib/api/client";
+import { ApiErrorResponse } from "@/lib/api/errors";
+import type { KdfParams } from "@/lib/api/types";
+import { clientIdStore } from "@/lib/client-id";
+import { createTestSessionStore } from "@/lib/session/store";
+import { createHttpTransport } from "@/lib/transport/http";
+import type { Transport } from "@/lib/transport/types";
+import { type FakeServer, installFakeServer } from "./fake-server";
+
+const KDF: KdfParams = {
+  algorithm: "argon2id",
+  v: 19,
+  t: 2,
+  m: 19456,
+  p: 1,
+  salt: "AAECAwQFBgcICQoLDA0ODw==",
+};
+const PASSPHRASE = "correct horse battery staple";
+
+/** Request bodies the Rust suite deserialises with unknown fields refused. */
+const wire: {
+  note_create_request: Record<string, unknown>;
+  batch_request: { notes: Array<Record<string, unknown>>; docs: Array<Record<string, unknown>> };
+} = JSON.parse(readFileSync(resolve(process.cwd(), "../../fixtures/wire/sealed.json"), "utf8"));
+/** Every field a note change may carry, from the fixture's fullest examples. */
+const NOTE_CHANGE_KEYS = [...new Set(wire.batch_request.notes.flatMap((n) => Object.keys(n)))];
+const ACCOUNT = "ACRN-TEST-0001";
+
+function makeTransport(): Transport {
+  const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
+  return createHttpTransport({ api, draftBackend: {} as never });
+}
+
+async function unlocked(): Promise<Transport> {
+  const t = makeTransport();
+  await t.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+  return t;
+}
+
+const batches = (server: FakeServer) =>
+  server.calls.filter((c) => c.method === "POST" && c.path === "/notes/batch");
+
+describe("sealed metadata", () => {
+  let server: FakeServer;
+  let transport: Transport;
+
+  beforeEach(async () => {
+    server = installFakeServer(KDF);
+    transport = await unlocked();
+  });
+
+  afterEach(() => {
+    transport.lock();
+    vi.restoreAllMocks();
+  });
+
+  it("lists paths and frontmatter it opened itself, and stores none readable", async () => {
+    await transport.notes.createNote({
+      body: "b",
+      path: "health/therapy notes",
+      frontmatter: { status: "confidential" },
+    });
+    const [note] = await transport.notes.list();
+    expect(note?.path).toBe("health/therapy notes");
+    expect(note?.frontmatter).toEqual({ status: "confidential" });
+    for (const secret of ["health", "therapy", "confidential"]) {
+      expect(server.stored()).not.toContain(secret);
+    }
+  });
+
+  it("refuses a bad path or frontmatter before sending anything", async () => {
+    const before = server.calls.length;
+    await expect(transport.notes.createNote({ body: "x", path: "../escape" })).rejects.toThrow(
+      ApiErrorResponse,
+    );
+    await expect(
+      transport.notes.createNote({
+        body: "x",
+        frontmatter: { nested: { not: "allowed" } } as never,
+      }),
+    ).rejects.toThrow(ApiErrorResponse);
+    expect(server.calls.slice(before).filter((c) => c.path === "/notes")).toHaveLength(0);
+  });
+
+  it("hides a note whose metadata was moved from another note's row", async () => {
+    const a = await transport.notes.createNote({ body: "a", path: "diary/real title" });
+    const b = await transport.notes.createNote({ body: "b", path: "work/plan" });
+    // The server swaps the sealed titles between the two rows.
+    const rowA = server.notes.get(a.note_id);
+    const rowB = server.notes.get(b.note_id);
+    if (!rowA || !rowB) throw new Error("seeded notes missing");
+    [rowA.meta, rowB.meta] = [rowB.meta, rowA.meta];
+
+    const listed = await transport.notes.list();
+    // Neither opens under its new id, so neither shows a title the server chose.
+    expect(listed.map((n) => n.path)).toEqual([]);
+  });
+
+  it("moves a folder, its subfolders and its rules in one batch", async () => {
+    const a = await transport.notes.createNote({ body: "a", path: "work/plan" });
+    const b = await transport.notes.createNote({ body: "b", path: "work/sub/deep" });
+    const c = await transport.notes.createNote({ body: "c", path: "workshop/tools" });
+    await transport.folders.dirs.create("work/empty");
+    await transport.folders.settings.set("work", "shared");
+
+    const before = batches(server).length;
+    await transport.folders.dirs.move("work", "archive/work");
+    expect(batches(server).length - before).toBe(1);
+
+    const paths = Object.fromEntries(
+      (await transport.notes.list()).map((n) => [n.note_id, n.path]),
+    );
+    expect(paths).toEqual({
+      [a.note_id]: "archive/work/plan",
+      [b.note_id]: "archive/work/sub/deep",
+      [c.note_id]: "workshop/tools",
+    });
+    const folders = (await transport.folders.dirs.list()).map((f) => f.folder_path);
+    expect(folders).toEqual(expect.arrayContaining(["archive/work", "archive/work/empty"]));
+    expect(folders).not.toContain("work/empty");
+    expect(await transport.folders.settings.list()).toEqual([
+      { folder_path: "archive/work", access: "shared", kind: "folder" },
+    ]);
+    for (const secret of ["archive", "workshop", "plan"]) {
+      expect(server.stored()).not.toContain(secret);
+    }
+  });
+
+  it("refuses a move onto an occupied folder the way the server used to", async () => {
+    await transport.notes.createNote({ body: "a", path: "work/plan" });
+    await transport.notes.createNote({ body: "b", path: "home/list" });
+    const err = await transport.folders.dirs.move("work", "home").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiErrorResponse);
+    expect((err as ApiErrorResponse).status).toBe(409);
+  });
+
+  it("re-plans and succeeds when another device changed a note in between", async () => {
+    const note = await transport.notes.createNote({ body: "a", path: "inbox/one" });
+    await transport.notes.list();
+    server.bumpVersion(note.note_id);
+
+    const updated = await transport.notes.updateMetadata(note.note_id, { path: "inbox/two" });
+    expect(updated.path).toBe("inbox/two");
+    const conflicts = server.calls.filter((c) => c.path === "/notes/batch").length;
+    expect(conflicts).toBeGreaterThanOrEqual(2);
+  });
+
+  it("keeps each note's effective access level in step with the rules", async () => {
+    const inside = await transport.notes.createNote({ body: "a", path: "shared/one" });
+    const outside = await transport.notes.createNote({ body: "b", path: "private/two" });
+    await transport.folders.settings.set("shared", "trusted");
+    expect(server.notes.get(inside.note_id)?.access).toBe("trusted");
+    expect(server.notes.get(outside.note_id)?.access).toBe("private");
+
+    // A new note filed into the folder starts at the folder's level.
+    const later = await transport.notes.createNote({ body: "c", path: "shared/three" });
+    expect(server.notes.get(later.note_id)?.access).toBe("trusted");
+
+    // Moving it out takes the level with the rule, not with the note.
+    await transport.notes.updateMetadata(later.note_id, { path: "private/three" });
+    expect(server.notes.get(later.note_id)?.access).toBe("private");
+
+    // A note held back inside the shared folder.
+    await transport.folders.settings.set("shared/one", "private", "file");
+    expect(server.notes.get(inside.note_id)?.access).toBe("private");
+  });
+
+  it("names the rules' version whenever it writes a level, and re-plans if they moved", async () => {
+    const note = await transport.notes.createNote({ body: "a", path: "diary/one" });
+    await transport.folders.settings.set("diary", "shared");
+    // Another device rewrites the rules; this tab still holds version 1.
+    server.bumpDoc("access_rules");
+
+    // Moving the note out of the folder changes its level, so the batch names
+    // the rules it used. The stale version is refused and the move re-planned.
+    await transport.notes.updateMetadata(note.note_id, { path: "elsewhere/one" });
+    const sent = server.calls.filter((c) => c.path === "/notes/batch").slice(-2);
+    expect(sent[0]?.body?.doc_checks).toEqual([{ name: "access_rules", expected_version: 1 }]);
+    expect(sent[1]?.body?.doc_checks).toEqual([{ name: "access_rules", expected_version: 2 }]);
+    expect(server.notes.get(note.note_id)?.access).toBe("private");
+  });
+
+  it("trashes and restores a folder with its notes", async () => {
+    const a = await transport.notes.createNote({ body: "a", path: "old/one" });
+    await transport.folders.dirs.delete("old");
+    expect(server.notes.get(a.note_id)?.deleted_at).not.toBeNull();
+    expect((await transport.folders.dirs.list({ include_deleted: true }))[0]?.deleted_at).not.toBe(
+      null,
+    );
+    await transport.folders.dirs.restore("old");
+    expect(server.notes.get(a.note_id)?.deleted_at).toBeNull();
+  });
+
+  it("sends batches and creates in exactly the shape the server deserialises", async () => {
+    const note = await transport.notes.createNote({ body: "a", path: "x/y" });
+    await transport.folders.settings.set("x", "shared");
+    await transport.notes.delete(note.note_id);
+    const create = server.calls.find((c) => c.method === "POST" && c.path === "/notes");
+    expect(Object.keys(create?.body ?? {}).sort()).toEqual(
+      Object.keys(wire.note_create_request).sort(),
+    );
+    for (const call of batches(server)) {
+      for (const change of (call.body?.notes as object[] | undefined) ?? []) {
+        for (const key of Object.keys(change)) expect(NOTE_CHANGE_KEYS).toContain(key);
+      }
+      for (const doc of (call.body?.docs as object[] | undefined) ?? []) {
+        expect(Object.keys(doc).sort()).toEqual(
+          Object.keys(wire.batch_request.docs[0] ?? {}).sort(),
+        );
+      }
+    }
+  });
+
+  it("searches titles, frontmatter and bodies without sending the query", async () => {
+    const byBody = await transport.notes.createNote({ body: "the zebra crossing", path: "misc/a" });
+    const byTitle = await transport.notes.createNote({ body: "nothing here", path: "zebra notes" });
+    await transport.notes.createNote({ body: "unrelated", path: "misc/b" });
+
+    const results = await transport.notes.search("zebra");
+    expect(results.map((n) => n.note_id)).toEqual([byTitle.note_id, byBody.note_id]);
+    expect(server.calls.some((c) => c.path.includes("search"))).toBe(false);
+    expect(JSON.stringify(server.calls)).not.toContain("zebra");
+  });
+
+  it("seals what an older build left readable, once, at unlock", async () => {
+    transport.lock();
+    server.seedLegacyNote("note_legacy01", {
+      path: "journal/the divorce",
+      frontmatter: { mood: "low" },
+    });
+    server.seedLegacyDocs(
+      [{ folder_path: "journal", deleted_at: null }],
+      [{ folder_path: "journal", access: "shared", kind: "folder" }],
+    );
+
+    transport = await unlocked();
+    const [note] = await transport.notes.list();
+    expect(note?.path).toBe("journal/the divorce");
+    expect(note?.frontmatter).toEqual({ mood: "low" });
+    expect(await transport.folders.settings.list()).toEqual([
+      { folder_path: "journal", access: "shared", kind: "folder" },
+    ]);
+    expect(server.notes.get("note_legacy01")?.access).toBe("shared");
+    expect(server.stored()).not.toContain("divorce");
+    expect(
+      server.calls.some((c) => c.method === "DELETE" && c.path === "/account/legacy-metadata"),
+    ).toBe(true);
+
+    // A note an older build stored with frontmatter the rules now refuse is
+    // still sealed, with the bad value dropped, rather than blocking the rest.
+    transport.lock();
+    server.seedLegacyNote("note_legacy02", {
+      path: "old/types",
+      frontmatter: { kept: "yes", nested: { not: "allowed" } },
+    });
+    transport = await unlocked();
+    const repaired = (await transport.notes.list()).find((n) => n.note_id === "note_legacy02");
+    expect(repaired?.path).toBe("old/types");
+    expect(repaired?.frontmatter).toEqual({ kept: "yes" });
+
+    // A second unlock finds nothing left to upgrade.
+    const writes = batches(server).length;
+    transport.lock();
+    transport = await unlocked();
+    expect(batches(server).length).toBe(writes);
+  });
+});

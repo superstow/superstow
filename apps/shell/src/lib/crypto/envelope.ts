@@ -165,6 +165,38 @@ export const TAG_PROPOSAL = 0x04;
 // TAG_EMBEDDING     = 0x06;  retired with server-side embeddings; never reuse
 export const TAG_WORKING_COPY = 0x07;
 // TAG_SHARED_KEY_WRAP = 0x08;  a pairing's wrapped shared key; sealed in Rust
+// TAG_RELAY_AT_REST   = 0x09;  retired with the hosted relay; never reuse
+export const TAG_NOTE_META = 0x0a;
+export const TAG_VAULT_DOC = 0x0b;
+
+/** UTF-8(value) followed by one tag byte: the layout of every single-field AD. */
+function taggedAd(value: string, tag: number): Uint8Array {
+  const bytes = textEncoder.encode(value);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes, 0);
+  out[bytes.length] = tag;
+  return out;
+}
+
+/**
+ * AD for a note's sealed metadata (path, frontmatter, structure). Binds it to
+ * the note, so the server cannot move one note's title onto another's row.
+ *
+ * Encoding: UTF-8(note_id) ‖ 0x0A. Mirrors Rust's `ad_for_note_meta`.
+ */
+export function adForNoteMeta(noteId: string): Uint8Array {
+  return taggedAd(noteId, TAG_NOTE_META);
+}
+
+/**
+ * AD for one of the account's sealed documents (the folder list, the access
+ * rules). Binds it to its name, so one cannot be served in the other's slot.
+ *
+ * Encoding: UTF-8(name) ‖ 0x0B. Mirrors Rust's `ad_for_vault_doc`.
+ */
+export function adForVaultDoc(name: string): Uint8Array {
+  return taggedAd(name, TAG_VAULT_DOC);
+}
 
 /**
  * AD for a note snapshot. Binds the ciphertext to (note_id, head_op_id)

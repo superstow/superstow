@@ -26,6 +26,7 @@ import { TransportLockedError } from "@/lib/transport";
 import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { MissingKeyWrapError } from "@/lib/transport/web-key";
+import { type FakeServer, installFakeServer } from "./fake-server";
 
 /** The client's floor: anything cheaper is refused (see the KDF test below). */
 const KDF: KdfParams = {
@@ -44,121 +45,6 @@ const fixtures: {
   create_passphrase_wrap_request: Record<string, unknown> & { kdf_params: object };
   change_passphrase_request: Record<string, unknown>;
 } = JSON.parse(readFileSync(resolve(process.cwd(), "../../fixtures/wire/key-wraps.json"), "utf8"));
-
-type FakeWrap = { method: string; wrapped_key: string; kdf_params: KdfParams };
-
-type Recorded = { method: string; path: string; body: Record<string, unknown> | undefined };
-
-/** A just-enough server: stores the latest snapshot per note, echoes it back
- *  the way the real one does (`payload` in, `ciphertext` out). */
-function installFakeServer() {
-  const calls: Recorded[] = [];
-  const snapshots = new Map<string, { snapshot_id: string; payload: string; op_count: number }>();
-  let substitute: string | null = null;
-  const wraps: FakeWrap[] = [];
-  let kdf: KdfParams = KDF;
-
-  const json = (status: number, value: unknown) =>
-    new Response(value === undefined ? null : JSON.stringify(value), {
-      status,
-      headers: { "content-type": "application/json" },
-    });
-
-  const snapshotResponse = (noteId: string) => {
-    const snap = snapshots.get(noteId);
-    if (!snap) return json(404, { code: "not_found", message: "no note" });
-    return json(200, {
-      note_id: substitute ?? noteId,
-      snapshot_id: snap.snapshot_id,
-      ciphertext: snap.payload,
-      nonce: "",
-      associated_data: "",
-      op_count: snap.op_count,
-      created_at: "2026-10-08T00:00:00Z",
-    });
-  };
-
-  const meta = (noteId: string) => ({
-    note_id: noteId,
-    type: "capture",
-    path: null,
-    frontmatter: {},
-    structure: null,
-    created_at: "2026-10-08T00:00:00Z",
-    updated_at: "2026-10-08T00:00:00Z",
-    deleted_at: null,
-  });
-
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = new URL(String(input));
-    const path = url.pathname.replace(/^\/api\/v1/, "");
-    const method = init?.method ?? "GET";
-    const body = init?.body
-      ? (JSON.parse(String(init.body)) as Record<string, unknown>)
-      : undefined;
-    calls.push({ method, path, body });
-
-    if (method === "POST" && path === "/notes") {
-      const noteId = body?.note_id as string;
-      const snap = body?.initial_snapshot as Record<string, unknown>;
-      snapshots.set(noteId, {
-        snapshot_id: (snap.snapshot_id as string) ?? "server-minted",
-        payload: (snap.payload as string) ?? "",
-        op_count: 0,
-      });
-      return json(201, meta(noteId));
-    }
-    const metadataId = path.match(/^\/notes\/([^/]+)\/metadata$/)?.[1];
-    if (metadataId && method === "PATCH") return json(200, meta(metadataId));
-
-    const noteId = path.match(/^\/notes\/([^/]+)$/)?.[1];
-    if (noteId && method === "GET") return snapshotResponse(noteId);
-    if (noteId && method === "PATCH") {
-      const snap = body?.snapshot as Record<string, unknown>;
-      snapshots.set(noteId, {
-        snapshot_id: snap.snapshot_id as string,
-        payload: snap.payload as string,
-        op_count: (snap.op_count as number) + 1,
-      });
-      return snapshotResponse(noteId);
-    }
-
-    if (/^\/proposals\/[^/]+\/accept$/.test(path) && method === "POST") return json(200, {});
-
-    if (path === "/account/key-wraps" && method === "GET") return json(200, wraps);
-    if (path === "/account/key-wraps/passphrase" && method === "PUT") {
-      if (wraps.length > 0) return json(409, { code: "conflict", message: "has a door" });
-      wraps.push({ method: "passphrase", ...(body as Omit<FakeWrap, "method">) });
-      return new Response(null, { status: 204 });
-    }
-    if (path === "/account/notes" && method === "GET") {
-      return json(200, [...snapshots.keys()].map(meta));
-    }
-    if (path === "/auth/login-params" && method === "GET") return json(200, { kdf_params: kdf });
-    if (path === "/account/passphrase" && method === "POST") {
-      kdf = body?.new_kdf_params as KdfParams;
-      wraps.splice(0, wraps.length, {
-        method: "passphrase",
-        wrapped_key: body?.new_wrapped_key as string,
-        kdf_params: kdf,
-      });
-      return json(200, { revoked_sessions: 2 });
-    }
-    return json(404, { code: "not_found", message: `unrouted ${method} ${path}` });
-  });
-
-  return {
-    calls,
-    wraps,
-    substituteNoteId(id: string) {
-      substitute = id;
-    },
-    /** Pretend notes exist on the account. */
-    seedNote(noteId: string) {
-      snapshots.set(noteId, { snapshot_id: "s", payload: "x", op_count: 0 });
-    },
-  };
-}
 
 function makeTransport(): Transport {
   const api = createApiClient({ sessionStore: createTestSessionStore(), clientIdStore });
@@ -190,11 +76,11 @@ function proposal(overrides: Partial<Proposal>, body: string, key: Uint8Array) {
 }
 
 describe("HttpTransport", () => {
-  let server: ReturnType<typeof installFakeServer>;
+  let server: FakeServer;
   let transport: Transport;
 
   beforeEach(async () => {
-    server = installFakeServer();
+    server = installFakeServer(KDF);
     transport = makeTransport();
     await transport.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
   });
@@ -302,7 +188,7 @@ describe("HttpTransport", () => {
 
   it("refuses to mint a fresh key for an account that has notes but no door", async () => {
     server.wraps.splice(0);
-    server.seedNote("note_existing");
+    server.seedLegacyNote("note_existing");
     const fresh = makeTransport();
     const puts = () => server.calls.filter((c) => c.method === "PUT").length;
     const before = puts();
@@ -377,8 +263,9 @@ describe("HttpTransport", () => {
     expect(read.body).toBe("round trip");
   });
 
-  it("never sends a note's structure to the server", async () => {
-    await transport.notes.updateMetadata("note_x", {
+  it("seals a note's structure with its path, never sending either readable", async () => {
+    const meta = await transport.notes.createNote({ body: "x", path: "inbox/draft" });
+    const updated = await transport.notes.updateMetadata(meta.note_id, {
       structure: {
         sections: [
           {
@@ -390,10 +277,14 @@ describe("HttpTransport", () => {
       },
       path: "inbox/thought",
     });
+    expect(updated.path).toBe("inbox/thought");
+    expect(updated.structure?.sections[0]?.heading).toBe("Private heading");
 
-    const call = server.calls.find((c) => c.path === "/notes/note_x/metadata");
-    expect(call?.body).toEqual({ path: "inbox/thought" });
-    expect(JSON.stringify(call?.body)).not.toContain("paragraph itself");
+    const wire = JSON.stringify(server.calls.map((c) => c.body));
+    for (const secret of ["paragraph itself", "Private heading", "inbox", "thought", "draft"]) {
+      expect(wire).not.toContain(secret);
+      expect(server.stored()).not.toContain(secret);
+    }
   });
 
   it("rejects a server that answers with a different note", async () => {
@@ -445,10 +336,16 @@ describe("HttpTransport", () => {
 
     const create = server.calls.find((c) => c.method === "POST" && c.path === "/notes");
     expect(create?.body).not.toHaveProperty("type");
-    const metaPatch = server.calls.find((c) => c.path === `/notes/${noteId}/metadata`);
-    expect(metaPatch?.body).toEqual({ frontmatter: { tags: ["kept"] }, path: "reviewed/home" });
+    expect(create?.body).not.toHaveProperty("path");
+    expect(typeof create?.body?.meta).toBe("string");
     expect(server.calls.some((c) => c.path === "/proposals/prop_1/accept")).toBe(true);
-    expect(JSON.stringify(server.calls.map((c) => c.body))).not.toContain("agent wrote this");
+    const wire = JSON.stringify(server.calls.map((c) => c.body));
+    for (const secret of ["agent wrote this", "reviewed/home", "kept"]) {
+      expect(wire).not.toContain(secret);
+    }
+    const listed = (await transport.notes.list()).find((n) => n.note_id === noteId);
+    expect(listed?.path).toBe("reviewed/home");
+    expect(listed?.frontmatter).toEqual({ tags: ["kept"] });
     key.fill(0);
   });
 

@@ -2,7 +2,7 @@
 
 A calm, end-to-end encrypted writing app built to work with your AI agents: private by default, shared on purpose, and what an agent writes waits for your review.
 
-remstow is a web app. Note text is encrypted in your browser before it is uploaded, so the server cannot read it. Titles, folder names and frontmatter are not encrypted yet; sealing them is the next piece of work, and until then the app says so rather than claiming more.
+remstow is a web app. Notes, their titles, folder names and frontmatter are encrypted in your browser before they are uploaded, so the server cannot read them. It sees only what it needs to store and sync them: how many notes there are, their sizes and timestamps, and which ones you have shared with agents. Search runs in your browser, so your queries never reach the server either.
 
 ## Status
 

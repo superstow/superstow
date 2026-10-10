@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  adForNoteMeta,
   adForSnapshot,
+  adForVaultDoc,
   decryptEnvelope,
   EnvelopeError,
   encryptEnvelope,
@@ -131,6 +133,29 @@ describe("envelope serialisation", () => {
 });
 
 describe("envelope AD constructors", () => {
+  // The same bytes the Rust layout tests pin (`note_meta_ad_layout`,
+  // `vault_doc_ad_layout`). Nothing else would notice if one side drifted.
+  it("adForNoteMeta is the note id and the 0x0A tag", () => {
+    expect(Array.from(adForNoteMeta("note_0011"))).toEqual([
+      ...Array.from(utf8.encode("note_0011")),
+      0x0a,
+    ]);
+  });
+
+  it("adForVaultDoc is the document name and the 0x0B tag", () => {
+    expect(Array.from(adForVaultDoc("folders"))).toEqual([
+      ...Array.from(utf8.encode("folders")),
+      0x0b,
+    ]);
+  });
+
+  it("a note's metadata cannot be opened as a document, or as another note's", () => {
+    const key = makeKey();
+    const sealed = encryptEnvelope(utf8.encode("{}"), key, adForNoteMeta("folders"));
+    expect(() => decryptEnvelope(sealed, key, adForVaultDoc("folders"))).toThrow(EnvelopeError);
+    expect(() => decryptEnvelope(sealed, key, adForNoteMeta("note_b"))).toThrow(EnvelopeError);
+  });
+
   it("adForSnapshot binds note_id, head_op_id, and the snapshot type tag", () => {
     const ad = adForSnapshot("note-001", "snap-aaa");
     const expected = new Uint8Array([...utf8.encode("note-001"), ...utf8.encode("snap-aaa"), 0x01]);

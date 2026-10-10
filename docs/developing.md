@@ -36,10 +36,10 @@ the dev server cannot proxy an upgrade, so it connects to `:3011` directly
 (`VITE_REMSTOW_WS_ORIGIN`), carrying the same cookie. Frontend edits
 hot-reload; after editing Rust, stop and re-run.
 
-The web app seals every note body in the browser before it is sent, so the
-server never sees note text. Paths and frontmatter are still stored readable;
-sealing them is planned. The key lives in the tab's memory, which has two
-visible effects in development:
+The web app seals every note body, path, frontmatter block and folder name in
+the browser before it is sent, so the server never sees them. Folder moves and
+search therefore run in the browser too. The key lives in the tab's memory,
+which has two visible effects in development:
 
 - **A page reload locks the vault.** The session cookie survives, so you are
   asked for the passphrase only, not the account number.

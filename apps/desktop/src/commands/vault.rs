@@ -373,6 +373,9 @@ mod tests {
                 account,
                 remstow_engine::NoteCreateInput {
                     note_id: None,
+                    meta: None,
+                    access: None,
+                    rules_version: None,
                     initial_snapshot: remstow_engine::InitialSnapshotInput {
                         snapshot_id: None,
                         payload: None,

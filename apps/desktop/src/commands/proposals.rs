@@ -388,6 +388,9 @@ pub async fn accept_proposal(
             account_id,
             NoteCreateInput {
                 note_id: Some(note_id.clone()),
+                meta: None,
+                access: None,
+                rules_version: None,
                 initial_snapshot: InitialSnapshotInput {
                     snapshot_id: Some(snapshot_id),
                     payload: Some(body.clone()),

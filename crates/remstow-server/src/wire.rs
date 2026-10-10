@@ -4,26 +4,10 @@
 
 use remstow_db::{
     folder_settings::{Access, RuleKind},
+    sealed::DocName,
     AccountStatus, ProposalStatus,
 };
-use serde::{Deserialize, Deserializer, Serialize};
-
-/// Deserializer for `Option<Option<T>>` that distinguishes "field absent"
-/// from "field explicitly null". Used with `#[serde(default)]`.
-///
-/// - Absent field (via `#[serde(default)]`): outer `None`.
-/// - Present `null`: `Some(None)`.
-/// - Present value: `Some(Some(value))`.
-///
-/// Plain serde conflates absent and null for `Option<Option<T>>` by
-/// treating both as the outer `None`; this helper fixes that.
-fn deser_opt_nullable<'de, D, T>(de: D) -> Result<Option<Option<T>>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(de).map(Some)
-}
+use serde::{Deserialize, Serialize};
 
 /// The KDF-params wire shape lives in `remstow-engine` (the signup request, the
 /// stored JSON, and the login-params response all share it). Re-exported here so
@@ -116,14 +100,20 @@ pub struct AgentProvenance {
     pub session_id: Option<String>,
 }
 
+/// A note as the web app lists it. Its path, frontmatter and structure are in
+/// `meta`, sealed in the browser; the server cannot read them and never sends
+/// a readable path. `meta` is `None` only for a placeholder created before its
+/// first metadata write, or for a row from before sealing (see the legacy
+/// route).
 #[derive(Debug, Clone, Serialize)]
-pub struct NoteMetadata {
+pub struct NoteRecord {
     pub note_id: String,
-    pub path: Option<String>,
-    /// Parsed from the DB JSON TEXT column; serialised as an object on the wire.
-    pub frontmatter: serde_json::Value,
-    /// Parsed from the DB JSON TEXT column; serialised as an object or null.
-    pub structure: Option<serde_json::Value>,
+    pub meta: Option<String>,
+    /// Bumped by every metadata, access or trash change. A write names the
+    /// version it read.
+    pub meta_version: i64,
+    /// The note's effective agent access level, computed in the browser.
+    pub access: Access,
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: Option<String>,
@@ -210,20 +200,6 @@ pub struct NotePatchRequest {
     pub previous_snapshot_id: String,
 }
 
-/// Optional fields: absent = leave unchanged, `null` = clear to null.
-/// Uses `Option<Option<T>>` to distinguish "absent" from "explicitly null".
-#[derive(Debug, Clone, Deserialize)]
-pub struct NoteMetadataPatchRequest {
-    /// Outer `Some` = field was present in request; inner `None` = JSON null.
-    #[serde(default, deserialize_with = "deser_opt_nullable")]
-    pub path: Option<Option<String>>,
-    #[serde(default)]
-    pub frontmatter: Option<serde_json::Value>,
-    /// Outer `Some` = field was present; inner `None` = clear structure.
-    #[serde(default, deserialize_with = "deser_opt_nullable")]
-    pub structure: Option<Option<serde_json::Value>>,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct NoteListQuery {
     /// Accepts "1" or "true"; anything else (or absent) means false.
@@ -242,13 +218,6 @@ pub struct NoteOpsQuery {
     /// ISO 8601 timestamp. Ops strictly newer than this are returned.
     /// Absent or empty string returns all ops.
     pub since: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct NoteSearchQuery {
-    pub q: Option<String>,
-    #[serde(default)]
-    pub limit: Option<i64>,
 }
 
 /* ─────────────────────── Proposals ───────────────────────── */
@@ -310,76 +279,65 @@ pub struct Proposal {
     pub base_snapshot_id: Option<String>,
 }
 
-/* ─────────────────────── Folder settings ─────────────────────── */
+/* ─────────────────────── Sealed metadata ─────────────────────── */
 
-/// One agent access rule.
-///
-/// `folder_path` is the rule key and `kind` says what it is keyed on: a folder
-/// path, whose rule reaches everything beneath it, or a single note path, whose
-/// rule reaches exactly that note. The field keeps its name because it is the
-/// established wire contract.
+/// One sealed per-account document.
 #[derive(Debug, Clone, Serialize)]
-pub struct FolderSetting {
-    pub folder_path: String,
-    pub access: Access,
-    pub kind: RuleKind,
+pub struct VaultDoc {
+    pub name: DocName,
+    pub payload: String,
+    pub version: i64,
+    pub updated_at: String,
 }
 
-/// Defaulted rather than required, so a client that only knows folder rules
-/// keeps working: everything it sends is a folder rule, which is what it meant.
-fn default_rule_kind() -> RuleKind {
-    RuleKind::Folder
+/// One note's outcome in a batch: its new version, or `null` when purged.
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchNoteResult {
+    pub note_id: String,
+    pub meta_version: Option<i64>,
 }
-
-/// Set a rule's access level, or clear it with `null` so the target inherits
-/// again. Clearing is not the same as `private`, which holds the target back
-/// even inside a shared or trusted parent.
-///
-/// `access` must be present. Read as optional, a missing field would mean
-/// "clear", so a client still sending an older shape would silently delete a
-/// private rule and open what it held back. Unknown fields are refused for the
-/// same reason.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FolderAccessRequest {
-    pub folder_path: String,
-    /// Outer `None`: the field was missing (refused). Inner `None`: clear.
-    #[serde(default, deserialize_with = "deser_opt_nullable")]
-    pub access: Option<Option<Access>>,
-    #[serde(default = "default_rule_kind")]
-    pub kind: RuleKind,
-}
-
-/* ─────────────────────── Folders (declared/empty) ─────────────────────── */
 
 #[derive(Debug, Clone, Serialize)]
-pub struct Folder {
+pub struct BatchDocResult {
+    pub name: DocName,
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchResponse {
+    pub notes: Vec<BatchNoteResult>,
+    pub docs: Vec<BatchDocResult>,
+}
+
+/// Readable metadata an account still holds from before sealing. The browser
+/// seals it and then clears it; a sealed account answers with three empty
+/// lists.
+#[derive(Debug, Clone, Serialize)]
+pub struct LegacyMetadataResponse {
+    pub notes: Vec<LegacyNote>,
+    pub folders: Vec<LegacyFolder>,
+    pub rules: Vec<LegacyRule>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LegacyNote {
+    pub note_id: String,
+    pub path: Option<String>,
+    pub frontmatter: serde_json::Value,
+    pub structure: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LegacyFolder {
     pub folder_path: String,
     pub deleted_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct FolderUpsertRequest {
+#[derive(Debug, Clone, Serialize)]
+pub struct LegacyRule {
     pub folder_path: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct FolderDirMoveRequest {
-    pub from: String,
-    pub to: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct FolderListQuery {
-    /// Accepts "1" or "true"; anything else (or absent) means false.
-    #[serde(default)]
-    pub include_deleted: Option<String>,
-}
-
-impl FolderListQuery {
-    pub fn include_deleted_flag(&self) -> bool {
-        matches!(self.include_deleted.as_deref(), Some("1") | Some("true"))
-    }
+    pub access: Access,
+    pub kind: RuleKind,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -17,12 +17,17 @@ pub mod wire;
 pub mod ws;
 
 use axum::{
+    extract::DefaultBodyLimit,
     middleware as axum_middleware,
-    routing::{delete, get, patch, post, put},
+    routing::{delete, get, post, put},
     Router,
 };
 
 pub use state::AppState;
+
+/// The largest batch body accepted: the engine's own per-record caps bound
+/// what is inside it.
+const BATCH_BODY_LIMIT: usize = 32 * 1024 * 1024;
 
 /// Build the API router. The integration tests use this directly via
 /// `tower::ServiceExt::oneshot`, and production uses the same one: this server
@@ -40,49 +45,26 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::account::change_passphrase),
         )
         .route("/api/v1/account/notes", get(routes::notes::list))
-        .route("/api/v1/account/notes/search", get(routes::notes::search))
+        .route(
+            "/api/v1/account/legacy-metadata",
+            get(routes::sealed::legacy).delete(routes::sealed::clear_legacy),
+        )
         .route("/api/v1/account/proposals", get(routes::proposals::list))
         .route("/api/v1/sessions", get(routes::sessions::list))
         .route("/api/v1/sessions/:id", delete(routes::sessions::delete))
-        .route(
-            "/api/v1/folders/settings",
-            get(routes::folder_settings::list).put(routes::folder_settings::set_access),
-        )
-        .route(
-            "/api/v1/folders/settings/*folder_path",
-            delete(routes::folder_settings::delete),
-        )
-        .route(
-            "/api/v1/folders/dirs",
-            get(routes::folders::list).put(routes::folders::upsert),
-        )
-        .route(
-            "/api/v1/folders/dirs/*folder_path",
-            delete(routes::folders::delete),
-        )
-        .route("/api/v1/folders/dirs/move", post(routes::folders::move_dir))
-        .route(
-            "/api/v1/folders/dirs/restore/*folder_path",
-            post(routes::folders::restore),
-        )
-        .route(
-            "/api/v1/folders/dirs/permanent/*folder_path",
-            delete(routes::folders::purge),
-        )
+        .route("/api/v1/vault-docs", get(routes::sealed::list_docs))
         .route("/api/v1/notes", post(routes::notes::create))
         .route(
-            "/api/v1/notes/:id",
-            get(routes::notes::get_snapshot)
-                .patch(routes::notes::patch)
-                .delete(routes::notes::delete),
+            "/api/v1/notes/batch",
+            // A folder move or the legacy upgrade carries one sealed record
+            // per note, which passes axum's 2 MB default on a large folder.
+            post(routes::sealed::batch).layer(DefaultBodyLimit::max(BATCH_BODY_LIMIT)),
         )
         .route(
-            "/api/v1/notes/:id/metadata",
-            patch(routes::notes::patch_metadata),
+            "/api/v1/notes/:id",
+            get(routes::notes::get_snapshot).patch(routes::notes::patch),
         )
         .route("/api/v1/notes/:id/ops", get(routes::notes::list_ops))
-        .route("/api/v1/notes/:id/restore", post(routes::notes::restore))
-        .route("/api/v1/notes/:id/permanent", delete(routes::notes::purge))
         .route(
             "/api/v1/proposals/:id/accept",
             post(routes::proposals::accept),

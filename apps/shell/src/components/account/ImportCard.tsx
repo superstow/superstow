@@ -230,8 +230,7 @@ function RestingState(props: { onPickFolder: () => void; onPickZip: () => void }
         )}
       </div>
       <p class="font-sans text-caption text-fg-tertiary mt-3">
-        Note text is encrypted in your browser before upload. Titles, folder names and frontmatter
-        are not encrypted yet.
+        Notes, titles, folder names and frontmatter are encrypted in your browser before upload.
       </p>
     </div>
   );

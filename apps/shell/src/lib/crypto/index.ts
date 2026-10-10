@@ -11,9 +11,11 @@
 
 export {
   adForKeyWrap,
+  adForNoteMeta,
   adForOpUnderProposal,
   adForProposal,
   adForSnapshot,
+  adForVaultDoc,
   adForWorkingCopy,
   decryptEnvelope,
   EnvelopeError,

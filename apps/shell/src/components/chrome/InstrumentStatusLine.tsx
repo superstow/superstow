@@ -19,7 +19,7 @@ type Props = {
  * its tooltip) plus the account suffix and note count. Mono, tabular figures.
  *
  * The lock's tooltip carries the claim, kept within what the model supports:
- * note text is end-to-end encrypted, titles and folder names not yet. The
+ * notes, titles and folder names are end-to-end encrypted. The
  * sign-in cue states it in full. Live sync/save state is shown by the editor's
  * own status, so it isn't duplicated here.
  *
@@ -89,8 +89,8 @@ export function InstrumentStatusLine(props: Props) {
           <span
             role="img"
             class="i-iconoir-lock icon-xs shrink-0 text-fg-secondary"
-            title="note text is end-to-end encrypted; titles and folder names are not yet"
-            aria-label="note text end-to-end encrypted"
+            title="notes, titles and folder names are end-to-end encrypted"
+            aria-label="notes end-to-end encrypted"
           />
           <span>{props.accountSuffix}</span>
           <span aria-hidden="true">·</span>

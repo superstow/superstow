@@ -91,25 +91,6 @@ impl TestCtx {
         (status, json)
     }
 
-    /// Drive an authed (session-bearer) HTTP endpoint.
-    async fn send_http(
-        &self,
-        method: Method,
-        uri: &str,
-        body: Value,
-        bearer: &str,
-    ) -> (StatusCode, Value) {
-        let req = Self::req_json(method, uri, body, Some(bearer));
-        let res = self.router.clone().oneshot(req).await.unwrap();
-        let status = res.status();
-        let json = if status == StatusCode::NO_CONTENT {
-            Value::Null
-        } else {
-            read_json(res.into_body()).await
-        };
-        (status, json)
-    }
-
     /// Sign up via HTTP and return account_id + session bearer token.
     async fn signup(&self) -> (String, String) {
         let req = Self::req_json(
@@ -1764,97 +1745,6 @@ async fn undo_auto_accepted_edit_reverses_op_without_window() {
 }
 
 // ─── folder-settings HTTP route ────────────────────────────────────────────────
-
-#[tokio::test]
-async fn folder_settings_crud_roundtrip() {
-    let ctx = TestCtx::new().await;
-    let (_account_id, session) = ctx.signup().await;
-    let put = |body: serde_json::Value| {
-        let ctx = &ctx;
-        let session = &session;
-        async move {
-            ctx.send_http(Method::PUT, "/api/v1/folders/settings", body, session)
-                .await
-        }
-    };
-
-    // Empty initially.
-    let (status, list) = ctx
-        .send_http(Method::GET, "/api/v1/folders/settings", json!({}), &session)
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(list.as_array().unwrap().len(), 0);
-
-    // Trusted in one step: there is no separate share to do first.
-    let (status, row) = put(json!({ "folder_path": "captures/inbox", "access": "trusted" })).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(row["folder_path"], "captures/inbox");
-    assert_eq!(row["access"], "trusted");
-    assert_eq!(row["kind"], "folder");
-
-    // Stepping down keeps the rule: shared, not gone.
-    let (_, row) = put(json!({ "folder_path": "captures/inbox", "access": "shared" })).await;
-    assert_eq!(row["access"], "shared");
-
-    // A single note, held back.
-    let (_, row) = put(json!({
-        "folder_path": "captures/inbox/secret",
-        "kind": "file",
-        "access": "private"
-    }))
-    .await;
-    assert_eq!(row["access"], "private");
-    assert_eq!(row["kind"], "file");
-
-    // An unknown level is refused rather than read as something else. The
-    // refusal is the body extractor's plain-text one, so only the status is read.
-    let status = ctx
-        .router
-        .clone()
-        .oneshot(TestCtx::req_json(
-            Method::PUT,
-            "/api/v1/folders/settings",
-            json!({ "folder_path": "captures/inbox", "access": "everyone" }),
-            Some(&session),
-        ))
-        .await
-        .unwrap()
-        .status();
-    assert!(status.is_client_error(), "got {status}");
-
-    // Clearing answers null and the rule is gone, so the note inherits again.
-    let (status, cleared) = put(json!({
-        "folder_path": "captures/inbox/secret",
-        "kind": "file",
-        "access": null
-    }))
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(cleared.is_null());
-    let (_, list) = ctx
-        .send_http(Method::GET, "/api/v1/folders/settings", json!({}), &session)
-        .await;
-    assert_eq!(list.as_array().unwrap().len(), 1);
-
-    // Invalid path is rejected.
-    let (status, _) = put(json!({ "folder_path": "/leading-slash", "access": "shared" })).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-
-    // Delete (the path contains a slash → exercises the wildcard route).
-    let (status, _) = ctx
-        .send_http(
-            Method::DELETE,
-            "/api/v1/folders/settings/captures/inbox",
-            json!({}),
-            &session,
-        )
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let (_, list) = ctx
-        .send_http(Method::GET, "/api/v1/folders/settings", json!({}), &session)
-        .await;
-    assert_eq!(list.as_array().unwrap().len(), 0);
-}
 
 // ─── auth failure paths ───────────────────────────────────────────────────────
 

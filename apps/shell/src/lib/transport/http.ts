@@ -12,6 +12,10 @@
  * `encrypt/decryptEnvelope` are imported, never re-implemented, so the AD
  * byte-layout keeps mirroring the Rust `ad_for_*` exactly.
  *
+ * Note metadata (path, frontmatter, structure), the declared folders and the
+ * access rules are sealed too, through `sealed-vault.ts`; folder moves and
+ * search run here, because the server can no longer read what they need.
+ *
  * What the web does not do, it refuses loudly rather than faking: there is no
  * notes directory in a browser, and minting a server-side pairing is refused
  * because it would hand the server a key it can unwrap. Agents are meant to
@@ -24,10 +28,14 @@ import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { createApiClient } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type {
+  Folder,
+  FolderSetting,
   Frontmatter,
   NoteCreateRequest,
   NoteMetadata,
+  NoteRecord,
   NoteSnapshot,
+  NoteStructure,
   Proposal,
 } from "@/lib/api/types";
 import {
@@ -42,12 +50,27 @@ import {
   encryptEnvelope,
   wrapContentKey,
 } from "@/lib/crypto";
+import {
+  declareFolder,
+  followNoteRename,
+  PlanError,
+  type PlanNote,
+  planFolderMove,
+  planFolderPurge,
+  planFolderRestore,
+  planFolderTrash,
+  setRule,
+} from "@/lib/folders/plan";
+import type { NoteMeta } from "@/lib/notes/sealed-meta";
+import { eachLimited, rankNotes, searchTerms } from "@/lib/notes/search";
 import { createDraftsGateway } from "./drafts";
 import type { DraftBackend } from "./drafts-store";
 import { TransportLockedError } from "./errors";
+import { createSealedVault, type VaultState } from "./sealed-vault";
 import type {
   CreateNoteInput,
   DecryptedSnapshot,
+  FoldersGateway,
   PairingsGateway,
   PatchBodyInput,
   ProposalBodyResult,
@@ -87,6 +110,39 @@ function assertSameNote(snap: NoteSnapshot, noteId: string): void {
 }
 
 type ApiClient = ReturnType<typeof createApiClient>;
+
+/** How many note bodies a first search fetches at once. */
+const SEARCH_FETCH_CONCURRENCY = 6;
+
+/** The notes as the folder planner sees them. */
+function planNotes(s: VaultState): ReadonlyArray<PlanNote> {
+  return [...s.notes.values()].map(({ record, meta }) => ({
+    note_id: record.note_id,
+    path: meta.path,
+    deleted_at: record.deleted_at,
+  }));
+}
+
+/**
+ * Apply a metadata patch from the interface to a note's metadata. Only the
+ * three sealed fields are accepted, each with the type it must have; anything
+ * else is a caller bug, refused rather than sealed into the note.
+ */
+function patchMeta(current: NoteMeta, patch: Record<string, unknown>): NoteMeta {
+  let next = current;
+  for (const [key, value] of Object.entries(patch)) {
+    if (key === "path" && (value === null || typeof value === "string")) {
+      next = { ...next, path: value };
+    } else if (key === "frontmatter" && typeof value === "object" && value !== null) {
+      next = { ...next, frontmatter: value as Frontmatter };
+    } else if (key === "structure" && (value === null || typeof value === "object")) {
+      next = { ...next, structure: value as NoteStructure | null };
+    } else {
+      throw new PlanError("invalid", `"${key}" is not note metadata`);
+    }
+  }
+  return next;
+}
 
 export interface HttpTransportConfig {
   readonly api: ApiClient;
@@ -134,22 +190,111 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     return { snapshotId, ciphertext };
   }
 
+  const vault = createSealedVault({ api, getKey: requireKey });
+
+  // Decrypted bodies for search, keyed by note and the time it last changed,
+  // so a second search re-fetches only what moved. Dropped on lock.
+  const searchBodies = new Map<string, { readonly at: string; readonly body: string }>();
+
+  /** The note as it now stands, after a write that touched it. */
+  function written(noteId: string): NoteMetadata {
+    const note = vault.peek(noteId);
+    if (!note) throw new ApiErrorResponse(404, { code: "not_found", message: "note not found" });
+    return note;
+  }
+
+  /** Change one note's metadata: its own rule follows a path change. */
+  async function updateMeta(noteId: string, patch: Record<string, unknown>): Promise<NoteMetadata> {
+    await vault.mutate((s) => {
+      const current = s.notes.get(noteId);
+      if (!current || current.record.deleted_at !== null) {
+        throw new PlanError("not_found", "note not found");
+      }
+      const meta = patchMeta(current.meta, patch);
+      const rules = followNoteRename(s.rules, current.meta.path, meta.path);
+      return { notes: [{ noteId, meta }], ...(rules !== s.rules ? { rules } : {}) };
+    });
+    return written(noteId);
+  }
+
+  /** Create a note with its sealed metadata and access level in one request. */
+  async function createWithMeta(
+    noteId: string,
+    initialSnapshot: NoteCreateRequest["initial_snapshot"],
+    meta: NoteMeta,
+  ): Promise<NoteMetadata> {
+    // Sealed against freshly read rules; if they change before the create
+    // lands, the server refuses it and the level is worked out again.
+    let record: NoteRecord | undefined;
+    for (let attempt = 1; record === undefined; attempt++) {
+      const sealed = await vault.sealNew(noteId, meta);
+      try {
+        record = await api.notes.create({
+          note_id: noteId,
+          initial_snapshot: initialSnapshot,
+          initial_ops: [],
+          ...sealed,
+        });
+      } catch (err) {
+        const rulesMoved =
+          err instanceof ApiErrorResponse &&
+          err.status === 409 &&
+          JSON.stringify(err.details ?? {}).includes("access_rules");
+        if (!rulesMoved || attempt >= 3) throw err;
+      }
+    }
+    vault.remember(record, meta);
+    return written(noteId);
+  }
+
   const notes = {
-    // Pass-through: routing metadata is plaintext server-side.
-    list: api.notes.list,
-    search: api.notes.search,
-    // `structure` never leaves the browser. Its "content_hash" is the
-    // paragraph's own normalised text, not a hash, and its headings are note
-    // text too, so sending it would put the body on the server in plaintext
-    // beside the sealed copy. Section anchors therefore do not survive on the
-    // web until the structure is fingerprinted under a key.
-    updateMetadata: (noteId: string, patch: Record<string, unknown>) => {
-      const { structure: _withheld, ...rest } = patch;
-      return api.notes.updateMetadata(noteId, rest);
+    list: (opts?: { include_deleted?: boolean }) => vault.listNotes(opts),
+
+    // In the browser, never on the server: the query is as private as the
+    // notes. Bodies are fetched and opened on the first search, then reused.
+    async search(query: string, limit = 20): Promise<ReadonlyArray<NoteMetadata>> {
+      if (searchTerms(query).length === 0) return [];
+      const live = await vault.listNotes();
+      const stale = live.filter((n) => searchBodies.get(n.note_id)?.at !== n.updated_at);
+      await eachLimited(stale, SEARCH_FETCH_CONCURRENCY, async (n) => {
+        let body = "";
+        try {
+          body = (await notes.readBody(n.note_id)).body;
+        } catch {
+          // Unreadable or empty: remembered as no body, so it is not fetched
+          // again until it changes. It can still match on its title.
+        }
+        searchBodies.set(n.note_id, { at: n.updated_at, body });
+      });
+      return rankNotes(live, (id) => searchBodies.get(id)?.body ?? null, query, limit);
     },
-    restore: api.notes.restore,
-    delete: api.notes.delete,
-    purge: api.notes.purge,
+
+    updateMetadata: updateMeta,
+
+    async restore(noteId: string): Promise<NoteMetadata> {
+      await vault.mutate((s) => {
+        if (!s.notes.get(noteId)?.record.deleted_at) {
+          throw new PlanError("not_found", "note not found");
+        }
+        return { notes: [{ noteId, trashed: false }] };
+      });
+      return written(noteId);
+    },
+
+    async delete(noteId: string): Promise<void> {
+      await vault.mutate((s) => {
+        if (!s.notes.has(noteId)) throw new PlanError("not_found", "note not found");
+        return { notes: [{ noteId, trashed: true }] };
+      });
+    },
+
+    async purge(noteId: string): Promise<void> {
+      await vault.mutate((s) => {
+        if (!s.notes.has(noteId)) throw new PlanError("not_found", "note not found");
+        return { notes: [{ noteId, purge: true }] };
+      });
+    },
+
     opsSince: api.notes.opsSince,
 
     // Strict reader for a *sealed* snapshot. It deliberately does NOT treat an
@@ -181,25 +326,13 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
           op_count: 0,
         };
       }
-      const meta = await api.notes.create({
-        note_id: noteId,
-        initial_snapshot: initialSnapshot,
-        initial_ops: [],
+      // One request: the note, its sealed path and its access level land
+      // together, so it is never briefly unfiled or briefly mis-shared.
+      return createWithMeta(noteId, initialSnapshot, {
+        path: input.path ?? null,
+        frontmatter: input.frontmatter ?? {},
+        structure: null,
       });
-      const hasFrontmatter = input.frontmatter && Object.keys(input.frontmatter).length > 0;
-      if (!hasFrontmatter && input.path === undefined) return meta;
-      // Path and frontmatter are a second request. If it fails, the create is
-      // rolled back: otherwise the caller sees a failure while an unfiled note
-      // stays behind, and every retry leaves another.
-      try {
-        return await api.notes.updateMetadata(noteId, {
-          ...(hasFrontmatter ? { frontmatter: input.frontmatter } : {}),
-          ...(input.path !== undefined ? { path: input.path } : {}),
-        });
-      } catch (err) {
-        await api.notes.purge(noteId).catch(() => undefined);
-        throw err;
-      }
     },
 
     // `force` has no server counterpart yet: the server refuses a stale
@@ -283,9 +416,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
         // pending. Say what actually happened instead.
         if (opts?.frontmatter) {
           try {
-            await api.notes.updateMetadata(targetId, {
-              frontmatter: opts.frontmatter as Frontmatter,
-            });
+            await updateMeta(targetId, { frontmatter: opts.frontmatter });
           } catch {
             throw new Error(
               "Accepted, but the frontmatter changes could not be saved. Open the note to set them again.",
@@ -295,41 +426,33 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
         return targetId;
       }
 
-      // New note: mint ids so the AD can be formed before create, then seal,
-      // create, set metadata and accept — rolling the note back on any error
-      // after the create.
+      // New note: mint ids so the AD can be formed before create, then seal
+      // the body and metadata, create, and accept, rolling the note back if
+      // the accept fails.
       const noteId = mintNoteId();
       const { snapshotId, ciphertext } = sealSnapshot(noteId, body);
-      await api.notes.create({
-        note_id: noteId,
-        initial_snapshot: {
+      // The review rail's form values are the same shape the note stores;
+      // the gateway types them loosely because the rail is type-agnostic.
+      const frontmatter = (opts?.frontmatter as Frontmatter | undefined) ?? proposal.frontmatter;
+      await createWithMeta(
+        noteId,
+        {
           snapshot_id: snapshotId,
           payload: ciphertext,
           nonce: "",
           associated_data: "",
           op_count: 0,
         },
-        initial_ops: [],
-      });
+        {
+          path: opts?.path ?? proposal.path ?? null,
+          frontmatter: frontmatter ?? {},
+          structure: null,
+        },
+      );
       try {
-        // The review rail's form values are the same shape the note stores;
-        // the gateway types them loosely because the rail is type-agnostic.
-        const frontmatter = (opts?.frontmatter as Frontmatter | undefined) ?? proposal.frontmatter;
-        const path = opts?.path ?? proposal.path;
-        const hasFrontmatter = frontmatter && Object.keys(frontmatter).length > 0;
-        if (hasFrontmatter || path !== undefined) {
-          await api.notes.updateMetadata(noteId, {
-            ...(hasFrontmatter ? { frontmatter } : {}),
-            ...(path !== undefined ? { path } : {}),
-          });
-        }
         await api.proposals.accept(proposal.proposal_id, {});
       } catch (err) {
-        try {
-          await api.notes.purge(noteId);
-        } catch {
-          /* best-effort rollback */
-        }
+        await notes.purge(noteId).catch(() => undefined);
         throw err;
       }
       return noteId;
@@ -351,12 +474,88 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     revoke: notOnWeb("Revoking an MCP pairing") as PairingsGateway["revoke"],
   };
 
+  const nowIso = () => new Date().toISOString();
+
+  // Folders and rules live in sealed documents. Every change that reaches
+  // beyond one note re-reads first (`fresh`): a move must see a note another
+  // tab just filed in the folder, which no version check would catch.
+  const folders: FoldersGateway = {
+    dirs: {
+      list: (opts) => vault.listFolders(opts),
+      async create(folderPath: string): Promise<Folder> {
+        await vault.mutate((s) => ({ folders: declareFolder(s.folders, folderPath) }));
+        return { folder_path: folderPath, deleted_at: null };
+      },
+      async delete(folderPath: string): Promise<void> {
+        await vault.mutate(
+          (s) => {
+            const plan = planFolderTrash(planNotes(s), s.folders, folderPath, nowIso());
+            return {
+              notes: plan.trashNotes.map((noteId) => ({ noteId, trashed: true })),
+              folders: plan.folders,
+            };
+          },
+          { fresh: true },
+        );
+      },
+      async restore(folderPath: string): Promise<Folder> {
+        await vault.mutate(
+          (s) => {
+            const plan = planFolderRestore(planNotes(s), s.folders, folderPath);
+            return {
+              notes: plan.restoreNotes.map((noteId) => ({ noteId, trashed: false })),
+              folders: plan.folders,
+            };
+          },
+          { fresh: true },
+        );
+        return { folder_path: folderPath, deleted_at: null };
+      },
+      async move(from: string, to: string): Promise<Folder> {
+        await vault.mutate(
+          (s) => {
+            const plan = planFolderMove(planNotes(s), s.folders, s.rules, from, to);
+            return {
+              notes: [...plan.notePaths].map(([noteId, path]) => {
+                const current = s.notes.get(noteId) as NonNullable<ReturnType<typeof s.notes.get>>;
+                return { noteId, meta: { ...current.meta, path } };
+              }),
+              folders: plan.folders,
+              rules: plan.rules,
+            };
+          },
+          { fresh: true },
+        );
+        return { folder_path: to, deleted_at: null };
+      },
+      async purge(folderPath: string): Promise<void> {
+        await vault.mutate((s) => ({ folders: planFolderPurge(s.folders, folderPath) }), {
+          fresh: true,
+        });
+      },
+    },
+    settings: {
+      list: () => vault.listRules(),
+      async set(key, access, kind = "folder"): Promise<FolderSetting | null> {
+        await vault.mutate((s) => ({ rules: setRule(s.rules, key, kind, access) }), {
+          fresh: true,
+        });
+        return access === null ? null : { folder_path: key, access, kind };
+      },
+      async delete(key: string): Promise<void> {
+        await vault.mutate((s) => ({ rules: s.rules.filter((r) => r.folder_path !== key) }), {
+          fresh: true,
+        });
+      },
+    },
+  };
+
   return {
     notes,
     proposals,
     drafts,
     pairings,
-    folders: api.folders,
+    folders,
     sessions: api.sessions,
     account: api.account,
     auth: api.auth,
@@ -388,6 +587,13 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       if (key && key !== newKey) key.fill(0);
       key = newKey;
       keyAccountId = accountId;
+      vault.clear();
+      searchBodies.clear();
+      // Metadata an older build left readable is sealed now, once. A failure
+      // leaves it for the next unlock rather than blocking this one.
+      await vault.upgradeLegacy().catch((err: unknown) => {
+        console.warn("Sealing metadata from an older version failed; retrying next unlock.", err);
+      });
       setUnlocked(true);
     },
     async changePassphrase({ current, next }) {
@@ -434,6 +640,8 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     lock(): void {
       if (key) key.fill(0);
       key = null;
+      vault.clear();
+      searchBodies.clear();
       keyAccountId = null;
       setUnlocked(false);
     },

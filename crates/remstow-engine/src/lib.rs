@@ -30,6 +30,7 @@ pub mod notes;
 pub mod ops;
 pub mod pairings;
 pub mod proposals;
+pub mod sealed;
 pub mod validation;
 pub mod vault;
 

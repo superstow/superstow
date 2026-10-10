@@ -19,7 +19,12 @@ import type { WsEvent } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
 import type { RealtimeBackend, WsEventHandler } from "./types";
 
-const KNOWN_TYPES = new Set<string>(["note.updated", "proposal.created", "proposal.resolved"]);
+const KNOWN_TYPES = new Set<string>([
+  "note.updated",
+  "vault.changed",
+  "proposal.created",
+  "proposal.resolved",
+]);
 
 const BASE_DELAY = 1000;
 const MAX_DELAY = 30_000;

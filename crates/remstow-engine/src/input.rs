@@ -129,6 +129,21 @@ pub struct PatchSnapshotInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct NoteCreateInput {
     pub note_id: Option<String>,
+    /// The web app's sealed metadata (path, frontmatter, structure), written in
+    /// the same transaction as the note so a new note is never briefly
+    /// unfiled on the server. `None` from the desktop and MCP, which keep
+    /// plaintext columns.
+    #[serde(default)]
+    pub meta: Option<String>,
+    /// The note's effective agent access level, computed in the browser from
+    /// its folder's rules. Absent means private.
+    #[serde(default)]
+    pub access: Option<remstow_db::folder_settings::Access>,
+    /// The version of the sealed access rules `access` was computed from. When
+    /// present it must be current, or the create is a conflict: a tab holding
+    /// stale rules must not file a note at a level the rules no longer give.
+    #[serde(default)]
+    pub rules_version: Option<i64>,
     pub initial_snapshot: InitialSnapshotInput,
     pub initial_ops: Vec<OpInput>,
 }

@@ -173,6 +173,7 @@ export function ReviewingPanel(props: Props) {
           break;
         }
         case "note.updated":
+        case "vault.changed":
           // Handled centrally by the notes store's own realtime subscription
           // (lib/notes/store.ts) — it reconciles the optimistic overlay on
           // remote note changes. No per-surface refetch needed here.

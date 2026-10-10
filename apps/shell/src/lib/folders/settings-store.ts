@@ -1,6 +1,7 @@
 import { createResource, createSignal, type Resource } from "solid-js";
 import { isServer } from "solid-js/web";
 import type { FolderSetting } from "@/lib/api/types";
+import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
 
 /**
@@ -20,6 +21,7 @@ import { transport } from "@/lib/transport";
 
 const [enabled, setEnabled] = createSignal(false);
 const [refetchTrigger, setRefetchTrigger] = createSignal(0);
+let realtimeUnsub: (() => void) | null = null;
 
 export type FolderSettingsStore = {
   readonly resource: Resource<ReadonlyArray<FolderSetting>>;
@@ -42,6 +44,12 @@ export function createFolderSettingsStore(): FolderSettingsStore {
 export function enableFolderSettingsOnClient(): void {
   if (isServer) return;
   if (!enabled()) setEnabled(true);
+  // Rules changed on another device arrive as `vault.changed`.
+  if (!realtimeUnsub) {
+    realtimeUnsub = realtime.subscribeToEvents((event) => {
+      if (event.type === "vault.changed") refreshFolderSettings();
+    });
+  }
 }
 
 /**
@@ -61,6 +69,8 @@ export function refreshFolderSettings(): void {
  * memory into the next session.
  */
 export function resetFolderSettingsStore(): void {
+  realtimeUnsub?.();
+  realtimeUnsub = null;
   setEnabled(false);
   setRefetchTrigger(0);
 }

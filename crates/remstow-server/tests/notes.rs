@@ -106,7 +106,7 @@ async fn add_door(app: &axum::Router, token: &str) {
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
 }
 
-/// Create a note and return the NoteMetadata JSON.
+/// Create a note and return its NoteRecord JSON.
 async fn create_note(app: &axum::Router, token: &str) -> Value {
     let req = authed(
         req_json(
@@ -140,9 +140,12 @@ async fn create_note_returns_201_and_metadata() {
 
     assert!(meta["note_id"].as_str().unwrap().starts_with("note_"));
     assert!(meta.get("type").is_none(), "notes carry no type");
-    assert_eq!(meta["path"], Value::Null);
-    assert_eq!(meta["frontmatter"], json!({}));
-    assert_eq!(meta["structure"], Value::Null);
+    // No readable metadata on the wire at all, not even an empty path.
+    assert!(meta.get("path").is_none());
+    assert!(meta.get("frontmatter").is_none());
+    assert_eq!(meta["meta"], Value::Null);
+    assert_eq!(meta["meta_version"], json!(0));
+    assert_eq!(meta["access"], json!("private"));
     assert_eq!(meta["deleted_at"], Value::Null);
 }
 
@@ -210,13 +213,21 @@ async fn list_notes_excludes_deleted_by_default() {
     let meta = create_note(&app, &token).await;
     let note_id = meta["note_id"].as_str().unwrap().to_string();
 
-    // Soft-delete it.
+    // Trash it, naming the version the create returned.
     let del_req = authed(
-        req_empty(Method::DELETE, &format!("/api/v1/notes/{note_id}")),
+        req_json(
+            Method::POST,
+            "/api/v1/notes/batch",
+            json!({ "notes": [{
+                "note_id": note_id,
+                "expected_version": meta["meta_version"],
+                "trashed": true
+            }] }),
+        ),
         &token,
     );
     let res = app.clone().oneshot(del_req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(res.status(), StatusCode::OK);
 
     // Default list must be empty.
     let list_req = authed(req_empty(Method::GET, "/api/v1/account/notes"), &token);
@@ -363,171 +374,6 @@ async fn patch_note_conflict_returns_409() {
 }
 
 #[tokio::test]
-async fn patch_metadata_updates_path_and_frontmatter() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
-    let meta = create_note(&app, &token).await;
-    let note_id = meta["note_id"].as_str().unwrap();
-
-    let req = authed(
-        req_json(
-            Method::PATCH,
-            &format!("/api/v1/notes/{note_id}/metadata"),
-            json!({
-                "path": "decisions/2026-05-23",
-                "frontmatter": { "status": "accepted" }
-            }),
-        ),
-        &token,
-    );
-    let res = app.oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let updated = read_json(res.into_body()).await;
-    assert_eq!(updated["path"], json!("decisions/2026-05-23"));
-    assert_eq!(updated["frontmatter"]["status"], json!("accepted"));
-}
-
-#[tokio::test]
-async fn patch_metadata_emits_note_updated_event() {
-    let db = test_pool().await;
-    let state = AppState::for_tests(db);
-    let app = build_router(state.clone());
-
-    // Inline signup so we capture both the token and the account id (the event
-    // bus is keyed by account).
-    let signup_res = app
-        .clone()
-        .oneshot(req_json(
-            Method::POST,
-            "/api/v1/auth/signup",
-            json!({
-                "passphrase_hash": FAKE_HASH,
-                "kdf_params": {
-                    "algorithm": "argon2id",
-                    "v": 19, "t": 2, "m": 19456, "p": 1,
-                    "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
-                }
-            }),
-        ))
-        .await
-        .unwrap();
-    let signup = read_json(signup_res.into_body()).await;
-    let token = signup["bearer_token"].as_str().unwrap().to_string();
-    let account_id = signup["account"]["account_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    add_door(&app, &token).await;
-
-    let meta = create_note(&app, &token).await;
-    let note_id = meta["note_id"].as_str().unwrap().to_string();
-
-    // Subscribe before the write so we observe the broadcast.
-    let mut rx = state.event_bus.subscribe(&account_id);
-
-    let res = app
-        .clone()
-        .oneshot(authed(
-            req_json(
-                Method::PATCH,
-                &format!("/api/v1/notes/{note_id}/metadata"),
-                json!({ "frontmatter": { "status": "accepted" } }),
-            ),
-            &token,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    let payload = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
-        .await
-        .expect("timed out waiting for note.updated")
-        .expect("event bus closed");
-    let v: Value = serde_json::from_str(&payload).unwrap();
-    assert_eq!(v["type"], json!("note.updated"));
-    assert_eq!(v["note_id"], json!(note_id));
-    // Metadata writes carry no snapshot_id; origin is null (no x-client-id sent).
-    assert!(v.get("snapshot_id").is_none());
-    assert!(v["origin"].is_null());
-}
-
-#[tokio::test]
-async fn patch_metadata_clears_path_with_null() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
-
-    // Set a path first.
-    let meta = create_note(&app, &token).await;
-    let note_id = meta["note_id"].as_str().unwrap();
-    app.clone()
-        .oneshot(authed(
-            req_json(
-                Method::PATCH,
-                &format!("/api/v1/notes/{note_id}/metadata"),
-                json!({ "path": "captures/foo" }),
-            ),
-            &token,
-        ))
-        .await
-        .unwrap();
-
-    // Now clear it.
-    let res = app
-        .clone()
-        .oneshot(authed(
-            req_json(
-                Method::PATCH,
-                &format!("/api/v1/notes/{note_id}/metadata"),
-                json!({ "path": null }),
-            ),
-            &token,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let updated = read_json(res.into_body()).await;
-    assert_eq!(updated["path"], Value::Null);
-}
-
-#[tokio::test]
-async fn patch_metadata_rejects_path_with_dotdot() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
-    let meta = create_note(&app, &token).await;
-    let note_id = meta["note_id"].as_str().unwrap();
-
-    let req = authed(
-        req_json(
-            Method::PATCH,
-            &format!("/api/v1/notes/{note_id}/metadata"),
-            json!({ "path": "foo/../bar" }),
-        ),
-        &token,
-    );
-    let res = app.oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn patch_metadata_rejects_deep_frontmatter_object() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
-    let meta = create_note(&app, &token).await;
-    let note_id = meta["note_id"].as_str().unwrap();
-
-    let req = authed(
-        req_json(
-            Method::PATCH,
-            &format!("/api/v1/notes/{note_id}/metadata"),
-            json!({ "frontmatter": { "nested": { "deep": true } } }),
-        ),
-        &token,
-    );
-    let res = app.oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
 async fn list_ops_returns_ops_since_timestamp() {
     let app = build_app().await;
     let token = signup_and_token(&app).await;
@@ -594,38 +440,6 @@ async fn list_ops_returns_ops_since_timestamp() {
 }
 
 #[tokio::test]
-async fn delete_soft_and_restore() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
-    let meta = create_note(&app, &token).await;
-    let note_id = meta["note_id"].as_str().unwrap();
-
-    // Soft-delete.
-    let del = app
-        .clone()
-        .oneshot(authed(
-            req_empty(Method::DELETE, &format!("/api/v1/notes/{note_id}")),
-            &token,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(del.status(), StatusCode::NO_CONTENT);
-
-    // Restore.
-    let restore = app
-        .clone()
-        .oneshot(authed(
-            req_empty(Method::POST, &format!("/api/v1/notes/{note_id}/restore")),
-            &token,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(restore.status(), StatusCode::OK);
-    let restored = read_json(restore.into_body()).await;
-    assert_eq!(restored["deleted_at"], Value::Null);
-}
-
-#[tokio::test]
 async fn permanent_purge_removes_note() {
     let app = build_app().await;
     let token = signup_and_token(&app).await;
@@ -635,15 +449,20 @@ async fn permanent_purge_removes_note() {
     let purge = app
         .clone()
         .oneshot(authed(
-            req_empty(
-                Method::DELETE,
-                &format!("/api/v1/notes/{note_id}/permanent"),
+            req_json(
+                Method::POST,
+                "/api/v1/notes/batch",
+                json!({ "notes": [{
+                    "note_id": note_id,
+                    "expected_version": meta["meta_version"],
+                    "purge": true
+                }] }),
             ),
             &token,
         ))
         .await
         .unwrap();
-    assert_eq!(purge.status(), StatusCode::NO_CONTENT);
+    assert_eq!(purge.status(), StatusCode::OK);
 
     // Snapshot is gone.
     let snap = app
@@ -704,159 +523,6 @@ async fn notes_are_isolated_between_accounts() {
     );
     let res = app.oneshot(patch_req).await.unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
-}
-
-// ─── search tests ──────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn search_empty_query_returns_empty() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
-    let req = authed(
-        req_empty(Method::GET, "/api/v1/account/notes/search?q="),
-        &token,
-    );
-    let res = app.oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let body = read_json(res.into_body()).await;
-    assert_eq!(body.as_array().unwrap().len(), 0);
-}
-
-#[tokio::test]
-async fn search_matches_path() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
-
-    // Create a note with a distinct path.
-    let note_id = {
-        let req = authed(
-            req_json(
-                Method::POST,
-                "/api/v1/notes",
-                json!({
-                    "type": "capture",
-                    "initial_snapshot": {"payload": "aGVsbG8=", "nonce": "", "associated_data": "", "op_count": 0},
-                    "initial_ops": []
-                }),
-            ),
-            &token,
-        );
-        let res = app.clone().oneshot(req).await.unwrap();
-        let body = read_json(res.into_body()).await;
-        body["note_id"].as_str().unwrap().to_string()
-    };
-    // Give it a searchable path.
-    let patch_req = authed(
-        req_json(
-            Method::PATCH,
-            &format!("/api/v1/notes/{note_id}/metadata"),
-            json!({"path": "captures/searchable-term"}),
-        ),
-        &token,
-    );
-    let res = app.clone().oneshot(patch_req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    // Search for a token in the path.
-    let search_req = authed(
-        req_empty(Method::GET, "/api/v1/account/notes/search?q=searchable"),
-        &token,
-    );
-    let res = app.clone().oneshot(search_req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let body = read_json(res.into_body()).await;
-    let results = body.as_array().unwrap();
-    assert_eq!(results.len(), 1);
-    assert_eq!(results[0]["note_id"].as_str().unwrap(), note_id);
-}
-
-#[tokio::test]
-async fn search_isolated_between_accounts() {
-    let app = build_app().await;
-    let token_a = signup_and_token(&app).await;
-    let token_b = signup_and_token(&app).await;
-
-    // Account A creates a note with path "a-only/secret-term".
-    let note_req = authed(
-        req_json(
-            Method::POST,
-            "/api/v1/notes",
-            json!({
-                "type": "capture",
-                "initial_snapshot": {"payload": "aGVsbG8=", "nonce": "", "associated_data": "", "op_count": 0},
-                "initial_ops": []
-            }),
-        ),
-        &token_a,
-    );
-    let res = app.clone().oneshot(note_req).await.unwrap();
-    let note_body = read_json(res.into_body()).await;
-    let note_id = note_body["note_id"].as_str().unwrap().to_string();
-    let patch_req = authed(
-        req_json(
-            Method::PATCH,
-            &format!("/api/v1/notes/{note_id}/metadata"),
-            json!({"path": "a-only/secret-term"}),
-        ),
-        &token_a,
-    );
-    app.clone().oneshot(patch_req).await.unwrap();
-
-    // Account B searching for "secret-term" must get zero results.
-    let search_req = authed(
-        req_empty(Method::GET, "/api/v1/account/notes/search?q=secret-term"),
-        &token_b,
-    );
-    let res = app.oneshot(search_req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let body = read_json(res.into_body()).await;
-    assert_eq!(body.as_array().unwrap().len(), 0);
-}
-
-#[tokio::test]
-async fn search_deleted_notes_excluded() {
-    let app = build_app().await;
-    let token = signup_and_token(&app).await;
-
-    let note_req = authed(
-        req_json(
-            Method::POST,
-            "/api/v1/notes",
-            json!({
-                "type": "capture",
-                "initial_snapshot": {"payload": "aGVsbG8=", "nonce": "", "associated_data": "", "op_count": 0},
-                "initial_ops": []
-            }),
-        ),
-        &token,
-    );
-    let res = app.clone().oneshot(note_req).await.unwrap();
-    let note_body = read_json(res.into_body()).await;
-    let note_id = note_body["note_id"].as_str().unwrap().to_string();
-
-    // Set a path, then soft-delete the note.
-    let patch_req = authed(
-        req_json(
-            Method::PATCH,
-            &format!("/api/v1/notes/{note_id}/metadata"),
-            json!({"path": "trash/gone-term"}),
-        ),
-        &token,
-    );
-    app.clone().oneshot(patch_req).await.unwrap();
-    let del_req = authed(
-        req_empty(Method::DELETE, &format!("/api/v1/notes/{note_id}")),
-        &token,
-    );
-    app.clone().oneshot(del_req).await.unwrap();
-
-    let search_req = authed(
-        req_empty(Method::GET, "/api/v1/account/notes/search?q=gone-term"),
-        &token,
-    );
-    let res = app.oneshot(search_req).await.unwrap();
-    let body = read_json(res.into_body()).await;
-    assert_eq!(body.as_array().unwrap().len(), 0);
 }
 
 #[tokio::test]

@@ -179,6 +179,25 @@ export type NoteMetadata = {
   readonly origin?: AgentProvenance;
 };
 
+/**
+ * A note as the server lists it. Path, frontmatter and structure are inside
+ * `meta`, sealed in the browser; the server cannot read them. `meta` is null
+ * only for a placeholder before its first metadata write, or a row written
+ * before sealing.
+ */
+export type NoteRecord = {
+  readonly note_id: string;
+  readonly meta: string | null;
+  /** Bumped by every metadata, access or trash change; a write names it. */
+  readonly meta_version: number;
+  /** The note's effective agent access level, computed in the browser. */
+  readonly access: Access;
+  readonly created_at: string;
+  readonly updated_at: string;
+  readonly deleted_at: string | null;
+  readonly origin?: AgentProvenance;
+};
+
 export type NoteSnapshot = {
   readonly note_id: string;
   readonly snapshot_id: string;
@@ -226,17 +245,67 @@ export type NoteCreateRequest = {
     readonly payload?: string;
   };
   readonly initial_ops: ReadonlyArray<Omit<Op, "op_id" | "created_at" | "note_id">>;
+  /** Sealed metadata, written with the note so it is never briefly unfiled. */
+  readonly meta?: string;
+  readonly access?: Access;
+  /** The access rules' version `access` was computed from; stale is a 409. */
+  readonly rules_version?: number;
 };
 
-/**
- * Metadata-only mutation. Used by the explorer for rename / move. The
- * server doesn't parse frontmatter from ciphertext, so the client tells
- * the server the new path explicitly.
- */
-export type NoteMetadataPatchRequest = {
-  readonly path?: string | null;
-  readonly frontmatter?: Frontmatter;
-  readonly structure?: NoteStructure | null;
+/** One note's change in a batch. Every write names the version it read. */
+export type NoteChange = {
+  readonly note_id: string;
+  readonly expected_version: number;
+  readonly meta?: string;
+  readonly access?: Access;
+  /** `true` trashes, `false` restores. */
+  readonly trashed?: boolean;
+  /** Delete for good. Cannot be combined with another change. */
+  readonly purge?: boolean;
+};
+
+export type VaultDocName = "folders" | "access_rules";
+
+/** One of the account's sealed documents. */
+export type VaultDoc = {
+  readonly name: VaultDocName;
+  readonly payload: string;
+  readonly version: number;
+  readonly updated_at: string;
+};
+
+/** A document write; `expected_version` 0 creates it. */
+export type VaultDocWrite = {
+  readonly name: VaultDocName;
+  readonly payload: string;
+  readonly expected_version: number;
+};
+
+export type BatchRequest = {
+  readonly notes?: ReadonlyArray<NoteChange>;
+  readonly docs?: ReadonlyArray<VaultDocWrite>;
+  /** Documents the batch was planned from but does not rewrite. */
+  readonly doc_checks?: ReadonlyArray<{
+    readonly name: VaultDocName;
+    readonly expected_version: number;
+  }>;
+};
+
+export type BatchResponse = {
+  readonly notes: ReadonlyArray<{ readonly note_id: string; readonly meta_version: number | null }>;
+  readonly docs: ReadonlyArray<{ readonly name: VaultDocName; readonly version: number }>;
+};
+
+/** Readable metadata left from before sealing, for the one-shot upgrade. */
+export type LegacyMetadata = {
+  readonly notes: ReadonlyArray<{
+    readonly note_id: string;
+    readonly path: string | null;
+    readonly frontmatter: Frontmatter;
+    readonly structure: NoteStructure | null;
+  }>;
+  readonly folders: ReadonlyArray<Folder>;
+  readonly rules: ReadonlyArray<FolderSetting>;
 };
 
 export type NotePatchRequest = {
@@ -402,26 +471,6 @@ export type FolderSetting = {
   readonly kind: RuleKind;
 };
 
-/** Set a rule's level, or clear it with `null` so the target inherits again. */
-export type FolderAccessRequest = {
-  readonly folder_path: string;
-  readonly access: Access | null;
-  readonly kind: RuleKind;
-};
-
-/**
- * Non-cascading folder-marker move (drag/drop reorg). Distinct from a
- * trash-delete (`DELETE /folders/dirs/*`), which soft-cascades to every
- * note under the prefix. A move upserts the marker at `to` and hard-deletes
- * the `from` row without touching any note — the note-path rewrites are a
- * separate client concern (per-note `updateMetadata`). `to` may be a bare
- * leaf (move to root); `from` must name an existing folder path.
- */
-export type FolderDirMoveRequest = {
-  readonly from: string;
-  readonly to: string;
-};
-
 /* ─────────────────────── MCP pairings ─────────────────────── */
 
 export type McpPairing = {
@@ -452,4 +501,7 @@ export type WsEvent =
   // `snapshot_id` is present for body/snapshot writes; absent for
   // metadata-only writes (frontmatter / structure / path / type), which now
   // also emit `note.updated`. No consumer reads it.
-  | { readonly type: "note.updated"; readonly note_id: string; readonly snapshot_id?: string };
+  | { readonly type: "note.updated"; readonly note_id: string; readonly snapshot_id?: string }
+  // A batch or a sealed document changed: folders, rules, or many notes at
+  // once. Carries no ids; a listener re-reads.
+  | { readonly type: "vault.changed" };

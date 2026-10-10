@@ -8,12 +8,12 @@ describe("EncryptionCue", () => {
     // Normalise whitespace (JSX wraps the text across lines).
     const text = container.textContent?.replace(/\s+/g, " ").trim();
     expect(text).toBe(
-      "note text is encrypted on this device before upload, so the server can't read it. titles, folder names and frontmatter are not encrypted yet. your passphrase unlocks the key here, where it lives in memory, and it can't be reset.",
+      "your notes, their titles, folder names and frontmatter are encrypted on this device before upload, so the server can't read them. your passphrase unlocks the key here, where it lives in memory, and it can't be reset.",
     );
   });
 
   it("does not claim the server holds only ciphertext", () => {
-    // Paths and frontmatter are stored readable until they are sealed too.
+    // It is not: the server sees sizes, times, counts and access levels.
     const { container } = render(() => <EncryptionCue />);
     expect((container.textContent ?? "").toLowerCase()).not.toContain("only ciphertext");
   });

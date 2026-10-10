@@ -1,0 +1,76 @@
+/**
+ * A note's metadata as the web app seals it: path, frontmatter and structure
+ * in one record, under the content key, bound to the note's id.
+ *
+ * The server stores the sealed bytes and cannot read them, so it cannot check
+ * them either. Everything the server used to refuse is refused here, before
+ * sealing, and a record that opens but has the wrong shape is refused on the
+ * way back in (a bug, or a record from a newer client), rather than half-read.
+ */
+
+import type { Frontmatter, NoteStructure } from "@/lib/api/types";
+import { frontmatterError } from "./frontmatter-yaml";
+import { validatePath } from "./validate";
+
+export type NoteMeta = {
+  readonly path: string | null;
+  readonly frontmatter: Frontmatter;
+  readonly structure: NoteStructure | null;
+};
+
+/** The record format. A new field that older clients may ignore keeps this
+ *  number; a change they would misread bumps it. */
+const META_VERSION = 1;
+
+export const EMPTY_META: NoteMeta = { path: null, frontmatter: {}, structure: null };
+
+export class MetaError extends Error {
+  override readonly name = "MetaError";
+}
+
+/** Refuse metadata the server used to refuse. Throws `MetaError`. */
+export function checkMeta(meta: NoteMeta): void {
+  const pathIssue = validatePath(meta.path)[0];
+  if (pathIssue) throw new MetaError(pathIssue.reason);
+  const fmIssue = frontmatterError(meta.frontmatter);
+  if (fmIssue) throw new MetaError(fmIssue);
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+export function encodeMeta(meta: NoteMeta): Uint8Array {
+  checkMeta(meta);
+  return encoder.encode(
+    JSON.stringify({
+      v: META_VERSION,
+      path: meta.path,
+      frontmatter: meta.frontmatter,
+      structure: meta.structure,
+    }),
+  );
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+export function decodeMeta(bytes: Uint8Array): NoteMeta {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(decoder.decode(bytes));
+  } catch {
+    throw new MetaError("note metadata is not JSON");
+  }
+  if (!isRecord(raw) || raw.v !== META_VERSION) {
+    throw new MetaError("note metadata is in a format this app does not read");
+  }
+  const { path, frontmatter, structure } = raw;
+  if (path !== null && typeof path !== "string") throw new MetaError("bad path");
+  if (!isRecord(frontmatter)) throw new MetaError("bad frontmatter");
+  if (structure !== null && !isRecord(structure)) throw new MetaError("bad structure");
+  return {
+    path,
+    frontmatter: frontmatter as Frontmatter,
+    structure: structure as NoteStructure | null,
+  };
+}

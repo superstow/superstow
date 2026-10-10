@@ -55,6 +55,21 @@ function checkValue(key: string, value: unknown): { value: FrontmatterValue } | 
 }
 
 /**
+ * Check frontmatter that did not come from the text area: an import, an
+ * agent's proposal, a value carried over from before. The server stores
+ * metadata sealed and cannot check it, so this is the only check there is.
+ * Returns the reason it would be refused, or `null`.
+ */
+export function frontmatterError(frontmatter: Readonly<Record<string, unknown>>): string | null {
+  for (const [key, value] of Object.entries(frontmatter)) {
+    if (!KEY_RULE.test(key)) return `"${key}" isn't a usable frontmatter key.`;
+    const checked = checkValue(key, value);
+    if ("error" in checked) return checked.error;
+  }
+  return null;
+}
+
+/**
  * Parse the text area back into frontmatter. Blank text is an empty mapping.
  * Anything the server would refuse (not a mapping, a bad key, a nested value,
  * a value past its limits) is refused here with a message the person can act

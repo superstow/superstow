@@ -22,6 +22,9 @@ pub async fn connect(database_url: &str) -> Result<DbPool, DbError> {
         .pragma("temp_store", "MEMORY")
         .pragma("mmap_size", "268435456")
         .pragma("cache_size", "-64000")
+        // Overwrite deleted content rather than leaving it in free pages: a
+        // path cleared by sealing must not stay readable in the file.
+        .pragma("secure_delete", "ON")
         .create_if_missing(true);
 
     let pool = SqlitePoolOptions::new()
@@ -238,6 +241,14 @@ mod migration_immutability {
             (
                 "027_agent_access_level.sql",
                 "fe12e426e9d467dd4e0fc3b989f096e9320c01ce92a04d0296d6b33ebb6f378d",
+            ),
+            (
+                "028_sealed_note_metadata.sql",
+                "dd2993fe8626986d4502d06f5da71f990f2f758be0abc4f38b2b22c76fbc2feb",
+            ),
+            (
+                "029_fts_secure_delete.sql",
+                "2ddae6f8a5b5378209a0aca90da2f1d3139971c81b76dcb404333937d492575b",
             ),
         ])
     }

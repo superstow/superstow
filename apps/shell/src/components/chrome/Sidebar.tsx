@@ -215,6 +215,13 @@ export function Sidebar(props: Props) {
     () => transport.folders.dirs.list({ include_deleted: true }),
     { initialValue: [] },
   );
+  // A folder made, moved or trashed on another device arrives as one event.
+  onMount(() => {
+    const unsub = realtime.subscribeToEvents((ev) => {
+      if (ev.type === "vault.changed") void refetchFolders();
+    });
+    onCleanup(unsub);
+  });
   // Agent access rules, shared with the settings card and pairing flow via
   // the module store: a change made here is visible there the moment it lands,
   // and vice versa. Read via `.latest` (the explorer-reactivity guardrail) so a

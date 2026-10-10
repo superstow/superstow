@@ -387,6 +387,9 @@ pub async fn create_note(
             account_id,
             NoteCreateInput {
                 note_id: Some(note_id.clone()),
+                meta: None,
+                access: None,
+                rules_version: None,
                 initial_snapshot: InitialSnapshotInput {
                     snapshot_id: Some(snapshot_id),
                     // The body as the index last saw it. Not sealed, and not
