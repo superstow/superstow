@@ -2,6 +2,8 @@ import { A } from "@solidjs/router";
 import type { Node } from "prosemirror-model";
 import { createEffect, createSignal, type JSX, on, onCleanup, onMount, Show } from "solid-js";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
+import { DocumentScroll } from "@/components/notes/DocumentScroll";
+import { EditorHeader } from "@/components/notes/EditorHeader";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
@@ -219,18 +221,13 @@ export function NoteEditor(props: Props) {
       {/* ── Floating formatting toolbar: sticky atop the editor, no chrome —
           transparent, no border/blur/shadow. Centered, with the save status
           and the frontmatter affordance sitting quiet on the right. ── */}
-      <div class="sticky top-0 z-2 flex items-center px-8 pt-4 pb-2 bg-transparent">
-        <span class="flex-1 min-w-0" aria-hidden="true" />
-        <div class="flex items-center gap-[2px] max-w-full overflow-x-auto">
-          <EditorToolbar state={editorState} commands={handle} />
-        </div>
-        <div class="flex-1 min-w-0 flex items-center justify-end gap-[3px]">
-          <SaveStatus state={state()} />
-        </div>
-      </div>
+      <EditorHeader
+        toolbar={<EditorToolbar state={editorState} commands={handle} />}
+        status={<SaveStatus state={state()} />}
+      />
 
       {/* ── Scroll region: the document sits on the shared paper sheet. ── */}
-      <div class="flex-1 min-h-0 overflow-y-auto px-8 pt-2 pb-12">
+      <DocumentScroll>
         <PaperSheet>
           <Show when={state() === "conflict"}>
             <Card elevation="flat" tone="danger" padding="sm" class="mb-6">
@@ -302,7 +299,7 @@ export function NoteEditor(props: Props) {
             />
           </DocumentSurface>
         </PaperSheet>
-      </div>
+      </DocumentScroll>
     </div>
   );
 }

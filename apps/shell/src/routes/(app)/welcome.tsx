@@ -1,46 +1,64 @@
 import { For } from "solid-js";
+import { LinkButton } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
 
-type SurfaceCard = {
-  eyebrow: string;
-  title: string;
-  desc: string;
+type Step = {
+  readonly title: string;
+  readonly desc: string;
+  readonly action?: { readonly label: string; readonly href: string };
 };
 
-const SURFACES: ReadonlyArray<SurfaceCard> = [
+/** What a new vault is for, in the order most people do it. */
+const STEPS: ReadonlyArray<Step> = [
   {
-    eyebrow: "drafting",
-    title: "Write notes with structure",
-    desc: "Markdown body, typed frontmatter, stable section anchors.",
+    title: "Write, or bring your notes",
+    desc: "Start a note with + in the sidebar, or import a folder of markdown with its frontmatter kept exactly.",
+    action: { label: "Import notes", href: "/settings#notes" },
   },
   {
-    eyebrow: "reviewing",
-    title: "Triage what agents propose",
-    desc: "Accept, edit, or discard with a clear audit of who proposed what.",
+    title: "Choose what agents may read",
+    desc: "Everything starts private. Mark a folder or note Shared to let agents read it, or Trusted to let their edits land without review. Right-click it in the sidebar, or press and hold on a touch screen.",
+  },
+  {
+    title: "Connect an agent",
+    desc: "Add remstow to Claude Code, Cursor or any MCP client. It runs a small bridge on your computer that holds only the key to what you shared.",
+    action: { label: "Set up an agent", href: "/settings#agents" },
+  },
+  {
+    title: "Review what agents propose",
+    desc: "Proposals wait in To review. Accept, edit or discard each one; nothing outside a trusted note changes without you.",
   },
 ];
 
 export default function WelcomeRoute() {
   return (
-    <div class="mx-auto w-full max-w-3xl flex flex-col gap-12 px-8 py-16">
+    <div class="mx-auto w-full max-w-3xl flex flex-col gap-10 px-6 sm:px-8 py-12 sm:py-16">
       <PageHeader
         eyebrow="Welcome"
-        title="A thoughtful place for your notes."
-        description="Open a note from the sidebar to get started. Here's what you'll find in each part of the app."
+        title="Your vault is ready."
+        description="Encrypted in this browser before anything is saved. Here is how most people start."
       />
-
-      <div class="grid gap-4">
-        <For each={SURFACES}>
-          {(surface) => (
-            <Card elevation="flat" padding="md" class="gap-2">
-              <span class="eyebrow-label">{surface.eyebrow}</span>
-              <h2 class="font-serif text-h3 text-fg">{surface.title}</h2>
-              <p class="font-sans text-body text-fg-secondary">{surface.desc}</p>
-            </Card>
+      <ol class="list-none p-0 m-0 grid gap-4">
+        <For each={STEPS}>
+          {(step, i) => (
+            <li>
+              <Card elevation="flat" padding="md" class="gap-2">
+                <span class="eyebrow-label">Step {i() + 1}</span>
+                <h2 class="font-serif text-h3 text-fg m-0">{step.title}</h2>
+                <p class="font-sans text-body text-fg-secondary m-0">{step.desc}</p>
+                {step.action && (
+                  <div class="pt-2">
+                    <LinkButton href={step.action.href} variant="secondary" size="sm">
+                      {step.action.label}
+                    </LinkButton>
+                  </div>
+                )}
+              </Card>
+            </li>
           )}
         </For>
-      </div>
+      </ol>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { type JSX, Show } from "solid-js";
+import { attachLongPress } from "@/lib/ui/long-press";
 import { type RowBadge, RowBadges } from "./RowBadges";
 import { TreeIndent } from "./TreeIndent";
 
@@ -44,7 +45,8 @@ export function FolderGroup(props: FolderGroupProps) {
       >
         <button
           type="button"
-          class="flex flex-1 items-center gap-1.5 h-[24px] pl-1 pr-1 bg-transparent border-none cursor-pointer text-left focus-ring whitespace-nowrap text-fg-secondary group-hover:text-fg"
+          class="tree-row flex flex-1 items-center gap-1.5 h-[24px] pl-1 pr-1 bg-transparent border-none cursor-pointer text-left focus-ring whitespace-nowrap text-fg-secondary group-hover:text-fg"
+          ref={attachLongPress}
           onClick={props.onToggle}
           onContextMenu={(e) => props.onContextMenu?.(e)}
           draggable={props.draggable}

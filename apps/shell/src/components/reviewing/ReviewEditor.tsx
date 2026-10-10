@@ -1,5 +1,7 @@
 import { createSignal, type JSX, onCleanup, onMount, Show } from "solid-js";
+import { DocumentScroll } from "@/components/notes/DocumentScroll";
 import { DocumentSurface } from "@/components/notes/DocumentSurface";
+import { EditorHeader } from "@/components/notes/EditorHeader";
 import { EditorToolbar } from "@/components/notes/EditorToolbar";
 import { PaperSheet } from "@/components/notes/PaperSheet";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
@@ -55,15 +57,9 @@ export function ReviewEditor(props: Props) {
 
   return (
     <div class="flex flex-col h-full min-h-0">
-      <div class="sticky top-0 z-[2] flex items-center px-8 pt-4 pb-2 bg-transparent">
-        <span class="flex-1 min-w-0" aria-hidden="true" />
-        <div class="flex items-center gap-[3px] max-w-full overflow-x-auto">
-          <EditorToolbar state={editorState} commands={handle} />
-        </div>
-        <span class="flex-1 min-w-0" aria-hidden="true" />
-      </div>
+      <EditorHeader toolbar={<EditorToolbar state={editorState} commands={handle} />} />
 
-      <div class="flex-1 min-h-0 overflow-y-auto px-8 pt-2 pb-12">
+      <DocumentScroll>
         <PaperSheet>
           <Show when={props.title}>
             <div class="mb-2">{props.title}</div>
@@ -81,7 +77,7 @@ export function ReviewEditor(props: Props) {
             />
           </DocumentSurface>
         </PaperSheet>
-      </div>
+      </DocumentScroll>
     </div>
   );
 }

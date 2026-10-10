@@ -1,6 +1,8 @@
-import { Show } from "solid-js";
+import { useLocation } from "@solidjs/router";
+import { createEffect, type JSX, on, onCleanup, Show } from "solid-js";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { vaultHasPassphrase } from "@/lib/desktop/vault";
+import { revealHash } from "@/lib/ui/reveal-hash";
 import { AccountPanel } from "./AccountPanel";
 import { AgentAccessCard } from "./AgentAccessCard";
 import { AppearanceCard } from "./AppearanceCard";
@@ -35,16 +37,27 @@ const IS_WEB = import.meta.env.VITE_DESKTOP !== "true";
  * is a separate rail control, not buried here.
  */
 export function SettingsPanel() {
+  // Links into a section (/settings#plan, #agents, #notes) land on it, even
+  // though most of the page loads after it opens.
+  const location = useLocation();
+  createEffect(
+    on(
+      () => location.hash,
+      (hash) => {
+        if (hash) onCleanup(revealHash(hash));
+      },
+    ),
+  );
+
   return (
-    <div class="mx-auto w-full max-w-3xl px-8 py-12 flex flex-col gap-10">
+    <div class="mx-auto w-full max-w-3xl px-6 sm:px-8 py-12 flex flex-col gap-10">
       <PageHeader
         eyebrow="Settings"
         title="Settings"
         description="Appearance, agents, and your account."
       />
 
-      <section class="flex flex-col gap-4">
-        <span class="eyebrow-label">Preferences</span>
+      <SettingsSection id="preferences" label="Preferences">
         <div class="flex flex-col gap-6">
           <AppearanceCard />
           {/* Only for a vault with a passphrase. On a keyring vault the next
@@ -55,20 +68,18 @@ export function SettingsPanel() {
             <IdleLockCard />
           </Show>
         </div>
-      </section>
+      </SettingsSection>
 
       {/* Agents: what they may do (one level per folder or note), and how
           they connect. */}
-      <section class="flex flex-col gap-4">
-        <span class="eyebrow-label">Agents</span>
+      <SettingsSection id="agents" label="Agents">
         <div class="flex flex-col gap-6">
           <AgentAccessCard />
           {AGENTS_BY_PAIRING ? <McpClientsList /> : <BridgesCard />}
         </div>
-      </section>
+      </SettingsSection>
 
-      <section class="flex flex-col gap-4">
-        <span class="eyebrow-label">Your notes</span>
+      <SettingsSection id="notes" label="Your notes">
         <div class="flex flex-col gap-6">
           {/* The folder first: it is the answer to "where are my notes", and
               every other card in this section is about moving them in and out
@@ -78,20 +89,39 @@ export function SettingsPanel() {
           <ImportCard />
           <ExportCard />
         </div>
-      </section>
+      </SettingsSection>
 
       {/* The hosted plan is a web thing; the desktop has no server to pay. */}
       {AGENTS_BY_PAIRING ? null : (
-        <section class="flex flex-col gap-4">
-          <span class="eyebrow-label">Plan</span>
+        <SettingsSection id="plan-section" label="Plan">
           <PlanCard />
-        </section>
+        </SettingsSection>
       )}
 
-      <section class="flex flex-col gap-4">
-        <span class="eyebrow-label">Account</span>
+      <SettingsSection id="account" label="Account">
         <AccountPanel />
-      </section>
+      </SettingsSection>
     </div>
+  );
+}
+
+/** One titled group on the Settings page. The id is the anchor other pages
+ *  link to (e.g. /settings#agents). */
+function SettingsSection(props: {
+  readonly id: string;
+  readonly label: string;
+  readonly children: JSX.Element;
+}) {
+  return (
+    <section
+      id={props.id}
+      aria-labelledby={`${props.id}-label`}
+      class="flex flex-col gap-4 scroll-mt-6"
+    >
+      <h2 id={`${props.id}-label`} class="eyebrow-label m-0 font-normal">
+        {props.label}
+      </h2>
+      {props.children}
+    </section>
   );
 }

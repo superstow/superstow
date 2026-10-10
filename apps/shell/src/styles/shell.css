@@ -10,7 +10,9 @@
 .peel-frame {
   position: relative;
   height: 100dvh;
-  overflow: hidden;
+  /* clip, not hidden: a hidden box can still be scrolled by script (the
+     router's scrollIntoView on a hash link), which shifts the whole app. */
+  overflow: clip;
   background: var(--base);
 }
 
@@ -45,7 +47,7 @@
   right: 0;
   z-index: 2;
   background: var(--skin);
-  overflow: hidden;
+  overflow: clip;
   display: flex;
   flex-direction: column;
 }
@@ -105,4 +107,81 @@
 }
 .peel-spine:focus-visible {
   outline: none;
+}
+
+/* The top bar that stands in for the spines on a narrow screen. Hidden on
+   wider screens, where the spines and shortcuts do the job. */
+.peel-mobile-bar {
+  display: none;
+}
+.peel-scrim {
+  display: none;
+}
+
+/* Narrow screens (phones, a split tablet): there is no room to push the page
+   aside, so a drawer slides over it instead, above a scrim that closes it.
+   Keep this width in step with NARROW_QUERY in WorkspaceShell. */
+@media (max-width: 767px) {
+  .peel-skin[data-explorer="open"],
+  .peel-skin[data-frontmatter="open"] {
+    left: 0;
+    right: 0;
+    box-shadow: none;
+  }
+  .peel-spine {
+    display: none;
+  }
+  .peel-drawer {
+    z-index: 4;
+    width: min(85vw, 320px);
+    visibility: hidden;
+    transition:
+      transform var(--peel-duration) var(--peel-easing),
+      visibility 0s linear var(--peel-duration);
+  }
+  .peel-drawer--left {
+    transform: translateX(-100%);
+  }
+  .peel-drawer--right {
+    transform: translateX(100%);
+  }
+  .peel-drawer[data-open] {
+    transform: none;
+    visibility: visible;
+    box-shadow: 0 0 50px var(--peel-shadow);
+    transition: transform var(--peel-duration) var(--peel-easing);
+  }
+  .peel-scrim {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    border: none;
+    padding: 0;
+    background: rgba(0, 0, 0, 0.4);
+  }
+  .peel-mobile-bar {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: space-between;
+    height: 44px;
+    padding: 0 6px;
+    border-bottom: 1px solid var(--hairline-2, transparent);
+  }
+}
+
+/* Touch: the explorer's compact rows are too small to tap reliably. */
+@media (pointer: coarse) {
+  .peel-drawer--left .tree-row {
+    min-height: 40px;
+  }
+}
+
+/* Holding a row opens its menu (see lib/ui/long-press.ts); keep iOS from
+   also offering its own callout or selecting the label. */
+.peel-drawer--left .tree-row {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }

@@ -22,14 +22,6 @@ export const PAID_THROUGH_BEFORE_KEY = "remstow.billing.before";
  * Settings → Plan: which plan the account is on, what it uses, and adding
  * time. Time is prepaid and never renews by itself.
  */
-/** Links like /settings#plan arrive before the card has loaded, so the
- *  browser finds nothing to scroll to; the card scrolls itself into view. */
-function revealIfLinked(el: HTMLElement) {
-  if (typeof location !== "undefined" && location.hash === "#plan") {
-    queueMicrotask(() => el.scrollIntoView({ block: "start" }));
-  }
-}
-
 export function PlanCard() {
   const [summary] = createResource(() => transport.billing.summary());
   const [open, setOpen] = createSignal(false);
@@ -37,13 +29,13 @@ export function PlanCard() {
     summary.state === "ready" || summary.state === "refreshing" ? summary.latest : undefined;
 
   return (
-    <Card elevation="flat" header={<span class="eyebrow-label">Plan</span>}>
+    <Card elevation="flat">
       <Show when={summary.state === "errored"}>
         <p class="font-sans text-caption text-danger m-0">Couldn't load your plan.</p>
       </Show>
       <Show when={loaded()}>
         {(s) => (
-          <div class="flex flex-col gap-5" id="plan" data-testid="plan-card" ref={revealIfLinked}>
+          <div class="flex flex-col gap-5" id="plan" data-testid="plan-card">
             <div class="flex items-baseline justify-between gap-4 flex-wrap">
               <div class="flex flex-col gap-1">
                 <span class="font-sans text-h3 text-fg">

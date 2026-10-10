@@ -1,10 +1,23 @@
 import { Navigate, useLocation } from "@solidjs/router";
-import { children, createSignal, type JSX, onCleanup, onMount, Show } from "solid-js";
+import {
+  children,
+  createEffect,
+  createSignal,
+  type JSX,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import { isServer } from "solid-js/web";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { unlockUrlReturningTo } from "@/lib/auth/return-to";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
+
+/** Below this width a drawer covers the page rather than pushing it aside.
+ *  Keep in step with the media query in styles/shell.css. */
+const NARROW_QUERY = "(max-width: 767px)";
 
 type Props = {
   /** Note-explorer slot. Kept mounted in the left drawer, never unmounted. */
@@ -30,7 +43,12 @@ export function WorkspaceShell(props: Props) {
   // with a valid session but no key (the "locked" state). Route to unlock,
   // preserving the destination. Skipped on the server (no key there).
   if (!isServer && !transport.isUnlocked()) {
-    return <Navigate href={unlockUrlReturningTo(`${location.pathname}${location.search}`)} />;
+    // The hash too, so a link to a section (/settings#plan) still lands there.
+    return (
+      <Navigate
+        href={unlockUrlReturningTo(`${location.pathname}${location.search}${location.hash}`)}
+      />
+    );
   }
 
   // Drawer state. Default reading state = both tucked; we restore the user's
@@ -45,33 +63,100 @@ export function WorkspaceShell(props: Props) {
   // doesn't animate on load), on for subsequent user toggles.
   const [motionReady, setMotionReady] = createSignal(false);
 
+  // On a narrow screen a drawer is a passing overlay: it starts closed, closes
+  // when you go somewhere, and its state is not remembered, so it never
+  // overwrites the wide-screen preference.
+  const [narrow, setNarrow] = createSignal(false);
+
   onMount(() => {
-    const prefs = getUiPrefs();
-    // Remember-last-state: only un-tuck if the pref was explicitly opened.
-    if (prefs.sidebarCollapsed === false) setCollapsed(false);
-    if (prefs.infoPanelOpen === true) setInfoOpen(true);
+    // Absent in some embedded and test environments: treat as wide.
+    const media = typeof window.matchMedia === "function" ? window.matchMedia(NARROW_QUERY) : null;
+    if (media) {
+      const sync = () => {
+        // Becoming narrow with drawers open would leave them covering the
+        // page: close them, as a phone starts.
+        if (media.matches && !narrow()) closeDrawers();
+        setNarrow(media.matches);
+      };
+      sync();
+      media.addEventListener("change", sync);
+      onCleanup(() => media.removeEventListener("change", sync));
+    }
+
+    if (!narrow()) {
+      const prefs = getUiPrefs();
+      // Remember-last-state: only un-tuck if the pref was explicitly opened.
+      if (prefs.sidebarCollapsed === false) setCollapsed(false);
+      if (prefs.infoPanelOpen === true) setInfoOpen(true);
+    }
     requestAnimationFrame(() => setMotionReady(true));
   });
 
+  createEffect(
+    on(
+      () => location.pathname,
+      () => {
+        if (!narrow()) return;
+        setCollapsed(true);
+        setInfoOpen(false);
+      },
+      { defer: true },
+    ),
+  );
+
+  // On a narrow screen only one drawer covers the page at a time.
   const toggleSidebar = () =>
     setCollapsed((c) => {
       const next = !c;
-      applySidebarCollapsed(next);
+      if (!narrow()) applySidebarCollapsed(next);
+      else if (!next) setInfoOpen(false);
       return next;
     });
   const toggleInfo = () =>
     setInfoOpen((o) => {
       const next = !o;
-      applyInfoPanelOpen(next);
+      if (!narrow()) applyInfoPanelOpen(next);
+      else if (next) setCollapsed(true);
       return next;
     });
   const setInfoOpenPersist = (open: boolean) => {
     setInfoOpen(open);
-    applyInfoPanelOpen(open);
+    if (!narrow()) applyInfoPanelOpen(open);
+  };
+  const closeDrawers = () => {
+    setCollapsed(true);
+    setInfoOpen(false);
   };
 
   const explorerOpen = () => !collapsed();
   const frontmatterPeeled = () => infoOpen() && hasFrontmatter();
+  const overlayOpen = () => narrow() && (explorerOpen() || frontmatterPeeled());
+
+  // Focus, for a drawer that covers the page: into it on open (the page
+  // behind is inert), back to the toggle that opened it on close.
+  let leftDrawer: HTMLDivElement | undefined;
+  let rightDrawer: HTMLDivElement | undefined;
+  let menuToggle: HTMLButtonElement | undefined;
+  let infoToggle: HTMLButtonElement | undefined;
+  const FOCUSABLE =
+    'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+  createEffect(
+    on(
+      () => (narrow() ? (explorerOpen() ? "left" : frontmatterPeeled() ? "right" : null) : null),
+      (open, wasOpen) => {
+        if (open) {
+          const drawer = open === "left" ? leftDrawer : rightDrawer;
+          requestAnimationFrame(() => drawer?.querySelector<HTMLElement>(FOCUSABLE)?.focus());
+        } else if (wasOpen) {
+          const drawer = wasOpen === "left" ? leftDrawer : rightDrawer;
+          if (!drawer || drawer.contains(document.activeElement)) {
+            (wasOpen === "left" ? menuToggle : infoToggle)?.focus();
+          }
+        }
+      },
+      { defer: true },
+    ),
+  );
 
   // Peel toggles must work everywhere, including inside the editor
   // (contenteditable), so they bypass the surface keyboard registry (which is
@@ -79,6 +164,13 @@ export function WorkspaceShell(props: Props) {
   // explorer, Mod+Shift+\ the frontmatter. Skipped inside an open modal.
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
+      // A drawer covering the page closes on Escape, as any overlay does.
+      if (e.key === "Escape" && overlayOpen()) {
+        const t = e.target;
+        if (t instanceof HTMLElement && t.closest('[aria-modal="true"]')) return;
+        closeDrawers();
+        return;
+      }
       if (!(e.metaKey || e.ctrlKey) || e.key !== "\\") return;
       const t = e.target;
       if (t instanceof HTMLElement && t.closest('[aria-modal="true"]')) return;
@@ -115,6 +207,15 @@ export function WorkspaceShell(props: Props) {
         {/* Left explorer drawer, beneath the skin on the base layer. */}
         <div
           class="peel-drawer peel-drawer--left"
+          ref={leftDrawer}
+          // Tapping the note already open does not change the path, so it
+          // would not close the drawer by navigation: close it here.
+          onClick={(e) => {
+            if (narrow() && (e.target as HTMLElement).closest(".tree-row[data-active]")) {
+              setCollapsed(true);
+            }
+          }}
+          data-open={explorerOpen() || undefined}
           inert={collapsed() || undefined}
           aria-hidden={collapsed() || undefined}
         >
@@ -124,10 +225,26 @@ export function WorkspaceShell(props: Props) {
         {/* Right frontmatter drawer — surfaces portal their pane into this node. */}
         <div
           class="peel-drawer peel-drawer--right"
-          ref={setRightDrawerMount}
+          ref={(el) => {
+            rightDrawer = el;
+            setRightDrawerMount(el);
+          }}
+          data-open={frontmatterPeeled() || undefined}
           inert={frontmatterPeeled() ? undefined : true}
           aria-hidden={frontmatterPeeled() ? undefined : true}
         />
+
+        {/* Narrow screens: a tap outside an open drawer closes it. Hidden from
+            assistive tech; the drawer's own toggle is the accessible way. */}
+        <Show when={overlayOpen()}>
+          <button
+            type="button"
+            class="peel-scrim"
+            tabIndex={-1}
+            aria-hidden="true"
+            onClick={closeDrawers}
+          />
+        </Show>
 
         {/* The editor skin — the constant canvas above the drawers. */}
         <section
@@ -154,9 +271,40 @@ export function WorkspaceShell(props: Props) {
             />
           </Show>
 
+          {/* Narrow screens: the spines are too thin to find by touch. */}
+          <div class="peel-mobile-bar">
+            <button
+              type="button"
+              class="inline-flex items-center justify-center w-10 h-10 border-none bg-transparent text-fg-secondary cursor-pointer focus-ring"
+              ref={menuToggle}
+              onClick={toggleSidebar}
+              aria-label={explorerOpen() ? "Hide explorer" : "Show explorer"}
+              aria-expanded={explorerOpen()}
+            >
+              <span aria-hidden="true" class="i-iconoir-menu icon-md" />
+            </button>
+            <Show when={hasFrontmatter()}>
+              <button
+                type="button"
+                class="inline-flex items-center justify-center w-10 h-10 border-none bg-transparent text-fg-secondary cursor-pointer focus-ring"
+                ref={infoToggle}
+                onClick={toggleInfo}
+                aria-label={frontmatterPeeled() ? "Hide frontmatter" : "Show frontmatter"}
+                aria-expanded={frontmatterPeeled()}
+              >
+                <span aria-hidden="true" class="i-iconoir-sidebar-collapse icon-md" />
+              </button>
+            </Show>
+          </div>
+
           {/* The page-content scroll region. Simple pages scroll within it;
               the note surfaces are h-full and own their inner scroll. */}
-          <div class="flex-1 min-h-0 overflow-y-auto flex flex-col">{props.children}</div>
+          <div
+            class="flex-1 min-h-0 overflow-y-auto flex flex-col"
+            inert={overlayOpen() || undefined}
+          >
+            {props.children}
+          </div>
         </section>
       </div>
     </WorkspaceUiProvider>

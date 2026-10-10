@@ -1,4 +1,5 @@
 import { type JSX, splitProps } from "solid-js";
+import { attachLongPress } from "@/lib/ui/long-press";
 import { TreeIndent } from "./TreeIndent";
 
 type NoteRowProps = {
@@ -20,9 +21,10 @@ export function NoteRow(props: NoteRowProps) {
   return (
     <button
       type="button"
+      ref={attachLongPress}
       data-active={local.active ? "" : undefined}
       class={[
-        "flex items-center gap-1.5 h-[24px] w-full pl-1 pr-3 text-[13px] cursor-pointer text-left whitespace-nowrap transition-colors duration-fast ease-remstow focus-ring border-none",
+        "tree-row flex items-center gap-1.5 h-[24px] w-full pl-1 pr-3 text-[13px] cursor-pointer text-left whitespace-nowrap transition-colors duration-fast ease-remstow focus-ring border-none",
         local.active
           ? "bg-ink-08 text-fg"
           : "bg-transparent text-fg-secondary hover:bg-ink-04 hover:text-fg",
