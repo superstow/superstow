@@ -15,6 +15,10 @@ const TAG_SHARED_KEY_WRAP: u8 = 0x08;
 /// Reserved like 0x06: never reuse it.
 #[cfg_attr(not(test), allow(dead_code))]
 const TAG_RELAY_AT_REST: u8 = 0x09;
+const TAG_NOTE_META: u8 = 0x0A;
+const TAG_VAULT_DOC: u8 = 0x0B;
+const TAG_BRIDGE_WRAP: u8 = 0x0C;
+const TAG_PROPOSAL_META: u8 = 0x0D;
 
 /// AD for a note snapshot.
 ///
@@ -163,6 +167,65 @@ pub fn ad_for_shared_key_wrap(account_id: &str) -> Vec<u8> {
     out
 }
 
+/// AD for a note's sealed metadata: its path, frontmatter and structure.
+///
+/// Binds the blob to `(note_id, type_tag=0x0A)`, so the server cannot move one
+/// note's title onto another note's row and have it open.
+///
+/// Encoding: `UTF-8(note_id) ‖ 0x0A`
+///
+/// Not bound: a version. A server can still serve an older blob for the same
+/// note (a rollback), which shows the user an older title rather than a
+/// forged one.
+pub fn ad_for_note_meta(note_id: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(note_id.len() + 1);
+    out.extend_from_slice(note_id.as_bytes());
+    out.push(TAG_NOTE_META);
+    out
+}
+
+/// AD for one of an account's sealed vault documents (the declared folders,
+/// the access rules).
+///
+/// Binds the blob to `(name, type_tag=0x0B)`, so the folder list cannot be
+/// served in the rules' slot. The account is not bound: every account has its
+/// own content key, so another account's document does not open anyway.
+///
+/// Encoding: `UTF-8(name) ‖ 0x0B`
+pub fn ad_for_vault_doc(name: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(name.len() + 1);
+    out.extend_from_slice(name.as_bytes());
+    out.push(TAG_VAULT_DOC);
+    out
+}
+
+/// AD for the shared key sealed to one bridge.
+///
+/// Binds the wrap to `(account_id, shared key version, type_tag=0x0C)`, so a
+/// server cannot hand a bridge another account's wrap, or an old version's
+/// wrap as the current one, without it failing to open. The version is a
+/// fixed four bytes (big-endian) between the one variable field and the tag,
+/// so the layout stays unambiguous.
+///
+/// Encoding: `UTF-8(account_id) ‖ u32_be(version) ‖ 0x0C`
+pub fn ad_for_bridge_wrap(account_id: &str, version: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(account_id.len() + 5);
+    out.extend_from_slice(account_id.as_bytes());
+    out.extend_from_slice(&version.to_be_bytes());
+    out.push(TAG_BRIDGE_WRAP);
+    out
+}
+
+/// AD for a proposal's sealed metadata (its path, frontmatter and summary).
+///
+/// Encoding: `UTF-8(proposal_id) ‖ 0x0D`
+pub fn ad_for_proposal_meta(proposal_id: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(proposal_id.len() + 1);
+    out.extend_from_slice(proposal_id.as_bytes());
+    out.push(TAG_PROPOSAL_META);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,11 +267,41 @@ mod tests {
             TAG_WORKING_COPY,
             TAG_SHARED_KEY_WRAP,
             TAG_RELAY_AT_REST,
+            TAG_NOTE_META,
+            TAG_VAULT_DOC,
+            TAG_BRIDGE_WRAP,
+            TAG_PROPOSAL_META,
         ];
         let mut seen = tags.to_vec();
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), tags.len(), "domain tags must be unique");
+    }
+
+    /// Pins the bytes against `adForNoteMeta` in the web client.
+    #[test]
+    fn note_meta_ad_layout() {
+        let ad = ad_for_note_meta("note_0011");
+        assert_eq!(ad, b"note_0011\x0a".as_ref());
+    }
+
+    /// Pins the bytes against `adForVaultDoc` in the web client.
+    #[test]
+    fn vault_doc_ad_layout() {
+        let ad = ad_for_vault_doc("folders");
+        assert_eq!(ad, b"folders\x0b".as_ref());
+    }
+
+    /// Pins the bytes against `adForBridgeWrap` in the web client.
+    #[test]
+    fn bridge_wrap_ad_layout() {
+        let ad = ad_for_bridge_wrap("ACRN-0001", 2);
+        assert_eq!(ad, b"ACRN-0001\x00\x00\x00\x02\x0c".as_ref());
+    }
+
+    #[test]
+    fn proposal_meta_ad_layout() {
+        assert_eq!(ad_for_proposal_meta("prop-001"), b"prop-001\x0d".as_ref());
     }
 
     #[test]

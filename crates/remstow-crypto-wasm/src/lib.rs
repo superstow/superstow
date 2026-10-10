@@ -81,3 +81,32 @@ pub fn decrypt_envelope_js(envelope_b64: &str, key: &[u8], ad: &[u8]) -> Result<
     let key = key32(key)?;
     decrypt_envelope(envelope_b64, &key, ad).map_err(|e| JsError::new(envelope_error_code(&e)))
 }
+
+/// Derive shared key version `version` from the content key, for sealing the
+/// notes agents may read. Mirrors `derive_shared_key_version`.
+#[wasm_bindgen(js_name = deriveSharedKey)]
+pub fn derive_shared_key_js(content_key: &[u8], version: u32) -> Result<Vec<u8>, JsError> {
+    let key = key32(content_key)?;
+    remstow_crypto::derive_shared_key_version(&key, version)
+        .map(|k| k.to_vec())
+        .ok_or_else(|| JsError::new("malformed: shared key versions start at 1"))
+}
+
+/// The code a person compares between a bridge and the browser.
+#[wasm_bindgen(js_name = bridgeFingerprint)]
+pub fn bridge_fingerprint_js(public_key: &[u8]) -> Result<String, JsError> {
+    Ok(remstow_crypto::bridge_wrap::fingerprint(&key32(
+        public_key,
+    )?))
+}
+
+/// Seal bytes to a bridge's X25519 public key.
+#[wasm_bindgen(js_name = sealToBridge)]
+pub fn seal_to_bridge_js(
+    public_key: &[u8],
+    plaintext: &[u8],
+    ad: &[u8],
+) -> Result<String, JsError> {
+    remstow_crypto::bridge_wrap::seal_to(&key32(public_key)?, plaintext, ad)
+        .map_err(|e| JsError::new(&e.to_string()))
+}

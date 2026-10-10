@@ -62,6 +62,29 @@ pub fn derive_shared_key(
     out
 }
 
+/// Derive shared key version `version` (1 and up). Version 1 is exactly
+/// [`derive_shared_key`]; each later one is the label with its number bumped.
+///
+/// Rotation moves an account to the next version: every shared note is
+/// re-sealed under it and the new key is wrapped for the bridges that remain,
+/// so a revoked bridge's copy of the old key opens nothing written after.
+/// Returns `None` for version 0, which names no key.
+pub fn derive_shared_key_version(
+    content_key: &[u8; OUTPUT_LENGTH_BYTES],
+    version: u32,
+) -> Option<Zeroizing<[u8; OUTPUT_LENGTH_BYTES]>> {
+    if version == 0 {
+        return None;
+    }
+    let label = format!("remstow:shared-key:v{version}");
+    let hk = Hkdf::<Sha256>::from_prk(content_key.as_slice())
+        .expect("content key is 32 bytes, the SHA-256 output length");
+    let mut out = Zeroizing::new([0u8; OUTPUT_LENGTH_BYTES]);
+    hk.expand(label.as_bytes(), out.as_mut_slice())
+        .expect("32 bytes is a valid HKDF output length");
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +111,22 @@ mod tests {
             "e2877d7b707c59aeab7dd23174c19c655d2a8c25ccfd8fa60ea02c670819b339",
             "the shared-key derivation changed; see the note above"
         );
+    }
+
+    /// Version 1 is the original derivation, byte for byte; version 2 is pinned
+    /// from an independent RFC 5869 computation, like the vector above.
+    #[test]
+    fn versioned_derivation_extends_the_original() {
+        let content = key(0x2a);
+        assert_eq!(
+            derive_shared_key_version(&content, 1).unwrap()[..],
+            derive_shared_key(&content)[..]
+        );
+        assert_eq!(
+            hex::encode(&derive_shared_key_version(&content, 2).unwrap()[..]),
+            "d0d50341c2e75f480c52bd82d22c27bc313cc3ef2206a6c36aa714894329e424"
+        );
+        assert!(derive_shared_key_version(&content, 0).is_none());
     }
 
     /// The whole point: what the agent's side is given is not the vault key.
