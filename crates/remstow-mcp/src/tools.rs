@@ -1052,6 +1052,7 @@ async fn auto_accept_proposal(
                     session_id: prov.session_id.clone(),
                 },
                 snapshot: MaterializedSnapshotInput {
+                    seal_key: None,
                     snapshot_id,
                     payload: snap_ciphertext,
                 },
@@ -1099,6 +1100,7 @@ async fn auto_accept_proposal(
             let commit = AutoAcceptCommit::NewNote {
                 note: note_row,
                 snapshot: MaterializedSnapshotInput {
+                    seal_key: None,
                     snapshot_id,
                     payload: ciphertext,
                 },

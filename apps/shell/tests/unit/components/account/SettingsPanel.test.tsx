@@ -36,14 +36,13 @@ afterEach(() => {
 });
 
 describe("SettingsPanel MCP section", () => {
-  it("shows the paired clients under MCP, apart from the Agents section", async () => {
+  it("shows the paired clients in the Agents section, not the bridge set-up", async () => {
     renderRouted(() => <SettingsPanel />);
     await waitFor(() => expect(screen.getByText(/Add MCP client/)).toBeInTheDocument(), {
       timeout: 3000,
     });
-    const mcp = screen.getByText("MCP").closest("section");
-    expect(mcp?.textContent).toContain("MCP clients");
     const agents = screen.getByText("Agents").closest("section");
-    expect(agents?.textContent).not.toContain("MCP clients");
+    expect(agents?.textContent).toContain("MCP clients");
+    expect(screen.queryByTestId("connect-agent-guide")).toBeNull();
   });
 });

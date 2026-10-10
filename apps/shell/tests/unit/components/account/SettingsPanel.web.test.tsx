@@ -1,7 +1,7 @@
 /**
- * The Settings page in the web build: no agent controls until the bridge
- * exists (an explanation instead), no MCP section, and the idle lock is
- * offered because a web account always has a passphrase.
+ * The Settings page in the web build: agents connect through a bridge (how to
+ * connect one, instead of desktop pairings), and the idle lock is offered
+ * because a web account always has a passphrase.
  */
 
 import { MemoryRouter, Route } from "@solidjs/router";
@@ -25,16 +25,17 @@ afterEach(() => {
 });
 
 describe("SettingsPanel (web build)", () => {
-  it("explains that agents cannot connect yet instead of offering folder cards", async () => {
+  it("offers agent access and the bridge set-up, never desktop pairings", async () => {
     render(() => (
       <MemoryRouter>
         <Route path="*" component={() => <SettingsPanel />} />
       </MemoryRouter>
     ));
-    await waitFor(() => expect(screen.getByTestId("agents-not-yet")).toBeInTheDocument(), {
+    await waitFor(() => expect(screen.getByTestId("connect-agent-guide")).toBeInTheDocument(), {
       timeout: 3000,
     });
-    expect(screen.queryByText("MCP")).toBeNull();
+    expect(screen.getAllByText("Agent access").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("connect-agent-snippet").textContent).toContain("@remstow/bridge");
     expect(screen.queryByText(/Add MCP client/)).toBeNull();
   });
 

@@ -28,10 +28,13 @@ pub async fn insert(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
     row: &SnapshotRow,
 ) -> Result<(), DbError> {
+    // Stamped with the key the note is sealed under right now, read in the same
+    // statement: a snapshot always records the key its writer had to use.
     sqlx::query(
         "INSERT INTO snapshots \
-         (snapshot_id, note_id, payload, nonce, associated_data, op_count, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+         (snapshot_id, note_id, payload, nonce, associated_data, op_count, created_at, seal_key) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, \
+                 COALESCE((SELECT seal_key FROM notes WHERE note_id = ?), 0))",
     )
     .bind(&row.snapshot_id)
     .bind(&row.note_id)
@@ -40,6 +43,7 @@ pub async fn insert(
     .bind(&row.associated_data)
     .bind(row.op_count)
     .bind(&row.created_at)
+    .bind(&row.note_id)
     .execute(executor)
     .await?;
     Ok(())

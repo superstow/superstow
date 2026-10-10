@@ -142,10 +142,20 @@ async fn a_change_needs_the_current_version() {
     let token = signup(&app).await;
     create(&app, &token, "note_seal02", "YQ").await;
 
+    // Sharing re-seals the body and metadata under the shared key.
+    let (_, head) = send(&app, Method::GET, "/api/v1/notes/note_seal02", &token, None).await;
     let (status, body) = batch_one(
         &app,
         &token,
-        json!({ "note_id": "note_seal02", "expected_version": 1, "meta": "Yg", "access": "shared" }),
+        json!({
+            "note_id": "note_seal02", "expected_version": 1, "meta": "Yg",
+            "access": "shared", "seal_key": 1,
+            "snapshot": {
+                "snapshot_id": "snap_reseal01",
+                "payload": "cmVzZWFsZWQ",
+                "previous_snapshot_id": head["snapshot_id"]
+            }
+        }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -448,6 +458,9 @@ fn the_client_request_fixtures_deserialise() {
     assert_eq!(batch.notes.len(), 2);
     assert!(batch.notes[1].purge);
     assert_eq!(batch.doc_checks.len(), 1);
+    assert_eq!(batch.notes[0].seal_key, Some(2));
+    assert!(batch.notes[0].snapshot.is_some());
+    assert_eq!(batch.rotation.map(|r| r.wraps.len()), Some(1));
     let create: remstow_engine::NoteCreateInput =
         serde_json::from_value(fixtures["note_create_request"].clone()).unwrap();
     assert!(create.meta.is_some());

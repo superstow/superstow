@@ -116,6 +116,11 @@ pub struct InitialSnapshotInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct PatchSnapshotInput {
     pub snapshot_id: String,
+    /// The key the client sealed `payload` under (0 content, n shared vn).
+    /// When present it must be the note's current key, or the write is stale:
+    /// a body sealed under the wrong key would be unopenable once stored.
+    #[serde(default)]
+    pub seal_key: Option<i64>,
     /// See [`InitialSnapshotInput::payload`].
     pub payload: String,
     pub nonce: String,
@@ -144,6 +149,10 @@ pub struct NoteCreateInput {
     /// stale rules must not file a note at a level the rules no longer give.
     #[serde(default)]
     pub rules_version: Option<i64>,
+    /// The key the body and metadata were sealed under: 0 the content key, n
+    /// shared key version n. Must fit `access`, as for any other write.
+    #[serde(default)]
+    pub seal_key: Option<i64>,
     pub initial_snapshot: InitialSnapshotInput,
     pub initial_ops: Vec<OpInput>,
 }
@@ -164,6 +173,9 @@ pub struct NotePatchInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct MaterializedSnapshotInput {
     pub snapshot_id: String,
+    /// See [`PatchSnapshotInput::seal_key`].
+    #[serde(default)]
+    pub seal_key: Option<i64>,
     /// See [`InitialSnapshotInput::payload`].
     pub payload: String,
 }

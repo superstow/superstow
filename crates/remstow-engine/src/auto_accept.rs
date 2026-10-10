@@ -350,6 +350,7 @@ mod tests {
                 AutoAcceptCommit::NewNote {
                     note,
                     snapshot: MaterializedSnapshotInput {
+                        seal_key: None,
                         snapshot_id: snapshot_id.clone(),
                         payload: ciphertext,
                     },

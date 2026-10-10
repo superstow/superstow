@@ -242,6 +242,8 @@ impl Engine {
             // the ops, so undo reverts them together). Sealed by the client under
             // the snapshot AD.
             if let Some(snap) = &input.materialized_snapshot {
+                crate::sealed::require_seal_key(&mut tx, account_id, note_id, snap.seal_key)
+                    .await?;
                 let snapshot_row = SnapshotRow {
                     snapshot_id: snap.snapshot_id.clone(),
                     note_id: note_id.to_string(),

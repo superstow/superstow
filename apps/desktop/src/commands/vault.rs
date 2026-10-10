@@ -376,6 +376,7 @@ mod tests {
                     meta: None,
                     access: None,
                     rules_version: None,
+                    seal_key: None,
                     initial_snapshot: remstow_engine::InitialSnapshotInput {
                         snapshot_id: None,
                         payload: None,

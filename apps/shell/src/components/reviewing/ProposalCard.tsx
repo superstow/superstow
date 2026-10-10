@@ -111,7 +111,11 @@ export function ProposalCard(props: Props) {
         <Show when={props.item.proposal.target_note_id}>
           <span aria-hidden="true">·</span>
           <span>target</span>
-          <span class="text-fg-secondary truncate">{props.item.proposal.target_note_id}</span>
+          {/* The note's path when the proposal carried it (a bridge seals it
+              with the proposal); its id otherwise. */}
+          <span class="text-fg-secondary truncate">
+            {props.item.proposal.path ?? props.item.proposal.target_note_id}
+          </span>
         </Show>
         {/* Where a new note would land. Triaging from the queue meant deciding
             without it: two proposals with the same title are the same card

@@ -33,6 +33,7 @@
 
 pub mod accounts;
 pub mod auth_failures;
+pub mod bridges;
 pub mod error;
 pub mod events;
 pub mod folder_settings;

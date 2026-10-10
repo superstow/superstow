@@ -43,6 +43,7 @@ fn note_record_from_row(row: SealedNoteRow) -> NoteRecord {
         meta: row.meta,
         meta_version: row.meta_version,
         access: Access::from(row.access),
+        seal_key: row.seal_key,
         created_at: row.created_at,
         updated_at: row.updated_at,
         deleted_at: row.deleted_at,
@@ -60,6 +61,7 @@ fn snapshot_from_row(row: &SnapshotRow) -> NoteSnapshot {
         note_id: row.note_id.clone(),
         snapshot_id: row.snapshot_id.clone(),
         ciphertext: row.payload.clone(),
+        seal_key: 0,
         nonce: row.nonce.clone(),
         associated_data: row.associated_data.clone(),
         op_count: row.op_count,
@@ -124,7 +126,9 @@ pub async fn get_snapshot(
         .get_head_snapshot(&ctx.account_id, &note_id)
         .await?
         .ok_or_else(|| ApiError::not_found("note not found"))?;
-    Ok(Json(snapshot_from_row(&snap)))
+    let mut out = snapshot_from_row(&snap);
+    out.seal_key = state.engine.snapshot_seal_key(&snap.snapshot_id).await?;
+    Ok(Json(out))
 }
 
 pub async fn patch(
@@ -140,7 +144,9 @@ pub async fn patch(
         .engine
         .patch_note(&ctx.account_id, &note_id, input, origin)
         .await?;
-    Ok(Json(snapshot_from_row(&snap)))
+    let mut out = snapshot_from_row(&snap);
+    out.seal_key = state.engine.snapshot_seal_key(&snap.snapshot_id).await?;
+    Ok(Json(out))
 }
 
 pub async fn list_ops(

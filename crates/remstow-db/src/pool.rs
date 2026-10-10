@@ -250,6 +250,10 @@ mod migration_immutability {
                 "029_fts_secure_delete.sql",
                 "2ddae6f8a5b5378209a0aca90da2f1d3139971c81b76dcb404333937d492575b",
             ),
+            (
+                "030_bridges.sql",
+                "6dbec8d8d20c0899d446b98734dc2dacbcf4736164e65b993de70654d76c45b2",
+            ),
         ])
     }
 

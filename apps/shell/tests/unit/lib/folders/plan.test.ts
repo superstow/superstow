@@ -199,3 +199,20 @@ describe("rules", () => {
     expect(Object.fromEntries(changes)).toEqual({ a: "shared", d: "private" });
   });
 });
+
+describe("rulesForBridges", () => {
+  it("keeps open rules and the private exceptions inside them, nothing else", async () => {
+    const { rulesForBridges } = await import("@/lib/folders/plan");
+    const rules = [
+      rule("capture", "trusted"),
+      rule("capture/journal", "private"),
+      rule("health", "private"),
+      rule("work/plan", "shared", "file"),
+    ];
+    expect(rulesForBridges(rules)).toEqual([
+      rule("capture", "trusted"),
+      rule("capture/journal", "private"),
+      rule("work/plan", "shared", "file"),
+    ]);
+  });
+});

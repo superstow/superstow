@@ -11,6 +11,12 @@ use subtle::ConstantTimeEq;
 /// appropriate here because the secret carries 160 bits of entropy — an
 /// attacker cannot pre-compute a rainbow table, so a memory-hard KDF would
 /// add latency with no security benefit.
+/// A random secret of 32 Crockford characters (160 bits), for one-off
+/// credentials such as a bridge's poll secret.
+pub fn random_secret() -> String {
+    encode_bytes(32)
+}
+
 pub fn generate_pairing_bearer(pairing_id: &str) -> (String, String) {
     let secret_str = encode_bytes(32);
     let token = format!("{pairing_id}.{secret_str}");

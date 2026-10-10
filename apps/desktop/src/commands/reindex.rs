@@ -109,6 +109,7 @@ async fn index_new_note(
                 meta: None,
                 access: None,
                 rules_version: None,
+                seal_key: None,
                 initial_snapshot: InitialSnapshotInput {
                     snapshot_id: Some(new_snapshot_id()),
                     // What the file said when it was indexed. The file stays
@@ -165,6 +166,7 @@ async fn record_external_change(
             note_id,
             NotePatchInput {
                 snapshot: PatchSnapshotInput {
+                    seal_key: None,
                     snapshot_id: new_snapshot_id(),
                     payload: found.note.body.clone(),
                     nonce: String::new(),

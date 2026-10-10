@@ -99,7 +99,7 @@ export function ReviewingPanel(props: Props) {
   const subtitle = createMemo(() =>
     isHistory()
       ? "Proposals you've accepted, rejected, or dismissed."
-      : "Proposals from paired MCP clients waiting on your review.",
+      : "Changes your agents proposed, waiting for you.",
   );
 
   onMount(() => {

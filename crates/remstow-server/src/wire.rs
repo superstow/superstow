@@ -21,6 +21,10 @@ pub struct Account {
     pub paid_through_at: Option<String>,
     pub last_login_at: Option<String>,
     pub created_at: String,
+    /// The shared key version the browser derives to seal shared notes and
+    /// wraps for bridges. Only on `GET /account`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_key_version: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,6 +118,8 @@ pub struct NoteRecord {
     pub meta_version: i64,
     /// The note's effective agent access level, computed in the browser.
     pub access: Access,
+    /// Which key sealed the head and `meta`: 0 the content key, n shared key vn.
+    pub seal_key: i64,
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: Option<String>,
@@ -128,6 +134,8 @@ pub struct NoteSnapshot {
     pub note_id: String,
     pub snapshot_id: String,
     pub ciphertext: String,
+    /// Which key sealed it: 0 the content key, n shared key version n.
+    pub seal_key: i64,
     pub nonce: String,
     pub associated_data: String,
     pub op_count: i64,
@@ -277,6 +285,119 @@ pub struct Proposal {
     /// Snapshot the agent had read. Absent on a new-note proposal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_snapshot_id: Option<String>,
+    /// 0 for a proposal sealed under the content key; n for one a bridge
+    /// sealed under shared key version n.
+    #[serde(default)]
+    pub seal_key: i64,
+    /// A bridge proposal's path, frontmatter and summary, sealed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<String>,
+}
+
+/* ─────────────────────── Bridges ─────────────────────── */
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeCreateRequest {
+    /// The bridge's X25519 public key, base64url without padding.
+    pub public_key: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BridgeCreated {
+    pub request_id: String,
+    /// Shown once; the bridge proves it asked by sending it back.
+    pub poll_secret: String,
+    pub fingerprint: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgePollRequest {
+    pub poll_secret: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum BridgePoll {
+    Pending,
+    Approved { token: String },
+    Denied,
+    Expired,
+}
+
+/// A pending request, as the browser checks it against the bridge's code.
+#[derive(Debug, Clone, Serialize)]
+pub struct BridgeRequestView {
+    pub request_id: String,
+    pub public_key: String,
+    pub fingerprint: String,
+    pub label: String,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeApproveRequest {
+    pub wrapped_shared_key: String,
+    pub shared_key_version: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Bridge {
+    pub bridge_id: String,
+    pub label: String,
+    /// Its X25519 public key, base64url: the browser seals the next shared
+    /// key to it when the key rotates.
+    pub public_key: String,
+    pub fingerprint: String,
+    pub shared_key_version: i64,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+    pub revoked_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BridgeSession {
+    pub bridge_id: String,
+    pub account_id: String,
+    pub shared_key_version: i64,
+    pub wrapped_shared_key: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SharedNote {
+    pub note_id: String,
+    pub meta: Option<String>,
+    pub meta_version: i64,
+    pub access: String,
+    pub seal_key: i64,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SharedSnapshot {
+    pub note_id: String,
+    pub snapshot_id: String,
+    pub ciphertext: String,
+    pub seal_key: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BridgeProposalResult {
+    pub proposal_id: String,
+    /// `applied` (landed without review) or `pending` (in the review queue).
+    pub status: String,
+    pub note_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SharedDoc {
+    pub payload: String,
+    pub version: i64,
 }
 
 /* ─────────────────────── Sealed metadata ─────────────────────── */

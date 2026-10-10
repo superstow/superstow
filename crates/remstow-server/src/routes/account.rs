@@ -22,7 +22,9 @@ pub async fn get(
         .await?
         .ok_or_else(|| ApiError::not_found("account not found"))?;
 
+    let shared_key_version = state.engine.shared_key_version(&auth.account_id).await?;
     Ok(Json(Account {
+        shared_key_version: Some(shared_key_version),
         account_id: row.account_id,
         status: row.status,
         paid_through_at: row.paid_through_at,

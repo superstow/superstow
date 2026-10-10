@@ -24,6 +24,8 @@ pub struct SealedNoteRow {
     pub meta: Option<String>,
     pub meta_version: i64,
     pub access: String,
+    /// Which key sealed the head and `meta`: 0 the content key, n shared key vn.
+    pub seal_key: i64,
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: Option<String>,
@@ -31,6 +33,22 @@ pub struct SealedNoteRow {
     pub origin_model: Option<String>,
     pub origin_prompt_hint: Option<String>,
     pub origin_session_id: Option<String>,
+}
+
+/// The notes a bridge may see: live, readable by agents, sealed under a shared
+/// key. Anything else never leaves the server through the bridge routes.
+pub async fn list_shared_notes(
+    pool: &DbPool,
+    account_id: &str,
+) -> Result<Vec<SealedNoteRow>, DbError> {
+    let sql = format!(
+        "SELECT {SEALED_COLUMNS} FROM notes WHERE account_id = ? AND deleted_at IS NULL \
+         AND access IN ('shared', 'trusted') AND seal_key > 0 ORDER BY updated_at DESC"
+    );
+    Ok(sqlx::query_as::<_, SealedNoteRow>(&sql)
+        .bind(account_id)
+        .fetch_all(pool)
+        .await?)
 }
 
 /// Plaintext metadata a row still holds from before sealing, for the one-shot
@@ -43,7 +61,8 @@ pub struct LegacyNoteMeta {
     pub structure: Option<String>,
 }
 
-const SEALED_COLUMNS: &str = "note_id, meta, meta_version, access, created_at, updated_at, \
+const SEALED_COLUMNS: &str =
+    "note_id, meta, meta_version, access, seal_key, created_at, updated_at, \
      deleted_at, origin_pairing_id, origin_model, origin_prompt_hint, origin_session_id";
 
 pub async fn list_notes(
@@ -85,6 +104,8 @@ pub struct NoteChange<'a> {
     pub access: Option<Access>,
     /// `Some(true)` moves the note to the trash, `Some(false)` restores it.
     pub trashed: Option<bool>,
+    /// The key the note is now sealed under (see [`SealedNoteRow::seal_key`]).
+    pub seal_key: Option<i64>,
 }
 
 /// Apply one change to a live or trashed note if its version still matches.
@@ -114,7 +135,8 @@ pub async fn update_note(
            deleted_at = CASE ?3 WHEN 1 THEN COALESCE(deleted_at, ?4) WHEN 0 THEN NULL \
                         ELSE deleted_at END, \
            updated_at = CASE WHEN ?1 IS NULL THEN updated_at ELSE ?4 END, \
-           meta_version = meta_version + 1 \
+           meta_version = meta_version + 1, \
+           seal_key = COALESCE(?8, seal_key) \
          WHERE account_id = ?5 AND note_id = ?6 AND meta_version = ?7 \
          RETURNING meta_version",
     )
@@ -125,6 +147,7 @@ pub async fn update_note(
     .bind(account_id)
     .bind(note_id)
     .bind(expected_version)
+    .bind(change.seal_key)
     .fetch_optional(executor)
     .await?;
     Ok(row.map(|(v,)| v))
@@ -171,6 +194,13 @@ pub async fn list_legacy_notes(
 pub enum DocName {
     Folders,
     AccessRules,
+    /// The rules on shared and trusted folders, sealed under the shared key so
+    /// a bridge can tell where a new note may land without review.
+    SharedRules,
+    /// The bridges this account approved (their public keys) and the highest
+    /// shared key version seen, sealed under the content key, so a server
+    /// cannot slip in a key of its own or roll the version back.
+    Bridges,
 }
 
 impl DocName {
@@ -178,6 +208,8 @@ impl DocName {
         match self {
             Self::Folders => "folders",
             Self::AccessRules => "access_rules",
+            Self::SharedRules => "shared_rules",
+            Self::Bridges => "bridges",
         }
     }
 
@@ -185,6 +217,8 @@ impl DocName {
         match s {
             "folders" => Some(Self::Folders),
             "access_rules" => Some(Self::AccessRules),
+            "shared_rules" => Some(Self::SharedRules),
+            "bridges" => Some(Self::Bridges),
             _ => None,
         }
     }

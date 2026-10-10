@@ -28,6 +28,8 @@ import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
 import type { createApiClient } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type {
+  Bridge,
+  BridgeRequest,
   Folder,
   FolderSetting,
   Frontmatter,
@@ -41,13 +43,15 @@ import type {
 import {
   adForOpUnderProposal,
   adForProposal,
-  adForSnapshot,
+  adForProposalMeta,
   computePassphraseHash,
+  decodePublicKey,
   decryptEnvelope,
   defaultKdfParams,
   deriveKek,
   EnvelopeError,
   encryptEnvelope,
+  fingerprintOf,
   wrapContentKey,
 } from "@/lib/crypto";
 import {
@@ -68,6 +72,7 @@ import type { DraftBackend } from "./drafts-store";
 import { TransportLockedError } from "./errors";
 import { createSealedVault, type VaultState } from "./sealed-vault";
 import type {
+  BridgesGateway,
   CreateNoteInput,
   DecryptedSnapshot,
   FoldersGateway,
@@ -110,6 +115,14 @@ function assertSameNote(snap: NoteSnapshot, noteId: string): void {
 }
 
 type ApiClient = ReturnType<typeof createApiClient>;
+
+/** A bridge code as typed: case-insensitive, spaces and dashes optional, and
+ *  the Crockford look-alikes (I, L as 1; O as 0) folded. Null if malformed. */
+export function normaliseCode(code: string): string | null {
+  const raw = code.toUpperCase().replace(/[\s-]/g, "").replace(/[IL]/g, "1").replace(/O/g, "0");
+  if (!/^[0-9A-HJKMNP-TV-Z]{10}$/.test(raw)) return null;
+  return `${raw.slice(0, 5)}-${raw.slice(5)}`;
+}
 
 /** How many note bodies a first search fetches at once. */
 const SEARCH_FETCH_CONCURRENCY = 6;
@@ -166,11 +179,20 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     return key;
   }
 
+  // Opens with the key the snapshot names: a shared note's head is under the
+  // shared key, a private one's under the content key.
+  // The key each note's body was last read or written under. A write names it,
+  // and the server refuses one that no longer matches the note (it was
+  // re-sealed in between), rather than storing a body nothing can open.
+  const bodyKeys = new Map<string, number>();
+
   function openSnapshot(snap: NoteSnapshot): DecryptedSnapshot {
-    const plain = decryptEnvelope(
+    bodyKeys.set(snap.note_id, snap.seal_key ?? 0);
+    const plain = vault.openBody(
+      snap.note_id,
+      snap.snapshot_id,
       snap.ciphertext,
-      requireKey(),
-      adForSnapshot(snap.note_id, snap.snapshot_id),
+      snap.seal_key ?? 0,
     );
     return {
       noteId: snap.note_id,
@@ -180,17 +202,17 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     };
   }
 
-  function sealSnapshot(noteId: string, body: string): { snapshotId: string; ciphertext: string } {
-    const snapshotId = crypto.randomUUID();
-    const ciphertext = encryptEnvelope(
-      textEncoder.encode(body),
-      requireKey(),
-      adForSnapshot(noteId, snapshotId),
-    );
-    return { snapshotId, ciphertext };
+  // Sealed under the key the note is under now. If it is re-sealed before the
+  // write lands, the head moved and the write is refused as stale.
+  function sealSnapshot(
+    noteId: string,
+    body: string,
+    sealKey = bodyKeys.get(noteId) ?? vault.sealKeyOf(noteId),
+  ): { snapshotId: string; ciphertext: string; sealKey: number } {
+    return { ...vault.sealBody(noteId, body, sealKey), sealKey };
   }
 
-  const vault = createSealedVault({ api, getKey: requireKey });
+  const vault = createSealedVault({ api, getKey: requireKey, getAccountId: () => keyAccountId });
 
   // Decrypted bodies for search, keyed by note and the time it last changed,
   // so a second search re-fetches only what moved. Dropped on lock.
@@ -217,10 +239,14 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     return written(noteId);
   }
 
-  /** Create a note with its sealed metadata and access level in one request. */
+  /**
+   * Create a note with its body, sealed metadata and access level in one
+   * request, sealed under the key its level calls for (`null` body: a
+   * placeholder with none yet).
+   */
   async function createWithMeta(
     noteId: string,
-    initialSnapshot: NoteCreateRequest["initial_snapshot"],
+    body: string | null,
     meta: NoteMeta,
   ): Promise<NoteMetadata> {
     // Sealed against freshly read rules; if they change before the create
@@ -228,6 +254,22 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     let record: NoteRecord | undefined;
     for (let attempt = 1; record === undefined; attempt++) {
       const sealed = await vault.sealNew(noteId, meta);
+      let initialSnapshot: NoteCreateRequest["initial_snapshot"];
+      if (body === null) {
+        // Keyless placeholder: no ciphertext and no client snapshot id. The
+        // field is OMITTED rather than sent as "": an empty string means "a
+        // seal was attempted and produced nothing", which the server rejects.
+        initialSnapshot = { nonce: "", associated_data: "", op_count: 0 };
+      } else {
+        const { snapshotId, ciphertext } = vault.sealBody(noteId, body, sealed.seal_key);
+        initialSnapshot = {
+          snapshot_id: snapshotId,
+          payload: ciphertext,
+          nonce: "",
+          associated_data: "",
+          op_count: 0,
+        };
+      }
       try {
         record = await api.notes.create({
           note_id: noteId,
@@ -309,26 +351,9 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     },
 
     async createNote(input: CreateNoteInput): Promise<NoteMetadata> {
-      const noteId = mintNoteId();
-      let initialSnapshot: NoteCreateRequest["initial_snapshot"];
-      if (input.body === null) {
-        // Keyless placeholder: no ciphertext and no client snapshot id. The
-        // field is OMITTED rather than sent as "": an empty string means "a
-        // seal was attempted and produced nothing", which the server rejects.
-        initialSnapshot = { nonce: "", associated_data: "", op_count: 0 };
-      } else {
-        const { snapshotId, ciphertext } = sealSnapshot(noteId, input.body);
-        initialSnapshot = {
-          snapshot_id: snapshotId,
-          payload: ciphertext,
-          nonce: "",
-          associated_data: "",
-          op_count: 0,
-        };
-      }
       // One request: the note, its sealed path and its access level land
       // together, so it is never briefly unfiled or briefly mis-shared.
-      return createWithMeta(noteId, initialSnapshot, {
+      return createWithMeta(mintNoteId(), input.body, {
         path: input.path ?? null,
         frontmatter: input.frontmatter ?? {},
         structure: null,
@@ -338,7 +363,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     // `force` has no server counterpart yet: the server refuses a stale
     // `previous_snapshot_id` outright, which is the conservative behaviour.
     async patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot> {
-      const { snapshotId, ciphertext } = sealSnapshot(noteId, input.body);
+      const { snapshotId, ciphertext, sealKey } = sealSnapshot(noteId, input.body);
       const snap = await api.notes.patch(noteId, {
         snapshot: {
           snapshot_id: snapshotId,
@@ -346,6 +371,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
           nonce: "",
           associated_data: "",
           op_count: input.opCount,
+          seal_key: sealKey,
         },
         ops: [],
         previous_snapshot_id: input.previousSnapshotId,
@@ -355,8 +381,56 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     },
   } satisfies Transport["notes"];
 
+  /**
+   * A bridge's proposal carries its path, frontmatter and summary sealed in
+   * `meta`; open them into the fields the review queue reads. One that will
+   * not open keeps its sealed fields and shows as unreadable.
+   */
+  type ProposalMeta = {
+    path?: string | null;
+    frontmatter?: Frontmatter;
+    summary?: string | null;
+    target?: string | null;
+    base?: string | null;
+  };
+
+  /** A bridge proposal's sealed metadata, or null when it will not open or
+   *  names a different target than the server says. The target and base
+   *  travel in the clear for the server's checks; the sealed copy is what
+   *  proves the agent meant this note, so a server cannot point a proposal's
+   *  body at another note, a private one included. */
+  function proposalMeta(p: Proposal): ProposalMeta | null {
+    if (!p.seal_key || !p.meta) return null;
+    try {
+      const plain = vault.openShared(p.meta, adForProposalMeta(p.proposal_id), p.seal_key);
+      const m = JSON.parse(textDecoder.decode(plain)) as ProposalMeta;
+      if ((m.target ?? null) !== p.target_note_id) return null;
+      if ((m.base ?? null) !== (p.base_snapshot_id ?? null)) return null;
+      return m;
+    } catch {
+      return null;
+    }
+  }
+
+  function openProposal(p: Proposal): Proposal {
+    if (!p.seal_key || !p.meta) return p;
+    {
+      const m = proposalMeta(p);
+      if (m === null) return p;
+      return {
+        ...p,
+        ...(typeof m.path === "string" ? { path: m.path } : {}),
+        ...(m.frontmatter && typeof m.frontmatter === "object"
+          ? { frontmatter: m.frontmatter }
+          : {}),
+        ...(typeof m.summary === "string" ? { summary: m.summary } : {}),
+      };
+    }
+  }
+
   const proposals = {
-    list: api.proposals.list,
+    list: async (status?: "pending" | "resolved") =>
+      (await api.proposals.list(status)).map(openProposal),
     // The reason stays client-side: sending it would mean sealing a field no
     // surface reads yet. The desktop engine ignores it too.
     reject: (proposalId: string) => api.proposals.reject(proposalId, {}),
@@ -367,8 +441,16 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
 
     async readBody(proposal: Proposal): Promise<ProposalBodyResult> {
       const ad = adForProposal(proposal.proposal_id, proposal.pairing_id);
+      // A bridge's proposal whose sealed target disagrees with the server's is
+      // shown as unreadable, so it can never be accepted onto the wrong note.
+      if (proposal.seal_key && proposalMeta(proposal) === null) {
+        return { decryptError: "ad_mismatch" };
+      }
       try {
-        const plain = decryptEnvelope(proposal.body_ciphertext, requireKey(), ad);
+        // A bridge seals under the shared key version it held.
+        const plain = proposal.seal_key
+          ? vault.openShared(proposal.body_ciphertext, ad, proposal.seal_key)
+          : decryptEnvelope(proposal.body_ciphertext, requireKey(), ad);
         return { body: textDecoder.decode(plain) };
       } catch (err) {
         if (err instanceof EnvelopeError) return { decryptError: err.code };
@@ -397,7 +479,14 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
           contentKey,
           adForOpUnderProposal(proposal.proposal_id),
         );
-        const { snapshotId, ciphertext } = sealSnapshot(targetId, body);
+        // Sealed under the key the target's head is under now.
+        const head = await api.notes.get(targetId);
+        assertSameNote(head, targetId);
+        const { snapshotId, ciphertext, sealKey } = sealSnapshot(
+          targetId,
+          body,
+          head.seal_key ?? 0,
+        );
         await api.proposals.accept(proposal.proposal_id, {
           edited_ops: [
             {
@@ -407,7 +496,11 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
               associated_data: "",
             },
           ],
-          materialized_snapshot: { snapshot_id: snapshotId, payload: ciphertext },
+          materialized_snapshot: {
+            snapshot_id: snapshotId,
+            payload: ciphertext,
+            seal_key: sealKey,
+          },
         });
         // The reviewer's frontmatter, when the rail was shown, lands on the
         // target note; the path of an edit belongs to the note.
@@ -430,25 +523,14 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       // the body and metadata, create, and accept, rolling the note back if
       // the accept fails.
       const noteId = mintNoteId();
-      const { snapshotId, ciphertext } = sealSnapshot(noteId, body);
       // The review rail's form values are the same shape the note stores;
       // the gateway types them loosely because the rail is type-agnostic.
       const frontmatter = (opts?.frontmatter as Frontmatter | undefined) ?? proposal.frontmatter;
-      await createWithMeta(
-        noteId,
-        {
-          snapshot_id: snapshotId,
-          payload: ciphertext,
-          nonce: "",
-          associated_data: "",
-          op_count: 0,
-        },
-        {
-          path: opts?.path ?? proposal.path ?? null,
-          frontmatter: frontmatter ?? {},
-          structure: null,
-        },
-      );
+      await createWithMeta(noteId, body, {
+        path: opts?.path ?? proposal.path ?? null,
+        frontmatter: frontmatter ?? {},
+        structure: null,
+      });
       try {
         await api.proposals.accept(proposal.proposal_id, {});
       } catch (err) {
@@ -463,18 +545,92 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
   // kept in IndexedDB. The key thunk never leaves `lib/transport`.
   const drafts = createDraftsGateway({ getKey: () => key, backend: draftBackend });
 
-  // The server holds no pairings: one would mean handing it a key it can
-  // unwrap, which is exactly what the web app promises not to do. Agents will
-  // connect through a user-run bridge, not yet built. Listing is read eagerly
-  // (to label a proposal's origin), so it answers "none" rather than failing.
+  // The server mints no pairings: one would mean handing it a key it can
+  // unwrap, which is exactly what the web app promises not to do. Agents
+  // connect through bridges instead; listing them labels a proposal's origin.
   const pairings: PairingsGateway = {
-    list: async () => [],
+    // A bridge is the web app's agent: listing them names who proposed what.
+    list: async () =>
+      (await api.bridges.list()).map((b) => ({
+        pairing_id: b.bridge_id,
+        label: b.label,
+        created_at: b.created_at,
+        last_used_at: b.last_used_at,
+        revoked_at: b.revoked_at,
+        expires_at: null,
+        rate_limit_per_minute: 240,
+        auto_accept_hourly_cap: 240,
+      })),
     create: notOnWeb("Creating an MCP pairing") as PairingsGateway["create"],
     remint: notOnWeb("Re-minting an MCP pairing") as PairingsGateway["remint"],
     revoke: notOnWeb("Revoking an MCP pairing") as PairingsGateway["revoke"],
   };
 
   const nowIso = () => new Date().toISOString();
+
+  /**
+   * Bridges. Approval and revocation both hinge on keys this tab holds: the
+   * shared key is sealed to the bridge here, and after a revoke the next one
+   * is derived and re-wrapped here, so the server never handles either.
+   */
+  const bridges: BridgesGateway = {
+    list: () => api.bridges.list(),
+
+    async find(code: string): Promise<BridgeRequest | null> {
+      const wanted = normaliseCode(code);
+      if (wanted === null) return null;
+      const found = await api.bridges.find(wanted);
+      // Only a request whose public key really has this fingerprint. The
+      // server relays the key; if it swapped in its own, the code differs.
+      return (
+        found.find((r) => {
+          const pk = decodePublicKey(r.public_key);
+          return pk !== null && fingerprintOf(pk) === wanted;
+        }) ?? null
+      );
+    },
+
+    async approve(request: BridgeRequest): Promise<Bridge> {
+      const pk = decodePublicKey(request.public_key);
+      if (pk === null || fingerprintOf(pk) !== request.fingerprint) {
+        throw new Error("This bridge's key does not match its code. Nothing was shared.");
+      }
+      // Pinned before the key is sealed to it: a rotation only ever wraps for
+      // keys recorded here, under the content key.
+      await vault.pinBridgeKey(request.public_key);
+      for (let attempt = 1; ; attempt++) {
+        const { wrapped, version } = await vault.wrapForBridge(pk);
+        try {
+          return await api.bridges.approve(request.request_id, wrapped, version);
+        } catch (err) {
+          // The key rotated in between: wrap the current one instead.
+          const stale = err instanceof ApiErrorResponse && err.status === 409;
+          if (!stale || attempt >= 2) throw err;
+        }
+      }
+    },
+
+    deny: (requestId: string) => api.bridges.deny(requestId),
+
+    async revoke(bridgeId: string): Promise<void> {
+      await api.bridges.revoke(bridgeId);
+      // The revoked bridge holds the current key. Move every shared note to
+      // the next one, wrapped for the bridges that remain. If that fails the
+      // server refuses anything new under the old key until it is done, and
+      // the next write that needs it retries the rotation.
+      const remaining = (await api.bridges.list())
+        .filter((b) => b.revoked_at === null)
+        .map((b) => ({ bridge_id: b.bridge_id, public_key: b.public_key }));
+      try {
+        await vault.rotate(remaining);
+      } catch (err) {
+        const why = err instanceof Error ? ` (${err.message})` : "";
+        throw new Error(
+          `Disconnected. Moving your shared notes to a new key did not finish${why}; it is retried before anything new is shared.`,
+        );
+      }
+    },
+  };
 
   // Folders and rules live in sealed documents. Every change that reaches
   // beyond one note re-reads first (`fresh`): a move must see a note another
@@ -555,6 +711,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     proposals,
     drafts,
     pairings,
+    bridges,
     folders,
     sessions: api.sessions,
     account: api.account,

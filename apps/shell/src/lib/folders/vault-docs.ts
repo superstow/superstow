@@ -8,7 +8,7 @@
 
 import type { Access, Folder, FolderSetting, RuleKind } from "@/lib/api/types";
 
-export type VaultDocName = "folders" | "access_rules";
+export type VaultDocName = "folders" | "access_rules" | "shared_rules" | "bridges";
 
 const DOC_VERSION = 1;
 const encoder = new TextEncoder();
@@ -82,4 +82,48 @@ export function decodeRules(bytes: Uint8Array): ReadonlyArray<FolderSetting> {
     }
     return { folder_path: r.folder_path, access: r.access as Access, kind: r.kind as RuleKind };
   });
+}
+
+/**
+ * The bridges this account approved, by public key, and the highest shared key
+ * version it has used. Sealed under the content key: the server cannot add a
+ * key of its own to the list a rotation wraps for, or report an older version
+ * and have new shared notes sealed under a key a revoked bridge still holds.
+ */
+export type BridgesDoc = {
+  readonly sharedKeyVersion: number;
+  readonly keys: ReadonlyArray<string>;
+};
+
+export const EMPTY_BRIDGES: BridgesDoc = { sharedKeyVersion: 1, keys: [] };
+
+export function encodeBridges(doc: BridgesDoc): Uint8Array {
+  return encoder.encode(
+    JSON.stringify({
+      v: DOC_VERSION,
+      shared_key_version: doc.sharedKeyVersion,
+      keys: [...new Set(doc.keys)],
+    }),
+  );
+}
+
+export function decodeBridges(bytes: Uint8Array): BridgesDoc {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(decoder.decode(bytes));
+  } catch {
+    throw new VaultDocError("the bridges document is not JSON");
+  }
+  if (
+    !isRecord(raw) ||
+    raw.v !== DOC_VERSION ||
+    typeof raw.shared_key_version !== "number" ||
+    !Number.isInteger(raw.shared_key_version) ||
+    raw.shared_key_version < 1 ||
+    !Array.isArray(raw.keys) ||
+    !raw.keys.every((k) => typeof k === "string")
+  ) {
+    throw new VaultDocError("the bridges document is malformed");
+  }
+  return { sharedKeyVersion: raw.shared_key_version, keys: raw.keys as string[] };
 }

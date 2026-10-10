@@ -20,6 +20,8 @@ import type {
   AuthSignupResponse,
   BatchRequest,
   BatchResponse,
+  Bridge,
+  BridgeRequest,
   ChangePassphraseRequest,
   ChangePassphraseResponse,
   CreateKeyWrapRequest,
@@ -136,6 +138,24 @@ export function createApiClient(config: ApiClientConfig) {
         ),
       /** Note changes and document writes, all or nothing (409 if any is stale). */
       batch: (body: BatchRequest) => request<BatchResponse>("POST", "/notes/batch", body),
+    },
+
+    bridges: {
+      list: () => request<ReadonlyArray<Bridge>>("GET", "/bridges"),
+      find: (fingerprint: string) =>
+        request<ReadonlyArray<BridgeRequest>>(
+          "GET",
+          `/bridges/requests?fingerprint=${encodeURIComponent(fingerprint)}`,
+        ),
+      approve: (requestId: string, wrappedSharedKey: string, sharedKeyVersion: number) =>
+        request<Bridge>("POST", `/bridges/requests/${encodeURIComponent(requestId)}/approve`, {
+          wrapped_shared_key: wrappedSharedKey,
+          shared_key_version: sharedKeyVersion,
+        }),
+      deny: (requestId: string) =>
+        request<void>("POST", `/bridges/requests/${encodeURIComponent(requestId)}/deny`),
+      revoke: (bridgeId: string) =>
+        request<void>("DELETE", `/bridges/${encodeURIComponent(bridgeId)}`),
     },
 
     vaultDocs: {

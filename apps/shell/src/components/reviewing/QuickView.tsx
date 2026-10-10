@@ -167,7 +167,9 @@ export function QuickView(props: Props) {
               <span class="font-mono text-caption text-fg-tertiary flex items-center gap-3">
                 <span>from {props.item.pairingLabel}</span>
                 <Show when={props.item.proposal.target_note_id}>
-                  <span class="truncate">target {props.item.proposal.target_note_id}</span>
+                  <span class="truncate">
+                    target {props.item.proposal.path ?? props.item.proposal.target_note_id}
+                  </span>
                 </Show>
                 <span title={shortDate(props.item.proposal.created_at)}>
                   {relativeTime(props.item.proposal.created_at)}

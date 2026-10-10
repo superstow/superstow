@@ -19,6 +19,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 pub mod agent;
 pub mod auth;
 pub mod auto_accept;
+pub mod bridges;
 pub mod error;
 pub mod events;
 pub mod folder_settings;

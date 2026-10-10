@@ -22,6 +22,8 @@ import type {
   AuthLoginResponse,
   AuthSignupRequest,
   AuthSignupResponse,
+  Bridge,
+  BridgeRequest,
   Folder,
   FolderSetting,
   Frontmatter,
@@ -156,6 +158,24 @@ export interface PairingCreateResult {
   readonly bearer_token: string;
 }
 
+/**
+ * Bridges: programs the user runs that serve their shared notes to agents.
+ * The web app's agent path. Approving one seals the shared key to it in this
+ * tab; revoking one rotates the key so it opens nothing written after.
+ */
+export interface BridgesGateway {
+  list(): Promise<ReadonlyArray<Bridge>>;
+  /**
+   * The pending bridge showing `code`, or null. The code is checked against
+   * the bridge's public key here, so a server that substituted its own key is
+   * caught rather than trusted.
+   */
+  find(code: string): Promise<BridgeRequest | null>;
+  approve(request: BridgeRequest): Promise<Bridge>;
+  deny(requestId: string): Promise<void>;
+  revoke(bridgeId: string): Promise<void>;
+}
+
 export interface PairingsGateway {
   list(): Promise<ReadonlyArray<McpPairing>>;
   /** Mint a pairing the user labelled. The engine wraps the escrow material on
@@ -286,6 +306,7 @@ export interface Transport {
   readonly folders: FoldersGateway;
   readonly sessions: SessionsGateway;
   readonly pairings: PairingsGateway;
+  readonly bridges: BridgesGateway;
   readonly account: AccountGateway;
   readonly auth: AuthGateway;
 

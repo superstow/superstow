@@ -10,6 +10,14 @@
  */
 
 export {
+  adForBridgeWrap,
+  adForProposalMeta,
+  decodePublicKey,
+  fingerprintOf,
+  sealForBridge,
+  sharedKeyFor,
+} from "./bridge";
+export {
   adForKeyWrap,
   adForNoteMeta,
   adForOpUnderProposal,

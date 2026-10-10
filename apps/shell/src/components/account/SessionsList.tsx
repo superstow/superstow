@@ -1,12 +1,11 @@
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createResource, For, Show } from "solid-js";
 import { Badge } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { Session } from "@/lib/api/types";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
-import { ApiErrorResponse, transport } from "@/lib/transport";
-
-const CONFIRM_TIMEOUT_MS = 5000;
+import { transport } from "@/lib/transport";
+import { createArmedAction } from "@/lib/ui/armed-action";
 
 type Props = {
   /** Bumped by a sibling that changed the session set (a passphrase change
@@ -19,39 +18,12 @@ export function SessionsList(props: Props) {
     () => props.version ?? 0,
     () => transport.sessions.list(),
   );
-  const [armedId, setArmedId] = createSignal<string | null>(null);
-  const [pendingId, setPendingId] = createSignal<string | null>(null);
-  const [error, setError] = createSignal<string | null>(null);
-  let disarmTimer: ReturnType<typeof setTimeout> | null = null;
-
-  function arm(sessionId: string) {
-    if (disarmTimer) clearTimeout(disarmTimer);
-    setArmedId(sessionId);
-    disarmTimer = setTimeout(() => setArmedId(null), CONFIRM_TIMEOUT_MS);
-  }
-
-  async function commit(sessionId: string) {
-    if (disarmTimer) clearTimeout(disarmTimer);
-    setArmedId(null);
-    setPendingId(sessionId);
-    setError(null);
-    try {
-      await transport.sessions.revoke(sessionId);
-      await refetch();
-    } catch (err) {
-      setError(err instanceof ApiErrorResponse ? err.message : "Couldn't revoke session.");
-    } finally {
-      setPendingId(null);
-    }
-  }
-
-  function onRevokeClick(session: Session) {
-    if (armedId() === session.session_id) {
-      void commit(session.session_id);
-    } else {
-      arm(session.session_id);
-    }
-  }
+  const revoke = createArmedAction(async (sessionId) => {
+    await transport.sessions.revoke(sessionId);
+    await refetch();
+  }, "Couldn't revoke session.");
+  const { armedId, pendingId, error } = revoke;
+  const onRevokeClick = (session: Session) => revoke.click(session.session_id);
 
   return (
     <Card elevation="flat" header={<span class="eyebrow-label">Sessions</span>}>

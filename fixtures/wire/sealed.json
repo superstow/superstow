@@ -11,7 +11,8 @@
     "initial_ops": [],
     "meta": "AQICAgICAgICAgICAgICAgICAgICAgIC",
     "access": "shared",
-    "rules_version": 2
+    "rules_version": 2,
+    "seal_key": 1
   },
   "batch_request": {
     "notes": [
@@ -20,7 +21,13 @@
         "expected_version": 3,
         "meta": "AQMDAwMDAwMDAwMDAwMDAwMDAwMDAwMD",
         "access": "trusted",
-        "trashed": false
+        "trashed": false,
+        "seal_key": 2,
+        "snapshot": {
+          "snapshot_id": "5f2b9c1e-0000-4000-8000-000000000002",
+          "payload": "AQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUF",
+          "previous_snapshot_id": "5f2b9c1e-0000-4000-8000-000000000001"
+        }
       },
       {
         "note_id": "note_99887766554433221100",
@@ -40,6 +47,15 @@
         "name": "access_rules",
         "expected_version": 2
       }
-    ]
+    ],
+    "rotation": {
+      "shared_key_version": 2,
+      "wraps": [
+        {
+          "pairing_id": "pair_0123456789ABCDEF",
+          "wrapped_shared_key": "ZXBo.AQYGBgYGBgYGBgYGBgYGBgYGBgYGBgYG"
+        }
+      ]
+    }
   }
 }

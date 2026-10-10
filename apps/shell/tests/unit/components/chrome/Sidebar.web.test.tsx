@@ -43,16 +43,15 @@ afterEach(() => {
 });
 
 describe("Sidebar (web build)", () => {
-  it("has no review row", async () => {
+  it("has the review row: bridges bring agent proposals to the web too", async () => {
     renderSidebar();
     await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
       timeout: 3000,
     });
-    expect(screen.queryByTestId("pending-proposals-row")).toBeNull();
-    expect(screen.queryByText("To review")).toBeNull();
+    expect(screen.getByTestId("pending-proposals-row")).toBeInTheDocument();
   });
 
-  it("offers no share or trust action on a folder or a note", async () => {
+  it("offers agent access on a folder", async () => {
     renderSidebar();
     await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
       timeout: 3000,
@@ -61,8 +60,7 @@ describe("Sidebar (web build)", () => {
     fireEvent.contextMenu(screen.getByText("decisions"), { clientX: 50, clientY: 50 });
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
     expect(screen.getByRole("menuitem", { name: "Move to trash" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: /shar/i })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: /trust/i })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: /Agent access/ })).toBeInTheDocument();
     fireEvent.keyDown(document, { key: "Escape" });
 
     fireEvent.contextMenu(screen.getByText("mock-layer"), { clientX: 50, clientY: 50 });

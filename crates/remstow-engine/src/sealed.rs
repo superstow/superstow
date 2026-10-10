@@ -14,6 +14,7 @@
 use remstow_db::{
     folder_settings::Access,
     sealed::{self, DocName, NoteChange, SealedNoteRow, VaultDocRow},
+    snapshots::{self, SnapshotRow},
     DbError,
 };
 use serde::Deserialize;
@@ -34,6 +35,8 @@ pub const MAX_DOC_BYTES: usize = 4 * 1024 * 1024;
 /// The most notes one batch may change. A folder move touches every note under
 /// it; this is far beyond a personal vault's largest folder.
 pub const MAX_BATCH_NOTES: usize = 10_000;
+/// The largest re-sealed note body, matching what a body write accepts.
+pub const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 
 /// One note's change inside a batch, or on its own.
 #[derive(Debug, Clone, Deserialize)]
@@ -51,6 +54,43 @@ pub struct NoteChangeInput {
     /// Delete the note for good. Cannot be combined with any other change.
     #[serde(default)]
     pub purge: bool,
+    /// The key the note is sealed under after this change: 0 the content key,
+    /// n shared key version n. Changing it re-seals the note, so `meta` and
+    /// (unless the note has no body yet) `snapshot` must come with it.
+    #[serde(default)]
+    pub seal_key: Option<i64>,
+    /// The note's current body, re-sealed: becomes the new head.
+    #[serde(default)]
+    pub snapshot: Option<ResealSnapshotInput>,
+}
+
+/// A note's head body sealed again, under the key `seal_key` names.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResealSnapshotInput {
+    pub snapshot_id: String,
+    pub payload: String,
+    /// The head the body was read from. A body edit that landed in between
+    /// makes the re-seal stale, rather than overwriting the edit.
+    pub previous_snapshot_id: String,
+}
+
+/// Moving the account to its next shared key, after a bridge is revoked.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RotationInput {
+    /// Must be the account's current version plus one.
+    pub shared_key_version: i64,
+    /// The new key sealed to each bridge that remains. Every active bridge
+    /// must be here, or it would be left holding a key that opens nothing.
+    pub wraps: Vec<BridgeWrapInput>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeWrapInput {
+    pub pairing_id: String,
+    pub wrapped_shared_key: String,
 }
 
 /// One sealed document's new contents.
@@ -85,6 +125,8 @@ pub struct BatchInput {
     /// cannot write levels the current rules would not give.
     #[serde(default)]
     pub doc_checks: Vec<DocCheckInput>,
+    #[serde(default)]
+    pub rotation: Option<RotationInput>,
 }
 
 /// What a batch wrote: each note's new version (absent for a purge) and each
@@ -135,8 +177,29 @@ fn validate_change(change: &NoteChangeInput) -> EngineResult<()> {
     if let Some(meta) = &change.meta {
         validate_meta(meta)?;
     }
-    let changes_something =
-        change.meta.is_some() || change.access.is_some() || change.trashed.is_some();
+    if let Some(snap) = &change.snapshot {
+        crate::validation::validate_client_id(&snap.snapshot_id, "snapshot_id")?;
+        validate_sealed("snapshot.payload", &snap.payload, MAX_SNAPSHOT_BYTES)?;
+        if change.seal_key.is_none() {
+            return Err(EngineError::invalid_input(
+                "a re-sealed body must name its key",
+            ));
+        }
+    }
+    if let Some(key) = change.seal_key {
+        if key < 0 {
+            return Err(EngineError::invalid_input("seal_key must not be negative"));
+        }
+        if change.meta.is_none() {
+            return Err(EngineError::invalid_input(
+                "changing a note's key re-seals its metadata too",
+            ));
+        }
+    }
+    let changes_something = change.meta.is_some()
+        || change.access.is_some()
+        || change.trashed.is_some()
+        || change.seal_key.is_some();
     if change.purge && changes_something {
         return Err(EngineError::invalid_input(
             "a purge cannot also change the note",
@@ -175,7 +238,7 @@ impl Engine {
         batch: BatchInput,
         origin: Option<&str>,
     ) -> EngineResult<BatchResult> {
-        if batch.notes.is_empty() && batch.docs.is_empty() {
+        if batch.notes.is_empty() && batch.docs.is_empty() && batch.rotation.is_none() {
             return Err(EngineError::invalid_input("the batch is empty"));
         }
         if batch.notes.len() > MAX_BATCH_NOTES {
@@ -216,6 +279,21 @@ impl Engine {
         }))?;
 
         let mut tx = self.begin().await?;
+        // A revoked bridge holds the current shared key: nothing new may be
+        // sealed under it until the key rotates (this batch may be that).
+        let shares = batch
+            .notes
+            .iter()
+            .any(|c| c.seal_key.is_some_and(|k| k > 0));
+        if shares
+            && batch.rotation.is_none()
+            && remstow_db::bridges::rotation_owed(&mut *tx, account_id).await?
+        {
+            return Err(EngineError::conflict(
+                "a disconnected bridge still holds the shared key; rotate it first",
+                json!({ "rotation_owed": true }),
+            ));
+        }
         let mut result = BatchResult::default();
         let mut stale_notes = Vec::new();
         for change in &batch.notes {
@@ -243,13 +321,49 @@ impl Engine {
                     meta: change.meta.as_deref(),
                     access: change.access,
                     trashed: change.trashed,
+                    seal_key: change.seal_key,
                 },
                 &now,
             )
             .await?;
             match applied {
                 Some(v) => result.notes.push((change.note_id.clone(), Some(v))),
-                None => stale_notes.push(change.note_id.clone()),
+                None => {
+                    stale_notes.push(change.note_id.clone());
+                    continue;
+                }
+            }
+            if change.seal_key.is_some() {
+                let head =
+                    snapshots::get_latest_for_note(&mut *tx, &change.note_id, account_id).await?;
+                match (&change.snapshot, head) {
+                    (Some(snap), Some(head)) if head.snapshot_id == snap.previous_snapshot_id => {
+                        // Stamped with the note's new key by the insert itself.
+                        snapshots::insert(
+                            &mut *tx,
+                            &SnapshotRow {
+                                snapshot_id: snap.snapshot_id.clone(),
+                                note_id: change.note_id.clone(),
+                                payload: snap.payload.clone(),
+                                nonce: String::new(),
+                                associated_data: String::new(),
+                                op_count: head.op_count,
+                                created_at: now.clone(),
+                            },
+                        )
+                        .await?;
+                    }
+                    // A placeholder with no body has nothing to re-seal.
+                    (None, Some(head)) if head.payload.is_empty() => {}
+                    (None, None) => {}
+                    _ => stale_notes.push(change.note_id.clone()),
+                }
+            }
+        }
+        if let Some(rotation) = &batch.rotation {
+            if let Err(e) = self.apply_rotation(&mut tx, account_id, rotation).await {
+                drop(tx);
+                return Err(e);
             }
         }
         let mut stale_docs = Vec::new();
@@ -283,10 +397,87 @@ impl Engine {
                 json!({ "notes": stale_notes, "docs": stale_docs }),
             ));
         }
+        let touched: Vec<&str> = batch
+            .notes
+            .iter()
+            .filter(|c| !c.purge)
+            .map(|c| c.note_id.as_str())
+            .collect();
+        let mismatched = keys_out_of_step(&mut tx, account_id, &touched).await?;
+        if !mismatched.is_empty() {
+            drop(tx);
+            return Err(EngineError::invalid_input(format!(
+                "notes sealed under the wrong key for their level: {}",
+                mismatched.join(", ")
+            )));
+        }
         remstow_db::events::insert(&mut *tx, account_id, "vault.changed", &payload, &now).await?;
         tx.commit().await.map_err(DbError::from)?;
         self.emit_committed(account_id, payload).await;
         Ok(result)
+    }
+
+    /// Move to the next shared key: every active bridge gets its new wrap, and
+    /// no live note may stay sealed under an older shared key.
+    async fn apply_rotation(
+        &self,
+        tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+        account_id: &str,
+        rotation: &RotationInput,
+    ) -> EngineResult<()> {
+        let current = remstow_db::bridges::shared_key_version(&mut **tx, account_id).await?;
+        if rotation.shared_key_version != current + 1 {
+            return Err(EngineError::conflict(
+                "the shared key changed since it was read",
+                json!({ "shared_key_version": current }),
+            ));
+        }
+        let active = remstow_db::bridges::active_bridge_ids(&mut **tx, account_id).await?;
+        let mut given: Vec<&str> = rotation
+            .wraps
+            .iter()
+            .map(|w| w.pairing_id.as_str())
+            .collect();
+        given.sort_unstable();
+        let mut expected: Vec<&str> = active.iter().map(String::as_str).collect();
+        expected.sort_unstable();
+        if given != expected {
+            return Err(EngineError::conflict(
+                "the bridges changed since they were read",
+                json!({ "bridges": active }),
+            ));
+        }
+        for wrap in &rotation.wraps {
+            if wrap.wrapped_shared_key.is_empty() || wrap.wrapped_shared_key.len() > 4096 {
+                return Err(EngineError::invalid_input(
+                    "wrapped_shared_key is malformed",
+                ));
+            }
+            remstow_db::bridges::replace_wrap(
+                &mut **tx,
+                account_id,
+                &wrap.pairing_id,
+                &wrap.wrapped_shared_key,
+                rotation.shared_key_version,
+            )
+            .await?;
+        }
+        remstow_db::bridges::bump_shared_key_version(&mut **tx, account_id, current).await?;
+        let (left,): (i64,) = sqlx::query_as(
+            "SELECT count(*) FROM notes WHERE account_id = ? AND deleted_at IS NULL \
+             AND seal_key > 0 AND seal_key <> ?",
+        )
+        .bind(account_id)
+        .bind(rotation.shared_key_version)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(DbError::from)?;
+        if left > 0 {
+            return Err(EngineError::invalid_input(format!(
+                "{left} shared notes were not re-sealed under the new key"
+            )));
+        }
+        Ok(())
     }
 
     pub async fn list_vault_docs(&self, account_id: &str) -> EngineResult<Vec<VaultDocRow>> {
@@ -349,6 +540,64 @@ impl Engine {
     }
 }
 
+/// Live notes among `ids` whose key does not fit their level: a private note
+/// must be under the content key (0), and a shared or trusted one under the
+/// account's current shared key. Holding this per batch is what lets the
+/// bridge routes trust the column.
+/// Refuse a body sealed under a key other than the note's current one.
+pub(crate) async fn require_seal_key(
+    tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+    account_id: &str,
+    note_id: &str,
+    claimed: Option<i64>,
+) -> EngineResult<()> {
+    let Some(claimed) = claimed else {
+        return Ok(());
+    };
+    let current = sealed::get_note(&mut **tx, account_id, note_id)
+        .await?
+        .map_or(0, |n| n.seal_key);
+    if current != claimed {
+        return Err(EngineError::conflict(
+            "the note was re-sealed since it was read; read it again",
+            json!({ "seal_key": current }),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn keys_out_of_step(
+    tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+    account_id: &str,
+    ids: &[&str],
+) -> EngineResult<Vec<String>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let version = remstow_db::bridges::shared_key_version(&mut **tx, account_id).await?;
+    let mut out = Vec::new();
+    for chunk in ids.chunks(500) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT note_id FROM notes WHERE account_id = ? AND deleted_at IS NULL \
+             AND note_id IN ({placeholders}) \
+             AND ((access = 'private' AND seal_key <> 0) \
+               OR (access <> 'private' AND seal_key <> ?))"
+        );
+        let mut q = sqlx::query_as::<_, (String,)>(&sql).bind(account_id);
+        for id in chunk {
+            q = q.bind(*id);
+        }
+        let rows = q
+            .bind(version)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(DbError::from)?;
+        out.extend(rows.into_iter().map(|(id,)| id));
+    }
+    Ok(out)
+}
+
 /// Everything readable an account still holds from before sealing.
 #[derive(Debug, Clone)]
 pub struct LegacyMetadata {
@@ -397,6 +646,7 @@ mod tests {
                     meta: Some(meta.into()),
                     access: None,
                     rules_version: None,
+                    seal_key: None,
                     initial_snapshot: InitialSnapshotInput {
                         snapshot_id: None,
                         payload: None,
@@ -419,7 +669,42 @@ mod tests {
             access: None,
             trashed: None,
             purge: false,
+            seal_key: None,
+            snapshot: None,
         }
+    }
+
+    /// Share a note the way the browser does: a new level, and its metadata
+    /// re-sealed under shared key version 1. The fixture notes are
+    /// placeholders, so there is no body to re-seal.
+    fn shared(c: NoteChangeInput) -> NoteChangeInput {
+        NoteChangeInput {
+            access: Some(Access::Shared),
+            seal_key: Some(1),
+            meta: Some("c2hhcmVk".into()),
+            ..c
+        }
+    }
+
+    #[tokio::test]
+    async fn sharing_without_re_sealing_is_refused() {
+        let engine = fixture().await;
+        create(&engine, "note_a", "YQ").await;
+        let batch = BatchInput {
+            notes: vec![NoteChangeInput {
+                access: Some(Access::Shared),
+                ..change("note_a", 1)
+            }],
+            ..Default::default()
+        };
+        let err = engine.apply_batch(ACCOUNT, batch, None).await.unwrap_err();
+        assert!(matches!(err, EngineError::InvalidInput(_)), "{err:?}");
+        let a = engine
+            .get_sealed_note(ACCOUNT, "note_a")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((a.access.as_str(), a.seal_key), ("private", 0));
     }
 
     #[tokio::test]
@@ -447,6 +732,7 @@ mod tests {
 
         let batch = BatchInput {
             doc_checks: vec![],
+            rotation: None,
             notes: vec![
                 NoteChangeInput {
                     meta: Some("bW92ZWQ".into()),
@@ -487,11 +773,11 @@ mod tests {
         create(&engine, "note_b", "Yg").await;
         let batch = BatchInput {
             doc_checks: vec![],
+            rotation: None,
             notes: vec![
                 NoteChangeInput {
                     trashed: Some(true),
-                    access: Some(Access::Shared),
-                    ..change("note_a", 1)
+                    ..shared(change("note_a", 1))
                 },
                 NoteChangeInput {
                     purge: true,
@@ -543,6 +829,7 @@ mod tests {
                 ACCOUNT,
                 BatchInput {
                     doc_checks: vec![],
+                    rotation: None,
                     notes: vec![],
                     docs: vec![rules(0)],
                 },
@@ -551,11 +838,9 @@ mod tests {
             .await
             .unwrap();
         let widen = |checked: i64| BatchInput {
-            notes: vec![NoteChangeInput {
-                access: Some(Access::Shared),
-                ..change("note_a", 1)
-            }],
+            notes: vec![shared(change("note_a", 1))],
             docs: vec![],
+            rotation: None,
             doc_checks: vec![DocCheckInput {
                 name: DocName::AccessRules,
                 expected_version: checked,
@@ -583,11 +868,13 @@ mod tests {
             BatchInput::default(),
             BatchInput {
                 doc_checks: vec![],
+                rotation: None,
                 notes: vec![change("note_a", 1)],
                 docs: vec![],
             },
             BatchInput {
                 doc_checks: vec![],
+                rotation: None,
                 notes: vec![NoteChangeInput {
                     purge: true,
                     trashed: Some(true),
@@ -597,6 +884,7 @@ mod tests {
             },
             BatchInput {
                 doc_checks: vec![],
+                rotation: None,
                 notes: vec![
                     NoteChangeInput {
                         trashed: Some(true),
@@ -611,6 +899,7 @@ mod tests {
             },
             BatchInput {
                 doc_checks: vec![],
+                rotation: None,
                 notes: vec![NoteChangeInput {
                     meta: Some("not base64 <script>".into()),
                     ..change("note_a", 1)

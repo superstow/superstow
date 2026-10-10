@@ -42,6 +42,8 @@ fn proposal_from_row(row: &ProposalRow) -> Proposal {
         summary: row.summary.clone(),
         session_id: row.session_id.clone(),
         base_snapshot_id: row.base_snapshot_id.clone(),
+        seal_key: 0,
+        meta: None,
     }
 }
 
@@ -114,7 +116,20 @@ pub async fn list(
         )
         .await?;
 
-    Ok(Json(items.iter().map(proposal_with_hints).collect()))
+    let seals = state.engine.bridge_proposal_seals(&ctx.account_id).await?;
+    Ok(Json(
+        items
+            .iter()
+            .map(|item| {
+                let mut p = proposal_with_hints(item);
+                if let Some((key, meta)) = seals.get(&p.proposal_id) {
+                    p.seal_key = *key;
+                    p.meta = meta.clone();
+                }
+                p
+            })
+            .collect(),
+    ))
 }
 
 pub async fn accept(

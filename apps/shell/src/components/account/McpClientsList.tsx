@@ -1,56 +1,24 @@
-import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createResource, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { McpPairing } from "@/lib/api/types";
 import { relativeTime } from "@/lib/format/datetime";
-import { ApiErrorResponse, transport } from "@/lib/transport";
+import { transport } from "@/lib/transport";
+import { createArmedAction } from "@/lib/ui/armed-action";
 import { AddPairingModal } from "./AddPairingModal";
 import { describeExpiry, hasExpired } from "./pairing-ttl";
 import { RemintPairingModal } from "./RemintPairingModal";
 
-const CONFIRM_TIMEOUT_MS = 5000;
-
 export function McpClientsList() {
   const [pairings, { refetch }] = createResource(() => transport.pairings.list());
-  const [armedId, setArmedId] = createSignal<string | null>(null);
-  const [pendingId, setPendingId] = createSignal<string | null>(null);
-  const [error, setError] = createSignal<string | null>(null);
   const [addOpen, setAddOpen] = createSignal(false);
   const [remint, setRemint] = createSignal<McpPairing | null>(null);
-  let disarmTimer: ReturnType<typeof setTimeout> | null = null;
-
-  function arm(pairingId: string) {
-    if (disarmTimer) clearTimeout(disarmTimer);
-    setArmedId(pairingId);
-    disarmTimer = setTimeout(() => setArmedId(null), CONFIRM_TIMEOUT_MS);
-  }
-
-  async function commit(pairingId: string) {
-    if (disarmTimer) clearTimeout(disarmTimer);
-    setArmedId(null);
-    setPendingId(pairingId);
-    setError(null);
-    try {
-      await transport.pairings.revoke(pairingId);
-      await refetch();
-    } catch (err) {
-      setError(err instanceof ApiErrorResponse ? err.message : "Couldn't revoke pairing.");
-    } finally {
-      setPendingId(null);
-    }
-  }
-
-  function onRevokeClick(pairing: McpPairing) {
-    if (armedId() === pairing.pairing_id) {
-      void commit(pairing.pairing_id);
-    } else {
-      arm(pairing.pairing_id);
-    }
-  }
-
-  onCleanup(() => {
-    if (disarmTimer) clearTimeout(disarmTimer);
-  });
+  const revoke = createArmedAction(async (pairingId) => {
+    await transport.pairings.revoke(pairingId);
+    await refetch();
+  }, "Couldn't revoke pairing.");
+  const { armedId, pendingId, error } = revoke;
+  const onRevokeClick = (pairing: McpPairing) => revoke.click(pairing.pairing_id);
 
   function activePairings(): ReadonlyArray<McpPairing> {
     return (pairings() ?? []).filter((p) => !p.revoked_at);

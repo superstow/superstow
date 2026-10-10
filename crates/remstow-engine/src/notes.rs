@@ -131,6 +131,14 @@ impl Engine {
         );
 
         let mut tx = self.begin().await?;
+        if input.seal_key.is_some_and(|k| k > 0)
+            && remstow_db::bridges::rotation_owed(&mut *tx, account_id).await?
+        {
+            return Err(EngineError::conflict(
+                "a disconnected bridge still holds the shared key; rotate it first",
+                json!({ "rotation_owed": true }),
+            ));
+        }
         if let Some(version) = input.rules_version {
             let current = remstow_db::sealed::doc_version_is(
                 &mut *tx,
@@ -147,7 +155,7 @@ impl Engine {
             }
         }
         notes::insert(&mut *tx, &note_row).await?;
-        if input.meta.is_some() || input.access.is_some() {
+        if input.meta.is_some() || input.access.is_some() || input.seal_key.is_some() {
             remstow_db::sealed::update_note(
                 &mut *tx,
                 account_id,
@@ -157,6 +165,7 @@ impl Engine {
                     meta: input.meta.as_deref(),
                     access: input.access,
                     trashed: None,
+                    seal_key: input.seal_key,
                 },
                 &now,
             )
@@ -165,6 +174,14 @@ impl Engine {
         snapshots::insert(&mut *tx, &snapshot_row).await?;
         if !op_rows.is_empty() {
             ops::insert_batch(&mut *tx, &op_rows).await?;
+        }
+        if input.access.is_some() || input.seal_key.is_some() {
+            let wrong = crate::sealed::keys_out_of_step(&mut tx, account_id, &[&note_id]).await?;
+            if !wrong.is_empty() {
+                return Err(EngineError::invalid_input(
+                    "the note is sealed under the wrong key for its level",
+                ));
+            }
         }
         tx.commit().await.map_err(DbError::from)?;
 
@@ -217,6 +234,8 @@ impl Engine {
         let head = snapshots::get_latest_for_note(&mut *tx, note_id, account_id)
             .await?
             .ok_or_else(|| EngineError::not_found("note not found"))?;
+        crate::sealed::require_seal_key(&mut tx, account_id, note_id, input.snapshot.seal_key)
+            .await?;
         if head.snapshot_id != input.previous_snapshot_id {
             return Err(EngineError::conflict(
                 "note has been updated since this edit started",

@@ -1,10 +1,10 @@
 import { Show } from "solid-js";
-import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { vaultHasPassphrase } from "@/lib/desktop/vault";
 import { AccountPanel } from "./AccountPanel";
 import { AgentAccessCard } from "./AgentAccessCard";
 import { AppearanceCard } from "./AppearanceCard";
+import { BridgesCard } from "./BridgesCard";
 import { ExportCard } from "./ExportCard";
 import { IdleLockCard } from "./IdleLockCard";
 import { ImportCard } from "./ImportCard";
@@ -21,10 +21,9 @@ import { NotesFolderCard } from "./NotesFolderCard";
  */
 const HAS_A_NOTES_FOLDER = import.meta.env.VITE_DESKTOP === "true";
 
-/** Whether an agent can reach this build. The desktop hosts MCP itself; the
- *  web app's agent path is a user-run bridge that is not built yet. Folded the
- *  same way. */
-const HAS_AGENT_PATH = import.meta.env.VITE_DESKTOP === "true";
+/** How agents reach this build: the desktop hosts MCP itself (pairings); the
+ *  web app through a bridge the user runs. Folded the same way. */
+const AGENTS_BY_PAIRING = import.meta.env.VITE_DESKTOP === "true";
 
 /** A web account always has a passphrase, so it can always be locked. */
 const IS_WEB = import.meta.env.VITE_DESKTOP !== "true";
@@ -40,11 +39,7 @@ export function SettingsPanel() {
       <PageHeader
         eyebrow="Settings"
         title="Settings"
-        description={
-          HAS_AGENT_PATH
-            ? "Appearance, MCP access, and your account."
-            : "Appearance and your account."
-        }
+        description="Appearance, agents, and your account."
       />
 
       <section class="flex flex-col gap-4">
@@ -61,38 +56,15 @@ export function SettingsPanel() {
         </div>
       </section>
 
-      {/* Agent access in its own section: one level per folder or note, from
-          private through shared to trusted. */}
-      {/* On the web there is no agent path yet (it arrives with the user-run
-          bridge), so the section says so instead of offering switches wired
-          to nothing. */}
+      {/* Agents: what they may do (one level per folder or note), and how
+          they connect. */}
       <section class="flex flex-col gap-4">
         <span class="eyebrow-label">Agents</span>
-        {HAS_AGENT_PATH ? (
+        <div class="flex flex-col gap-6">
           <AgentAccessCard />
-        ) : (
-          <Card elevation="flat" data-testid="agents-not-yet">
-            <p class="font-sans text-caption text-fg-tertiary max-w-prose">
-              Agents cannot connect to the web app yet. When they can, you will choose which notes
-              they may read, and what they write will wait for you to accept it. Until then, every
-              note stays private to you.
-            </p>
-          </Card>
-        )}
+          {AGENTS_BY_PAIRING ? <McpClientsList /> : <BridgesCard />}
+        </div>
       </section>
-
-      {/* Desktop only. MCP clients here are pairings the local engine mints.
-          The web app's agent path is a user-run bridge that is not built yet,
-          so there is nothing to show here on the web. Folded out of the web
-          bundle for the same reason the folder card is. */}
-      {HAS_AGENT_PATH ? (
-        <section class="flex flex-col gap-4">
-          <span class="eyebrow-label">MCP</span>
-          <div class="flex flex-col gap-6">
-            <McpClientsList />
-          </div>
-        </section>
-      ) : null}
 
       <section class="flex flex-col gap-4">
         <span class="eyebrow-label">Your notes</span>

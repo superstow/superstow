@@ -47,6 +47,7 @@ fn account_from_row(row: &AccountRow) -> Account {
         paid_through_at: row.paid_through_at.clone(),
         last_login_at: row.last_login_at.clone(),
         created_at: row.created_at.clone(),
+        shared_key_version: None,
     }
 }
 

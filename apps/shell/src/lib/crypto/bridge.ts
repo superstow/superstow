@@ -1,0 +1,66 @@
+/**
+ * The browser's half of connecting a bridge: deriving the shared key,
+ * checking a bridge's code against its public key, and sealing the shared key
+ * to it. The bridge holds the other half (its secret key); the server only
+ * relays.
+ *
+ * Every function wraps the Rust implementation compiled to wasm, so the bytes
+ * match what the bridge and the server tests compute.
+ */
+
+import { bridgeFingerprint, deriveSharedKey, sealToBridge } from "remstow-crypto-wasm";
+
+const textEncoder = new TextEncoder();
+
+/** Shared key version `version` (1 and up), derived from the content key. */
+export function sharedKeyFor(contentKey: Uint8Array, version: number): Uint8Array {
+  return deriveSharedKey(contentKey, version);
+}
+
+/** The `XXXXX-XXXXX` code a bridge shows, computed from its public key. */
+export function fingerprintOf(publicKey: Uint8Array): string {
+  return bridgeFingerprint(publicKey);
+}
+
+/** Seal `plaintext` so only the holder of `publicKey`'s secret can open it. */
+export function sealForBridge(
+  publicKey: Uint8Array,
+  plaintext: Uint8Array,
+  ad: Uint8Array,
+): string {
+  return sealToBridge(publicKey, plaintext, ad);
+}
+
+/**
+ * AD for a bridge's wrapped shared key: the account, the key version as four
+ * big-endian bytes, then 0x0C. Mirrors Rust's `ad_for_bridge_wrap`.
+ */
+export function adForBridgeWrap(accountId: string, version: number): Uint8Array {
+  const id = textEncoder.encode(accountId);
+  const out = new Uint8Array(id.length + 5);
+  out.set(id, 0);
+  new DataView(out.buffer).setUint32(id.length, version, false);
+  out[id.length + 4] = 0x0c;
+  return out;
+}
+
+/** AD for a proposal's sealed metadata: `UTF-8(proposal_id) ‖ 0x0D`. */
+export function adForProposalMeta(proposalId: string): Uint8Array {
+  const id = textEncoder.encode(proposalId);
+  const out = new Uint8Array(id.length + 1);
+  out.set(id, 0);
+  out[id.length] = 0x0d;
+  return out;
+}
+
+/** Decode a base64url public key (no padding) to its 32 bytes, or null. */
+export function decodePublicKey(b64url: string): Uint8Array | null {
+  try {
+    const b64 = b64url.replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+    if (bin.length !== 32) return null;
+    return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}

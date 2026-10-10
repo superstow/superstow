@@ -238,6 +238,9 @@ export function createIpcTransport(): Transport {
     // it eagerly on mount.
     account: { get: (() => call("get_account")) as Transport["account"]["get"] },
     auth: notOnDesktop<Transport["auth"]>("hosted auth"),
+    // The desktop serves agents itself over its pairings; bridges are the
+    // web app's way in.
+    bridges: notOnDesktop<Transport["bridges"]>("bridges"),
 
     // Not wired here: the desktop's passphrase door lives in its local engine,
     // not behind this hosted-account route.

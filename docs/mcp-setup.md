@@ -4,25 +4,68 @@ remstow speaks the Model Context Protocol (MCP), so Claude Code, Cursor or any
 other MCP client can read notes you have shared and propose changes for you to
 review. This page says what works today and what is coming.
 
-## The web app: not yet
+## The web app: remstow-bridge
 
-The web app has no agent connection yet. Its Settings page says so, and the
-controls for sharing notes with agents and reviewing their proposals are hidden
-until there is something on the other end.
+Agents reach the web app through `remstow-bridge`, a small program that runs on
+your own computer. Your agent's MCP client starts it, so there is nothing to
+keep running.
 
-What is coming is `remstow-bridge`, a small program you run yourself, on your
-own machine or your own server:
+### Connect an agent
 
-- You approve the bridge from the web app. It receives a key that opens only
-  the notes you have shared, never the private ones.
-- It serves those notes to your agent over MCP on standard input and output,
-  the way a local MCP server normally runs.
-- Anything the agent writes is sealed by the bridge and uploaded as a
-  proposal. Nothing lands in your notes until you accept it in the web app.
-- The remstow server stores what the bridge uploads but cannot read it. It
-  never holds a model provider's API key and never calls a model.
+1. In the web app, open **Settings**, **Agents**, **Bridges**, and copy the line
+   for your client. For Claude Code it is:
 
-This page will carry the install and configuration steps when the bridge ships.
+   ```sh
+   claude mcp add remstow -- npx -y @remstow/bridge@0.1.0 --server https://your-remstow-address
+   ```
+
+   Cursor and Claude Desktop take the same command as a JSON entry; the page
+   shows it.
+2. The first time the agent uses remstow, the bridge opens your browser on
+   **Approve a bridge** and prints a ten-character code. Check that the code on
+   the page is the one the bridge printed, then approve.
+3. Ask the agent again. It can now read what you shared.
+
+Until the npm package is published, build it from source instead:
+`cargo build --release -p remstow-bridge`, then use
+`target/release/remstow-bridge --server https://your-remstow-address` as the
+command.
+
+### What the bridge can and cannot do
+
+- **It reads only what you share.** Mark a folder or a note **Shared** or
+  **Trusted** (right-click it, **Agent access**). Those notes are sealed under a
+  separate shared key; the bridge holds that key, never the one for your
+  private notes.
+- **What it writes is a proposal** in **To review**, unless it is a note or
+  folder you marked **Trusted**: then an edit lands at once, if nobody changed
+  the note since the agent read it, and stays undoable from history.
+- **It never deletes.**
+- **Disconnecting a bridge rotates the shared key.** Your shared notes move to
+  a new key, wrapped only for the bridges you still have, so the disconnected
+  one cannot read anything written after.
+- **The server cannot read any of it.** It relays sealed keys and sealed notes.
+  The code you compare is computed from the bridge's own key on both sides, so
+  a server that tried to slip in a key of its own would show a different code.
+
+### Tools
+
+| Tool | Does |
+|---|---|
+| `list_notes` | Paths and ids of the notes you shared, optionally under a folder |
+| `read_note` | One note's body and frontmatter, by id or path |
+| `search_notes` | Searches the shared notes, on your machine |
+| `propose_note` | A new note at a path |
+| `propose_edit` | A replacement body for a note, naming the snapshot it read |
+
+### Where it keeps its key
+
+The bridge keeps its private key and token in one file readable only by you:
+`~/.config/remstow-bridge/state.json` on Linux,
+`~/Library/Application Support/remstow-bridge/state.json` on macOS, and
+`%APPDATA%\remstow-bridge\state.json` on Windows (or `$REMSTOW_BRIDGE_HOME`).
+`remstow-bridge status` shows where it points; `remstow-bridge forget` deletes
+it.
 
 ## The desktop app (paused)
 

@@ -23,6 +23,9 @@ export type Account = {
   readonly paid_through_at: string | null; // ISO 8601
   readonly last_login_at: string | null;
   readonly created_at: string;
+  /** The shared key version notes agents may read are sealed under. Present
+   *  on `GET /account` only. */
+  readonly shared_key_version?: number;
 };
 
 export type Session = {
@@ -192,6 +195,9 @@ export type NoteRecord = {
   readonly meta_version: number;
   /** The note's effective agent access level, computed in the browser. */
   readonly access: Access;
+  /** The key that sealed its head and `meta`: 0 the content key, n shared
+   *  key version n. */
+  readonly seal_key: number;
   readonly created_at: string;
   readonly updated_at: string;
   readonly deleted_at: string | null;
@@ -202,6 +208,8 @@ export type NoteSnapshot = {
   readonly note_id: string;
   readonly snapshot_id: string;
   readonly ciphertext: string; // base64 XChaCha20-Poly1305
+  /** The key that sealed it: 0 the content key, n shared key version n. */
+  readonly seal_key?: number;
   readonly nonce: string; // base64
   readonly associated_data: string; // base64; binds note_id + snapshot_id
   readonly op_count: number;
@@ -232,6 +240,8 @@ export type SnapshotWrite = {
   readonly nonce: string;
   readonly associated_data: string;
   readonly op_count: number;
+  /** The key `payload` is sealed under; must be the note's current one. */
+  readonly seal_key?: number;
 };
 
 export type NoteCreateRequest = {
@@ -262,9 +272,17 @@ export type NoteChange = {
   readonly trashed?: boolean;
   /** Delete for good. Cannot be combined with another change. */
   readonly purge?: boolean;
+  /** Re-seal under this key (0 content, n shared vn); `meta` comes with it. */
+  readonly seal_key?: number;
+  /** The head body re-sealed under `seal_key`. */
+  readonly snapshot?: {
+    readonly snapshot_id: string;
+    readonly payload: string;
+    readonly previous_snapshot_id: string;
+  };
 };
 
-export type VaultDocName = "folders" | "access_rules";
+export type VaultDocName = "folders" | "access_rules" | "shared_rules" | "bridges";
 
 /** One of the account's sealed documents. */
 export type VaultDoc = {
@@ -289,6 +307,39 @@ export type BatchRequest = {
     readonly name: VaultDocName;
     readonly expected_version: number;
   }>;
+  /** Move to the next shared key, re-wrapping it for every remaining bridge. */
+  readonly rotation?: {
+    readonly shared_key_version: number;
+    readonly wraps: ReadonlyArray<{
+      readonly pairing_id: string;
+      readonly wrapped_shared_key: string;
+    }>;
+  };
+};
+
+/* ─────────────────────── Bridges ─────────────────────── */
+
+/** A bridge: a program the user runs that serves their shared notes to agents. */
+export type Bridge = {
+  readonly bridge_id: string;
+  readonly label: string;
+  /** Its X25519 public key, base64url. */
+  readonly public_key: string;
+  readonly fingerprint: string;
+  readonly shared_key_version: number;
+  readonly created_at: string;
+  readonly last_used_at: string | null;
+  readonly revoked_at: string | null;
+};
+
+/** A bridge waiting to be approved, found by the code it shows. */
+export type BridgeRequest = {
+  readonly request_id: string;
+  readonly public_key: string;
+  readonly fingerprint: string;
+  readonly label: string;
+  readonly created_at: string;
+  readonly expires_at: string;
 };
 
 export type BatchResponse = {
@@ -384,6 +435,12 @@ export type Proposal = {
   readonly prompt_hint?: string;
   readonly summary?: string;
   readonly session_id?: string;
+  /** The head the agent read, for an edit. */
+  readonly base_snapshot_id?: string;
+  /** 0: sealed under the content key. n: a bridge sealed it under shared key
+   *  version n, with its path, frontmatter and summary in `meta`. */
+  readonly seal_key?: number;
+  readonly meta?: string;
 };
 
 export type ProposalAcceptRequest = {
@@ -404,6 +461,7 @@ export type ProposalAcceptRequest = {
   readonly materialized_snapshot?: {
     readonly snapshot_id: string;
     readonly payload: string;
+    readonly seal_key?: number;
   };
 };
 

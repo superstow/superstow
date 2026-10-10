@@ -83,12 +83,6 @@ import { ShareFolderDialog } from "./ShareFolderDialog";
  *  server, so the disk actions only exist in the desktop build. */
 const HAS_FILES_ON_DISK = IS_DESKTOP;
 
-/** Whether an agent can reach this build at all. The desktop hosts MCP itself;
- *  the web app's agent path is a user-run bridge that does not exist yet, so
- *  the review row, sharing and trust controls would be switches wired to
- *  nothing. Hidden rather than disabled until the bridge lands. */
-const HAS_AGENT_PATH = IS_DESKTOP;
-
 // Stable per-row key for the tree. `buildNoteTree` returns fresh node objects on
 // every refetch, so a reference-keyed `<For>` would recreate every row's DOM (a
 // visible flash on create/delete). Keying by the node's stable identity (folder
@@ -161,7 +155,6 @@ export function Sidebar(props: Props) {
   }
 
   onMount(() => {
-    if (!HAS_AGENT_PATH) return;
     void fetchPending();
     const unsub = realtime.subscribeToEvents((ev) => {
       if (ev.type === "proposal.created" || ev.type === "proposal.resolved") {
@@ -243,7 +236,7 @@ export function Sidebar(props: Props) {
    * exception that cannot be seen is the one a person forgets.
    */
   const rowBadges = (key: string | null, kind: RuleKind): ReadonlyArray<RowBadge> => {
-    if (key === null || !HAS_AGENT_PATH) return [];
+    if (key === null) return [];
     const rules = accessRules();
     const state = accessStateOf(key, rules, kind);
     if (!state.own) return [];
@@ -1037,7 +1030,7 @@ export function Sidebar(props: Props) {
             ]
           : []),
       ];
-      if (HAS_AGENT_PATH) items.push(accessMenuItem(folderPath, "folder", noteCount, anchor));
+      items.push(accessMenuItem(folderPath, "folder", noteCount, anchor));
       items.push({
         label: "Move to trash",
         icon: "i-iconoir-trash",
@@ -1107,7 +1100,7 @@ export function Sidebar(props: Props) {
       // path and an unfiled note has none, so there is nothing to attach one
       // to -- a greyed-out entry would suggest the note is merely ineligible
       // today, when the fix is to file it.
-      ...(HAS_AGENT_PATH && target.currentPath !== null
+      ...(target.currentPath !== null
         ? [accessMenuItem(target.currentPath, "file", 1, anchor)]
         : []),
       {
@@ -1390,17 +1383,14 @@ export function Sidebar(props: Props) {
                 </div>
               }
             >
-              {/* ── "To review" pinned row (desktop only until the web has
-                      an agent path) ── */}
-              {HAS_AGENT_PATH ? (
-                <div class="mx-2 mb-[10px]" data-testid="pending-proposals-row">
-                  <ReviewRow
-                    count={pendingCount()}
-                    active={location.pathname.startsWith("/reviewing")}
-                    onClick={() => navigate("/reviewing")}
-                  />
-                </div>
-              ) : null}
+              {/* ── "To review" pinned row ── */}
+              <div class="mx-2 mb-[10px]" data-testid="pending-proposals-row">
+                <ReviewRow
+                  count={pendingCount()}
+                  active={location.pathname.startsWith("/reviewing")}
+                  onClick={() => navigate("/reviewing")}
+                />
+              </div>
 
               {/* ── Bookmarks: between the review row and the tree, per the
                       actions spec. Absent entirely when there are none, so an

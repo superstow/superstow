@@ -1,10 +1,11 @@
-//! Tiny in-memory fixed-window rate limiter, keyed by IP.
+//! Tiny in-memory fixed-window rate limiter, keyed by IP (or any key).
 //!
 //! Used by `auth/login-params` which exposes a per-account oracle if not
 //! rate-limited. Login-failure tracking is separate (persisted in the
 //! `auth_failures` table, queried per-account).
 
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -14,9 +15,12 @@ use std::time::{Duration, Instant};
 /// unique source IPs.
 const PRUNE_THRESHOLD: usize = 10_000;
 
+/// A limiter keyed by source IP: the common case.
+pub type IpRateLimiter = RateLimiter<IpAddr>;
+
 #[derive(Debug)]
-pub struct IpRateLimiter {
-    inner: Mutex<HashMap<IpAddr, Window>>,
+pub struct RateLimiter<K> {
+    inner: Mutex<HashMap<K, Window>>,
     max_per_window: u32,
     window: Duration,
 }
@@ -27,7 +31,7 @@ struct Window {
     count: u32,
 }
 
-impl IpRateLimiter {
+impl<K: Hash + Eq> RateLimiter<K> {
     pub fn new(max_per_window: u32, window: Duration) -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
@@ -40,7 +44,7 @@ impl IpRateLimiter {
     /// Fixed-window: bursts at the boundary are accepted by design — the
     /// cost of full sliding-window accuracy isn't worth it at the rates we
     /// gate on (20/min).
-    pub fn check(&self, ip: IpAddr) -> bool {
+    pub fn check(&self, key: K) -> bool {
         let now = Instant::now();
         let mut map = self.inner.lock().expect("rate limiter mutex poisoned");
 
@@ -51,7 +55,7 @@ impl IpRateLimiter {
             map.retain(|_, w| now.duration_since(w.started) < self.window);
         }
 
-        let entry = map.entry(ip).or_insert(Window {
+        let entry = map.entry(key).or_insert(Window {
             started: now,
             count: 0,
         });

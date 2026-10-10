@@ -390,6 +390,7 @@ pub async fn create_note(
                 meta: None,
                 access: None,
                 rules_version: None,
+                seal_key: None,
                 initial_snapshot: InitialSnapshotInput {
                     snapshot_id: Some(snapshot_id),
                     // The body as the index last saw it. Not sealed, and not
@@ -463,6 +464,7 @@ pub async fn patch_body(
             note_id,
             NotePatchInput {
                 snapshot: PatchSnapshotInput {
+                    seal_key: None,
                     snapshot_id,
                     // What is on disk now, which after a merge is not
                     // necessarily what the caller sent.

@@ -267,3 +267,20 @@ export function accessChanges(
   }
   return out;
 }
+
+/**
+ * The rules a bridge is shown, so it can tell whether a new note it proposes
+ * lands in a trusted folder: every shared or trusted rule, and the private
+ * exceptions inside them (without those, a private subfolder of a trusted
+ * folder would read as trusted). A private rule elsewhere names a folder
+ * agents have no business knowing exists, so it is left out; with no covering
+ * rule a bridge treats the path as private anyway.
+ */
+export function rulesForBridges(rules: ReadonlyArray<FolderSetting>): ReadonlyArray<FolderSetting> {
+  const open = rules.filter((r) => r.access !== "private");
+  return rules.filter(
+    (r) =>
+      r.access !== "private" ||
+      open.some((o) => o.kind === "folder" && isUnderPath(r.folder_path, o.folder_path)),
+  );
+}

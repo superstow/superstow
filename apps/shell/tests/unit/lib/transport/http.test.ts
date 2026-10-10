@@ -16,8 +16,10 @@ import type { KdfParams, Proposal } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
 import {
   adForProposal,
+  adForProposalMeta,
   deriveKek,
   encryptEnvelope,
+  sharedKeyFor,
   unwrapContentKey,
   WrongPassphraseError,
 } from "@/lib/crypto";
@@ -317,10 +319,10 @@ describe("HttpTransport", () => {
     await expect(transport.pairings.remint("pair_1", null)).rejects.toThrow(/web app/);
     await expect(transport.vaultLocation.root()).rejects.toThrow(/web app/);
     await expect(transport.pairings.revoke("pair_1")).rejects.toThrow(/web app/);
-    // Listing answers "none": the server holds no pairings to list.
-    await expect(transport.pairings.list()).resolves.toEqual([]);
     // None of those reached the network: a refusal is local.
     expect(server.calls).toHaveLength(before);
+    // Listing answers with the bridges, the web app's agents.
+    await expect(transport.pairings.list()).resolves.toEqual([]);
   });
 
   it("accepts a new-note proposal with the reviewer's path and frontmatter", async () => {
@@ -351,7 +353,8 @@ describe("HttpTransport", () => {
 
   it("accepts an edit with a sealed `payload` head snapshot", async () => {
     const key = await contentKeyFromServer();
-    const p = proposal({ target_note_id: "note_target" }, "edited body", key);
+    const target = await transport.notes.createNote({ body: "before" });
+    const p = proposal({ target_note_id: target.note_id }, "edited body", key);
     const item = { proposal: p, body: "edited body" } as unknown as DecryptedProposal;
 
     await transport.proposals.accept(item);
@@ -360,7 +363,47 @@ describe("HttpTransport", () => {
     const materialized = accept?.body?.materialized_snapshot as Record<string, unknown>;
     expect(materialized).not.toHaveProperty("ciphertext");
     expect(typeof materialized.payload).toBe("string");
+    // Sealed under the key the target's head is under, and says so.
+    expect(materialized.seal_key).toBe(0);
     expect(JSON.stringify(accept?.body)).not.toContain("edited body");
     key.fill(0);
+  });
+
+  it("will not open a bridge proposal the server pointed at another note", async () => {
+    const shared = sharedKeyFor(await contentKeyFromServer(), 1);
+    const enc = new TextEncoder();
+    const make = (sealedTarget: string, servedTarget: string) =>
+      ({
+        proposal_id: "prop_t",
+        target_note_id: servedTarget,
+        base_snapshot_id: "snap_1",
+        pairing_id: "pair_b",
+        status: "pending",
+        created_at: "",
+        resolved_at: null,
+        resolution_reason_ciphertext: null,
+        nonce: "",
+        associated_data: "",
+        seal_key: 1,
+        body_ciphertext: encryptEnvelope(
+          enc.encode("agent body"),
+          shared,
+          adForProposal("prop_t", "pair_b"),
+        ),
+        meta: encryptEnvelope(
+          enc.encode(
+            JSON.stringify({ v: 1, path: "work/a", target: sealedTarget, base: "snap_1" }),
+          ),
+          shared,
+          adForProposalMeta("prop_t"),
+        ),
+      }) as unknown as Proposal;
+
+    await expect(transport.proposals.readBody(make("note_a", "note_a"))).resolves.toEqual({
+      body: "agent body",
+    });
+    await expect(transport.proposals.readBody(make("note_a", "note_private"))).resolves.toEqual({
+      decryptError: "ad_mismatch",
+    });
   });
 });

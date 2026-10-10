@@ -1,0 +1,404 @@
+//! The shared side of the vault, opened on this machine.
+//!
+//! The bridge holds one key: the shared key, unwrapped from the sealed copy
+//! the browser made for it. With it, it opens the shared notes' metadata and
+//! bodies, and seals what the agent proposes. Private notes never reach it,
+//! and would not open if they did.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use remstow_crypto::{
+    ad_for_bridge_wrap, ad_for_note_meta, ad_for_proposal, ad_for_proposal_meta, ad_for_snapshot,
+    ad_for_vault_doc, bridge_wrap::open_sealed, bridge_wrap::BridgeKeyPair, decrypt_envelope,
+    encrypt_envelope, new_note_id, new_proposal_id,
+};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use zeroize::Zeroizing;
+
+use crate::api::{ApiError, Client};
+
+/// How long a listing is trusted before it is fetched again. An agent's tool
+/// calls come in bursts; this keeps a burst to one listing without letting a
+/// change made in the browser go unseen for long.
+const LIST_TTL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, thiserror::Error)]
+pub enum VaultError {
+    #[error(transparent)]
+    Api(#[from] ApiError),
+    #[error("the shared key could not be opened; connect this bridge again")]
+    KeyUnopenable,
+    #[error("no shared note matches {0}")]
+    NoSuchNote(String),
+    #[error("{0}")]
+    Invalid(String),
+}
+
+/// A shared note's metadata, opened.
+#[derive(Debug, Clone)]
+pub struct Note {
+    pub note_id: String,
+    pub path: Option<String>,
+    pub frontmatter: Map<String, Value>,
+    pub access: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct MetaRecord {
+    v: u32,
+    path: Option<String>,
+    #[serde(default)]
+    frontmatter: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Rule {
+    folder_path: String,
+    access: String,
+    kind: String,
+}
+
+/// What a note's body and head are, as read.
+pub struct Body {
+    pub snapshot_id: String,
+    pub text: String,
+}
+
+pub struct Vault {
+    client: Client,
+    account_id: String,
+    bridge_id: String,
+    version: u32,
+    key: Zeroizing<[u8; 32]>,
+    notes: Vec<Note>,
+    listed_at: Option<Instant>,
+    bodies: HashMap<String, (String, String)>,
+}
+
+impl Vault {
+    /// Fetch this bridge's session and open its wrapped shared key.
+    pub fn open(client: Client, pair: &BridgeKeyPair) -> Result<Self, VaultError> {
+        let session = client.session()?;
+        let opened = open_sealed(
+            pair,
+            &session.wrapped_shared_key,
+            &ad_for_bridge_wrap(&session.account_id, session.shared_key_version),
+        )
+        .map_err(|_| VaultError::KeyUnopenable)?;
+        let key: [u8; 32] = opened
+            .as_slice()
+            .try_into()
+            .map_err(|_| VaultError::KeyUnopenable)?;
+        Ok(Self {
+            client,
+            account_id: session.account_id,
+            bridge_id: session.bridge_id,
+            version: session.shared_key_version,
+            key: Zeroizing::new(key),
+            notes: Vec::new(),
+            listed_at: None,
+            bodies: HashMap::new(),
+        })
+    }
+
+    /// The account's last four characters, to say which one this bridge
+    /// serves (an account number is a credential half; never print it whole).
+    pub fn account_hint(&self) -> String {
+        let tail: String = self.account_id.chars().rev().take(4).collect();
+        format!("…{}", tail.chars().rev().collect::<String>())
+    }
+
+    /// The shared notes, refreshed when the last listing is older than a few
+    /// seconds. A note sealed under a key this bridge does not hold (mid
+    /// rotation) is left out rather than shown half-read.
+    pub fn notes(&mut self) -> Result<&[Note], VaultError> {
+        let stale = self.listed_at.is_none_or(|t| t.elapsed() > LIST_TTL);
+        if stale {
+            let rows = self.client.notes()?;
+            let mut notes = Vec::with_capacity(rows.len());
+            for row in rows {
+                if row.seal_key != self.version {
+                    continue;
+                }
+                let Some(meta) = row.meta.as_deref() else {
+                    continue;
+                };
+                let Ok(plain) = decrypt_envelope(meta, &self.key, &ad_for_note_meta(&row.note_id))
+                else {
+                    continue;
+                };
+                let Ok(record) = serde_json::from_slice::<MetaRecord>(&plain) else {
+                    continue;
+                };
+                if record.v != 1 {
+                    continue;
+                }
+                notes.push(Note {
+                    note_id: row.note_id,
+                    path: record.path,
+                    frontmatter: record.frontmatter,
+                    access: row.access,
+                });
+            }
+            notes.sort_by(|a, b| a.path.cmp(&b.path));
+            self.notes = notes;
+            self.listed_at = Some(Instant::now());
+        }
+        Ok(&self.notes)
+    }
+
+    /// Find a note by id or by exact path.
+    pub fn find(&mut self, id_or_path: &str) -> Result<Note, VaultError> {
+        let wanted = id_or_path.trim();
+        self.notes()?
+            .iter()
+            .find(|n| n.note_id == wanted || n.path.as_deref() == Some(wanted))
+            .cloned()
+            .ok_or_else(|| VaultError::NoSuchNote(wanted.to_string()))
+    }
+
+    /// A note's current body, from cache when its head has not moved.
+    pub fn body(&mut self, note_id: &str) -> Result<Body, VaultError> {
+        let snap = match self.client.snapshot(note_id) {
+            Ok(s) => s,
+            Err(ApiError::NotFound) => return Err(VaultError::NoSuchNote(note_id.to_string())),
+            Err(e) => return Err(e.into()),
+        };
+        if let Some((id, text)) = self.bodies.get(note_id) {
+            if *id == snap.snapshot_id {
+                return Ok(Body {
+                    snapshot_id: id.clone(),
+                    text: text.clone(),
+                });
+            }
+        }
+        if snap.seal_key != self.version {
+            return Err(VaultError::KeyUnopenable);
+        }
+        let plain = decrypt_envelope(
+            &snap.ciphertext,
+            &self.key,
+            &ad_for_snapshot(note_id, &snap.snapshot_id),
+        )
+        .map_err(|_| VaultError::KeyUnopenable)?;
+        let text = String::from_utf8_lossy(&plain).into_owned();
+        self.bodies.insert(
+            note_id.to_string(),
+            (snap.snapshot_id.clone(), text.clone()),
+        );
+        Ok(Body {
+            snapshot_id: snap.snapshot_id,
+            text,
+        })
+    }
+
+    /// The level the browser's rules give `path`, from the sealed copy of the
+    /// rules on shared folders. With no covering rule, private.
+    pub fn level_at(&self, path: &str) -> Result<String, VaultError> {
+        let Some(doc) = self.client.shared_rules()? else {
+            return Ok("private".into());
+        };
+        let plain = decrypt_envelope(&doc.payload, &self.key, &ad_for_vault_doc("shared_rules"))
+            .map_err(|_| VaultError::KeyUnopenable)?;
+        let parsed: Value = serde_json::from_slice(&plain).unwrap_or(Value::Null);
+        let rules: Vec<Rule> = serde_json::from_value(parsed["rules"].clone()).unwrap_or_default();
+        Ok(resolve(path, &rules))
+    }
+
+    /// Propose a new note. Lands at once (as a trusted note) when the rules put
+    /// its path in a trusted folder; otherwise it waits for review.
+    pub fn propose_note(
+        &mut self,
+        path: &str,
+        body: &str,
+        frontmatter: Map<String, Value>,
+        summary: Option<&str>,
+        provenance: &Provenance,
+    ) -> Result<Value, VaultError> {
+        check_path(path)?;
+        let proposal_id = new_proposal_id();
+        let mut request = self.proposal(
+            &proposal_id,
+            None,
+            None,
+            body,
+            path,
+            &frontmatter,
+            summary,
+            provenance,
+        )?;
+        if self.level_at(path)? == "trusted" {
+            let note_id = new_note_id();
+            let snapshot_id = uuid::Uuid::new_v4().to_string();
+            request["apply"] = json!({
+                "snapshot_id": snapshot_id,
+                "payload": self.seal(body.as_bytes(), &ad_for_snapshot(&note_id, &snapshot_id))?,
+                "note_id": note_id,
+                "note_meta": self.seal(
+                    &serde_json::to_vec(&json!({
+                        "v": 1, "path": path, "frontmatter": frontmatter, "structure": null
+                    }))
+                    .expect("serialises"),
+                    &ad_for_note_meta(&note_id),
+                )?,
+            });
+        }
+        self.listed_at = None;
+        Ok(self.client.propose(&request)?)
+    }
+
+    /// Propose a replacement body for a shared note, naming the head the agent
+    /// read. Lands at once on a trusted note if that head is still current.
+    pub fn propose_edit(
+        &mut self,
+        note: &Note,
+        base_snapshot_id: &str,
+        body: &str,
+        summary: Option<&str>,
+        provenance: &Provenance,
+    ) -> Result<Value, VaultError> {
+        let proposal_id = new_proposal_id();
+        let path = note.path.clone().unwrap_or_default();
+        let mut request = self.proposal(
+            &proposal_id,
+            Some(&note.note_id),
+            Some(base_snapshot_id),
+            body,
+            &path,
+            &note.frontmatter,
+            summary,
+            provenance,
+        )?;
+        if note.access == "trusted" {
+            let snapshot_id = uuid::Uuid::new_v4().to_string();
+            request["apply"] = json!({
+                "snapshot_id": snapshot_id,
+                "payload": self.seal(body.as_bytes(), &ad_for_snapshot(&note.note_id, &snapshot_id))?,
+            });
+        }
+        self.bodies.remove(&note.note_id);
+        Ok(self.client.propose(&request)?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn proposal(
+        &self,
+        proposal_id: &str,
+        target: Option<&str>,
+        base: Option<&str>,
+        body: &str,
+        path: &str,
+        frontmatter: &Map<String, Value>,
+        summary: Option<&str>,
+        provenance: &Provenance,
+    ) -> Result<Value, VaultError> {
+        // The target and base travel readable for the server's checks, and
+        // sealed here too: the browser accepts only if the two agree, so the
+        // server cannot point this body at another note.
+        let meta = json!({
+            "v": 1, "path": path, "frontmatter": frontmatter, "summary": summary,
+            "target": target, "base": base,
+        });
+        Ok(json!({
+            "proposal_id": proposal_id,
+            "target_note_id": target,
+            "base_snapshot_id": base,
+            "body": self.seal(body.as_bytes(), &ad_for_proposal(proposal_id, &self.bridge_id))?,
+            "meta": self.seal(
+                &serde_json::to_vec(&meta).expect("serialises"),
+                &ad_for_proposal_meta(proposal_id),
+            )?,
+            "seal_key": self.version,
+            "model": provenance.model,
+            "session_id": provenance.session_id,
+        }))
+    }
+
+    fn seal(&self, plaintext: &[u8], ad: &[u8]) -> Result<String, VaultError> {
+        encrypt_envelope(plaintext, &self.key, ad)
+            .map_err(|e| VaultError::Invalid(format!("could not seal: {e}")))
+    }
+}
+
+/// Who is writing, as the agent reports it. Recorded with the proposal.
+#[derive(Debug, Clone, Default)]
+pub struct Provenance {
+    pub model: Option<String>,
+    pub session_id: Option<String>,
+}
+
+/// The nearest covering rule's level, as the browser resolves it: a folder
+/// rule covers its subtree, a note rule only its own path.
+fn resolve(path: &str, rules: &[Rule]) -> String {
+    rules
+        .iter()
+        .filter(|r| {
+            if r.kind == "file" {
+                r.folder_path == path
+            } else {
+                path == r.folder_path || path.starts_with(&format!("{}/", r.folder_path))
+            }
+        })
+        .max_by_key(|r| r.folder_path.len())
+        .map_or_else(|| "private".to_string(), |r| r.access.clone())
+}
+
+/// The path rules the server used to enforce and the browser now does.
+pub fn check_path(path: &str) -> Result<(), VaultError> {
+    let bad = |why: &str| Err(VaultError::Invalid(format!("path {why}")));
+    if path.is_empty() || path.len() > 512 {
+        return bad("must be 1 to 512 characters");
+    }
+    if path.starts_with('/') || path.ends_with('/') {
+        return bad("must not start or end with /");
+    }
+    if path.trim() != path || path.chars().any(char::is_control) {
+        return bad("must not have surrounding spaces or control characters");
+    }
+    if path
+        .split('/')
+        .any(|s| s.is_empty() || s == "." || s == "..")
+    {
+        return bad("must not have empty, . or .. segments");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(path: &str, access: &str, kind: &str) -> Rule {
+        Rule {
+            folder_path: path.into(),
+            access: access.into(),
+            kind: kind.into(),
+        }
+    }
+
+    #[test]
+    fn the_nearest_rule_decides_and_nothing_means_private() {
+        let rules = [
+            rule("capture", "trusted", "folder"),
+            rule("capture/journal", "private", "folder"),
+            rule("capture/journal/ok", "trusted", "file"),
+        ];
+        assert_eq!(resolve("capture/idea", &rules), "trusted");
+        assert_eq!(resolve("capture/journal/day", &rules), "private");
+        assert_eq!(resolve("capture/journal/ok", &rules), "trusted");
+        assert_eq!(resolve("captured/x", &rules), "private");
+        assert_eq!(resolve("elsewhere", &rules), "private");
+    }
+
+    #[test]
+    fn paths_follow_the_browser_rules() {
+        for ok in ["a", "a/b c", "notes/2026-10-10"] {
+            assert!(check_path(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "/a", "a/", "a//b", "../x", "a/./b", " a", "a\u{7}"] {
+            assert!(check_path(bad).is_err(), "{bad:?}");
+        }
+    }
+}

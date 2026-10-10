@@ -30,12 +30,26 @@ import type {
   VaultDocName,
   VaultDocWrite,
 } from "@/lib/api/types";
-import { adForNoteMeta, adForVaultDoc, decryptEnvelope, encryptEnvelope } from "@/lib/crypto";
-import { accessChanges, PlanError, pruneExpiredFolders } from "@/lib/folders/plan";
+import {
+  adForBridgeWrap,
+  adForNoteMeta,
+  adForSnapshot,
+  adForVaultDoc,
+  decodePublicKey,
+  decryptEnvelope,
+  encryptEnvelope,
+  sealForBridge,
+  sharedKeyFor,
+} from "@/lib/crypto";
+import { accessChanges, PlanError, pruneExpiredFolders, rulesForBridges } from "@/lib/folders/plan";
 import { resolveAccess, rulesFrom } from "@/lib/folders/sharing";
 import {
+  type BridgesDoc,
+  decodeBridges,
   decodeFolders,
   decodeRules,
+  EMPTY_BRIDGES,
+  encodeBridges,
   encodeFolders,
   encodeRules,
   VaultDocError,
@@ -48,6 +62,7 @@ import {
   MetaError,
   type NoteMeta,
 } from "@/lib/notes/sealed-meta";
+import { eachLimited } from "@/lib/notes/search";
 
 type ApiClient = ReturnType<typeof createApiClient>;
 
@@ -77,6 +92,11 @@ export type Mutation = {
   readonly notes?: ReadonlyArray<NoteEdit>;
   readonly folders?: ReadonlyArray<Folder>;
   readonly rules?: ReadonlyArray<FolderSetting>;
+  /** Move to the next shared key, re-wrapped for these bridges (every one
+   *  that remains). Every shared note is re-sealed in the same batch. */
+  readonly rotation?: { readonly bridges: ReadonlyArray<RemainingBridge> };
+  /** Rewrite the pinned bridge keys (the sealed `bridges` document). */
+  readonly bridges?: BridgesDoc;
 };
 
 /** How many times a refused batch is re-planned before giving up. Each retry
@@ -100,35 +120,77 @@ export function asApiError(err: unknown): unknown {
 }
 
 const isStale = (err: unknown) => err instanceof ApiErrorResponse && err.status === 409;
+const rotationOwed = (err: unknown) =>
+  err instanceof ApiErrorResponse && err.details?.rotation_owed === true;
+
+/** How many note bodies a re-seal fetches at once. */
+const RESEAL_CONCURRENCY = 6;
 
 export interface SealedVaultDeps {
   readonly api: ApiClient;
   /** The content key; throws when locked. Never stored here. */
   readonly getKey: () => Uint8Array;
+  /** The account the key belongs to: a bridge's wrap is bound to it. */
+  readonly getAccountId?: () => string | null;
   readonly now?: () => Date;
 }
 
-export function createSealedVault({ api, getKey, now = () => new Date() }: SealedVaultDeps) {
+/** What a rotation needs about each bridge that remains. */
+export type RemainingBridge = { readonly bridge_id: string; readonly public_key: string };
+
+export function createSealedVault({
+  api,
+  getKey,
+  getAccountId = () => null,
+  now = () => new Date(),
+}: SealedVaultDeps) {
   let notes = new Map<string, OpenNote>();
   let notesLoaded = false;
   type Doc<T> = { version: number; value: T };
   let folders: Doc<ReadonlyArray<Folder>> = { version: 0, value: [] };
   let rules: Doc<ReadonlyArray<FolderSetting>> = { version: 0, value: [] };
+  let sharedRulesVersion = 0;
+  let bridgesDoc: Doc<BridgesDoc> = { version: 0, value: EMPTY_BRIDGES };
   let docsLoaded = false;
+  // The shared key version shared notes are sealed under now. Read with the
+  // documents; bumped by a rotation.
+  let sharedVersion = 1;
+  // Derived shared keys, by version. Derivation is cheap, but a list opens
+  // every shared note, so they are kept until lock.
+  const sharedKeys = new Map<number, Uint8Array>();
+
+  /* ─────────────────────────── keys ─────────────────────────── */
+
+  /** The key a record names: 0 the content key, n shared key version n. */
+  function keyFor(sealKey: number): Uint8Array {
+    const content = getKey();
+    if (sealKey === 0) return content;
+    let key = sharedKeys.get(sealKey);
+    if (!key) {
+      key = sharedKeyFor(content, sealKey);
+      sharedKeys.set(sealKey, key);
+    }
+    return key;
+  }
+
+  /** The key a note at `level` must be sealed under, at shared version `v`. */
+  const sealFor = (level: Access, v: number) => (level === "private" ? 0 : v);
 
   /* ─────────────────────────── sealing ─────────────────────────── */
 
-  function sealMeta(noteId: string, meta: NoteMeta): string {
-    return encryptEnvelope(encodeMeta(meta), getKey(), adForNoteMeta(noteId));
+  function sealMeta(noteId: string, meta: NoteMeta, sealKey: number): string {
+    return encryptEnvelope(encodeMeta(meta), keyFor(sealKey), adForNoteMeta(noteId));
   }
 
   function openMeta(record: NoteRecord): NoteMeta {
     if (record.meta === null) return EMPTY_META;
-    return decodeMeta(decryptEnvelope(record.meta, getKey(), adForNoteMeta(record.note_id)));
+    return decodeMeta(
+      decryptEnvelope(record.meta, keyFor(record.seal_key ?? 0), adForNoteMeta(record.note_id)),
+    );
   }
 
-  function sealDoc(name: VaultDocName, bytes: Uint8Array): string {
-    return encryptEnvelope(bytes, getKey(), adForVaultDoc(name));
+  function sealDoc(name: VaultDocName, bytes: Uint8Array, sealKey = 0): string {
+    return encryptEnvelope(bytes, keyFor(sealKey), adForVaultDoc(name));
   }
 
   function openDoc(name: VaultDocName, payload: string): Uint8Array {
@@ -165,9 +227,11 @@ export function createSealedVault({ api, getKey, now = () => new Date() }: Seale
   }
 
   async function refreshDocs(): Promise<void> {
-    const docs = await api.vaultDocs.list();
+    const [docs, account] = await Promise.all([api.vaultDocs.list(), api.account.get()]);
     let nextFolders: Doc<ReadonlyArray<Folder>> = { version: 0, value: [] };
     let nextRules: Doc<ReadonlyArray<FolderSetting>> = { version: 0, value: [] };
+    let nextShared = 0;
+    let nextBridges: Doc<BridgesDoc> = { version: 0, value: EMPTY_BRIDGES };
     for (const doc of docs) {
       if (doc.name === "folders") {
         nextFolders = {
@@ -179,10 +243,29 @@ export function createSealedVault({ api, getKey, now = () => new Date() }: Seale
           version: doc.version,
           value: decodeRules(openDoc("access_rules", doc.payload)),
         };
+      } else if (doc.name === "shared_rules") {
+        nextShared = doc.version;
+      } else if (doc.name === "bridges") {
+        nextBridges = {
+          version: doc.version,
+          value: decodeBridges(openDoc("bridges", doc.payload)),
+        };
       }
     }
+    const reported = account.shared_key_version ?? 1;
+    // The server says which shared key is current; this account's own sealed
+    // record says the highest it has used. Lower means a rollback: sealing
+    // under it would hand new notes to a bridge that was revoked.
+    if (reported < nextBridges.value.sharedKeyVersion) {
+      throw new VaultDocError(
+        "The server reported an older shared key than this account has used. Nothing was changed.",
+      );
+    }
+    bridgesDoc = nextBridges;
     folders = nextFolders;
     rules = nextRules;
+    sharedRulesVersion = nextShared;
+    sharedVersion = reported;
     docsLoaded = true;
   }
 
@@ -213,12 +296,49 @@ export function createSealedVault({ api, getKey, now = () => new Date() }: Seale
   /* ─────────────────────────── writing ─────────────────────────── */
 
   /**
-   * Send one mutation as one batch. Adds the access level of every note whose
-   * level the change moves (a path change, a rule change), so the level the
-   * server enforces never lags the rules that decide it.
+   * A note's head body, re-sealed under `sealKey` against the head it was read
+   * from, or none for a placeholder with no body yet.
+   */
+  async function resealHead(
+    noteId: string,
+    sealKey: number,
+  ): Promise<NoteChange["snapshot"] | null> {
+    const snap = await api.notes.get(noteId);
+    if (snap.note_id !== noteId) return null;
+    if (snap.ciphertext === "") return undefined;
+    let body: Uint8Array;
+    try {
+      body = decryptEnvelope(
+        snap.ciphertext,
+        keyFor(snap.seal_key ?? 0),
+        adForSnapshot(noteId, snap.snapshot_id),
+      );
+    } catch {
+      // A body this tab cannot open cannot be moved to another key.
+      return null;
+    }
+    const snapshot_id = crypto.randomUUID();
+    return {
+      snapshot_id,
+      payload: encryptEnvelope(body, keyFor(sealKey), adForSnapshot(noteId, snapshot_id)),
+      previous_snapshot_id: snap.snapshot_id,
+    };
+  }
+
+  /**
+   * Send one mutation as one batch. It carries, besides the mutation itself:
+   *
+   * - the access level of every note whose level the change moves (a path
+   *   change, a rule change), so the level the server enforces never lags the
+   *   rules that decide it;
+   * - a re-seal of every live note whose key no longer fits its level: a note
+   *   becoming shared moves to the shared key so a bridge can open it, and one
+   *   becoming private moves back to the content key so none can;
+   * - the rules bridges see, re-sealed, whenever the rules or the key change.
    */
   async function commit(m: Mutation): Promise<BatchResponse | null> {
     const nextRules = m.rules ?? rules.value;
+    const targetVersion = m.rotation ? sharedVersion + 1 : sharedVersion;
     const edits = new Map((m.notes ?? []).map((e) => [e.noteId, e]));
 
     // Where each note will be once this lands, for the access recompute.
@@ -230,10 +350,47 @@ export function createSealedVault({ api, getKey, now = () => new Date() }: Seale
         deleted_at: record.deleted_at,
         access: record.access,
       }));
-    const levels = accessChanges(projected, nextRules);
+    const levels = new Map(accessChanges(projected, nextRules));
+
+    // Live notes (after this change) whose key does not fit their level, with
+    // their heads re-sealed. A head that will not open keeps its note where it
+    // is, at its current level: failing to share it is safe, sharing a note
+    // under the wrong key is not possible, and one broken note must not block
+    // every other change.
+    const reseal = new Map<string, number>();
+    const resealed = new Map<string, NoteChange["snapshot"]>();
+    for (const { record } of notes.values()) {
+      const edit = edits.get(record.note_id);
+      if (edit?.purge) continue;
+      const live = edit?.trashed === undefined ? record.deleted_at === null : !edit.trashed;
+      if (!live) continue;
+      const want = sealFor(levels.get(record.note_id) ?? record.access, targetVersion);
+      if ((record.seal_key ?? 0) !== want) reseal.set(record.note_id, want);
+    }
+    await eachLimited([...reseal], RESEAL_CONCURRENCY, async ([id, want]) => {
+      const snap = await resealHead(id, want);
+      if (snap !== null) {
+        resealed.set(id, snap);
+        return;
+      }
+      // Failing to share a note is safe; failing to un-share one is not: it
+      // would stay readable to bridges while showing as private. Say so.
+      // A rotation must move every shared note, or the old key keeps working.
+      if (want === 0 || m.rotation) {
+        const path = notes.get(id)?.meta.path ?? id;
+        throw new PlanError(
+          "invalid",
+          want === 0
+            ? `"${path}" could not be opened to take it back from agents. Nothing was changed.`
+            : `"${path}" could not be opened to move it to the new key. Delete it or try again.`,
+        );
+      }
+      reseal.delete(id);
+      levels.delete(id);
+    });
 
     const changes: NoteChange[] = [];
-    for (const id of new Set([...edits.keys(), ...levels.keys()])) {
+    for (const id of new Set([...edits.keys(), ...levels.keys(), ...reseal.keys()])) {
       const current = notes.get(id);
       if (!current) throw new PlanError("not_found", "note not found");
       const edit = edits.get(id);
@@ -242,12 +399,16 @@ export function createSealedVault({ api, getKey, now = () => new Date() }: Seale
         changes.push({ note_id: id, expected_version, purge: true });
         continue;
       }
+      const newKey = reseal.get(id);
+      const sealKey = newKey ?? current.record.seal_key ?? 0;
+      const meta = edit?.meta ?? (newKey !== undefined ? current.meta : undefined);
       changes.push({
         note_id: id,
         expected_version,
-        ...(edit?.meta ? { meta: sealMeta(id, edit.meta) } : {}),
+        ...(meta ? { meta: sealMeta(id, meta, sealKey) } : {}),
         ...(levels.has(id) ? { access: levels.get(id) } : {}),
         ...(edit?.trashed !== undefined ? { trashed: edit.trashed } : {}),
+        ...(newKey !== undefined ? { seal_key: newKey, snapshot: resealed.get(id) } : {}),
       });
     }
 
@@ -267,7 +428,30 @@ export function createSealedVault({ api, getKey, now = () => new Date() }: Seale
         expected_version: rules.version,
       });
     }
-    if (changes.length === 0 && docs.length === 0) return null;
+    const nextBridges = m.rotation
+      ? {
+          sharedKeyVersion: targetVersion,
+          keys: m.rotation.bridges.map((b) => b.public_key),
+        }
+      : m.bridges;
+    if (nextBridges) {
+      docs.push({
+        name: "bridges",
+        payload: sealDoc("bridges", encodeBridges(nextBridges)),
+        expected_version: bridgesDoc.version,
+      });
+    }
+    if (m.rules || m.rotation) {
+      // Under the shared key, so a bridge can tell where a new note may land
+      // without review. Only the rules on shared and trusted folders, and the
+      // exceptions inside them: no private folder outside them is named.
+      docs.push({
+        name: "shared_rules",
+        payload: sealDoc("shared_rules", encodeRules(rulesForBridges(nextRules)), targetVersion),
+        expected_version: sharedRulesVersion,
+      });
+    }
+    if (changes.length === 0 && docs.length === 0 && !m.rotation) return null;
 
     // Levels were computed from the rules as this tab last read them. Unless
     // this batch rewrites the rules itself, it names their version, so a tab
@@ -276,9 +460,44 @@ export function createSealedVault({ api, getKey, now = () => new Date() }: Seale
       levels.size > 0 && !m.rules
         ? [{ name: "access_rules" as const, expected_version: rules.version }]
         : [];
-    const res = await api.notes.batch({ notes: changes, docs, doc_checks });
-    applyLocally(m, levels, res);
+    const rotation = m.rotation ? sealRotation(m.rotation.bridges, targetVersion) : undefined;
+    const res = await api.notes.batch({
+      notes: changes,
+      docs,
+      doc_checks,
+      ...(rotation ? { rotation } : {}),
+    });
+    applyLocally(m, levels, reseal, res);
+    if (m.rotation) sharedVersion = targetVersion;
     return res;
+  }
+
+  /** The next shared key, sealed to each bridge that remains. */
+  function sealRotation(bridges: ReadonlyArray<RemainingBridge>, version: number) {
+    const accountId = getAccountId();
+    if (!accountId) throw new PlanError("invalid", "the vault is locked");
+    // Only to keys this account approved. The list comes from the server; a
+    // key it added is refused here, so the new shared key never reaches it.
+    const pinned = new Set(bridgesDoc.value.keys);
+    const unknown = bridges.find((b) => !pinned.has(b.public_key));
+    if (unknown) {
+      throw new PlanError(
+        "invalid",
+        `The server listed a bridge you did not approve (${unknown.bridge_id}). The shared key was not given to it.`,
+      );
+    }
+    const next = keyFor(version);
+    return {
+      shared_key_version: version,
+      wraps: bridges.map((b) => {
+        const pk = decodePublicKey(b.public_key);
+        if (!pk) throw new PlanError("invalid", `bridge ${b.bridge_id} has a malformed key`);
+        return {
+          pairing_id: b.bridge_id,
+          wrapped_shared_key: sealForBridge(pk, next, adForBridgeWrap(accountId, version)),
+        };
+      }),
+    };
   }
 
   /** Bring the cache up to what just landed, so the next plan starts from it
@@ -287,6 +506,7 @@ export function createSealedVault({ api, getKey, now = () => new Date() }: Seale
   function applyLocally(
     m: Mutation,
     levels: ReadonlyMap<string, Access>,
+    reseal: ReadonlyMap<string, number>,
     res: BatchResponse,
   ): void {
     const stamp = now().toISOString();
@@ -311,9 +531,10 @@ export function createSealedVault({ api, getKey, now = () => new Date() }: Seale
           ...current.record,
           meta_version,
           access: levels.get(note_id) ?? current.record.access,
+          seal_key: reseal.get(note_id) ?? current.record.seal_key,
           deleted_at,
           // The server moves `updated_at` only when the metadata changes.
-          updated_at: edit?.meta ? stamp : current.record.updated_at,
+          updated_at: edit?.meta || reseal.has(note_id) ? stamp : current.record.updated_at,
         },
         meta: edit?.meta ?? current.meta,
       });
@@ -324,6 +545,16 @@ export function createSealedVault({ api, getKey, now = () => new Date() }: Seale
         folders = { version, value: pruneExpiredFolders(m.folders, now()) };
       }
       if (name === "access_rules" && m.rules) rules = { version, value: m.rules };
+      if (name === "shared_rules") sharedRulesVersion = version;
+      if (name === "bridges") {
+        const value = m.rotation
+          ? {
+              sharedKeyVersion: sharedVersion + 1,
+              keys: m.rotation.bridges.map((b) => b.public_key),
+            }
+          : (m.bridges ?? bridgesDoc.value);
+        bridgesDoc = { version, value };
+      }
     }
   }
 
@@ -346,12 +577,24 @@ export function createSealedVault({ api, getKey, now = () => new Date() }: Seale
           return;
         } catch (err) {
           if (!isStale(err) || attempt >= MAX_ATTEMPTS) throw err;
+          // A disconnected bridge still holds the current key: rotate first,
+          // then plan again.
+          if (rotationOwed(err)) await rotateNow();
           await ensureLoaded(true);
         }
       }
     } catch (err) {
       throw asApiError(err);
     }
+  }
+
+  /** Rotate to the next shared key for the bridges that remain. */
+  async function rotateNow(): Promise<void> {
+    const remaining = (await api.bridges.list())
+      .filter((b) => b.revoked_at === null)
+      .map((b) => ({ bridge_id: b.bridge_id, public_key: b.public_key }));
+    await ensureLoaded(true);
+    await commit({ rotation: { bridges: remaining } });
   }
 
   /** Re-send any note whose stored level disagrees with the rules. A note
@@ -367,7 +610,14 @@ export function createSealedVault({ api, getKey, now = () => new Date() }: Seale
       deleted_at: record.deleted_at,
       access: record.access,
     }));
-    if (accessChanges(projected, rules.value).size === 0) return;
+    const levels = accessChanges(projected, rules.value);
+    const keysOff = [...notes.values()].some(
+      ({ record }) =>
+        record.deleted_at === null &&
+        (record.seal_key ?? 0) !==
+          sealFor(levels.get(record.note_id) ?? record.access, sharedVersion),
+    );
+    if (levels.size === 0 && !keysOff) return;
     await mutate(() => ({}));
   }
 
@@ -410,18 +660,91 @@ export function createSealedVault({ api, getKey, now = () => new Date() }: Seale
     async sealNew(
       noteId: string,
       meta: NoteMeta,
-    ): Promise<{ meta: string; access: Access; rules_version: number }> {
+    ): Promise<{ meta: string; access: Access; rules_version: number; seal_key: number }> {
       try {
         checkMeta(meta);
         await refreshDocs();
+        const access = resolveAccess(meta.path, rulesFrom(rules.value));
+        const seal_key = sealFor(access, sharedVersion);
         return {
-          meta: sealMeta(noteId, meta),
-          access: resolveAccess(meta.path, rulesFrom(rules.value)),
+          meta: sealMeta(noteId, meta, seal_key),
+          access,
           rules_version: rules.version,
+          seal_key,
         };
       } catch (err) {
         throw asApiError(err);
       }
+    },
+
+    /** The key a note's body must be sealed under now (0 when unknown). */
+    sealKeyOf(noteId: string): number {
+      return notes.get(noteId)?.record.seal_key ?? 0;
+    },
+
+    /** Seal a note body under `sealKey`, bound to the note and a new snapshot. */
+    sealBody(noteId: string, body: string, sealKey: number) {
+      const snapshotId = crypto.randomUUID();
+      const ciphertext = encryptEnvelope(
+        new TextEncoder().encode(body),
+        keyFor(sealKey),
+        adForSnapshot(noteId, snapshotId),
+      );
+      return { snapshotId, ciphertext };
+    },
+
+    /** Open a snapshot with the key it names. */
+    openBody(noteId: string, snapshotId: string, ciphertext: string, sealKey: number): Uint8Array {
+      return decryptEnvelope(ciphertext, keyFor(sealKey), adForSnapshot(noteId, snapshotId));
+    },
+
+    /** Open something a bridge sealed under shared key version `sealKey`. */
+    openShared(ciphertext: string, ad: Uint8Array, sealKey: number): Uint8Array {
+      return decryptEnvelope(ciphertext, keyFor(sealKey), ad);
+    },
+
+    /** The current shared key version, read with the documents. */
+    async sharedKeyVersion(): Promise<number> {
+      await ensureLoaded(false);
+      return sharedVersion;
+    },
+
+    /** The current shared key, sealed to a bridge being approved. */
+    async wrapForBridge(publicKey: Uint8Array): Promise<{ wrapped: string; version: number }> {
+      await refreshDocs();
+      const accountId = getAccountId();
+      if (!accountId) throw new PlanError("invalid", "the vault is locked");
+      return {
+        wrapped: sealForBridge(
+          publicKey,
+          keyFor(sharedVersion),
+          adForBridgeWrap(accountId, sharedVersion),
+        ),
+        version: sharedVersion,
+      };
+    },
+
+    /**
+     * After revoking a bridge: move every shared note to the next shared key
+     * and re-wrap it for the bridges that remain, in one batch. What the
+     * revoked bridge holds opens nothing written after.
+     */
+    async rotate(remaining: ReadonlyArray<RemainingBridge>): Promise<void> {
+      await mutate(() => ({ rotation: { bridges: remaining } }), { fresh: true });
+    },
+
+    /** Record a bridge's public key as approved, before the shared key is
+     *  sealed to it: only pinned keys are ever wrapped for at rotation. */
+    async pinBridgeKey(publicKey: string): Promise<void> {
+      await mutate(
+        () => ({
+          bridges: {
+            sharedKeyVersion: Math.max(sharedVersion, bridgesDoc.value.sharedKeyVersion),
+            keys: [...bridgesDoc.value.keys, publicKey],
+          },
+        }),
+        { fresh: true },
+      );
     },
 
     /** A just-created note, so the next plan can see it before a re-list. */
@@ -473,6 +796,11 @@ export function createSealedVault({ api, getKey, now = () => new Date() }: Seale
 
     /** Forget everything opened. Called on lock. */
     clear(): void {
+      for (const key of sharedKeys.values()) key.fill(0);
+      sharedKeys.clear();
+      sharedVersion = 1;
+      sharedRulesVersion = 0;
+      bridgesDoc = { version: 0, value: EMPTY_BRIDGES };
       notes = new Map();
       notesLoaded = false;
       folders = { version: 0, value: [] };
@@ -518,5 +846,9 @@ export function repairMeta(meta: NoteMeta): { meta: NoteMeta; changed: boolean }
 /** One rule per key: the first wins, as the server's primary key did. */
 function dedupeRules(rules: ReadonlyArray<FolderSetting>): ReadonlyArray<FolderSetting> {
   const seen = new Set<string>();
-  return rules.filter((r) => (seen.has(r.folder_path) ? false : (seen.add(r.folder_path), true)));
+  return rules.filter((r) => {
+    if (seen.has(r.folder_path)) return false;
+    seen.add(r.folder_path);
+    return true;
+  });
 }

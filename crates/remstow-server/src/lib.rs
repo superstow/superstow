@@ -76,16 +76,57 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/proposals/:id", delete(routes::proposals::dismiss))
         .route("/api/v1/proposals/:id/undo", post(routes::proposals::undo))
         .route("/api/v1/ws", get(ws::handler))
+        .route("/api/v1/bridges", get(routes::bridge::list))
+        .route("/api/v1/bridges/:id", delete(routes::bridge::revoke))
+        .route(
+            "/api/v1/bridges/requests",
+            get(routes::bridge::find_requests),
+        )
+        .route(
+            "/api/v1/bridges/requests/:id/approve",
+            post(routes::bridge::approve),
+        )
+        .route(
+            "/api/v1/bridges/requests/:id/deny",
+            post(routes::bridge::deny),
+        )
         .route_layer(axum_middleware::from_fn_with_state(
             state.clone(),
             auth::middleware,
+        ));
+
+    // Routes an approved bridge may call, on its own token scheme.
+    let bridge = Router::new()
+        .route("/api/v1/bridge/session", get(routes::bridge::session))
+        .route("/api/v1/bridge/notes", get(routes::bridge::notes))
+        .route("/api/v1/bridge/notes/:id", get(routes::bridge::note))
+        .route("/api/v1/bridge/rules", get(routes::bridge::rules))
+        .route(
+            "/api/v1/bridge/proposals",
+            post(routes::bridge::propose).layer(DefaultBodyLimit::max(BATCH_BODY_LIMIT)),
+        )
+        .route_layer(axum_middleware::from_fn_with_state(
+            state.clone(),
+            routes::bridge::middleware,
         ));
 
     let public = Router::new()
         .route("/api/v1/auth/signup", post(routes::auth::signup))
         .route("/api/v1/auth/login-params", get(routes::auth::login_params))
         .route("/api/v1/auth/login", post(routes::auth::login))
-        .route("/api/v1/health", get(routes::health::get));
+        .route("/api/v1/health", get(routes::health::get))
+        .route(
+            "/api/v1/bridge/requests",
+            post(routes::bridge::create_request),
+        )
+        .route(
+            "/api/v1/bridge/requests/:id/poll",
+            post(routes::bridge::poll_request),
+        );
 
-    Router::new().merge(public).merge(authed).with_state(state)
+    Router::new()
+        .merge(public)
+        .merge(authed)
+        .merge(bridge)
+        .with_state(state)
 }

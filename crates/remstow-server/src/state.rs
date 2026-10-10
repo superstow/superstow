@@ -8,7 +8,7 @@ use remstow_db::DbPool;
 use remstow_engine::{AuthPolicy, Engine, FnEventSink};
 
 use crate::event_bus::EventBus;
-use crate::rate_limit::IpRateLimiter;
+use crate::rate_limit::{IpRateLimiter, RateLimiter};
 
 /// Resolve the engine's [`AuthPolicy`], applying deployment overrides here at
 /// the composition root so the engine stays configuration-agnostic (it also
@@ -50,6 +50,15 @@ pub struct AppState {
     /// targeted. Prevents account-id enumeration via the response oracle
     /// and bounds brute force from a single source.
     pub login_limiter: Arc<IpRateLimiter>,
+    /// Bridge approval requests per source IP: unauthenticated, so bounded.
+    pub bridge_request_limiter: Arc<IpRateLimiter>,
+    /// Polls of a pending request per source IP: a bridge polls every few
+    /// seconds while it waits, so this is its own budget.
+    pub bridge_poll_limiter: Arc<IpRateLimiter>,
+    /// Lookups of a pending request by code, per signed-in account.
+    pub bridge_find_limiter: Arc<RateLimiter<String>>,
+    /// Calls per bridge (keyed by its pairing id), whatever its source.
+    pub bridge_limiter: Arc<RateLimiter<String>>,
     /// How often the WS handler sends Ping frames. Override in tests to
     /// run the heartbeat cycle without wall-clock delays.
     pub ws_ping_interval: Duration,
@@ -64,6 +73,10 @@ impl AppState {
             engine,
             login_params_limiter: Arc::new(IpRateLimiter::new(20, Duration::from_secs(60))),
             login_limiter: Arc::new(IpRateLimiter::new(20, Duration::from_secs(60))),
+            bridge_request_limiter: Arc::new(IpRateLimiter::new(10, Duration::from_secs(600))),
+            bridge_limiter: Arc::new(RateLimiter::new(240, Duration::from_secs(60))),
+            bridge_poll_limiter: Arc::new(IpRateLimiter::new(60, Duration::from_secs(60))),
+            bridge_find_limiter: Arc::new(RateLimiter::new(30, Duration::from_secs(60))),
             ws_ping_interval: Duration::from_secs(30),
         }
     }
@@ -80,6 +93,10 @@ impl AppState {
             engine,
             login_params_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
             login_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
+            bridge_request_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
+            bridge_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
+            bridge_poll_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
+            bridge_find_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
             ws_ping_interval: Duration::from_secs(30),
         }
     }

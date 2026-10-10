@@ -23,9 +23,10 @@ type FakeNote = {
   meta: string | null;
   meta_version: number;
   access: Access;
+  seal_key: number;
   deleted_at: string | null;
   updated_at: string;
-  snapshot: { snapshot_id: string; payload: string; op_count: number };
+  snapshot: { snapshot_id: string; payload: string; op_count: number; seal_key: number };
   /** Plaintext from before sealing, for the legacy upgrade. */
   legacy?: { path: string | null; frontmatter: Record<string, unknown> };
 };
@@ -41,6 +42,22 @@ export function installFakeServer(initialKdf: KdfParams) {
   let legacyFolders: Array<{ folder_path: string; deleted_at: string | null }> = [];
   let legacyRules: Array<{ folder_path: string; access: Access; kind: string }> = [];
   let substitute: string | null = null;
+  let sharedKeyVersion = 1;
+  const bridges: Array<{
+    bridge_id: string;
+    label: string;
+    public_key: string;
+    fingerprint: string;
+    shared_key_version: number;
+    wrapped: string;
+    revoked_at: string | null;
+  }> = [];
+  const requests: Array<{
+    request_id: string;
+    public_key: string;
+    fingerprint: string;
+    label: string;
+  }> = [];
   let tick = 0;
   const wraps: FakeWrap[] = [];
   let kdf = initialKdf;
@@ -60,6 +77,7 @@ export function installFakeServer(initialKdf: KdfParams) {
     meta: n.meta,
     meta_version: n.meta_version,
     access: n.access,
+    seal_key: n.seal_key,
     created_at: STAMP,
     updated_at: n.updated_at,
     deleted_at: n.deleted_at,
@@ -72,6 +90,7 @@ export function installFakeServer(initialKdf: KdfParams) {
       note_id: substitute ?? noteId,
       snapshot_id: n.snapshot.snapshot_id,
       ciphertext: n.snapshot.payload,
+      seal_key: n.snapshot.seal_key,
       nonce: "",
       associated_data: "",
       op_count: n.snapshot.op_count,
@@ -91,7 +110,10 @@ export function installFakeServer(initialKdf: KdfParams) {
       if (ids.has(c.note_id)) return invalid("note appears twice");
       ids.add(c.note_id);
       const changes_something =
-        c.meta !== undefined || c.access !== undefined || c.trashed !== undefined;
+        c.meta !== undefined ||
+        c.access !== undefined ||
+        c.trashed !== undefined ||
+        c.seal_key !== undefined;
       if (c.purge && changes_something) return invalid("a purge cannot also change the note");
       if (!c.purge && !changes_something) return invalid("the change changes nothing");
     }
@@ -101,6 +123,33 @@ export function installFakeServer(initialKdf: KdfParams) {
     const staleDocs = [...checks, ...writes]
       .filter((d) => (docs.get(d.name as string)?.version ?? 0) !== d.expected_version)
       .map((d) => d.name);
+    // A re-seal must start from the current head, as on the server.
+    for (const c of changes) {
+      const snap = c.snapshot as Record<string, string> | undefined;
+      const n = notes.get(c.note_id as string);
+      if (snap && n && n.snapshot.snapshot_id !== snap.previous_snapshot_id) {
+        staleNotes.push(c.note_id);
+      }
+    }
+    const rotation = body.rotation as
+      | {
+          shared_key_version: number;
+          wraps: Array<{ pairing_id: string; wrapped_shared_key: string }>;
+        }
+      | undefined;
+    if (rotation && rotation.shared_key_version !== sharedKeyVersion + 1) {
+      return conflict({ shared_key_version: sharedKeyVersion });
+    }
+    const owed = bridges.some(
+      (b) => b.revoked_at !== null && b.shared_key_version === sharedKeyVersion,
+    );
+    if (
+      !rotation &&
+      owed &&
+      changes.some((c) => typeof c.seal_key === "number" && c.seal_key > 0)
+    ) {
+      return conflict({ rotation_owed: true });
+    }
     if (staleNotes.length > 0 || staleDocs.length > 0) {
       return conflict({ notes: staleNotes, docs: staleDocs });
     }
@@ -119,6 +168,18 @@ export function installFakeServer(initialKdf: KdfParams) {
         delete n.legacy;
       }
       if (typeof c.access === "string") n.access = c.access as Access;
+      if (typeof c.seal_key === "number") {
+        n.seal_key = c.seal_key;
+        const snap = c.snapshot as Record<string, string> | undefined;
+        if (snap) {
+          n.snapshot = {
+            snapshot_id: snap.snapshot_id as string,
+            payload: snap.payload as string,
+            op_count: n.snapshot.op_count,
+            seal_key: c.seal_key,
+          };
+        }
+      }
       if (c.trashed === true) n.deleted_at ??= now;
       if (c.trashed === false) n.deleted_at = null;
       n.meta_version += 1;
@@ -129,6 +190,25 @@ export function installFakeServer(initialKdf: KdfParams) {
       const version = (docs.get(d.name as string)?.version ?? 0) + 1;
       docs.set(d.name as string, { payload: d.payload as string, version });
       out.docs.push({ name: d.name, version });
+    }
+    if (rotation) {
+      sharedKeyVersion = rotation.shared_key_version;
+      for (const w of rotation.wraps) {
+        const b = bridges.find((x) => x.bridge_id === w.pairing_id);
+        if (b) {
+          b.wrapped = w.wrapped_shared_key;
+          b.shared_key_version = sharedKeyVersion;
+        }
+      }
+    }
+    // The server's invariant: a live note's key fits its level.
+    for (const c of changes) {
+      const n = notes.get(c.note_id as string);
+      if (!n || n.deleted_at !== null) continue;
+      const want = n.access === "private" ? 0 : sharedKeyVersion;
+      if (n.seal_key !== want) {
+        return json(400, { code: "invalid_input", message: `wrong key for ${n.note_id}` });
+      }
     }
     return json(200, out);
   }
@@ -152,17 +232,23 @@ export function installFakeServer(initialKdf: KdfParams) {
       const snap = body?.initial_snapshot as Record<string, unknown>;
       const meta = (body?.meta as string | undefined) ?? null;
       const access = (body?.access as Access | undefined) ?? "private";
+      const sealKey = (body?.seal_key as number | undefined) ?? 0;
+      if (sealKey !== (access === "private" ? 0 : sharedKeyVersion)) {
+        return json(400, { code: "invalid_input", message: "wrong key for its level" });
+      }
       const n: FakeNote = {
         note_id: noteId,
         meta,
         meta_version: meta !== null || body?.access ? 1 : 0,
         access,
+        seal_key: sealKey,
         deleted_at: null,
         updated_at: nextStamp(),
         snapshot: {
           snapshot_id: (snap.snapshot_id as string) ?? "server-minted",
           payload: (snap.payload as string) ?? "",
           op_count: 0,
+          seal_key: sealKey,
         },
       };
       notes.set(noteId, n);
@@ -176,10 +262,14 @@ export function installFakeServer(initialKdf: KdfParams) {
       const n = notes.get(noteId);
       if (!n) return json(404, { code: "not_found", message: "no note" });
       const snap = body?.snapshot as Record<string, unknown>;
+      if (typeof snap.seal_key === "number" && snap.seal_key !== n.seal_key) {
+        return conflict({ seal_key: n.seal_key });
+      }
       n.snapshot = {
         snapshot_id: snap.snapshot_id as string,
         payload: snap.payload as string,
         op_count: (snap.op_count as number) + 1,
+        seal_key: n.seal_key,
       };
       n.updated_at = nextStamp();
       return snapshotResponse(noteId);
@@ -199,6 +289,55 @@ export function installFakeServer(initialKdf: KdfParams) {
         ? all
         : all.filter((n) => n.deleted_at === null);
       return json(200, listed.map(record));
+    }
+    if (path === "/account" && method === "GET") {
+      return json(200, {
+        account_id: "ACRN-TEST-0001",
+        status: "active",
+        paid_through_at: null,
+        last_login_at: null,
+        created_at: STAMP,
+        shared_key_version: sharedKeyVersion,
+      });
+    }
+    if (path === "/bridges" && method === "GET") {
+      return json(
+        200,
+        bridges.map((b) => ({ ...b, created_at: STAMP, last_used_at: null })),
+      );
+    }
+    if (path === "/bridges/requests" && method === "GET") {
+      const fp = url.searchParams.get("fingerprint");
+      return json(
+        200,
+        requests.filter((r) => r.fingerprint === fp),
+      );
+    }
+    const approveId = path.match(/^\/bridges\/requests\/([^/]+)\/approve$/)?.[1];
+    if (approveId && method === "POST") {
+      const r = requests.find((x) => x.request_id === approveId);
+      if (!r) return json(404, { code: "not_found", message: "no such request" });
+      if (body?.shared_key_version !== sharedKeyVersion) {
+        return conflict({ shared_key_version: sharedKeyVersion });
+      }
+      const bridge = {
+        bridge_id: `pair_${r.request_id}`,
+        label: r.label,
+        public_key: r.public_key,
+        fingerprint: r.fingerprint,
+        shared_key_version: sharedKeyVersion,
+        wrapped: body?.wrapped_shared_key as string,
+        revoked_at: null,
+      };
+      bridges.push(bridge);
+      return json(200, { ...bridge, created_at: STAMP, last_used_at: null });
+    }
+    const revokeId = path.match(/^\/bridges\/([^/]+)$/)?.[1];
+    if (revokeId && method === "DELETE") {
+      const b = bridges.find((x) => x.bridge_id === revokeId);
+      if (!b) return json(404, { code: "not_found", message: "no bridge" });
+      b.revoked_at = STAMP;
+      return new Response(null, { status: 204 });
     }
     if (path === "/vault-docs" && method === "GET") {
       return json(
@@ -249,9 +388,11 @@ export function installFakeServer(initialKdf: KdfParams) {
         meta: null,
         meta_version: 0,
         access: "private",
+        seal_key: 0,
         deleted_at: null,
         updated_at: STAMP,
-        snapshot: { snapshot_id: "s", payload: "x", op_count: 0 },
+        // A placeholder body: the fake holds no real ciphertext to re-seal.
+        snapshot: { snapshot_id: "s", payload: "", op_count: 0, seal_key: 0 },
         legacy,
       });
     },
@@ -268,6 +409,33 @@ export function installFakeServer(initialKdf: KdfParams) {
     bumpDoc(name: string) {
       const d = docs.get(name);
       if (d) d.version += 1;
+    },
+    /** A bridge asks to be approved (the server side of its request). */
+    addBridgeRequest(r: {
+      request_id: string;
+      public_key: string;
+      fingerprint: string;
+      label: string;
+    }) {
+      requests.push(r);
+    },
+    bridges,
+    sharedKeyVersion: () => sharedKeyVersion,
+    /** A malicious server reports an older shared key version. */
+    setSharedKeyVersion(v: number) {
+      sharedKeyVersion = v;
+    },
+    /** A malicious server lists a bridge the person never approved. */
+    injectBridge(public_key: string) {
+      bridges.push({
+        bridge_id: "pair_injected",
+        label: "not yours",
+        public_key,
+        fingerprint: "XXXXX-XXXXX",
+        shared_key_version: sharedKeyVersion,
+        wrapped: "",
+        revoked_at: null,
+      });
     },
     /** Every byte the server holds, as one string, to search for plaintext. */
     stored(): string {

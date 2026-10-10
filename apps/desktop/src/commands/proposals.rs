@@ -288,6 +288,7 @@ pub async fn accept_proposal(
                         associated_data: String::new(),
                     }]),
                     materialized_snapshot: Some(MaterializedSnapshotInput {
+                        seal_key: None,
                         snapshot_id,
                         payload: body.clone(),
                     }),
@@ -391,6 +392,7 @@ pub async fn accept_proposal(
                 meta: None,
                 access: None,
                 rules_version: None,
+                seal_key: None,
                 initial_snapshot: InitialSnapshotInput {
                     snapshot_id: Some(snapshot_id),
                     payload: Some(body.clone()),
