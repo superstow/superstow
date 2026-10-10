@@ -20,6 +20,7 @@ import type {
   AuthSignupResponse,
   BatchRequest,
   BatchResponse,
+  BillingSummary,
   Bridge,
   BridgeRequest,
   ChangePassphraseRequest,
@@ -113,6 +114,9 @@ export function createApiClient(config: ApiClientConfig) {
       changePassphrase: (body: ChangePassphraseRequest) =>
         request<ChangePassphraseResponse>("POST", "/account/passphrase", body),
       legacyMetadata: () => request<LegacyMetadata>("GET", "/account/legacy-metadata"),
+      /** Erase the account and everything it owns; proves the passphrase. */
+      delete: (passphraseHash: string) =>
+        request<void>("DELETE", "/account", { passphrase_hash: passphraseHash }),
       clearLegacyMetadata: () => request<void>("DELETE", "/account/legacy-metadata"),
     },
 
@@ -138,6 +142,13 @@ export function createApiClient(config: ApiClientConfig) {
         ),
       /** Note changes and document writes, all or nothing (409 if any is stale). */
       batch: (body: BatchRequest) => request<BatchResponse>("POST", "/notes/batch", body),
+    },
+
+    billing: {
+      summary: () => request<BillingSummary>("GET", "/billing"),
+      /** A hosted checkout for `months` of time; answers with its URL. */
+      checkout: (months: number) =>
+        request<{ readonly url: string }>("POST", "/billing/checkout", { months }),
     },
 
     bridges: {

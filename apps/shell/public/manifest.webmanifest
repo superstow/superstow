@@ -1,0 +1,22 @@
+{
+  "name": "remstow",
+  "short_name": "remstow",
+  "description": "A calm, end-to-end encrypted place for your notes, with agents that ask before they write.",
+  "id": "/welcome",
+  "start_url": "/welcome",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b0b0c",
+  "theme_color": "#0b0b0c",
+  "icons": [
+    { "src": "/brand/android-chrome-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/brand/android-chrome-512.png", "sizes": "512x512", "type": "image/png" },
+    {
+      "src": "/brand/maskable-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    { "src": "/brand/favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

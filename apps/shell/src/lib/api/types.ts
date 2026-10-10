@@ -317,6 +317,29 @@ export type BatchRequest = {
   };
 };
 
+/* ─────────────────────── Billing ─────────────────────── */
+
+/** The account's plan and what it uses against it (`GET /billing`). */
+export type BillingSummary = {
+  /** Whether this server takes payments at all (self-hosted copies may not). */
+  readonly enabled: boolean;
+  readonly plan: "free" | "paid";
+  readonly paid_through_at: string | null;
+  readonly storage_used: number;
+  /** null: no limit (a server without plans). */
+  readonly storage_limit: number | null;
+  readonly bridges_used: number;
+  /** null: no limit. */
+  readonly bridge_limit: number | null;
+  readonly payments: ReadonlyArray<{
+    readonly months: number;
+    readonly amount_cents: number;
+    readonly currency: string;
+    readonly status: "paid" | "refunded";
+    readonly created_at: string;
+  }>;
+};
+
 /* ─────────────────────── Bridges ─────────────────────── */
 
 /** A bridge: a program the user runs that serves their shared notes to agents. */

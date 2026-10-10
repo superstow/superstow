@@ -33,6 +33,12 @@ const ChangePassphraseCard =
       )
     : () => null;
 
+/** Web only, folded out of the desktop build like the passphrase card. */
+const DeleteAccountCard =
+  import.meta.env.VITE_DESKTOP !== "true"
+    ? lazy(() => import("./DeleteAccountCard").then((m) => ({ default: m.DeleteAccountCard })))
+    : () => null;
+
 export function AccountPanel() {
   const [account] = createResource(() => transport.account.get());
   const [sessionsVersion, setSessionsVersion] = createSignal(0);
@@ -54,6 +60,9 @@ export function AccountPanel() {
             <Show when={SHOW_SERVER_SESSIONS}>
               <SessionsList version={sessionsVersion()} />
             </Show>
+            <Suspense>
+              <DeleteAccountCard />
+            </Suspense>
           </>
         )}
       </Show>

@@ -254,6 +254,10 @@ mod migration_immutability {
                 "030_bridges.sql",
                 "6dbec8d8d20c0899d446b98734dc2dacbcf4736164e65b993de70654d76c45b2",
             ),
+            (
+                "031_payments.sql",
+                "db1190acb5b18cb18f75662cbf811f8d276462947f33d93468eaab80f114718b",
+            ),
         ])
     }
 

@@ -22,6 +22,7 @@ import type {
   AuthLoginResponse,
   AuthSignupRequest,
   AuthSignupResponse,
+  BillingSummary,
   Bridge,
   BridgeRequest,
   Folder,
@@ -290,6 +291,13 @@ export interface AccountGateway {
   get(): Promise<Account>;
 }
 
+/** The plan and paying for time. Web only: the desktop has no hosted plan. */
+export interface BillingGateway {
+  summary(): Promise<BillingSummary>;
+  /** Start paying for `months`; answers with the checkout page to open. */
+  checkout(months: number): Promise<string>;
+}
+
 /** Hosted auth. Absent from the desktop build; the types survive so the
  *  interface stays complete and the refusal messages stay truthful. */
 export interface AuthGateway {
@@ -307,6 +315,7 @@ export interface Transport {
   readonly sessions: SessionsGateway;
   readonly pairings: PairingsGateway;
   readonly bridges: BridgesGateway;
+  readonly billing: BillingGateway;
   readonly account: AccountGateway;
   readonly auth: AuthGateway;
 
@@ -318,6 +327,11 @@ export interface Transport {
    * how many sessions were signed out. Web only for now.
    */
   changePassphrase(input: ChangePassphraseInput): Promise<{ readonly revokedSessions: number }>;
+  /**
+   * Erase the account and everything in it, proving the passphrase. Web only.
+   * The transport derives the proof itself, so the passphrase goes no further.
+   */
+  deleteAccount(passphrase: string): Promise<void>;
   lock(): void;
   /** Reactive presence check for guards / resource sources. Mirrors the
    *  engine's state; every state-changing path writes through. */

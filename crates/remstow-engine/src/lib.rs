@@ -19,6 +19,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 pub mod agent;
 pub mod auth;
 pub mod auto_accept;
+pub mod billing;
 pub mod bridges;
 pub mod error;
 pub mod events;
@@ -102,11 +103,25 @@ pub struct Engine {
     db: DbPool,
     sink: Arc<dyn EventSink>,
     auth: AuthPolicy,
+    /// Whether plan limits apply. Only a server that takes payments limits
+    /// anyone: a self-hosted copy with no billing has no plans at all.
+    plan_limits: bool,
 }
 
 impl Engine {
     pub fn new(db: DbPool, sink: Arc<dyn EventSink>, auth: AuthPolicy) -> Self {
-        Self { db, sink, auth }
+        Self {
+            db,
+            sink,
+            auth,
+            plan_limits: false,
+        }
+    }
+
+    /// Turn plan limits on (a server that takes payments) or off.
+    pub fn with_plan_limits(mut self, on: bool) -> Self {
+        self.plan_limits = on;
+        self
     }
 
     /// Construct an engine with no live event fan-out (durable persistence
@@ -117,6 +132,7 @@ impl Engine {
             db,
             sink: Arc::new(NullEventSink),
             auth: AuthPolicy::default(),
+            plan_limits: false,
         }
     }
 

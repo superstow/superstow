@@ -1,4 +1,5 @@
-import { type JSX, splitProps } from "solid-js";
+import { A } from "@solidjs/router";
+import { type JSX, Show, splitProps } from "solid-js";
 import { cva } from "@/lib/variants";
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "link" | "danger";
@@ -52,5 +53,45 @@ export function Button(props: ButtonProps) {
     >
       {local.children}
     </button>
+  );
+}
+
+type LinkButtonProps = {
+  href: string;
+  variant?: Exclude<ButtonVariant, "link">;
+  size?: ButtonSize;
+  /** A page outside the app: a plain anchor, opened without a referrer. */
+  external?: boolean;
+} & Omit<JSX.AnchorHTMLAttributes<HTMLAnchorElement>, "href">;
+
+/**
+ * A link that looks like a button. Use it for navigation, rather than a
+ * `<Button>` inside a link: that nests one interactive element in another,
+ * which is invalid HTML and gives keyboard users two tab stops.
+ */
+export function LinkButton(props: LinkButtonProps) {
+  const [local, rest] = splitProps(props, [
+    "href",
+    "variant",
+    "size",
+    "external",
+    "class",
+    "children",
+  ]);
+  const cls = () =>
+    `${sizedButtonClass({ variant: local.variant ?? "primary", size: local.size })} no-underline ${local.class ?? ""}`;
+  return (
+    <Show
+      when={!local.external}
+      fallback={
+        <a href={local.href} rel="noopener noreferrer" class={cls()} {...rest}>
+          {local.children}
+        </a>
+      }
+    >
+      <A href={local.href} class={cls()} {...rest}>
+        {local.children}
+      </A>
+    </Show>
   );
 }

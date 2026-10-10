@@ -102,6 +102,16 @@ async fn note(app: &axum::Router, session: &str, id: &str, access: &str) {
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
 
+async fn paid_until_2099(db: &remstow_db::DbPool, account: &str) {
+    sqlx::query(
+        "UPDATE accounts SET paid_through_at = '2099-01-01T00:00:00Z' WHERE account_id = ?",
+    )
+    .bind(account)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
 /// Request, approve and collect: returns the bridge's key pair and token.
 async fn approved_bridge(
     app: &axum::Router,
@@ -268,8 +278,11 @@ async fn a_bridge_reads_shared_notes_and_nothing_private() {
 
 #[tokio::test]
 async fn revoking_stops_the_bridge_and_rotation_must_cover_the_rest() {
-    let app = build_router(AppState::for_tests(test_pool().await));
+    let db = test_pool().await;
+    let app = build_router(AppState::for_tests(db.clone()));
     let (session, account) = signup(&app).await;
+    // Two bridges at once is a paid-plan thing.
+    paid_until_2099(&db, &account).await;
     note(&app, &session, "note_shared02", "shared").await;
     let (_, first) = approved_bridge(&app, &session, &account).await;
     let (_, second) = approved_bridge(&app, &session, &account).await;
@@ -556,4 +569,36 @@ async fn a_body_under_the_wrong_key_and_sharing_before_a_rotation_are_refused() 
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["details"]["rotation_owed"], json!(true));
+}
+
+#[tokio::test]
+async fn the_free_plan_connects_one_bridge() {
+    let mut state = AppState::for_tests(test_pool().await);
+    state.engine = state.engine.clone().with_plan_limits(true);
+    let app = build_router(state);
+    let (session, account) = signup(&app).await;
+    approved_bridge(&app, &session, &account).await;
+    let pair = BridgeKeyPair::generate();
+    let (_, created) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/requests",
+        Auth::None,
+        Some(json!({ "public_key": URL_SAFE_NO_PAD.encode(pair.public), "label": "second" })),
+    )
+    .await;
+    let wrap = seal_to(&pair.public, &[1; 32], &ad_for_bridge_wrap(&account, 1)).unwrap();
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!(
+            "/api/v1/bridges/requests/{}/approve",
+            created["request_id"].as_str().unwrap()
+        ),
+        Auth::Session(&session),
+        Some(json!({ "wrapped_shared_key": wrap, "shared_key_version": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
+    assert_eq!(body["code"], json!("quota_exceeded"));
 }

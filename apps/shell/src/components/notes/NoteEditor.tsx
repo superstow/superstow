@@ -1,3 +1,4 @@
+import { A } from "@solidjs/router";
 import type { Node } from "prosemirror-model";
 import { createEffect, createSignal, type JSX, on, onCleanup, onMount, Show } from "solid-js";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
@@ -62,6 +63,7 @@ export function NoteEditor(props: Props) {
   let currentSnapshotId = props.initialSnapshot.snapshotId;
 
   const [state, setState] = createSignal<SaveState>("idle");
+  const [fullMessage, setFullMessage] = createSignal("");
   const [editorState, setEditorState] = createSignal<EditorStateSnapshot | null>(null);
   const [handle, setHandle] = createSignal<EditorHandle | null>(null);
 
@@ -103,6 +105,14 @@ export function NoteEditor(props: Props) {
       }
       if (err instanceof ApiErrorResponse && err.code === "conflict") {
         setState("conflict");
+        return;
+      }
+      if (err instanceof ApiErrorResponse && err.code === "quota_exceeded") {
+        // Keep the edit queued: the editor still holds it, and the next change
+        // (or making room elsewhere and typing again) retries the whole body.
+        pendingDoc = pendingDoc ?? doc;
+        setFullMessage(err.message);
+        setState("full");
         return;
       }
       setState("error");
@@ -253,6 +263,24 @@ export function NoteEditor(props: Props) {
                   </div>
                 </div>
               </div>
+            </Card>
+          </Show>
+
+          <Show when={state() === "full"}>
+            <Card
+              elevation="flat"
+              tone="warning"
+              padding="sm"
+              class="mb-6"
+              data-testid="editor-full"
+            >
+              <p class="font-sans text-body text-fg m-0">
+                Your last changes are not saved: {fullMessage()}. They stay here while this note is
+                open.{" "}
+                <A href="/settings#plan" class="text-fg">
+                  See your plan
+                </A>
+              </p>
             </Card>
           </Show>
 

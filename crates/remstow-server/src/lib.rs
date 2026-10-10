@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod auth;
+pub mod billing;
 pub mod error;
 pub mod event_bus;
 pub mod rate_limit;
@@ -34,7 +35,12 @@ const BATCH_BODY_LIMIT: usize = 32 * 1024 * 1024;
 /// serves an API, never a user interface.
 pub fn build_router(state: AppState) -> Router {
     let authed = Router::new()
-        .route("/api/v1/account", get(routes::account::get))
+        .route(
+            "/api/v1/account",
+            get(routes::account::get).delete(routes::billing::delete_account),
+        )
+        .route("/api/v1/billing", get(routes::billing::summary))
+        .route("/api/v1/billing/checkout", post(routes::billing::checkout))
         .route("/api/v1/account/key-wraps", get(routes::account::key_wraps))
         .route(
             "/api/v1/account/key-wraps/passphrase",
@@ -115,6 +121,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/auth/login-params", get(routes::auth::login_params))
         .route("/api/v1/auth/login", post(routes::auth::login))
         .route("/api/v1/health", get(routes::health::get))
+        .route(
+            "/api/v1/billing/polar-webhook",
+            post(routes::billing::polar_webhook),
+        )
         .route(
             "/api/v1/bridge/requests",
             post(routes::bridge::create_request),

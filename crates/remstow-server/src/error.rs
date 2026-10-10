@@ -29,6 +29,8 @@ pub enum ApiErrorCode {
     /// A note write from an account with no key wrap: the content key that
     /// sealed it could not be recovered once the tab closed.
     NoKeyWrap,
+    /// The plan's storage or bridge limit would be passed.
+    QuotaExceeded,
     ServerError,
 }
 
@@ -139,6 +141,9 @@ impl From<remstow_engine::EngineError> for ApiError {
             EngineError::NotAuthenticated(m) => ApiError::not_authenticated(m),
             EngineError::RateLimited(m) => ApiError::rate_limited(m),
             EngineError::AccountClosed(m) => ApiError::account_closed(m),
+            EngineError::QuotaExceeded(m) => {
+                ApiError::new(StatusCode::PAYMENT_REQUIRED, ApiErrorCode::QuotaExceeded, m)
+            }
             EngineError::Conflict { message, details } => {
                 let e = ApiError::conflict(message);
                 if details.is_null() {

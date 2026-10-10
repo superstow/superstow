@@ -68,7 +68,7 @@ import {
 import type { NoteMeta } from "@/lib/notes/sealed-meta";
 import { eachLimited, rankNotes, searchTerms } from "@/lib/notes/search";
 import { createDraftsGateway } from "./drafts";
-import type { DraftBackend } from "./drafts-store";
+import { type DraftBackend, eraseAllDrafts } from "./drafts-store";
 import { TransportLockedError } from "./errors";
 import { createSealedVault, type VaultState } from "./sealed-vault";
 import type {
@@ -568,6 +568,17 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
 
   const nowIso = () => new Date().toISOString();
 
+  /** Forget the key and everything opened with it. */
+  function lockNow(): void {
+    if (key) key.fill(0);
+    key = null;
+    vault.clear();
+    searchBodies.clear();
+    bodyKeys.clear();
+    keyAccountId = null;
+    setUnlocked(false);
+  }
+
   /**
    * Bridges. Approval and revocation both hinge on keys this tab holds: the
    * shared key is sealed to the bridge here, and after a revoke the next one
@@ -712,6 +723,10 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     drafts,
     pairings,
     bridges,
+    billing: {
+      summary: () => api.billing.summary(),
+      checkout: async (months: number) => (await api.billing.checkout(months)).url,
+    },
     folders,
     sessions: api.sessions,
     account: api.account,
@@ -794,14 +809,17 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
         contentKey.fill(0);
       }
     },
-    lock(): void {
-      if (key) key.fill(0);
-      key = null;
-      vault.clear();
-      searchBodies.clear();
-      keyAccountId = null;
-      setUnlocked(false);
+    async deleteAccount(passphrase: string): Promise<void> {
+      const accountId = keyAccountId;
+      if (!accountId) throw new TransportLockedError();
+      // The same proof a sign-in sends: a hash of the passphrase under the
+      // account's current parameters, never the passphrase.
+      const { kdf_params } = await api.auth.loginParams(accountId);
+      await api.account.delete(await computePassphraseHash(passphrase, kdf_params));
+      lockNow();
+      await eraseAllDrafts();
     },
+    lock: lockNow,
     isUnlocked(): boolean {
       return unlocked();
     },

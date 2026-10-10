@@ -1,5 +1,6 @@
 pub mod account;
 pub mod auth;
+pub mod billing;
 pub mod bridge;
 pub mod health;
 pub mod notes;

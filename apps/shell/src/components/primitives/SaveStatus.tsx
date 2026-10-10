@@ -1,6 +1,6 @@
 import { Match, Switch } from "solid-js";
 
-export type SaveState = "idle" | "dirty" | "saving" | "saved" | "conflict" | "error";
+export type SaveState = "idle" | "dirty" | "saving" | "saved" | "conflict" | "full" | "error";
 
 type Props = {
   state: SaveState;
@@ -38,6 +38,10 @@ export function SaveStatus(props: Props) {
         <Match when={props.state === "conflict"}>
           <span aria-hidden="true" class="i-iconoir-warning-triangle w-3.5 h-3.5 text-danger" />
           <span class="text-fg">Conflict</span>
+        </Match>
+        <Match when={props.state === "full"}>
+          <span aria-hidden="true" class="i-iconoir-database-warning w-3.5 h-3.5 text-warning" />
+          <span class="text-fg">Not saved: out of room</span>
         </Match>
         <Match when={props.state === "error"}>
           <span aria-hidden="true" class="i-iconoir-xmark w-3.5 h-3.5 text-danger" />

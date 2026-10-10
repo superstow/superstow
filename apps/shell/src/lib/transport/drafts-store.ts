@@ -144,3 +144,19 @@ export function getDraftBackend(): DraftBackend {
 export function setDraftBackend(b: DraftBackend | null): void {
   backend = b;
 }
+
+/**
+ * Remove every working copy this browser keeps, for an account that has been
+ * deleted. They are sealed, but nothing of a closed account should stay.
+ * Best effort: a browser without IndexedDB has nothing to remove.
+ */
+export function eraseAllDrafts(): Promise<void> {
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.deleteDatabase(DB_NAME);
+      req.onsuccess = req.onerror = req.onblocked = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}

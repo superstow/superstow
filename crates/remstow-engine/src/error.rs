@@ -38,6 +38,10 @@ pub enum EngineError {
     /// The account exists but is closed.
     #[error("{0}")]
     AccountClosed(String),
+    /// The write would take the account past its plan's limits (storage, or
+    /// the number of connected bridges).
+    #[error("{0}")]
+    QuotaExceeded(String),
     /// A persistence-layer failure. Transport adapters redact these to a 500.
     #[error(transparent)]
     Db(#[from] DbError),
@@ -73,6 +77,10 @@ impl EngineError {
 
     pub fn account_closed(msg: impl Into<String>) -> Self {
         Self::AccountClosed(msg.into())
+    }
+
+    pub fn quota_exceeded(msg: impl Into<String>) -> Self {
+        Self::QuotaExceeded(msg.into())
     }
 
     pub fn conflict(msg: impl Into<String>, details: serde_json::Value) -> Self {

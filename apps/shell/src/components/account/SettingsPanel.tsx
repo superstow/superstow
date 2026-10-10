@@ -10,6 +10,7 @@ import { IdleLockCard } from "./IdleLockCard";
 import { ImportCard } from "./ImportCard";
 import { McpClientsList } from "./McpClientsList";
 import { NotesFolderCard } from "./NotesFolderCard";
+import { PlanCard } from "./PlanCard";
 
 /**
  * Whether this build keeps notes in a directory the user can open.
@@ -78,6 +79,14 @@ export function SettingsPanel() {
           <ExportCard />
         </div>
       </section>
+
+      {/* The hosted plan is a web thing; the desktop has no server to pay. */}
+      {AGENTS_BY_PAIRING ? null : (
+        <section class="flex flex-col gap-4">
+          <span class="eyebrow-label">Plan</span>
+          <PlanCard />
+        </section>
+      )}
 
       <section class="flex flex-col gap-4">
         <span class="eyebrow-label">Account</span>

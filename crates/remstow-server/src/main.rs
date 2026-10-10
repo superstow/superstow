@@ -7,6 +7,8 @@ use time::{format_description::well_known::Rfc3339, Duration as TimeDuration, Of
 
 const DEFAULT_TRASH_RETENTION_DAYS: u64 = 30;
 const DEFAULT_SWEEP_INTERVAL_HOURS: u64 = 24;
+/// How long the free plan keeps earlier versions of a note.
+const FREE_HISTORY_DAYS: i64 = 30;
 
 fn parse_env_u64(name: &str, default: u64) -> u64 {
     env::var(name)
@@ -30,6 +32,11 @@ async fn sweep_task(engine: remstow_engine::Engine, retention_days: u64) {
 
     loop {
         let cutoff = trash_cutoff(retention_days);
+        match engine.prune_free_history(FREE_HISTORY_DAYS).await {
+            Ok(n) if n > 0 => println!("history prune: {n} old versions dropped"),
+            Ok(_) => {}
+            Err(err) => eprintln!("history prune failed: {err}"),
+        }
         match engine.sweep_trash(&cutoff).await {
             Ok(result) => {
                 println!(

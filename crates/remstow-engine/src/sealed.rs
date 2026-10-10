@@ -294,6 +294,27 @@ impl Engine {
                 json!({ "rotation_owed": true }),
             ));
         }
+        // Charged: only what new metadata adds over what it replaces. A re-sealed
+        // head replaces the head it was made from (storage counts heads), and a
+        // rotation must always be able to finish, so neither is charged: a full
+        // account can still move, rename, un-share and rotate.
+        if batch.rotation.is_none() {
+            let changed: Vec<&str> = batch
+                .notes
+                .iter()
+                .filter(|c| c.meta.is_some() && !c.purge)
+                .map(|c| c.note_id.as_str())
+                .collect();
+            let before = remstow_db::billing::meta_bytes_of(&mut *tx, account_id, &changed).await?;
+            let after: i64 = batch
+                .notes
+                .iter()
+                .filter_map(|c| c.meta.as_ref())
+                .map(|m| m.len() as i64)
+                .sum();
+            self.check_storage(&mut tx, account_id, after - before)
+                .await?;
+        }
         let mut result = BatchResult::default();
         let mut stale_notes = Vec::new();
         for change in &batch.notes {

@@ -131,6 +131,9 @@ impl Engine {
         );
 
         let mut tx = self.begin().await?;
+        let incoming =
+            snapshot_row.payload.len() as i64 + input.meta.as_ref().map_or(0, |m| m.len() as i64);
+        self.check_storage(&mut tx, account_id, incoming).await?;
         if input.seal_key.is_some_and(|k| k > 0)
             && remstow_db::bridges::rotation_owed(&mut *tx, account_id).await?
         {
@@ -236,6 +239,11 @@ impl Engine {
             .ok_or_else(|| EngineError::not_found("note not found"))?;
         crate::sealed::require_seal_key(&mut tx, account_id, note_id, input.snapshot.seal_key)
             .await?;
+        // Storage counts each note's current body, so an edit is charged only
+        // for what it adds over the body it replaces: shortening a note always
+        // goes through, even on a full account.
+        let growth = input.snapshot.payload.len() as i64 - head.payload.len() as i64;
+        self.check_storage(&mut tx, account_id, growth).await?;
         if head.snapshot_id != input.previous_snapshot_id {
             return Err(EngineError::conflict(
                 "note has been updated since this edit started",

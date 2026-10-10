@@ -205,6 +205,7 @@ impl Engine {
         }
         let now = now_iso();
         let mut tx = self.begin().await?;
+        self.check_bridges(&mut tx, account_id).await?;
         let current = bridges::shared_key_version(&mut *tx, account_id).await?;
         if current != shared_key_version {
             return Err(EngineError::conflict(
@@ -458,6 +459,10 @@ impl Engine {
 
         let now = now_iso();
         let mut tx = self.begin().await?;
+        let incoming = (input.body.len()
+            + input.meta.len()
+            + input.apply.as_ref().map_or(0, |a| a.payload.len())) as i64;
+        self.check_storage(&mut tx, account_id, incoming).await?;
         let version = bridges::shared_key_version(&mut *tx, account_id).await?;
         if input.seal_key != version {
             return Err(EngineError::conflict(

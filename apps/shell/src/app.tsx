@@ -1,6 +1,8 @@
 import { Router } from "@solidjs/router";
 import { FileRoutes } from "@solidjs/start/router";
 import { onCleanup, onMount, Suspense } from "solid-js";
+import { createToastStack, ToastStack } from "@/components/primitives/Toast";
+import { registerServiceWorker } from "@/lib/pwa";
 import { getThemePreference, resolveTheme, watchSystemTheme } from "@/lib/theme";
 import "virtual:uno.css";
 import "./styles/reset.css";
@@ -10,9 +12,21 @@ import "./styles/themes/remstow-dark.css";
 import "./styles/themes/remstow-light.css";
 import "./styles/global.css";
 import "./styles/shell.css";
+import "./styles/site.css";
 
 export default function App() {
+  // App-wide notices that belong to no one screen: a new version waiting.
+  const notices = createToastStack();
+
   onMount(() => {
+    registerServiceWorker((apply) =>
+      notices.push({
+        id: "new-version",
+        message: "A new version of remstow is ready.",
+        action: { label: "Reload", onAct: apply },
+        durationMs: Number.POSITIVE_INFINITY,
+      }),
+    );
     // Apply the stored preference, defaulting to whatever the OS asks for.
     // This used to hard-set dark, because light was an untuned inversion and
     // not worth offering; it is a real ramp now, so the preference decides.
@@ -23,8 +37,11 @@ export default function App() {
   });
 
   return (
-    <Router root={(props) => <Suspense>{props.children}</Suspense>}>
-      <FileRoutes />
-    </Router>
+    <>
+      <Router root={(props) => <Suspense>{props.children}</Suspense>}>
+        <FileRoutes />
+      </Router>
+      <ToastStack toasts={notices.toasts()} onDismiss={notices.dismiss} />
+    </>
   );
 }

@@ -18,6 +18,7 @@ export type ApiErrorCode =
   | "account_closed"
   | "decryption_failed"
   | "no_key_wrap"
+  | "quota_exceeded"
   | "server_error";
 
 export type ApiError = {

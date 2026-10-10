@@ -241,6 +241,9 @@ export function createIpcTransport(): Transport {
     // The desktop serves agents itself over its pairings; bridges are the
     // web app's way in.
     bridges: notOnDesktop<Transport["bridges"]>("bridges"),
+    billing: notOnDesktop<Transport["billing"]>("billing"),
+    deleteAccount: () =>
+      Promise.reject(new Error("closing an account is not available on the desktop app")),
 
     // Not wired here: the desktop's passphrase door lives in its local engine,
     // not behind this hosted-account route.

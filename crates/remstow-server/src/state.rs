@@ -7,6 +7,7 @@ use std::time::Duration;
 use remstow_db::DbPool;
 use remstow_engine::{AuthPolicy, Engine, FnEventSink};
 
+use crate::billing::PolarConfig;
 use crate::event_bus::EventBus;
 use crate::rate_limit::{IpRateLimiter, RateLimiter};
 
@@ -59,6 +60,12 @@ pub struct AppState {
     pub bridge_find_limiter: Arc<RateLimiter<String>>,
     /// Calls per bridge (keyed by its pairing id), whatever its source.
     pub bridge_limiter: Arc<RateLimiter<String>>,
+    /// Polar, when this server takes payments (see `billing.rs`).
+    pub polar: Option<Arc<PolarConfig>>,
+    /// Outbound HTTP, to the payment provider.
+    pub http: reqwest::Client,
+    /// Checkouts per account: each one is a request to the provider.
+    pub checkout_limiter: Arc<RateLimiter<String>>,
     /// How often the WS handler sends Ping frames. Override in tests to
     /// run the heartbeat cycle without wall-clock delays.
     pub ws_ping_interval: Duration,
@@ -67,7 +74,9 @@ pub struct AppState {
 impl AppState {
     pub fn new(db: DbPool) -> Self {
         let event_bus = Arc::new(EventBus::new());
-        let engine = engine_for(db.clone(), &event_bus);
+        let polar = PolarConfig::from_env().map(Arc::new);
+        // Plans limit anyone only where they can be paid for.
+        let engine = engine_for(db.clone(), &event_bus).with_plan_limits(polar.is_some());
         Self {
             event_bus,
             engine,
@@ -77,6 +86,9 @@ impl AppState {
             bridge_limiter: Arc::new(RateLimiter::new(240, Duration::from_secs(60))),
             bridge_poll_limiter: Arc::new(IpRateLimiter::new(60, Duration::from_secs(60))),
             bridge_find_limiter: Arc::new(RateLimiter::new(30, Duration::from_secs(60))),
+            polar,
+            http: reqwest::Client::new(),
+            checkout_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(3600))),
             ws_ping_interval: Duration::from_secs(30),
         }
     }
@@ -97,6 +109,9 @@ impl AppState {
             bridge_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
             bridge_poll_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
             bridge_find_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
+            polar: None,
+            http: reqwest::Client::new(),
+            checkout_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
             ws_ping_interval: Duration::from_secs(30),
         }
     }

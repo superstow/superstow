@@ -1,0 +1,97 @@
+/**
+ * The plans and what time costs: one table, read by the public pricing page
+ * and by Settings when adding time, so the two can never quote differently.
+ *
+ * The server holds the same limits (`remstow_engine::billing`); a test reads
+ * both through the shared fixture so they cannot drift either.
+ */
+
+export type PlanId = "free" | "paid";
+
+export type Plan = {
+  readonly id: PlanId;
+  readonly name: string;
+  /** Storage for sealed notes, in bytes. */
+  readonly storageBytes: number;
+  /** Bridges that may be connected at once; null for no limit. */
+  readonly bridges: number | null;
+  readonly blurb: string;
+};
+
+const MB = 1024 * 1024;
+const GB = 1024 * MB;
+
+export const PLANS: Readonly<Record<PlanId, Plan>> = {
+  free: {
+    id: "free",
+    name: "Free",
+    storageBytes: 100 * MB,
+    bridges: 1,
+    blurb: "Everything in the app, with room for years of text and one connected agent.",
+  },
+  paid: {
+    id: "paid",
+    name: "Paid",
+    storageBytes: 10 * GB,
+    bridges: null,
+    blurb: "The same app, with a hundred times the room and every agent you use.",
+  },
+};
+
+/** Prepaid time: what each duration costs, in whole euros. No auto-renew. */
+export type Duration = {
+  readonly months: 1 | 3 | 6 | 12;
+  readonly euros: number;
+};
+
+export const DURATIONS: ReadonlyArray<Duration> = [
+  { months: 1, euros: 5 },
+  { months: 3, euros: 12 },
+  { months: 6, euros: 22 },
+  { months: 12, euros: 40 },
+];
+
+/** The duration with the lowest price per month. */
+export function cheapestDuration(): Duration {
+  return DURATIONS.reduce((a, b) => (b.euros / b.months < a.euros / a.months ? b : a));
+}
+
+/** "€3.33 a month", for comparing durations. */
+export function perMonth(d: Duration): string {
+  return `€${(d.euros / d.months).toFixed(2)} a month`;
+}
+
+export function durationLabel(months: number): string {
+  return months === 1 ? "1 month" : `${months} months`;
+}
+
+/** Bytes as a person reads them: "12.4 MB". */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
+}
+
+/**
+ * Whether a checkout address is a Polar page over HTTPS. The browser is sent
+ * wherever the server's answer says, so anything else is refused.
+ */
+export function isPolarCheckout(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    return (
+      url.protocol === "https:" &&
+      (url.hostname === "polar.sh" || url.hostname.endsWith(".polar.sh")) &&
+      url.username === "" &&
+      url.port === ""
+    );
+  } catch {
+    return false;
+  }
+}
