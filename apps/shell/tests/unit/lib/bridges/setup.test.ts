@@ -17,3 +17,16 @@ describe("clientSetups", () => {
     ]);
   });
 });
+
+describe("BRIDGE_VERSION", () => {
+  it("is the bridge crate's version, so the app pins what the release built", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const { BRIDGE_VERSION } = await import("@/lib/bridges/setup");
+    const cargo = readFileSync(
+      resolve(process.cwd(), "../../crates/remstow-bridge/Cargo.toml"),
+      "utf8",
+    );
+    expect(cargo).toMatch(new RegExp(`^version = "${BRIDGE_VERSION.replace(/\./g, "\\.")}"`, "m"));
+  });
+});

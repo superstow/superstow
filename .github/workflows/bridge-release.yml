@@ -1,0 +1,92 @@
+# Release remstow-bridge: build a binary per platform from the tagged source,
+# attach them to a GitHub release, and publish the npm packages that
+# `npx @remstow/bridge` installs.
+#
+# Runs on a tag `bridge-v<version>`, which must match the crate's version and
+# `BRIDGE_VERSION` in apps/shell/src/lib/bridges/setup.ts (the app pins it).
+# Publishing needs an npm token with rights to the @remstow scope, in the
+# repository secret NPM_TOKEN; without it the job stops after the release.
+name: bridge-release
+
+on:
+  push:
+    tags: ["bridge-v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build (no publish without a tag)"
+        required: true
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, name: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, name: linux-arm64 } # leak-guard: allow (runner name)
+          - { runner: macos-13, target: x86_64-apple-darwin, name: darwin-x64 }
+          - { runner: macos-14, target: aarch64-apple-darwin, name: darwin-arm64 }
+          - { runner: windows-2022, target: x86_64-pc-windows-msvc, name: win32-x64, exe: ".exe" }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked -p remstow-bridge --target ${{ matrix.target }}
+      - name: Name the binary for its platform
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/remstow-bridge${{ matrix.exe }}" \
+             "dist/remstow-bridge-${{ matrix.name }}${{ matrix.exe }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remstow-bridge-${{ matrix.name }}
+          path: dist/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Version from the tag
+        id: v
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "version=${GITHUB_REF_NAME#bridge-v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Checksums
+        run: cd dist && sha256sum remstow-bridge-* > SHA256SUMS && cat SHA256SUMS
+      - name: Assemble npm packages
+        run: node scripts/bridge-npm-pack.mjs "${{ steps.v.outputs.version }}" dist out
+      - name: GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" dist/* --title "remstow-bridge ${{ steps.v.outputs.version }}" --notes "Prebuilt remstow-bridge binaries. Verify with SHA256SUMS."
+      - uses: actions/setup-node@v4
+        if: github.ref_type == 'tag'
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: Publish to npm (platform packages first)
+        if: github.ref_type == 'tag'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then echo "NPM_TOKEN is not set; skipping publish"; exit 0; fi
+          for dir in out/bridge-*; do npm publish --access public --provenance "$dir"; done
+          npm publish --access public --provenance out/bridge
