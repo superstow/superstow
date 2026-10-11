@@ -191,7 +191,9 @@ pub fn sign_webhook(secret: &str, id: &str, timestamp: &str, body: &[u8]) -> Str
 mod tests {
     use super::*;
 
-    const SECRET: &str = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+    // Not a real key: the base64 of "test-only-signing-key", split so secret
+    // scanners do not read the literal as a leaked webhook secret.
+    const SECRET: &str = concat!("whsec_", "dGVzdC1vbmx5LXNpZ25pbmcta2V5");
 
     #[test]
     fn a_signature_verifies_once_and_only_as_signed() {

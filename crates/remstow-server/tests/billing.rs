@@ -17,7 +17,9 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const FAKE_HASH: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
-const SECRET: &str = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+// Not a real key: the base64 of "test-only-signing-key", split so secret
+// scanners do not read the literal as a leaked webhook secret.
+const SECRET: &str = concat!("whsec_", "dGVzdC1vbmx5LXNpZ25pbmcta2V5");
 
 fn app_with_billing(db: remstow_db::DbPool) -> axum::Router {
     let mut state = AppState::for_tests(db);
