@@ -13,7 +13,23 @@ import { seed } from "./seed";
 const PREV = Symbol.for("remstow.fakeEngine.prevTauriInternals");
 const MARKER = Symbol.for("remstow.fakeEngine.installed");
 
-type TauriWindow = Window & { __TAURI_INTERNALS__?: unknown };
+type TauriWindow = Window & {
+  __TAURI_INTERNALS__?: unknown;
+  __TAURI_EVENT_PLUGIN_INTERNALS__?: unknown;
+};
+
+/**
+ * Tauri's `listen` registers a callback, then asks the event plugin for a
+ * listener id. The fake engine emits no events, so these only have to let a
+ * desktop surface subscribe to realtime without throwing: without them every
+ * subscription is an unhandled rejection, which fails the whole test run.
+ */
+let nextCallbackId = 1;
+function eventPlugin(cmd: string): Promise<unknown> | undefined {
+  if (cmd === "plugin:event|listen") return Promise.resolve(nextCallbackId++);
+  if (cmd === "plugin:event|unlisten") return Promise.resolve(null);
+  return undefined;
+}
 
 /**
  * Re-seed the store and ensure the `invoke` stub is in place. Safe to call in
@@ -30,8 +46,11 @@ export function install(): void {
     ...(internals ?? {}),
     [PREV]: internals,
     [MARKER]: true,
-    invoke: (cmd: string, args?: Record<string, unknown>) => dispatch(cmd, args),
+    transformCallback: () => nextCallbackId++,
+    invoke: (cmd: string, args?: Record<string, unknown>) =>
+      eventPlugin(cmd) ?? dispatch(cmd, args),
   };
+  w.__TAURI_EVENT_PLUGIN_INTERNALS__ ??= { unregisterListener: () => {} };
 }
 
 /** Remove the stub, restoring whatever was there before (usually undefined). */
@@ -40,6 +59,7 @@ export function uninstall(): void {
   if (!w) return;
   const internals = w.__TAURI_INTERNALS__ as Record<string | symbol, unknown> | undefined;
   if (!internals?.[MARKER]) return;
+  Reflect.deleteProperty(w, "__TAURI_EVENT_PLUGIN_INTERNALS__");
   const prev = internals[PREV];
   if (prev === undefined) {
     delete w.__TAURI_INTERNALS__;
