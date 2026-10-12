@@ -268,6 +268,7 @@ def favicon_svg(
     mono_fill: str | None = None,
     canvas_fill: str = CANVAS_DARK,
     ink: str = INK_ON_DARK,
+    brain: Path = BRAIN_SRC,
 ) -> str:
     """The brain mark on the rounded brand tile; the 'rs' monogram for masks.
 
@@ -295,7 +296,7 @@ def favicon_svg(
     body = (
         f'<rect width="{canvas}" height="{canvas}" rx="{radius:.3f}" ry="{radius:.3f}" '
         f'fill="{canvas_fill}"/>'
-        f"{brain_svg(BRAIN_SRC, cx=canvas / 2, cy=canvas / 2, width=canvas * 0.8)}"
+        f"{brain_svg(brain, cx=canvas / 2, cy=canvas / 2, width=canvas * 0.8)}"
     )
     return svg_document(canvas, canvas, body)
 
@@ -497,12 +498,26 @@ def main() -> int:
     # Dark favicon is the spec default — canvas stays dark in both browser
     # themes per the design rationale. Light variants are supplementary,
     # for embedding on light surfaces (docs, press kits, README badges).
+    # The favicon embeds a small copy of the brain: the source raster would
+    # make every page load a favicon of several hundred kilobytes.
+    favicon_brain = OUT_DIR / "favicon-brain.png"
+    subprocess.run(
+        ["magick", str(BRAIN_SRC), "-resize", "128x", "-strip", str(favicon_brain)],
+        check=True,
+    )
     favicon = OUT_DIR / "favicon.svg"
-    favicon.write_text(favicon_svg(font, with_canvas=True))
+    favicon.write_text(favicon_svg(font, with_canvas=True, brain=favicon_brain))
     favicon_light = OUT_DIR / "favicon-light.svg"
     favicon_light.write_text(
-        favicon_svg(font, with_canvas=True, canvas_fill=CANVAS_LIGHT, ink=INK_ON_LIGHT)
+        favicon_svg(
+            font,
+            with_canvas=True,
+            canvas_fill=CANVAS_LIGHT,
+            ink=INK_ON_LIGHT,
+            brain=favicon_brain,
+        )
     )
+    favicon_brain.unlink()  # intermediate; the SVGs embed it
 
     (OUT_DIR / "safari-pinned-tab.svg").write_text(
         favicon_svg(font, with_canvas=False, mono_fill="#000000")
