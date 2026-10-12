@@ -16,8 +16,8 @@ The script declares its Python dependencies inline (PEP 723), so `uv` resolves
 Two marks, one identity, from the concept art in `concept/`:
 
 - **The brain** — the folded-paper brain from the approved concept tiles,
-  carried by every icon slot, the favicon included (on a pure black tile, filling
-  most of it so it still reads as a shape at 16 and 32 px), and by the social
+  carried by every icon slot, the favicon included (on a pure black tile, about
+  two thirds of its width so it has room to breathe), and by the social
   cards.
 - **The `rs` monogram** — only for Safari's pinned-tab mask, which must be a
   single flat colour.

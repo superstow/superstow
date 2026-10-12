@@ -300,7 +300,7 @@ def favicon_svg(
     body = (
         f'<rect width="{canvas}" height="{canvas}" rx="{radius:.3f}" ry="{radius:.3f}" '
         f'fill="{canvas_fill}"/>'
-        f"{brain_svg(brain, cx=canvas / 2, cy=canvas / 2, width=canvas * 0.8)}"
+        f"{brain_svg(brain, cx=canvas / 2, cy=canvas / 2, width=canvas * 0.66)}"
     )
     return svg_document(canvas, canvas, body)
 
