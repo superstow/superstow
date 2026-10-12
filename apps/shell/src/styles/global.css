@@ -16,11 +16,6 @@
 @import "@fontsource/ibm-plex-sans/500.css";
 @import "@fontsource/ibm-plex-sans/600.css";
 
-/* Quicksand SemiBold — the brand face. One weight: the wordmark and any
-   future brand-type surfaces all set 600, matching the generated brand
-   assets (brand/wordmark-*.svg pin the same weight). */
-@import "@fontsource/quicksand/600.css";
-
 html {
   background: var(--color-bg);
   color: var(--color-text);

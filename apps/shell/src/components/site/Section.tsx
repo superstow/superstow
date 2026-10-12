@@ -1,4 +1,5 @@
 import { type JSX, Show } from "solid-js";
+import { SITE_CONTAINER } from "./layout";
 
 /**
  * One band of a public page: an optional eyebrow and heading over content,
@@ -16,7 +17,11 @@ export function Section(props: {
   return (
     <section
       id={props.id}
-      class={`mx-auto w-full px-5 md:px-8 pt-20 md:pt-28 ${props.width === "prose" ? "max-w-3xl" : "max-w-6xl"}`}
+      class={
+        props.width === "prose"
+          ? "mx-auto w-full max-w-3xl px-5 md:px-8 pt-20 md:pt-28"
+          : `${SITE_CONTAINER} pt-20 md:pt-28`
+      }
       aria-labelledby={props.id && props.title ? `${props.id}-title` : undefined}
     >
       <Show when={props.eyebrow}>

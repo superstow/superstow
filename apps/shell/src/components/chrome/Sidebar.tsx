@@ -12,7 +12,7 @@ import {
   Show,
 } from "solid-js";
 import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
-import { Brainmark } from "@/components/primitives/Brainmark";
+import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { FolderGroup } from "@/components/primitives/FolderGroup";
 import { NoteRow } from "@/components/primitives/NoteRow";
@@ -20,7 +20,6 @@ import { ReviewRow } from "@/components/primitives/ReviewRow";
 import { type RowBadge, RowBadges } from "@/components/primitives/RowBadges";
 import { SearchInput } from "@/components/primitives/SearchInput";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
-import { Wordmark } from "@/components/primitives/Wordmark";
 import type { Access, NoteMetadata, RuleKind } from "@/lib/api/types";
 import { ACCESS_LEVELS, levelInfo } from "@/lib/folders/access-levels";
 import {
@@ -1249,8 +1248,7 @@ export function Sidebar(props: Props) {
           class="flex items-center gap-2 no-underline focus-ring rounded-sm"
           aria-label="remstow home"
         >
-          <Brainmark size={20} />
-          <Wordmark size={18} />
+          <BrandLockup size="sm" />
         </A>
         <div class="flex gap-0.5">
           <button

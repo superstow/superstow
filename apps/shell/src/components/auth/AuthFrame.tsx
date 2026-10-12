@@ -1,6 +1,6 @@
 import { A } from "@solidjs/router";
 import { type JSX, Show } from "solid-js";
-import { Wordmark } from "@/components/primitives/Wordmark";
+import { BrandLockup } from "@/components/primitives/BrandLockup";
 
 /**
  * The shared sign-in / unlock skeleton (redesign spec 06). A monochrome left
@@ -30,7 +30,7 @@ export function AuthFrame(props: {
             when={homeHref()}
             fallback={
               <div class="mb-9">
-                <Wordmark size="lg" />
+                <BrandLockup size="lg" />
               </div>
             }
           >
@@ -40,7 +40,7 @@ export function AuthFrame(props: {
                 class="inline-block no-underline focus-ring rounded-sm mb-9"
                 aria-label="remstow home"
               >
-                <Wordmark size="lg" />
+                <BrandLockup size="lg" />
               </A>
             )}
           </Show>

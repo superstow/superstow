@@ -4,6 +4,7 @@ import { ConnectAgentGuide } from "@/components/account/ConnectAgentGuide";
 import { LinkButton } from "@/components/primitives/Button";
 import { cheapestDuration, PLANS, perMonth } from "@/lib/billing/plans";
 import { SITE } from "@/lib/site/config";
+import { SITE_CONTAINER } from "./layout";
 import { PointGrid, Section } from "./Section";
 
 const PILLARS = [
@@ -62,7 +63,7 @@ export function Landing() {
   const cheapest = cheapestDuration();
   return (
     <>
-      <section class="mx-auto w-full max-w-6xl px-5 md:px-8 pt-20 md:pt-32">
+      <section class={`${SITE_CONTAINER} pt-20 md:pt-32`}>
         <p class="eyebrow-label m-0 mb-6">Notes for people who work with AI</p>
         <h1 class="font-serif text-hero text-fg m-0 max-w-4xl">
           A vault your agents read from, and ask before they write to.

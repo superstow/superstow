@@ -1,10 +1,11 @@
 import { A, useLocation } from "@solidjs/router";
 import { createSignal, For, type JSX, Show } from "solid-js";
+import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { LinkButton } from "@/components/primitives/Button";
 import { iconButton } from "@/components/primitives/icon-button";
-import { Wordmark } from "@/components/primitives/Wordmark";
 import { SITE } from "@/lib/site/config";
 import { transport } from "@/lib/transport";
+import { SITE_CONTAINER } from "./layout";
 
 /** The public pages' navigation, in one list for the header and the menu. */
 const NAV: ReadonlyArray<{ readonly href: string; readonly label: string }> = [
@@ -62,9 +63,9 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
         Skip to content
       </a>
       <header class="topbar-surface">
-        <div class="mx-auto w-full max-w-6xl px-5 md:px-8 h-14 flex items-center justify-between gap-6">
+        <div class={`${SITE_CONTAINER} h-14 flex items-center justify-between gap-6`}>
           <A href="/" class="no-underline text-fg" aria-label="remstow home">
-            <Wordmark size={20} />
+            <BrandLockup />
           </A>
           <nav aria-label="Site" class="hidden md:flex items-center gap-6">
             <For each={NAV}>
@@ -126,9 +127,11 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
       </main>
 
       <footer class="border-t border-hairline-2 mt-24">
-        <div class="mx-auto w-full max-w-6xl px-5 md:px-8 py-10 flex flex-col md:flex-row gap-6 md:items-center md:justify-between">
+        <div
+          class={`${SITE_CONTAINER} py-10 flex flex-col md:flex-row gap-6 md:items-center md:justify-between`}
+        >
           <div class="flex flex-col gap-2">
-            <Wordmark size={16} />
+            <BrandLockup size="sm" />
             <span class="font-sans text-caption text-fg-tertiary">
               Open source under the AGPL. Run it yourself, or let us host it.
             </span>

@@ -3,6 +3,7 @@ import { HttpStatusCode } from "@solidjs/start";
 import { createSignal, For, onMount, type ParentProps, Show } from "solid-js";
 import { Badge } from "@/components/primitives/Badge";
 import { Brainmark } from "@/components/primitives/Brainmark";
+import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { ContextMenuItem } from "@/components/primitives/ContextMenu";
@@ -307,7 +308,7 @@ function DesignPage() {
 
       <Spec
         name="Wordmark"
-        desc="Quicksand SemiBold lowercase logotype — matches the generated brand assets. Five sizes."
+        desc="IBM Plex Serif SemiBold lowercase logotype, the reading serif. Five sizes."
       >
         <div class="flex flex-wrap items-baseline gap-[28px]">
           <Wordmark size="xs" />
@@ -335,15 +336,15 @@ function DesignPage() {
         <span class="spec-cap mt-2">16 · 20 · 28 · 48 · 96</span>
       </Spec>
 
-      <Spec name="Brand lockup" desc="Brainmark + Wordmark. The sidebar brand row; links home.">
-        <A
-          href="/"
-          class="inline-flex items-center gap-2 no-underline focus-ring rounded-sm"
-          aria-label="remstow home"
-        >
-          <Brainmark size={20} />
-          <Wordmark size={18} />
-        </A>
+      <Spec
+        name="Brand lockup"
+        desc="Brainmark + Wordmark, in proportion. Site header and footer, sign-in, the sidebar."
+      >
+        <div class="flex items-end gap-8">
+          <BrandLockup size="sm" />
+          <BrandLockup size="md" />
+          <BrandLockup size="lg" />
+        </div>
       </Spec>
 
       <Spec name="Button" desc="5 variants. Sizes sm/md/lg. Optional leading icon. Disabled state.">
