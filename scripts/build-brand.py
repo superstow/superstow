@@ -6,7 +6,7 @@
 """
 Generate brand assets from the sources under brand/source/:
 
-  Quicksand[wght].ttf   variable font, pinned to WORDMARK_WEIGHT at build time
+  IBMPlexSerif-SemiBold.ttf  the wordmark face, the same serif the app uses
   brain.png             the folded-paper brain mark — one icon style, used in
                         every theme and on both canvases
 
@@ -53,13 +53,17 @@ from fontTools.varLib import instancer  # type: ignore[import-not-found]
 # value, so the app opens on its own brand canvas.
 CANVAS_DARK = "#0b0b0c"
 CANVAS_LIGHT = "#EEF0F1"
+# The favicon tile is pure black: a browser tab is the one place the mark sits
+# beside other sites' icons, and black gives the cream brain the most contrast.
+FAVICON_BG = "#000000"
 INK_ON_DARK = "#F2F1EC"   # cream — wordmark on dark tiles
 INK_ON_LIGHT = "#10171E"  # dark slate — wordmark on light tiles
 
-# Wordmark typographic settings. Quicksand's default tracking sits close to
-# the concept; the slight negative pull keeps 'remstow' reading as one mark.
+# Wordmark typographic settings, matching the app's Wordmark component
+# (font-semibold, tracking -0.01em) so the generated assets and the live
+# wordmark read as the same mark.
 LETTER_SPACING_EM = -0.01
-FONT_WEIGHT = 600  # Semibold — matches the concept wordmark's weight
+FONT_WEIGHT = 600  # Semibold; a no-op for the static face, kept for variable fonts
 
 # Concept icon composition, as fractions of the tile edge. Measured from
 # brand/concept/remstow-icon-dark.jpg: brain centred at ~38% height, wordmark
@@ -75,7 +79,7 @@ BRAIN_SOLO_WIDTH_FRAC = 0.62
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SOURCE_DIR = REPO_ROOT / "brand" / "source"
-FONT_PATH = SOURCE_DIR / "Quicksand[wght].ttf"
+FONT_PATH = SOURCE_DIR / "IBMPlexSerif-SemiBold.ttf"
 BRAIN_SRC = SOURCE_DIR / "brain.png"
 OUT_DIR = REPO_ROOT / "brand"
 
@@ -115,7 +119,7 @@ def load_brand_font() -> TTFont:
 def layout(font: TTFont, text: str) -> GlyphRun:
     """Lay out `text` with simple advance-width spacing plus letter-spacing tracking.
 
-    Skips OpenType kerning — for `remstow` and `rs` in Quicksand the pairs
+    Skips OpenType kerning — for `remstow` and `rs` in Plex Serif the pairs
     involved barely kern, and the tracking above is the deliberate spacing
     decision. Glyph paths are emitted in a flipped-Y space (SVG y is down,
     font y is up), so we build them with a 'scale(s -s)' wrapper later.
@@ -266,7 +270,7 @@ def favicon_svg(
     *,
     with_canvas: bool,
     mono_fill: str | None = None,
-    canvas_fill: str = CANVAS_DARK,
+    canvas_fill: str = FAVICON_BG,
     ink: str = INK_ON_DARK,
     brain: Path = BRAIN_SRC,
 ) -> str:

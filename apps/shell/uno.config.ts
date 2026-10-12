@@ -125,7 +125,7 @@ export default defineConfig({
       serif: "var(--font-serif)",
       sans: "var(--font-sans)",
       mono: "var(--font-mono)",
-      // The brand face (Quicksand) — wordmark and brand-type surfaces only.
+      // The brand face (IBM Plex Serif) — wordmark and brand-type surfaces only.
       brand: "var(--font-brand)",
       // The document reading body — resolves to serif or sans per the
       // body_typeface preference. Distinct name to avoid colliding with the

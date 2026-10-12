@@ -16,13 +16,14 @@ The script declares its Python dependencies inline (PEP 723), so `uv` resolves
 Two marks, one identity, from the concept art in `concept/`:
 
 - **The brain** — the folded-paper brain from the approved concept tiles,
-  carried by every icon slot, the favicon included (on the dark tile, filling
+  carried by every icon slot, the favicon included (on a pure black tile, filling
   most of it so it still reads as a shape at 16 and 32 px), and by the social
   cards.
 - **The `rs` monogram** — only for Safari's pinned-tab mask, which must be a
   single flat colour.
 
-The wordmark is lowercase `remstow` in Quicksand SemiBold. Both marks sit on
+The wordmark is lowercase `remstow` in IBM Plex Serif SemiBold, the same serif the app
+uses for headings and the live wordmark. Both marks sit on
 the brand tile palette: near-black canvas with warm cream ink (dark), pale
 cool-grey with dark slate ink (light).
 
@@ -30,8 +31,8 @@ cool-grey with dark slate ink (light).
 
 | Path | Purpose |
 |---|---|
-| `source/Quicksand[wght].ttf` | Vendored upstream variable font (Quicksand, OFL). The script pins it to weight 600 at build time. |
-| `source/Quicksand-OFL.txt` | The OFL licence — required redistribution by the font's terms. |
+| `source/IBMPlexSerif-SemiBold.ttf` | Vendored upstream font (IBM Plex Serif SemiBold, OFL), from the IBM/plex repository. |
+| `source/IBMPlexSerif-OFL.txt` | The OFL licence — required redistribution by the font's terms. |
 | `source/brain.png` | The brain mark — the one icon style, used on every canvas and in every theme. Soft shadow baked in. |
 
 The brain rasters are derived from the approved concept images in `concept/`
