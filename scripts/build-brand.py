@@ -17,9 +17,8 @@ Outputs (under brand/):
   wordmark-{dark,light}.svg      lowercase 'remstow', text-as-paths, on canvas
   wordmark-{dark,light}@2x.png   high-res rasters of the wordmark
   favicon.svg / favicon-light.svg
-                                 'rs' monogram on the rounded brand tile. The
-                                 brain is unreadable at 16/32 px, so the
-                                 favicon slot keeps a typographic mark.
+                                 the brain mark on the rounded brand tile,
+                                 filling most of it so it reads at 16/32 px
   favicon-{16,32}.png, apple-touch-icon{,-light}.png, favicon.ico
   safari-pinned-tab.svg          single-colour 'rs' mask, no canvas
   pwa-icon.svg, pwa-icon-maskable.svg, android-chrome-{192,512}.png,
@@ -270,34 +269,33 @@ def favicon_svg(
     canvas_fill: str = CANVAS_DARK,
     ink: str = INK_ON_DARK,
 ) -> str:
-    """The 'rs' monogram on the rounded brand tile.
+    """The brain mark on the rounded brand tile; the 'rs' monogram for masks.
 
-    The brain needs ~48 px to read; at 16/32 px it is a blob, so the favicon
-    keeps a typographic mark in the brand font on the brand tile. Rounded
-    corners echo the concept tile language — unlike a dock icon, a favicon
-    sits in UI that draws it at a size where the rounding is visible.
+    The brain is the brand people recognise, so it carries the favicon too,
+    filling most of the tile so it still reads as a shape at 16 and 32 px.
+    A mask (Safari's pinned tab) must be one flat colour, which a raster
+    brain cannot be, so `mono_fill` keeps the typographic monogram.
+    Rounded corners echo the concept tile language.
     """
-    text = "rs"
-    size = 64.0
     canvas = 96.0
     radius = canvas * 0.20
 
-    run = layout(font, text)
-    width = run.width_at_size(size)
-
-    ink_h = run.ink_height_at_size(size)
-    ink_top = run.ink_top_above_baseline_at_size(size)
-    text_x = (canvas - width) / 2
-    baseline_y = (canvas + ink_h) / 2 - (ink_h - ink_top)
-
     if mono_fill is not None:
+        text = "rs"
+        size = 64.0
+        run = layout(font, text)
+        width = run.width_at_size(size)
+        ink_h = run.ink_height_at_size(size)
+        ink_top = run.ink_top_above_baseline_at_size(size)
+        text_x = (canvas - width) / 2
+        baseline_y = (canvas + ink_h) / 2 - (ink_h - ink_top)
         body = render_text(run, size, mono_fill, text_x, baseline_y)
         return svg_document(canvas, canvas, body)
 
     body = (
         f'<rect width="{canvas}" height="{canvas}" rx="{radius:.3f}" ry="{radius:.3f}" '
         f'fill="{canvas_fill}"/>'
-        f"{render_text(run, size, ink, text_x, baseline_y)}"
+        f"{brain_svg(BRAIN_SRC, cx=canvas / 2, cy=canvas / 2, width=canvas * 0.8)}"
     )
     return svg_document(canvas, canvas, body)
 
@@ -582,7 +580,7 @@ def main() -> int:
     # uses the same raster everywhere, in both themes. 256 px is
     # ~10x the largest in-app display size (the sidebar lockup), so retina
     # rendering stays sharp while the bundle stays small.
-    app_asset_dir = REPO_ROOT / "apps" / "web" / "src" / "assets" / "brand"
+    app_asset_dir = REPO_ROOT / "apps" / "shell" / "src" / "assets" / "brand"
     app_asset_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         ["magick", str(BRAIN_SRC), "-resize", "256x", str(app_asset_dir / "brain.png")],

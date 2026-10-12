@@ -16,11 +16,11 @@ The script declares its Python dependencies inline (PEP 723), so `uv` resolves
 Two marks, one identity, from the concept art in `concept/`:
 
 - **The brain** — the folded-paper brain from the approved concept tiles,
-  carried by every icon-sized slot (touch icons, PWA icons, desktop icon,
-  social avatars) and the larger social cards. It needs ~48 px to read, so it
-  never appears in the favicon bundle.
-- **The `rs` monogram** — the brand font on the brand tile, for the slots
-  that render at 16–32 px (favicon, pinned-tab mask).
+  carried by every icon slot, the favicon included (on the dark tile, filling
+  most of it so it still reads as a shape at 16 and 32 px), and by the social
+  cards.
+- **The `rs` monogram** — only for Safari's pinned-tab mask, which must be a
+  single flat colour.
 
 The wordmark is lowercase `remstow` in Quicksand SemiBold. Both marks sit on
 the brand tile palette: near-black canvas with warm cream ink (dark), pale
@@ -45,7 +45,7 @@ revised, regenerate the rasters from it and re-run the build.
 |---|---|
 | `wordmark-{dark,light}.svg` | Lowercase `remstow` on the brand canvas. Text-as-paths so the file has no font dependency at view time. |
 | `wordmark-{dark,light}@2x.png` | High-res raster of the wordmark (2400px wide) for press, README, etc. |
-| `favicon.svg` | `rs` monogram on the rounded dark brand tile. |
+| `favicon.svg` | The brain on the rounded dark brand tile. |
 | `favicon-light.svg` | Light variant (pale canvas, dark slate mark). Supplementary; the dark canvas is the spec default and reads cleanly against either light or dark browser chrome. |
 | `favicon-{16,32}.png`, `apple-touch-icon.png` | Raster fallbacks. The apple-touch icon carries the full brain + wordmark composition on a full-bleed square — iOS applies its own mask, so the rounded favicon tile must not be baked in. |
 | `favicon-light-{16,32}.png`, `apple-touch-icon-light.png` | Light-variant equivalents. |
