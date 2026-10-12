@@ -18,6 +18,32 @@ describe("clientSetups", () => {
   });
 });
 
+describe("every client runs the same bridge command", () => {
+  const server = "https://notes.example";
+  const setups = clientSetups(server);
+  const command = ["npx", "-y", "@remstow/bridge@0.1.0", "--server", server];
+
+  it("Codex adds it from the terminal", () => {
+    expect(setups.find((s) => s.client === "codex")?.snippet).toBe(
+      `codex mcp add remstow -- ${command.join(" ")}`,
+    );
+  });
+
+  it("OpenCode takes it as a local server with the command as one array", () => {
+    const config = JSON.parse(setups.find((s) => s.client === "opencode")?.snippet ?? "{}");
+    expect(config.mcp.remstow).toEqual({ type: "local", command, enabled: true });
+  });
+
+  it("an unlisted agent gets the bare command", () => {
+    expect(setups.find((s) => s.client === "other")?.snippet).toBe(command.join(" "));
+  });
+
+  it("each client appears once", () => {
+    const ids = setups.map((s) => s.client);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
 describe("BRIDGE_VERSION", () => {
   it("is the bridge crate's version, so the app pins what the release built", async () => {
     const { readFileSync } = await import("node:fs");

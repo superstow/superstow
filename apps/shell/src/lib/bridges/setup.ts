@@ -15,7 +15,13 @@ export const BRIDGE_PACKAGE = "@remstow/bridge";
  */
 export const BRIDGE_VERSION = "0.1.0";
 
-export type AgentClient = "claude-code" | "cursor" | "claude-desktop" | "other";
+export type AgentClient =
+  | "claude-code"
+  | "codex"
+  | "opencode"
+  | "cursor"
+  | "claude-desktop"
+  | "other";
 
 export type ClientSetup = {
   readonly client: AgentClient;
@@ -29,41 +35,57 @@ function args(server: string): ReadonlyArray<string> {
   return ["-y", `${BRIDGE_PACKAGE}@${BRIDGE_VERSION}`, "--server", server];
 }
 
-function mcpJson(server: string): string {
-  return JSON.stringify(
-    { mcpServers: { remstow: { command: "npx", args: args(server) } } },
-    null,
-    2,
-  );
+const json = (value: unknown): string => JSON.stringify(value, null, 2);
+
+/** The `mcpServers` shape Cursor and Claude Desktop share. */
+function mcpServersJson(server: string): string {
+  return json({ mcpServers: { remstow: { command: "npx", args: args(server) } } });
 }
 
 /** Every client's setup for the server at `origin` (scheme and host). */
 export function clientSetups(origin: string): ReadonlyArray<ClientSetup> {
   const server = origin.replace(/\/+$/, "");
+  const command = `npx ${args(server).join(" ")}`;
   return [
     {
       client: "claude-code",
       label: "Claude Code",
       where: "Run in a terminal",
-      snippet: `claude mcp add remstow -- npx ${args(server).join(" ")}`,
+      snippet: `claude mcp add remstow -- ${command}`,
+    },
+    {
+      client: "codex",
+      label: "Codex",
+      where: "Run in a terminal",
+      snippet: `codex mcp add remstow -- ${command}`,
+    },
+    {
+      client: "opencode",
+      label: "OpenCode",
+      where: "Add to ~/.config/opencode/opencode.json",
+      snippet: json({
+        $schema: "https://opencode.ai/config.json",
+        mcp: { remstow: { type: "local", command: ["npx", ...args(server)], enabled: true } },
+      }),
     },
     {
       client: "cursor",
       label: "Cursor",
       where: "Add to ~/.cursor/mcp.json",
-      snippet: mcpJson(server),
+      snippet: mcpServersJson(server),
     },
     {
       client: "claude-desktop",
       label: "Claude Desktop",
       where: "Add to claude_desktop_config.json (Settings, Developer, Edit config)",
-      snippet: mcpJson(server),
+      snippet: mcpServersJson(server),
     },
     {
       client: "other",
       label: "Other",
-      where: "Any MCP client that starts a stdio server",
-      snippet: `npx ${args(server).join(" ")}`,
+      where:
+        "Any agent that can start a local MCP server (stdio). Give it this command; most take it as a command plus a list of arguments",
+      snippet: command,
     },
   ];
 }

@@ -4,7 +4,7 @@
  */
 
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { render, screen } from "@solidjs/testing-library";
+import { fireEvent, render, screen } from "@solidjs/testing-library";
 import type { Component } from "solid-js";
 import { describe, expect, it } from "vitest";
 import { Landing } from "@/components/site/Landing";
@@ -39,6 +39,21 @@ describe("public pages", () => {
     expect(starts.every((a) => a.getAttribute("href") === "/signup")).toBe(true);
     expect(screen.getByText(/claude mcp add remstow/)).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/ask before they write/);
+  });
+
+  it("the landing shows each agent's setup, with a way in for an unlisted one", () => {
+    renderPage(Landing);
+    fireEvent.click(screen.getByRole("radio", { name: "Codex" }));
+    expect(screen.getByTestId("connect-agent-snippet")).toHaveTextContent(/^codex mcp add remstow/);
+    fireEvent.click(screen.getByRole("radio", { name: "Other" }));
+    expect(screen.getByTestId("connect-agent-snippet")).toHaveTextContent(
+      /^npx -y @remstow\/bridge/,
+    );
+  });
+
+  it("the landing says plainly that we cannot read what notes say", () => {
+    renderPage(Landing);
+    expect(screen.getByText(/we cannot read what is in them/)).toBeInTheDocument();
   });
 
   it("pricing lists every duration from the shared table", () => {

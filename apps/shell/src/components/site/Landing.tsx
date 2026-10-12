@@ -1,8 +1,8 @@
 import { A } from "@solidjs/router";
 import { For, Show } from "solid-js";
+import { ConnectAgentGuide } from "@/components/account/ConnectAgentGuide";
 import { LinkButton } from "@/components/primitives/Button";
 import { cheapestDuration, PLANS, perMonth } from "@/lib/billing/plans";
-import { BRIDGE_PACKAGE, BRIDGE_VERSION } from "@/lib/bridges/setup";
 import { SITE } from "@/lib/site/config";
 import { PointGrid, Section } from "./Section";
 
@@ -27,7 +27,7 @@ const PILLARS = [
 const STEPS = [
   {
     title: "1. Paste one line",
-    body: "Add remstow to Claude Code, Cursor, Claude Desktop or any MCP client. It starts a small bridge on your computer.",
+    body: "Add remstow to Claude Code, Codex, OpenCode, Cursor or any agent that speaks MCP. It starts a small bridge on your computer.",
   },
   {
     title: "2. Approve the code",
@@ -100,9 +100,9 @@ export function Landing() {
         lead="Agents reach your notes through a bridge that runs on your own computer, started by the agent itself. We never decrypt your notes for anyone, agents included."
       >
         <PointGrid items={STEPS} />
-        <pre class="mt-10 mb-0 p-4 overflow-x-auto font-mono text-code text-fg-secondary bg-surface border border-hairline-2 whitespace-pre">
-          {`claude mcp add remstow -- npx -y ${BRIDGE_PACKAGE}@${BRIDGE_VERSION}`}
-        </pre>
+        <div class="mt-10 max-w-3xl">
+          <ConnectAgentGuide />
+        </div>
       </Section>
 
       <Section
@@ -116,7 +116,7 @@ export function Landing() {
       <Section
         eyebrow="Honest about the limits"
         title="What we can and cannot see."
-        lead="We store your notes sealed. We can see that you have an account, how much you store, when things change, and which notes you share with agents, but not what any of them say. The security page lists it all."
+        lead="Your notes are encrypted in your browser before they reach us, so we cannot read what is in them: not the text, the titles or the folder names. We can see that you have an account, how much you store, when things change, and which notes you share with agents. The security page lists it all."
       >
         <LinkButton href="/security" variant="secondary">
           Read the security page

@@ -1,7 +1,7 @@
 # Connecting agents (MCP)
 
-remstow speaks the Model Context Protocol (MCP), so Claude Code, Cursor or any
-other MCP client can read notes you have shared and propose changes for you to
+remstow speaks the Model Context Protocol (MCP), so Claude Code, Codex,
+OpenCode, Cursor or any other MCP client can read notes you have shared and propose changes for you to
 review. This page says what works today and what is coming.
 
 ## The web app: remstow-bridge
@@ -19,8 +19,12 @@ keep running.
    claude mcp add remstow -- npx -y @remstow/bridge@0.1.0 --server https://your-remstow-address
    ```
 
-   Cursor and Claude Desktop take the same command as a JSON entry; the page
-   shows it.
+   Codex takes the same line with `codex mcp add`. OpenCode, Cursor and Claude
+   Desktop take the same command as a JSON entry; the page shows each one.
+
+   An agent that is not listed works if it can start a local (stdio) MCP
+   server: give it the command `npx -y @remstow/bridge@0.1.0 --server
+   https://your-remstow-address`, usually as `npx` plus a list of arguments.
 2. The first time the agent uses remstow, the bridge opens your browser on
    **Approve a bridge** and prints a ten-character code. Check that the code on
    the page is the one the bridge printed, then approve.

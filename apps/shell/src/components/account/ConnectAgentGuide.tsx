@@ -7,7 +7,8 @@ import { createCopy } from "@/lib/ui/copy";
 /**
  * "Connect an agent": one thing to paste for the client the person uses. The
  * agent then starts the bridge itself, and the first time it is used the
- * bridge opens this app to be approved.
+ * bridge opens this app to be approved. Shown in Settings and on the landing
+ * page, filled in with this server's address.
  */
 export function ConnectAgentGuide() {
   const origin = typeof window === "undefined" ? "" : window.location.origin;
@@ -21,6 +22,7 @@ export function ConnectAgentGuide() {
       <SegmentedControl
         ariaLabel="Agent client"
         size="sm"
+        class="flex-wrap"
         value={client()}
         onChange={setClient}
         options={setups().map((s) => ({ value: s.client, label: s.label }))}
@@ -44,9 +46,9 @@ export function ConnectAgentGuide() {
         )}
       </Show>
       <p class="font-sans text-caption text-fg-tertiary max-w-prose m-0">
-        The first time the agent uses remstow, the bridge opens this app and asks you to approve it.
-        Check the code matches the one the bridge shows. It can then read only what you share, and
-        what it writes waits for your review unless you trusted that place.
+        The first time the agent uses remstow, the bridge opens remstow in your browser and asks you
+        to approve it. Check the code matches the one the bridge shows. It can then read only what
+        you share, and what it writes waits for your review unless you trusted that place.
       </p>
     </div>
   );
