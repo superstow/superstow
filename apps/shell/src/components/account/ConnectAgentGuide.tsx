@@ -46,7 +46,7 @@ export function ConnectAgentGuide() {
         )}
       </Show>
       <p class="font-sans text-caption text-fg-tertiary max-w-prose m-0">
-        The first time the agent uses remstow, the bridge opens remstow in your browser and asks you
+        The first time the agent uses Remstow, the bridge opens Remstow in your browser and asks you
         to approve it. Check the code matches the one the bridge shows. It can then read only what
         you share, and what it writes waits for your review unless you trusted that place.
       </p>

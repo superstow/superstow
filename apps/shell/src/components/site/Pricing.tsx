@@ -52,7 +52,7 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
     q: "Can I run it myself instead?",
     a: () => (
       <>
-        Yes. remstow is open source under the AGPL and runs on your own server. A self-hosted copy
+        Yes. Remstow is open source under the AGPL and runs on your own server. A self-hosted copy
         has no plans and no payments. See the{" "}
         <A href="/security" class="text-fg">
           security page

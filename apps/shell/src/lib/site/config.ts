@@ -22,7 +22,7 @@ const opt = (v: string | undefined): string | null => (v?.trim() ? v.trim() : nu
 const sourceUrl = opt(env.VITE_SOURCE_URL);
 
 export const SITE = {
-  name: "remstow",
+  name: "Remstow",
   operator: opt(env.VITE_OPERATOR_NAME) ?? "the operator of this instance",
   country: opt(env.VITE_OPERATOR_COUNTRY),
   contactUrl: opt(env.VITE_CONTACT),

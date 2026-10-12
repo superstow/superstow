@@ -4,7 +4,7 @@ import { SITE } from "@/lib/site/config";
 import { Prose, Section } from "./Section";
 
 /**
- * What remstow protects, how, and what it does not. Every sentence here must
+ * What Remstow protects, how, and what it does not. Every sentence here must
  * stay true of the code: when the architecture changes, this page changes
  * first. No "military-grade", no certifications standing in for facts, and
  * every limit named in the same breath as the guarantee.
@@ -102,14 +102,14 @@ export function Security() {
         <h2>What encryption does not protect</h2>
         <ul>
           <li>
-            <strong>The code you run.</strong> remstow is a web app, so your browser runs the code
+            <strong>The code you run.</strong> Remstow is a web app, so your browser runs the code
             our server sends. A compromised or compelled server could send code that leaks your key.
             Every end-to-end encrypted web app shares this limit. The code is open source; if it is
             outside what you can accept, run your own server.
           </li>
           <li>
             <strong>Your device.</strong> Malware on your computer, or someone at your unlocked
-            browser, can read what you can. Keep your system updated and lock remstow when you step
+            browser, can read what you can. Keep your system updated and lock Remstow when you step
             away.
           </li>
           <li>
@@ -132,7 +132,7 @@ export function Security() {
         <h2>Hosting and source</h2>
         <p>
           This service is run by {SITE.operator}
-          <Show when={SITE.hosting}>{(h) => <>, on servers run by {h()}</>}</Show>. remstow is open
+          <Show when={SITE.hosting}>{(h) => <>, on servers run by {h()}</>}</Show>. Remstow is open
           source under the AGPL
           <Show when={SITE.sourceUrl}>
             {(url) => (

@@ -1246,7 +1246,7 @@ export function Sidebar(props: Props) {
         <A
           href="/"
           class="flex items-center gap-2 no-underline focus-ring rounded-sm"
-          aria-label="remstow home"
+          aria-label="Remstow home"
         >
           <BrandLockup size="sm" />
         </A>

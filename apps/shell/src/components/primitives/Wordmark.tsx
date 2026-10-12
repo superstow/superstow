@@ -38,7 +38,7 @@ export function Wordmark(props: WordmarkProps) {
       class={`inline-block select-none font-brand font-semibold text-fg leading-none tracking-[-0.01em] ${props.class ?? ""}`}
       style={{ "font-size": `${px()}px` }}
     >
-      {monogram() ? "rs" : "remstow"}
+      {monogram() ? "rs" : "Remstow"}
     </span>
   );
 }

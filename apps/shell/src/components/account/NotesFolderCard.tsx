@@ -27,7 +27,7 @@ export function NotesFolderCard() {
     setStatus(null);
     try {
       await transport.vaultLocation.setRoot(path);
-      setStatus(`Saved. remstow will use ${path} the next time it starts.`);
+      setStatus(`Saved. Remstow will use ${path} the next time it starts.`);
       setDraft("");
       void refetch();
     } catch (err) {
@@ -58,7 +58,7 @@ export function NotesFolderCard() {
           <p class="font-serif text-[20px] mb-1">Where your notes live</p>
           <p class="font-sans text-caption text-fg-secondary">
             Every note is a markdown file in this folder, with its frontmatter and its own name.
-            Open it in any editor. remstow only writes files you asked it to write, and never
+            Open it in any editor. Remstow only writes files you asked it to write, and never
             deletes one — removed notes move to a trash folder inside it.
           </p>
         </div>
@@ -72,7 +72,7 @@ export function NotesFolderCard() {
               </span>
               <Show when={!current().chosen}>
                 <span class="font-sans text-[12.5px] text-fg-tertiary">
-                  This is the default. Point remstow at a folder you already keep notes in and they
+                  This is the default. Point Remstow at a folder you already keep notes in and they
                   become your vault, with no import step.
                 </span>
               </Show>
@@ -107,7 +107,7 @@ export function NotesFolderCard() {
             running window would leave open notes, search and the explorer all
             referring to a vault that is no longer on screen. */}
         <p class="font-sans text-[12.5px] text-fg-tertiary">
-          A new folder takes effect when remstow next starts.
+          A new folder takes effect when Remstow next starts.
         </p>
 
         <div class="flex items-center gap-3">

@@ -6,7 +6,7 @@ export default function TermsRoute() {
     <>
       <PageMeta
         title="Terms of service"
-        description=" remstow:The terms for using the hosted remstow service."
+        description="The terms for using the hosted Remstow service."
       />
       <Terms />
     </>

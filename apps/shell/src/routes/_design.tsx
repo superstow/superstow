@@ -65,7 +65,7 @@ const ALL_COLOR_TOKENS = [
 ] as const;
 
 const TYPE_SAMPLES: Array<{ token: string; sample: string; family: string }> = [
-  { token: "--type-hero", sample: "remstow", family: "serif" },
+  { token: "--type-hero", sample: "Remstow", family: "serif" },
   { token: "--type-display", sample: "A thoughtful memory layer", family: "serif" },
   { token: "--type-h1", sample: "Document title", family: "serif" },
   { token: "--type-h2", sample: "Section header", family: "serif" },
@@ -581,7 +581,7 @@ function DesignPage() {
             </li>
             <li>
               <ListRow depth={1} tone="secondary">
-                <span class="flex-1 min-w-0 truncate">remstow</span>
+                <span class="flex-1 min-w-0 truncate">Remstow</span>
               </ListRow>
             </li>
             <li>

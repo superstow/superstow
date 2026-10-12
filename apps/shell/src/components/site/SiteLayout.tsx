@@ -64,7 +64,7 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
       </a>
       <header class="topbar-surface">
         <div class={`${SITE_CONTAINER} h-14 flex items-center justify-between gap-6`}>
-          <A href="/" class="no-underline text-fg" aria-label="remstow home">
+          <A href="/" class="no-underline text-fg" aria-label="Remstow home">
             <BrandLockup />
           </A>
           <nav aria-label="Site" class="hidden md:flex items-center gap-6">

@@ -50,7 +50,7 @@ export function BearerReveal(props: Props) {
       <ModalBody>
         {props.lead ? <p>{props.lead}</p> : null}
         <p>
-          This token is shown <strong>once</strong>. Copy it into the client now — remstow cannot
+          This token is shown <strong>once</strong>. Copy it into the client now — Remstow cannot
           display it again.
         </p>
         <div class="flex items-center gap-3">

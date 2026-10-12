@@ -14,7 +14,7 @@ const ACKS: ReadonlyArray<{ key: AckKey; label: string }> = [
   {
     key: "ackUnderstand",
     label:
-      "I understand that if I lose either, my data is permanently inaccessible — not even remstow can recover it.",
+      "I understand that if I lose either, my data is permanently inaccessible — not even Remstow can recover it.",
   },
 ];
 

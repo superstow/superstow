@@ -28,11 +28,11 @@ const PILLARS = [
 const STEPS = [
   {
     title: "1. Paste one line",
-    body: "Add remstow to Claude Code, Codex, OpenCode, Cursor or any agent that speaks MCP. It starts a small bridge on your computer.",
+    body: "Add Remstow to Claude Code, Codex, OpenCode, Cursor or any agent that speaks MCP. It starts a small bridge on your computer.",
   },
   {
     title: "2. Approve the code",
-    body: "The bridge opens remstow and shows a short code. Check it matches and approve. Nothing is shared until you do.",
+    body: "The bridge opens Remstow and shows a short code. Check it matches and approve. Nothing is shared until you do.",
   },
   {
     title: "3. It reads what you shared",
@@ -40,7 +40,7 @@ const STEPS = [
   },
 ] as const;
 
-const CALM = [
+const SIMPLE = [
   {
     title: "Folders and notes",
     body: "Plain markdown with frontmatter, in folders. No databases to design, no blocks to learn.",
@@ -69,8 +69,8 @@ export function Landing() {
           A vault your agents read from, and ask before they write to.
         </h1>
         <p class="font-sans text-body md:text-h3 text-fg-secondary leading-relaxed mt-8 mb-0 max-w-2xl">
-          remstow is a calm, end-to-end encrypted place for your notes. Share the folders you choose
-          with Claude, Cursor or any agent that speaks MCP. What they write comes to you as a
+          Remstow is a simple, end-to-end encrypted place for your notes. Share the folders you
+          choose with Claude, Cursor or any agent that speaks MCP. What they write comes to you as a
           proposal, except where you trust them to just write.
         </p>
         <div class="flex flex-wrap gap-3 mt-10">
@@ -107,11 +107,11 @@ export function Landing() {
       </Section>
 
       <Section
-        eyebrow="Calm by design"
+        eyebrow="Simple by design"
         title="A writing app first."
-        lead="It works as a quiet place to think even if you never connect an agent. Fewer features, chosen carefully."
+        lead="It works as a notes app even if you never connect an agent. Few features, each one earning its place."
       >
-        <PointGrid items={CALM} columns={2} />
+        <PointGrid items={SIMPLE} columns={2} />
       </Section>
 
       <Section

@@ -27,7 +27,7 @@ describe("recovery card", () => {
 
   it("warns that recovery is impossible if both factors are lost", () => {
     const text = formatRecoveryCard(TEST_ACCOUNT, TEST_TIMESTAMP);
-    expect(text).toContain("remstow does not retain a way to recover");
+    expect(text).toContain("Remstow does not retain a way to recover");
     expect(text).toContain("unrecoverable");
   });
 

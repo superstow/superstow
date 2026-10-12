@@ -14,7 +14,7 @@ Derived from the approved concept art in brand/concept/ and carrying a
 baked-in soft shadow, so every rasteriser renders the same depth.
 
 Outputs (under brand/):
-  wordmark-{dark,light}.svg      lowercase 'remstow', text-as-paths, on canvas
+  wordmark-{dark,light}.svg      the 'Remstow' wordmark, text-as-paths, on canvas
   wordmark-{dark,light}@2x.png   high-res rasters of the wordmark
   favicon.svg / favicon-light.svg
                                  the brain mark on the rounded brand tile,
@@ -119,7 +119,7 @@ def load_brand_font() -> TTFont:
 def layout(font: TTFont, text: str) -> GlyphRun:
     """Lay out `text` with simple advance-width spacing plus letter-spacing tracking.
 
-    Skips OpenType kerning — for `remstow` and `rs` in Plex Serif the pairs
+    Skips OpenType kerning — for `Remstow` and `rs` in Plex Serif the pairs
     involved barely kern, and the tracking above is the deliberate spacing
     decision. Glyph paths are emitted in a flipped-Y space (SVG y is down,
     font y is up), so we build them with a 'scale(s -s)' wrapper later.
@@ -240,8 +240,8 @@ def svg_document(width: float, height: float, body: str) -> str:
 
 
 def wordmark_svg(font: TTFont, *, ink: str, bg: str) -> str:
-    """The lowercase remstow wordmark on a plain canvas."""
-    text = "remstow"
+    """The Remstow wordmark on a plain canvas."""
+    text = "Remstow"
     size = 96.0  # design size; the SVG scales freely via viewBox
     pad_x = 24.0
     pad_y = 28.0
@@ -358,7 +358,7 @@ def concept_icon_svg(
 
     body += brain_svg(BRAIN_SRC, cx=brain_cx, cy=brain_cy, width=brain_w)
     if wordmark:
-        wm = layout(font, "remstow")
+        wm = layout(font, "Remstow")
         wm_size = wm.size_for_ink_height(tile * WORDMARK_INK_H_FRAC * content_scale)
         ink_h = wm.ink_height_at_size(wm_size)
         ink_top = wm.ink_top_above_baseline_at_size(wm_size)
@@ -427,10 +427,10 @@ def social_svg(
     # Mark scale: lock to a fraction of the short edge so the mark feels the
     # same density on every aspect ratio. Generous whitespace, per the brief.
     if mark == "wordmark":
-        text = "remstow"
+        text = "Remstow"
         size = short_edge * (0.16 if not is_square else 0.13)
     elif mark == "brain+wordmark":
-        text = "remstow"
+        text = "Remstow"
         size = short_edge * (0.13 if not is_square else 0.11)
     else:
         raise ValueError(f"unknown mark: {mark!r}")
@@ -448,7 +448,7 @@ def social_svg(
         gap = ink_h * 0.55
         block_h = brain_h + gap + ink_h
         top = (height - block_h) / 2
-        baseline_y = top + block_h - ink_top
+        baseline_y = top + block_h - (ink_h - ink_top)
         body = brain_svg(BRAIN_SRC, cx=width / 2, cy=top + brain_h / 2, width=brain_w)
         body += render_text(run, size, ink, (width - text_w) / 2, baseline_y)
     else:
@@ -651,8 +651,8 @@ def main() -> int:
     # for the address-bar tint on mobile. background_color is what the OS
     # shows during PWA splash before the app paints.
     manifest = {
-        "name": "remstow",
-        "short_name": "remstow",
+        "name": "Remstow",
+        "short_name": "Remstow",
         "start_url": "/",
         "display": "standalone",
         "background_color": CANVAS_DARK,

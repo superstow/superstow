@@ -46,7 +46,7 @@ function instanceOrigin(): string {
 export function formatRecoveryCard(accountNumber: string, generatedAt: Date = new Date()): string {
   const generated = formatTimestamp(generatedAt);
   const origin = instanceOrigin();
-  return `remstow account recovery card
+  return `Remstow account recovery card
 Generated ${generated} UTC
 
 Account number:   ${accountNumber}
@@ -60,7 +60,7 @@ To sign in:
 
 Important:
   Both your account number AND your passphrase are required
-  to access your data. remstow does not retain a way to recover
+  to access your data. Remstow does not retain a way to recover
   either. This is the trade for end-to-end encryption.
 
   Keep this file somewhere you can find it later. If you lose

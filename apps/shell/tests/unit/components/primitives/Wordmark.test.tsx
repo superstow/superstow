@@ -6,7 +6,7 @@ describe("Wordmark", () => {
   it("renders the brand text", () => {
     const { container } = render(() => <Wordmark />);
     const root = container.querySelector('[data-component="wordmark"]');
-    expect(root).toHaveTextContent("remstow");
+    expect(root).toHaveTextContent("Remstow");
   });
 
   it("renders the rs monogram", () => {

@@ -23,8 +23,8 @@ export default createHandler(() => (
           <link rel="manifest" href="/manifest.webmanifest" />
           <meta name="theme-color" content="#0b0b0c" />
           <meta name="apple-mobile-web-app-capable" content="yes" />
-          <meta name="apple-mobile-web-app-title" content="remstow" />
-          <title>remstow</title>
+          <meta name="apple-mobile-web-app-title" content="Remstow" />
+          <title>Remstow</title>
           {/* Pre-paint theme bootstrap. Must run synchronously before any
               rendered content to prevent flash of incorrect theme. */}
           <script innerHTML={PRE_PAINT_SCRIPT} />

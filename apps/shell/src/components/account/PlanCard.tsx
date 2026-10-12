@@ -163,7 +163,7 @@ function AddTimeDialog(props: {
         </fieldset>
         <p class="font-sans text-caption text-fg-tertiary mt-4 mb-0">
           You pay on Polar, our merchant of record, by card or bank. They send the receipt and
-          handle tax. remstow never keeps your email or sees your card.
+          handle tax. Remstow never keeps your email or sees your card.
         </p>
         <Show when={error()}>
           {(m) => (

@@ -58,7 +58,7 @@ export function StepAccountNumber(props: Props) {
       </div>
 
       <p class="text-body text-fg-secondary leading-relaxed">
-        This is the only copy of your account number. You'll need it every time you sign in. remstow
+        This is the only copy of your account number. You'll need it every time you sign in. Remstow
         cannot send it to you again.
       </p>
 

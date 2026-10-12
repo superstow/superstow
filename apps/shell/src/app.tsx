@@ -22,7 +22,7 @@ export default function App() {
     registerServiceWorker((apply) =>
       notices.push({
         id: "new-version",
-        message: "A new version of remstow is ready.",
+        message: "A new version of Remstow is ready.",
         action: { label: "Reload", onAct: apply },
         durationMs: Number.POSITIVE_INFINITY,
       }),

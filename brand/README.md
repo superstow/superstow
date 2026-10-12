@@ -22,7 +22,7 @@ Two marks, one identity, from the concept art in `concept/`:
 - **The `rs` monogram** — only for Safari's pinned-tab mask, which must be a
   single flat colour.
 
-The wordmark is lowercase `remstow` in IBM Plex Serif SemiBold, the same serif the app
+The wordmark is `Remstow`, capital R, in IBM Plex Serif SemiBold, the same serif the app
 uses for headings and the live wordmark. Both marks sit on
 the brand tile palette: near-black canvas with warm cream ink (dark), pale
 cool-grey with dark slate ink (light).
@@ -44,7 +44,7 @@ revised, regenerate the rasters from it and re-run the build.
 
 | Path | Purpose |
 |---|---|
-| `wordmark-{dark,light}.svg` | Lowercase `remstow` on the brand canvas. Text-as-paths so the file has no font dependency at view time. |
+| `wordmark-{dark,light}.svg` | `Remstow` on the brand canvas. Text-as-paths so the file has no font dependency at view time. |
 | `wordmark-{dark,light}@2x.png` | High-res raster of the wordmark (2400px wide) for press, README, etc. |
 | `favicon.svg` | The brain on the rounded dark brand tile. |
 | `favicon-light.svg` | Light variant (pale canvas, dark slate mark). Supplementary; the dark canvas is the spec default and reads cleanly against either light or dark browser chrome. |
