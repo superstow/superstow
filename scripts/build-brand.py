@@ -23,7 +23,6 @@ Outputs (under brand/):
   safari-pinned-tab.svg          single-colour 'rs' mask, no canvas
   pwa-icon.svg, pwa-icon-maskable.svg, android-chrome-{192,512}.png,
   maskable-icon-512.png          brain + wordmark composition, full bleed
-  desktop-icon.svg               light rounded tile inset on transparent canvas
   social/*                       brain above wordmark on the brand canvas
   site.webmanifest
 
@@ -73,9 +72,6 @@ BRAIN_CENTRE_Y_FRAC = 0.38
 WORDMARK_INK_H_FRAC = 0.10
 WORDMARK_BASELINE_Y_FRAC = 0.90
 
-# Solo-mark variant (no wordmark below): the brain centres on the tile and
-# pulls in a little — at 72% width a lone mark crowds the rounded corners.
-BRAIN_SOLO_WIDTH_FRAC = 0.62
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SOURCE_DIR = REPO_ROOT / "brand" / "source"
@@ -310,100 +306,36 @@ def concept_icon_svg(
     *,
     size: float,
     dark: bool,
-    tile_frac: float = 1.0,
-    radius_frac: float = 0.0,
     maskable: bool = False,
-    wordmark: bool = True,
 ) -> str:
     """The concept app icon: folded-paper brain above the wordmark on a tile.
 
-    `wordmark=False` renders the brain alone, centred on the tile — the solo
-    form used where the wordmark would be noise (the desktop dock icon).
-
-    Full-bleed by default (OS masks supply their own shape — iOS rounds the
-    touch icon, Android launchers mask the adaptive icon). `tile_frac` insets
-    the tile on a transparent canvas for surfaces where no mask is applied
-    (the desktop dock icon). `maskable` shrinks the composition into Android's
-    80%-diameter safe zone so no launcher mask clips the mark.
+    Full bleed: OS masks supply their own shape (iOS rounds the touch icon,
+    Android launchers mask the adaptive icon). `maskable` shrinks the
+    composition into Android's 80%-diameter safe zone so no launcher mask
+    clips the mark.
     """
-    tile = size * tile_frac
-    origin = (size - tile) / 2
-
     # Android's safe zone is a centred circle of 40% of the canvas radius.
     # Scaling the whole composition to 80% keeps its widest element (the
     # brain) inside that circle with margin to spare.
     content_scale = 0.80 if maskable else 1.0
 
-    if wordmark:
-        brain_w = tile * BRAIN_WIDTH_FRAC * content_scale
-        brain_cy = origin + tile * BRAIN_CENTRE_Y_FRAC
-    else:
-        brain_w = tile * BRAIN_SOLO_WIDTH_FRAC * content_scale
-        brain_cy = origin + tile / 2
-
-    brain_cx = origin + tile / 2
+    brain_w = size * BRAIN_WIDTH_FRAC * content_scale
+    brain_cx = size / 2
+    brain_cy = size * BRAIN_CENTRE_Y_FRAC
 
     canvas_fill = CANVAS_DARK if dark else CANVAS_LIGHT
     ink = INK_ON_DARK if dark else INK_ON_LIGHT
 
-    body = ""
-    if tile_frac < 1.0:
-        radius = tile * radius_frac
-        body += (
-            f'<rect x="{origin:.3f}" y="{origin:.3f}" width="{tile:.3f}" height="{tile:.3f}" '
-            f'rx="{radius:.3f}" ry="{radius:.3f}" fill="{canvas_fill}"/>'
-        )
-    else:
-        body += f'<rect width="{size:.3f}" height="{size:.3f}" fill="{canvas_fill}"/>'
-
+    body = f'<rect width="{size:.3f}" height="{size:.3f}" fill="{canvas_fill}"/>'
     body += brain_svg(BRAIN_SRC, cx=brain_cx, cy=brain_cy, width=brain_w)
-    if wordmark:
-        wm = layout(font, "Remstow")
-        wm_size = wm.size_for_ink_height(tile * WORDMARK_INK_H_FRAC * content_scale)
-        ink_h = wm.ink_height_at_size(wm_size)
-        ink_top = wm.ink_top_above_baseline_at_size(wm_size)
-        baseline_y = origin + tile * WORDMARK_BASELINE_Y_FRAC - (ink_h - ink_top)
-        body += render_text(wm, wm_size, ink, brain_cx - wm.width_at_size(wm_size) / 2, baseline_y)
+    wm = layout(font, "Remstow")
+    wm_size = wm.size_for_ink_height(size * WORDMARK_INK_H_FRAC * content_scale)
+    ink_h = wm.ink_height_at_size(wm_size)
+    ink_top = wm.ink_top_above_baseline_at_size(wm_size)
+    baseline_y = size * WORDMARK_BASELINE_Y_FRAC - (ink_h - ink_top)
+    body += render_text(wm, wm_size, ink, brain_cx - wm.width_at_size(wm_size) / 2, baseline_y)
     return svg_document(size, size, body)
-
-
-def desktop_icon_svg(font: TTFont) -> str:
-    """The desktop app icon: a rounded, inset tile on a transparent canvas.
-
-    Deliberately departs from the full-bleed square the PWA marks use. A
-    favicon sits in a tab strip where a square edge reads as deliberate; a
-    desktop icon sits in a dock or task bar beside a row of app icons that are
-    all authored as rounded, inset tiles. A launcher applies no mask of its
-    own, so a full-bleed square there does not read as an identity choice --
-    it reads as an icon that failed to load.
-
-    The proportions are the macOS convention, because that is what the row it
-    sits in follows: the tile occupies 80% of the canvas with the rest
-    transparent, and its corner radius is 22.37% of the tile -- Apple's
-    squircle ratio, approximated with a plain rounded rect, which is
-    indistinguishable at launcher sizes.
-
-    Light rather than dark, unlike the favicon and PWA marks. A dock icon is
-    not read on the app's own canvas: it sits on whatever wallpaper the user
-    has, in a row of icons that mostly carry light or saturated tiles. A
-    near-black tile reads there as a hole rather than as a mark, which is the
-    opposite of what the dark canvas achieves inside the app. This is the
-    concept's light tile: pale canvas, the brain in its one colourway —
-    the mark never swaps for the theme.
-
-    Brain only, no wordmark. Dock icons render at 32–128 px, where text set
-    inside the tile is sub-legible noise; the solo brain carries the identity
-    the way the `rs` monogram carries it at favicon sizes.
-    """
-    return concept_icon_svg(
-        font,
-        size=512.0,
-        dark=False,
-
-        tile_frac=0.80,
-        radius_frac=0.2237,
-        wordmark=False,
-    )
 
 
 def social_svg(
@@ -464,22 +396,6 @@ def rasterise(svg: Path, png: Path, *, w: int, h: int | None = None) -> None:
         args += ["-h", str(h)]
     args += ["-o", str(png), str(svg)]
     subprocess.run(args, check=True)
-
-
-def rasterise_rgba(svg: Path, png: Path, *, w: int, h: int) -> None:
-    """Rasterise, then force a true-colour-with-alpha PNG.
-
-    `rsvg-convert` drops the alpha channel when the SVG canvas is fully opaque,
-    which the desktop icon's is not but its tile is. Tauri's icon loader
-    rejects anything that is not RGBA, so the channel is added back explicitly
-    rather than by making the canvas translucent (which would change how the
-    mark renders everywhere else).
-    """
-    rasterise(svg, png, w=w, h=h)
-    subprocess.run(
-        ["magick", str(png), "-define", "png:color-type=6", str(png)],
-        check=True,
-    )
 
 
 def main() -> int:
@@ -577,17 +493,9 @@ def main() -> int:
     rasterise(pwa_standard, OUT_DIR / "android-chrome-512.png", w=512, h=512)
     rasterise(pwa_maskable, OUT_DIR / "maskable-icon-512.png", w=512, h=512)
 
-    # Desktop app icons. The Tauri bundler reads these at build time, so they
-    # are generated here rather than copied out of the PWA set by hand — the
-    # rule for every other asset in this directory applies to them too.
-    desktop_icon = OUT_DIR / "desktop-icon.svg"
-    desktop_icon.write_text(desktop_icon_svg(font))
-    desktop_dir = REPO_ROOT / "apps" / "desktop" / "icons"
-    desktop_dir.mkdir(parents=True, exist_ok=True)
-    for px in (32, 128, 256, 512):
-        rasterise_rgba(desktop_icon, desktop_dir / f"{px}x{px}.png", w=px, h=px)
-    # The bundler's default lookup, and what the AppImage ships as its icon.
-    rasterise_rgba(desktop_icon, desktop_dir / "icon.png", w=512, h=512)
+    # The desktop app icons (apps/desktop/icons/) are drawn by hand, not
+    # generated: the script's inset tile looked worse at launcher sizes. This
+    # script never writes there, so a brand rebuild leaves them alone.
 
     # High-resolution wordmark rasters for press use, README headers, etc.
     rasterise(OUT_DIR / "wordmark-dark.svg", OUT_DIR / "wordmark-dark@2x.png", w=2400)
@@ -602,7 +510,7 @@ def main() -> int:
     app_asset_dir = REPO_ROOT / "apps" / "shell" / "src" / "assets" / "brand"
     app_asset_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        ["magick", str(BRAIN_SRC), "-resize", "256x", str(app_asset_dir / "brain.png")],
+        ["magick", str(BRAIN_SRC), "-resize", "256x", "-strip", str(app_asset_dir / "brain.png")],
         check=True,
     )
 

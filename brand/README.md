@@ -55,7 +55,6 @@ revised, regenerate the rasters from it and re-run the build.
 | `pwa-icon.svg`, `android-chrome-{192,512}.png` | Standard PWA icons: brain + wordmark, full-bleed dark canvas. |
 | `pwa-icon-maskable.svg`, `maskable-icon-512.png` | Adaptive-icon variant — composition shrunk to fit Android's 80%-diameter safe zone, full-bleed canvas, no rounded corners (the launcher applies its own mask). |
 | `site.webmanifest` | PWA manifest. Reference from the HTML head with `<link rel="manifest" href="/brand/site.webmanifest">`. |
-| `desktop-icon.svg` | Desktop app icon: light tile inset on a transparent canvas (macOS squircle proportions). Written to `apps/desktop/icons/` as rasters at build time. |
 | `social/og-card-{dark,light}.png` | 1200×630 — Open Graph link previews (Facebook, LinkedIn, iMessage, etc.). |
 | `social/twitter-card-{dark,light}.png` | 1600×900 — Twitter/X large summary card. |
 | `social/twitter-header-{dark,light}.png` | 1500×500 — Twitter/X profile header. |
@@ -88,5 +87,8 @@ Adding a new asset class (extra social size, new icon variant) means extending
 the script, not adding files by hand.
 
 Build dependencies: `uv` (resolves `fonttools` from the script's PEP 723
-metadata block), `rsvg-convert` (librsvg), `magick` (ImageMagick — only
-needed for the `.ico` bundle and the RGBA desktop-icon rasters).
+metadata block), `rsvg-convert` (librsvg), `magick` (ImageMagick: the `.ico` bundle and the
+small brain copies for the favicon and the app).
+
+The desktop app icons in `apps/desktop/icons/` are drawn by hand and are not
+written by the script.
