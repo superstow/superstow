@@ -29,6 +29,7 @@ import {
   isAcceptable,
   ratePassphrase,
   STRENGTH_BAR_COUNT,
+  STRENGTH_CHECK_FAILED,
   STRENGTH_LABEL,
   type StrengthLevel,
 } from "@/lib/auth/passphrase-strength";
@@ -89,9 +90,13 @@ export function DesktopVaultEntry(props: Props) {
   const onPassphrase = (value: string): void => {
     setPassphrase(value);
     if (!settingPassphrase()) return;
-    void ratePassphrase(value).then((level) => {
-      if (passphrase() === value) setStrength(level);
-    });
+    void ratePassphrase(value).then(
+      (level) => {
+        if (error() === STRENGTH_CHECK_FAILED) setError(null);
+        if (passphrase() === value) setStrength(level);
+      },
+      () => setError(STRENGTH_CHECK_FAILED),
+    );
   };
 
   const mode = (): Mode => {

@@ -3,7 +3,7 @@ import { PassphraseStrengthMeter } from "@/components/auth/PassphraseStrengthMet
 import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import type { KdfParams } from "@/lib/api/types";
-import { ratePassphrase } from "@/lib/auth/passphrase-strength";
+import { ratePassphrase, STRENGTH_CHECK_FAILED } from "@/lib/auth/passphrase-strength";
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
 import { sessionStore } from "@/lib/session";
 import type { SignupController } from "@/lib/signup/state";
@@ -33,7 +33,14 @@ export function StepPassphrase(props: Props) {
   async function onPassphraseInput(e: Event) {
     const value = (e.currentTarget as HTMLInputElement).value;
     setState("passphrase", value);
-    const level = await ratePassphrase(value);
+    let level: Awaited<ReturnType<typeof ratePassphrase>>;
+    try {
+      level = await ratePassphrase(value);
+    } catch {
+      setError(STRENGTH_CHECK_FAILED);
+      return;
+    }
+    if (error() === STRENGTH_CHECK_FAILED) setError(null);
     // A slower verdict for an older value must not overwrite a newer one.
     if (state.passphrase === value) setState("strength", level);
   }

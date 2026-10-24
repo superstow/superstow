@@ -33,9 +33,19 @@ async function loadZxcvbn() {
 
 let zxcvbnPromise: ReturnType<typeof loadZxcvbn> | null = null;
 function zxcvbn() {
-  if (!zxcvbnPromise) zxcvbnPromise = loadZxcvbn();
+  // A failed load is forgotten, so the next keystroke tries again. Memoising
+  // the rejection would leave every later rating failing for the life of the
+  // page, and the submit button it gates disabled with no visible reason.
+  zxcvbnPromise ??= loadZxcvbn().catch((err: unknown) => {
+    zxcvbnPromise = null;
+    throw err;
+  });
   return zxcvbnPromise;
 }
+
+/** Shown when the strength check cannot load, so a disabled button has a reason. */
+export const STRENGTH_CHECK_FAILED =
+  "Couldn't load the passphrase strength check. Check your connection and keep typing, or reload the page.";
 
 /**
  * Map a zxcvbn score onto a level, with length taking precedence.

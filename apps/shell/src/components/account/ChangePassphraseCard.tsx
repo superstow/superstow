@@ -6,6 +6,7 @@ import { Input } from "@/components/primitives/Input";
 import {
   clearsNewPassphraseBar,
   ratePassphrase,
+  STRENGTH_CHECK_FAILED,
   type StrengthLevel,
 } from "@/lib/auth/passphrase-strength";
 import { unlockErrorCode } from "@/lib/auth/unlock-error";
@@ -59,7 +60,14 @@ export function ChangePassphraseCard(props: Props) {
 
   async function onNextInput(value: string) {
     setNext(value);
-    const level = await ratePassphrase(value);
+    let level: StrengthLevel;
+    try {
+      level = await ratePassphrase(value);
+    } catch {
+      setError(STRENGTH_CHECK_FAILED);
+      return;
+    }
+    if (error() === STRENGTH_CHECK_FAILED) setError(null);
     // A slower verdict for an older value must not overwrite a newer one.
     if (next() === value) setRated({ value, level });
   }
