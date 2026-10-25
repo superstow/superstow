@@ -1,7 +1,15 @@
 import { createMemo, createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { SegmentedControl } from "@/components/primitives/SegmentedControl";
-import { type AgentClient, clientSetups } from "@/lib/bridges/setup";
+import {
+  type AgentClient,
+  BRIDGE_PACKAGE,
+  BRIDGE_PUBLISHED,
+  BRIDGE_SOURCE_BINARY,
+  BRIDGE_VERSION,
+  clientSetups,
+} from "@/lib/bridges/setup";
+import { SITE } from "@/lib/site/config";
 import { createCopy } from "@/lib/ui/copy";
 
 /**
@@ -10,7 +18,16 @@ import { createCopy } from "@/lib/ui/copy";
  * bridge opens this app to be approved. Shown in Settings and on the landing
  * page, filled in with this server's address.
  */
-export function ConnectAgentGuide() {
+type Props = {
+  /**
+   * True once it is known that nothing is shared with agents. A connected
+   * agent would then see an empty vault, which reads as broken, so the
+   * share-first step is raised. Unknown (the public page) leaves it quiet.
+   */
+  nothingShared?: boolean;
+};
+
+export function ConnectAgentGuide(props: Props) {
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const setups = createMemo(() => clientSetups(origin));
   const [client, setClient] = createSignal<AgentClient>("claude-code");
@@ -19,6 +36,36 @@ export function ConnectAgentGuide() {
 
   return (
     <div class="flex flex-col gap-3" data-testid="connect-agent-guide">
+      <p
+        class="font-sans text-caption text-fg-secondary max-w-prose m-0"
+        data-testid="connect-agent-needs"
+      >
+        You need Node.js 18 or later (for <code class="font-mono">npx</code>) and an agent that runs
+        on your computer, such as Claude Code, Codex, Cursor or Claude Desktop. Claude in a web
+        browser can't reach the bridge.
+      </p>
+      <Show
+        when={props.nothingShared}
+        fallback={
+          <p
+            class="font-sans text-caption text-fg-secondary max-w-prose m-0"
+            data-testid="connect-agent-share-first"
+          >
+            Agents see only what you share. Right-click a folder or note in the sidebar and choose
+            Agent access to share it.
+          </p>
+        }
+      >
+        <p
+          class="font-sans text-caption text-fg max-w-prose m-0 px-3 py-2 border border-warning/20 bg-warning-soft"
+          role="note"
+          data-testid="connect-agent-share-first"
+        >
+          <span class="font-medium">Share something first.</span> Nothing is shared yet, so a
+          connected agent would see an empty vault. Right-click a folder or note in the sidebar and
+          choose Agent access.
+        </p>
+      </Show>
       <SegmentedControl
         ariaLabel="Agent client"
         size="sm"
@@ -45,10 +92,26 @@ export function ConnectAgentGuide() {
           </div>
         )}
       </Show>
+      <Show when={!BRIDGE_PUBLISHED}>
+        <p
+          class="font-sans text-caption text-fg-secondary max-w-prose m-0"
+          data-testid="connect-agent-from-source"
+        >
+          The bridge package isn't published yet, so the line above won't run. Until it is, build
+          the bridge from {SITE.sourceUrl ? <a href={SITE.sourceUrl}>the source</a> : "the source"}{" "}
+          with <code class="font-mono">cargo build --release -p remstow-bridge</code>, and use the
+          path to <code class="font-mono">{BRIDGE_SOURCE_BINARY}</code> in place of{" "}
+          <code class="font-mono">
+            npx -y {BRIDGE_PACKAGE}@{BRIDGE_VERSION}
+          </code>
+          .
+        </p>
+      </Show>
       <p class="font-sans text-caption text-fg-tertiary max-w-prose m-0">
         The first time the agent uses Remstow, the bridge opens Remstow in your browser and asks you
-        to approve it. Check the code matches the one the bridge shows. It can then read only what
-        you share, and what it writes waits for your review unless you trusted that place.
+        to approve it. On a machine with no browser (over SSH, say), open the link it prints
+        instead. Check the code matches the one the bridge shows. It can then read only what you
+        share, and what it writes waits for your review unless you trusted that place.
       </p>
     </div>
   );

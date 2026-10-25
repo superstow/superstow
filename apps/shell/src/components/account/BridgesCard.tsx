@@ -1,8 +1,12 @@
 import { A } from "@solidjs/router";
-import { createResource, For, Show } from "solid-js";
+import { createResource, For, onMount, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { Bridge } from "@/lib/api/types";
+import {
+  createFolderSettingsStore,
+  enableFolderSettingsOnClient,
+} from "@/lib/folders/settings-store";
 import { relativeTime } from "@/lib/format/datetime";
 import { transport } from "@/lib/transport";
 import { createArmedAction } from "@/lib/ui/armed-action";
@@ -26,6 +30,13 @@ export function BridgesCard() {
   const loaded = () => bridges.state === "ready" || bridges.state === "refreshing";
   const active = () =>
     (loaded() ? (bridges.latest ?? []) : []).filter((b) => b.revoked_at === null);
+  // Whether anything is shared with agents, once the rules have loaded.
+  const rules = createFolderSettingsStore().resource;
+  onMount(enableFolderSettingsOnClient);
+  const nothingShared = () =>
+    rules.state === "ready" || rules.state === "refreshing"
+      ? (rules.latest ?? []).every((r) => r.access === "private")
+      : undefined;
 
   return (
     <Card
@@ -41,7 +52,7 @@ export function BridgesCard() {
         </div>
       }
     >
-      <ConnectAgentGuide />
+      <ConnectAgentGuide nothingShared={nothingShared()} />
 
       <Show when={loaded()}>
         <Show

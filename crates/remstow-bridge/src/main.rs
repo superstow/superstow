@@ -83,19 +83,33 @@ fn default_label() -> String {
 
 /// Open a URL in the default browser, best effort. The URL is passed as one
 /// argument, never through a shell.
+///
+/// The link is always printed to stderr as well. On a machine with no display
+/// (a server over SSH) `xdg-open` can start and exit having opened nothing, so
+/// a spawn that succeeds proves nothing. The opener's own output is discarded:
+/// in stdio mode this process's stdout is the MCP channel, and a stray line on
+/// it would corrupt the protocol.
 fn open_browser(url: &str) {
-    let result = if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(url).spawn()
+    use std::process::{Command, Stdio};
+    eprintln!("Open this address to approve the bridge: {url}");
+    let mut command = if cfg!(target_os = "macos") {
+        let mut c = Command::new("open");
+        c.arg(url);
+        c
     } else if cfg!(windows) {
-        std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", url])
-            .spawn()
+        let mut c = Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", url]);
+        c
     } else {
-        std::process::Command::new("xdg-open").arg(url).spawn()
+        let mut c = Command::new("xdg-open");
+        c.arg(url);
+        c
     };
-    if result.is_err() {
-        eprintln!("Open this address to approve the bridge: {url}");
-    }
+    let _ = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 /// The bridge as an MCP backend: approved and opened, or on its way there.

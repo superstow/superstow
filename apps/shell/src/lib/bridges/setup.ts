@@ -14,6 +14,14 @@ export const BRIDGE_PACKAGE = "@remstow/bridge";
  * shared key. Bumped with each release of the bridge.
  */
 export const BRIDGE_VERSION = "0.1.0";
+/**
+ * Whether `BRIDGE_PACKAGE@BRIDGE_VERSION` is on npm yet. Until it is, every
+ * snippet's `npx` fails, so the guide says how to build the bridge instead.
+ * Flip with the first publish, and the from-source note goes.
+ */
+export const BRIDGE_PUBLISHED = false;
+/** The bridge binary a source build leaves, relative to the checkout. */
+export const BRIDGE_SOURCE_BINARY = "target/release/remstow-bridge";
 
 export type AgentClient =
   | "claude-code"
