@@ -42,6 +42,23 @@ import type {
 
 const BASE = "/api/v1";
 
+/**
+ * How long a read may take before it is given up. A read that never settles
+ * left its surface on "Loading…" for good (a reopened note after unlock, say),
+ * with no error and no retry. Generous, since the whole notes list for a large
+ * vault is one read. Writes get no timeout: one abandoned mid-flight may still
+ * land, and the conflict check is what handles that, not a guess here.
+ */
+export const READ_TIMEOUT_MS = 30_000;
+
+/** A read that outran {@link READ_TIMEOUT_MS}. Surfaces treat it as a network error. */
+export class RequestTimeoutError extends Error {
+  constructor(path: string) {
+    super(`The server took too long to answer (${path}).`);
+    this.name = "RequestTimeoutError";
+  }
+}
+
 function buildUrl(path: string): string {
   // In the browser, relative URLs resolve against window.location. In jsdom,
   // fetch insists on a full URL, so fall back to a localhost origin.
@@ -73,25 +90,40 @@ export function createApiClient(config: ApiClientConfig) {
     const bearer = config.sessionStore.getBearer();
     if (bearer) headers.authorization = `Bearer ${bearer}`;
 
-    const res = await fetch(buildUrl(path), {
-      method,
-      credentials: "include",
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    // The deadline covers the body as well as the headers: a large list can
+    // stall mid-download just as well as before the response starts.
+    const deadline = method === "GET" ? new AbortController() : null;
+    const timer = deadline ? setTimeout(() => deadline.abort(), READ_TIMEOUT_MS) : undefined;
+    try {
+      const res = await fetch(buildUrl(path), {
+        method,
+        credentials: "include",
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        ...(deadline ? { signal: deadline.signal } : {}),
+      });
 
-    if (!res.ok) {
-      let payload: ApiError;
-      try {
-        payload = (await res.json()) as ApiError;
-      } catch {
-        payload = { code: "server_error", message: `HTTP ${res.status}` };
+      if (!res.ok) {
+        let payload: ApiError;
+        try {
+          payload = (await res.json()) as ApiError;
+        } catch {
+          if (deadline?.signal.aborted) throw new RequestTimeoutError(path);
+          payload = { code: "server_error", message: `HTTP ${res.status}` };
+        }
+        throw new ApiErrorResponse(res.status, payload);
       }
-      throw new ApiErrorResponse(res.status, payload);
-    }
 
-    if (res.status === 204) return undefined as T;
-    return (await res.json()) as T;
+      if (res.status === 204) return undefined as T;
+      return (await res.json()) as T;
+    } catch (err) {
+      if (deadline?.signal.aborted && !(err instanceof ApiErrorResponse)) {
+        throw new RequestTimeoutError(path);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   return {

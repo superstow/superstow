@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api } from "@/lib/api/client";
+import { api, READ_TIMEOUT_MS, RequestTimeoutError } from "@/lib/api/client";
 import { clientIdStore } from "@/lib/client-id";
 
 describe("api client — x-client-id header", () => {
@@ -19,5 +19,55 @@ describe("api client — x-client-id header", () => {
     const init = fetchSpy.mock.calls[0]?.[1] as RequestInit;
     const headers = init.headers as Record<string, string>;
     expect(headers["x-client-id"]).toBe(clientIdStore.get());
+  });
+});
+
+describe("api client - read timeout", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  /** A fetch that never answers, but honours its abort signal like the real one. */
+  function hangingFetch() {
+    return vi.spyOn(globalThis, "fetch").mockImplementation(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        }),
+    );
+  }
+
+  it("gives up on a read that never answers, instead of loading forever", async () => {
+    vi.useFakeTimers();
+    hangingFetch();
+    const read = api.notes.get("note-1");
+    const settled = expect(read).rejects.toBeInstanceOf(RequestTimeoutError);
+    await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
+    await settled;
+  });
+
+  it("gives up on a read whose body stalls after the headers arrive", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const body = new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason));
+        },
+      });
+      return new Response(body, { status: 200 });
+    });
+    const read = api.notes.list();
+    const settled = expect(read).rejects.toBeInstanceOf(RequestTimeoutError);
+    await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
+    await settled;
+  });
+
+  it("puts no deadline on a write", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
+    await api.notes.patch("note-1", {} as never);
+    expect((fetchSpy.mock.calls[0]?.[1] as RequestInit).signal).toBeUndefined();
   });
 });
