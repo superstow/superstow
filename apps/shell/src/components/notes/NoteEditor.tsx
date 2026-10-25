@@ -109,6 +109,13 @@ export function NoteEditor(props: Props) {
         setState("conflict");
         return;
       }
+      if (err instanceof ApiErrorResponse && err.code === "not_found") {
+        // Trashed or deleted elsewhere: no retry can succeed. Keep the edit in
+        // the editor so it can still be copied out.
+        pendingDoc = pendingDoc ?? doc;
+        setState("gone");
+        return;
+      }
       if (err instanceof ApiErrorResponse && err.code === "quota_exceeded") {
         // Keep the edit queued: the editor still holds it, and the next change
         // (or making room elsewhere and typing again) retries the whole body.
@@ -277,6 +284,21 @@ export function NoteEditor(props: Props) {
                 <A href="/settings#plan" class="text-fg">
                   See your plan
                 </A>
+              </p>
+            </Card>
+          </Show>
+
+          <Show when={state() === "gone"}>
+            <Card
+              elevation="flat"
+              tone="danger"
+              padding="sm"
+              class="mb-6"
+              data-testid="editor-gone"
+            >
+              <p class="font-sans text-body text-fg m-0">
+                This note was deleted or moved to the trash, so your last changes can't be saved.
+                They stay here while this note is open: copy anything you want to keep.
               </p>
             </Card>
           </Show>

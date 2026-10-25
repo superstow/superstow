@@ -124,6 +124,19 @@ export function NoteReadView(props: Props) {
     () => notesStore.allNotes().find((n) => n.note_id === props.noteId) ?? null,
   );
 
+  // A trashed note can still be read (the server keeps it for restore) but
+  // never written, so an editor over one would fail every save. It is reached
+  // by the back button after a trash, a bookmark, or an unlock `?return=`.
+  const trashed = () => (metadata()?.deleted_at ?? null) !== null;
+  // Which note the editor has been shown for. A note trashed elsewhere WHILE
+  // open keeps its editor, so unsaved text is not thrown away: its next save
+  // fails and says the note was deleted, with the text still there to copy.
+  const [editorShownFor, setEditorShownFor] = createSignal<string | null>(null);
+  createEffect(() => {
+    if (resource.state === "ready" && metadata() && !trashed()) setEditorShownFor(props.noteId);
+  });
+  const showTrashedNotice = () => trashed() && editorShownFor() !== props.noteId;
+
   // Mono meta line under the title: `status · date`. Only the parts that
   // exist are shown; the separator dots sit between them.
   const metaParts = createMemo<ReadonlyArray<string>>(() => {
@@ -198,6 +211,17 @@ export function NoteReadView(props: Props) {
           <Match when={resource.loading}>
             <PaperGutter>
               <p class="font-sans text-caption text-fg-tertiary">Loading…</p>
+            </PaperGutter>
+          </Match>
+
+          <Match when={showTrashedNotice()}>
+            <PaperGutter>
+              <Card elevation="flat" tone="warning" padding="md">
+                <h2 class="font-serif text-h3 text-fg">This note is in the trash.</h2>
+                <p class="font-sans text-body text-fg-secondary mt-2">
+                  Restore it from Trash in the sidebar to read or edit it again.
+                </p>
+              </Card>
             </PaperGutter>
           </Match>
 
@@ -298,7 +322,7 @@ export function NoteReadView(props: Props) {
       <Show when={ui?.rightDrawerMount()}>
         {(mount) => (
           <Portal mount={mount()}>
-            <Show when={resource.state === "ready"}>
+            <Show when={resource.state === "ready" && !trashed()}>
               <NoteRightPane
                 frontmatter={metadata()?.frontmatter ?? {}}
                 noteId={metadata()?.note_id}

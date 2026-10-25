@@ -686,6 +686,7 @@ function DesignPage() {
             <SaveStatus state="saved" />
             <SaveStatus state="dirty" />
             <SaveStatus state="conflict" />
+            <SaveStatus state="gone" />
             <SaveStatus state="error" />
           </div>
         </div>

@@ -86,6 +86,18 @@ describe("NoteEditor", () => {
     await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
   });
 
+  it("says the note was deleted, rather than a bare failure, on a 404 save", async () => {
+    patchSpy.mockRejectedValue(new ApiErrorResponse(404, { code: "not_found", message: "gone" }));
+
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+
+    typeInEditor(" world");
+    await vi.advanceTimersByTimeAsync(1500);
+    await waitFor(() => expect(screen.getByTestId("editor-gone")).toBeInTheDocument());
+    expect(screen.getByText("Not saved: note deleted")).toBeInTheDocument();
+    expect(screen.queryByText("Save failed")).toBeNull();
+  });
+
   it("renders the conflict banner and fires onConflictReload on 409", async () => {
     patchSpy.mockRejectedValue(
       new ApiErrorResponse(409, {
