@@ -1318,17 +1318,150 @@ async fn ws_excludes_events_from_own_origin() {
 
 #[tokio::test]
 async fn ws_event_replay_since_event_id() {
-    use futures_util::{SinkExt, StreamExt};
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    let (_state, pool, addr, token, account_id) = ws_test_server().await;
+    let id1 = insert_note_event(&pool, &account_id, "note_r1").await;
+    let id2 = insert_note_event(&pool, &account_id, "note_r2").await;
+
+    // Resume from id1: only id2 is replayed, and it says which event it is.
+    let mut ws = ws_connect(addr, &token).await;
+    ws.send(WsMsg::Text(format!(
+        r#"{{"type":"hello","since_event_id":{id1}}}"#
+    )))
+    .await
+    .unwrap();
+
+    let v = next_json(&mut ws).await;
+    assert_eq!(v["note_id"], "note_r2");
+    assert_eq!(v["event_id"], id2);
+}
+
+/// A client resuming from an event the ring has pruned would get a replay
+/// that looks complete but is not. It is told to re-read instead.
+#[tokio::test]
+async fn ws_resume_past_the_ring_sends_resync() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    let (_state, pool, addr, token, account_id) = ws_test_server().await;
+    let pruned = insert_note_event(&pool, &account_id, "note_old").await;
+    let newest = insert_note_event(&pool, &account_id, "note_new").await;
+    remstow_db::events::prune(&pool, &account_id, 1)
+        .await
+        .unwrap();
+
+    let mut ws = ws_connect(addr, &token).await;
+    ws.send(WsMsg::Text(format!(
+        r#"{{"type":"hello","since_event_id":{pruned}}}"#
+    )))
+    .await
+    .unwrap();
+
+    // It names the newest id, so the next reconnect resumes from there.
+    let v = next_json(&mut ws).await;
+    assert_eq!(v, json!({ "type": "resync", "event_id": newest }));
+}
+
+/// The same check covers a cursor from a different database, e.g. one reset
+/// in development: an id this account never had is not trusted either.
+#[tokio::test]
+async fn ws_resume_from_an_unknown_id_sends_resync() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    let (_state, _pool, addr, token, _account_id) = ws_test_server().await;
+    let mut ws = ws_connect(addr, &token).await;
+    ws.send(WsMsg::Text(
+        r#"{"type":"hello","since_event_id":999999}"#.to_string(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        next_json(&mut ws).await,
+        json!({ "type": "resync", "event_id": 0 })
+    );
+}
+
+/// A live event carries its id too, so the client's cursor moves while it is
+/// connected and not only on replay.
+#[tokio::test]
+async fn ws_live_event_carries_its_event_id() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    let (state, pool, addr, token, account_id) = ws_test_server().await;
+    let mut ws = ws_connect(addr, &token).await;
+    ws.send(WsMsg::Text(
+        r#"{"type":"hello","since_event_id":0}"#.to_string(),
+    ))
+    .await
+    .unwrap();
+    // Let the server finish the (empty) replay and start streaming.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    state
+        .engine
+        .emit_event(
+            &account_id,
+            "vault.changed",
+            &json!({ "type": "vault.changed" }),
+            "2026-05-23T00:01:00Z",
+        )
+        .await
+        .unwrap();
+
+    let v = next_json(&mut ws).await;
+    assert_eq!(v["type"], "vault.changed");
+    let id = v["event_id"].as_i64().expect("live event has an event_id");
+    assert!(remstow_db::events::exists(&pool, &account_id, id)
+        .await
+        .unwrap());
+}
+
+/// A tab is not sent its own writes back, but it is sent their ids, so its
+/// resume point keeps up when it is the only one writing.
+#[tokio::test]
+async fn ws_own_write_sends_only_its_event_id() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    let (state, _pool, addr, token, account_id) = ws_test_server().await;
+    let mut ws = ws_connect(addr, &token).await;
+    ws.send(WsMsg::Text(
+        r#"{"type":"hello","since_event_id":0,"client_id":"tab-1"}"#.to_string(),
+    ))
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    state
+        .engine
+        .emit_event(
+            &account_id,
+            "note.updated",
+            &json!({ "type": "note.updated", "note_id": "n1", "origin": "tab-1" }),
+            "2026-05-23T00:01:00Z",
+        )
+        .await
+        .unwrap();
+
+    let v = next_json(&mut ws).await;
+    assert_eq!(v["type"], "cursor");
+    assert!(v["event_id"].as_i64().is_some());
+    assert!(v.get("note_id").is_none() && v.get("origin").is_none());
+}
+
+/// A server on a loopback port plus a signed-up account on it.
+async fn ws_test_server() -> (AppState, remstow_db::DbPool, SocketAddr, String, String) {
     use tokio::net::TcpListener;
-    use tokio_tungstenite::{connect_async, tungstenite::Message as WsMsg};
 
     let pool = test_pool().await;
     let state = AppState::for_tests(pool.clone());
     let router = build_router(state.clone());
-
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-
     tokio::spawn(async move {
         axum::serve(
             listener,
@@ -1338,9 +1471,6 @@ async fn ws_event_replay_since_event_id() {
         .unwrap();
     });
 
-    // Sign up via separate http_router (same pool).
-    let http_state = AppState::for_tests(pool.clone());
-    let http_router = build_router(http_state);
     let signup_req = req_json(
         Method::POST,
         "/api/v1/auth/signup",
@@ -1353,35 +1483,32 @@ async fn ws_event_replay_since_event_id() {
             }
         }),
     );
-    let signup_res = http_router.oneshot(signup_req).await.unwrap();
-    let signup_body = read_json(signup_res.into_body()).await;
-    let token = signup_body["bearer_token"].as_str().unwrap().to_string();
-    let account_id = signup_body["account"]["account_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let res = build_router(state.clone())
+        .oneshot(signup_req)
+        .await
+        .unwrap();
+    let body = read_json(res.into_body()).await;
+    let token = body["bearer_token"].as_str().unwrap().to_string();
+    let account_id = body["account"]["account_id"].as_str().unwrap().to_string();
+    (state, pool, addr, token, account_id)
+}
 
-    // Pre-insert 2 events into the DB.
-    let _id1 = remstow_db::events::insert(
-        &pool,
-        &account_id,
+async fn insert_note_event(pool: &remstow_db::DbPool, account_id: &str, note_id: &str) -> i64 {
+    remstow_db::events::insert(
+        pool,
+        account_id,
         "note.updated",
-        r#"{"type":"note.updated","note_id":"note_r1","snapshot_id":"s1"}"#,
+        &json!({ "type": "note.updated", "note_id": note_id }).to_string(),
         "2026-05-23T00:01:00Z",
     )
     .await
-    .unwrap();
-    let id2 = remstow_db::events::insert(
-        &pool,
-        &account_id,
-        "note.updated",
-        r#"{"type":"note.updated","note_id":"note_r2","snapshot_id":"s2"}"#,
-        "2026-05-23T00:02:00Z",
-    )
-    .await
-    .unwrap();
+    .unwrap()
+}
 
-    // Connect and send hello with since_event_id = id2 - 1 (replay id2 only).
+type TestWs =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn ws_connect(addr: SocketAddr, token: &str) -> TestWs {
     let url = format!("ws://{addr}/api/v1/ws"); // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
     let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
         url.as_str(),
@@ -1389,27 +1516,21 @@ async fn ws_event_replay_since_event_id() {
     .unwrap();
     req.headers_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    tokio_tungstenite::connect_async(req).await.unwrap().0
+}
 
-    let (mut ws, _) = connect_async(req).await.unwrap();
-    ws.send(WsMsg::Text(format!(
-        r#"{{"type":"hello","since_event_id":{}}}"#,
-        id2 - 1
-    )))
-    .await
-    .unwrap();
+async fn next_json(ws: &mut TestWs) -> Value {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
 
-    // Should receive exactly one replayed event (event_id = id2).
-    let msg = tokio::time::timeout(std::time::Duration::from_secs(1), ws.next())
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next())
         .await
-        .expect("timed out waiting for replayed event")
+        .expect("timed out waiting for a frame")
         .unwrap()
         .unwrap();
-
-    if let WsMsg::Text(text) = msg {
-        let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["note_id"], "note_r2");
-    } else {
-        panic!("expected text message, got {msg:?}");
+    match msg {
+        WsMsg::Text(text) => serde_json::from_str(&text).unwrap(),
+        other => panic!("expected a text frame, got {other:?}"),
     }
 }
 

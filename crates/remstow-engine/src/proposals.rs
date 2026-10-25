@@ -269,7 +269,7 @@ impl Engine {
 
         let updated = resolved_row(&proposal, ProposalStatus::Accepted, Some(now.clone()), None);
         let payload_str = serde_json::to_string(&event_builder(&updated))?;
-        events::insert(
+        let event_id = events::insert(
             &mut *tx,
             account_id,
             "proposal.resolved",
@@ -279,7 +279,8 @@ impl Engine {
         .await?;
         tx.commit().await.map_err(DbError::from)?;
 
-        self.emit_committed(account_id, payload_str).await;
+        self.emit_committed(account_id, vec![(event_id, payload_str)])
+            .await;
         Ok(updated)
     }
 
@@ -368,10 +369,11 @@ impl Engine {
             reason_ciphertext.map(str::to_string),
         );
         let payload_str = serde_json::to_string(&event_builder(&updated))?;
-        events::insert(&mut *tx, account_id, event_type, &payload_str, &now).await?;
+        let event_id = events::insert(&mut *tx, account_id, event_type, &payload_str, &now).await?;
         tx.commit().await.map_err(DbError::from)?;
 
-        self.emit_committed(account_id, payload_str).await;
+        self.emit_committed(account_id, vec![(event_id, payload_str)])
+            .await;
         Ok(updated)
     }
 
@@ -462,10 +464,12 @@ impl Engine {
 
         let updated = resolved_row(&proposal, ProposalStatus::Pending, None, None);
         let payload_str = serde_json::to_string(&event_builder(&updated))?;
-        events::insert(&mut *tx, account_id, "proposal.created", &payload_str, &now).await?;
+        let event_id =
+            events::insert(&mut *tx, account_id, "proposal.created", &payload_str, &now).await?;
         tx.commit().await.map_err(DbError::from)?;
 
-        self.emit_committed(account_id, payload_str).await;
+        self.emit_committed(account_id, vec![(event_id, payload_str)])
+            .await;
         Ok(updated)
     }
 

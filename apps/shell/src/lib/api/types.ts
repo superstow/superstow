@@ -585,4 +585,7 @@ export type WsEvent =
   | { readonly type: "note.updated"; readonly note_id: string; readonly snapshot_id?: string }
   // A batch or a sealed document changed: folders, rules, or many notes at
   // once. Carries no ids; a listener re-reads.
-  | { readonly type: "vault.changed" };
+  | { readonly type: "vault.changed" }
+  // The server could not replay everything missed while disconnected. Treat
+  // it as every other event at once: re-read whatever you show.
+  | { readonly type: "resync"; readonly event_id?: number };

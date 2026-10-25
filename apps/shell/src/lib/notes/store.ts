@@ -195,7 +195,9 @@ export function enableNotesOnClient(): void {
     realtimeUnsub = realtime.subscribeToEvents((event) => {
       if (event.type === "note.updated") scheduleReconcile(event.note_id);
       // A batch elsewhere (a folder moved, a rule changed) names no notes.
-      else if (event.type === "vault.changed") scheduleReconcile(null);
+      else if (event.type === "vault.changed" || event.type === "resync") {
+        scheduleReconcile(null);
+      }
     });
   }
 }

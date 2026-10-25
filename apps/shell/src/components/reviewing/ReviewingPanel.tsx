@@ -144,6 +144,8 @@ export function ReviewingPanel(props: Props) {
     if (isHistory()) return;
     const unsubscribe = realtime.subscribeToEvents((event) => {
       switch (event.type) {
+        // Events were missed while disconnected: the queue may be stale.
+        case "resync":
         case "proposal.created":
           // A new pending proposal appeared (real backend on agent
           // submission, mock via undo or the dev affordance). Refetch

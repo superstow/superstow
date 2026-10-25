@@ -4,8 +4,14 @@
 //! 1. Waits for a `{"type":"hello","since_event_id":N,"client_id":"…"}` frame.
 //! 2. Subscribes to the in-process EventBus *before* draining the DB ring-
 //!    buffer so no events can slip through the gap.
-//! 3. Replays any missed events from the DB in ascending order.
-//! 4. Forwards live events as they arrive, pinging on `ws_ping_interval`.
+//! 3. Replays any missed events from the DB in ascending order, each with its
+//!    `event_id`. If the client resumes from an event the ring no longer
+//!    holds, it sends one `{"type":"resync","event_id":N}` frame instead (N
+//!    the newest id, to resume from next time): a partial replay would look
+//!    complete, so the client is told to re-read everything.
+//! 4. Forwards live events as they arrive (also carrying `event_id`), pinging
+//!    on `ws_ping_interval`. A subscriber that falls behind the live channel
+//!    is disconnected, so it reconnects and replays what it missed.
 //! 5. Closes if 2 consecutive pings go unanswered (2× the ping interval).
 //!
 //! Events whose `origin` equals this connection's `client_id` are skipped —
@@ -45,8 +51,32 @@ async fn handle_socket(mut socket: WebSocket, auth: AuthContext, state: AppState
     };
 
     // Subscribe before draining so we can't miss events that land in the gap.
-    let mut rx = state.event_bus.subscribe(&auth.account_id);
+    let rx = state.event_bus.subscribe(&auth.account_id);
 
+    if since_event_id > 0 {
+        match state
+            .engine
+            .has_event(&auth.account_id, since_event_id)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                let Ok(latest) = state.engine.latest_event_id(&auth.account_id).await else {
+                    return;
+                };
+                let resync = serde_json::json!({ "type": "resync", "event_id": latest });
+                if socket
+                    .send(Message::Text(resync.to_string()))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                return stream_live(socket, rx, client_id, state.ws_ping_interval).await;
+            }
+            Err(_) => return,
+        }
+    }
     // A replay failure drops the socket rather than serving a partial history:
     // a client that reconnects and silently missed events is worse than one that
     // reconnects again.
@@ -59,17 +89,27 @@ async fn handle_socket(mut socket: WebSocket, auth: AuthContext, state: AppState
         Err(_) => return,
     };
     for row in replay {
-        if let Some(text) = prepare_for_client(&row.payload, &client_id) {
+        let payload = remstow_engine::events::with_event_id(&row.payload, row.event_id);
+        if let Some(text) = prepare_for_client(&payload, &client_id) {
             if socket.send(Message::Text(text)).await.is_err() {
                 return;
             }
         }
     }
 
+    stream_live(socket, rx, client_id, state.ws_ping_interval).await;
+}
+
+async fn stream_live(
+    mut socket: WebSocket,
+    mut rx: broadcast::Receiver<std::sync::Arc<String>>,
+    client_id: Option<String>,
+    ping_interval: Duration,
+) {
     // missed_pongs: consecutive pings sent without a Pong reply.
     // Two consecutive ≈ 60 s of silence → close.
     let mut missed_pongs: u8 = 0;
-    let mut ping_timer = interval(state.ws_ping_interval);
+    let mut ping_timer = interval(ping_interval);
     ping_timer.tick().await; // consume the immediate first tick
 
     loop {
@@ -91,7 +131,10 @@ async fn handle_socket(mut socket: WebSocket, auth: AuthContext, state: AppState
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
-                        // Client will replay on next reconnect via since_event_id.
+                        // Events were dropped for this subscriber. Close so the
+                        // client reconnects and replays from its last event id;
+                        // carrying on would leave it silently behind.
+                        return;
                     }
                     Err(broadcast::error::RecvError::Closed) => return,
                 }
@@ -131,8 +174,10 @@ async fn recv_hello(socket: &mut WebSocket) -> Option<(i64, Option<String>)> {
 }
 
 /// Decide how to deliver `payload` to this connection:
-/// - `None`  -> the event is an echo of this client's own write (its `origin`
-///   equals this connection's `client_id`); skip it.
+/// - an echo of this client's own write (its `origin` equals this
+///   connection's `client_id`) is not delivered. Only its id is, as a bare
+///   `{"type":"cursor","event_id":N}`, so the client's resume point moves past
+///   its own writes too; `None` when the event has no id.
 /// - `Some`  -> deliver, with the `origin` field stripped. `origin` is a
 ///   routing-only marker; it must never be exposed to a peer (otherwise one
 ///   tab could harvest another's id and selectively suppress its events).
@@ -147,7 +192,8 @@ fn prepare_for_client(payload: &str, client_id: &Option<String>) -> Option<Strin
         return Some(payload.to_owned());
     };
     if client_id.as_deref() == Some(origin) {
-        return None;
+        let id = v.get("event_id").and_then(Value::as_i64)?;
+        return Some(serde_json::json!({ "type": "cursor", "event_id": id }).to_string());
     }
     if let Some(obj) = v.as_object_mut() {
         obj.remove("origin");

@@ -3,11 +3,17 @@
  * subscriber, with a hello handshake, frame filtering, and exponential-backoff
  * reconnect.
  *
- * Shared because each connection's hello replays the account's event history
- * from the start: a socket per subscriber (the app has several) multiplied that
- * replay, and the refetches it triggers, by the number of subscribers on every
- * connect and every reconnect. The connection opens with the first subscriber
- * and closes with the last.
+ * Shared because a connection's hello replays the account's event history: a
+ * socket per subscriber (the app has several) multiplied that replay, and the
+ * refetches it triggers, by the number of subscribers. The connection opens
+ * with the first subscriber and closes with the last.
+ *
+ * The first connect replays from the start. A reconnect resumes from the newest
+ * `event_id` seen, so it gets only what was missed; if the server no longer
+ * holds that event it sends `resync`, which subscribers treat as "re-read
+ * everything", rather than a replay that looks complete and is not. This
+ * tab's own writes are not echoed back, but their ids are, as `cursor`
+ * frames, so the resume point keeps up when this tab is the only writer.
  *
  * Isolated in its own module so the desktop build, which listens to Tauri
  * events instead, can tree-shake it out. Authenticates with the session cookie
@@ -24,6 +30,7 @@ const KNOWN_TYPES = new Set<string>([
   "vault.changed",
   "proposal.created",
   "proposal.resolved",
+  "resync",
 ]);
 
 const BASE_DELAY = 1000;
@@ -56,6 +63,10 @@ let helloClientId: string | null = null;
  *  code, goes through backoff: reconnecting immediately on a server's normal
  *  close would spin against a server that keeps closing. */
 let reannouncing = false;
+/** The newest event id this tab has been sent, where the next connection
+ *  resumes. 0 means "replay from the start". Reset whenever the subscribers'
+ *  state is: when the last one leaves, and when the tab's identity changes. */
+let lastEventId = 0;
 
 function scheduleReconnect(): void {
   const base = Math.min(BASE_DELAY * 2 ** retryCount, MAX_DELAY);
@@ -74,23 +85,32 @@ function connect(): void {
   socket.addEventListener("open", () => {
     retryCount = 0;
     // The server's `recv_hello` requires this frame before it streams events.
-    // `since_event_id: 0` replays from the start on connect — the stores'
-    // reconcile is debounced, and incremental replay (needs event_id in
-    // broadcasts) is a separate follow-up.
     helloClientId = clientIdStore.get();
-    socket.send(JSON.stringify({ type: "hello", since_event_id: 0, client_id: helloClientId }));
+    socket.send(
+      JSON.stringify({ type: "hello", since_event_id: lastEventId, client_id: helloClientId }),
+    );
   });
 
   socket.addEventListener("message", (ev) => {
     if (helloClientId !== clientIdStore.get()) {
       // The tab's identity changed under this connection. Reconnect with the
-      // new one; the replay on the new connection covers this frame.
+      // new one, replaying from the start: that covers this frame.
       reannouncing = true;
+      lastEventId = 0;
       socket.close(1000);
       return;
     }
     try {
       const raw: unknown = JSON.parse(ev.data as string);
+      const frame = raw as { type?: unknown; event_id?: unknown } | null;
+      const id = frame?.event_id;
+      if (typeof id === "number" && Number.isSafeInteger(id) && id >= 0) {
+        // A resync names where to resume, even below the old cursor (a reset
+        // database). Otherwise live events can arrive slightly out of id
+        // order, so the cursor only moves forward and no frame is dropped
+        // for having a lower id.
+        if (frame?.type === "resync" || id > lastEventId) lastEventId = id;
+      }
       if (
         raw !== null &&
         typeof raw === "object" &&
@@ -138,6 +158,7 @@ export const wsBackend: RealtimeBackend = (handler) => {
     ws = null;
     helloClientId = null;
     reannouncing = false;
+    lastEventId = 0;
     socket?.close(1000);
   };
 };

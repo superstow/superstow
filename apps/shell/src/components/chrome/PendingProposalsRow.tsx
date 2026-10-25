@@ -54,7 +54,11 @@ export function PendingProposalsRow() {
     setMounted(true);
     void fetchProposals();
     const unsubscribe = realtime.subscribeToEvents((event) => {
-      if (event.type === "proposal.created" || event.type === "proposal.resolved") {
+      if (
+        event.type === "proposal.created" ||
+        event.type === "proposal.resolved" ||
+        event.type === "resync"
+      ) {
         void fetchProposals();
       }
     });

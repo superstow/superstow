@@ -624,20 +624,27 @@ impl Engine {
             "type": event_type,
             "proposal": { "proposal_id": row.proposal_id, "status": row.status },
         }))?;
-        remstow_db::events::insert(&mut *tx, account_id, event_type, &payload, &now).await?;
+        let event_id =
+            remstow_db::events::insert(&mut *tx, account_id, event_type, &payload, &now).await?;
         // A write that landed changed the vault itself: open explorers re-read.
-        let changed = applied
-            .then(|| serde_json::to_string(&serde_json::json!({ "type": "vault.changed" })))
-            .transpose()?;
-        if let Some(changed) = &changed {
-            remstow_db::events::insert(&mut *tx, account_id, "vault.changed", changed, &now)
-                .await?;
+        let mut changed = None;
+        if applied {
+            let changed_str =
+                serde_json::to_string(&serde_json::json!({ "type": "vault.changed" }))?;
+            let changed_id = remstow_db::events::insert(
+                &mut *tx,
+                account_id,
+                "vault.changed",
+                &changed_str,
+                &now,
+            )
+            .await?;
+            changed = Some((changed_id, changed_str));
         }
         tx.commit().await.map_err(DbError::from)?;
-        self.emit_committed(account_id, payload).await;
-        if let Some(changed) = changed {
-            self.emit_committed(account_id, changed).await;
-        }
+        let mut emitted = vec![(event_id, payload)];
+        emitted.extend(changed);
+        self.emit_committed(account_id, emitted).await;
         Ok(BridgeProposalOutcome {
             proposal: row,
             applied,

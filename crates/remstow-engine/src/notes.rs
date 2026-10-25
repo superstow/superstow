@@ -281,10 +281,12 @@ impl Engine {
             ops::insert_batch(&mut *tx, &op_rows).await?;
         }
         notes::touch_updated_at(&mut *tx, note_id, account_id, &now).await?;
-        events::insert(&mut *tx, account_id, "note.updated", &payload_str, &now).await?;
+        let event_id =
+            events::insert(&mut *tx, account_id, "note.updated", &payload_str, &now).await?;
         tx.commit().await.map_err(DbError::from)?;
 
-        self.emit_committed(account_id, payload_str).await;
+        self.emit_committed(account_id, vec![(event_id, payload_str)])
+            .await;
 
         Ok(snapshot_row)
     }
@@ -363,10 +365,12 @@ impl Engine {
                 }
             }
         }
-        events::insert(&mut *tx, account_id, "note.updated", &payload_str, &now).await?;
+        let event_id =
+            events::insert(&mut *tx, account_id, "note.updated", &payload_str, &now).await?;
         tx.commit().await.map_err(DbError::from)?;
 
-        self.emit_committed(account_id, payload_str).await;
+        self.emit_committed(account_id, vec![(event_id, payload_str)])
+            .await;
 
         notes::get_by_id(&self.db, note_id, account_id)
             .await?

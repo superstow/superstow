@@ -47,7 +47,7 @@ export function enableFolderSettingsOnClient(): void {
   // Rules changed on another device arrive as `vault.changed`.
   if (!realtimeUnsub) {
     realtimeUnsub = realtime.subscribeToEvents((event) => {
-      if (event.type === "vault.changed") refreshFolderSettings();
+      if (event.type === "vault.changed" || event.type === "resync") refreshFolderSettings();
     });
   }
 }

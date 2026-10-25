@@ -161,20 +161,38 @@ impl Engine {
     ) -> EngineResult<()> {
         let serialized = serde_json::to_string(payload)?;
         // Durable persist + prune are best-effort: a ring-buffer failure must not
-        // suppress the live broadcast (a reconnecting client refetches anyway).
-        let _ = remstow_db::events::insert(&self.db, account_id, event_type, &serialized, at).await;
+        // suppress the live broadcast. Without a durable row the event goes out
+        // without an id, so it moves no client's replay cursor.
+        let live =
+            match remstow_db::events::insert(&self.db, account_id, event_type, &serialized, at)
+                .await
+            {
+                Ok(event_id) => events::with_event_id(&serialized, event_id),
+                Err(_) => serialized,
+            };
+        self.sink.emit(account_id, Arc::new(live));
         let _ = remstow_db::events::prune(&self.db, account_id, EVENT_RING_CAPACITY).await;
-        self.sink.emit(account_id, Arc::new(serialized));
         Ok(())
     }
 
-    /// Live event fan-out. Call this **after** `tx.commit()` — `payload` must be
-    /// the exact string already `events::insert`ed inside the transaction, so a
-    /// live subscriber and a reconnecting replay client see byte-identical
-    /// bytes. The best-effort ring-buffer prune happens here too: a prune
-    /// failure must never fail the caller's already-committed write.
-    async fn emit_committed(&self, account_id: &str, payload: String) {
+    /// Live event fan-out. Call this **after** `tx.commit()` with every event
+    /// the transaction inserted, in insert order: each payload must be the exact
+    /// string already `events::insert`ed, paired with the id that insert
+    /// returned. The live frame carries that id, as a replayed one does, so a
+    /// client can resume from the last it saw.
+    ///
+    /// All of a write's events are sent together, before the prune and with no
+    /// await between the caller's commit and the sends, so they go out in id
+    /// order and another write cannot land between them. The best-effort
+    /// ring-buffer prune follows: a prune failure must never fail the caller's
+    /// already-committed write.
+    async fn emit_committed(&self, account_id: &str, events: Vec<(i64, String)>) {
+        for (event_id, payload) in events {
+            self.sink.emit(
+                account_id,
+                Arc::new(events::with_event_id(&payload, event_id)),
+            );
+        }
         let _ = remstow_db::events::prune(&self.db, account_id, EVENT_RING_CAPACITY).await;
-        self.sink.emit(account_id, Arc::new(payload));
     }
 }

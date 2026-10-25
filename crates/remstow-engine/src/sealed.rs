@@ -432,9 +432,12 @@ impl Engine {
                 mismatched.join(", ")
             )));
         }
-        remstow_db::events::insert(&mut *tx, account_id, "vault.changed", &payload, &now).await?;
+        let event_id =
+            remstow_db::events::insert(&mut *tx, account_id, "vault.changed", &payload, &now)
+                .await?;
         tx.commit().await.map_err(DbError::from)?;
-        self.emit_committed(account_id, payload).await;
+        self.emit_committed(account_id, vec![(event_id, payload)])
+            .await;
         Ok(result)
     }
 

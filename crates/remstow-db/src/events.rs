@@ -61,6 +61,27 @@ pub async fn drain_since(
     Ok(rows)
 }
 
+/// Whether `event_id` is still in `account_id`'s ring.
+pub async fn exists(pool: &DbPool, account_id: &str, event_id: i64) -> Result<bool, DbError> {
+    let row: Option<(i64,)> =
+        sqlx::query_as("SELECT 1 FROM events WHERE account_id = ? AND event_id = ?")
+            .bind(account_id)
+            .bind(event_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.is_some())
+}
+
+/// The newest event id in `account_id`'s ring, or 0 when it is empty.
+pub async fn latest_id(pool: &DbPool, account_id: &str) -> Result<i64, DbError> {
+    let row: (Option<i64>,) =
+        sqlx::query_as("SELECT MAX(event_id) FROM events WHERE account_id = ?")
+            .bind(account_id)
+            .fetch_one(pool)
+            .await?;
+    Ok(row.0.unwrap_or(0))
+}
+
 /// Delete events older than the most recent `keep_n` rows per account.
 /// Idempotent. Safe to call as often as needed; bounded by the ring-buffer
 /// size, not by total table size.
@@ -162,6 +183,22 @@ mod tests {
 
         let remaining = drain_since(&pool, "ACRN-PR", 0).await.unwrap();
         assert_eq!(remaining.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn exists_is_per_account_and_false_once_pruned() {
+        let pool = test_pool().await;
+        let first = insert(&pool, "ACRN-EX", "t", "{}", "2026-05-23T00:00:00Z")
+            .await
+            .unwrap();
+        let last = insert(&pool, "ACRN-EX", "t", "{}", "2026-05-23T00:00:01Z")
+            .await
+            .unwrap();
+        assert!(exists(&pool, "ACRN-EX", first).await.unwrap());
+        assert!(!exists(&pool, "ACRN-OTHER", first).await.unwrap());
+        prune(&pool, "ACRN-EX", 1).await.unwrap();
+        assert!(!exists(&pool, "ACRN-EX", first).await.unwrap());
+        assert!(exists(&pool, "ACRN-EX", last).await.unwrap());
     }
 
     #[tokio::test]

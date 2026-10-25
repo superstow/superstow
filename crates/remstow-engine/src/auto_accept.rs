@@ -122,7 +122,7 @@ impl Engine {
         // note.updated (engine-shaped), both durable in this transaction; fanned
         // out after commit in order.
         let resolved_str = serde_json::to_string(&resolved_event(&proposal))?;
-        events::insert(
+        let resolved_id = events::insert(
             &mut *tx,
             account_id,
             "proposal.resolved",
@@ -138,12 +138,16 @@ impl Engine {
             "origin": null,
         });
         let note_str = serde_json::to_string(&note_event)?;
-        events::insert(&mut *tx, account_id, "note.updated", &note_str, now).await?;
+        let note_event_id =
+            events::insert(&mut *tx, account_id, "note.updated", &note_str, now).await?;
 
         tx.commit().await.map_err(DbError::from)?;
 
-        self.emit_committed(account_id, resolved_str).await;
-        self.emit_committed(account_id, note_str).await;
+        self.emit_committed(
+            account_id,
+            vec![(resolved_id, resolved_str), (note_event_id, note_str)],
+        )
+        .await;
         Ok(())
     }
 

@@ -6,8 +6,9 @@
 //! server's in-process `EventBus` at the composition root), but as a trait so
 //! the server, MCP, and a future desktop emitter can each provide their own.
 //!
-//! The engine emits the same JSON payload it persisted, so a reconnecting WS
-//! client replaying from the durable ring sees byte-identical events. The
+//! The engine emits the JSON payload it persisted plus its `event_id`, and a
+//! replay adds the same field from the row, so a reconnecting WS client sees the
+//! same event either way and can resume from the newest id it saw. The
 //! `origin`/client-id echo-suppression tag lives inside the payload; stripping
 //! it before delivery stays a transport concern.
 
@@ -43,6 +44,18 @@ where
     }
 }
 
+/// `payload` with the ring's `event_id` added, for delivery. A payload that is
+/// not a JSON object has nowhere to put it and goes out unchanged.
+pub fn with_event_id(payload: &str, event_id: i64) -> String {
+    match serde_json::from_str::<serde_json::Value>(payload) {
+        Ok(serde_json::Value::Object(mut map)) => {
+            map.insert("event_id".into(), event_id.into());
+            serde_json::Value::Object(map).to_string()
+        }
+        _ => payload.to_owned(),
+    }
+}
+
 impl crate::Engine {
     /// Replay durable events for an account, newer than `since_event_id`.
     ///
@@ -57,5 +70,20 @@ impl crate::Engine {
         since_event_id: i64,
     ) -> crate::EngineResult<Vec<remstow_db::events::EventRow>> {
         Ok(remstow_db::events::drain_since(&self.db, account_id, since_event_id).await?)
+    }
+
+    /// The newest event id the ring holds for this account, or 0.
+    pub async fn latest_event_id(&self, account_id: &str) -> crate::EngineResult<i64> {
+        Ok(remstow_db::events::latest_id(&self.db, account_id).await?)
+    }
+
+    /// Whether the ring still holds `event_id` for this account.
+    ///
+    /// A client resuming from the newest event it saw can trust a replay only
+    /// if that event is still here: the ring prunes oldest first, so anything
+    /// after a kept event is kept too. A missing one means events were pruned
+    /// past it (or the database is not the one the client last spoke to).
+    pub async fn has_event(&self, account_id: &str, event_id: i64) -> crate::EngineResult<bool> {
+        Ok(remstow_db::events::exists(&self.db, account_id, event_id).await?)
     }
 }

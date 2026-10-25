@@ -232,6 +232,15 @@ describe("notes store - shared and debounced reads", () => {
     dispose();
   });
 
+  it("re-reads the list on a resync", async () => {
+    // Sent when a reconnect cannot be replayed: whatever was missed is unknown.
+    const { dispose } = await loadedStore();
+    const listSpy = vi.spyOn(transport.notes, "list");
+    publishWs({ type: "resync" }, "another-tab");
+    await vi.waitFor(() => expect(listSpy).toHaveBeenCalledTimes(1), { timeout: 2000 });
+    dispose();
+  });
+
   it("gives every mounted store the same list instead of one download each", async () => {
     const listSpy = vi.spyOn(transport.notes, "list");
     await createRoot(async (dispose) => {

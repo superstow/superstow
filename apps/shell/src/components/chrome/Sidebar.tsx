@@ -159,7 +159,11 @@ export function Sidebar(props: Props) {
   onMount(() => {
     void fetchPending();
     const unsub = realtime.subscribeToEvents((ev) => {
-      if (ev.type === "proposal.created" || ev.type === "proposal.resolved") {
+      if (
+        ev.type === "proposal.created" ||
+        ev.type === "proposal.resolved" ||
+        ev.type === "resync"
+      ) {
         void fetchPending();
       }
     });
@@ -213,7 +217,7 @@ export function Sidebar(props: Props) {
   // A folder made, moved or trashed on another device arrives as one event.
   onMount(() => {
     const unsub = realtime.subscribeToEvents((ev) => {
-      if (ev.type === "vault.changed") void refetchFolders();
+      if (ev.type === "vault.changed" || ev.type === "resync") void refetchFolders();
     });
     onCleanup(unsub);
   });
