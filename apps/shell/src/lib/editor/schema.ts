@@ -1,5 +1,6 @@
 import { schema as baseSchema } from "prosemirror-markdown";
-import { type DOMOutputSpec, type MarkSpec, type NodeSpec, Schema } from "prosemirror-model";
+import { type MarkSpec, type NodeSpec, Schema } from "prosemirror-model";
+import { tableNodes } from "prosemirror-tables";
 import { calloutGroup, calloutTitle } from "./callout-types";
 import { safeUrl } from "./safe-url";
 
@@ -11,8 +12,10 @@ import { safeUrl } from "./safe-url";
  *  - list_item task checkboxes + a preserved bullet marker;
  *  - math (`$…$`, `$$…$$`), footnotes (`[^id]` + definitions), and wikilink/
  *    embed (`[[…]]`, `![[…]]`) atoms;
- *  - tables, HTML blocks and `%%comments%%`, kept as raw source so a save
- *    writes them back byte for byte (the editor shows them but can't edit them).
+ *  - GFM tables, editable cell by cell, written back byte for byte when
+ *    untouched;
+ *  - HTML blocks and `%%comments%%`, kept as raw source so a save writes them
+ *    back byte for byte (the editor shows them but can't edit them).
  * The markdown parser/serializer wiring for all of these lives in
  * markdown-extensions.ts.
  */
@@ -49,19 +52,28 @@ function rawAttrs(dom: HTMLElement | string) {
   return { raw: (dom as HTMLElement).getAttribute("data-raw") ?? "" };
 }
 
-/** A JSON-encoded attribute, or null when absent, malformed or the wrong shape. */
-function jsonAttr<T>(el: HTMLElement, name: string, valid: (v: unknown) => v is T): T | null {
-  try {
-    const value: unknown = JSON.parse(el.getAttribute(name) ?? "null");
-    return valid(value) ? value : null;
-  } catch {
-    return null;
-  }
-}
-const isRows = (v: unknown): v is string[][] =>
-  Array.isArray(v) && v.every((r) => Array.isArray(r) && r.every((c) => typeof c === "string"));
-const isAlign = (v: unknown): v is Array<string | null> =>
-  Array.isArray(v) && v.every((a) => a === null || a === "left" || a === "center" || a === "right");
+/** A column alignment a GFM delimiter row can express. */
+export type CellAlign = "left" | "center" | "right";
+const ALIGNS: ReadonlySet<string> = new Set<CellAlign>(["left", "center", "right"]);
+
+/**
+ * GFM table nodes from prosemirror-tables. A markdown cell holds one line of
+ * inline content, so cells are `inline*`, not blocks; alignment rides on each
+ * cell because that is where the table module and the DOM both keep it.
+ */
+const gfmTable = tableNodes({
+  tableGroup: "block",
+  cellContent: "inline*",
+  cellAttributes: {
+    align: {
+      default: null,
+      getFromDOM: (dom) => (ALIGNS.has(dom.style.textAlign) ? dom.style.textAlign : null),
+      setDOMAttr: (value, attrs) => {
+        if (typeof value === "string" && ALIGNS.has(value)) attrs.style = `text-align: ${value}`;
+      },
+    },
+  },
+});
 
 const nodes = baseNodes
   // Track the original bullet marker (-, *, +) so export matches the source
@@ -198,52 +210,23 @@ const nodes = baseNodes
       },
     ],
   })
-  // GFM tables. A block atom holding the table's exact source in `raw` (what
-  // the serializer writes back), plus the parsed cells and column alignment for
-  // display. Cells show their source text; editing a table means editing the
-  // markdown elsewhere, so nothing here can rewrite it.
-  .addToEnd("md_table", {
-    group: "block",
-    atom: true,
-    attrs: { raw: { default: "" }, rows: { default: [] }, align: { default: [] } },
-    toDOM(node) {
-      const rows = node.attrs.rows as string[][];
-      const align = node.attrs.align as Array<string | null>;
-      const cell = (tag: "th" | "td", text: string, i: number) => {
-        const a = align[i];
-        return a ? [tag, { style: `text-align: ${a}` }, text] : [tag, text];
-      };
-      const [head = [], ...body] = rows;
-      return [
-        "div",
-        {
-          class: "mv-table",
-          "data-raw": node.attrs.raw,
-          "data-rows": JSON.stringify(rows),
-          "data-align": JSON.stringify(align),
-          contenteditable: "false",
-        },
-        [
-          "table",
-          ["thead", ["tr", ...head.map((t, i) => cell("th", t, i))]],
-          ["tbody", ...body.map((r) => ["tr", ...r.map((t, i) => cell("td", t, i))])],
-        ],
-      ] as unknown as DOMOutputSpec;
-    },
-    parseDOM: [
-      {
-        tag: "div.mv-table",
-        getAttrs: (dom) => {
-          const el = dom as HTMLElement;
-          return {
-            ...rawAttrs(el),
-            rows: jsonAttr(el, "data-rows", isRows) ?? [],
-            align: jsonAttr(el, "data-align", isAlign) ?? [],
-          };
-        },
-      },
-    ],
+  // GFM tables. `raw` is the table's source and `source` the cells it parsed
+  // to; while the cells still match, a save writes `raw` back unchanged (see
+  // the serializer). Neither comes from the DOM: a pasted table, whatever its
+  // markup claims, is written from the cells it shows.
+  .addToEnd("table", {
+    ...gfmTable.table,
+    attrs: { raw: { default: "" }, source: { default: "" } },
+    toDOM: () => ["div", { class: "mv-table" }, ["table", ["tbody", 0]]],
+    parseDOM: [{ tag: "table" }],
+    // One-line cells are textblocks, which would make every slot between two
+    // cells look like a place for the gap cursor, and typing there adds a
+    // cell. The gap cursor belongs before or after a table, never inside.
+    allowGapCursor: false,
   })
+  .addToEnd("table_row", { ...gfmTable.table_row, allowGapCursor: false })
+  .addToEnd("table_cell", gfmTable.table_cell)
+  .addToEnd("table_header", gfmTable.table_header)
   // Markdown the editor doesn't model (an HTML block, a multi-line `%%`
   // comment): a block atom shown as its source and written back unchanged.
   .addToEnd("raw_block", {
@@ -354,7 +337,10 @@ export const schema = new Schema({
   | "footnote_def"
   | "wikilink"
   | "embed"
-  | "md_table"
+  | "table"
+  | "table_row"
+  | "table_cell"
+  | "table_header"
   | "raw_block"
   | "comment_inline"
   | "callout",

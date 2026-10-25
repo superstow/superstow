@@ -27,8 +27,9 @@ const toolbarButton = cva(
  * the server.
  *
  * Marks shipped: bold, italic, code, link. Blocks: H1–H3, code block,
- * blockquote, lists, hr. Underline/strikethrough are intentionally absent —
- * the Markdown save format has no representation for them.
+ * blockquote, lists, hr, table. Underline/strikethrough are intentionally absent —
+ * the Markdown save format has no representation for them. While the cursor is
+ * in a table, a second group adds and removes its rows and columns.
  */
 export function EditorToolbar(props: Props) {
   function ToolButton(p: {
@@ -178,8 +179,50 @@ export function EditorToolbar(props: Props) {
       <ToolButton
         icon="i-iconoir-minus"
         label="Horizontal rule"
+        disabled={s()?.table}
         onClick={() => cmd()?.insertHorizontalRule()}
       />
+      <ToolButton
+        icon="i-iconoir-table"
+        label="Table"
+        disabled={s()?.table}
+        onClick={() => cmd()?.insertTable()}
+      />
+
+      <Show when={s()?.table}>
+        <Sep />
+        <div class="contents" data-testid="table-controls">
+          <ToolButton
+            glyph="+row"
+            glyphSize={10}
+            label="Add row below"
+            onClick={() => cmd()?.table("rowBelow")}
+          />
+          <ToolButton
+            glyph="+col"
+            glyphSize={10}
+            label="Add column right"
+            onClick={() => cmd()?.table("columnRight")}
+          />
+          <ToolButton
+            glyph="-row"
+            glyphSize={10}
+            label="Delete row"
+            onClick={() => cmd()?.table("deleteRow")}
+          />
+          <ToolButton
+            glyph="-col"
+            glyphSize={10}
+            label="Delete column"
+            onClick={() => cmd()?.table("deleteColumn")}
+          />
+          <ToolButton
+            icon="i-iconoir-trash"
+            label="Delete table"
+            onClick={() => cmd()?.table("deleteTable")}
+          />
+        </div>
+      </Show>
 
       <Sep />
 

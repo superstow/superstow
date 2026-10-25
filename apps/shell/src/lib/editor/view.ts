@@ -1,4 +1,5 @@
 import { baseKeymap, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
+import { gapCursor } from "prosemirror-gapcursor";
 import { history, redo, undo } from "prosemirror-history";
 import {
   ellipsis,
@@ -9,9 +10,29 @@ import {
   wrappingInputRule,
 } from "prosemirror-inputrules";
 import { keymap } from "prosemirror-keymap";
-import type { MarkType, Node, NodeType } from "prosemirror-model";
+import { Fragment, type MarkType, type Node, type NodeType, Slice } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
-import { EditorState, Plugin, type Transaction } from "prosemirror-state";
+import {
+  type Command,
+  EditorState,
+  Plugin,
+  TextSelection,
+  type Transaction,
+} from "prosemirror-state";
+import {
+  addColumnAfter,
+  addColumnBefore,
+  addRowAfter,
+  addRowBefore,
+  deleteColumn,
+  deleteRow,
+  deleteTable,
+  goToNextCell,
+  isInTable,
+  selectionCell,
+  TableMap,
+  tableEditing,
+} from "prosemirror-tables";
 import { EditorView } from "prosemirror-view";
 import { safeUrl } from "./safe-url";
 import { schema } from "./schema";
@@ -34,6 +55,152 @@ const taskToggle = new Plugin({
 
 /** A toggleable inline mark the toolbar exposes. Maps 1:1 to a schema mark. */
 export type MarkName = "strong" | "em" | "code" | "link";
+/** What the toolbar can do to the table the cursor is in. */
+export type TableAction =
+  | "rowAbove"
+  | "rowBelow"
+  | "columnLeft"
+  | "columnRight"
+  | "deleteRow"
+  | "deleteColumn"
+  | "deleteTable";
+
+const TABLE_COMMANDS: Record<TableAction, Command> = {
+  rowAbove: addRowBefore,
+  rowBelow: addRowAfter,
+  columnLeft: addColumnBefore,
+  columnRight: addColumnAfter,
+  deleteRow,
+  deleteColumn,
+  deleteTable,
+};
+
+/**
+ * Move to the next row, in the same column or the first, adding a row when the
+ * cursor is on the last one.
+ */
+function toRowBelow(column: "same" | "first"): Command {
+  return (state, dispatch) => {
+    if (!isInTable(state)) return false;
+    if (!dispatch) return true;
+    const $cell = selectionCell(state);
+    const tableStart = $cell.start(-1);
+    const map = TableMap.get($cell.node(-1));
+    const rect = map.findCell($cell.pos - tableStart);
+    let tr = state.tr;
+    if (rect.bottom >= map.height) {
+      addRowAfter(state, (added) => {
+        tr = added;
+      });
+    }
+    const table = tr.doc.nodeAt(tableStart - 1);
+    if (!table) return false;
+    const col = column === "same" ? rect.left : 0;
+    const cell = tableStart + TableMap.get(table).positionAt(rect.bottom, col, table);
+    dispatch(tr.setSelection(TextSelection.create(tr.doc, cell + 1)).scrollIntoView());
+    return true;
+  };
+}
+
+/** Enter: the cell below. It would otherwise split the cell, and a markdown
+ *  cell is one line. */
+export const cellBelow = toRowBelow("same");
+
+/** Tab: the next cell, and a new row after the last one, as spreadsheets do. */
+export const nextCellOrRow: Command = (state, dispatch) =>
+  goToNextCell(1)(state, dispatch) || toRowBelow("first")(state, dispatch);
+
+/** A new table, cursor in its first cell: a header row and one body row. */
+export const insertTable: Command = (state, dispatch) => {
+  if (isInTable(state)) return false;
+  if (!dispatch) return true;
+  const { table, table_row, table_header, table_cell } = schema.nodes;
+  const row = (cell: typeof table_cell) =>
+    table_row.create(null, [cell.create(), cell.create(), cell.create()]);
+  const node = table.create(null, [row(table_header), row(table_cell)]);
+  const tr = state.tr.replaceSelectionWith(node);
+  let at = -1;
+  tr.doc.descendants((n, pos) => {
+    if (n === node) at = pos;
+    return at < 0;
+  });
+  // table > row > cell: the first cell's content starts three positions in.
+  if (at >= 0) tr.setSelection(TextSelection.create(tr.doc, at + 3));
+  dispatch(tr.scrollIntoView());
+  return true;
+};
+
+/**
+ * Keep a table shaped the way markdown can save it: the first row is the
+ * header and no other row is, and every cell is aligned like its column's
+ * header. The table module keeps both per cell, so without this a new row
+ * would show unaligned until a reload, and a table whose header row was
+ * deleted (or a pasted one without one) would show plain cells that the save
+ * then writes as a header.
+ */
+export const normaliseTables = new Plugin({
+  appendTransaction(transactions, _old, state) {
+    if (!transactions.some((tr) => tr.docChanged)) return null;
+    const { table_header, table_cell } = schema.nodes;
+    let tr: Transaction | null = null;
+    state.doc.descendants((node, pos) => {
+      if (node.type !== schema.nodes.table) return !node.isTextblock;
+      const map = TableMap.get(node);
+      const seen = new Set<number>();
+      for (const at of map.map) {
+        if (seen.has(at)) continue;
+        seen.add(at);
+        const cell = node.nodeAt(at);
+        if (!cell) continue;
+        const rect = map.findCell(at);
+        const type = rect.top === 0 ? table_header : table_cell;
+        const align = node.nodeAt(map.map[rect.left] ?? 0)?.attrs.align ?? null;
+        if (cell.type !== type || cell.attrs.align !== align) {
+          tr ??= state.tr;
+          tr.setNodeMarkup(pos + 1 + at, type, { ...cell.attrs, align });
+        }
+      }
+      return false;
+    });
+    return tr;
+  },
+});
+
+/** Whether a slice holds any part of a table (pasted cells, rows or tables). */
+function holdsTable(slice: Slice): boolean {
+  let found = false;
+  slice.content.descendants((node) => {
+    if (found) return false;
+    found = node.type.spec.tableRole !== undefined;
+    return !found;
+  });
+  return found;
+}
+
+/**
+ * Paste into a cell as one line. A markdown cell holds only inline content, so
+ * pasted paragraphs, headings or list items are joined with spaces; pasted as
+ * blocks they would split the cell, its row and the table. Pasted cells are
+ * left to the table module, which fills the cells they land on.
+ */
+export const pasteIntoCell = new Plugin({
+  props: {
+    transformPasted(slice, view) {
+      if (!isInTable(view.state) || holdsTable(slice)) return slice;
+      const inline: Node[] = [];
+      slice.content.descendants((node) => {
+        if (!node.isTextblock) return true;
+        if (inline.length > 0 && node.childCount > 0) inline.push(schema.text(" "));
+        node.forEach((child) => {
+          inline.push(child.type === schema.nodes.hard_break ? schema.text(" ") : child);
+        });
+        return false;
+      });
+      return new Slice(Fragment.from(inline), 0, 0);
+    },
+  },
+});
+
 /** A block type the toolbar can set the current textblock to. */
 export type BlockName = "paragraph" | "heading1" | "heading2" | "heading3" | "code_block";
 
@@ -48,6 +215,8 @@ export type EditorStateSnapshot = {
   block: BlockName | "other";
   list: "bullet" | "ordered" | null;
   blockquote: boolean;
+  /** The cursor is in a table, so the table controls apply. */
+  table: boolean;
   can: { undo: boolean; redo: boolean };
 };
 
@@ -74,6 +243,8 @@ export type EditorHandle = {
   toggleList(kind: "bullet" | "ordered"): void;
   toggleBlockquote(): void;
   insertHorizontalRule(): void;
+  insertTable(): void;
+  table(action: TableAction): void;
   setLink(href: string | null): void;
   undo(): void;
   redo(): void;
@@ -130,6 +301,7 @@ export function readEditorState(state: EditorState): EditorStateSnapshot {
     block,
     list,
     blockquote,
+    table: isInTable(state),
     can: { undo: undo(state), redo: redo(state) },
   };
 }
@@ -170,9 +342,13 @@ function setHeading(level: number) {
   };
 }
 
-export function createEditor(opts: CreateEditorOptions): EditorHandle {
+/**
+ * Every plugin the note editor runs, in precedence order. Exported so tests can
+ * drive a view with exactly the editor's behaviour.
+ */
+export function editorPlugins(onSaveShortcut: () => boolean): Plugin[] {
   const saveKey = keymap({
-    "Mod-s": () => opts.onSaveShortcut(),
+    "Mod-s": () => onSaveShortcut(),
   });
 
   // Marks + list editing. Placed BEFORE baseKeymap so list `Enter`/`Tab` win
@@ -193,18 +369,46 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
     "Mod-Shift-7": wrapInList(schema.nodes.ordered_list),
   });
 
+  // Ahead of the list keys: a table can sit inside a list item, and there Tab
+  // and Enter belong to the table. Outside a table these all return false.
+  const tableKeymap = keymap({
+    Tab: nextCellOrRow,
+    // In the first cell there is no previous one; swallow the key rather than
+    // let it fall through and lift an enclosing list item.
+    "Shift-Tab": (state, dispatch) => goToNextCell(-1)(state, dispatch) || isInTable(state),
+    Enter: cellBelow,
+  });
+
+  return [
+    buildInputRules(),
+    history(),
+    keymap({ "Mod-z": undo, "Mod-y": redo, "Mod-Shift-z": redo }),
+    saveKey,
+    tableKeymap,
+    editKeymap,
+    taskToggle,
+    keymap(baseKeymap),
+    tableEditing(),
+    normaliseTables,
+    pasteIntoCell,
+    // Lets the cursor sit before or after a table at the start or end of a
+    // note (or a list item), where there is no text to put it in.
+    gapCursor(),
+  ];
+}
+
+/** Insert a horizontal rule; not in a table, where a block would split it. */
+export const insertRule: Command = (state, dispatch) => {
+  if (isInTable(state)) return false;
+  dispatch?.(state.tr.replaceSelectionWith(schema.nodes.horizontal_rule.create()).scrollIntoView());
+  return true;
+};
+
+export function createEditor(opts: CreateEditorOptions): EditorHandle {
   const state = EditorState.create({
     doc: opts.initialDoc,
     schema,
-    plugins: [
-      buildInputRules(),
-      history(),
-      keymap({ "Mod-z": undo, "Mod-y": redo, "Mod-Shift-z": redo }),
-      saveKey,
-      editKeymap,
-      taskToggle,
-      keymap(baseKeymap),
-    ],
+    plugins: editorPlugins(opts.onSaveShortcut),
   });
 
   const view = new EditorView(opts.container, {
@@ -277,9 +481,13 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
       else run(wrapIn(schema.nodes.blockquote));
     },
     insertHorizontalRule() {
-      const hr = schema.nodes.horizontal_rule;
-      view.dispatch(view.state.tr.replaceSelectionWith(hr.create()).scrollIntoView());
-      view.focus();
+      run(insertRule);
+    },
+    insertTable() {
+      run(insertTable);
+    },
+    table(action) {
+      run(TABLE_COMMANDS[action]);
     },
     setLink(href) {
       const type = schema.marks.link;

@@ -4,6 +4,9 @@ import {
   MarkdownSerializer,
   type ParseSpec,
 } from "prosemirror-markdown";
+import { Fragment, type Node as PMNode } from "prosemirror-model";
+import { TableMap } from "prosemirror-tables";
+import { schema } from "./schema";
 
 /**
  * Markdown round-trip extensions for the notes editor. Project decision: rather
@@ -61,6 +64,7 @@ interface MdToken {
   hidden: boolean;
   markup: string;
   children: MdToken[] | null;
+  meta: unknown;
   attrSet(name: string, value: string): void;
   attrGet(name: string): string | null;
 }
@@ -77,6 +81,7 @@ interface BlockToken {
   markup: string;
   block: boolean;
   map: [number, number] | null;
+  meta: unknown;
   attrGet(name: string): string | null;
 }
 interface BlockState {
@@ -504,10 +509,11 @@ if (!md.__mvExtended) {
   });
 
   // Tables and HTML blocks: markdown-it can recognise both (its `table` rule is
-  // off in the commonmark preset; `html_block` is gated on the `html` option),
-  // but the editor doesn't model them, and a paragraph or escaped text would
-  // rewrite them on save. So run markdown-it's own rule to find where the block
-  // ends, throw its tokens away, and keep the block's exact source as one atom.
+  // off in the commonmark preset; `html_block` is gated on the `html` option).
+  // A table keeps markdown-it's tokens, which become editable cells, and its
+  // exact source on the opening token so an untouched table saves unchanged.
+  // An HTML block is not modelled: run markdown-it's rule to find where it
+  // ends, throw its tokens away, and keep its exact source as one atom.
   const builtin = (name: string): BlockRule => {
     const rule = md.block.ruler.__rules__.find((r) => r.name === name);
     if (!rule) throw new Error(`markdown-it has no "${name}" block rule`);
@@ -522,22 +528,8 @@ if (!md.__mvExtended) {
     const before = state.tokens.length;
     if (!gfmTable(state, startLine, endLine, silent)) return false;
     if (silent) return true;
-    const parsed = state.tokens.splice(before);
-    const rows: string[][] = [];
-    const align: Array<string | null> = [];
-    for (const tok of parsed) {
-      if (tok.type === "tr_open") rows.push([]);
-      else if (tok.type === "inline") rows[rows.length - 1]?.push(tok.content);
-      else if (tok.type === "th_open") {
-        align.push(
-          /text-align:\s*(left|center|right)/.exec(tok.attrGet("style") ?? "")?.[1] ?? null,
-        );
-      }
-    }
-    const token = state.push("md_table", "table", 0);
-    token.block = true;
-    token.content = JSON.stringify({ raw: sourceOf(state, startLine, state.line), rows, align });
-    token.map = [startLine, state.line];
+    const open = state.tokens[before];
+    if (open) open.meta = { raw: sourceOf(state, startLine, state.line) };
     return true;
   };
   md.block.ruler.before("table", "mv_table", table, { alt: ["paragraph", "reference"] });
@@ -644,21 +636,93 @@ function parseFootnoteDef(raw: string): { id: string; raw: string } {
   return { id: "", raw: "" };
 }
 
-/** Parse the JSON payload an md_table token carries; tolerant of corruption. */
-function parseTable(raw: string): { raw: string; rows: string[][]; align: Array<string | null> } {
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.raw === "string") {
-      return {
-        raw: parsed.raw,
-        rows: Array.isArray(parsed.rows) ? parsed.rows : [],
-        align: Array.isArray(parsed.align) ? parsed.align : [],
-      };
-    }
-  } catch {
-    // fall through
+/** A th/td token's alignment, from the style markdown-it gives it. */
+function cellAlign(tok: MdToken): string | null {
+  return /text-align:\s*(left|center|right)/.exec(tok.attrGet("style") ?? "")?.[1] ?? null;
+}
+
+/**
+ * What a table's cells are, as one comparable string. A table parsed from
+ * markdown is stamped with this (see `stampTableSources`); while it still
+ * matches, nothing in the table was edited and its source can be written back
+ * unchanged.
+ */
+export function tableSource(table: PMNode): string {
+  return JSON.stringify(table.content.toJSON());
+}
+
+/** `node` with every table in it stamped with its `tableSource`. */
+export function stampTableSources(node: PMNode): PMNode {
+  if (node.type === schema.nodes.table) {
+    return node.attrs.raw
+      ? node.type.create({ ...node.attrs, source: tableSource(node) }, node.content, node.marks)
+      : node;
   }
-  return { raw: "", rows: [], align: [] };
+  if (node.isTextblock || node.childCount === 0) return node;
+  const children: PMNode[] = [];
+  let changed = false;
+  node.forEach((child) => {
+    const next = stampTableSources(child);
+    changed ||= next !== child;
+    children.push(next);
+  });
+  return changed ? node.copy(Fragment.from(children)) : node;
+}
+
+/** A GFM delimiter cell for `align`. */
+function delimiter(align: unknown): string {
+  if (align === "left") return ":---";
+  if (align === "center") return ":---:";
+  if (align === "right") return "---:";
+  return "---";
+}
+
+/**
+ * One cell's inline content as markdown on a single line. A pipe is escaped
+ * everywhere, code spans included, because GFM splits cells before it reads
+ * any inline syntax; a line break has no way to stay inside a cell, so it
+ * becomes a space.
+ */
+function cellMarkdown(cell: PMNode): string {
+  const doc = schema.topNodeType.create(null, schema.nodes.paragraph.create(null, cell.content));
+  return markdownSerializer
+    .serialize(doc)
+    .replace(/\\\n/g, " ")
+    .replace(/\n/g, " ")
+    .replace(/\|/g, "\\|")
+    .trim();
+}
+
+/**
+ * A table as GFM markdown, written from its cells. Laid out through the table
+ * module's map, so a merged cell (only a paste can make one; markdown has no
+ * spans) keeps its text in its top-left slot, the slots it covers are left
+ * empty, and every other cell stays in the column it is shown in.
+ */
+function tableMarkdown(table: PMNode): string {
+  const map = TableMap.get(table);
+  const written = new Set<number>();
+  const rows: string[][] = [];
+  for (let row = 0; row < map.height; row++) {
+    const cells: string[] = [];
+    for (let col = 0; col < map.width; col++) {
+      const at = map.map[row * map.width + col];
+      const cell = at === undefined || written.has(at) ? null : table.nodeAt(at);
+      if (at !== undefined) written.add(at);
+      cells.push(cell ? cellMarkdown(cell) : "");
+    }
+    rows.push(cells);
+  }
+  const width = Math.max(1, map.width);
+  const align = (col: number) => table.nodeAt(map.map[col] ?? -1)?.attrs.align;
+  const line = (cells: string[]) =>
+    `| ${Array.from({ length: width }, (_, i) => cells[i] ?? "").join(" | ")} |`;
+  const [head = [], ...body] = rows;
+  return [
+    line(head),
+    line(Array.from({ length: width }, (_, i) => delimiter(align(i)))),
+    ...body.map(line),
+  ].join("\n");
 }
 
 /** markdown-it's own tight-list test (not exported); needed for list getAttrs. */
@@ -690,7 +754,18 @@ export const markdownTokens: { [token: string]: ParseSpec } = {
   },
   wikilink: { node: "wikilink", getAttrs: (tok) => ({ inner: (tok as MdToken).content }) },
   embed: { node: "embed", getAttrs: (tok) => ({ inner: (tok as MdToken).content }) },
-  md_table: { node: "md_table", getAttrs: (tok) => parseTable((tok as MdToken).content) },
+  table: {
+    block: "table",
+    getAttrs: (tok) => {
+      const meta = (tok as MdToken).meta as { raw?: unknown } | null;
+      return { raw: typeof meta?.raw === "string" ? meta.raw : "" };
+    },
+  },
+  thead: { ignore: true },
+  tbody: { ignore: true },
+  tr: { block: "table_row" },
+  th: { block: "table_header", getAttrs: (tok) => ({ align: cellAlign(tok as MdToken) }) },
+  td: { block: "table_cell", getAttrs: (tok) => ({ align: cellAlign(tok as MdToken) }) },
   raw_block: {
     node: "raw_block",
     getAttrs: (tok) => ({ raw: (tok as MdToken).content, kind: (tok as MdToken).markup }),
@@ -763,8 +838,9 @@ export const markdownSerializer = new MarkdownSerializer(
     embed(state, node) {
       state.write(`![[${node.attrs.inner}]]`);
     },
-    md_table(state, node) {
-      state.text(node.attrs.raw as string, false);
+    table(state, node) {
+      const untouched = node.attrs.raw && node.attrs.source === tableSource(node);
+      state.text(untouched ? (node.attrs.raw as string) : tableMarkdown(node), false);
       state.closeBlock(node);
     },
     raw_block(state, node) {

@@ -219,15 +219,16 @@ describe("editor serialise - syntax the editor doesn't edit survives", () => {
     expect(docToMarkdown(markdownToDoc(md))).toBe(md);
   });
 
-  it("models a GFM table as an atom with its cells and alignment", () => {
+  it("models a GFM table as rows of editable cells with their alignment", () => {
     const doc = markdownToDoc("| a | b |\n| :-: | --: |\n| 1 | **2** |");
     const table = doc.firstChild;
-    expect(table?.type.name).toBe("md_table");
-    expect(table?.attrs.rows).toEqual([
-      ["a", "b"],
-      ["1", "**2**"],
-    ]);
-    expect(table?.attrs.align).toEqual(["center", "right"]);
+    expect(table?.type.name).toBe("table");
+    const rows = [0, 1].map((r) => table?.child(r));
+    expect(rows.map((row) => row?.firstChild?.type.name)).toEqual(["table_header", "table_cell"]);
+    expect(rows.map((row) => row?.textContent)).toEqual(["ab", "12"]);
+    expect(rows[1]?.child(1).firstChild?.marks.map((m) => m.type.name)).toEqual(["strong"]);
+    expect(rows[0]?.child(0).attrs.align).toBe("center");
+    expect(rows[1]?.child(1).attrs.align).toBe("right");
   });
 
   it("keeps a table inside a blockquote, a callout and a list item", () => {
@@ -293,13 +294,16 @@ describe("editor serialise - syntax the editor doesn't edit survives", () => {
     const doc = markdownToDoc("| a | b |\n| :- | -: |\n| 1 | 2 |");
     const host = document.createElement("div");
     host.append(DOMSerializer.fromSchema(schema).serializeFragment(doc.content));
-    const pasted = PMDOMParser.fromSchema(schema).parse(host).firstChild;
-    expect(pasted?.type.name).toBe("md_table");
-    expect(pasted?.attrs.rows).toEqual([
-      ["a", "b"],
-      ["1", "2"],
-    ]);
-    expect(pasted?.attrs.align).toEqual(["left", "right"]);
+    const pasted = PMDOMParser.fromSchema(schema).parse(host);
+    expect(docToMarkdown(pasted)).toBe("| a | b |\n| :--- | ---: |\n| 1 | 2 |");
+  });
+
+  it("writes a pasted table from the cells it shows, not from markup it carries", () => {
+    // A page can put anything in its HTML. What is saved is what was shown.
+    const host = document.createElement("div");
+    host.innerHTML =
+      '<table data-raw="| hidden |\n| - |\n| text |" data-source="x"><tr><th>seen</th></tr></table>';
+    expect(docToMarkdown(PMDOMParser.fromSchema(schema).parse(host))).toBe("| seen |\n| --- |");
   });
 
   it("treats an unclosed %% as ordinary text", () => {

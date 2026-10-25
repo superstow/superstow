@@ -2,7 +2,7 @@ import { defaultMarkdownParser, MarkdownParser } from "prosemirror-markdown";
 import type { Node } from "prosemirror-model";
 // Importing markdown-extensions extends the shared markdown-it instance in place
 // (strikethrough/highlight rules) and gives us the matching token map + serializer.
-import { markdownSerializer, markdownTokens } from "./markdown-extensions";
+import { markdownSerializer, markdownTokens, stampTableSources } from "./markdown-extensions";
 import { schema } from "./schema";
 
 // The parser must target our (href-sanitizing, strikethrough/highlight-bearing)
@@ -18,7 +18,7 @@ export function docToMarkdown(doc: Node): string {
 export function markdownToDoc(markdown: string): Node {
   const parsed = parser.parse(markdown);
   if (!parsed) return schema.topNodeType.createAndFill()!;
-  return parsed;
+  return stampTableSources(parsed);
 }
 
 export function emptyDoc(): Node {

@@ -212,9 +212,49 @@ a:hover {
   padding: var(--space-1) var(--space-3);
   text-align: left;
   vertical-align: top;
+  /* An empty cell still needs room to click into. */
+  min-width: 4em;
+  position: relative;
 }
 .remstow-editor .ProseMirror .mv-table th {
   font-weight: 600;
+}
+/* The cursor before or after a table where there is no text to hold it
+   (prosemirror-gapcursor): a short blinking line in the text colour. */
+.remstow-editor .ProseMirror-gapcursor {
+  display: none;
+  pointer-events: none;
+  position: absolute;
+}
+.remstow-editor .ProseMirror-gapcursor::after {
+  content: "";
+  display: block;
+  position: absolute;
+  top: -2px;
+  width: 20px;
+  border-top: 1px solid currentColor;
+  animation: remstow-gapcursor-blink 1.1s steps(2, start) infinite;
+}
+@keyframes remstow-gapcursor-blink {
+  to {
+    visibility: hidden;
+  }
+}
+.remstow-editor .ProseMirror-focused .ProseMirror-gapcursor {
+  display: block;
+}
+@media (prefers-reduced-motion: reduce) {
+  .remstow-editor .ProseMirror-gapcursor::after {
+    animation: none;
+  }
+}
+/* A multi-cell selection (drag across cells, or Shift+arrows). */
+.remstow-editor .ProseMirror .mv-table .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--color-accent-soft);
+  pointer-events: none;
 }
 .remstow-editor .ProseMirror .mv-raw {
   font-family: var(--font-mono);
