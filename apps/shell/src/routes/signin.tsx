@@ -1,5 +1,6 @@
 import { Navigate } from "@solidjs/router";
 import { lazy } from "solid-js";
+import { WORKSPACE_HOME } from "@/lib/routes";
 
 /**
  * The desktop vault is a local file with no account to sign in to, so the
@@ -9,7 +10,7 @@ import { lazy } from "solid-js";
  */
 const SigninRoute =
   import.meta.env.VITE_DESKTOP === "true"
-    ? () => <Navigate href="/welcome" />
+    ? () => <Navigate href={WORKSPACE_HOME} />
     : lazy(() => import("@/components/auth/WebSigninScreen"));
 
 export default SigninRoute;

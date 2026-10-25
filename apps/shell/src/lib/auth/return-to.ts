@@ -1,3 +1,5 @@
+import { WORKSPACE_HOME } from "@/lib/routes";
+
 /**
  * Where to land after unlocking.
  *
@@ -10,7 +12,7 @@
 const AUTH_PREFIXES = ["/unlock", "/signin", "/signup"] as const;
 
 /** Where an unlock with no usable `?return=` should land. */
-export const DEFAULT_RETURN_TO = "/welcome";
+export const DEFAULT_RETURN_TO = WORKSPACE_HOME;
 
 /**
  * Validate a `?return=` value.

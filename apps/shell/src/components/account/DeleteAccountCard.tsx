@@ -4,6 +4,7 @@ import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Input } from "@/components/primitives/Input";
 import { ApiErrorResponse } from "@/lib/api/errors";
+import { SITE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 
@@ -31,7 +32,7 @@ export function DeleteAccountCard() {
     try {
       await transport.deleteAccount(passphrase());
       sessionStore.signOut();
-      navigate("/", { replace: true });
+      navigate(SITE_HOME, { replace: true });
     } catch (err) {
       setError(
         err instanceof ApiErrorResponse && err.code === "not_authenticated"

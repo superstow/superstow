@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
+import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
 import { applyBookmarks, applyExpandedFolders } from "@/lib/theme";
 import { transport } from "@/lib/transport";
@@ -162,7 +163,7 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.queryByText("mock-layer")).toBeNull(), { timeout: 3000 });
   });
 
-  it("navigates home when the note you are viewing is deleted", async () => {
+  it("returns to the workspace, not the public site, when the open note is deleted", async () => {
     // Viewing the note that is about to be trashed. Leaving the user here
     // leaves a live editor over a file in the trash: still typeable, and the
     // next save targets a deleted note.
@@ -173,7 +174,15 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
     fireEvent.click(screen.getByRole("menuitem", { name: /Move to trash/i }));
 
-    await waitFor(() => expect(history.get()).toBe("/"), { timeout: 3000 });
+    await waitFor(() => expect(history.get()).toBe(WORKSPACE_HOME), { timeout: 3000 });
+  });
+
+  it("links the brand to the workspace home, not the public site", async () => {
+    renderAt("/notes/note-001", () => <Sidebar />);
+    expect(screen.getByRole("link", { name: "Remstow home" })).toHaveAttribute(
+      "href",
+      WORKSPACE_HOME,
+    );
   });
 
   it("stays put when a note you are not viewing is deleted", async () => {

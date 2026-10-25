@@ -3,6 +3,7 @@ import { createSignal, For, type JSX, Show } from "solid-js";
 import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { LinkButton } from "@/components/primitives/Button";
 import { iconButton } from "@/components/primitives/icon-button";
+import { WORKSPACE_HOME } from "@/lib/routes";
 import { SITE } from "@/lib/site/config";
 import { transport } from "@/lib/transport";
 import { SITE_CONTAINER } from "./layout";
@@ -40,7 +41,7 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
     <Show
       when={!unlocked()}
       fallback={
-        <LinkButton href="/welcome" size="sm">
+        <LinkButton href={WORKSPACE_HOME} size="sm">
           Open your notes
         </LinkButton>
       }

@@ -63,6 +63,7 @@ import {
 import { validatePath } from "@/lib/notes/validate";
 import { IS_DESKTOP } from "@/lib/platform";
 import { realtime } from "@/lib/realtime";
+import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
 import {
   applyBookmarks,
@@ -779,10 +780,11 @@ export function Sidebar(props: Props) {
 
   // Leaving the user on a note that no longer exists is a stale editor over a
   // deleted file: the body is still there to type into, and the next save
-  // targets a note in the trash. Home is the honest destination.
+  // targets a note in the trash. The workspace home is the honest destination
+  // (not `/`, which is the public site).
   function leaveIfViewing(gone: (activeId: string) => boolean) {
     const active = activeNoteId();
-    if (active && gone(active)) navigate("/");
+    if (active && gone(active)) navigate(WORKSPACE_HOME);
   }
 
   async function commitDelete(noteId: string) {
@@ -1244,7 +1246,7 @@ export function Sidebar(props: Props) {
       {/* ── Brand row ── */}
       <div class="flex items-center justify-between px-4 pt-[14px] pb-2">
         <A
-          href="/"
+          href={WORKSPACE_HOME}
           class="flex items-center gap-2 no-underline focus-ring rounded-sm"
           aria-label="Remstow home"
         >
