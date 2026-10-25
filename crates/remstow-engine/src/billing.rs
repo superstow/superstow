@@ -22,7 +22,7 @@ use crate::Engine;
 
 const MB: i64 = 1024 * 1024;
 pub const FREE_STORAGE_BYTES: i64 = 100 * MB;
-pub const PAID_STORAGE_BYTES: i64 = 10 * 1024 * MB;
+pub const PAID_STORAGE_BYTES: i64 = 5 * 1024 * MB;
 pub const FREE_BRIDGES: i64 = 1;
 /// The durations time is sold in.
 pub const DURATIONS_MONTHS: [i64; 4] = [1, 3, 6, 12];

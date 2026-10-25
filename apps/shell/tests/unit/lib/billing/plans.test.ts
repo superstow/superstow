@@ -28,8 +28,9 @@ describe("plans", () => {
   it("formats sizes and prices for people", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(1536)).toBe("1.5 KB");
+    expect(formatBytes(1024 * 1024)).toBe("1 MB");
     expect(formatBytes(PLANS.free.storageBytes)).toBe("100 MB");
-    expect(formatBytes(PLANS.paid.storageBytes)).toBe("10 GB");
+    expect(formatBytes(PLANS.paid.storageBytes)).toBe("5 GB");
     expect(cheapestDuration().months).toBe(12);
     expect(perMonth({ months: 12, euros: 40 })).toBe("€3.33 a month");
   });

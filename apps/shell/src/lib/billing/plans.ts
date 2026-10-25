@@ -32,9 +32,9 @@ export const PLANS: Readonly<Record<PlanId, Plan>> = {
   paid: {
     id: "paid",
     name: "Paid",
-    storageBytes: 10 * GB,
+    storageBytes: 5 * GB,
     bridges: null,
-    blurb: "The same app, with a hundred times the room and every agent you use.",
+    blurb: "The same app, with fifty times the room and every agent you use.",
   },
 };
 
@@ -65,7 +65,7 @@ export function durationLabel(months: number): string {
   return months === 1 ? "1 month" : `${months} months`;
 }
 
-/** Bytes as a person reads them: "12.4 MB". */
+/** Bytes as a person reads them: "12.4 MB", "5 GB" (no trailing ".0"). */
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const units = ["KB", "MB", "GB", "TB"];
@@ -75,7 +75,8 @@ export function formatBytes(bytes: number): string {
     value /= 1024;
     unit++;
   }
-  return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
+  const shown = value >= 10 ? value.toFixed(0) : value.toFixed(1).replace(/\.0$/, "");
+  return `${shown} ${units[unit]}`;
 }
 
 /**
