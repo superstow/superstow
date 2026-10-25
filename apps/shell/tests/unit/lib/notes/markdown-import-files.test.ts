@@ -23,6 +23,19 @@ describe("readImportArchive", () => {
     expect(manifest?.notes[0]?.id).toBe("x");
   });
 
+  it("keeps an empty markdown file as an empty note, and skips directory entries", () => {
+    const zip = zipSync({
+      "vault/empty.md": new Uint8Array(0),
+      "vault/sub/": new Uint8Array(0),
+      "vault/sub/full.md": enc.encode("x"),
+    });
+    const { files } = readImportArchive(zip);
+    expect(files.sort((a, b) => a.path.localeCompare(b.path))).toEqual([
+      { path: "empty.md", text: "" },
+      { path: "sub/full.md", text: "x" },
+    ]);
+  });
+
   it("returns a null manifest when none is present", () => {
     const zip = zipSync({ "Alpha.md": enc.encode("x") });
     expect(readImportArchive(zip).manifest).toBeNull();

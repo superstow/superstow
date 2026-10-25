@@ -41,7 +41,9 @@ export function readImportArchive(
   const files: ImportFile[] = [];
   let manifest: ExportManifest | null = null;
   for (const [name, data] of Object.entries(entries)) {
-    if (name.endsWith("/") || data.length === 0) continue; // directory entry
+    // A directory entry is named with a trailing slash. An empty file is not
+    // one: an empty note is still a note, and a folder import keeps it too.
+    if (name.endsWith("/")) continue;
     if (name === "manifest.json" || name.endsWith("/manifest.json")) {
       manifest = parseManifest(decoder.decode(data));
       continue;
