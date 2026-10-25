@@ -71,12 +71,27 @@ function flushOverlayDrops(): void {
 let realtimeUnsub: (() => void) | null = null;
 let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
 const pendingReconcile = new Set<string>();
+/** A `vault.changed` arrived in this window: refetch everything, overlay too. */
+let pendingFullRefetch = false;
 
-function scheduleReconcile(noteId: string): void {
-  pendingReconcile.add(noteId);
+/**
+ * Collapse a burst of events into one refetch. A connection's hello replays
+ * the account's recent history (up to a thousand events), and before
+ * `vault.changed` was debounced here each replayed one was its own full
+ * download of the notes list.
+ */
+function scheduleReconcile(noteId: string | null): void {
+  if (noteId === null) pendingFullRefetch = true;
+  else pendingReconcile.add(noteId);
   if (reconcileTimer !== null) return;
   reconcileTimer = setTimeout(() => {
     reconcileTimer = null;
+    if (pendingFullRefetch) {
+      pendingFullRefetch = false;
+      pendingReconcile.clear();
+      refetchNotes();
+      return;
+    }
     const ids = [...pendingReconcile];
     pendingReconcile.clear();
     // Mark these for dropping, then refetch. The drop happens when the fresh
@@ -88,6 +103,32 @@ function scheduleReconcile(noteId: string): void {
     for (const id of ids) pendingOverlayDrop.add(id);
     setRefetchTrigger((n) => n + 1);
   }, 200);
+}
+
+/**
+ * One list per refetch generation, shared by every store instance.
+ *
+ * The explorer, the open note, the status line and other surfaces each mount a
+ * store, at different moments. Each used to download the whole notes list for
+ * itself, so a large vault was fetched several times on every unlock and every
+ * change. A store mounting later in the same generation gets the same list the
+ * others show; anything that changes the vault bumps the generation.
+ */
+let shared: {
+  readonly generation: number;
+  readonly list: Promise<ReadonlyArray<NoteMetadata>>;
+} | null = null;
+
+function listForGeneration(generation: number): Promise<ReadonlyArray<NoteMetadata>> {
+  if (shared?.generation === generation) return shared.list;
+  const list = transport.notes.list({ include_deleted: true });
+  const entry = { generation, list };
+  shared = entry;
+  // A failed list is not cached: the next mount or refetch tries again.
+  list.catch(() => {
+    if (shared === entry) shared = null;
+  });
+  return list;
 }
 
 export type NotesResource = Resource<ReadonlyArray<NoteMetadata>>;
@@ -102,7 +143,7 @@ export type NotesStore = {
 export function createNotesStore(): NotesStore {
   const [resource] = createResource(
     () => (!isServer && enabled() ? refetchTrigger() : null),
-    () => transport.notes.list({ include_deleted: true }),
+    listForGeneration,
   );
 
   // A fetch has landed, so any overlay a reconcile queued for dropping has now
@@ -154,7 +195,7 @@ export function enableNotesOnClient(): void {
     realtimeUnsub = realtime.subscribeToEvents((event) => {
       if (event.type === "note.updated") scheduleReconcile(event.note_id);
       // A batch elsewhere (a folder moved, a rule changed) names no notes.
-      else if (event.type === "vault.changed") refetchNotes();
+      else if (event.type === "vault.changed") scheduleReconcile(null);
     });
   }
 }
@@ -211,6 +252,7 @@ export function refetchNotes(): void {
  * components unmount on the sign-out navigation.
  */
 export function resetNotesStore(): void {
+  shared = null;
   setEnabled(false);
   setRefetchTrigger(0);
   setOverlay(new Map());
@@ -219,6 +261,7 @@ export function resetNotesStore(): void {
     reconcileTimer = null;
   }
   pendingReconcile.clear();
+  pendingFullRefetch = false;
   realtimeUnsub?.();
   realtimeUnsub = null;
 }

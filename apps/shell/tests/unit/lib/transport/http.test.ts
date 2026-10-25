@@ -96,6 +96,23 @@ describe("HttpTransport", () => {
     return unwrapContentKey(door.wrapped_key, kek, ACCOUNT);
   }
 
+  it("downloads the notes and vault documents once when many surfaces list at once", async () => {
+    // Unlock mounts several notes lists, the folder tree and the access check
+    // together; each used to be its own full download of a large vault.
+    await transport.notes.list();
+    await new Promise((r) => setTimeout(r, 0)); // let the access check settle
+    const before = server.calls.length;
+    await Promise.all([
+      ...Array.from({ length: 6 }, () => transport.notes.list({ include_deleted: true })),
+      transport.folders.dirs.list(),
+    ]);
+    const made = server.calls.slice(before).map((c) => `${c.method} ${c.path.split("?")[0]}`);
+    expect(made.filter((c) => c === "GET /account/notes")).toHaveLength(1);
+    // The documents: one read for the folder tree, at most one more for the
+    // access check that starts once the notes have landed.
+    expect(made.filter((c) => c === "GET /vault-docs").length).toBeLessThanOrEqual(2);
+  });
+
   afterEach(() => {
     transport.lock();
     vi.restoreAllMocks();

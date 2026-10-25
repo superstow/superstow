@@ -63,6 +63,7 @@ import {
   type NoteMeta,
 } from "@/lib/notes/sealed-meta";
 import { eachLimited } from "@/lib/notes/search";
+import { coalesce } from "./coalesce";
 
 type ApiClient = ReturnType<typeof createApiClient>;
 
@@ -269,10 +270,16 @@ export function createSealedVault({
     docsLoaded = true;
   }
 
+  // Plain reads share runs (see coalesce). Writes, and the re-read after a
+  // refused write, call refreshNotes/refreshDocs directly: they must see the
+  // state as it is now, not join a read that is already on its way.
+  const readNotes = coalesce(refreshNotes);
+  const readDocs = coalesce(refreshDocs);
+
   async function ensureLoaded(fresh: boolean): Promise<void> {
     await Promise.all([
-      fresh || !notesLoaded ? refreshNotes() : undefined,
-      fresh || !docsLoaded ? refreshDocs() : undefined,
+      fresh ? refreshNotes() : notesLoaded ? undefined : readNotes(),
+      fresh ? refreshDocs() : docsLoaded ? undefined : readDocs(),
     ]);
   }
 
@@ -602,8 +609,9 @@ export function createSealedVault({
    *  level; this is what makes that window close by itself. */
   async function reconcileAccess(): Promise<void> {
     if (!notesLoaded) return;
-    // Against the rules as they are now, never a copy that may be stale.
-    await refreshDocs();
+    // Against the rules as they are now, never a copy that may be stale. A
+    // shared read still started after this was asked for.
+    await readDocs();
     const projected = [...notes.values()].map(({ record, meta }) => ({
       note_id: record.note_id,
       path: meta.path,
@@ -624,8 +632,8 @@ export function createSealedVault({
   return {
     /** Every note, opened. Always re-reads, so another device's change shows. */
     async listNotes(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<NoteMetadata>> {
-      await refreshNotes();
-      if (!docsLoaded) await refreshDocs().catch(() => undefined);
+      await readNotes();
+      if (!docsLoaded) await readDocs().catch(() => undefined);
       void reconcileAccess().catch(() => undefined);
       const all = [...notes.values()]
         .sort((a, b) => b.record.updated_at.localeCompare(a.record.updated_at))
@@ -640,12 +648,12 @@ export function createSealedVault({
     },
 
     async listFolders(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<Folder>> {
-      await refreshDocs();
+      await readDocs();
       return opts?.include_deleted ? folders.value : folders.value.filter((f) => !f.deleted_at);
     },
 
     async listRules(): Promise<ReadonlyArray<FolderSetting>> {
-      await refreshDocs();
+      await readDocs();
       return rules.value;
     },
 

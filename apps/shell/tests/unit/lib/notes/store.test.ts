@@ -218,3 +218,33 @@ describe("notes store — realtime reconcile", () => {
     dispose();
   });
 });
+
+describe("notes store - shared and debounced reads", () => {
+  it("collapses a replayed burst of vault.changed events into one list download", async () => {
+    // A connection's hello replays the account's recent history, which can be
+    // hundreds of vault.changed events; each used to download the whole list.
+    const { dispose } = await loadedStore();
+    const listSpy = vi.spyOn(transport.notes, "list");
+    for (let i = 0; i < 80; i++) publishWs({ type: "vault.changed" }, "another-tab");
+    await vi.waitFor(() => expect(listSpy).toHaveBeenCalled(), { timeout: 2000 });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(listSpy).toHaveBeenCalledTimes(1);
+    dispose();
+  });
+
+  it("gives every mounted store the same list instead of one download each", async () => {
+    const listSpy = vi.spyOn(transport.notes, "list");
+    await createRoot(async (dispose) => {
+      const stores = Array.from({ length: 5 }, () => createNotesStore());
+      enableNotesOnClient();
+      await vi.waitFor(() => expect(stores.every((s) => s.allNotes().length > 0)).toBe(true), {
+        timeout: 3000,
+      });
+      // A store mounting later in the same generation reuses the list too.
+      const late = createNotesStore();
+      await vi.waitFor(() => expect(late.allNotes().length).toBeGreaterThan(0));
+      dispose();
+    });
+    expect(listSpy).toHaveBeenCalledTimes(1);
+  });
+});
