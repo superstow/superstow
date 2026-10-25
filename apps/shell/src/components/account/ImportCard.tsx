@@ -2,18 +2,27 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { type ExportManifest, manifestToImportMap } from "@/lib/notes/markdown-export";
-import { buildImportPlan, type ImportFile, type ImportPlan } from "@/lib/notes/markdown-import";
+import { buildImportPlan, type ImportPlan } from "@/lib/notes/markdown-import";
 import {
   applyImport,
   type ImportApplyDeps,
   type ImportProgress,
   type ImportResult,
 } from "@/lib/notes/markdown-import-apply";
-import { filesFromEntries, readImportArchive } from "@/lib/notes/markdown-import-files";
+import {
+  filesFromEntries,
+  type ImportSelection,
+  readImportArchive,
+} from "@/lib/notes/markdown-import-files";
 import { refetchNotes } from "@/lib/notes/store";
 import { transport } from "@/lib/transport";
 
 const MAX_ROWS = 80;
+
+/** "11 files in hidden folders skipped", for the preview and the error. */
+function skippedHidden(count: number): string {
+  return `${count} file${count === 1 ? "" : "s"} in hidden folders skipped`;
+}
 
 type Stage =
   | { kind: "resting" }
@@ -22,6 +31,8 @@ type Stage =
       plan: ImportPlan;
       sourceName: string;
       manifest: ExportManifest | null;
+      /** Markdown files left out for being in a hidden folder. */
+      hidden: number;
     }
   | { kind: "result"; result: ImportResult }
   | { kind: "error"; message: string };
@@ -43,12 +54,22 @@ export function ImportCard() {
   let folderInput: HTMLInputElement | undefined;
   let zipInput: HTMLInputElement | undefined;
 
-  function toPreview(files: ImportFile[], sourceName: string, manifest: ExportManifest | null) {
+  function toPreview(
+    { files, hidden }: ImportSelection,
+    sourceName: string,
+    manifest: ExportManifest | null,
+  ) {
     if (files.length === 0) {
-      setStage({ kind: "error", message: "No markdown files found in that selection." });
+      setStage({
+        kind: "error",
+        message:
+          hidden > 0
+            ? `No markdown files found outside hidden folders (${skippedHidden(hidden)}).`
+            : "No markdown files found in that selection.",
+      });
       return;
     }
-    setStage({ kind: "preview", plan: buildImportPlan(files), sourceName, manifest });
+    setStage({ kind: "preview", plan: buildImportPlan(files), sourceName, manifest, hidden });
   }
 
   async function onFolderChange(e: Event) {
@@ -72,8 +93,10 @@ export function ImportCard() {
     input.value = "";
     if (!file) return;
     try {
-      const { files, manifest } = readImportArchive(new Uint8Array(await file.arrayBuffer()));
-      toPreview(files, file.name, manifest);
+      const { manifest, ...selection } = readImportArchive(
+        new Uint8Array(await file.arrayBuffer()),
+      );
+      toPreview(selection, file.name, manifest);
     } catch {
       setStage({ kind: "error", message: "That .zip could not be read." });
     }
@@ -129,6 +152,7 @@ export function ImportCard() {
           <PreviewState
             plan={s().plan}
             sourceName={s().sourceName}
+            hiddenSkipped={s().hidden}
             busy={busy()}
             progress={progress()}
             onCancel={() => setStage({ kind: "resting" })}
@@ -253,6 +277,8 @@ function Metric(props: { label: string; value: number; warn?: boolean }) {
 function PreviewState(props: {
   plan: ImportPlan;
   sourceName: string;
+  /** Markdown files left out for being in a hidden folder. */
+  hiddenSkipped: number;
   busy: boolean;
   /** How far the serial apply has got, or null when it is not running. */
   progress: ImportProgress | null;
@@ -320,6 +346,12 @@ function PreviewState(props: {
           <span class="text-fg font-medium">Advisory. Nothing is rejected.</span> Everything
           imports; these are worth a glance afterwards.
         </p>
+        <Show when={props.hiddenSkipped > 0}>
+          <p class="font-sans text-[12.5px] text-fg-secondary" data-testid="import-hidden-skipped">
+            {skippedHidden(props.hiddenSkipped)}, as other markdown editors hide them (app settings,
+            trash and the like).
+          </p>
+        </Show>
         <Show when={needsLook() > 0}>
           <p class="font-sans text-[12.5px] text-fg-secondary">
             {needsLook()} frontmatter link{needsLook() === 1 ? "" : "s"} did not resolve, kept as

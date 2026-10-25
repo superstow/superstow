@@ -108,3 +108,40 @@ describe("ImportCard progress", () => {
     });
   }, 15000);
 });
+
+describe("ImportCard hidden folders", () => {
+  it("leaves hidden folders out of the preview and says how many", async () => {
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    const files = [
+      mdFile("vault/.git/notes.md", "x"),
+      mdFile("vault/.mondview/trash/1788829311570/personal/fitness/test.md", "x"),
+      mdFile("vault/personal/plan.md", "kept"),
+    ];
+    Object.defineProperty(input, "files", { value: files, configurable: true });
+    fireEvent.change(input);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 1 notes?$/ })).toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("import-hidden-skipped")).toHaveTextContent(
+      "2 files in hidden folders skipped",
+    );
+    expect(screen.queryByText(/\.mondview/)).not.toBeInTheDocument();
+  });
+
+  it("explains an empty result when everything was hidden", async () => {
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    Object.defineProperty(input, "files", {
+      value: [mdFile("vault/.git/notes.md", "x")],
+      configurable: true,
+    });
+    fireEvent.change(input);
+    await waitFor(() =>
+      expect(
+        screen.getByText(/No markdown files found outside hidden folders \(1 file in hidden/),
+      ).toBeInTheDocument(),
+    );
+  });
+});

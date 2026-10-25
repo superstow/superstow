@@ -17,7 +17,8 @@ describe("readImportArchive", () => {
         }),
       ),
     });
-    const { files, manifest } = readImportArchive(zip);
+    const { files, manifest, hidden } = readImportArchive(zip);
+    expect(hidden).toBe(0);
     expect(files.map((f) => f.path).sort()).toEqual(["Alpha.md", "notes/thought.md"]);
     expect(manifest?.notes[0]?.id).toBe("x");
   });
@@ -30,7 +31,7 @@ describe("readImportArchive", () => {
 
 describe("filesFromEntries", () => {
   it("keeps markdown files and strips the leading folder", () => {
-    const files = filesFromEntries([
+    const { files } = filesFromEntries([
       { relativePath: "vault/a.md", text: "A" },
       { relativePath: "vault/sub/b.markdown", text: "B" },
       { relativePath: "vault/c.png", text: "x" },
@@ -39,5 +40,52 @@ describe("filesFromEntries", () => {
       { path: "a.md", text: "A" },
       { path: "sub/b.markdown", text: "B" },
     ]);
+  });
+});
+
+describe("hidden folders", () => {
+  const HIDDEN = [
+    "vault/.editor-settings/workspace.md",
+    "vault/.git/notes.md",
+    "vault/.mondview/trash/1788829311570/personal/fitness/test.md",
+    "vault/notes/.draft.md",
+  ];
+
+  it("skips any file with a dot segment in a picked folder, and counts it", () => {
+    const { files, hidden } = filesFromEntries([
+      ...HIDDEN.map((relativePath) => ({ relativePath, text: "x" })),
+      { relativePath: "vault/notes/plan.md", text: "kept" },
+    ]);
+    expect(files).toEqual([{ path: "notes/plan.md", text: "kept" }]);
+    expect(hidden).toBe(HIDDEN.length);
+  });
+
+  it("does the same for a .zip", () => {
+    const zip = zipSync({
+      ...Object.fromEntries(HIDDEN.map((name) => [name, enc.encode("x")])),
+      "vault/notes/plan.md": enc.encode("kept"),
+    });
+    const { files, hidden } = readImportArchive(zip);
+    expect(files.map((f) => f.path)).toEqual(["notes/plan.md"]);
+    expect(hidden).toBe(HIDDEN.length);
+  });
+
+  it("skips a hidden folder at the root of a zip made from a folder's contents", () => {
+    const zip = zipSync({
+      ".trash/old.md": enc.encode("x"),
+      "notes/plan.md": enc.encode("kept"),
+      "top.md": enc.encode("kept too"),
+    });
+    const { files, hidden } = readImportArchive(zip);
+    expect(files.map((f) => f.path).sort()).toEqual(["notes/plan.md", "top.md"]);
+    expect(hidden).toBe(1);
+  });
+
+  it("keeps a dot inside a name, which is not a hidden segment", () => {
+    const { files, hidden } = filesFromEntries([
+      { relativePath: "vault/v1.2 notes.md", text: "x" },
+    ]);
+    expect(files).toHaveLength(1);
+    expect(hidden).toBe(0);
   });
 });
