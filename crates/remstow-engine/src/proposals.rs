@@ -153,8 +153,9 @@ impl Engine {
     /// Accept a proposal: optionally apply the reviewer's edited ops (stamped
     /// with the proposal's agent provenance) and materialise a fresh head
     /// snapshot, then flip the proposal to `Accepted`. Emits `proposal.resolved`.
-    /// Only edits (a `target_note_id`) are supported; new-note acceptance with
-    /// ops is rejected.
+    /// A new-note proposal is accepted with no ops: the client seals and
+    /// creates the note itself (it holds the key), then calls this to flip the
+    /// proposal. Ops on a new-note proposal are therefore refused.
     pub async fn accept_proposal<F>(
         &self,
         account_id: &str,
@@ -217,7 +218,7 @@ impl Engine {
             }
         } else if input.edited_ops.as_ref().is_some_and(|v| !v.is_empty()) {
             return Err(EngineError::invalid_input(
-                "edited_ops requires a target_note_id; new-note acceptance is not yet supported",
+                "edited_ops only apply to an edit; accept a new note by creating it first",
             ));
         }
 
