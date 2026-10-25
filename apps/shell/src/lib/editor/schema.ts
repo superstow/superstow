@@ -1,5 +1,5 @@
 import { schema as baseSchema } from "prosemirror-markdown";
-import { type MarkSpec, type NodeSpec, Schema } from "prosemirror-model";
+import { type DOMOutputSpec, type MarkSpec, type NodeSpec, Schema } from "prosemirror-model";
 import { calloutGroup, calloutTitle } from "./callout-types";
 import { safeUrl } from "./safe-url";
 
@@ -10,7 +10,9 @@ import { safeUrl } from "./safe-url";
  *  - marks `strikethrough` (`~~`) and `highlight` (`==`);
  *  - list_item task checkboxes + a preserved bullet marker;
  *  - math (`$…$`, `$$…$$`), footnotes (`[^id]` + definitions), and wikilink/
- *    embed (`[[…]]`, `![[…]]`) atoms.
+ *    embed (`[[…]]`, `![[…]]`) atoms;
+ *  - tables, HTML blocks and `%%comments%%`, kept as raw source so a save
+ *    writes them back byte for byte (the editor shows them but can't edit them).
  * The markdown parser/serializer wiring for all of these lives in
  * markdown-extensions.ts.
  */
@@ -41,6 +43,25 @@ const highlight: MarkSpec = {
 const baseNodes = baseSchema.spec.nodes;
 const bulletListSpec = baseNodes.get("bullet_list") as NodeSpec;
 const listItemSpec = baseNodes.get("list_item") as NodeSpec;
+
+/** Paste support for the raw-source atoms: the source rides on `data-raw`. */
+function rawAttrs(dom: HTMLElement | string) {
+  return { raw: (dom as HTMLElement).getAttribute("data-raw") ?? "" };
+}
+
+/** A JSON-encoded attribute, or null when absent, malformed or the wrong shape. */
+function jsonAttr<T>(el: HTMLElement, name: string, valid: (v: unknown) => v is T): T | null {
+  try {
+    const value: unknown = JSON.parse(el.getAttribute(name) ?? "null");
+    return valid(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+const isRows = (v: unknown): v is string[][] =>
+  Array.isArray(v) && v.every((r) => Array.isArray(r) && r.every((c) => typeof c === "string"));
+const isAlign = (v: unknown): v is Array<string | null> =>
+  Array.isArray(v) && v.every((a) => a === null || a === "left" || a === "center" || a === "right");
 
 const nodes = baseNodes
   // Track the original bullet marker (-, *, +) so export matches the source
@@ -177,6 +198,90 @@ const nodes = baseNodes
       },
     ],
   })
+  // GFM tables. A block atom holding the table's exact source in `raw` (what
+  // the serializer writes back), plus the parsed cells and column alignment for
+  // display. Cells show their source text; editing a table means editing the
+  // markdown elsewhere, so nothing here can rewrite it.
+  .addToEnd("md_table", {
+    group: "block",
+    atom: true,
+    attrs: { raw: { default: "" }, rows: { default: [] }, align: { default: [] } },
+    toDOM(node) {
+      const rows = node.attrs.rows as string[][];
+      const align = node.attrs.align as Array<string | null>;
+      const cell = (tag: "th" | "td", text: string, i: number) => {
+        const a = align[i];
+        return a ? [tag, { style: `text-align: ${a}` }, text] : [tag, text];
+      };
+      const [head = [], ...body] = rows;
+      return [
+        "div",
+        {
+          class: "mv-table",
+          "data-raw": node.attrs.raw,
+          "data-rows": JSON.stringify(rows),
+          "data-align": JSON.stringify(align),
+          contenteditable: "false",
+        },
+        [
+          "table",
+          ["thead", ["tr", ...head.map((t, i) => cell("th", t, i))]],
+          ["tbody", ...body.map((r) => ["tr", ...r.map((t, i) => cell("td", t, i))])],
+        ],
+      ] as unknown as DOMOutputSpec;
+    },
+    parseDOM: [
+      {
+        tag: "div.mv-table",
+        getAttrs: (dom) => {
+          const el = dom as HTMLElement;
+          return {
+            ...rawAttrs(el),
+            rows: jsonAttr(el, "data-rows", isRows) ?? [],
+            align: jsonAttr(el, "data-align", isAlign) ?? [],
+          };
+        },
+      },
+    ],
+  })
+  // Markdown the editor doesn't model (an HTML block, a multi-line `%%`
+  // comment): a block atom shown as its source and written back unchanged.
+  .addToEnd("raw_block", {
+    group: "block",
+    atom: true,
+    attrs: { raw: { default: "" }, kind: { default: "html" } },
+    toDOM(node) {
+      return [
+        "pre",
+        {
+          class: `mv-raw mv-raw--${node.attrs.kind === "comment" ? "comment" : "html"}`,
+          "data-raw": node.attrs.raw,
+          "data-kind": node.attrs.kind,
+        },
+        node.attrs.raw,
+      ];
+    },
+    parseDOM: [
+      {
+        tag: "pre.mv-raw",
+        getAttrs: (dom) => ({
+          ...rawAttrs(dom),
+          kind: (dom as HTMLElement).getAttribute("data-kind") === "comment" ? "comment" : "html",
+        }),
+      },
+    ],
+  })
+  // An inline `%%comment%%`, kept verbatim (its text is never markdown-parsed).
+  .addToEnd("comment_inline", {
+    group: "inline",
+    inline: true,
+    atom: true,
+    attrs: { raw: { default: "" } },
+    toDOM(node) {
+      return ["span", { class: "mv-comment", "data-raw": node.attrs.raw }, node.attrs.raw];
+    },
+    parseDOM: [{ tag: "span.mv-comment", getAttrs: rawAttrs }],
+  })
   // Callout blocks (`> [!type]<fold> <title>`). A container holding ordinary
   // markdown body content; `kind`, `fold` (null | "+" | "-") and `title` (null =
   // default to the capitalised type) round-trip exactly. The header is rendered,
@@ -249,6 +354,9 @@ export const schema = new Schema({
   | "footnote_def"
   | "wikilink"
   | "embed"
+  | "md_table"
+  | "raw_block"
+  | "comment_inline"
   | "callout",
   BaseMarkName | "strikethrough" | "highlight"
 >;

@@ -1,4 +1,6 @@
+import { DOMSerializer, Fragment, DOMParser as PMDOMParser, Slice } from "prosemirror-model";
 import { describe, expect, it } from "vitest";
+import { schema } from "@/lib/editor/schema";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
 
 const FIXTURES = [
@@ -189,5 +191,118 @@ describe("editor serialise — markdown round-trip", () => {
   it("round-trips a callout holding a list", () => {
     const md = "> [!tip] Tip\n> - one\n> - two";
     expect(docToMarkdown(markdownToDoc(md))).toBe(md);
+  });
+});
+
+// Everything common markdown editors render that ours must not rewrite. Each block is
+// separated by a blank line so the fixture is one canonical document.
+const EVERYTHING = [
+  "# Heading",
+  "A paragraph with **bold**, *italic*, ~~struck~~, ==marked== and `code`.",
+  "| Name | Size | Note |\n| :--- | ---: | :-: |\n| a | 1 | **x** |\n| b \\| c | 2 | [[Link]] |",
+  "- [ ] todo\n- [x] done",
+  "> [!warning]- Folded\n> Body text.",
+  "A footnote[^1] and $e^{i\\pi}$.",
+  "[^1]: The note.",
+  "$$\nx^2\n$$",
+  "![[image.png]] and [[Note|alias]]",
+  '<div align="center">\n  <img src="a.png">\n</div>',
+  "<!-- an html comment -->",
+  "%%\nA multi-line comment with _under_ and [x] in it.\n%%",
+  "Text with %% an _inline_ comment %% in it.",
+];
+
+describe("editor serialise - syntax the editor doesn't edit survives", () => {
+  const md = EVERYTHING.join("\n\n");
+
+  it("round-trips a document of every supported syntax byte for byte", () => {
+    expect(docToMarkdown(markdownToDoc(md))).toBe(md);
+  });
+
+  it("models a GFM table as an atom with its cells and alignment", () => {
+    const doc = markdownToDoc("| a | b |\n| :-: | --: |\n| 1 | **2** |");
+    const table = doc.firstChild;
+    expect(table?.type.name).toBe("md_table");
+    expect(table?.attrs.rows).toEqual([
+      ["a", "b"],
+      ["1", "**2**"],
+    ]);
+    expect(table?.attrs.align).toEqual(["center", "right"]);
+  });
+
+  it("keeps a table inside a blockquote, a callout and a list item", () => {
+    for (const src of [
+      "> | a | b |\n> | - | - |\n> | 1 | 2 |",
+      "> [!note] T\n> | a | b |\n> | - | - |\n> | 1 | 2 |",
+      "- item\n\n  | a | b |\n  | - | - |\n  | 1 | 2 |",
+    ]) {
+      expect(docToMarkdown(markdownToDoc(src))).toBe(src);
+    }
+  });
+
+  it("leaves a table unchanged when the text beside it is edited", () => {
+    const table = "| Name | Size |\n| --- | ---: |\n| a | 1 |\n| b | 2 |";
+    const doc = markdownToDoc(`Before.\n\n${table}\n\nAfter.`);
+    // Type at the end of the first paragraph, as the editor would.
+    const para = doc.firstChild;
+    if (!para) throw new Error("no paragraph");
+    const edited = doc.replace(
+      para.nodeSize - 1,
+      para.nodeSize - 1,
+      new Slice(Fragment.from(schema.text(" More")), 0, 0),
+    );
+    expect(docToMarkdown(edited)).toBe(`Before. More\n\n${table}\n\nAfter.`);
+  });
+
+  it("renders HTML blocks and comments as text, never as markup", () => {
+    const doc = markdownToDoc('<img src="x" onerror="alert(1)">\n\n%% a *b* %%');
+    const dom = DOMSerializer.fromSchema(schema).serializeFragment(doc.content);
+    const host = document.createElement("div");
+    host.append(dom);
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.querySelector("pre.mv-raw")?.textContent).toBe('<img src="x" onerror="alert(1)">');
+    expect(host.querySelector(".mv-comment")?.textContent).toBe("%% a *b* %%");
+  });
+
+  it("renders a table as a table with its alignment", () => {
+    const doc = markdownToDoc("| a | b |\n| --- | --: |\n| 1 | 2 |");
+    const host = document.createElement("div");
+    host.append(DOMSerializer.fromSchema(schema).serializeFragment(doc.content));
+    expect([...host.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["a", "b"]);
+    expect((host.querySelectorAll("tbody td")[1] as HTMLElement | undefined)?.style.textAlign).toBe(
+      "right",
+    );
+  });
+
+  it("ends a %% block at its list item, not past it", () => {
+    // The closing %% sits outside the list, so this is no comment block: the
+    // paragraph after the list must stay outside it.
+    const md = "- item\n  %%\n  comment\n\nafter\n%%";
+    const doc = markdownToDoc(md);
+    expect(doc.childCount).toBeGreaterThan(1);
+    expect(doc.lastChild?.type.name).toBe("paragraph");
+  });
+
+  it("keeps the container prefix on an inline comment that spans a line break", () => {
+    for (const md of ["> a %% b\n> c %% d", "- a %% b\n  c %% d"]) {
+      expect(docToMarkdown(markdownToDoc(md))).toBe(md);
+    }
+  });
+
+  it("keeps a table's cells when it is copied and pasted inside the editor", () => {
+    const doc = markdownToDoc("| a | b |\n| :- | -: |\n| 1 | 2 |");
+    const host = document.createElement("div");
+    host.append(DOMSerializer.fromSchema(schema).serializeFragment(doc.content));
+    const pasted = PMDOMParser.fromSchema(schema).parse(host).firstChild;
+    expect(pasted?.type.name).toBe("md_table");
+    expect(pasted?.attrs.rows).toEqual([
+      ["a", "b"],
+      ["1", "2"],
+    ]);
+    expect(pasted?.attrs.align).toEqual(["left", "right"]);
+  });
+
+  it("treats an unclosed %% as ordinary text", () => {
+    expect(markdownToDoc("%% open\nmore").firstChild?.type.name).toBe("paragraph");
   });
 });

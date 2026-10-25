@@ -196,6 +196,39 @@ a:hover {
   border-radius: var(--radius-md);
   margin: 1em 0;
 }
+/* Tables render as tables but are read-only (kept as their markdown source);
+ * HTML blocks and multi-line %% comments show their source, comments dimmer. */
+.remstow-editor .ProseMirror .mv-table {
+  margin: 1em 0;
+  overflow-x: auto;
+}
+.remstow-editor .ProseMirror .mv-table table {
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+.remstow-editor .ProseMirror .mv-table th,
+.remstow-editor .ProseMirror .mv-table td {
+  border: 1px solid var(--hairline-1);
+  padding: var(--space-1) var(--space-3);
+  text-align: left;
+  vertical-align: top;
+}
+.remstow-editor .ProseMirror .mv-table th {
+  font-weight: 600;
+}
+.remstow-editor .ProseMirror .mv-raw {
+  font-family: var(--font-mono);
+  font-size: var(--type-code);
+  white-space: pre-wrap;
+  color: var(--color-text-secondary);
+  border-left: 2px solid var(--hairline-1);
+  padding: var(--space-1) var(--space-3);
+  margin: 1em 0;
+}
+.remstow-editor .ProseMirror .mv-raw--comment,
+.remstow-editor .ProseMirror .mv-comment {
+  color: var(--color-text-tertiary);
+}
 /* Wikilinks render link-like; embeds stay raw (not resolved/previewed). */
 .remstow-editor .ProseMirror .mv-wikilink {
   color: var(--color-accent);

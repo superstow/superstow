@@ -72,17 +72,23 @@ interface CoreRuler {
   after(afterName: string, ruleName: string, fn: CoreRule): void;
 }
 interface BlockToken {
+  type: string;
   content: string;
   markup: string;
   block: boolean;
   map: [number, number] | null;
+  attrGet(name: string): string | null;
 }
 interface BlockState {
   src: string;
   bMarks: number[];
   eMarks: number[];
   tShift: number[];
+  sCount: number[];
+  blkIndent: number;
   line: number;
+  tokens: BlockToken[];
+  md: { options: { html: boolean } };
   push(type: string, tag: string, nesting: number): BlockToken;
   getLines(begin: number, end: number, indent: number, keepLastLF: boolean): string;
 }
@@ -95,6 +101,7 @@ type BlockRule = (
 interface BlockRuler {
   after(afterName: string, ruleName: string, fn: BlockRule, options?: { alt: string[] }): void;
   before(beforeName: string, ruleName: string, fn: BlockRule, options?: { alt: string[] }): void;
+  __rules__: Array<{ name: string; fn: BlockRule }>;
 }
 interface MarkdownItLike {
   inline: { ruler: Ruler; ruler2: Ruler2 };
@@ -103,6 +110,7 @@ interface MarkdownItLike {
 }
 
 const DOLLAR = 0x24;
+const PERCENT = 0x25;
 const BACKSLASH = 0x5c;
 
 /** GFM task-list marker at the start of a list item's text. */
@@ -495,6 +503,133 @@ if (!md.__mvExtended) {
     state.tokens = out;
   });
 
+  // Tables and HTML blocks: markdown-it can recognise both (its `table` rule is
+  // off in the commonmark preset; `html_block` is gated on the `html` option),
+  // but the editor doesn't model them, and a paragraph or escaped text would
+  // rewrite them on save. So run markdown-it's own rule to find where the block
+  // ends, throw its tokens away, and keep the block's exact source as one atom.
+  const builtin = (name: string): BlockRule => {
+    const rule = md.block.ruler.__rules__.find((r) => r.name === name);
+    if (!rule) throw new Error(`markdown-it has no "${name}" block rule`);
+    return rule.fn;
+  };
+  /** The source of lines [start, end), minus any list/blockquote indent. */
+  const sourceOf = (state: BlockState, start: number, end: number) =>
+    state.getLines(start, end, state.blkIndent, false).replace(/\n+$/, "");
+
+  const gfmTable = builtin("table");
+  const table: BlockRule = (state, startLine, endLine, silent) => {
+    const before = state.tokens.length;
+    if (!gfmTable(state, startLine, endLine, silent)) return false;
+    if (silent) return true;
+    const parsed = state.tokens.splice(before);
+    const rows: string[][] = [];
+    const align: Array<string | null> = [];
+    for (const tok of parsed) {
+      if (tok.type === "tr_open") rows.push([]);
+      else if (tok.type === "inline") rows[rows.length - 1]?.push(tok.content);
+      else if (tok.type === "th_open") {
+        align.push(
+          /text-align:\s*(left|center|right)/.exec(tok.attrGet("style") ?? "")?.[1] ?? null,
+        );
+      }
+    }
+    const token = state.push("md_table", "table", 0);
+    token.block = true;
+    token.content = JSON.stringify({ raw: sourceOf(state, startLine, state.line), rows, align });
+    token.map = [startLine, state.line];
+    return true;
+  };
+  md.block.ruler.before("table", "mv_table", table, { alt: ["paragraph", "reference"] });
+
+  const htmlBlock = builtin("html_block");
+  const rawHtml: BlockRule = (state, startLine, endLine, silent) => {
+    const before = state.tokens.length;
+    const html = state.md.options.html;
+    state.md.options.html = true; // only for this rule; inline HTML stays text
+    let found: boolean;
+    try {
+      found = htmlBlock(state, startLine, endLine, silent);
+    } finally {
+      state.md.options.html = html;
+    }
+    if (!found) return false;
+    if (silent) return true;
+    state.tokens.splice(before);
+    const token = state.push("raw_block", "pre", 0);
+    token.block = true;
+    token.content = sourceOf(state, startLine, state.line);
+    token.markup = "html";
+    token.map = [startLine, state.line];
+    return true;
+  };
+  md.block.ruler.before("html_block", "mv_html_block", rawHtml, {
+    alt: ["paragraph", "reference", "blockquote"],
+  });
+
+  // A multi-line `%%` comment: from a line starting `%%` (with no closing `%%`
+  // on it) to the first line ending `%%`. A one-line `%% … %%` is left to the
+  // inline rule below. An unclosed `%%` is ordinary text.
+  const commentBlock: BlockRule = (state, startLine, endLine, silent) => {
+    const bm = state.bMarks[startLine];
+    const ts = state.tShift[startLine];
+    const em = state.eMarks[startLine];
+    const sc = state.sCount[startLine];
+    if (bm === undefined || ts === undefined || em === undefined || sc === undefined) return false;
+    if (sc - state.blkIndent >= 4) return false;
+    const first = state.src.slice(bm + ts, em);
+    if (!first.startsWith("%%") || first.includes("%%", 2)) return false;
+    let line = startLine;
+    let found = false;
+    while (++line < endLine) {
+      const lb = state.bMarks[line];
+      const lt = state.tShift[line];
+      const le = state.eMarks[line];
+      if (lb === undefined || lt === undefined || le === undefined) break;
+      // A non-blank line less indented than this block's container (a list
+      // item, say) ends the container, so the comment is not a block here.
+      const lsc = state.sCount[line];
+      if (lb + lt < le && lsc !== undefined && lsc < state.blkIndent) break;
+      if (
+        state.src
+          .slice(lb + lt, le)
+          .trimEnd()
+          .endsWith("%%")
+      ) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) return false;
+    if (silent) return true;
+    state.line = line + 1;
+    const token = state.push("raw_block", "pre", 0);
+    token.block = true;
+    token.content = sourceOf(state, startLine, state.line);
+    token.markup = "comment";
+    token.map = [startLine, state.line];
+    return true;
+  };
+  md.block.ruler.after("fence", "mv_comment_block", commentBlock, {
+    alt: ["paragraph", "blockquote", "list"],
+  });
+
+  // An inline `%%comment%%` — an atom, so its text is never parsed or escaped.
+  const commentInline: InlineRule = (state, silent) => {
+    const src = state.src;
+    const pos = state.pos;
+    if (src.charCodeAt(pos) !== PERCENT || src.charCodeAt(pos + 1) !== PERCENT) return false;
+    const end = src.indexOf("%%", pos + 2);
+    if (end === -1) return false;
+    if (!silent) {
+      const token = state.push("comment_inline", "", 0);
+      token.content = src.slice(pos, end + 2);
+    }
+    state.pos = end + 2;
+    return true;
+  };
+  md.inline.ruler.after("escape", "mv_comment_inline", commentInline);
+
   md.__mvExtended = true;
 }
 
@@ -507,6 +642,23 @@ function parseFootnoteDef(raw: string): { id: string; raw: string } {
     // fall through
   }
   return { id: "", raw: "" };
+}
+
+/** Parse the JSON payload an md_table token carries; tolerant of corruption. */
+function parseTable(raw: string): { raw: string; rows: string[][]; align: Array<string | null> } {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.raw === "string") {
+      return {
+        raw: parsed.raw,
+        rows: Array.isArray(parsed.rows) ? parsed.rows : [],
+        align: Array.isArray(parsed.align) ? parsed.align : [],
+      };
+    }
+  } catch {
+    // fall through
+  }
+  return { raw: "", rows: [], align: [] };
 }
 
 /** markdown-it's own tight-list test (not exported); needed for list getAttrs. */
@@ -538,6 +690,15 @@ export const markdownTokens: { [token: string]: ParseSpec } = {
   },
   wikilink: { node: "wikilink", getAttrs: (tok) => ({ inner: (tok as MdToken).content }) },
   embed: { node: "embed", getAttrs: (tok) => ({ inner: (tok as MdToken).content }) },
+  md_table: { node: "md_table", getAttrs: (tok) => parseTable((tok as MdToken).content) },
+  raw_block: {
+    node: "raw_block",
+    getAttrs: (tok) => ({ raw: (tok as MdToken).content, kind: (tok as MdToken).markup }),
+  },
+  comment_inline: {
+    node: "comment_inline",
+    getAttrs: (tok) => ({ raw: (tok as MdToken).content }),
+  },
   callout: {
     block: "callout",
     getAttrs: (tok) => {
@@ -601,6 +762,19 @@ export const markdownSerializer = new MarkdownSerializer(
     },
     embed(state, node) {
       state.write(`![[${node.attrs.inner}]]`);
+    },
+    md_table(state, node) {
+      state.text(node.attrs.raw as string, false);
+      state.closeBlock(node);
+    },
+    raw_block(state, node) {
+      state.text(node.attrs.raw as string, false);
+      state.closeBlock(node);
+    },
+    comment_inline(state, node) {
+      // `text` (unescaped), not `write`: a comment can span a soft break, and
+      // each continuation line needs its container's prefix (`> `, indent).
+      state.text(node.attrs.raw as string, false);
     },
     callout(state, node) {
       const fold = (node.attrs.fold as string | null) ?? "";
