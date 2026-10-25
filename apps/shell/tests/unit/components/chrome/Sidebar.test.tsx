@@ -142,13 +142,51 @@ describe("Sidebar", () => {
 
     fireEvent.click(screen.getByRole("menuitem", { name: /Rename/i }));
     const input = await screen.findByTestId("rename-input");
-    fireEvent.input(input, { target: { value: "decisions/renamed-row" } });
+    // The box holds the name alone, not the folder path.
+    expect(input).toHaveValue("mock-layer");
+    fireEvent.input(input, { target: { value: "renamed-row" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
     await waitFor(() => expect(screen.getByText("renamed-row")).toBeInTheDocument(), {
       timeout: 3000,
     });
     expect(screen.queryByText("mock-layer")).toBeNull();
+  });
+
+  it("keeps the note in its folder when renamed (a/b/c to d gives a/b/d)", async () => {
+    const before = store.notes.get("note-002")?.path ?? "";
+    const folder = before.slice(0, before.lastIndexOf("/"));
+    expect(folder.length).toBeGreaterThan(0);
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Rename/i }));
+    const input = await screen.findByTestId("rename-input");
+    fireEvent.input(input, { target: { value: "d" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(store.notes.get("note-002")?.path).toBe(`${folder}/d`), {
+      timeout: 3000,
+    });
+  });
+
+  it("refuses a / typed into the rename box, and one pasted in", async () => {
+    const before = store.notes.get("note-002")?.path;
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument());
+
+    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Rename/i }));
+    const input = await screen.findByTestId("rename-input");
+    const typed = fireEvent.keyDown(input, { key: "/" });
+    expect(typed).toBe(false); // default prevented: the character never lands
+    expect(screen.getByRole("alert")).toHaveTextContent(/can't contain/);
+
+    fireEvent.input(input, { target: { value: "elsewhere/moved" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(screen.getByText(/can't contain/)).toBeInTheDocument());
+    expect(store.notes.get("note-002")?.path).toBe(before);
   });
 
   it("one-click 'Move to trash' soft-deletes an unreferenced note", async () => {

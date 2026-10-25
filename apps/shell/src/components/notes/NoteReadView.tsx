@@ -18,6 +18,7 @@ import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { Frontmatter } from "@/lib/api/types";
 import { displayNameFromPath } from "@/lib/notes/display-name";
+import { withLeaf } from "@/lib/notes/paths";
 import {
   applyNoteMetadata,
   clearNoteOverlay,
@@ -193,10 +194,7 @@ export function NoteReadView(props: Props) {
     // rather than silently unfiling the note to the root. Moving/unfiling is
     // an explicit sidebar action.
     if (nextLeaf === null) return;
-    const current = metadata()?.path ?? null;
-    const slash = current ? current.lastIndexOf("/") : -1;
-    const parent = current && slash > 0 ? current.slice(0, slash) : "";
-    const nextPath = nextLeaf ? (parent ? `${parent}/${nextLeaf}` : nextLeaf) : null;
+    const nextPath = withLeaf(metadata()?.path ?? null, nextLeaf);
     if (validatePath(nextPath).length > 0) return;
     applyNoteMetadata(props.noteId, { path: nextPath });
     void transport.notes

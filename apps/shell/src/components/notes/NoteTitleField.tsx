@@ -1,4 +1,5 @@
 import { createSignal, Show } from "solid-js";
+import { NAME_HAS_SEPARATOR } from "@/lib/notes/paths";
 
 type Props = {
   /** The note's display name (the path's trailing segment); null = untitled. */
@@ -31,7 +32,7 @@ export function NoteTitleField(props: Props) {
     // A leaf is one path segment — reject separators here; the caller does the
     // full-path validation after reattaching the parent folder.
     if (next?.includes("/")) {
-      setError("Name can't contain “/”");
+      setError(NAME_HAS_SEPARATOR);
       setDraft(raw);
       el.focus();
       return;
@@ -48,7 +49,10 @@ export function NoteTitleField(props: Props) {
         onInput={(e) => setDraft(e.currentTarget.value)}
         onBlur={(e) => commit(e.currentTarget)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") {
+          if (e.key === "/") {
+            e.preventDefault();
+            setError(NAME_HAS_SEPARATOR);
+          } else if (e.key === "Enter") {
             e.preventDefault();
             e.currentTarget.blur();
           } else if (e.key === "Escape") {

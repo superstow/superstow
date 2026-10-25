@@ -26,6 +26,20 @@ export function leafName(path: string): string {
 }
 
 /**
+ * Why a name is refused when it holds a `/`. A rename changes a note's name
+ * only; putting it in another folder is Move's job, so a separator is refused
+ * rather than read as a move.
+ */
+export const NAME_HAS_SEPARATOR =
+  "A name can't contain \u201c/\u201d. Use \u201cMove to\u2026\u201d to change its folder.";
+
+/** `path` with its trailing segment replaced by `leaf`, keeping the folder. */
+export function withLeaf(path: string | null, leaf: string): string {
+  const parent = parentFolder(path);
+  return parent ? `${parent}/${leaf}` : leaf;
+}
+
+/**
  * The new `note.path` for a note dragged onto a target folder (or null = root,
  * which unfiles the note by keeping only its leaf name). Boundary-sensitive:
  * the trailing segment is preserved verbatim. Returns null when the note's

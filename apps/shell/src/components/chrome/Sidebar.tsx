@@ -41,8 +41,10 @@ import {
   isUnderPath,
   leafName,
   moveNotePath,
+  NAME_HAS_SEPARATOR,
   parentFolder,
   rewriteDescendantPath,
+  withLeaf,
 } from "@/lib/notes/paths";
 import {
   applyNoteMetadata,
@@ -600,13 +602,20 @@ export function Sidebar(props: Props) {
 
   /* ─── Mutations ─── */
 
+  // Rename edits the name only; the note stays in its folder (Move moves it).
+  // An emptied name reverts rather than unfiling the note.
   async function commitRename(target: MenuTarget, raw: string) {
     if (target.kind === "folder") return;
-    const next = raw.trim();
+    const leaf = raw.trim();
     setEditing(null);
     setMutationError(null);
     try {
-      const path = next.length > 0 ? next : null;
+      if (leaf.length === 0) return;
+      if (leaf.includes("/")) {
+        setMutationError(NAME_HAS_SEPARATOR);
+        return;
+      }
+      const path = withLeaf(target.currentPath, leaf);
       if (path === target.currentPath) return;
       const errors = validatePath(path);
       if (errors.length > 0) {
@@ -1741,7 +1750,7 @@ function NoteListItem(props: NoteListItemProps) {
     >
       <RenameInput
         depth={props.depth}
-        initial={props.note.path ?? label()}
+        initial={displayNameFromPath(props.note.path) ?? ""}
         onCommit={(v) => props.onCommitRename(target(), v)}
         onCancel={props.onCancelRename}
       />
@@ -1759,9 +1768,14 @@ function RenameInput(props: {
 }) {
   let inputRef: HTMLInputElement | undefined;
   const [value, setValue] = createSignal(props.initial);
+  const [refused, setRefused] = createSignal(false);
 
   function onKeyDown(e: KeyboardEvent) {
-    if (e.key === "Enter") {
+    if (e.key === "/") {
+      // A name is one segment: refuse the separator as it is typed.
+      e.preventDefault();
+      setRefused(true);
+    } else if (e.key === "Enter") {
       e.preventDefault();
       props.onCommit(value());
     } else if (e.key === "Escape") {
@@ -1771,25 +1785,37 @@ function RenameInput(props: {
   }
 
   return (
-    <div class="flex items-center pl-1 pr-1">
-      <TreeIndent depth={props.depth} />
-      <span class="shrink-0 w-3" aria-hidden="true" />
-      <input
-        ref={(el) => {
-          inputRef = el;
-          queueMicrotask(() => {
-            inputRef?.focus();
-            inputRef?.select();
-          });
-        }}
-        value={value()}
-        onInput={(e) => setValue(e.currentTarget.value)}
-        onBlur={() => props.onCancel()}
-        onKeyDown={onKeyDown}
-        class="flex-1 min-w-0 ml-1.5 px-1.5 py-0.5 font-sans text-caption bg-surface-2 border border-hairline-2 rounded-sm focus-ring outline-none"
-        aria-label="Rename"
-        data-testid="rename-input"
-      />
+    <div class="flex flex-col pl-1 pr-1">
+      <div class="flex items-center">
+        <TreeIndent depth={props.depth} />
+        <span class="shrink-0 w-3" aria-hidden="true" />
+        <input
+          ref={(el) => {
+            inputRef = el;
+            queueMicrotask(() => {
+              inputRef?.focus();
+              inputRef?.select();
+            });
+          }}
+          value={value()}
+          onInput={(e) => setValue(e.currentTarget.value)}
+          onBlur={() => props.onCancel()}
+          onKeyDown={onKeyDown}
+          class="flex-1 min-w-0 ml-1.5 px-1.5 py-0.5 font-sans text-caption bg-surface-2 border border-hairline-2 rounded-sm focus-ring outline-none"
+          aria-label="Rename"
+          aria-describedby={refused() ? "rename-refused" : undefined}
+          data-testid="rename-input"
+        />
+      </div>
+      <Show when={refused()}>
+        <p
+          id="rename-refused"
+          class="m-0 py-1 pl-6 font-sans text-caption text-danger"
+          role="alert"
+        >
+          {NAME_HAS_SEPARATOR}
+        </p>
+      </Show>
     </div>
   );
 }
