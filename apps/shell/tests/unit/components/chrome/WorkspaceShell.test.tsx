@@ -69,13 +69,13 @@ describe("WorkspaceShell on a narrow screen", () => {
         <div>WORKSPACE CONTENT</div>
       </WorkspaceShell>
     ));
-    const drawer = container.querySelector(".peel-drawer--left") as HTMLElement;
+    const drawer = container.querySelector("#app-explorer") as HTMLElement;
     expect(drawer.hasAttribute("data-open")).toBe(false);
 
     const [toggle] = screen.getAllByRole("button", { name: "Show explorer" });
     fireEvent.click(toggle as HTMLElement);
     await waitFor(() => expect(drawer.hasAttribute("data-open")).toBe(true));
-    expect(container.querySelector(".peel-scrim")).not.toBeNull();
+    expect(container.querySelector(".app-scrim")).not.toBeNull();
     // The page behind is out of reach, and focus moves into the drawer.
     // jsdom does not reflect `inert` to an attribute; read the property.
     const page = screen.getByText("WORKSPACE CONTENT").parentElement as HTMLElement & {

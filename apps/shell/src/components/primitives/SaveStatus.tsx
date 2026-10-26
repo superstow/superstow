@@ -1,4 +1,4 @@
-import { Match, Switch } from "solid-js";
+import { Match, Show, Switch } from "solid-js";
 
 export type SaveState =
   | "idle"
@@ -12,51 +12,49 @@ export type SaveState =
 
 type Props = {
   state: SaveState;
+  /** When the note was last saved, shown as "Saved 14:02" while all is saved. */
+  savedAt?: Date | null;
 };
 
+const TIME = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+
 /**
- * Reactive caption-sized indicator for the autosave state machine.
- * Lives in the editor's footer. `aria-live="polite"` so assistive
- * tech hears transitions without interrupting other speech.
+ * The note's save state, a short mono label in the top bar: the time of the
+ * last save while nothing is waiting, then Edited / Saving, or what went
+ * wrong in the text colour. `aria-live="polite"` so assistive tech hears
+ * changes without interrupting other speech.
  */
 export function SaveStatus(props: Props) {
   return (
     <span
       aria-live="polite"
-      class="inline-flex items-center gap-2 font-sans text-caption text-fg-tertiary"
+      class="inline-flex items-center gap-1.5 font-mono text-[10.5px] tracking-[0.04em] uppercase whitespace-nowrap text-fg-tertiary"
       data-state={props.state}
     >
       <Switch>
-        <Match when={props.state === "idle"}>
-          <span aria-hidden="true" class="i-iconoir-circle w-3.5 h-3.5" />
-          <span>Idle</span>
+        <Match when={props.state === "idle" || props.state === "saved"}>
+          <Show when={props.savedAt}>{(at) => <span>Saved {TIME.format(at())}</span>}</Show>
         </Match>
         <Match when={props.state === "dirty"}>
-          <span aria-hidden="true" class="i-iconoir-edit-pencil w-3.5 h-3.5" />
           <span>Edited</span>
         </Match>
         <Match when={props.state === "saving"}>
-          <span aria-hidden="true" class="i-iconoir-refresh-double w-3.5 h-3.5 animate-spin" />
           <span>Saving…</span>
         </Match>
-        <Match when={props.state === "saved"}>
-          <span aria-hidden="true" class="i-iconoir-check w-3.5 h-3.5 text-fg-secondary" />
-          <span>Saved</span>
-        </Match>
         <Match when={props.state === "conflict"}>
-          <span aria-hidden="true" class="i-iconoir-warning-triangle w-3.5 h-3.5 text-danger" />
+          <span aria-hidden="true" class="i-iconoir-warning-triangle icon-xs text-danger" />
           <span class="text-fg">Conflict</span>
         </Match>
         <Match when={props.state === "full"}>
-          <span aria-hidden="true" class="i-iconoir-database-warning w-3.5 h-3.5 text-warning" />
+          <span aria-hidden="true" class="i-iconoir-database-warning icon-xs text-warning" />
           <span class="text-fg">Not saved: out of room</span>
         </Match>
         <Match when={props.state === "gone"}>
-          <span aria-hidden="true" class="i-iconoir-trash w-3.5 h-3.5 text-danger" />
+          <span aria-hidden="true" class="i-iconoir-trash icon-xs text-danger" />
           <span class="text-fg">Not saved: note deleted</span>
         </Match>
         <Match when={props.state === "error"}>
-          <span aria-hidden="true" class="i-iconoir-xmark w-3.5 h-3.5 text-danger" />
+          <span aria-hidden="true" class="i-iconoir-xmark icon-xs text-danger" />
           <span class="text-fg">Save failed</span>
         </Match>
       </Switch>

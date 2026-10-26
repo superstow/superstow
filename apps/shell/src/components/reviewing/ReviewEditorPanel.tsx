@@ -200,8 +200,8 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   const [notePath, setNotePath] = createSignal<string>(props.loaded.item.proposal.path ?? "");
   // Only a new-note proposal has frontmatter of its own to edit (an edit's
   // frontmatter lives on the target note). Registering with the shell shows the
-  // right peel spine + enables the Mod+Shift+\ shortcut, exactly like the note
-  // surface.
+  // frontmatter toggle and enables the Mod+Shift+\ shortcut, exactly like the
+  // note surface.
   const isNewNote = props.loaded.item.proposal.target_note_id === null;
   onMount(() => {
     if (isNewNote) ui?.setHasFrontmatter(true);
@@ -458,9 +458,9 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
         </p>
       </Show>
 
-      {/* The frontmatter rail lives in the shell's right peel drawer (the shell
-          owns the peel animation + spine), portal'd in like the note
-          panes so it stays in this surface's reactive scope. */}
+      {/* The frontmatter rail lives in the shell's right column (the shell
+          owns showing and hiding it), portal'd in like the note panes so it
+          stays in this surface's reactive scope. */}
       <Show when={ui?.rightDrawerMount()}>
         {(mount) => (
           <Portal mount={mount()}>

@@ -93,13 +93,6 @@ describe("Sidebar", () => {
     expect(screen.queryByRole("tab", { name: "Project" })).toBeNull();
   });
 
-  it("renders the To review row with the pending count", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("To review")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-  });
-
   it("collapses a folder on click, hiding its notes, then re-expands", async () => {
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
@@ -214,14 +207,6 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /Move to trash/i }));
 
     await waitFor(() => expect(history.get()).toBe(WORKSPACE_HOME), { timeout: 3000 });
-  });
-
-  it("links the brand to the workspace home, not the public site", async () => {
-    renderAt("/notes/note-001", () => <Sidebar />);
-    expect(screen.getByRole("link", { name: "Remstow home" })).toHaveAttribute(
-      "href",
-      WORKSPACE_HOME,
-    );
   });
 
   it("stays put when a note you are not viewing is deleted", async () => {

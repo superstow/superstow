@@ -18,7 +18,7 @@
 [data-theme="remstow-dark"] {
   /* ── Canonical achromatic palette ──────────────────────────── */
   --base: #0b0b0c; /* app background, drawers */
-  --skin: #151517; /* editor skin — the canvas the drawers peel from */
+  --skin: #151517; /* filled surfaces: inputs, cards, the paper sheet */
   --raised: #1c1c1f; /* popovers, menus, raised surfaces */
 
   --t1: #f4f4f5; /* primary text */
@@ -80,17 +80,16 @@
   --color-warning: var(--warn);
   --color-warning-soft: rgba(211, 137, 124, 0.12);
 
-  /* Elevation — drawers read as elevated by skin/base layering plus a soft
-     directional shadow (finalised per-edge in the peel-shell spec); these
-     single-layer shadows cover popovers, modals, and the note paper sheet. */
+  /* Elevation: single-layer shadows for popovers, modals and the note
+     paper sheet. */
   --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.5);
   --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.6);
   --shadow-paper: 0 1px 3px rgba(0, 0, 0, 0.55), 0 8px 24px rgba(0, 0, 0, 0.4);
 
-  /* Peel shell */
-  --peel-shadow: rgba(0, 0, 0, 0.55);
-  --peel-spine: rgba(255, 255, 255, 0.14);
-  --peel-spine-hover: rgba(255, 255, 255, 0.32);
+  /* App frame: one flat surface, divided by faint lines */
+  --frame: var(--base);
+  --frame-line: rgba(255, 255, 255, 0.06);
+  --drawer-shadow: rgba(0, 0, 0, 0.55);
 
   /*
      Tell the platform which mode it is drawing in. A `<select>` can be styled

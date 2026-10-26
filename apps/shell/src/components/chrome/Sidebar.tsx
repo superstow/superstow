@@ -1,5 +1,5 @@
 import { Key } from "@solid-primitives/keyed";
-import { A, useLocation, useNavigate } from "@solidjs/router";
+import { useLocation, useNavigate } from "@solidjs/router";
 import {
   createEffect,
   createMemo,
@@ -13,11 +13,9 @@ import {
 import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
 import { SidebarEmptyState } from "@/components/chrome/SidebarEmptyState";
 import { AccessMark } from "@/components/primitives/AccessMark";
-import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { FolderGroup } from "@/components/primitives/FolderGroup";
 import { NoteRow } from "@/components/primitives/NoteRow";
-import { ReviewRow } from "@/components/primitives/ReviewRow";
 import { RowBadges } from "@/components/primitives/RowBadges";
 import { SearchInput } from "@/components/primitives/SearchInput";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
@@ -42,8 +40,8 @@ import {
   rulesFrom,
 } from "@/lib/folders/sharing";
 import { useShortcutScope } from "@/lib/keyboard/registry";
+import { createEmptyNote } from "@/lib/notes/create-note";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
-import { markNewNote } from "@/lib/notes/new-note";
 import {
   isInSubtree,
   isUnderPath,
@@ -150,33 +148,6 @@ export function Sidebar(props: Props) {
   const activeNoteId = createMemo(() => {
     const m = location.pathname.match(/^\/notes\/([^/]+)/);
     return m?.[1] ?? null;
-  });
-
-  /* ─── Pending proposals (ReviewRow) ─── */
-
-  const [pendingCount, setPendingCount] = createSignal(0);
-
-  async function fetchPending() {
-    try {
-      const list = await transport.proposals.list("pending");
-      setPendingCount(list.length);
-    } catch {
-      // non-fatal; count stays at previous value
-    }
-  }
-
-  onMount(() => {
-    void fetchPending();
-    const unsub = realtime.subscribeToEvents((ev) => {
-      if (
-        ev.type === "proposal.created" ||
-        ev.type === "proposal.resolved" ||
-        ev.type === "resync"
-      ) {
-        void fetchPending();
-      }
-    });
-    onCleanup(unsub);
   });
 
   /* ─── Search ─── */
@@ -484,19 +455,7 @@ export function Sidebar(props: Props) {
     setCreatingNote(true);
     setMutationError(null);
     try {
-      // The transport mints the id, seals the empty body, and folds in the
-      // path follow-up.
-      // "Unfiled" is the explorer's bucket for notes with no folder, not a
-      // folder: a note made there has no folder either. Filing it under a
-      // real "Unfiled" folder hid it behind the bucket of the same name.
-      const folder = folderPath === UNFILED ? null : folderPath;
-      const created = await transport.notes.createNote({
-        body: "",
-        path: folder ? `${folder}/untitled` : undefined,
-      });
-      refetchNotes();
-      markNewNote(created.note_id);
-      navigate(`/notes/${created.note_id}`);
+      navigate(`/notes/${await createEmptyNote(folderPath)}`);
     } catch (err) {
       setMutationError(messageFor(err, "Couldn't create note."));
     } finally {
@@ -1270,33 +1229,21 @@ export function Sidebar(props: Props) {
   );
 
   return (
-    <aside
-      class="w-full h-full bg-sidebar flex flex-col"
-      aria-label="Note explorer"
-      data-testid="sidebar"
-    >
-      {/* ── Brand row ── */}
-      <div class="flex items-center justify-between px-4 pt-[14px] pb-2">
-        <A
-          href={WORKSPACE_HOME}
-          class="flex items-center gap-2 no-underline focus-ring rounded-sm"
-          aria-label="Remstow home"
+    <aside class="w-full h-full flex flex-col" aria-label="Note explorer" data-testid="sidebar">
+      {/* ── Vault label, with the create menu (new note, new folder) ── */}
+      <div class="flex items-center justify-between pl-4 pr-2 pt-2.5 pb-1.5">
+        <span class="eyebrow-label">Vault</span>
+        <button
+          type="button"
+          class="inline-flex p-[5px] rounded-md text-fg-tertiary hover:text-fg hover:bg-ink-06 transition-colors duration-fast ease-remstow focus-ring border-none bg-transparent"
+          title="Create"
+          aria-label="Create"
+          aria-haspopup="menu"
+          onClick={(e) => setCreateMenu({ ...anchorUnder(e), path: null })}
+          data-testid="create-button"
         >
-          <BrandLockup size="sm" />
-        </A>
-        <div class="flex gap-0.5">
-          <button
-            type="button"
-            class="inline-flex p-[5px] rounded-sm text-fg-tertiary hover:text-fg hover:bg-[rgba(234,236,238,0.05)] transition-colors duration-fast ease-remstow focus-ring border-none bg-transparent"
-            title="Create"
-            aria-label="Create"
-            aria-haspopup="menu"
-            onClick={(e) => setCreateMenu({ ...anchorUnder(e), path: null })}
-            data-testid="create-button"
-          >
-            <span class="i-iconoir-plus icon-sm" aria-hidden="true" />
-          </button>
-        </div>
+          <span class="i-iconoir-plus icon-sm" aria-hidden="true" />
+        </button>
       </div>
 
       {/* ── Search ── */}
@@ -1415,15 +1362,6 @@ export function Sidebar(props: Props) {
                 </div>
               }
             >
-              {/* ── "To review" pinned row ── */}
-              <div class="mx-2 mb-[10px]" data-testid="pending-proposals-row">
-                <ReviewRow
-                  count={pendingCount()}
-                  active={location.pathname.startsWith("/reviewing")}
-                  onClick={() => navigate("/reviewing")}
-                />
-              </div>
-
               {/* ── Bookmarks: between the review row and the tree, per the
                       actions spec. Absent entirely when there are none, so an
                       empty section never costs sidebar height. ── */}

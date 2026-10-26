@@ -8,7 +8,7 @@ import { vaultHasPassphrase } from "@/lib/desktop/vault";
 import { useSessionNav } from "@/lib/session-nav";
 
 /**
- * Shared authed layout. The peel shell (explorer + frame) mounts ONCE here and
+ * Shared authed layout. The workspace shell (top bar, explorer, frame) mounts ONCE here and
  * persists across navigations between authed routes — only the page content
  * (`props.children`) swaps. Previously every route rendered its own
  * `WorkspaceShell`, so each navigation tore down and rebuilt the whole chrome

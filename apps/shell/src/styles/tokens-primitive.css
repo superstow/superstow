@@ -9,10 +9,10 @@
   --motion-slow: 280ms;
   --motion-easing: cubic-bezier(0.2, 0.8, 0.2, 1);
 
-  /* Peel motion — the drawer slide. The editor skin retracts its edge to
-     reveal the drawer beneath; reduced-motion zeroes this via reset.css. */
-  --peel-duration: 500ms;
-  --peel-easing: cubic-bezier(0.22, 0.61, 0.36, 1);
+  /* Column motion: the explorer and frontmatter sliding in and out (and the
+     drawers on a phone); reduced-motion zeroes this via reset.css. */
+  --drawer-duration: 260ms;
+  --drawer-easing: cubic-bezier(0.2, 0, 0, 1);
 
   /* ── Spacing scale (4px base, geometric sparse) ────────────── */
   --space-1: 4px;
@@ -72,11 +72,12 @@
   --reading-width: 720px;
 
   /* ── Sidebar (note explorer) ───────────────────────────────── */
-  --sidebar-width: 240px;
+  --sidebar-width: 248px;
 
   /* ── Workspace surface (paper sheet + info drawer) ─────────── */
   --paper-width: 760px;
   --info-width: 300px;
+  --topbar-height: 44px;
 
   /* ── Base font size (font-scale preference overrides) ──────── */
   font-size: 16px;

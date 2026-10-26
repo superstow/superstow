@@ -23,7 +23,7 @@
 [data-theme="remstow-light"] {
   /* ── Canonical palette: warm paper + near-black ink ──── */
   --base: #f0eee9; /* app background, drawers: the paper under the page */
-  --skin: #f5f4f1; /* editor skin: the paper the drawers peel from */
+  --skin: #f5f4f1; /* the warm paper: the app frame and filled surfaces */
   --raised: #ffffff; /* popovers, menus, raised surfaces */
 
   --t1: #1a1a1c; /* primary text: near-black ink */
@@ -89,11 +89,11 @@
   --shadow-modal: 0 16px 48px rgba(26, 26, 28, 0.16), 0 2px 6px rgba(26, 26, 28, 0.09);
   --shadow-paper: 0 1px 3px rgba(26, 26, 28, 0.07), 0 8px 24px rgba(26, 26, 28, 0.05);
 
-  /* Peel shell — the spine is ink-tinted; on a light canvas a black spine
-     reads as a gap rather than an edge. */
-  --peel-shadow: rgba(26, 26, 28, 0.14);
-  --peel-spine: rgba(26, 26, 28, 0.14);
-  --peel-spine-hover: rgba(26, 26, 28, 0.3);
+  /* App frame: lines and drawer shadow in the ink hue; black reads as a gap
+     on the warm paper rather than an edge. */
+  --frame: var(--skin);
+  --frame-line: rgba(26, 26, 28, 0.06);
+  --drawer-shadow: rgba(26, 26, 28, 0.14);
 
   /*
      Tell the platform which mode it is drawing in. A `<select>` can be styled

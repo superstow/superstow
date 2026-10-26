@@ -1,73 +1,28 @@
 /**
- * The peel shell. One document on a constant editor skin, flanked by a left
- * explorer drawer and a right frontmatter drawer that sit *beneath* the skin
- * on --base. "Peeling" = the skin retracts its left/right inset to reveal the
- * drawer underneath, with a soft directional shadow on the skin's edge selling
- * the layering. Reduced-motion is handled by reset.css (it zeroes the
- * transition-duration), so the drawers snap instantly with no transform.
+ * The workspace frame. One flat surface: a top bar across the full width,
+ * then the explorer column, the page and the frontmatter column, divided by
+ * faint lines. A column hides by sliding out past its edge (the page grows
+ * into the room); reduced motion is handled by reset.css, which zeroes the
+ * transition, so they snap. On a narrow screen the columns become drawers
+ * over the page.
  */
 
-.peel-frame {
+.app-frame {
   position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
   height: 100dvh;
   /* clip, not hidden: a hidden box can still be scrolled by script (the
      router's scrollIntoView on a hash link), which shifts the whole app. */
   overflow: clip;
-  background: var(--base);
+  background: var(--frame);
 }
 
-/* Drawers live beneath the skin, on the base layer. */
-.peel-drawer {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  z-index: 1;
-  background: var(--base);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.peel-drawer--left {
-  left: 0;
-  width: var(--sidebar-width);
-}
-.peel-drawer--right {
-  right: 0;
-  width: var(--info-width);
-}
-
-/* The editor skin — the constant canvas, above the drawers. Its left/right
-   insets animate to peel a drawer into view; the directional shadow is cast
-   from the skin's retracting edge over the revealed drawer. */
-.peel-skin {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  z-index: 2;
-  background: var(--skin);
-  overflow: clip;
-  display: flex;
-  flex-direction: column;
-}
-.peel-skin[data-motion="on"] {
-  transition:
-    left var(--peel-duration) var(--peel-easing),
-    right var(--peel-duration) var(--peel-easing);
-}
-.peel-skin[data-explorer="open"] {
-  left: var(--sidebar-width);
-  box-shadow: -18px 0 50px var(--peel-shadow);
-}
-.peel-skin[data-frontmatter="open"] {
-  right: var(--info-width);
-  box-shadow: 18px 0 50px var(--peel-shadow);
-}
-/* A slow sand glow behind the top right of the page. The skin is its own
-   stacking context (z-index above), so z-index -1 paints the glow over the
-   skin's background and under everything on it. */
-.peel-skin::before {
+/* A slow sand glow behind the top right of the window. The frame is its own
+   stacking context (isolation above), so z-index -1 paints the glow over the
+   frame's background and under everything on it. */
+.app-frame::before {
   content: "";
   position: absolute;
   top: -260px;
@@ -84,78 +39,135 @@
     transparent
   );
   pointer-events: none;
-  animation: skin-glow-drift 14s ease-in-out infinite alternate;
+  animation: frame-glow-drift 14s ease-in-out infinite alternate;
 }
-@keyframes skin-glow-drift {
+@keyframes frame-glow-drift {
   to {
     transform: translate(-80px, 40px);
   }
 }
-/* Both peeled: combine the two edge shadows. */
-.peel-skin[data-explorer="open"][data-frontmatter="open"] {
-  box-shadow:
-    -18px 0 50px var(--peel-shadow),
-    18px 0 50px var(--peel-shadow);
-}
 
-/* Spine grabbers — thin edge hotspots on the skin that peel a drawer on click.
-   A subtle centred bar is the only visible affordance; chrome stays quiet. */
-.peel-spine {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 16px;
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  color: var(--t4);
-}
-.peel-spine--left {
-  left: 0;
-}
-.peel-spine--right {
-  right: 0;
-}
-.peel-spine::after {
-  content: "";
-  width: 3px;
-  height: 46px;
-  background: var(--peel-spine);
-  transition: background var(--motion-fast) var(--motion-easing);
-}
-.peel-spine:hover::after,
-.peel-spine:focus-visible::after {
-  background: var(--peel-spine-hover);
-}
-.peel-spine:focus-visible {
-  outline: none;
-}
+/* ── Top bar ─────────────────────────────────────────────────────────────── */
 
-/* The top bar that stands in for the spines on a narrow screen. Hidden on
-   wider screens, where the spines and shortcuts do the job. */
-.peel-mobile-bar {
-  display: none;
-}
-.peel-scrim {
-  display: none;
-}
-
-/* Open-note tabs along the top of the skin. Scrolls sideways when there are
-   more than fit; the scrollbar stays hidden because the strip is short. Inset
-   past the spines so a tab is never under a grabber. */
-.note-tabs {
+.app-topbar {
   display: flex;
   flex-shrink: 0;
   align-items: center;
+  gap: 4px;
+  height: var(--topbar-height);
+  padding: 0 10px 0 16px;
+  border-bottom: 1px solid var(--frame-line);
+}
+/* The wordmark's slot is as wide as the explorer while the explorer is open,
+   so the tabs start over the page. */
+.app-topbar__brand {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+}
+.app-topbar__brand[data-explorer="open"] {
+  /* The bar's left padding is inside the explorer's width. */
+  width: calc(var(--sidebar-width) - 16px);
+}
+.app-topbar__brand[data-explorer="open"] .app-topbar__wordmark {
+  margin-right: auto;
+}
+.app-topbar__wordmark {
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  font-family: var(--font-brand);
+  font-size: 16px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.app-topbar__tabs {
+  display: flex;
+  flex: 1;
+  align-items: center;
   gap: 2px;
-  height: 40px;
-  padding: 0 24px;
-  border-bottom: 1px solid var(--hairline-3);
+  min-width: 0;
+}
+.app-topbar__end {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+.app-topbar__status:empty {
+  display: none;
+}
+
+/* A quiet square icon button in the bar. */
+.topbar-ib {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+  transition:
+    color var(--motion-fast) var(--motion-easing),
+    background-color var(--motion-fast) var(--motion-easing);
+}
+.topbar-ib:hover {
+  color: var(--color-text);
+  background-color: var(--ink-06);
+}
+.topbar-ib[aria-expanded="true"] {
+  color: var(--color-text-secondary);
+}
+.topbar-ib:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* A mono label chip, e.g. "2 to review". */
+.topbar-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  background: var(--ink-05);
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.topbar-chip--accent {
+  background: var(--color-accent-soft);
+  color: var(--accent-ink);
+}
+.topbar-chip--accent:hover {
+  color: var(--color-text);
+}
+.topbar-chip__dot {
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+}
+
+/* Open-note tabs. Scroll sideways when there are more than fit; the
+   scrollbar stays hidden because the strip is short. */
+.note-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -189,7 +201,7 @@
   gap: 8px;
   min-width: 0;
   height: 100%;
-  padding: 0 4px 0 10px;
+  padding: 0 4px 0 12px;
   border-radius: var(--radius-md);
   color: inherit;
   font-family: var(--font-sans);
@@ -219,7 +231,7 @@
 .note-tab:hover .note-tab__close,
 .note-tab[data-active] .note-tab__close,
 .note-tab__close:focus-visible {
-  opacity: 0.7;
+  opacity: 0.6;
 }
 .note-tab__close:hover {
   opacity: 1;
@@ -236,44 +248,104 @@
   }
 }
 
-/* Narrow screens (phones, a split tablet): there is no room to push the page
-   aside, so a drawer slides over it instead, above a scrim that closes it.
-   Keep this width in step with NARROW_QUERY in WorkspaceShell. */
+/* ── Columns ─────────────────────────────────────────────────────────────── */
+
+.app-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.app-main {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  overflow-y: auto;
+}
+.app-explorer,
+.app-frontmatter {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--frame);
+}
+.app-explorer {
+  width: var(--sidebar-width);
+  border-right: 1px solid var(--frame-line);
+}
+.app-frontmatter {
+  width: var(--info-width);
+  border-left: 1px solid var(--frame-line);
+}
+/* Hidden: slid out past the window's edge, so the page takes the room. */
+.app-frame[data-explorer="closed"] .app-explorer {
+  margin-left: calc(-1 * var(--sidebar-width));
+  visibility: hidden;
+}
+.app-frame[data-frontmatter="closed"] .app-frontmatter {
+  margin-right: calc(-1 * var(--info-width));
+  visibility: hidden;
+}
+.app-frame[data-motion="on"] .app-explorer,
+.app-frame[data-motion="on"] .app-frontmatter {
+  transition:
+    margin var(--drawer-duration) var(--drawer-easing),
+    visibility 0s linear var(--drawer-duration);
+}
+.app-frame[data-motion="on"][data-explorer="open"] .app-explorer,
+.app-frame[data-motion="on"][data-frontmatter="open"] .app-frontmatter {
+  transition: margin var(--drawer-duration) var(--drawer-easing);
+}
+.app-scrim {
+  display: none;
+}
+
+/* Narrow screens (phones, a split tablet): no room for columns, so each one
+   slides over the page as a drawer, above a scrim that closes it. Keep this
+   width in step with NARROW_QUERY in WorkspaceShell. */
 @media (max-width: 767px) {
-  .peel-skin[data-explorer="open"],
-  .peel-skin[data-frontmatter="open"] {
-    left: 0;
-    right: 0;
-    box-shadow: none;
+  .app-topbar {
+    padding: 0 6px 0 12px;
   }
-  .peel-spine {
-    display: none;
+  .app-topbar__brand[data-explorer] {
+    width: auto;
   }
   /* A phone has one note at a time; the explorer is how you switch. */
   .note-tabs {
     display: none;
   }
-  .peel-drawer {
+  .app-explorer,
+  .app-frontmatter {
+    position: absolute;
+    top: 0;
+    bottom: 0;
     z-index: 4;
     width: min(85vw, 320px);
+    margin: 0 !important;
     visibility: hidden;
     transition:
-      transform var(--peel-duration) var(--peel-easing),
-      visibility 0s linear var(--peel-duration);
+      transform var(--drawer-duration) var(--drawer-easing),
+      visibility 0s linear var(--drawer-duration);
   }
-  .peel-drawer--left {
+  .app-explorer {
+    left: 0;
     transform: translateX(-100%);
   }
-  .peel-drawer--right {
+  .app-frontmatter {
+    right: 0;
     transform: translateX(100%);
   }
-  .peel-drawer[data-open] {
+  .app-explorer[data-open],
+  .app-frontmatter[data-open] {
     transform: none;
     visibility: visible;
-    box-shadow: 0 0 50px var(--peel-shadow);
-    transition: transform var(--peel-duration) var(--peel-easing);
+    box-shadow: 0 0 50px var(--drawer-shadow);
+    transition: transform var(--drawer-duration) var(--drawer-easing);
   }
-  .peel-scrim {
+  .app-scrim {
     display: block;
     position: absolute;
     inset: 0;
@@ -282,27 +354,18 @@
     padding: 0;
     background: rgba(0, 0, 0, 0.4);
   }
-  .peel-mobile-bar {
-    display: flex;
-    flex-shrink: 0;
-    align-items: center;
-    justify-content: space-between;
-    height: 44px;
-    padding: 0 6px;
-    border-bottom: 1px solid var(--hairline-2, transparent);
-  }
 }
 
 /* Touch: the explorer's compact rows are too small to tap reliably. */
 @media (pointer: coarse) {
-  .peel-drawer--left .tree-row {
+  .app-explorer .tree-row {
     min-height: 40px;
   }
 }
 
 /* Holding a row opens its menu (see lib/ui/long-press.ts); keep iOS from
    also offering its own callout or selecting the label. */
-.peel-drawer--left .tree-row {
+.app-explorer .tree-row {
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;

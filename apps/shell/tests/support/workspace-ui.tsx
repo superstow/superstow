@@ -1,7 +1,7 @@
 /**
  * A WorkspaceUi like the shell's (same signal structure, no prefs persistence)
  * plus a real mount node in the document, so components that portal into the
- * right drawer can be tested outside `WorkspaceShell`.
+ * right column or the top bar can be tested outside `WorkspaceShell`.
  */
 
 import { render } from "@solidjs/testing-library";
@@ -13,6 +13,7 @@ export function createWorkspaceUi(): WorkspaceUi {
   const [infoOpen, setInfoOpen] = createSignal(false);
   const [hasFrontmatter, setHasFrontmatter] = createSignal(false);
   const [rightDrawerMount] = createSignal<HTMLElement>();
+  const [statusMount] = createSignal<HTMLElement>();
   const toggleSidebar = () => setCollapsed((c) => !c);
   const toggleInfo = () => setInfoOpen((o) => !o);
   return {
@@ -24,15 +25,19 @@ export function createWorkspaceUi(): WorkspaceUi {
     hasFrontmatter,
     setHasFrontmatter,
     rightDrawerMount,
+    statusMount,
   };
 }
 
-/** Render inside a WorkspaceUiProvider whose right-drawer mount is a real div. */
+/** Render inside a WorkspaceUiProvider whose frontmatter and status mounts are real divs. */
 export function renderWithUi(ui: WorkspaceUi, factory: () => JSX.Element) {
   const mount = document.createElement("div");
-  document.body.appendChild(mount);
+  const status = document.createElement("div");
+  document.body.append(mount, status);
   return render(() => (
-    <WorkspaceUiProvider value={{ ...ui, rightDrawerMount: () => mount }}>
+    <WorkspaceUiProvider
+      value={{ ...ui, rightDrawerMount: () => mount, statusMount: () => status }}
+    >
       {factory()}
     </WorkspaceUiProvider>
   ));

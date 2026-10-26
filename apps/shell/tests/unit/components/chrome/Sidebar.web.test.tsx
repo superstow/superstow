@@ -43,14 +43,6 @@ afterEach(() => {
 });
 
 describe("Sidebar (web build)", () => {
-  it("has the review row: bridges bring agent proposals to the web too", async () => {
-    renderSidebar();
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    expect(screen.getByTestId("pending-proposals-row")).toBeInTheDocument();
-  });
-
   it("offers agent access on a folder", async () => {
     renderSidebar();
     await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {

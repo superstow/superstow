@@ -17,7 +17,6 @@ import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primiti
 import { NoteRow } from "@/components/primitives/NoteRow";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { PassphraseInput } from "@/components/primitives/PassphraseInput";
-import { ReviewRow } from "@/components/primitives/ReviewRow";
 import { RightPane } from "@/components/primitives/RightPane";
 import { SaveStatus } from "@/components/primitives/SaveStatus";
 import { SearchInput } from "@/components/primitives/SearchInput";
@@ -683,7 +682,7 @@ function DesignPage() {
           <div class="flex flex-wrap items-center gap-[28px]">
             <span class="eyebrow-label">Note defaults</span>
             <SaveStatus state="saving" />
-            <SaveStatus state="saved" />
+            <SaveStatus state="saved" savedAt={new Date()} />
             <SaveStatus state="dirty" />
             <SaveStatus state="conflict" />
             <SaveStatus state="gone" />
@@ -694,21 +693,6 @@ function DesignPage() {
 
       {/* ===== SHELL PRIMITIVES ===== */}
       <GroupHeader title="Shell primitives" note="Building blocks of the v6.1 editor shell." />
-
-      <Spec
-        name="ReviewRow"
-        desc="Pinned-to-top 'To review' entry. Tray icon + label + accent-filled mono count badge. Default and active (inset accent border) states."
-      >
-        <div class="flex flex-wrap gap-3">
-          <div class="bg-sidebar p-3 rounded-md border border-hairline-3 w-[280px]">
-            <ReviewRow count={3} />
-          </div>
-          <div class="bg-sidebar p-3 rounded-md border border-hairline-3 w-[280px]">
-            <ReviewRow count={3} active />
-          </div>
-        </div>
-        <span class="spec-cap mt-2">default · active</span>
-      </Spec>
 
       <Spec
         name="FolderGroup"

@@ -1,0 +1,102 @@
+import { A, useNavigate } from "@solidjs/router";
+import { createSignal, Show } from "solid-js";
+import { NoteTabs } from "@/components/chrome/NoteTabs";
+import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
+import { createToastStack, ToastStack } from "@/components/primitives/Toast";
+import { createEmptyNote } from "@/lib/notes/create-note";
+import { usePendingCount } from "@/lib/proposals/pending-count";
+import { WORKSPACE_HOME } from "@/lib/routes";
+
+/**
+ * The bar across the top of the workspace, above the explorer and the page.
+ * Left to right: the wordmark and the explorer toggle (in a slot as wide as
+ * the explorer while it is open), the open-note tabs and a new-note button,
+ * then the review count, the note's save status (portalled in by the editor)
+ * and the frontmatter toggle.
+ */
+export function TopBar(props: {
+  /** Receives the node the editor portals its save status into. */
+  statusRef: (el: HTMLElement) => void;
+}) {
+  const ui = useWorkspaceUi();
+  const navigate = useNavigate();
+  const pending = usePendingCount();
+  const toasts = createToastStack();
+  const [creating, setCreating] = createSignal(false);
+
+  async function newNote() {
+    if (creating()) return;
+    setCreating(true);
+    try {
+      navigate(`/notes/${await createEmptyNote()}`);
+    } catch {
+      toasts.push({ message: "Couldn't create note.", tone: "danger" });
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  const explorerOpen = () => !(ui?.collapsed() ?? true);
+  const frontmatterOpen = () => (ui?.infoOpen() ?? false) && (ui?.hasFrontmatter() ?? false);
+
+  return (
+    <header class="app-topbar" data-testid="topbar">
+      <div class="app-topbar__brand" data-explorer={explorerOpen() ? "open" : "closed"}>
+        <A href={WORKSPACE_HOME} class="app-topbar__wordmark focus-ring" aria-label="Remstow home">
+          Remstow
+        </A>
+        <button
+          type="button"
+          class="topbar-ib focus-ring"
+          onClick={() => ui?.toggleSidebar()}
+          aria-label={explorerOpen() ? "Hide explorer" : "Show explorer"}
+          aria-expanded={explorerOpen()}
+          aria-controls="app-explorer"
+          title={`${explorerOpen() ? "Hide" : "Show"} explorer (Mod+\\)`}
+          data-testid="explorer-toggle"
+        >
+          <span aria-hidden="true" class="i-iconoir-layout-left icon-md" />
+        </button>
+      </div>
+
+      <div class="app-topbar__tabs">
+        <NoteTabs />
+        <button
+          type="button"
+          class="topbar-ib focus-ring"
+          onClick={() => void newNote()}
+          disabled={creating()}
+          aria-label="New note"
+          title="New note (Mod+N)"
+        >
+          <span aria-hidden="true" class="i-iconoir-plus icon-md" />
+        </button>
+      </div>
+
+      <div class="app-topbar__end">
+        <Show when={pending() > 0}>
+          <A href="/reviewing" class="topbar-chip topbar-chip--accent focus-ring">
+            <span aria-hidden="true" class="topbar-chip__dot" />
+            {pending()} to review
+          </A>
+        </Show>
+        <div class="app-topbar__status" ref={props.statusRef} />
+        <Show when={ui?.hasFrontmatter()}>
+          <button
+            type="button"
+            class="topbar-ib focus-ring"
+            onClick={() => ui?.toggleInfo()}
+            aria-label={frontmatterOpen() ? "Hide frontmatter" : "Show frontmatter"}
+            aria-expanded={frontmatterOpen()}
+            aria-controls="app-frontmatter"
+            title={`${frontmatterOpen() ? "Hide" : "Show"} frontmatter (Mod+Shift+\\)`}
+            data-testid="frontmatter-toggle"
+          >
+            <span aria-hidden="true" class="i-iconoir-layout-right icon-md" />
+          </button>
+        </Show>
+      </div>
+      <ToastStack toasts={toasts.toasts()} onDismiss={toasts.dismiss} />
+    </header>
+  );
+}

@@ -106,8 +106,8 @@ const CAN_OVERWRITE_A_FILE = true;
 export function NoteReadView(props: Props) {
   const ui = useWorkspaceUi();
 
-  // This surface owns frontmatter — register it so the shell shows the right
-  // spine and peels the frontmatter drawer (which we portal our pane into).
+  // This surface owns frontmatter: register it so the shell offers the
+  // frontmatter toggle and column (which we portal our pane into).
   onMount(() => ui?.setHasFrontmatter(true));
   onCleanup(() => ui?.setHasFrontmatter(false));
 
@@ -144,6 +144,10 @@ export function NoteReadView(props: Props) {
   // We mount our own resource here so this component reactively reads
   // updates when the sidebar refetches via the shared trigger.
   const notesStore = createNotesStore();
+  const lastWritten = () => {
+    const at = metadata()?.updated_at;
+    return at ? new Date(at) : null;
+  };
   onMount(enableNotesOnClient);
   const metadata = createMemo(
     () => notesStore.allNotes().find((n) => n.note_id === props.noteId) ?? null,
@@ -292,6 +296,7 @@ export function NoteReadView(props: Props) {
                 <NoteEditor
                   initialSnapshot={liveSnapshot() ?? data()}
                   structure={metadata()?.structure ?? null}
+                  lastSavedAt={lastWritten()}
                   title={(focusBody) => (
                     <NoteTitleField
                       name={displayNameFromPath(metadata()?.path ?? null)}
@@ -352,10 +357,9 @@ export function NoteReadView(props: Props) {
         </Switch>
       </div>
 
-      {/* The frontmatter is the right peel drawer at the shell level. We
-          portal our pane into the shell's drawer node so it stays in this
-          surface's reactive scope (note metadata, save handlers) while
-          rendering beneath the skin; the shell owns the peel animation. */}
+      {/* The frontmatter is the shell's right column. We portal our pane into
+          the column's node so it stays in this surface's reactive scope (note
+          metadata, save handlers); the shell owns showing and hiding it. */}
       <Show when={ui?.rightDrawerMount()}>
         {(mount) => (
           <Portal mount={mount()}>

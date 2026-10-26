@@ -1,6 +1,7 @@
 import { A } from "@solidjs/router";
 import type { Node } from "prosemirror-model";
 import { createEffect, createSignal, type JSX, on, onCleanup, onMount, Show } from "solid-js";
+import { Portal } from "solid-js/web";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { DocumentScroll } from "@/components/notes/DocumentScroll";
 import { EditorHeader } from "@/components/notes/EditorHeader";
@@ -33,6 +34,8 @@ type Props = {
   meta?: JSX.Element;
   /** Shown between the meta line and the text (e.g. an agent's proposals). */
   beforeBody?: JSX.Element;
+  /** When the note was last written, until this editor saves it. */
+  lastSavedAt?: Date | null;
   /** Told whether everything typed has been saved, as that changes. */
   onSavedStateChange?: (allSaved: boolean) => void;
   /** Persist a recomputed structure (after-save). The caller refetches afterward. */
@@ -73,6 +76,7 @@ export function NoteEditor(props: Props) {
   /// the editor reports as a change but is not typing.
   let replacing = false;
   let currentSnapshotId = props.initialSnapshot.snapshotId;
+  const [savedAt, setSavedAt] = createSignal<Date | null>(props.lastSavedAt ?? null);
 
   const [state, setState] = createSignal<SaveState>("idle");
   const [fullMessage, setFullMessage] = createSignal("");
@@ -140,7 +144,11 @@ export function NoteEditor(props: Props) {
     if (unmounted) return;
     currentSnapshotId = updated.snapshotId;
     // Typing during the save queued another one: still unsaved, not "saved".
-    setState(pendingDoc ? "dirty" : "saved");
+    if (pendingDoc) setState("dirty");
+    else {
+      setSavedAt(new Date());
+      setState("saved");
+    }
     props.onSaved?.(updated);
     // Recompute section/paragraph structure against the saved markdown
     // and persist via the metadata channel. Stable ids survive heading
@@ -262,10 +270,16 @@ export function NoteEditor(props: Props) {
       {/* ── Floating formatting toolbar: sticky atop the editor, no chrome —
           transparent, no border/blur/shadow. Centered, with the save status
           and the frontmatter affordance sitting quiet on the right. ── */}
-      <EditorHeader
-        toolbar={<EditorToolbar state={editorState} commands={handle} />}
-        status={<SaveStatus state={state()} />}
-      />
+      <EditorHeader toolbar={<EditorToolbar state={editorState} commands={handle} />} />
+      {/* The save status sits in the shell's top bar; outside a shell (tests,
+          embeds) it stays with the editor. */}
+      <Show when={ui?.statusMount()} fallback={<SaveStatus state={state()} savedAt={savedAt()} />}>
+        {(mount) => (
+          <Portal mount={mount()}>
+            <SaveStatus state={state()} savedAt={savedAt()} />
+          </Portal>
+        )}
+      </Show>
 
       {/* ── Scroll region: the document sits on the shared paper sheet. ── */}
       <DocumentScroll>

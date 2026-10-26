@@ -6,7 +6,7 @@ import type { Frontmatter } from "@/lib/api/types";
 
 /**
  * Frontmatter editor for the review surface. Rendered inside the shell's right
- * peel drawer (portal'd by the review editor panel, like the note pane). Shows
+ * column (portal'd by the review editor panel, like the note pane). Shows
  * where the note would land and the proposed frontmatter as plain YAML, the
  * same field the note drawer uses, so the reviewer can change either before
  * accepting.

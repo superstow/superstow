@@ -1,27 +1,26 @@
 import { type Accessor, createContext, type ParentProps, useContext } from "solid-js";
 
 /**
- * Shared chrome state for the peel shell. The explorer is the left drawer
- * (`collapsed` = tucked), the frontmatter is the right drawer (`infoOpen` =
- * peeled). Lifted into context so the explorer (which toggles), the surfaces
- * (which portal their frontmatter into `rightDrawerMount` and register
- * `hasFrontmatter`), and the spine grabbers all share the same signals. The
- * provider lives in `WorkspaceShell`.
- *
- * The legacy `collapsed`/`infoOpen` names are kept from the era when the
- * reviewing surface drove an in-surface pane.
+ * Shared chrome state for the workspace shell. The explorer is the left
+ * column (`collapsed` = hidden), the frontmatter the right column (`infoOpen`
+ * = shown). Lifted into context so the explorer, the top bar and the
+ * surfaces (which portal their frontmatter into `rightDrawerMount`, their
+ * save status into `statusMount`, and register `hasFrontmatter`) all share
+ * the same signals. The provider lives in `WorkspaceShell`.
  */
 export type WorkspaceUi = {
-  /** Explorer drawer tucked (true) or peeled (false). */
+  /** Explorer column hidden (true) or shown (false). */
   collapsed: Accessor<boolean>;
   toggleSidebar: () => void;
-  /** Frontmatter drawer peeled (true) or tucked (false). */
+  /** Frontmatter column shown (true) or hidden (false). */
   infoOpen: Accessor<boolean>;
   toggleInfo: () => void;
   setInfoOpen: (open: boolean) => void;
-  /** The shell's right-drawer mount node; surfaces `<Portal>` frontmatter here. */
+  /** The frontmatter column's node; surfaces `<Portal>` frontmatter here. */
   rightDrawerMount: Accessor<HTMLElement | undefined>;
-  /** Whether the current surface has registered frontmatter (gates the right spine + skin peel). */
+  /** The top bar's status slot; the editor `<Portal>`s its save status here. */
+  statusMount: Accessor<HTMLElement | undefined>;
+  /** Whether the current surface has registered frontmatter (shows its toggle). */
   hasFrontmatter: Accessor<boolean>;
   setHasFrontmatter: (has: boolean) => void;
 };

@@ -10,28 +10,32 @@ import {
   Show,
 } from "solid-js";
 import { isServer } from "solid-js/web";
-import { NoteTabs } from "@/components/chrome/NoteTabs";
+import { TopBar } from "@/components/chrome/TopBar";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { unlockUrlReturningTo } from "@/lib/auth/return-to";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 
-/** Below this width a drawer covers the page rather than pushing it aside.
- *  Keep in step with the media query in styles/shell.css. */
+/** Below this width the explorer and frontmatter slide over the page as
+ *  drawers instead of sitting beside it. Keep in step with styles/shell.css. */
 const NARROW_QUERY = "(max-width: 767px)";
 
 type Props = {
-  /** Note-explorer slot. Kept mounted in the left drawer, never unmounted. */
+  /** Note-explorer slot. Kept mounted in the left column, never unmounted. */
   sidebar?: JSX.Element;
   children?: JSX.Element;
 };
 
 /**
- * The authed app shell — the peel shell. One document on a constant editor
- * skin, flanked by two drawers that sit beneath it on the base layer: the
- * explorer (left) and the frontmatter (right). "Peeling" retracts the skin's
- * edge to reveal a drawer; the default reading state is the document with both
- * tucked. Surfaces portal their frontmatter into the shell's right drawer.
+ * The authed app shell. A top bar runs the full width (wordmark, open-note
+ * tabs, review count, save status, and the explorer and frontmatter
+ * toggles); below it the explorer is a column on the left, the page fills the
+ * middle and the frontmatter is a column on the right. Each column hides with
+ * its toggle in the top bar, or Mod+\ and Mod+Shift+\. Surfaces portal their
+ * frontmatter into the right column and their save status into the top bar.
+ *
+ * On a narrow screen there is no room for columns: the explorer and the
+ * frontmatter slide over the page as drawers, above a scrim.
  *
  * The auth/landing pages (signin, signup, index) are full-page and use their
  * own layouts; they don't go through this shell.
@@ -52,15 +56,14 @@ export function WorkspaceShell(props: Props) {
     );
   }
 
-  // Drawer state. Default reading state = both tucked; we restore the user's
-  // last peel state on mount (remember-last-state). `collapsed` = explorer
-  // tucked; `infoOpen` = frontmatter peeled. Names kept from the era when the
-  // reviewing surface drove an in-surface pane.
+  // Column state. Both start hidden; the user's last choice is restored on
+  // mount. `collapsed` = explorer hidden; `infoOpen` = frontmatter shown.
   const [collapsed, setCollapsed] = createSignal(true);
   const [infoOpen, setInfoOpen] = createSignal(false);
   const [hasFrontmatter, setHasFrontmatter] = createSignal(false);
   const [rightDrawerMount, setRightDrawerMount] = createSignal<HTMLElement>();
-  // Gates the skin's peel transition: off for the initial prefs-restore (so it
+  const [statusMount, setStatusMount] = createSignal<HTMLElement>();
+  // Gates the columns' slide: off for the initial prefs-restore (so it
   // doesn't animate on load), on for subsequent user toggles.
   const [motionReady, setMotionReady] = createSignal(false);
 
@@ -130,20 +133,23 @@ export function WorkspaceShell(props: Props) {
   };
 
   const explorerOpen = () => !collapsed();
-  const frontmatterPeeled = () => infoOpen() && hasFrontmatter();
-  const overlayOpen = () => narrow() && (explorerOpen() || frontmatterPeeled());
+  const frontmatterOpen = () => infoOpen() && hasFrontmatter();
+  const overlayOpen = () => narrow() && (explorerOpen() || frontmatterOpen());
 
   // Focus, for a drawer that covers the page: into it on open (the page
   // behind is inert), back to the toggle that opened it on close.
+  let frame: HTMLDivElement | undefined;
   let leftDrawer: HTMLDivElement | undefined;
   let rightDrawer: HTMLDivElement | undefined;
-  let menuToggle: HTMLButtonElement | undefined;
-  let infoToggle: HTMLButtonElement | undefined;
+  const toggleFor = (side: "left" | "right") =>
+    frame?.querySelector<HTMLElement>(
+      `[data-testid="${side === "left" ? "explorer-toggle" : "frontmatter-toggle"}"]`,
+    );
   const FOCUSABLE =
     'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
   createEffect(
     on(
-      () => (narrow() ? (explorerOpen() ? "left" : frontmatterPeeled() ? "right" : null) : null),
+      () => (narrow() ? (explorerOpen() ? "left" : frontmatterOpen() ? "right" : null) : null),
       (open, wasOpen) => {
         if (open) {
           const drawer = open === "left" ? leftDrawer : rightDrawer;
@@ -151,7 +157,7 @@ export function WorkspaceShell(props: Props) {
         } else if (wasOpen) {
           const drawer = wasOpen === "left" ? leftDrawer : rightDrawer;
           if (!drawer || drawer.contains(document.activeElement)) {
-            (wasOpen === "left" ? menuToggle : infoToggle)?.focus();
+            toggleFor(wasOpen)?.focus();
           }
         }
       },
@@ -159,9 +165,9 @@ export function WorkspaceShell(props: Props) {
     ),
   );
 
-  // Peel toggles must work everywhere, including inside the editor
+  // Column toggles must work everywhere, including inside the editor
   // (contenteditable), so they bypass the surface keyboard registry (which is
-  // top-scope-only and suppresses shortcuts while typing). Mod+\ peels the
+  // top-scope-only and suppresses shortcuts while typing). Mod+\ toggles the
   // explorer, Mod+Shift+\ the frontmatter. Skipped inside an open modal.
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -193,6 +199,7 @@ export function WorkspaceShell(props: Props) {
     toggleInfo,
     setInfoOpen: setInfoOpenPersist,
     rightDrawerMount,
+    statusMount,
     hasFrontmatter,
     setHasFrontmatter,
   };
@@ -204,111 +211,67 @@ export function WorkspaceShell(props: Props) {
 
   return (
     <WorkspaceUiProvider value={ui}>
-      <div class="peel-frame">
-        {/* Left explorer drawer, beneath the skin on the base layer. */}
-        <div
-          class="peel-drawer peel-drawer--left"
-          ref={leftDrawer}
-          // Tapping the note already open does not change the path, so it
-          // would not close the drawer by navigation: close it here.
-          onClick={(e) => {
-            if (narrow() && (e.target as HTMLElement).closest(".tree-row[data-active]")) {
-              setCollapsed(true);
-            }
-          }}
-          data-open={explorerOpen() || undefined}
-          inert={collapsed() || undefined}
-          aria-hidden={collapsed() || undefined}
-        >
-          {resolvedSidebar()}
-        </div>
+      <div
+        class="app-frame"
+        ref={frame}
+        data-explorer={explorerOpen() ? "open" : "closed"}
+        data-frontmatter={frontmatterOpen() ? "open" : "closed"}
+        data-motion={motionReady() ? "on" : undefined}
+      >
+        <TopBar statusRef={setStatusMount} />
 
-        {/* Right frontmatter drawer — surfaces portal their pane into this node. */}
-        <div
-          class="peel-drawer peel-drawer--right"
-          ref={(el) => {
-            rightDrawer = el;
-            setRightDrawerMount(el);
-          }}
-          data-open={frontmatterPeeled() || undefined}
-          inert={frontmatterPeeled() ? undefined : true}
-          aria-hidden={frontmatterPeeled() ? undefined : true}
-        />
+        <div class="app-body">
+          {/* The explorer column. */}
+          <div
+            id="app-explorer"
+            class="app-explorer"
+            ref={leftDrawer}
+            // Tapping the note already open does not change the path, so it
+            // would not close the drawer by navigation: close it here.
+            onClick={(e) => {
+              if (narrow() && (e.target as HTMLElement).closest(".tree-row[data-active]")) {
+                setCollapsed(true);
+              }
+            }}
+            data-open={explorerOpen() || undefined}
+            inert={collapsed() || undefined}
+            aria-hidden={collapsed() || undefined}
+          >
+            {resolvedSidebar()}
+          </div>
 
-        {/* Narrow screens: a tap outside an open drawer closes it. Hidden from
-            assistive tech; the drawer's own toggle is the accessible way. */}
-        <Show when={overlayOpen()}>
-          <button
-            type="button"
-            class="peel-scrim"
-            tabIndex={-1}
-            aria-hidden="true"
-            onClick={closeDrawers}
+          {/* The page. Simple pages scroll within it; the note surfaces are
+              h-full and own their inner scroll. */}
+          <main class="app-main" inert={overlayOpen() || undefined}>
+            {props.children}
+          </main>
+
+          {/* The frontmatter column; surfaces portal their pane into it. */}
+          <div
+            id="app-frontmatter"
+            class="app-frontmatter"
+            ref={(el) => {
+              rightDrawer = el;
+              setRightDrawerMount(el);
+            }}
+            data-open={frontmatterOpen() || undefined}
+            inert={frontmatterOpen() ? undefined : true}
+            aria-hidden={frontmatterOpen() ? undefined : true}
           />
-        </Show>
 
-        {/* The editor skin — the constant canvas above the drawers. */}
-        <section
-          class="peel-skin"
-          data-explorer={explorerOpen() ? "open" : "closed"}
-          data-frontmatter={frontmatterPeeled() ? "open" : "closed"}
-          data-motion={motionReady() ? "on" : undefined}
-        >
-          {/* Spine grabbers — the quiet click affordance for peeling. */}
-          <button
-            type="button"
-            class="peel-spine peel-spine--left"
-            onClick={toggleSidebar}
-            aria-label={explorerOpen() ? "Hide explorer" : "Show explorer"}
-            title="Explorer"
-          />
-          <Show when={hasFrontmatter()}>
+          {/* Narrow screens: a tap outside an open drawer closes it. Hidden
+              from assistive tech; the drawer's own toggle is the accessible
+              way. */}
+          <Show when={overlayOpen()}>
             <button
               type="button"
-              class="peel-spine peel-spine--right"
-              onClick={toggleInfo}
-              aria-label={frontmatterPeeled() ? "Hide frontmatter" : "Show frontmatter"}
-              title="Frontmatter"
+              class="app-scrim"
+              tabIndex={-1}
+              aria-hidden="true"
+              onClick={closeDrawers}
             />
           </Show>
-
-          {/* Narrow screens: the spines are too thin to find by touch. */}
-          <div class="peel-mobile-bar">
-            <button
-              type="button"
-              class="inline-flex items-center justify-center w-10 h-10 border-none bg-transparent text-fg-secondary cursor-pointer focus-ring"
-              ref={menuToggle}
-              onClick={toggleSidebar}
-              aria-label={explorerOpen() ? "Hide explorer" : "Show explorer"}
-              aria-expanded={explorerOpen()}
-            >
-              <span aria-hidden="true" class="i-iconoir-menu icon-md" />
-            </button>
-            <Show when={hasFrontmatter()}>
-              <button
-                type="button"
-                class="inline-flex items-center justify-center w-10 h-10 border-none bg-transparent text-fg-secondary cursor-pointer focus-ring"
-                ref={infoToggle}
-                onClick={toggleInfo}
-                aria-label={frontmatterPeeled() ? "Hide frontmatter" : "Show frontmatter"}
-                aria-expanded={frontmatterPeeled()}
-              >
-                <span aria-hidden="true" class="i-iconoir-sidebar-collapse icon-md" />
-              </button>
-            </Show>
-          </div>
-
-          <NoteTabs />
-
-          {/* The page-content scroll region. Simple pages scroll within it;
-              the note surfaces are h-full and own their inner scroll. */}
-          <div
-            class="flex-1 min-h-0 overflow-y-auto flex flex-col"
-            inert={overlayOpen() || undefined}
-          >
-            {props.children}
-          </div>
-        </section>
+        </div>
       </div>
     </WorkspaceUiProvider>
   );

@@ -70,7 +70,7 @@ class BlockToolbar {
     this.el.append(this.copy);
     view.dom.parentElement?.append(this.el);
     // The block moves with the layout, not only with edits: a window resize
-    // or a drawer peeling open changes the editor's width.
+    // or a column opening beside it changes the editor's width.
     this.resize =
       typeof ResizeObserver === "function" ? new ResizeObserver(() => this.update()) : null;
     this.resize?.observe(view.dom);
