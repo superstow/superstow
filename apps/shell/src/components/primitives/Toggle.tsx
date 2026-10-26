@@ -24,14 +24,14 @@ export function Toggle(props: Props) {
       disabled={props.disabled}
       onClick={() => props.onChange(!props.checked)}
       data-checked={props.checked ? "" : undefined}
-      class={`relative inline-flex items-center w-9 h-5 p-0 rounded-full border transition-colors duration-fast ease-remstow focus-ring cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-        props.checked ? "bg-ink-20 border-ink-32" : "bg-hairline-2 border-hairline-2"
+      class={`relative inline-flex items-center w-9 h-5 p-0 rounded-md border transition-colors duration-fast ease-remstow focus-ring cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+        props.checked ? "bg-accent-soft border-accent-line" : "bg-hairline-2 border-hairline-2"
       } ${props.class ?? ""}`}
     >
       <span
         aria-hidden="true"
-        class={`block w-4 h-4 ml-[1px] rounded-full transition-transform duration-fast ease-remstow ${
-          props.checked ? "translate-x-4 bg-fg" : "translate-x-0 bg-fg-tertiary"
+        class={`block w-4 h-4 ml-[1px] rounded-sm transition-transform duration-fast ease-remstow ${
+          props.checked ? "translate-x-4 bg-accent" : "translate-x-0 bg-fg-tertiary"
         }`}
       />
     </button>

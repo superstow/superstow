@@ -61,7 +61,7 @@ export function ProposalCard(props: Props) {
       padding="md"
       tone={props.item.badge === "delete" ? "danger" : "default"}
       class="gap-3"
-      classList={{ "ring-1 ring-accent shadow-popover": !!props.selected }}
+      classList={{ "ring-1 ring-accent-ink shadow-popover": !!props.selected }}
       data-testid="proposal-card"
       data-selected={props.selected ? "true" : undefined}
       onClick={onCardClick}

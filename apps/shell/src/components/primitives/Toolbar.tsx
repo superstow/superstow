@@ -32,7 +32,7 @@ export function ToolbarBtn(props: ToolbarBtnProps) {
       class={[
         "inline-flex items-center justify-center bg-transparent border-none py-[6px] px-[7px] rounded-sm transition-all duration-[100ms] cursor-pointer focus-ring",
         local.active
-          ? "bg-accent-soft text-accent"
+          ? "bg-accent-soft text-accent-ink"
           : "text-fg-tertiary hover:bg-[rgba(234,236,238,0.05)] hover:text-fg",
         local.class ?? "",
       ]

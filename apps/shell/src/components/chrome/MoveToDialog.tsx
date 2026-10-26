@@ -90,7 +90,7 @@ export function MoveToDialog(props: Props) {
       <input
         autofocus
         type="text"
-        class="w-full bg-transparent border-0 border-b border-hairline-1 focus:border-accent outline-none font-mono text-[13px] text-fg py-2"
+        class="w-full bg-transparent border-0 border-b border-hairline-1 focus:border-accent-ink outline-none font-mono text-[13px] text-fg py-2"
         placeholder="Type a folder"
         value={query()}
         onInput={(e) => {

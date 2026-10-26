@@ -13,7 +13,7 @@ type ButtonProps = {
 const sizedButtonClass = cva("btn-base", {
   variants: {
     variant: {
-      primary: "bg-accent text-page border-transparent hover:brightness-110",
+      primary: "bg-accent text-on-accent border-transparent hover:bg-accent-hi",
       secondary:
         "bg-transparent text-fg border-hairline-1 hover:bg-surface hover:border-fg-tertiary",
       ghost: "bg-transparent text-fg-secondary border-transparent hover:bg-surface hover:text-fg",
@@ -31,7 +31,7 @@ const sizedButtonClass = cva("btn-base", {
 
 // `link` bypasses the sized chrome — no border box, no height, no padding.
 const LINK_BUTTON_CLASS =
-  "btn-base bg-transparent text-accent border-none underline decoration-accent/40 underline-offset-3 hover:decoration-accent text-ui";
+  "btn-base bg-transparent text-accent-ink border-none underline decoration-accent-ink/40 underline-offset-3 hover:decoration-accent-ink text-ui";
 
 export function Button(props: ButtonProps) {
   const [local, rest] = splitProps(props, ["variant", "size", "class", "children"]);

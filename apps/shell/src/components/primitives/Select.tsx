@@ -149,7 +149,7 @@ export function Select(props: Props) {
   const border = () =>
     props.bare
       ? "border-0 border-b border-hairline-3 focus:border-hairline-1"
-      : "border border-hairline-2 rounded-sm hover:border-hairline-1 focus:border-accent";
+      : "border border-hairline-2 rounded-sm hover:border-hairline-1 focus:border-accent-ink";
 
   return (
     <div class="relative">

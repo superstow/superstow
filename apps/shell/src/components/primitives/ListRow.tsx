@@ -75,7 +75,7 @@ export function ListRow(props: ListRowProps) {
       component={tag}
       style={{
         "--depth": String(local.depth ?? 0),
-        "border-left": `2px solid ${tone() === "accent" ? "var(--color-accent)" : "transparent"}`,
+        "border-left": `2px solid ${tone() === "accent" ? "var(--accent-ink)" : "transparent"}`,
       }}
       class={composed()}
       aria-current={local.active ? "page" : undefined}

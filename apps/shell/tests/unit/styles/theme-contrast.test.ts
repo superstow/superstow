@@ -119,16 +119,39 @@ describe.each(["remstow-dark", "remstow-light"])("%s clears WCAG AA", (theme) =>
     }
   });
 
-  it("the reserved warning tone is legible on every surface", () => {
-    // --warn is the one chromatic token, and it is the easiest to get wrong:
-    // the dark theme's amber sits on near-black, and reusing it on a pale
-    // canvas would wash out.
+  it("the warning tone is legible on every surface", () => {
+    // --warn is the easiest token to get wrong: the dark theme's red sits on
+    // near-black, and reusing it on a pale canvas would wash out.
     for (const surface of SURFACES) {
       const bg = parseHex(tokens[surface] as string);
       const ratio = contrast(resolveColour(tokens["--warn"] as string, bg), bg);
       expect(
         Number(ratio.toFixed(2)),
         `${theme}: --warn on ${surface} is ${ratio.toFixed(2)}:1, needs 4.5:1`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("the accent ink is legible on every surface", () => {
+    // The sand carries text, edges and rings through --accent-ink. On light
+    // the fill sand is far too pale for text, which is why the ink exists.
+    for (const surface of SURFACES) {
+      const bg = parseHex(tokens[surface] as string);
+      const ratio = contrast(resolveColour(tokens["--accent-ink"] as string, bg), bg);
+      expect(
+        Number(ratio.toFixed(2)),
+        `${theme}: --accent-ink on ${surface} is ${ratio.toFixed(2)}:1, needs 4.5:1`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("text on an accent fill is legible", () => {
+    for (const token of ["--accent", "--accent-hi"]) {
+      const bg = parseHex(tokens[token] as string);
+      const ratio = contrast(parseHex(tokens["--on-accent"] as string), bg);
+      expect(
+        Number(ratio.toFixed(2)),
+        `${theme}: --on-accent on ${token} is ${ratio.toFixed(2)}:1, needs 4.5:1`,
       ).toBeGreaterThanOrEqual(4.5);
     }
   });

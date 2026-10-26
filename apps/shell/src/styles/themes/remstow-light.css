@@ -14,10 +14,8 @@
  * dark, where prominence is gained by moving away from black. Ink is slate, so
  * the greys agree with the text rather than fighting it.
  *
- * Emphasis still comes from weight, size, space and hairlines, never a tint.
- * The single reserved tone is --warn, and its light value is darkened to stay
- * legible on pale surfaces rather than reused from dark, where it sits on
- * near-black. Contrast is enforced by test (tests/unit/styles/theme-contrast),
+ * The sand accent and the --warn red are the two chromatic tones; both are
+ * darkened where they carry text so they stay legible on pale surfaces. Contrast is enforced by test (tests/unit/styles/theme-contrast),
  * not by eye.
  */
 
@@ -34,9 +32,16 @@
 
   --hair: rgba(16, 23, 30, 0.1); /* structural hairlines */
 
-  /* The one reserved colour — warning / over-threshold only. Darker than the
-     dark theme's amber, which would wash out on a pale surface. */
-  --warn: #7a5312;
+  /* The accent: brain-mark sand as a fill, with a deeper sand for text,
+     edges and rings, because pale sand on a pale canvas cannot be read. */
+  --accent: #d6c6b0;
+  --accent-hi: #cbb99e;
+  --accent-ink: #7a6647;
+  --on-accent: #10171e;
+
+  /* Warning / over-threshold only. Darker than the dark theme's red, which
+     would wash out on a pale surface. */
+  --warn: #a4493d;
 
   /* ── Legacy role tokens, aliased onto the palette above ──────── */
 
@@ -59,10 +64,12 @@
   --hairline-2: var(--hair);
   --hairline-3: rgba(16, 23, 30, 0.06);
 
-  /* Accent — achromatic, as in dark: the ink itself. */
-  --color-accent: var(--t1);
-  --color-accent-soft: var(--hair);
-  --color-accent-soft-2: rgba(16, 23, 30, 0.06);
+  /* Accent */
+  --color-accent: var(--accent);
+  --color-accent-soft: rgba(176, 150, 112, 0.16);
+  --color-accent-soft-2: rgba(176, 150, 112, 0.08);
+  --color-accent-line: rgba(122, 102, 71, 0.36);
+  --color-accent-sel: rgba(176, 150, 112, 0.3);
 
   /* Status — achromatic except warning */
   --color-danger: var(--t1);
@@ -70,7 +77,7 @@
   --color-success: var(--t2);
   --color-success-soft: var(--hair);
   --color-warning: var(--warn);
-  --color-warning-soft: rgba(122, 83, 18, 0.12);
+  --color-warning-soft: rgba(164, 73, 61, 0.12);
 
   /* Elevation — shadows in the slate hue rather than neutral black, so a
      raised surface reads as lifted off THIS canvas. */

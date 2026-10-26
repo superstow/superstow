@@ -152,7 +152,7 @@ function FilterChip(props: { label: string; pressed: boolean; onPress: () => voi
       type="button"
       class="font-sans text-caption px-2 py-1 rounded-sm border cursor-pointer focus-ring transition-colors duration-fast ease-remstow"
       classList={{
-        "border-accent text-accent bg-accent-soft": props.pressed,
+        "border-accent-ink text-accent-ink bg-accent-soft": props.pressed,
         "border-hairline-2 text-fg-secondary hover:text-fg hover:border-hairline-1": !props.pressed,
       }}
       aria-pressed={props.pressed}
@@ -179,7 +179,7 @@ function SortChip(props: { label: string; checked: boolean; name: string; onPres
     <label
       class="font-sans text-caption px-2 py-1 rounded-sm border cursor-pointer focus-within:focus-ring transition-colors duration-fast ease-remstow select-none"
       classList={{
-        "border-accent text-accent bg-accent-soft": props.checked,
+        "border-accent-ink text-accent-ink bg-accent-soft": props.checked,
         "border-hairline-2 text-fg-secondary hover:text-fg hover:border-hairline-1": !props.checked,
       }}
     >

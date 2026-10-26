@@ -19,7 +19,7 @@ const inputClass = cva(
       },
       validity: {
         invalid: "border-danger hover:border-danger focus:border-danger",
-        valid: "border-hairline-2 hover:border-hairline-1 focus:border-accent",
+        valid: "border-hairline-2 hover:border-hairline-1 focus:border-accent-ink",
       },
       family: {
         sans: "font-sans text-ui",

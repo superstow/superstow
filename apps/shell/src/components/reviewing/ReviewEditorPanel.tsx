@@ -359,7 +359,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   const badge = () => props.loaded.item.badge;
   const meta = () => (
     <>
-      <span class="uppercase tracking-wider text-accent">{badge()}</span>
+      <span class="uppercase tracking-wider text-accent-ink">{badge()}</span>
       <span>from {props.loaded.item.pairingLabel}</span>
       <span>{relativeTime(props.loaded.item.proposal.created_at)}</span>
     </>
@@ -408,7 +408,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
               type="button"
               aria-pressed={view() === "changes"}
               onClick={() => setView("changes")}
-              class="font-sans text-[12px] px-2.5 py-1 rounded-sm border-none cursor-pointer bg-transparent text-fg-secondary aria-pressed:bg-accent-soft aria-pressed:text-accent"
+              class="font-sans text-[12px] px-2.5 py-1 rounded-sm border-none cursor-pointer bg-transparent text-fg-secondary aria-pressed:bg-accent-soft aria-pressed:text-accent-ink"
             >
               Changes
             </button>
@@ -416,7 +416,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
               type="button"
               aria-pressed={view() === "result"}
               onClick={() => setView("result")}
-              class="font-sans text-[12px] px-2.5 py-1 rounded-sm border-none cursor-pointer bg-transparent text-fg-secondary aria-pressed:bg-accent-soft aria-pressed:text-accent"
+              class="font-sans text-[12px] px-2.5 py-1 rounded-sm border-none cursor-pointer bg-transparent text-fg-secondary aria-pressed:bg-accent-soft aria-pressed:text-accent-ink"
             >
               Result
             </button>

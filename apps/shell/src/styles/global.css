@@ -53,12 +53,12 @@ option {
 }
 
 ::selection {
-  background: var(--color-accent);
-  color: var(--color-bg);
+  background: var(--color-accent-sel);
+  color: inherit;
 }
 
 :focus-visible {
-  outline: 2px solid var(--color-accent);
+  outline: 2px solid var(--accent-ink);
   outline-offset: 2px;
   border-radius: var(--radius-sm);
 }
@@ -75,7 +75,7 @@ a {
 }
 
 a:hover {
-  text-decoration-color: var(--color-accent);
+  text-decoration-color: var(--accent-ink);
 }
 
 /* ── Note editor content (ProseMirror) ───────────────────────────────────────
@@ -160,7 +160,7 @@ a:hover {
   top: 0.08em;
   width: 0.2em;
   height: 0.45em;
-  border: solid var(--color-bg);
+  border: solid var(--on-accent);
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(45deg);
 }
@@ -271,8 +271,8 @@ a:hover {
 }
 /* Wikilinks render link-like; embeds stay raw (not resolved/previewed). */
 .remstow-editor .ProseMirror .mv-wikilink {
-  color: var(--color-accent);
-  border-bottom: 1px solid var(--color-accent-soft);
+  color: var(--accent-ink);
+  border-bottom: 1px solid var(--color-accent-line);
   cursor: default;
 }
 .remstow-editor .ProseMirror .mv-embed {
@@ -310,11 +310,11 @@ a:hover {
   margin-bottom: 0;
 }
 .remstow-editor .ProseMirror .mv-callout--note {
-  border-left-color: var(--color-accent);
+  border-left-color: var(--accent-ink);
   background: var(--color-accent-soft);
 }
 .remstow-editor .ProseMirror .mv-callout--note .mv-callout__h {
-  color: var(--color-accent);
+  color: var(--accent-ink);
 }
 .remstow-editor .ProseMirror .mv-callout--success {
   border-left-color: var(--color-success);

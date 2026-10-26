@@ -26,16 +26,16 @@
   --space-24: 96px;
   --space-32: 128px;
 
-  /* ── Radius — sharp ────────────────────────────────────────────
-     Corners are square everywhere; geometry carries identity where colour
-     cannot. Genuine circles (status dot, avatars) use an explicit
-     border-radius: 50% exception, not a radius scale. The legacy sm/md/lg
-     names are retained but all resolve to 0 so existing rounded-* call
-     sites collapse to square without per-component edits. */
-  --radius: 0;
-  --radius-sm: 0;
-  --radius-md: 0;
-  --radius-lg: 0;
+  /* ── Radius — soft ─────────────────────────────────────────────
+     Small, even corners: soft enough to take the edge off the chrome, small
+     enough that the instrument geometry still reads. sm is for small marks
+     (checkboxes, key caps, chips), md for controls, rows and menus, lg for
+     dialogs and large panels. Genuine circles (avatars) use an explicit
+     border-radius: 50% exception, not this scale. */
+  --radius: 6px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
 
   /* ── Font families ─────────────────────────────────────────── */
   --font-serif: "IBM Plex Serif", Georgia, "Iowan Old Style", serif;

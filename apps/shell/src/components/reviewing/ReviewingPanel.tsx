@@ -659,7 +659,8 @@ export function ReviewingPanel(props: Props) {
                       data-selected={selected[item.proposal.proposal_id] ? "true" : undefined}
                       class="rounded-md focus:outline-none list-none"
                       classList={{
-                        "ring-2 ring-accent ring-offset-2 ring-offset-page list-none": isFocused(),
+                        "ring-2 ring-accent-ink ring-offset-2 ring-offset-page list-none":
+                          isFocused(),
                       }}
                     >
                       <ProposalCard

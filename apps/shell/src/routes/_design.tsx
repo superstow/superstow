@@ -121,7 +121,7 @@ function ThemeSwitcher() {
     <label class="inline-flex flex-col gap-1">
       <span class="eyebrow-label">Theme</span>
       <select
-        class="font-sans text-ui bg-surface-2 text-fg border border-hairline-2 rounded-sm px-2 h-8 cursor-pointer transition-colors duration-fast ease-remstow hover:border-hairline-1 focus:outline-none focus:border-accent"
+        class="font-sans text-ui bg-surface-2 text-fg border border-hairline-2 rounded-sm px-2 h-8 cursor-pointer transition-colors duration-fast ease-remstow hover:border-hairline-1 focus:outline-none focus:border-accent-ink"
         value={current()}
         onChange={handleChange}
       >
@@ -383,7 +383,7 @@ function DesignPage() {
           </div>
           <div class="flex flex-col gap-1.5 w-[280px]">
             <span class="eyebrow-label">Focused</span>
-            <Input value="R2 backup decision" class="!border-accent" readOnly />
+            <Input value="R2 backup decision" class="!border-accent-ink" readOnly />
           </div>
           <div class="flex flex-col gap-1.5 w-[280px]">
             <span class="eyebrow-label">Invalid</span>

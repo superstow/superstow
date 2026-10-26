@@ -3,14 +3,15 @@
  * Family: remstow (the project's native palette)
  * Mode:   dark — the canonical mode for v1.
  *
- * Achromatic instrument palette. Emphasis comes from weight, size, space,
- * and hairlines, never from a tint. The flat tokens below (--base, --skin,
- * --raised, --t1..--t4, --hair, --warn) are the canonical source of truth;
- * the legacy --color-* role tokens are aliased onto them so existing
- * components keep working while the per-surface specs migrate class names.
+ * Graphite with one accent. The greys stay neutral so the writing reads
+ * first; the accent is the sand of the brain mark, used sparingly for the
+ * active row, primary fills, focus, selection and the review count. The flat
+ * tokens below (--base, --skin, --raised, --t1..--t4, --hair, --accent,
+ * --warn) are the canonical source of truth; the --color-* role tokens are
+ * aliased onto them.
  *
- * The single reserved tone is --warn (muted amber), permitted only on
- * warning / over-threshold states. Everything else is achromatic.
+ * --warn is a dusty brick red, kept apart from the sand, and only for
+ * warning / over-threshold states.
  */
 
 :root,
@@ -27,8 +28,15 @@
 
   --hair: rgba(255, 255, 255, 0.07); /* structural hairlines */
 
-  /* The one reserved colour — warning / over-threshold only. */
-  --warn: #c9a96a;
+  /* The accent: brain-mark sand. On dark the same value serves as fill and
+     as ink; light needs a deeper ink, hence the separate role. */
+  --accent: #d6c6b0;
+  --accent-hi: #e4d7c4;
+  --accent-ink: #d6c6b0;
+  --on-accent: #0b0b0c;
+
+  /* Warning / over-threshold only. */
+  --warn: #d3897c;
 
   /* ── Legacy role tokens, aliased onto the palette above ───────
      Components still reference these names; the per-surface redesign
@@ -53,11 +61,12 @@
   --hairline-2: var(--hair);
   --hairline-3: rgba(255, 255, 255, 0.04);
 
-  /* Accent — achromatic. Active states and primary fills are carried by
-     weight and contrast (light-on-dark), not by tint. */
-  --color-accent: var(--t1);
-  --color-accent-soft: var(--hair);
-  --color-accent-soft-2: rgba(255, 255, 255, 0.04);
+  /* Accent */
+  --color-accent: var(--accent);
+  --color-accent-soft: rgba(214, 198, 176, 0.12);
+  --color-accent-soft-2: rgba(214, 198, 176, 0.06);
+  --color-accent-line: rgba(214, 198, 176, 0.28);
+  --color-accent-sel: rgba(214, 198, 176, 0.26);
 
   /* Status — achromatic except warning. A state that is not a warning is
      carried by label and placement, not by colour. */
@@ -66,7 +75,7 @@
   --color-success: var(--t2);
   --color-success-soft: var(--hair);
   --color-warning: var(--warn);
-  --color-warning-soft: rgba(201, 169, 106, 0.12);
+  --color-warning-soft: rgba(211, 137, 124, 0.12);
 
   /* Elevation — drawers read as elevated by skin/base layering plus a soft
      directional shadow (finalised per-edge in the peel-shell spec); these

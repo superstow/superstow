@@ -9,7 +9,7 @@ import { defineConfig, presetIcons, presetWind3 } from "unocss";
  * Naming conventions:
  * - Surfaces: `page` (deepest), `surface`, `surface-raised`, `sidebar`
  * - Text:     `fg`, `fg-secondary`, `fg-tertiary`
- * - Accent:   `accent`, `accent-soft`
+ * - Accent:   `accent` (fills), `accent-ink` (text, edges, rings), `accent-soft`
  * - Status:   `danger`, `danger-soft`, `success`
  * - Hairlines (border only): `hairline-1` / `hairline-2` / `hairline-3`
  *
@@ -69,6 +69,12 @@ export default defineConfig({
       "fg-secondary": "var(--color-text-secondary)",
       "fg-tertiary": "var(--color-text-tertiary)",
       accent: "var(--color-accent)",
+      // The accent as text, edges and rings; `accent` itself is for fills.
+      // Same value on dark; light needs the deeper ink.
+      "accent-ink": "var(--accent-ink)",
+      "accent-hi": "var(--accent-hi)",
+      "accent-line": "var(--color-accent-line)",
+      "on-accent": "var(--on-accent)",
       "accent-soft": "var(--color-accent-soft)",
       "accent-soft-2": "var(--color-accent-soft-2)",
       danger: "var(--color-danger)",
@@ -156,7 +162,7 @@ export default defineConfig({
   shortcuts: {
     /** Reusable focus ring matching :focus-visible from global.css. */
     "focus-ring":
-      "focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2",
+      "focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink focus-visible:outline-offset-2",
     /** Token-aware hover surface for interactive rows/buttons. */
     "hover-surface": "hover:bg-surface transition-colors duration-fast ease-remstow",
     /** Compose: a left-aligned interactive row (sidebar items, list entries). */
@@ -179,7 +185,7 @@ export default defineConfig({
     /** Inset hairline used for the selected pill in `SegmentedControl`. */
     "shadow-seg-on": "shadow-[inset_0_0_0_1px_var(--hairline-2)]",
     /** Showcase chrome — mono · accent · letter-tracked, used for spec headings on `/_design`. */
-    "spec-name": "font-mono text-caption text-accent tracking-wide",
+    "spec-name": "font-mono text-caption text-accent-ink tracking-wide",
     /** Showcase chrome — mono · tertiary · 11px caption for token-row legends. */
     "spec-cap": "font-mono text-[11px] text-fg-tertiary tracking-wider",
     /** Canonical icon sizes — kept centralized to avoid w-3.5/w-4/w-5 drift. */

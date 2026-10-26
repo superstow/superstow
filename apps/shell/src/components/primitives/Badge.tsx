@@ -13,7 +13,7 @@ const badgeClass = cva(
     variants: {
       tone: {
         default: "border-hairline-1 text-fg-secondary bg-transparent",
-        accent: "border-transparent bg-accent-soft text-accent",
+        accent: "border-transparent bg-accent-soft text-accent-ink",
         success: "border-transparent bg-success-soft text-success",
         danger: "border-transparent bg-danger-soft text-danger",
         warning: "border-transparent bg-warning-soft text-warning",

@@ -21,7 +21,11 @@
   --t3: initial; /* tertiary, metadata, placeholders */
   --t4: initial; /* faint labels, eyebrows, disabled */
   --hair: initial; /* structural hairlines */
-  --warn: initial; /* the one reserved tone — warning / over-threshold only */
+  --warn: initial; /* warning / over-threshold only */
+  --accent: initial; /* the brand sand: active states, primary fills, focus */
+  --accent-hi: initial; /* the accent fill on hover */
+  --accent-ink: initial; /* the accent as text, edges and rings */
+  --on-accent: initial; /* text on an accent fill */
 
   /* ── Surfaces (alias --base/--skin/--raised) ───────────────── */
   --color-bg: initial;
@@ -46,6 +50,10 @@
   --color-accent: initial;
   --color-accent-soft: initial;
   --color-accent-soft-2: initial;
+  /* The accent as a hairline (block edges, focused fields). */
+  --color-accent-line: initial;
+  /* Text selection. */
+  --color-accent-sel: initial;
 
   /* ── Status ────────────────────────────────────────────────── */
   --color-danger: initial;

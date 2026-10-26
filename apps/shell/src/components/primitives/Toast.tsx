@@ -32,7 +32,7 @@ const TONE_ICON: Record<NonNullable<ToastItem["tone"]>, string> = {
 };
 
 const TONE_ICON_COLOR: Record<NonNullable<ToastItem["tone"]>, string> = {
-  info: "text-accent",
+  info: "text-accent-ink",
   success: "text-success",
   warning: "text-warning",
   danger: "text-danger",
@@ -135,7 +135,7 @@ function ToastView(props: ViewProps) {
         {(action) => (
           <button
             type="button"
-            class="font-sans text-caption text-accent hover:underline cursor-pointer focus-ring rounded-sm px-1"
+            class="font-sans text-caption text-accent-ink hover:underline cursor-pointer focus-ring rounded-sm px-1"
             onClick={onActClick}
           >
             {action().label}
