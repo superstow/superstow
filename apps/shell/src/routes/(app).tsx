@@ -42,7 +42,10 @@ export default function AppLayout(props: RouteSectionProps) {
   // The web always has a passphrase behind it, so it always offers the control.
   const canLock = USE_DESKTOP ? vaultHasPassphrase : () => true;
   return (
-    <WorkspaceShell sidebar={<Sidebar onLockVault={canLock() ? lockVault : undefined} />}>
+    <WorkspaceShell
+      sidebar={<Sidebar onLockVault={canLock() ? lockVault : undefined} />}
+      onLockVault={canLock() ? lockVault : undefined}
+    >
       <LockWatcher />
       <Suspense>{props.children}</Suspense>
     </WorkspaceShell>

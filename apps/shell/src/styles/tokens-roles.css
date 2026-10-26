@@ -84,4 +84,5 @@
   --frame: initial; /* the one surface behind the top bar, explorer, page and frontmatter */
   --frame-line: initial; /* the lines between them */
   --drawer-shadow: initial; /* a drawer over the page on a narrow screen */
+  --palette-scrim: initial; /* the dim behind the command palette */
 }

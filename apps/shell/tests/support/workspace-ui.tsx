@@ -6,7 +6,11 @@
 
 import { render } from "@solidjs/testing-library";
 import { createSignal, type JSX } from "solid-js";
-import { type WorkspaceUi, WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
+import {
+  type ExplorerActions,
+  type WorkspaceUi,
+  WorkspaceUiProvider,
+} from "@/components/chrome/workspace-ui";
 
 export function createWorkspaceUi(): WorkspaceUi {
   const [collapsed, setCollapsed] = createSignal(true);
@@ -14,6 +18,7 @@ export function createWorkspaceUi(): WorkspaceUi {
   const [hasFrontmatter, setHasFrontmatter] = createSignal(false);
   const [rightDrawerMount] = createSignal<HTMLElement>();
   const [statusMount] = createSignal<HTMLElement>();
+  const [explorerActions, setExplorerActions] = createSignal<ExplorerActions | null>(null);
   const toggleSidebar = () => setCollapsed((c) => !c);
   const toggleInfo = () => setInfoOpen((o) => !o);
   return {
@@ -26,6 +31,9 @@ export function createWorkspaceUi(): WorkspaceUi {
     setHasFrontmatter,
     rightDrawerMount,
     statusMount,
+    openPalette: () => {},
+    explorerActions,
+    setExplorerActions,
   };
 }
 

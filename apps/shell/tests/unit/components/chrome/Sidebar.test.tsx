@@ -11,6 +11,7 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
+import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { takeNewNote } from "@/lib/notes/new-note";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
@@ -20,6 +21,7 @@ import { applyBookmarks, applyExpandedFolders } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { install, store } from "../../../support/fake-engine";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
+import { createWorkspaceUi } from "../../../support/workspace-ui";
 
 // These panels carry desktop-only actions (revealing a file on disk, agent
 // surfaces) that the web build folds away. The suite drives them over
@@ -637,8 +639,14 @@ describe("Sidebar", () => {
     );
   });
 
-  it("scopes the sidebar search to a folder, and says so", async () => {
-    renderAt("/welcome", () => <Sidebar />);
+  it("searches one folder by opening the palette narrowed to it", async () => {
+    const ui = createWorkspaceUi();
+    const opened: Array<string | null | undefined> = [];
+    renderAt("/welcome", () => (
+      <WorkspaceUiProvider value={{ ...ui, openPalette: (scope) => opened.push(scope) }}>
+        <Sidebar />
+      </WorkspaceUiProvider>
+    ));
     await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
       timeout: 3000,
     });
@@ -647,8 +655,24 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
     fireEvent.click(screen.getByRole("menuitem", { name: "Search in folder" }));
 
-    // A scope you cannot see is a scope that makes search look broken.
-    await waitFor(() => expect(screen.getByTestId("search-scope")).toHaveTextContent("captures"));
+    expect(opened).toEqual(["captures"]);
+  });
+
+  it("lets the palette open the move dialog for a note", async () => {
+    const ui = createWorkspaceUi();
+    renderAt("/welcome", () => (
+      <WorkspaceUiProvider value={ui}>
+        <Sidebar />
+      </WorkspaceUiProvider>
+    ));
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    const actions = ui.explorerActions();
+    if (!actions) throw new Error("explorer did not register its actions");
+
+    actions.moveNote("note-002");
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
   });
 });
 

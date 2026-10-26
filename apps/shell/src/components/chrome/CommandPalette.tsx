@@ -1,0 +1,429 @@
+import { useLocation, useNavigate } from "@solidjs/router";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  type JSX,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
+import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
+import type { NoteMetadata } from "@/lib/api/types";
+import { displayCombo } from "@/lib/keyboard/registry";
+import { createEmptyNote } from "@/lib/notes/create-note";
+import { noteDisplayName } from "@/lib/notes/display-name";
+import { isUnderPath } from "@/lib/notes/paths";
+import { createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
+import { applyTheme, getOpenTabs } from "@/lib/theme";
+import { transport } from "@/lib/transport";
+
+/** Something the palette can do. */
+type Command = {
+  readonly id: string;
+  readonly label: string;
+  readonly icon: string;
+  /** Where it applies, shown as a chip, e.g. "in projects". */
+  readonly chip?: string;
+  /** Its keyboard shortcut, in the registry's combo format. */
+  readonly keys?: string;
+  readonly run: () => void;
+};
+
+/** One row in the list: a command or a note. */
+type Option =
+  | { readonly kind: "command"; readonly command: Command }
+  | { readonly kind: "note"; readonly note: NoteMetadata };
+
+const NOTE_ROUTE = /^\/notes\/([^/?#]+)/;
+const MAX_NOTES = 20;
+
+/** The folder a path sits in, or null at the top level. */
+function folderOf(path: string | null): string | null {
+  if (!path) return null;
+  const i = path.lastIndexOf("/");
+  return i > 0 ? path.slice(0, i) : null;
+}
+
+/** Commands whose label starts with the query, then any that contain it. */
+function filterCommands(commands: ReadonlyArray<Command>, query: string): ReadonlyArray<Command> {
+  const q = query.trim().toLowerCase();
+  if (!q) return commands;
+  const starts = commands.filter((c) => c.label.toLowerCase().startsWith(q));
+  const contains = commands.filter((c) => !starts.includes(c) && c.label.toLowerCase().includes(q));
+  return [...starts, ...contains];
+}
+
+/**
+ * One box for going to a note and for doing something. Mod+K or the top
+ * bar's box opens it over the page: typing filters the commands and searches
+ * the notes (the same search the explorer had) in one list. Up and Down move,
+ * Enter opens the note or runs the command, Escape closes it and puts focus
+ * back where it was. Each command shows its shortcut, so the palette teaches
+ * them.
+ *
+ * A dialog holding a combobox and its listbox: focus stays in the field and
+ * the field points at the highlighted option, so a screen reader announces it.
+ */
+export function CommandPalette(props: {
+  /** Search only this folder; shown as a removable chip. */
+  scope: string | null;
+  onClose: () => void;
+  /** Absent where the vault cannot be locked. */
+  onLockVault?: () => void;
+}) {
+  const ui = useWorkspaceUi();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const store = createNotesStore();
+  onMount(() => enableNotesOnClient());
+
+  const [query, setQuery] = createSignal("");
+  const [scope, setScope] = createSignal(props.scope);
+  const [found, setFound] = createSignal<ReadonlyArray<NoteMetadata>>([]);
+  const [active, setActive] = createSignal(0);
+  let input: HTMLInputElement | undefined;
+
+  const byId = createMemo(() => new Map(store.allNotes().map((n) => [n.note_id, n])));
+  const currentNote = createMemo(() => {
+    const id = NOTE_ROUTE.exec(location.pathname)?.[1];
+    return id ? (byId().get(id) ?? null) : null;
+  });
+  const here = () => folderOf(currentNote()?.path ?? null);
+  const chipFor = (folder: string | null) => (folder ? `in ${folder}` : undefined);
+
+  function close() {
+    props.onClose();
+  }
+  /** Close first, so focus is back on the page before the command moves it. */
+  function runAndClose(run: () => void) {
+    close();
+    run();
+  }
+
+  const commands = createMemo<ReadonlyArray<Command>>(() => {
+    const note = currentNote();
+    const folder = here();
+    const explorer = ui?.explorerActions() ?? null;
+    const explorerOpen = !(ui?.collapsed() ?? true);
+    const dark = document.documentElement.dataset.theme !== "remstow-light";
+    const list: Command[] = [
+      {
+        id: "new-note",
+        label: "New note",
+        icon: "i-iconoir-page-plus",
+        chip: chipFor(folder),
+        keys: "Mod+n",
+        run: () => void createEmptyNote(folder).then((id) => navigate(`/notes/${id}`)),
+      },
+    ];
+    if (explorer) {
+      list.push({
+        id: "new-folder",
+        label: "New folder",
+        icon: "i-iconoir-folder-plus",
+        chip: chipFor(folder),
+        run: () => {
+          if (!explorerOpen) ui?.toggleSidebar();
+          explorer.newFolder(folder);
+        },
+      });
+      if (note) {
+        list.push({
+          id: "move-note",
+          label: "Move this note to…",
+          icon: "i-iconoir-folder-settings",
+          run: () => explorer.moveNote(note.note_id),
+        });
+      }
+    }
+    list.push(
+      {
+        id: "review",
+        label: "Go to review",
+        icon: "i-iconoir-check-circle",
+        run: () => navigate("/reviewing"),
+      },
+      {
+        id: "explorer",
+        label: explorerOpen ? "Hide explorer" : "Show explorer",
+        icon: "i-iconoir-layout-left",
+        keys: "Mod+\\",
+        run: () => ui?.toggleSidebar(),
+      },
+    );
+    if (ui?.hasFrontmatter()) {
+      list.push({
+        id: "frontmatter",
+        label: ui.infoOpen() ? "Hide frontmatter" : "Show frontmatter",
+        icon: "i-iconoir-layout-right",
+        keys: "Mod+Shift+\\",
+        run: () => ui.toggleInfo(),
+      });
+    }
+    list.push(
+      {
+        id: "import",
+        label: "Import or export notes",
+        icon: "i-iconoir-import",
+        run: () => navigate("/settings#notes"),
+      },
+      {
+        id: "theme",
+        label: dark ? "Use the light theme" : "Use the dark theme",
+        icon: dark ? "i-iconoir-sun-light" : "i-iconoir-half-moon",
+        run: () => applyTheme(dark ? "remstow-light" : "remstow-dark"),
+      },
+      {
+        id: "settings",
+        label: "Settings",
+        icon: "i-iconoir-settings",
+        run: () => navigate("/settings"),
+      },
+    );
+    if (explorer) {
+      list.push({
+        id: "trash",
+        label: "Open the trash",
+        icon: "i-iconoir-trash",
+        run: () => {
+          if (!explorerOpen) ui?.toggleSidebar();
+          explorer.showTrash();
+        },
+      });
+    }
+    const lock = props.onLockVault;
+    if (lock) {
+      list.push({ id: "lock", label: "Lock vault", icon: "i-iconoir-lock", run: lock });
+    }
+    return list;
+  });
+
+  // Notes: with nothing typed, the open tabs; otherwise the explorer's search.
+  createEffect(
+    on([query, scope], ([q, s]) => {
+      if (!q.trim()) {
+        const tabs = getOpenTabs()
+          .map((id) => byId().get(id))
+          .filter((n): n is NoteMetadata => n !== undefined && n.deleted_at === null);
+        setFound(s === null ? tabs : tabs.filter((n) => isUnderPath(n.path, s)));
+        return;
+      }
+      let current = true;
+      const timer = setTimeout(() => {
+        transport.notes
+          .search(q)
+          .then((rows) => {
+            if (!current) return;
+            const live = rows.filter((n) => n.deleted_at === null);
+            setFound(s === null ? live : live.filter((n) => isUnderPath(n.path, s)));
+          })
+          .catch(() => {
+            if (current) setFound([]);
+          });
+      }, 150);
+      onCleanup(() => {
+        current = false;
+        clearTimeout(timer);
+      });
+    }),
+  );
+
+  // A scoped search is for notes only.
+  const shownCommands = createMemo(() =>
+    scope() === null ? filterCommands(commands(), query()) : [],
+  );
+  const options = createMemo<ReadonlyArray<Option>>(() => [
+    ...shownCommands().map((command) => ({ kind: "command" as const, command })),
+    ...found()
+      .slice(0, MAX_NOTES)
+      .map((note) => ({ kind: "note" as const, note })),
+  ]);
+  createEffect(on([query, scope], () => setActive(0)));
+
+  function choose(option: Option | undefined) {
+    if (!option) return;
+    if (option.kind === "command") runAndClose(option.command.run);
+    else runAndClose(() => navigate(`/notes/${option.note.note_id}`));
+  }
+
+  function onKeyDown(e: KeyboardEvent) {
+    const n = options().length;
+    switch (e.key) {
+      case "ArrowDown":
+        e.preventDefault();
+        if (n) setActive((active() + 1) % n);
+        break;
+      case "ArrowUp":
+        e.preventDefault();
+        if (n) setActive((active() - 1 + n) % n);
+        break;
+      case "Enter":
+        e.preventDefault();
+        choose(options()[active()]);
+        break;
+      case "Escape":
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+        break;
+      case "Tab":
+        // The field is the only stop in the dialog.
+        e.preventDefault();
+        break;
+      case "Backspace":
+        if (!query() && scope() !== null) setScope(null);
+        break;
+    }
+  }
+
+  // Keep the highlighted option in view as it moves.
+  createEffect(() => {
+    document.getElementById(`palette-option-${active()}`)?.scrollIntoView?.({ block: "nearest" });
+  });
+
+  onMount(() => input?.focus());
+
+  const optionId = (i: number) => `palette-option-${i}`;
+  const indexOf = (option: Option) => options().indexOf(option);
+
+  const Row = (p: { option: Option; children: JSX.Element }) => {
+    const i = () => indexOf(p.option);
+    return (
+      // The field keeps focus and points at the option (aria-activedescendant);
+      // the mouse can still pick one.
+      // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard selection goes through the field.
+      <div
+        id={optionId(i())}
+        role="option"
+        tabIndex={-1}
+        aria-selected={i() === active()}
+        class="palette-option"
+        onMouseMove={() => setActive(i())}
+        onClick={() => choose(p.option)}
+      >
+        {p.children}
+      </div>
+    );
+  };
+
+  return (
+    <div class="palette-layer">
+      <button
+        type="button"
+        class="palette-scrim"
+        tabIndex={-1}
+        aria-hidden="true"
+        onClick={close}
+      />
+      <div
+        class="palette"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command palette"
+        data-testid="command-palette"
+      >
+        <div class="palette__field">
+          <span class="palette__prompt" aria-hidden="true">
+            ›
+          </span>
+          <Show when={scope()}>
+            {(s) => (
+              <span class="topbar-chip">
+                in {s()}
+                <button
+                  type="button"
+                  class="palette__chip-x"
+                  tabIndex={-1}
+                  aria-label="Search the whole vault"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setScope(null)}
+                >
+                  <span class="i-iconoir-xmark icon-xs" aria-hidden="true" />
+                </button>
+              </span>
+            )}
+          </Show>
+          <input
+            ref={input}
+            type="text"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="palette-list"
+            aria-autocomplete="list"
+            aria-activedescendant={options().length ? optionId(active()) : undefined}
+            aria-label={scope() ? `Search notes in ${scope()}` : "Search notes or run a command"}
+            placeholder={scope() ? "Search notes in this folder" : "Type a note name or an action"}
+            spellcheck={false}
+            autocomplete="off"
+            value={query()}
+            onInput={(e) => setQuery(e.currentTarget.value)}
+            onKeyDown={onKeyDown}
+          />
+          <kbd class="palette__esc">Esc</kbd>
+        </div>
+
+        <div id="palette-list" role="listbox" aria-label="Results" class="palette__list">
+          <Show when={shownCommands().length > 0}>
+            {/* biome-ignore lint/a11y/useSemanticElements: a group of options inside a listbox, as the ARIA listbox pattern has it; a fieldset is for form controls. */}
+            <div role="group" aria-labelledby="palette-commands">
+              <div id="palette-commands" class="palette__group" role="presentation">
+                Commands
+              </div>
+              <For each={options().filter((o) => o.kind === "command")}>
+                {(option) => {
+                  const c = (option as Extract<Option, { kind: "command" }>).command;
+                  return (
+                    <Row option={option}>
+                      <span class={`${c.icon} icon-md`} aria-hidden="true" />
+                      <span class="truncate">{c.label}</span>
+                      <Show when={c.chip}>
+                        <span class="topbar-chip palette__chip">{c.chip}</span>
+                      </Show>
+                      <Show when={c.keys}>
+                        {(k) => <kbd class="palette__kbd">{displayCombo(k())}</kbd>}
+                      </Show>
+                    </Row>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+          <Show when={found().length > 0}>
+            {/* biome-ignore lint/a11y/useSemanticElements: a group of options inside a listbox, as the ARIA listbox pattern has it; a fieldset is for form controls. */}
+            <div role="group" aria-labelledby="palette-notes">
+              <div id="palette-notes" class="palette__group" role="presentation">
+                {query().trim() ? "Notes" : "Open notes"}
+              </div>
+              <For each={options().filter((o) => o.kind === "note")}>
+                {(option) => {
+                  const n = (option as Extract<Option, { kind: "note" }>).note;
+                  return (
+                    <Row option={option}>
+                      <span class="i-iconoir-page icon-md" aria-hidden="true" />
+                      <span class="truncate">{noteDisplayName(n)}</span>
+                      <Show when={folderOf(n.path)}>
+                        {(f) => <span class="palette__where">{f()}/</span>}
+                      </Show>
+                    </Row>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+          <Show when={options().length === 0}>
+            <p class="palette__empty">{query().trim() ? "Nothing matches." : "No open notes."}</p>
+          </Show>
+        </div>
+
+        <div class="palette__foot" aria-hidden="true">
+          <span>Up, Down to move</span>
+          <span>Enter to run</span>
+          <span class="ml-auto">Type a note name or an action</span>
+        </div>
+      </div>
+    </div>
+  );
+}

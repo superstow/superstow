@@ -8,6 +8,16 @@ import { type Accessor, createContext, type ParentProps, useContext } from "soli
  * save status into `statusMount`, and register `hasFrontmatter`) all share
  * the same signals. The provider lives in `WorkspaceShell`.
  */
+/** What the explorer can do on another surface's behalf (the palette). */
+export type ExplorerActions = {
+  /** Start an inline new folder in `parent`, or at the top level. */
+  newFolder: (parent: string | null) => void;
+  /** Open the "Move to" dialog for a note. */
+  moveNote: (noteId: string) => void;
+  /** Show the trash in the explorer. */
+  showTrash: () => void;
+};
+
 export type WorkspaceUi = {
   /** Explorer column hidden (true) or shown (false). */
   collapsed: Accessor<boolean>;
@@ -23,6 +33,11 @@ export type WorkspaceUi = {
   /** Whether the current surface has registered frontmatter (shows its toggle). */
   hasFrontmatter: Accessor<boolean>;
   setHasFrontmatter: (has: boolean) => void;
+  /** Open the command palette, optionally searching only one folder. */
+  openPalette: (scope?: string | null) => void;
+  /** Registered by the explorer while it is mounted. */
+  explorerActions: Accessor<ExplorerActions | null>;
+  setExplorerActions: (actions: ExplorerActions | null) => void;
 };
 
 const WorkspaceUiContext = createContext<WorkspaceUi>();

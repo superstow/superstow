@@ -94,6 +94,7 @@
   --frame: var(--skin);
   --frame-line: rgba(26, 26, 28, 0.06);
   --drawer-shadow: rgba(26, 26, 28, 0.14);
+  --palette-scrim: rgba(26, 26, 28, 0.14);
 
   /*
      Tell the platform which mode it is drawing in. A `<select>` can be styled

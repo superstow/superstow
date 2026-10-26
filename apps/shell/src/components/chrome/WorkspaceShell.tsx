@@ -1,17 +1,9 @@
 import { Navigate, useLocation } from "@solidjs/router";
-import {
-  children,
-  createEffect,
-  createSignal,
-  type JSX,
-  on,
-  onCleanup,
-  onMount,
-  Show,
-} from "solid-js";
+import { createEffect, createSignal, type JSX, on, onCleanup, onMount, Show } from "solid-js";
 import { isServer } from "solid-js/web";
+import { CommandPalette } from "@/components/chrome/CommandPalette";
 import { TopBar } from "@/components/chrome/TopBar";
-import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
+import { type ExplorerActions, WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { unlockUrlReturningTo } from "@/lib/auth/return-to";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
@@ -23,6 +15,8 @@ const NARROW_QUERY = "(max-width: 767px)";
 type Props = {
   /** Note-explorer slot. Kept mounted in the left column, never unmounted. */
   sidebar?: JSX.Element;
+  /** Locks the vault from the command palette; absent where it cannot lock. */
+  onLockVault?: () => void;
   children?: JSX.Element;
 };
 
@@ -63,6 +57,22 @@ export function WorkspaceShell(props: Props) {
   const [hasFrontmatter, setHasFrontmatter] = createSignal(false);
   const [rightDrawerMount, setRightDrawerMount] = createSignal<HTMLElement>();
   const [statusMount, setStatusMount] = createSignal<HTMLElement>();
+  const [explorerActions, setExplorerActions] = createSignal<ExplorerActions | null>(null);
+  // The command palette: closed, or open on the whole vault (null) or a folder.
+  const [palette, setPalette] = createSignal<{ scope: string | null } | null>(null);
+  let paletteReturn: HTMLElement | null = null;
+  const openPalette = (scope: string | null = null) => {
+    if (!palette()) {
+      paletteReturn = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+    setPalette({ scope });
+  };
+  const closePalette = () => {
+    setPalette(null);
+    // Back to where the user was, if it is still there.
+    if (paletteReturn?.isConnected) paletteReturn.focus();
+    paletteReturn = null;
+  };
   // Gates the columns' slide: off for the initial prefs-restore (so it
   // doesn't animate on load), on for subsequent user toggles.
   const [motionReady, setMotionReady] = createSignal(false);
@@ -178,6 +188,16 @@ export function WorkspaceShell(props: Props) {
         closeDrawers();
         return;
       }
+      // Mod+K opens the palette from anywhere, the editor included, and
+      // closes it again.
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+        const t = e.target;
+        if (t instanceof HTMLElement && t.closest('[aria-modal="true"]') && !palette()) return;
+        e.preventDefault();
+        if (palette()) closePalette();
+        else openPalette();
+        return;
+      }
       if (!(e.metaKey || e.ctrlKey) || e.key !== "\\") return;
       const t = e.target;
       if (t instanceof HTMLElement && t.closest('[aria-modal="true"]')) return;
@@ -202,12 +222,10 @@ export function WorkspaceShell(props: Props) {
     statusMount,
     hasFrontmatter,
     setHasFrontmatter,
+    openPalette,
+    explorerActions,
+    setExplorerActions,
   };
-
-  // Instantiate the explorer slot *inside* the provider (via `children()`,
-  // which resolves it once) so its `useWorkspaceUi()` resolves against this
-  // provider. Reading `props.sidebar` in the body would run it too early.
-  const resolvedSidebar = children(() => props.sidebar);
 
   return (
     <WorkspaceUiProvider value={ui}>
@@ -237,7 +255,10 @@ export function WorkspaceShell(props: Props) {
             inert={collapsed() || undefined}
             aria-hidden={collapsed() || undefined}
           >
-            {resolvedSidebar()}
+            {/* Read here, inside the provider, so the explorer sees this
+                shell's state. Resolving it earlier in the body (as children()
+                does) ran it outside the provider, with no state at all. */}
+            {props.sidebar}
           </div>
 
           {/* The page. Simple pages scroll within it; the note surfaces are
@@ -262,6 +283,16 @@ export function WorkspaceShell(props: Props) {
           {/* Narrow screens: a tap outside an open drawer closes it. Hidden
               from assistive tech; the drawer's own toggle is the accessible
               way. */}
+          <Show when={palette()} keyed>
+            {(p) => (
+              <CommandPalette
+                scope={p.scope}
+                onClose={closePalette}
+                onLockVault={props.onLockVault}
+              />
+            )}
+          </Show>
+
           <Show when={overlayOpen()}>
             <button
               type="button"

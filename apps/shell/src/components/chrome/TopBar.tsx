@@ -3,6 +3,7 @@ import { createSignal, Show } from "solid-js";
 import { NoteTabs } from "@/components/chrome/NoteTabs";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
+import { displayCombo } from "@/lib/keyboard/registry";
 import { createEmptyNote } from "@/lib/notes/create-note";
 import { usePendingCount } from "@/lib/proposals/pending-count";
 import { WORKSPACE_HOME } from "@/lib/routes";
@@ -11,8 +12,8 @@ import { WORKSPACE_HOME } from "@/lib/routes";
  * The bar across the top of the workspace, above the explorer and the page.
  * Left to right: the wordmark and the explorer toggle (in a slot as wide as
  * the explorer while it is open), the open-note tabs and a new-note button,
- * then the review count, the note's save status (portalled in by the editor)
- * and the frontmatter toggle.
+ * then the command palette's box, the review count, the note's save status
+ * (portalled in by the editor) and the frontmatter toggle.
  */
 export function TopBar(props: {
   /** Receives the node the editor portals its save status into. */
@@ -74,6 +75,18 @@ export function TopBar(props: {
       </div>
 
       <div class="app-topbar__end">
+        <button
+          type="button"
+          class="topbar-cmdk focus-ring"
+          onClick={() => ui?.openPalette()}
+          aria-label="Search or run a command"
+          aria-haspopup="dialog"
+          data-testid="palette-open"
+        >
+          <span class="i-iconoir-search icon-sm" aria-hidden="true" />
+          <span class="topbar-cmdk__label">Search or run a command</span>
+          <kbd>{displayCombo("Mod+k")}</kbd>
+        </button>
         <Show when={pending() > 0}>
           <A href="/reviewing" class="topbar-chip topbar-chip--accent focus-ring">
             <span aria-hidden="true" class="topbar-chip__dot" />

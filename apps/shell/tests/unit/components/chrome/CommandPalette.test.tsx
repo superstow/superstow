@@ -1,0 +1,131 @@
+/**
+ * The command palette: Mod+K or the top bar's box opens it; typing filters
+ * commands and searches notes in one list; the keyboard does everything; a
+ * folder search narrows to that folder.
+ */
+
+import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Sidebar } from "@/components/chrome/Sidebar";
+import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
+import { _resetNotesStoreForTests } from "@/lib/notes/store";
+import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
+import { sessionStore } from "@/lib/session";
+import { applyExpandedFolders } from "@/lib/theme";
+import { install } from "../../../support/fake-engine";
+import { lockForTest, unlockForTest } from "../../../support/unlock";
+
+beforeEach(async () => {
+  sessionStore.signOut();
+  install();
+  _resetNotesStoreForTests();
+  _resetPendingCountForTests();
+  await unlockForTest();
+});
+
+afterEach(() => {
+  sessionStore.signOut();
+  lockForTest();
+});
+
+function renderShell(path = "/welcome", withExplorer = false) {
+  const history = createMemoryHistory();
+  history.set({ value: path });
+  render(() => (
+    <MemoryRouter history={history}>
+      <Route
+        path="*"
+        component={() => (
+          <WorkspaceShell sidebar={withExplorer ? <Sidebar /> : undefined}>
+            <button type="button">PAGE BUTTON</button>
+          </WorkspaceShell>
+        )}
+      />
+    </MemoryRouter>
+  ));
+  return history;
+}
+
+const field = () => screen.getByRole("combobox");
+const openWithKeys = () => fireEvent.keyDown(document, { key: "k", ctrlKey: true });
+
+describe("CommandPalette", () => {
+  it("opens on Mod+K, closes on Escape and puts focus back", async () => {
+    renderShell();
+    const page = screen.getByRole("button", { name: "PAGE BUTTON" });
+    page.focus();
+    openWithKeys();
+    expect(screen.getByRole("dialog", { name: "Command palette" })).toBeInTheDocument();
+    await waitFor(() => expect(document.activeElement).toBe(field()));
+
+    fireEvent.keyDown(field(), { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
+    expect(document.activeElement).toBe(page);
+  });
+
+  it("opens from the top bar's box too", () => {
+    renderShell();
+    fireEvent.click(screen.getByRole("button", { name: "Search or run a command" }));
+    expect(screen.getByRole("dialog", { name: "Command palette" })).toBeInTheDocument();
+  });
+
+  it("filters the commands as you type and runs one with Enter", async () => {
+    const history = renderShell();
+    openWithKeys();
+    fireEvent.input(field(), { target: { value: "review" } });
+    expect(screen.getByRole("option", { name: /Go to review/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.queryByRole("option", { name: /Settings/ })).toBeNull();
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await waitFor(() => expect(history.get()).toBe("/reviewing"));
+    expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
+  });
+
+  it("points the field at the highlighted option as it moves", () => {
+    renderShell();
+    openWithKeys();
+    const first = field().getAttribute("aria-activedescendant");
+    fireEvent.keyDown(field(), { key: "ArrowDown" });
+    const second = field().getAttribute("aria-activedescendant");
+    expect(second).not.toBe(first);
+    expect(document.getElementById(second ?? "")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("finds notes and opens the one chosen", async () => {
+    const history = renderShell();
+    openWithKeys();
+    fireEvent.input(field(), { target: { value: "mock" } });
+    const note = await screen.findByRole("option", { name: /mock-layer/ }, { timeout: 3000 });
+    fireEvent.click(note);
+    await waitFor(() => expect(history.get()).toBe("/notes/note-002"));
+  });
+
+  it("keeps Tab in the field: it is the dialog's only stop", () => {
+    renderShell();
+    openWithKeys();
+    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    field().dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(true);
+  });
+
+  it("searches one folder from the explorer, and widens again with Backspace", async () => {
+    applyExpandedFolders(new Set(["captures", "decisions", "projects"]));
+    renderShell("/welcome", true);
+    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    fireEvent.contextMenu(screen.getByText("captures"), { clientX: 50, clientY: 50 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Search in folder" }));
+
+    expect(field()).toHaveAccessibleName("Search notes in captures");
+    // Narrowed to notes: no commands while scoped.
+    expect(screen.queryByRole("option", { name: /Settings/ })).toBeNull();
+
+    fireEvent.keyDown(field(), { key: "Backspace" });
+    expect(field()).toHaveAccessibleName("Search notes or run a command");
+    expect(screen.getByRole("option", { name: /Settings/ })).toBeInTheDocument();
+  });
+});

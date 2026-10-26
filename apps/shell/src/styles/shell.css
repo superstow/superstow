@@ -131,6 +131,38 @@
   cursor: default;
 }
 
+/* The command palette's box: looks like a search field, opens the palette. */
+.topbar-cmdk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 260px;
+  height: 28px;
+  padding: 0 6px 0 10px;
+  border: 1px solid var(--ink-08);
+  border-radius: var(--radius-md);
+  background: var(--ink-04);
+  color: var(--color-text-tertiary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    border-color var(--motion-fast) linear,
+    color var(--motion-fast) linear;
+}
+.topbar-cmdk:hover {
+  border-color: var(--ink-20);
+  color: var(--color-text-secondary);
+}
+.topbar-cmdk kbd {
+  margin-left: auto;
+  padding: 2px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--ink-06);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
 /* A mono label chip, e.g. "2 to review". */
 .topbar-chip {
   display: inline-flex;
@@ -317,6 +349,17 @@
   .note-tabs {
     display: none;
   }
+  .topbar-cmdk {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+    border-color: transparent;
+    background: none;
+  }
+  .topbar-cmdk__label,
+  .topbar-cmdk kbd {
+    display: none;
+  }
   .app-explorer,
   .app-frontmatter {
     position: absolute;
@@ -364,6 +407,146 @@
 /* The open note's icon takes the accent. */
 .tree-row[data-active] .tree-row__icon {
   color: var(--accent-ink);
+}
+
+/* ── Command palette ─────────────────────────────────────────────────────── */
+
+.palette-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+}
+.palette-scrim {
+  position: absolute;
+  inset: 0;
+  border: none;
+  padding: 0;
+  background: var(--palette-scrim);
+}
+.palette {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  width: min(560px, calc(100% - 24px));
+  transform: translateX(-50%);
+  overflow: hidden;
+  border: 1px solid var(--hairline-2);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-modal);
+  animation: palette-in var(--motion-slow) var(--motion-easing);
+}
+@keyframes palette-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -6px);
+  }
+}
+.palette__field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 46px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--hairline-2);
+}
+.palette__prompt {
+  color: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+.palette__field input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--color-text);
+  caret-color: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+.palette__field input::placeholder {
+  color: var(--color-text-tertiary);
+}
+.palette__esc,
+.palette__kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-text-tertiary);
+}
+.palette__kbd {
+  margin-left: auto;
+}
+.palette__chip-x {
+  display: inline-flex;
+  margin-right: -4px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.palette__list {
+  max-height: min(420px, 60vh);
+  overflow-y: auto;
+  padding: 6px 0 8px;
+}
+.palette__group {
+  padding: 8px 16px 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--color-text-tertiary);
+}
+.palette-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 6px;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.palette-option[aria-selected="true"] {
+  background: var(--color-accent-soft);
+  color: var(--color-text);
+}
+.palette-option[aria-selected="true"] > [class^="i-iconoir"] {
+  color: var(--accent-ink);
+}
+.palette__chip {
+  height: 18px;
+  text-transform: none;
+}
+.palette__where {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-text-tertiary);
+}
+.palette__empty {
+  margin: 0;
+  padding: 12px 16px;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  color: var(--color-text-tertiary);
+}
+.palette__foot {
+  display: flex;
+  gap: 16px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--hairline-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-tertiary);
 }
 
 /* Touch: the explorer's compact rows are too small to tap reliably. */

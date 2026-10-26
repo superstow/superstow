@@ -12,12 +12,12 @@ import {
 } from "solid-js";
 import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
 import { SidebarEmptyState } from "@/components/chrome/SidebarEmptyState";
+import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { AccessMark } from "@/components/primitives/AccessMark";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { FolderGroup } from "@/components/primitives/FolderGroup";
 import { NoteRow } from "@/components/primitives/NoteRow";
 import { RowBadges } from "@/components/primitives/RowBadges";
-import { SearchInput } from "@/components/primitives/SearchInput";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
 import type { Access, NoteMetadata, RuleKind } from "@/lib/api/types";
 import { useStorageReadout } from "@/lib/billing/use-storage-readout";
@@ -145,41 +145,11 @@ export function Sidebar(props: Props) {
   const navigate = useNavigate();
   const storage = useStorageReadout();
 
+  const ui = useWorkspaceUi();
+
   const activeNoteId = createMemo(() => {
     const m = location.pathname.match(/^\/notes\/([^/]+)/);
     return m?.[1] ?? null;
-  });
-
-  /* ─── Search ─── */
-
-  const [searchQuery, setSearchQuery] = createSignal("");
-  const [searchResults, setSearchResults] = createSignal<ReadonlyArray<NoteMetadata>>([]);
-  const [searching, setSearching] = createSignal(false);
-  /** When set, search is narrowed to this folder. Cleared by the chip. */
-  const [searchScope, setSearchScope] = createSignal<string | null>(null);
-
-  createEffect(() => {
-    const q = searchQuery();
-    setSearchResults([]);
-    if (!q.trim()) return;
-    setSearching(true);
-    const timer = setTimeout(() => {
-      transport.notes
-        .search(q)
-        // Scoping is applied here rather than passed to the engine: the search
-        // contract takes a query, not a prefix, and a folder filter over the
-        // returned rows is exact.
-        .then((r) => {
-          const scope = searchScope();
-          setSearchResults(scope === null ? r : r.filter((n) => isUnderPath(n.path, scope)));
-        })
-        .catch(() => setSearchResults([]))
-        .finally(() => setSearching(false));
-    }, 300);
-    onCleanup(() => {
-      clearTimeout(timer);
-      setSearching(false);
-    });
   });
 
   /* ─── Explorer: the folder tree is the only spatial view ─── */
@@ -441,11 +411,10 @@ export function Sidebar(props: Props) {
     }
   }
 
-  /** Scope the sidebar search to a folder. */
+  /** Search one folder: the command palette, narrowed to it. */
   function searchInFolder(folderPath: string) {
-    setSearchScope(folderPath);
-    setSearchQuery("");
     closeMenu();
+    ui?.openPalette(folderPath);
   }
 
   // Creates an empty live note with no frontmatter, then navigates to it.
@@ -1228,6 +1197,16 @@ export function Sidebar(props: Props) {
     </Show>
   );
 
+  // What the command palette can ask the explorer to do.
+  onMount(() => {
+    ui?.setExplorerActions({
+      newFolder: startCreateFolder,
+      moveNote: (noteId) => setMoveTarget({ kind: "note", noteId }),
+      showTrash: () => setTrashMode(true),
+    });
+    onCleanup(() => ui?.setExplorerActions(null));
+  });
+
   return (
     <aside class="w-full h-full flex flex-col" aria-label="Note explorer" data-testid="sidebar">
       {/* ── Vault label, with the create menu (new note, new folder) ── */}
@@ -1244,34 +1223,6 @@ export function Sidebar(props: Props) {
         >
           <span class="i-iconoir-plus icon-sm" aria-hidden="true" />
         </button>
-      </div>
-
-      {/* ── Search ── */}
-      <div class="px-3 pb-[10px]">
-        <SearchInput
-          placeholder="Search notes…"
-          value={searchQuery()}
-          onInput={(e) => setSearchQuery(e.currentTarget.value)}
-          aria-label="Search notes"
-          style={{ height: "28px", "font-size": "12.5px" }}
-        />
-        {/* The folder a "Search in folder" narrowed to, and the way back out.
-          A scope you cannot see is a scope that makes search look broken. */}
-        <Show when={searchScope()}>
-          {(scope) => (
-            <div class="px-3 pb-1 flex items-center gap-1" data-testid="search-scope">
-              <span class="font-mono text-[11px] text-fg-tertiary truncate">in {scope()}</span>
-              <button
-                type="button"
-                class="p-0.5 text-fg-tertiary hover:text-fg focus-ring rounded-sm"
-                aria-label="Search the whole vault"
-                onClick={() => setSearchScope(null)}
-              >
-                <span class="i-iconoir-xmark icon-xs" aria-hidden="true" />
-              </button>
-            </div>
-          )}
-        </Show>
       </div>
 
       {/* ── Scrollable nav (both axes: vertical for long trees, horizontal for
@@ -1295,114 +1246,89 @@ export function Sidebar(props: Props) {
       >
         <Show when={hydrated()}>
           <Show
-            when={!searchQuery().trim()}
+            when={!trashMode()}
             fallback={
-              /* Search results */
-              <div class="px-2 py-1">
-                <Show when={searching()}>
-                  <p class="font-sans text-caption text-fg-tertiary">Searching…</p>
-                </Show>
-                <Show when={!searching() && searchResults().length === 0}>
-                  <p class="font-sans text-caption text-fg-tertiary italic">No results.</p>
-                </Show>
-                <For each={searchResults()}>
-                  {(note) => (
-                    <NoteRow
-                      active={activeNoteId() === note.note_id}
-                      onClick={() => navigate(`/notes/${note.note_id}`)}
+              /* ── Trash bin ── */
+              <div class="flex flex-col gap-2 px-3 py-1">
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-2">
+                    <button
+                      type="button"
+                      class="inline-flex p-[3px] rounded-sm border-none bg-transparent text-fg-tertiary hover:text-fg focus-ring"
+                      title="Back to notes"
+                      aria-label="Back to notes"
+                      onClick={() => setTrashMode(false)}
                     >
-                      {noteDisplayName(note)}
-                    </NoteRow>
-                  )}
-                </For>
+                      <span class="i-iconoir-arrow-left icon-sm" aria-hidden="true" />
+                    </button>
+                    <span class="font-sans text-sm font-medium text-fg">Trash</span>
+                    <span class="font-mono text-caption text-fg-tertiary tabular-nums">
+                      {trashCount()} {trashCount() === 1 ? "item" : "items"}
+                    </span>
+                  </div>
+                  <Show when={trashCount() > 0}>
+                    <button
+                      type="button"
+                      class="font-sans text-caption text-danger hover:text-danger bg-transparent border-none cursor-pointer focus-ring"
+                      onClick={() => void emptyTrash()}
+                    >
+                      Empty trash
+                    </button>
+                  </Show>
+                </div>
+                <Show
+                  when={folderTree().trash.length > 0}
+                  fallback={
+                    <p class="py-2 font-sans text-caption text-fg-tertiary italic">
+                      Trash is empty.
+                    </p>
+                  }
+                >
+                  {renderTrash(folderTree().trash)}
+                </Show>
               </div>
             }
           >
-            <Show
-              when={!trashMode()}
-              fallback={
-                /* ── Trash bin ── */
-                <div class="flex flex-col gap-2 px-3 py-1">
-                  <div class="flex items-center justify-between">
-                    <div class="flex items-center gap-2">
-                      <button
-                        type="button"
-                        class="inline-flex p-[3px] rounded-sm border-none bg-transparent text-fg-tertiary hover:text-fg focus-ring"
-                        title="Back to notes"
-                        aria-label="Back to notes"
-                        onClick={() => setTrashMode(false)}
-                      >
-                        <span class="i-iconoir-arrow-left icon-sm" aria-hidden="true" />
-                      </button>
-                      <span class="font-sans text-sm font-medium text-fg">Trash</span>
-                      <span class="font-mono text-caption text-fg-tertiary tabular-nums">
-                        {trashCount()} {trashCount() === 1 ? "item" : "items"}
-                      </span>
-                    </div>
-                    <Show when={trashCount() > 0}>
-                      <button
-                        type="button"
-                        class="font-sans text-caption text-danger hover:text-danger bg-transparent border-none cursor-pointer focus-ring"
-                        onClick={() => void emptyTrash()}
-                      >
-                        Empty trash
-                      </button>
-                    </Show>
-                  </div>
-                  <Show
-                    when={folderTree().trash.length > 0}
-                    fallback={
-                      <p class="py-2 font-sans text-caption text-fg-tertiary italic">
-                        Trash is empty.
-                      </p>
-                    }
-                  >
-                    {renderTrash(folderTree().trash)}
-                  </Show>
-                </div>
-              }
-            >
-              {/* ── Bookmarks: between the review row and the tree, per the
+            {/* ── Bookmarks: between the review row and the tree, per the
                       actions spec. Absent entirely when there are none, so an
                       empty section never costs sidebar height. ── */}
-              <Show when={resolvedBookmarks().length > 0}>
-                <div class="mx-2 mb-[10px]" data-testid="bookmarks-section">
-                  <span class="eyebrow-label px-1">bookmarks</span>
-                  <ul class="list-none pl-0 m-0 flex flex-col">
-                    <For each={resolvedBookmarks()}>
-                      {(entry) => (
-                        <li class="flex items-center group">
-                          <button
-                            type="button"
-                            class="flex-1 text-left px-1 py-1 font-sans text-[13px] text-fg-secondary hover:text-fg rounded-sm hover:bg-ink-04 truncate"
-                            onClick={() => openBookmark(entry.bookmark)}
-                            data-testid={`bookmark-${bookmarkKey(entry.bookmark)}`}
-                            title={entry.label}
-                          >
-                            <span
-                              aria-hidden="true"
-                              class={`icon-xs mr-1.5 ${entry.bookmark.kind === "folder" ? "i-iconoir-folder" : "i-iconoir-page"}`}
-                            />
-                            {entry.label}
-                          </button>
-                          <button
-                            type="button"
-                            class="opacity-0 group-hover:opacity-100 p-1 text-fg-tertiary hover:text-fg focus-ring rounded-sm"
-                            aria-label={`Remove bookmark ${entry.label}`}
-                            onClick={() => toggleBookmark(entry.bookmark)}
-                          >
-                            <span class="i-iconoir-xmark icon-xs" aria-hidden="true" />
-                          </button>
-                        </li>
-                      )}
-                    </For>
-                  </ul>
-                </div>
-              </Show>
-
-              {/* ── Live notes: the folder tree is the only spatial view ── */}
-              {renderPivot(() => folderTree().live)}
+            <Show when={resolvedBookmarks().length > 0}>
+              <div class="mx-2 mb-[10px]" data-testid="bookmarks-section">
+                <span class="eyebrow-label px-1">bookmarks</span>
+                <ul class="list-none pl-0 m-0 flex flex-col">
+                  <For each={resolvedBookmarks()}>
+                    {(entry) => (
+                      <li class="flex items-center group">
+                        <button
+                          type="button"
+                          class="flex-1 text-left px-1 py-1 font-sans text-[13px] text-fg-secondary hover:text-fg rounded-sm hover:bg-ink-04 truncate"
+                          onClick={() => openBookmark(entry.bookmark)}
+                          data-testid={`bookmark-${bookmarkKey(entry.bookmark)}`}
+                          title={entry.label}
+                        >
+                          <span
+                            aria-hidden="true"
+                            class={`icon-xs mr-1.5 ${entry.bookmark.kind === "folder" ? "i-iconoir-folder" : "i-iconoir-page"}`}
+                          />
+                          {entry.label}
+                        </button>
+                        <button
+                          type="button"
+                          class="opacity-0 group-hover:opacity-100 p-1 text-fg-tertiary hover:text-fg focus-ring rounded-sm"
+                          aria-label={`Remove bookmark ${entry.label}`}
+                          onClick={() => toggleBookmark(entry.bookmark)}
+                        >
+                          <span class="i-iconoir-xmark icon-xs" aria-hidden="true" />
+                        </button>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </div>
             </Show>
+
+            {/* ── Live notes: the folder tree is the only spatial view ── */}
+            {renderPivot(() => folderTree().live)}
           </Show>
         </Show>
 
