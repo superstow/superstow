@@ -48,6 +48,7 @@ export function FolderGroup(props: FolderGroupProps) {
           class="tree-row flex flex-1 items-center gap-2 h-[26px] pl-2 pr-2 bg-transparent border-none rounded-md cursor-pointer text-left focus-ring whitespace-nowrap text-inherit"
           ref={attachLongPress}
           onClick={props.onToggle}
+          aria-expanded={props.open ?? false}
           onContextMenu={(e) => props.onContextMenu?.(e)}
           draggable={props.draggable}
           onDragStart={props.onDragStart}

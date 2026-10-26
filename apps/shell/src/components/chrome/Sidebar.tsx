@@ -237,13 +237,30 @@ export function Sidebar(props: Props) {
   createEffect(() => {
     const id = activeNoteId();
     const path = id ? (notesById().get(id)?.path ?? null) : null;
-    if (!path) return;
-    let folder = parentFolder(path);
+    if (path) revealFolder(parentFolder(path));
+  });
+  /** Open a folder and every folder above it. */
+  function revealFolder(path: string | null) {
+    let folder = path;
     while (folder !== null && folder.length > 0) {
       openFolder(folder);
       folder = parentFolder(folder);
     }
-  });
+  }
+  /** A folder moved: the folders that were open in it stay open at its new
+   *  path. */
+  function moveOpenFolders(from: string, to: string) {
+    setOpenFolders((prev) => {
+      if (![...prev].some((p) => isUnderPath(p, from))) return prev;
+      const next = new Set(
+        [...prev].map((p) =>
+          isUnderPath(p, from) ? (rewriteDescendantPath(p, from, to) ?? to) : p,
+        ),
+      );
+      applyExpandedFolders(next);
+      return next;
+    });
+  }
 
   /* ─── New note (⌘N) ─── */
 
@@ -559,6 +576,7 @@ export function Sidebar(props: Props) {
       return;
     }
     applyNoteMetadata(noteId, { path: next });
+    revealFolder(targetFolder);
     try {
       await transport.notes.updateMetadata(noteId, { path: next });
       // No refetchNotes on success — the overlay is authoritative and the
@@ -599,6 +617,10 @@ export function Sidebar(props: Props) {
       }))
       .filter((m) => m.to !== m.from);
     for (const m of moves) applyNoteMetadata(m.noteId, { path: m.to });
+    // Show it where it landed: a drop into a closed folder otherwise looks
+    // like the folder vanished.
+    moveOpenFolders(srcPath, newFolderPath);
+    revealFolder(targetFolder);
     try {
       // Atomic on the server: one transaction moves the marker AND rewrites
       // every descendant note path — no partial-move window. The optimistic
@@ -609,6 +631,7 @@ export function Sidebar(props: Props) {
       void refetchFolders();
     } catch (err) {
       for (const m of moves) clearNoteOverlay(m.noteId);
+      moveOpenFolders(newFolderPath, srcPath);
       void refetchFolders();
       setMutationError(messageFor(err, "Move failed."));
     }

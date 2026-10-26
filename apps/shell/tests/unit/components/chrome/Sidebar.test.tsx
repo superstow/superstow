@@ -578,6 +578,51 @@ describe("Sidebar", () => {
     expect(folders.find((f) => f.folder_path === "decisions")).toBeUndefined();
   });
 
+  it("shows a folder dropped on a closed folder where it landed", async () => {
+    // "captures" closed, "decisions" open, as the user left them.
+    applyExpandedFolders(new Set(["decisions"]));
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.dragStart(rowButton("decisions"));
+    fireEvent.dragOver(rowButton("captures"));
+    fireEvent.drop(rowButton("captures"));
+
+    await waitFor(async () => {
+      const n = (await transport.notes.list()).find((x) => x.note_id === "note-002");
+      expect(n?.path).toBe("captures/decisions/mock-layer");
+    });
+    // The target opened, and the moved folder kept its own open state.
+    expect(rowButton("captures")).toHaveAttribute("aria-expanded", "true");
+    expect(rowButton("decisions")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("mock-layer")).toBeInTheDocument();
+  });
+
+  it("puts a folder back, open as it was, when its move fails", async () => {
+    applyExpandedFolders(new Set(["decisions"]));
+    const move = vi
+      .spyOn(transport.folders.dirs, "move")
+      .mockRejectedValueOnce(new Error("offline"));
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.dragStart(rowButton("decisions"));
+    fireEvent.dragOver(rowButton("captures"));
+    fireEvent.drop(rowButton("captures"));
+
+    await waitFor(() => expect(move).toHaveBeenCalled());
+    // Back at the top level, still open.
+    // A folder row's group holds its children; captures' no longer holds it.
+    const capturesGroup = () => rowButton("captures").parentElement?.parentElement;
+    await waitFor(() => expect(capturesGroup()?.contains(rowButton("decisions"))).toBe(false));
+    expect(rowButton("decisions")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("mock-layer")).toBeInTheDocument();
+  });
+
   it("does not offer a folder its own subtree as a destination", async () => {
     await transport.folders.dirs.create("decisions/sub");
 
