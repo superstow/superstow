@@ -21,9 +21,7 @@ import {
 } from "prosemirror-state";
 import {
   addColumnAfter,
-  addColumnBefore,
   addRowAfter,
-  addRowBefore,
   deleteColumn,
   deleteRow,
   deleteTable,
@@ -55,28 +53,6 @@ const taskToggle = new Plugin({
     },
   },
 });
-
-/** A toggleable inline mark. Maps 1:1 to a schema mark. */
-export type MarkName = "strong" | "em" | "code" | "link";
-/** What can be done to the table the cursor is in. */
-export type TableAction =
-  | "rowAbove"
-  | "rowBelow"
-  | "columnLeft"
-  | "columnRight"
-  | "deleteRow"
-  | "deleteColumn"
-  | "deleteTable";
-
-const TABLE_COMMANDS: Record<TableAction, Command> = {
-  rowAbove: addRowBefore,
-  rowBelow: addRowAfter,
-  columnLeft: addColumnBefore,
-  columnRight: addColumnAfter,
-  deleteRow,
-  deleteColumn,
-  deleteTable,
-};
 
 /**
  * Move to the next row, in the same column or the first, adding a row when the
@@ -237,17 +213,6 @@ export type EditorHandle = {
   replaceDoc(doc: Node): void;
   focus(): void;
   isFocused(): boolean;
-  /* ── Formatting commands (dispatch then refocus the surface) ── */
-  toggleMark(name: Exclude<MarkName, "link">): void;
-  setBlock(name: BlockName): void;
-  toggleList(kind: "bullet" | "ordered"): void;
-  toggleBlockquote(): void;
-  insertHorizontalRule(): void;
-  insertTable(): void;
-  table(action: TableAction): void;
-  setLink(href: string | null): void;
-  undo(): void;
-  redo(): void;
 };
 
 /** Standard PM idiom: is `type` active across (or stored for) the selection. */
@@ -348,12 +313,6 @@ function setHeading(level: number) {
 /** A list made here, not typed: a dash, the most common Markdown bullet. */
 const NEW_BULLET = { bullet: "-" } as const;
 
-/** Toggle the selection's block between a code block and paragraph. */
-const toggleCodeBlock: Command = (state, dispatch) =>
-  blockActive(state, schema.nodes.code_block)
-    ? setBlockType(schema.nodes.paragraph)(state, dispatch)
-    : setBlockType(schema.nodes.code_block)(state, dispatch);
-
 /** Wrap the selection in a list of `kind`, or lift it out if already in one. */
 function toggleList(kind: "bullet" | "ordered"): Command {
   return (state, dispatch) =>
@@ -403,10 +362,18 @@ function setLink(href: string | null): Command {
   };
 }
 
-/** The link on the selection's start, for editing it. */
+/** The link on the selected text, for editing it. Searched across the
+ *  selection: the link mark does not extend to the position where it starts,
+ *  so the marks at the selection's start miss a link selected whole. */
 function linkHref(state: EditorState): string {
-  const mark = schema.marks.link.isInSet(state.selection.$from.marks());
-  return typeof mark?.attrs.href === "string" ? mark.attrs.href : "";
+  const { from, to } = state.selection;
+  let href = "";
+  state.doc.nodesBetween(from, Math.max(to, from + 1), (node) => {
+    const mark = schema.marks.link.isInSet(node.marks);
+    if (!href && typeof mark?.attrs.href === "string") href = mark.attrs.href;
+    return !href;
+  });
+  return href;
 }
 
 const heading = (level: 1 | 2 | 3): BubbleAction => ({
@@ -632,6 +599,14 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
 
   const view = new EditorView(opts.container, {
     state,
+    // A name and role for assistive tech, and the key that reaches the
+    // formatting and table bars.
+    attributes: {
+      role: "textbox",
+      "aria-multiline": "true",
+      "aria-label": "Note text",
+      "aria-keyshortcuts": "Alt+F10",
+    },
     editable: () => !opts.readOnly,
     dispatchTransaction(tr: Transaction) {
       const newState = view.state.apply(tr);
@@ -639,11 +614,6 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
       if (tr.docChanged) opts.onChange(newState.doc);
     },
   });
-
-  function run(command: (s: EditorState, d?: typeof view.dispatch) => boolean) {
-    command(view.state, view.dispatch);
-    view.focus();
-  }
 
   return {
     destroy() {
@@ -661,38 +631,6 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
     },
     isFocused() {
       return view.hasFocus();
-    },
-    toggleMark(name) {
-      run(toggleMark(schema.marks[name]));
-    },
-    setBlock(name) {
-      if (name === "paragraph") run(setBlockType(schema.nodes.paragraph));
-      else if (name === "code_block") run(toggleCodeBlock);
-      else run(setHeading(Number(name.slice("heading".length))));
-    },
-    toggleList(kind) {
-      run(toggleList(kind));
-    },
-    toggleBlockquote() {
-      run(toggleBlockquote);
-    },
-    insertHorizontalRule() {
-      run(insertRule);
-    },
-    insertTable() {
-      run(insertTable);
-    },
-    table(action) {
-      run(TABLE_COMMANDS[action]);
-    },
-    setLink(href) {
-      run(setLink(href));
-    },
-    undo() {
-      run(undo);
-    },
-    redo() {
-      run(redo);
     },
   };
 }

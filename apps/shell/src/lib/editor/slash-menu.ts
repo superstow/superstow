@@ -18,10 +18,11 @@ export type SlashMatch = { readonly from: number; readonly to: number; readonly 
 
 /**
  * A "/" at the start of a paragraph or after a space, followed by up to 24
- * letters, digits or spaces, ending at the cursor. Not in code blocks or
- * tables: a slash is ordinary text there.
+ * letters or digits and nothing else, ending at the cursor. No spaces: in
+ * "this and / or", the "/" is prose. Not in code blocks or tables: a slash is
+ * ordinary text there.
  */
-const TRIGGER = /(?:^|\s)\/([\p{L}\p{N} ]{0,24})$/u;
+const TRIGGER = /(?:^|\s)\/([\p{L}\p{N}]{0,24})$/u;
 
 export function slashMatch(state: EditorState): SlashMatch | null {
   const { selection } = state;
@@ -38,7 +39,8 @@ export function slashMatch(state: EditorState): SlashMatch | null {
   return { from: $from.pos - query.length - 1, to: $from.pos, query };
 }
 
-/** Items whose label starts with the query, then any that mention it. */
+/** Items whose label starts with the query, then any with another word
+ *  (in the label or keywords) that starts with it. */
 export function filterSlashItems(
   items: ReadonlyArray<SlashItem>,
   query: string,
@@ -46,10 +48,15 @@ export function filterSlashItems(
   const q = query.trim().toLowerCase();
   if (!q) return items;
   const starts = items.filter((i) => i.label.toLowerCase().startsWith(q));
-  const mentions = items.filter(
-    (i) => !starts.includes(i) && `${i.label} ${i.keywords}`.toLowerCase().includes(q),
+  const words = items.filter(
+    (i) =>
+      !starts.includes(i) &&
+      `${i.label} ${i.keywords}`
+        .toLowerCase()
+        .split(/[\s-]+/)
+        .some((w) => w.startsWith(q)),
   );
-  return [...starts, ...mentions];
+  return [...starts, ...words];
 }
 
 type SlashState = {
@@ -57,8 +64,10 @@ type SlashState = {
   readonly index: number;
   /** The "/" Escape dismissed; the menu stays shut for it. */
   readonly dismissedAt: number | null;
-  /** Where the current "/" starts, so a new one resets the highlight. */
+  /** Where the current "/" starts and what follows it: a change of either
+   *  resets the highlight to the first match. */
   readonly at: number | null;
+  readonly query: string | null;
 };
 
 type SlashMeta = { readonly index: number } | { readonly dismiss: number };
@@ -98,14 +107,16 @@ export function slashMenuPlugin(items: ReadonlyArray<SlashItem>): Plugin<SlashSt
   return new Plugin<SlashState>({
     key: slashKey,
     state: {
-      init: () => ({ index: 0, dismissedAt: null, at: null }),
+      init: () => ({ index: 0, dismissedAt: null, at: null, query: null }),
       apply(tr, prev, _old, next) {
         const meta = tr.getMeta(slashKey) as SlashMeta | undefined;
         if (meta && "dismiss" in meta) return { ...prev, dismissedAt: meta.dismiss };
         if (meta && "index" in meta) return { ...prev, index: meta.index };
-        const at = slashMatch(next)?.from ?? null;
-        if (at === prev.at) return prev;
-        return { index: 0, dismissedAt: prev.dismissedAt === at ? at : null, at };
+        const match = slashMatch(next);
+        const at = match?.from ?? null;
+        const query = match?.query ?? null;
+        if (at === prev.at && query === prev.query) return prev;
+        return { index: 0, dismissedAt: prev.dismissedAt === at ? at : null, at, query };
       },
     },
     props: {
@@ -139,6 +150,7 @@ export function slashMenuPlugin(items: ReadonlyArray<SlashItem>): Plugin<SlashSt
         const open = openSlash(state, items);
         if (!open) return {};
         return {
+          "aria-autocomplete": "list",
           "aria-controls": MENU_ID,
           "aria-activedescendant": `${MENU_ID}-${open.items[open.index]?.id ?? ""}`,
         };

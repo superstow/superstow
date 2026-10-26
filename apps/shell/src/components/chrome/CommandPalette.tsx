@@ -47,13 +47,22 @@ function folderOf(path: string | null): string | null {
   return i > 0 ? path.slice(0, i) : null;
 }
 
-/** Commands whose label starts with the query, then any that contain it. */
-function filterCommands(commands: ReadonlyArray<Command>, query: string): ReadonlyArray<Command> {
+/** How well a name answers the query: 3 exact, 2 starts with it, 1 has it. */
+function matchScore(name: string, query: string): number {
+  const n = name.toLowerCase();
   const q = query.trim().toLowerCase();
-  if (!q) return commands;
-  const starts = commands.filter((c) => c.label.toLowerCase().startsWith(q));
-  const contains = commands.filter((c) => !starts.includes(c) && c.label.toLowerCase().includes(q));
-  return [...starts, ...contains];
+  if (!q) return 0;
+  if (n === q) return 3;
+  if (n.startsWith(q)) return 2;
+  return n.includes(q) ? 1 : 0;
+}
+
+/** Items best match first; ties keep their order. */
+function rank<T>(items: ReadonlyArray<T>, name: (item: T) => string, query: string): T[] {
+  return items
+    .map((item, i) => ({ item, i, score: matchScore(name(item), query) }))
+    .sort((a, b) => b.score - a.score || a.i - b.i)
+    .map((r) => r.item);
 }
 
 /**
@@ -231,16 +240,40 @@ export function CommandPalette(props: {
     }),
   );
 
-  // A scoped search is for notes only.
-  const shownCommands = createMemo(() =>
-    scope() === null ? filterCommands(commands(), query()) : [],
+  // A scoped search is for notes only. With nothing typed, every command.
+  const shownCommands = createMemo(() => {
+    if (scope() !== null) return [];
+    const q = query();
+    if (!q.trim()) return commands();
+    return rank(
+      commands().filter((c) => matchScore(c.label, q) > 0),
+      (c) => c.label,
+      q,
+    );
+  });
+  // The search finds notes by more than their name; ones whose name matches
+  // come first.
+  const shownNotes = createMemo(() => rank(found(), noteDisplayName, query()).slice(0, MAX_NOTES));
+  // Notes lead when one answers the query better than any command, so Enter
+  // on a note's exact name opens the note rather than a command that only
+  // mentions the word.
+  const notesFirst = createMemo(() => {
+    const q = query();
+    const best = <T,>(items: ReadonlyArray<T>, name: (item: T) => string) =>
+      Math.max(0, ...items.map((item) => matchScore(name(item), q)));
+    return best(shownNotes(), noteDisplayName) > best(shownCommands(), (c) => c.label);
+  });
+  const commandOptions = createMemo<ReadonlyArray<Option>>(() =>
+    shownCommands().map((command) => ({ kind: "command" as const, command })),
   );
-  const options = createMemo<ReadonlyArray<Option>>(() => [
-    ...shownCommands().map((command) => ({ kind: "command" as const, command })),
-    ...found()
-      .slice(0, MAX_NOTES)
-      .map((note) => ({ kind: "note" as const, note })),
-  ]);
+  const noteOptions = createMemo<ReadonlyArray<Option>>(() =>
+    shownNotes().map((note) => ({ kind: "note" as const, note })),
+  );
+  const options = createMemo<ReadonlyArray<Option>>(() =>
+    notesFirst()
+      ? [...noteOptions(), ...commandOptions()]
+      : [...commandOptions(), ...noteOptions()],
+  );
   createEffect(on([query, scope], () => setActive(0)));
 
   function choose(option: Option | undefined) {
@@ -309,6 +342,59 @@ export function CommandPalette(props: {
     );
   };
 
+  const commandGroup = () => (
+    <Show when={shownCommands().length > 0}>
+      {/* biome-ignore lint/a11y/useSemanticElements: a group of options inside a listbox, as the ARIA listbox pattern has it; a fieldset is for form controls. */}
+      <div role="group" aria-labelledby="palette-commands">
+        <div id="palette-commands" class="palette__group" role="presentation">
+          Commands
+        </div>
+        <For each={commandOptions()}>
+          {(option) => {
+            const c = (option as Extract<Option, { kind: "command" }>).command;
+            return (
+              <Row option={option}>
+                <span class={`${c.icon} icon-md`} aria-hidden="true" />
+                <span class="truncate">{c.label}</span>
+                <Show when={c.chip}>
+                  <span class="topbar-chip palette__chip">{c.chip}</span>
+                </Show>
+                <Show when={c.keys}>
+                  {(k) => <kbd class="palette__kbd">{displayCombo(k())}</kbd>}
+                </Show>
+              </Row>
+            );
+          }}
+        </For>
+      </div>
+    </Show>
+  );
+
+  const noteGroup = () => (
+    <Show when={noteOptions().length > 0}>
+      {/* biome-ignore lint/a11y/useSemanticElements: a group of options inside a listbox, as the ARIA listbox pattern has it; a fieldset is for form controls. */}
+      <div role="group" aria-labelledby="palette-notes">
+        <div id="palette-notes" class="palette__group" role="presentation">
+          {query().trim() ? "Notes" : "Open notes"}
+        </div>
+        <For each={noteOptions()}>
+          {(option) => {
+            const n = (option as Extract<Option, { kind: "note" }>).note;
+            return (
+              <Row option={option}>
+                <span class="i-iconoir-page icon-md" aria-hidden="true" />
+                <span class="truncate">{noteDisplayName(n)}</span>
+                <Show when={folderOf(n.path)}>
+                  {(f) => <span class="palette__where">{f()}/</span>}
+                </Show>
+              </Row>
+            );
+          }}
+        </For>
+      </div>
+    </Show>
+  );
+
   return (
     <div class="palette-layer">
       <button
@@ -366,52 +452,8 @@ export function CommandPalette(props: {
         </div>
 
         <div id="palette-list" role="listbox" aria-label="Results" class="palette__list">
-          <Show when={shownCommands().length > 0}>
-            {/* biome-ignore lint/a11y/useSemanticElements: a group of options inside a listbox, as the ARIA listbox pattern has it; a fieldset is for form controls. */}
-            <div role="group" aria-labelledby="palette-commands">
-              <div id="palette-commands" class="palette__group" role="presentation">
-                Commands
-              </div>
-              <For each={options().filter((o) => o.kind === "command")}>
-                {(option) => {
-                  const c = (option as Extract<Option, { kind: "command" }>).command;
-                  return (
-                    <Row option={option}>
-                      <span class={`${c.icon} icon-md`} aria-hidden="true" />
-                      <span class="truncate">{c.label}</span>
-                      <Show when={c.chip}>
-                        <span class="topbar-chip palette__chip">{c.chip}</span>
-                      </Show>
-                      <Show when={c.keys}>
-                        {(k) => <kbd class="palette__kbd">{displayCombo(k())}</kbd>}
-                      </Show>
-                    </Row>
-                  );
-                }}
-              </For>
-            </div>
-          </Show>
-          <Show when={found().length > 0}>
-            {/* biome-ignore lint/a11y/useSemanticElements: a group of options inside a listbox, as the ARIA listbox pattern has it; a fieldset is for form controls. */}
-            <div role="group" aria-labelledby="palette-notes">
-              <div id="palette-notes" class="palette__group" role="presentation">
-                {query().trim() ? "Notes" : "Open notes"}
-              </div>
-              <For each={options().filter((o) => o.kind === "note")}>
-                {(option) => {
-                  const n = (option as Extract<Option, { kind: "note" }>).note;
-                  return (
-                    <Row option={option}>
-                      <span class="i-iconoir-page icon-md" aria-hidden="true" />
-                      <span class="truncate">{noteDisplayName(n)}</span>
-                      <Show when={folderOf(n.path)}>
-                        {(f) => <span class="palette__where">{f()}/</span>}
-                      </Show>
-                    </Row>
-                  );
-                }}
-              </For>
-            </div>
+          <Show when={notesFirst()} fallback={[commandGroup(), noteGroup()]}>
+            {[noteGroup(), commandGroup()]}
           </Show>
           <Show when={options().length === 0}>
             <p class="palette__empty">{query().trim() ? "Nothing matches." : "No open notes."}</p>

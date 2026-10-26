@@ -53,7 +53,7 @@ export function TopBar(props: {
           aria-label={explorerOpen() ? "Hide explorer" : "Show explorer"}
           aria-expanded={explorerOpen()}
           aria-controls="app-explorer"
-          title={`${explorerOpen() ? "Hide" : "Show"} explorer (Mod+\\)`}
+          title={`${explorerOpen() ? "Hide" : "Show"} explorer (${displayCombo("Mod+\\")})`}
           data-testid="explorer-toggle"
         >
           <span aria-hidden="true" class="i-iconoir-layout-left icon-md" />
@@ -68,7 +68,7 @@ export function TopBar(props: {
           onClick={() => void newNote()}
           disabled={creating()}
           aria-label="New note"
-          title="New note (Mod+N)"
+          title={`New note (${displayCombo("Mod+n")})`}
         >
           <span aria-hidden="true" class="i-iconoir-plus icon-md" />
         </button>
@@ -102,7 +102,7 @@ export function TopBar(props: {
             aria-label={frontmatterOpen() ? "Hide frontmatter" : "Show frontmatter"}
             aria-expanded={frontmatterOpen()}
             aria-controls="app-frontmatter"
-            title={`${frontmatterOpen() ? "Hide" : "Show"} frontmatter (Mod+Shift+\\)`}
+            title={`${frontmatterOpen() ? "Hide" : "Show"} frontmatter (${displayCombo("Shift+Mod+\\")})`}
             data-testid="frontmatter-toggle"
           >
             <span aria-hidden="true" class="i-iconoir-layout-right icon-md" />

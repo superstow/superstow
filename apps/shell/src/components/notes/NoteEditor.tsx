@@ -74,7 +74,10 @@ export function NoteEditor(props: Props) {
   /// the editor reports as a change but is not typing.
   let replacing = false;
   let currentSnapshotId = props.initialSnapshot.snapshotId;
-  const [savedAt, setSavedAt] = createSignal<Date | null>(props.lastSavedAt ?? null);
+  // A save here wins; until then, when the note was last written (which may
+  // arrive after the editor mounts).
+  const [savedHere, setSavedAt] = createSignal<Date | null>(null);
+  const savedAt = () => savedHere() ?? props.lastSavedAt ?? null;
 
   const [state, setState] = createSignal<SaveState>("idle");
   const [fullMessage, setFullMessage] = createSignal("");

@@ -23,6 +23,19 @@ describe("safeUrl", () => {
     expect(safeUrl("file:///etc/passwd")).toBe("");
   });
 
+  it("blocks a dangerous scheme hidden by tabs, newlines or control characters", () => {
+    // Browsers strip these before reading the scheme, so each runs as javascript:.
+    expect(safeUrl("java\tscript:alert(1)")).toBe("");
+    expect(safeUrl("java\nscript:alert(1)")).toBe("");
+    expect(safeUrl("\x01javascript:alert(1)")).toBe("");
+    expect(safeUrl(" \x00JavaScript:alert(1)")).toBe("");
+    expect(safeUrl("jav\x01ascript:alert(1)")).toBe("");
+  });
+
+  it("returns the cleaned link, not the raw text", () => {
+    expect(safeUrl("https://exa\tmple.com")).toBe("https://example.com");
+  });
+
   it("treats empty/nullish as empty", () => {
     expect(safeUrl(null)).toBe("");
     expect(safeUrl(undefined)).toBe("");

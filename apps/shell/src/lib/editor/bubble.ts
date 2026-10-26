@@ -42,12 +42,22 @@ function hasTextSelection(state: EditorState): boolean {
  * selecting text brings up a small bar above it (bold, italic, code, a link,
  * headings, lists, quote), and the cursor in a table brings up the table's
  * row and column controls above the table. The keyboard shortcuts and
- * Markdown typing still do all of this without them.
+ * Markdown typing still do most of this without them; for the rest (a link,
+ * the table's rows and columns), Alt+F10 moves focus into whichever bar is
+ * showing, the arrow keys move along it and Escape returns to the text.
  */
 export function bubblePlugin(options: BubbleOptions): Plugin {
+  let bars: BubbleView | null = null;
   return new Plugin({
+    props: {
+      handleKeyDown(_view, event) {
+        if (!event.altKey || event.key !== "F10") return false;
+        return bars?.focusBar() ?? false;
+      },
+    },
     view(view) {
-      return new BubbleView(view, options);
+      bars = new BubbleView(view, options);
+      return bars;
     },
   });
 }
@@ -91,7 +101,13 @@ class BubbleView {
   private readonly toggles: Array<{ el: HTMLButtonElement; action: BubbleAction }> = [];
   private readonly linkButton: HTMLButtonElement;
   private editingLink = false;
-  private readonly onFocusChange = () => this.update();
+  // Deferred: on blur, focus has not landed anywhere yet, so whether it went
+  // into a bar can only be told a moment later.
+  private readonly onFocusChange = () =>
+    setTimeout(() => {
+      if (!this.destroyed) this.update();
+    });
+  private destroyed = false;
 
   constructor(
     private readonly view: EditorView,
@@ -128,6 +144,9 @@ class BubbleView {
     this.linkForm = document.createElement("form");
     this.linkForm.className = "pm-bubble__link";
     this.linkForm.hidden = true;
+    // safeUrl decides what is a link: relative ones, "#heading" and a bare
+    // "example.com" all fail the browser's own url check.
+    this.linkForm.noValidate = true;
     this.linkInput = document.createElement("input");
     this.linkInput.type = "url";
     this.linkInput.placeholder = "Paste a link, Enter to apply";
@@ -161,7 +180,43 @@ class BubbleView {
     host?.append(this.bar, this.tableBar);
     view.dom.addEventListener("focus", this.onFocusChange);
     view.dom.addEventListener("blur", this.onFocusChange);
+    for (const bar of [this.bar, this.tableBar]) {
+      bar.addEventListener("focusout", this.onFocusChange);
+      bar.addEventListener("keydown", (e) => this.onBarKey(bar, e));
+    }
     this.update();
+  }
+
+  /** Focus the first button of whichever bar is showing. */
+  focusBar(): boolean {
+    const bar = !this.bar.hidden ? this.bar : !this.tableBar.hidden ? this.tableBar : null;
+    const first = bar ? this.buttonsOf(bar)[0] : undefined;
+    if (!first) return false;
+    first.focus();
+    return true;
+  }
+
+  private buttonsOf(bar: HTMLElement): HTMLButtonElement[] {
+    return Array.from(bar.querySelectorAll<HTMLButtonElement>("button")).filter((b) => !b.hidden);
+  }
+
+  /** A toolbar's keys: arrows move along it, Escape goes back to the text. */
+  private onBarKey(bar: HTMLElement, e: KeyboardEvent) {
+    if (e.target instanceof HTMLInputElement) return;
+    const buttons = this.buttonsOf(bar);
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const go = (i: number) => {
+      e.preventDefault();
+      buttons[(i + buttons.length) % buttons.length]?.focus();
+    };
+    if (e.key === "ArrowRight") go(at + 1);
+    else if (e.key === "ArrowLeft") go(at - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(buttons.length - 1);
+    else if (e.key === "Escape") {
+      e.preventDefault();
+      this.view.focus();
+    }
   }
 
   private openLink() {
@@ -188,7 +243,12 @@ class BubbleView {
     const { state } = this.view;
     // The editor's container, which is positioned; both bars live in it.
     const host = this.view.dom.parentElement;
-    const focused = this.view.hasFocus() || this.editingLink;
+    const active = document.activeElement;
+    const focused =
+      this.view.hasFocus() ||
+      this.editingLink ||
+      this.bar.contains(active) ||
+      this.tableBar.contains(active);
     const box = host?.getBoundingClientRect();
 
     // The selection bar.
@@ -227,8 +287,12 @@ class BubbleView {
   }
 
   destroy() {
+    this.destroyed = true;
     this.view.dom.removeEventListener("focus", this.onFocusChange);
     this.view.dom.removeEventListener("blur", this.onFocusChange);
+    for (const bar of [this.bar, this.tableBar]) {
+      bar.removeEventListener("focusout", this.onFocusChange);
+    }
     this.bar.remove();
     this.tableBar.remove();
   }

@@ -321,15 +321,19 @@
   margin-right: calc(-1 * var(--info-width));
   visibility: hidden;
 }
-.app-frame[data-motion="on"] .app-explorer,
-.app-frame[data-motion="on"] .app-frontmatter {
-  transition:
-    margin var(--drawer-duration) var(--drawer-easing),
-    visibility 0s linear var(--drawer-duration);
-}
-.app-frame[data-motion="on"][data-explorer="open"] .app-explorer,
-.app-frame[data-motion="on"][data-frontmatter="open"] .app-frontmatter {
-  transition: margin var(--drawer-duration) var(--drawer-easing);
+/* Wide screens only: on a phone the drawers slide by transform instead, and
+   these more specific rules would otherwise win over theirs. */
+@media (min-width: 768px) {
+  .app-frame[data-motion="on"] .app-explorer,
+  .app-frame[data-motion="on"] .app-frontmatter {
+    transition:
+      margin var(--drawer-duration) var(--drawer-easing),
+      visibility 0s linear var(--drawer-duration);
+  }
+  .app-frame[data-motion="on"][data-explorer="open"] .app-explorer,
+  .app-frame[data-motion="on"][data-frontmatter="open"] .app-frontmatter {
+    transition: margin var(--drawer-duration) var(--drawer-easing);
+  }
 }
 .app-scrim {
   display: none;

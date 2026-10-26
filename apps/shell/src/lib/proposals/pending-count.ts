@@ -11,9 +11,19 @@ const [count, setCount] = createSignal(0);
 let readers = 0;
 let unsubscribe: (() => void) | null = null;
 let inFlight: Promise<void> | null = null;
+let again = false;
 
-function refresh(): Promise<void> {
-  inFlight ??= transport.proposals
+/**
+ * Fetch the count. A request made while one is running is not folded into it:
+ * that list may predate the event behind the new request, so it runs again
+ * once the first lands.
+ */
+function refresh(): void {
+  if (inFlight) {
+    again = true;
+    return;
+  }
+  inFlight = transport.proposals
     .list("pending")
     .then((list) => {
       setCount(list.length);
@@ -23,8 +33,11 @@ function refresh(): Promise<void> {
     })
     .finally(() => {
       inFlight = null;
+      if (again) {
+        again = false;
+        refresh();
+      }
     });
-  return inFlight;
 }
 
 /** The pending count, kept fresh while the calling component is mounted. */
@@ -32,14 +45,14 @@ export function usePendingCount(): Accessor<number> {
   onMount(() => {
     readers += 1;
     if (readers === 1) {
-      void refresh();
+      refresh();
       unsubscribe = realtime.subscribeToEvents((event) => {
         if (
           event.type === "proposal.created" ||
           event.type === "proposal.resolved" ||
           event.type === "resync"
         ) {
-          void refresh();
+          refresh();
         }
       });
     }
@@ -60,5 +73,6 @@ export function _resetPendingCountForTests(): void {
   unsubscribe = null;
   readers = 0;
   inFlight = null;
+  again = false;
   setCount(0);
 }

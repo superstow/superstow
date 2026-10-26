@@ -13,7 +13,7 @@ import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
 import { sessionStore } from "@/lib/session";
 import { applyExpandedFolders } from "@/lib/theme";
-import { install } from "../../../support/fake-engine";
+import { install, store } from "../../../support/fake-engine";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 beforeEach(async () => {
@@ -101,6 +101,19 @@ describe("CommandPalette", () => {
     const note = await screen.findByRole("option", { name: /mock-layer/ }, { timeout: 3000 });
     fireEvent.click(note);
     await waitFor(() => expect(history.get()).toBe("/notes/note-002"));
+  });
+
+  it("puts a note first when its name answers better than any command", async () => {
+    const seeded = store.notes.get("note-001");
+    if (!seeded) throw new Error("seed changed");
+    store.notes.set("note-notes", { ...seeded, note_id: "note-notes", path: "notes" });
+    const history = renderShell();
+    openWithKeys();
+    // "Import or export notes" only mentions the word; the note is named it.
+    fireEvent.input(field(), { target: { value: "notes" } });
+    await screen.findByRole("option", { name: /^notes/ }, { timeout: 3000 });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await waitFor(() => expect(history.get()).toBe("/notes/note-notes"));
   });
 
   it("keeps Tab in the field: it is the dialog's only stop", () => {
