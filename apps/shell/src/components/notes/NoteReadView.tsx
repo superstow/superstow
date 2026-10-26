@@ -122,6 +122,22 @@ export function NoteReadView(props: Props) {
   // page, so it waits until nothing would be lost.
   const [allSaved, setAllSaved] = createSignal(true);
 
+  /**
+   * Load the note's new head after an accept or undo, and hand it to the
+   * editor as a new snapshot (which replaces its document) rather than
+   * refetching: a refetch shows the loading state, which unmounts the editor
+   * and the proposal block, losing the caret, the scroll and the Undo.
+   */
+  async function reloadInPlace() {
+    try {
+      setLiveSnapshot(await transport.notes.readBody(props.noteId));
+    } catch {
+      setLiveSnapshot(null);
+      refetch();
+    }
+    refetchNotes();
+  }
+
   // The note's metadata (path + frontmatter) lives in the notes store.
   // We mount our own resource here so this component reactively reads
   // updates when the sidebar refetches via the shared trigger.
@@ -301,12 +317,9 @@ export function NoteReadView(props: Props) {
                     <NoteProposals
                       noteId={props.noteId}
                       body={(liveSnapshot() ?? data()).body}
+                      snapshotId={(liveSnapshot() ?? data()).snapshotId}
                       canAccept={allSaved()}
-                      onNoteChanged={() => {
-                        setLiveSnapshot(null);
-                        refetch();
-                        refetchNotes();
-                      }}
+                      onNoteChanged={() => void reloadInPlace()}
                     />
                   }
                   onSavedStateChange={setAllSaved}

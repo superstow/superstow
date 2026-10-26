@@ -50,10 +50,10 @@ export function StepAcknowledge(props: Props) {
             />
             <span
               aria-hidden="true"
-              class="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border border-hairline-1 peer-checked:bg-accent peer-checked:border-accent transition-colors duration-fast ease-remstow"
+              class="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border border-hairline-1 peer-checked:bg-accent-ink peer-checked:border-accent-ink transition-colors duration-fast ease-remstow"
             >
               <Show when={state[ack.key]}>
-                <span class="text-on-accent text-caption leading-none">✓</span>
+                <span class="text-page text-caption leading-none">✓</span>
               </Show>
             </span>
             <span class="font-sans text-body text-fg leading-relaxed">{ack.label}</span>

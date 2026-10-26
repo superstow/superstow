@@ -217,7 +217,9 @@ a:hover {
 }
 .remstow-editor .ProseMirror li.mv-task[data-checked="true"] .mv-task-box {
   background: var(--color-accent);
-  border-color: var(--color-accent);
+  /* The ink edge keeps the box visible on a light page, where the sand fill
+     alone is too pale. Same value as the fill on dark. */
+  border-color: var(--accent-ink);
 }
 .remstow-editor .ProseMirror li.mv-task[data-checked="true"] .mv-task-box::after {
   content: "";

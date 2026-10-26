@@ -27,7 +27,7 @@ export function PassphraseStrengthMeter(props: Props) {
           {(i) => (
             <span
               class={`block w-8 h-1 rounded-sm ${
-                i < STRENGTH_BAR_COUNT[props.level] ? "bg-accent" : "bg-hairline-3"
+                i < STRENGTH_BAR_COUNT[props.level] ? "bg-accent-ink" : "bg-hairline-3"
               }`}
             />
           )}

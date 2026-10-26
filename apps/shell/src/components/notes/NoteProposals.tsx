@@ -12,6 +12,8 @@ type Props = {
   readonly noteId: string;
   /** The note's body as it stands, to diff each proposal against. */
   readonly body: string;
+  /** The note's head, to tell when a proposal was written against an older one. */
+  readonly snapshotId: string;
   /** False while the editor holds changes not yet saved: accepting would
    *  replace the page under them. */
   readonly canAccept: boolean;
@@ -67,14 +69,11 @@ export function NoteProposals(props: Props) {
     setBusy(id);
     setError(null);
     try {
-      if (kind === "accepted") {
-        await transport.proposals.accept(item);
-        props.onNoteChanged();
-      } else {
-        await transport.proposals.dismiss(id);
-      }
+      if (kind === "accepted") await transport.proposals.accept(item);
+      else await transport.proposals.dismiss(id);
       setOutcome({ id, kind });
       setItems((list) => list.filter((p) => p.proposal.proposal_id !== id));
+      if (kind === "accepted") props.onNoteChanged();
     } catch (err) {
       setError({
         id,
@@ -126,6 +125,10 @@ export function NoteProposals(props: Props) {
           <ProposalBlock
             item={item}
             body={props.body}
+            stale={
+              item.proposal.base_snapshot_id !== undefined &&
+              item.proposal.base_snapshot_id !== props.snapshotId
+            }
             canAccept={props.canAccept}
             busy={busy() === item.proposal.proposal_id}
             error={error()?.id === item.proposal.proposal_id ? (error()?.message ?? null) : null}
@@ -141,6 +144,8 @@ export function NoteProposals(props: Props) {
 function ProposalBlock(props: {
   readonly item: DecryptedProposal;
   readonly body: string;
+  /** Written against an older version of the note than the one shown. */
+  readonly stale: boolean;
   readonly canAccept: boolean;
   readonly busy: boolean;
   readonly error: string | null;
@@ -168,7 +173,9 @@ function ProposalBlock(props: {
           <span class="text-fg-tertiary truncate">{p().model}</span>
         </Show>
         <span aria-hidden="true">·</span>
-        <span>{changes() === 1 ? "1 change" : `${changes()} changes`}</span>
+        <span>
+          {changes() === 0 ? "no changes" : changes() === 1 ? "1 change" : `${changes()} changes`}
+        </span>
         <span class="ml-auto text-fg-tertiary">{relativeTime(p().created_at)}</span>
       </header>
 
@@ -183,24 +190,32 @@ function ProposalBlock(props: {
         <Show when={p().summary}>
           <p class="note-proposal__summary">{p().summary}</p>
         </Show>
-        <div class="note-proposal__body" data-testid="note-proposal-diff">
-          <For each={parts()}>
-            {(part) =>
-              part.kind === "gap" ? (
-                <span class="text-fg-tertiary">
-                  <span aria-hidden="true">{" … "}</span>
-                  <span class="sr-only">(unchanged text left out)</span>
-                </span>
-              ) : part.kind === "added" ? (
-                <ins class="note-proposal__added">{part.text}</ins>
-              ) : part.kind === "removed" ? (
-                <del class="note-proposal__removed">{part.text}</del>
-              ) : (
-                <span>{part.text}</span>
-              )
-            }
-          </For>
-        </div>
+        <Show when={props.stale}>
+          <p class="note-proposal__summary text-warning">
+            Written against an earlier version of this note, so your later edits show as removals
+            here. Open it in review to merge.
+          </p>
+        </Show>
+        <Show when={changes() > 0}>
+          <div class="note-proposal__body" data-testid="note-proposal-diff">
+            <For each={parts()}>
+              {(part) =>
+                part.kind === "gap" ? (
+                  <span class="text-fg-tertiary">
+                    <span aria-hidden="true">{" … "}</span>
+                    <span class="sr-only">(unchanged text left out)</span>
+                  </span>
+                ) : part.kind === "added" ? (
+                  <ins class="note-proposal__added">{part.text}</ins>
+                ) : part.kind === "removed" ? (
+                  <del class="note-proposal__removed">{part.text}</del>
+                ) : (
+                  <span>{part.text}</span>
+                )
+              }
+            </For>
+          </div>
+        </Show>
       </Show>
 
       <Show when={props.error}>

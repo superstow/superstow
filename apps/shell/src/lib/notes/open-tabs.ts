@@ -6,7 +6,7 @@
  * or a move keeps the tab.
  */
 
-/** More than this and the oldest tab that is not the active one closes. */
+/** More than this and the leftmost tab not in use closes. */
 export const MAX_TABS = 12;
 
 /**

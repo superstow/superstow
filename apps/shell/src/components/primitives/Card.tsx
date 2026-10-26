@@ -25,7 +25,7 @@ const cardClass = cva("border rounded-md flex flex-col overflow-hidden", {
       default: "",
       danger: "border-t-2 border-t-danger",
       warning: "border-t-2 border-t-warning",
-      accent: "border-t-2 border-t-accent",
+      accent: "border-t-2 border-t-accent-ink",
     },
   },
   defaults: { elevation: "flat", tone: "default" },

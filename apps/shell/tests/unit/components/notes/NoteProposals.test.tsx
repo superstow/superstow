@@ -10,10 +10,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteProposals } from "@/components/notes/NoteProposals";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { install } from "../../../support/fake-engine";
+import { install, store } from "../../../support/fake-engine";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
-function renderFor(noteId: string, opts: { canAccept?: boolean; onNoteChanged?: () => void } = {}) {
+function renderFor(
+  noteId: string,
+  opts: { canAccept?: boolean; onNoteChanged?: () => void; snapshotId?: string } = {},
+) {
   render(() => (
     <MemoryRouter>
       <Route
@@ -22,6 +25,7 @@ function renderFor(noteId: string, opts: { canAccept?: boolean; onNoteChanged?: 
           <NoteProposals
             noteId={noteId}
             body="The original text."
+            snapshotId={opts.snapshotId ?? "head"}
             canAccept={opts.canAccept ?? true}
             onNoteChanged={opts.onNoteChanged ?? (() => {})}
           />
@@ -91,5 +95,20 @@ describe("NoteProposals", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("changed after the agent read it");
     expect(screen.getByTestId("note-proposal")).toBeTruthy();
+  });
+
+  it("warns when the proposal was written against an older version", async () => {
+    const row = store.proposals.get("prop-001");
+    if (row) row.base_snapshot_id = "the-head-the-agent-read";
+    renderFor("note-002", { snapshotId: "a-newer-head" });
+    expect(await screen.findByText(/Written against an earlier version/)).toBeTruthy();
+  });
+
+  it("does not warn when the agent read the version shown", async () => {
+    const row = store.proposals.get("prop-001");
+    if (row) row.base_snapshot_id = "head";
+    renderFor("note-002", { snapshotId: "head" });
+    await screen.findByTestId("note-proposal");
+    expect(screen.queryByText(/Written against an earlier version/)).toBeNull();
   });
 });

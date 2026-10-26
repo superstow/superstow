@@ -111,6 +111,8 @@ function proposalWire(proposal: FakeProposal): import("@/lib/api/types").Proposa
     ...(proposal.path ? { path: proposal.path } : {}),
     ...(proposal.frontmatter !== undefined ? { frontmatter: proposal.frontmatter } : {}),
     ...(proposal.hints !== undefined ? { hints: proposal.hints } : {}),
+    // The head the agent read, as the server's wire carries it.
+    ...(proposal.base_snapshot_id ? { base_snapshot_id: proposal.base_snapshot_id } : {}),
   };
 }
 

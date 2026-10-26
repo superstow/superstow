@@ -68,7 +68,7 @@ export function InstrumentStatusLine(props: Props) {
               <span class="block h-[2px] w-full bg-ink-08" aria-hidden="true">
                 <span
                   class="block h-full transition-[width] duration-slow ease-remstow"
-                  classList={{ "bg-warning": s().near, "bg-accent": !s().near }}
+                  classList={{ "bg-warning": s().near, "bg-accent-ink": !s().near }}
                   style={{ width: `${((s().fraction ?? 0) * 100).toFixed(1)}%` }}
                 />
               </span>

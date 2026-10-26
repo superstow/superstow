@@ -133,7 +133,8 @@ export function NoteEditor(props: Props) {
     }
     if (unmounted) return;
     currentSnapshotId = updated.snapshotId;
-    setState("saved");
+    // Typing during the save queued another one: still unsaved, not "saved".
+    setState(pendingDoc ? "dirty" : "saved");
     props.onSaved?.(updated);
     // Recompute section/paragraph structure against the saved markdown
     // and persist via the metadata channel. Stable ids survive heading
@@ -209,9 +210,11 @@ export function NoteEditor(props: Props) {
         if (snapshotId === currentSnapshotId) return; // our own save echo
         editor?.replaceDoc(markdownToDoc(props.initialSnapshot.body));
         currentSnapshotId = snapshotId;
+        // replaceDoc reports a doc change, which queued a save of the text
+        // the server already holds; drop it and show the page as saved.
         pendingDoc = null;
         clearDebounce();
-        if (state() === "conflict") setState("idle");
+        setState("idle");
       },
       { defer: true },
     ),

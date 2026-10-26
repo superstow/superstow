@@ -68,8 +68,12 @@ class BlockToolbar {
     this.copy.addEventListener("click", () => void this.copyBlock());
     this.el.append(this.copy);
     view.dom.parentElement?.append(this.el);
+    // The block moves with the layout, not only with edits.
+    window.addEventListener("resize", this.onResize);
     this.update();
   }
+
+  private readonly onResize = () => this.update();
 
   update() {
     const range = currentBlockRange(this.view.state);
@@ -105,6 +109,7 @@ class BlockToolbar {
   }
 
   destroy() {
+    window.removeEventListener("resize", this.onResize);
     if (this.resetLabel) clearTimeout(this.resetLabel);
     this.el.remove();
   }

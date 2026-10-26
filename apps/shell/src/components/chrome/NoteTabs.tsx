@@ -65,15 +65,24 @@ export function NoteTabs() {
     return n ? noteDisplayName(n) : "Untitled note";
   };
 
+  let navEl: HTMLElement | undefined;
+
   function close(id: string) {
     const { tabs: rest, next } = closeTab(tabs(), id);
+    // Keep keyboard focus in the strip: on the tab that takes this one's place.
+    const hadFocus = navEl?.contains(document.activeElement) ?? false;
     setTabs(rest);
     if (id === activeId()) navigate(next ? `/notes/${next}` : WORKSPACE_HOME);
+    if (hadFocus && next) {
+      queueMicrotask(() =>
+        navEl?.querySelector<HTMLElement>(`a[href="/notes/${CSS.escape(next)}"]`)?.focus(),
+      );
+    }
   }
 
   return (
     <Show when={tabs().length > 0}>
-      <nav aria-label="Open notes" class="note-tabs" data-testid="note-tabs">
+      <nav ref={navEl} aria-label="Open notes" class="note-tabs" data-testid="note-tabs">
         <For each={tabs()}>
           {(id) => {
             const active = () => id === activeId();

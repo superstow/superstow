@@ -31,7 +31,7 @@ export function Toggle(props: Props) {
       <span
         aria-hidden="true"
         class={`block w-4 h-4 ml-[1px] rounded-sm transition-transform duration-fast ease-remstow ${
-          props.checked ? "translate-x-4 bg-accent" : "translate-x-0 bg-fg-tertiary"
+          props.checked ? "translate-x-4 bg-accent-ink" : "translate-x-0 bg-fg-tertiary"
         }`}
       />
     </button>
