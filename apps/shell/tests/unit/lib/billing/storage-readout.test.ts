@@ -20,9 +20,9 @@ function summary(used: number, over: Partial<BillingSummary> = {}): BillingSumma
 }
 
 describe("storageReadout", () => {
-  it("reads as used / limit, well below the threshold", () => {
+  it("reads as used of limit, well below the threshold", () => {
     const r = storageReadout(summary(4.2 * MB));
-    expect(r.figure).toBe("4.2 MB / 100 MB");
+    expect(r.figure).toBe("4.2 MB of 100 MB");
     expect(r.near).toBe(false);
     expect(r.canUpgrade).toBe(false);
     expect(r.action).toBe("Plan and storage");

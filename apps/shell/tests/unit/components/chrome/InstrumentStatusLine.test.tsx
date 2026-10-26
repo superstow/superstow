@@ -62,7 +62,7 @@ describe("InstrumentStatusLine", () => {
       <InstrumentStatusLine storage={storageReadout(summary(4.2 * MB))} onStorage={onStorage} />
     ));
     const readout = screen.getByTestId("storage-readout");
-    expect(readout.textContent).toContain("4.2 MB / 100 MB");
+    expect(readout.textContent).toContain("4.2 MB of 100 MB");
     expect(readout.getAttribute("aria-label")).toBe("4.2 MB of 100 MB used. Plan and storage");
     expect(readout.querySelector(".whitespace-nowrap")).toBeTruthy();
     expect(readout.querySelector(".i-iconoir-arrow-up-circle")).toBeNull();

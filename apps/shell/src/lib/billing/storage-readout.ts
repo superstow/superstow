@@ -6,7 +6,7 @@ export const NEAR_LIMIT = 0.9;
 
 /** What the explorer footer says about storage, derived from the plan summary. */
 export type StorageReadout = {
-  /** One line, never wrapped: "4.2 MB / 100 MB", or "4.2 MB used" without a limit. */
+  /** One line, never wrapped: "4.2 MB of 100 MB", or "4.2 MB used" without a limit. */
   readonly figure: string;
   /** Share of the limit used, 0..1; null when there is no limit to measure against. */
   readonly fraction: number | null;
@@ -39,7 +39,7 @@ export function storageReadout(s: BillingSummary): StorageReadout {
   const canUpgrade = near && s.enabled && s.plan === "free";
   const action = canUpgrade ? "Upgrade plan" : "Plan and storage";
   return {
-    figure: `${used} / ${formatBytes(limit)}`,
+    figure: `${used} of ${formatBytes(limit)}`,
     fraction,
     near,
     canUpgrade,

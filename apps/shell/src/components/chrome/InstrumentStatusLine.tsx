@@ -15,7 +15,8 @@ type Props = {
 
 /**
  * The explorer footer: one row pinned to the bottom edge. Storage on the
- * left, as a one-line figure over a thin meter that links to the plan;
+ * left, as a one-line figure ("30 MB of 5 GB") over a meter that links to
+ * the plan;
  * icon buttons for Trash, Settings and Lock vault on the right, each named
  * by its tooltip and aria-label.
  *
@@ -61,9 +62,12 @@ export function InstrumentStatusLine(props: Props) {
               </Show>
             </span>
             <Show when={s().fraction !== null}>
-              <span class="block h-[2px] w-full bg-ink-08" aria-hidden="true">
+              <span
+                class="block h-1 w-full rounded-full bg-ink-08 overflow-hidden"
+                aria-hidden="true"
+              >
                 <span
-                  class="block h-full transition-[width] duration-slow ease-remstow"
+                  class="block h-full min-w-[2px] rounded-full transition-[width] duration-slow ease-remstow"
                   classList={{ "bg-warning": s().near, "bg-accent-ink": !s().near }}
                   style={{ width: `${((s().fraction ?? 0) * 100).toFixed(1)}%` }}
                 />
