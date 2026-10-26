@@ -34,6 +34,7 @@ import {
   tableEditing,
 } from "prosemirror-tables";
 import { EditorView } from "prosemirror-view";
+import { blocksPlugin } from "./blocks";
 import { safeUrl } from "./safe-url";
 import { schema } from "./schema";
 
@@ -394,6 +395,7 @@ export function editorPlugins(onSaveShortcut: () => boolean): Plugin[] {
     // Lets the cursor sit before or after a table at the start or end of a
     // note (or a list item), where there is no text to put it in.
     gapCursor(),
+    blocksPlugin(),
   ];
 }
 

@@ -14,6 +14,7 @@ import {
 import { Portal } from "solid-js/web";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { NoteAccessLine } from "@/components/notes/NoteAccessLine";
+import { NoteProposals } from "@/components/notes/NoteProposals";
 import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
@@ -25,6 +26,7 @@ import {
   clearNoteOverlay,
   createNotesStore,
   enableNotesOnClient,
+  refetchNotes,
 } from "@/lib/notes/store";
 import { validatePath } from "@/lib/notes/validate";
 import {
@@ -116,6 +118,9 @@ export function NoteReadView(props: Props) {
 
   const [encryptError, setEncryptError] = createSignal<EnvelopeErrorCode | null>(null);
   const [liveSnapshot, setLiveSnapshot] = createSignal<DecryptedSnapshot | null>(null);
+  // Whether everything typed has been saved: a proposal accept replaces the
+  // page, so it waits until nothing would be lost.
+  const [allSaved, setAllSaved] = createSignal(true);
 
   // The note's metadata (path + frontmatter) lives in the notes store.
   // We mount our own resource here so this component reactively reads
@@ -292,6 +297,19 @@ export function NoteReadView(props: Props) {
                       </For>
                     </>
                   }
+                  beforeBody={
+                    <NoteProposals
+                      noteId={props.noteId}
+                      body={(liveSnapshot() ?? data()).body}
+                      canAccept={allSaved()}
+                      onNoteChanged={() => {
+                        setLiveSnapshot(null);
+                        refetch();
+                        refetchNotes();
+                      }}
+                    />
+                  }
+                  onSavedStateChange={setAllSaved}
                   onStructureChange={(next) => {
                     // Optimistic + background: a body save recomputes the
                     // section structure every time; persisting it must not

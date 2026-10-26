@@ -28,6 +28,10 @@ type Props = {
   title?: JSX.Element;
   /** Mono meta line under the title — e.g. `type · status · date`. */
   meta?: JSX.Element;
+  /** Shown between the meta line and the text (e.g. an agent's proposals). */
+  beforeBody?: JSX.Element;
+  /** Told whether everything typed has been saved, as that changes. */
+  onSavedStateChange?: (allSaved: boolean) => void;
   /** Persist a recomputed structure (after-save). The caller refetches afterward. */
   onStructureChange?: (next: NoteStructure) => Promise<void> | void;
   onSaved?: (snapshot: DecryptedSnapshot) => void;
@@ -213,6 +217,8 @@ export function NoteEditor(props: Props) {
     ),
   );
 
+  createEffect(on(state, (s) => props.onSavedStateChange?.(s === "idle" || s === "saved")));
+
   // The "saved" state auto-fades to "idle" after a beat so the indicator
   // doesn't sit lit forever between edits.
   createEffect(() => {
@@ -311,6 +317,10 @@ export function NoteEditor(props: Props) {
             <p class="font-mono text-[11px] text-fg-tertiary tracking-[0.02em] flex gap-[14px] mb-9">
               {props.meta}
             </p>
+          </Show>
+
+          <Show when={props.beforeBody}>
+            <div class="mb-8">{props.beforeBody}</div>
           </Show>
 
           <DocumentSurface>
