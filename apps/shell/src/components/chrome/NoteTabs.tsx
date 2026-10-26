@@ -1,7 +1,16 @@
 import { A, useLocation, useNavigate } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, For, on, onMount, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import { noteDisplayName } from "@/lib/notes/display-name";
-import { closeTab, openTab, pruneTabs } from "@/lib/notes/open-tabs";
+import { closeTab, openTab, pruneTabs, stepTab } from "@/lib/notes/open-tabs";
 import { createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { applyOpenTabs, getOpenTabs } from "@/lib/theme";
@@ -9,10 +18,23 @@ import { applyOpenTabs, getOpenTabs } from "@/lib/theme";
 const NOTE_ROUTE = /^\/notes\/([^/?#]+)/;
 
 /**
+ * Alt with [ and ] steps through the tabs, Alt+W closes the one showing.
+ * The browser keeps Ctrl+Tab and Ctrl+W for its own tabs, and a page cannot
+ * take them back. Matched on the physical key (`code`) because on a Mac,
+ * Option turns these keys into other characters.
+ */
+const TAB_KEYS: Readonly<Record<string, "prev" | "next" | "close">> = {
+  BracketLeft: "prev",
+  BracketRight: "next",
+  KeyW: "close",
+};
+
+/**
  * The open notes, as tabs along the top of the page. Opening a note adds a
  * tab beside the current one; clicking a tab switches to it; the cross or a
- * middle-click closes it. Tabs persist per device and drop themselves when
- * their note is deleted.
+ * middle-click closes it; Alt+[ and Alt+] step through them and Alt+W closes
+ * the one showing. Tabs persist per device and drop themselves when their
+ * note is deleted.
  *
  * They are links in a nav, not an ARIA tablist: each one goes to a page, and
  * the page is the note, so `aria-current` says which is showing.
@@ -80,6 +102,27 @@ export function NoteTabs() {
     }
   }
 
+  // On the document, not the strip, so the keys work while typing in a note.
+  // Left alone inside a modal, which owns its own keys.
+  onMount(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const action = TAB_KEYS[e.code];
+      if (!action || tabs().length === 0) return;
+      if (e.target instanceof Element && e.target.closest('[aria-modal="true"]')) return;
+      e.preventDefault();
+      const active = activeId();
+      if (action === "close") {
+        if (active && tabs().includes(active)) close(active);
+        return;
+      }
+      const to = stepTab(tabs(), active, action === "next" ? 1 : -1);
+      if (to && to !== active) navigate(`/notes/${to}`);
+    };
+    document.addEventListener("keydown", onKey);
+    onCleanup(() => document.removeEventListener("keydown", onKey));
+  });
+
   return (
     <Show when={tabs().length > 0}>
       <nav ref={navEl} aria-label="Open notes" class="note-tabs" data-testid="note-tabs">
@@ -106,7 +149,7 @@ export function NoteTabs() {
                   type="button"
                   class="note-tab__close focus-ring"
                   aria-label={`Close ${label(id)}`}
-                  title="Close"
+                  title="Close (Alt+W)"
                   onClick={() => close(id)}
                 >
                   <span class="i-iconoir-xmark icon-xs" aria-hidden="true" />

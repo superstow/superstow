@@ -56,3 +56,19 @@ export function pruneTabs(
   const kept = tabs.filter((t) => t === activeId || exists(t));
   return kept.length === tabs.length ? tabs : kept;
 }
+
+/**
+ * The tab `step` places from `activeId`, wrapping at either end. With no
+ * active tab (a page that is not a note), stepping right starts at the first
+ * tab and stepping left at the last.
+ */
+export function stepTab(
+  tabs: ReadonlyArray<string>,
+  activeId: string | null,
+  step: 1 | -1,
+): string | null {
+  if (tabs.length === 0) return null;
+  const at = activeId === null ? -1 : tabs.indexOf(activeId);
+  if (at === -1) return (step === 1 ? tabs[0] : tabs[tabs.length - 1]) ?? null;
+  return tabs[(at + step + tabs.length) % tabs.length] ?? null;
+}

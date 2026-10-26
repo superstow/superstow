@@ -75,3 +75,39 @@ describe("NoteTabs", () => {
     await waitFor(() => expect(getOpenTabs()).toEqual(["note-001"]));
   });
 });
+
+describe("NoteTabs keys", () => {
+  const press = (code: string, init: KeyboardEventInit = {}) =>
+    fireEvent.keyDown(document, { code, altKey: true, ...init });
+
+  it("Alt+] and Alt+[ step through the tabs, wrapping", async () => {
+    applyOpenTabs(["note-001", "note-002"]);
+    const history = renderAt("/notes/note-001");
+    await screen.findByRole("navigation", { name: "Open notes" });
+    press("BracketRight");
+    await waitFor(() => expect(history.get()).toBe("/notes/note-002"));
+    press("BracketRight");
+    await waitFor(() => expect(history.get()).toBe("/notes/note-001"));
+    press("BracketLeft");
+    await waitFor(() => expect(history.get()).toBe("/notes/note-002"));
+  });
+
+  it("Alt+W closes the tab showing", async () => {
+    applyOpenTabs(["note-001", "note-002"]);
+    const history = renderAt("/notes/note-001");
+    await screen.findByRole("navigation", { name: "Open notes" });
+    press("KeyW");
+    await waitFor(() => expect(history.get()).toBe("/notes/note-002"));
+    expect(getOpenTabs()).toEqual(["note-002"]);
+  });
+
+  it("leaves the keys alone with another modifier held", async () => {
+    applyOpenTabs(["note-001", "note-002"]);
+    const history = renderAt("/notes/note-001");
+    await screen.findByRole("navigation", { name: "Open notes" });
+    press("BracketRight", { ctrlKey: true });
+    press("KeyW", { shiftKey: true });
+    expect(history.get()).toBe("/notes/note-001");
+    expect(getOpenTabs()).toEqual(["note-001", "note-002"]);
+  });
+});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { closeTab, MAX_TABS, openTab, pruneTabs } from "@/lib/notes/open-tabs";
+import { closeTab, MAX_TABS, openTab, pruneTabs, stepTab } from "@/lib/notes/open-tabs";
 
 describe("openTab", () => {
   it("leaves an open tab where it is", () => {
@@ -52,5 +52,22 @@ describe("pruneTabs", () => {
   it("returns the same list when nothing changes", () => {
     const tabs = ["a"];
     expect(pruneTabs(tabs, () => true, null)).toBe(tabs);
+  });
+});
+
+describe("stepTab", () => {
+  it("moves to the neighbour and wraps at either end", () => {
+    expect(stepTab(["a", "b", "c"], "b", 1)).toBe("c");
+    expect(stepTab(["a", "b", "c"], "c", 1)).toBe("a");
+    expect(stepTab(["a", "b", "c"], "a", -1)).toBe("c");
+  });
+
+  it("starts from an end when no tab is showing", () => {
+    expect(stepTab(["a", "b"], null, 1)).toBe("a");
+    expect(stepTab(["a", "b"], "elsewhere", -1)).toBe("b");
+  });
+
+  it("has nowhere to go with no tabs", () => {
+    expect(stepTab([], null, 1)).toBeNull();
   });
 });
