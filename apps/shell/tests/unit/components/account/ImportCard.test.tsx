@@ -107,6 +107,34 @@ describe("ImportCard progress", () => {
   }, 15000);
 });
 
+describe("ImportCard stop", () => {
+  it("stops a running import after the note in hand and says what stayed", async () => {
+    const realCreate = transport.notes.createNote.bind(transport.notes);
+    const create = vi.spyOn(transport.notes, "createNote").mockImplementation(async (input) => {
+      await new Promise((r) => setTimeout(r, 30));
+      return realCreate(input);
+    });
+
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 20);
+    fireEvent.click(screen.getByRole("button", { name: /^Import 20 notes$/ }));
+
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+
+    await waitFor(() => expect(screen.getByText("Import stopped")).toBeInTheDocument());
+    expect(screen.getByTestId("import-stopped")).toBeInTheDocument();
+    expect(create.mock.calls.length).toBeLessThan(20);
+  }, 15000);
+
+  it("still cancels back to the start before an import runs", async () => {
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 3);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Choose folder" })).toBeInTheDocument();
+  });
+});
+
 describe("ImportCard hidden folders", () => {
   it("leaves hidden folders out of the preview and says how many", async () => {
     const { container } = render(() => <ImportCard />);

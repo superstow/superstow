@@ -51,6 +51,8 @@ export function ImportCard() {
   // is already uneasy about what is happening to their notes -- silence there
   // reads as a hang rather than as work.
   const [progress, setProgress] = createSignal<ImportProgress | null>(null);
+  // Set while an import runs; Stop aborts it.
+  let running: AbortController | null = null;
   let folderInput: HTMLInputElement | undefined;
   let zipInput: HTMLInputElement | undefined;
 
@@ -123,17 +125,26 @@ export function ImportCard() {
         transport.notes.updateMetadata(noteId, patch).then(() => {}),
     };
     setProgress({ done: 0, total: plan.notes.length, phase: "writing" });
+    running = new AbortController();
     try {
       const result = await applyImport(plan, {
         ...deps,
         onProgress: setProgress,
+        signal: running.signal,
       });
       refetchNotes();
       setStage({ kind: "result", result });
     } finally {
+      running = null;
       setBusy(false);
       setProgress(null);
     }
+  }
+
+  /** Cancel before it starts; stop it while it runs. */
+  function cancel() {
+    if (running) running.abort();
+    else setStage({ kind: "resting" });
   }
 
   return (
@@ -155,7 +166,7 @@ export function ImportCard() {
             hiddenSkipped={s().hidden}
             busy={busy()}
             progress={progress()}
-            onCancel={() => setStage({ kind: "resting" })}
+            onCancel={cancel}
             onImport={() => void runImport(s().plan, s().manifest)}
           />
         )}
@@ -363,8 +374,9 @@ function PreviewState(props: {
             </div>
           )}
         </Show>
-        <Button variant="ghost" size="sm" disabled={props.busy} onClick={props.onCancel}>
-          Cancel
+        {/* While it runs, Cancel stops it after the note in hand. */}
+        <Button variant="ghost" size="sm" onClick={props.onCancel}>
+          {props.busy ? "Stop" : "Cancel"}
         </Button>
         <span class="flex-1" />
         <Button variant="primary" size="sm" disabled={props.busy} onClick={props.onImport}>
@@ -380,7 +392,9 @@ function ResultState(props: { result: ImportResult; onDone: () => void }) {
   return (
     <div class="flex flex-col gap-4">
       <div>
-        <p class="font-serif text-[20px] mb-1">Import complete</p>
+        <p class="font-serif text-[20px] mb-1">
+          {props.result.stopped ? "Import stopped" : "Import complete"}
+        </p>
         <p class="font-sans text-caption text-fg-secondary">
           {props.result.created} note{props.result.created === 1 ? "" : "s"} imported
           <Show when={props.result.skipped > 0}>, {props.result.skipped} already present</Show>
@@ -388,6 +402,12 @@ function ResultState(props: { result: ImportResult; onDone: () => void }) {
             . <span class="text-warning">{props.result.failed} failed.</span>
           </Show>
         </p>
+        <Show when={props.result.stopped}>
+          <p class="font-sans text-caption text-fg-tertiary mt-1" data-testid="import-stopped">
+            The notes imported before you stopped stay in your vault. Importing the same folder
+            again would add them a second time.
+          </p>
+        </Show>
       </div>
       <div class="grid grid-cols-4 gap-2">
         <Metric label="Created" value={props.result.created} />

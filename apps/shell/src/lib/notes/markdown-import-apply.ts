@@ -56,6 +56,12 @@ export type ImportApplyDeps = {
    * a user is already nervous about what is happening to their notes.
    */
   readonly onProgress?: (progress: ImportProgress) => void;
+  /**
+   * Stops the run between notes. The note being written when it fires
+   * finishes (a create cannot be taken back half way), and nothing after it
+   * starts. Notes already written stay.
+   */
+  readonly signal?: AbortSignal;
 };
 
 export type ImportResult = {
@@ -63,6 +69,8 @@ export type ImportResult = {
   readonly skipped: number;
   readonly failed: number;
   readonly refsResolved: number;
+  /** The run was stopped before it finished. */
+  readonly stopped: boolean;
   /**
    * One entry per thing that went wrong. May exceed `failed`: a note whose
    * body was written but whose refs failed to link is a real failure to
@@ -116,7 +124,9 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
 
   // Pass 1 — write every note, filed, and record the id the store assigned so
   // refs have something real to point at.
+  const stopped = () => deps.signal?.aborted === true;
   for (const note of plan.notes) {
+    if (stopped()) break;
     const existing = deps.manifest?.get(note.sourcePath);
     if (existing !== undefined) {
       // Already imported → don't duplicate, but its id still has to be
@@ -147,6 +157,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
 
   // Pass 2 — link frontmatter refs, now that every id is known.
   for (const note of toLink) {
+    if (stopped()) break;
     const noteId = idBySource.get(note.sourcePath);
     if (noteId === undefined) {
       tick("linking"); // its create failed and was already counted
@@ -167,7 +178,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     tick("linking");
   }
 
-  return { created, skipped, failed, refsResolved, failures };
+  return { created, skipped, failed, refsResolved, stopped: stopped(), failures };
 }
 
 function errorMessage(err: unknown): string {

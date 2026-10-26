@@ -322,4 +322,28 @@ describe("progress reporting", () => {
     const { deps: d } = fakeStore();
     await expect(applyImport(plan, d)).resolves.toMatchObject({ created: 3 });
   });
+
+  it("stops between notes when its signal aborts, and keeps what it wrote", async () => {
+    const plan = buildImportPlan(
+      Array.from({ length: 5 }, (_, i) => ({ path: `n${i}.md`, text: `Body ${i}` })),
+    );
+    const controller = new AbortController();
+    const { deps: d, notes } = fakeStore();
+    const result = await applyImport(plan, {
+      ...d,
+      signal: controller.signal,
+      onProgress: ({ done }) => {
+        if (done === 2) controller.abort();
+      },
+    });
+    expect(result.stopped).toBe(true);
+    expect(result.created).toBe(2);
+    expect(notes.size).toBe(2);
+  });
+
+  it("is not stopped when it runs to the end", async () => {
+    const plan = buildImportPlan([{ path: "a.md", text: "A" }]);
+    const result = await applyImport(plan, fakeStore().deps);
+    expect(result.stopped).toBe(false);
+  });
 });
