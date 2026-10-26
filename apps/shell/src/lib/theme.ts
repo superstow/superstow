@@ -10,6 +10,8 @@
  * Components never reference theme ids. They reference role tokens only.
  */
 
+import { MAX_TABS } from "@/lib/notes/open-tabs";
+
 export type ThemeFamily = "remstow" | "nord" | "catppuccin";
 export type ThemeMode = "light" | "dark";
 
@@ -250,8 +252,14 @@ export function applyBookmarks(bookmarks: ReadonlyArray<Bookmark>): void {
 
 export function getOpenTabs(): ReadonlyArray<string> {
   const stored = readPrefs().openTabs;
-  return Array.isArray(stored) ? stored.filter((t): t is string => typeof t === "string") : [];
+  if (!Array.isArray(stored)) return [];
+  // Storage is editable by anything on the page's origin: keep only values
+  // shaped like a note id (they go into a link's path), once each, capped.
+  const ids = stored.filter((t): t is string => typeof t === "string" && TAB_ID.test(t));
+  return [...new Set(ids)].slice(0, MAX_TABS);
 }
+
+const TAB_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** Persist the open-note tabs, in order. */
 export function applyOpenTabs(tabs: ReadonlyArray<string>): void {

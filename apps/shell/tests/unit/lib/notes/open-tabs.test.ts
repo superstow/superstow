@@ -71,3 +71,20 @@ describe("stepTab", () => {
     expect(stepTab([], null, 1)).toBeNull();
   });
 });
+
+describe("stored tabs", () => {
+  it("keeps only note-shaped ids, once each, up to the limit", async () => {
+    const { getOpenTabs } = await import("@/lib/theme");
+    const many = Array.from({ length: MAX_TABS + 3 }, (_, i) => `note_${i}`);
+    localStorage.setItem(
+      "mv-ui",
+      JSON.stringify({ openTabs: ["a/../settings", 7, "note_0", ...many, ""] }),
+    );
+    const tabs = getOpenTabs();
+    expect(tabs).not.toContain("a/../settings");
+    expect(tabs[0]).toBe("note_0");
+    expect(new Set(tabs).size).toBe(tabs.length);
+    expect(tabs).toHaveLength(MAX_TABS);
+    localStorage.removeItem("mv-ui");
+  });
+});
