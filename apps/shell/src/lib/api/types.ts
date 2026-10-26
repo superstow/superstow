@@ -74,8 +74,8 @@ export type AuthLoginParamsResponse = {
   readonly kdf_params: KdfParams;
 };
 
-/** How a key wrap is opened. The web only ever creates `passphrase`. */
-export type KeyWrapMethod = "passphrase" | "keyring";
+/** How a key wrap is opened. */
+export type KeyWrapMethod = "passphrase";
 
 /** One way into the account: the content key sealed under a KEK derived
  *  with `kdf_params`. The server stores it and cannot open it. */
@@ -544,7 +544,7 @@ export type Access = "private" | "shared" | "trusted";
  *
  * `folder_path` is the rule key whichever kind it is -- a folder path, or a
  * note path when `kind` is `"file"`. The field keeps its name because it is the
- * wire contract on both the HTTP routes and the desktop commands.
+ * wire contract on the HTTP routes.
  */
 export type FolderSetting = {
   readonly folder_path: string;

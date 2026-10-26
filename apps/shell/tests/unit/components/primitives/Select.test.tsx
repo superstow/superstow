@@ -1,10 +1,9 @@
 /**
  * The dropdown, which is ours now rather than the platform's.
  *
- * A native `<select>` opens a list the platform draws outside the document —
- * on WebKitGTK a GTK menu following the desktop theme, which is why a dark app
- * opened a white list with a blue highlight no matter what the page said, and
- * why `color-scheme` did not help either.
+ * A native `<select>` opens a list the platform draws outside the document,
+ * which no CSS in the app can reach, so a dark app could open a white list
+ * with a blue highlight no matter what the page said.
  *
  * Rebuilding it is the only way to theme it, and the bill for rebuilding a
  * native control is the behaviour you stop inheriting. These pin that bill:

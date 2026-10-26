@@ -78,30 +78,9 @@ pre-commit:
       glob: "*.rs"
       run: cargo fmt --check -- {staged_files}
 
-    # Default members only, matching the headless CI job. `--workspace` would
-    # pull in the desktop shell and, through it, GTK and webkit -- which is the
-    # very thing headless-build-guard below exists to keep out of a plain
-    # build, and which made a missing system library able to block a commit
-    # touching nothing but a crate.
     rust-clippy:
       glob: "*.rs"
       run: cargo clippy --all-targets -- -D warnings
-
-    # The desktop shell is not a default member, so it needs its own
-    # invocation. Scoped to its own sources deliberately: a contributor without
-    # GTK can still work on the crates. The gap that leaves -- a crate change
-    # that breaks desktop clippy without touching apps/desktop -- is caught by
-    # the desktop CI workflow, which runs when any crate the desktop is built
-    # from changes (see .github/workflows/desktop.yml).
-    rust-clippy-desktop:
-      glob: "apps/desktop/**/*.rs"
-      run: cargo clippy -p remstow-desktop --all-targets -- -D warnings
-
-    # Keeps the desktop shell (and any GUI dependency) out of the default
-    # workspace build, so headless builds never need GTK/webkit.
-    headless-build-guard:
-      glob: "{Cargo.toml,**/Cargo.toml}"
-      run: scripts/headless-build-guard.sh
 
     js-biome:
       glob: "*.{ts,tsx,js,jsx,json}"
@@ -160,19 +139,7 @@ pre-push:
   parallel: false
   commands:
     rust-test:
-      # Default members (crates/*), the same set CI's rust job runs, so this
-      # needs no GUI stack. The desktop shell links GTK and webkit; it is
-      # tested here only where those are installed, and always in CI's
-      # desktop job, so a headless machine skips it with a notice rather than
-      # failing to build it.
-      run: |
-        set -e
-        cargo nextest run --no-tests=pass
-        if pkg-config --exists webkit2gtk-4.1 gtk+-3.0 2>/dev/null; then
-          cargo nextest run -p remstow-desktop --no-tests=pass
-        else
-          echo "[skip] remstow-desktop tests: no GTK/webkit dev libraries here (CI runs them)"
-        fi
+      run: cargo nextest run --no-tests=pass
 
     js-test:
       # `bun run test` (not bare `bun test`) — invokes the workspace's

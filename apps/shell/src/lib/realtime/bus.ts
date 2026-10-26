@@ -1,8 +1,7 @@
 /**
- * In-memory pub/sub bus standing in for the realtime transport in dev and
- * test. The production desktop backend listens for Tauri domain events; in the
- * test runner this bus is what the `realtime` singleton subscribes to, and the
- * fake engine publishes to it the way the engine emits.
+ * In-memory pub/sub bus standing in for the realtime transport in tests: under
+ * the test runner this bus is what the `realtime` singleton subscribes to, and
+ * the fake transport publishes to it the way the server emits.
  *
  * The public seam (`subscribeToEvents`) hides this from callers.
  *

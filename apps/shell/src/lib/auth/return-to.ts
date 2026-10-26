@@ -3,9 +3,8 @@ import { WORKSPACE_HOME } from "@/lib/routes";
 /**
  * Where to land after unlocking.
  *
- * Extracted from the unlock route so both the web and desktop entry screens
- * share one guard rather than each carrying a copy — and so the rules are
- * testable, which they were not while inlined in a component.
+ * Extracted from the unlock route so the rules are testable, which they were
+ * not while inlined in a component.
  */
 
 /** Auth surfaces are never a valid destination: returning to one loops. */

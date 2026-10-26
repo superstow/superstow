@@ -31,6 +31,9 @@ use crate::{now_iso, Engine};
 /// How long a request waits for approval.
 pub const REQUEST_LIFETIME_MINUTES: i64 = 10;
 const LABEL_MAX_CHARS: usize = 64;
+/// Auto-accepted bridge writes allowed per rolling hour when a bridge has no
+/// explicit `auto_accept_hourly_cap`.
+const DEFAULT_AUTO_ACCEPT_HOURLY_CAP: i64 = 240;
 
 /// What a bridge learns when it polls.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -297,7 +300,7 @@ impl Engine {
             return Err(denied());
         }
         // Best effort: a failed "last used" stamp must not refuse the call.
-        let _ = self.touch_pairing_used(pairing_id, &now_iso()).await;
+        let _ = remstow_db::pairings::touch_last_used(&self.db, pairing_id, &now_iso()).await;
         Ok(bridge)
     }
 
@@ -449,7 +452,7 @@ impl Engine {
         // Counted before the transaction opens: it reads through the pool.
         let cap = bridge
             .auto_accept_hourly_cap
-            .unwrap_or(crate::DEFAULT_AUTO_ACCEPT_HOURLY_CAP);
+            .unwrap_or(DEFAULT_AUTO_ACCEPT_HOURLY_CAP);
         let hour_ago = (OffsetDateTime::now_utc() - Duration::hours(1))
             .format(&Rfc3339)
             .expect("Rfc3339 formatting is infallible");

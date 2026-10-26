@@ -1,10 +1,9 @@
 /**
  * Passphrase strength scoring, shared by every surface that sets one.
  *
- * Extracted from the web signup step because the desktop entry needs exactly
- * the same judgement: a weak passphrase is weak wherever it is typed, and on
- * desktop it guards the only copy of the key. Two implementations would be two
- * thresholds, and the divergence would be silent.
+ * One judgement for every surface: a weak passphrase is weak wherever it is
+ * typed. Two implementations would be two thresholds, and the divergence would
+ * be silent.
  *
  * zxcvbn is loaded on demand and memoised. It carries a large dictionary, and
  * the surfaces that need it are the ones a user reaches at most twice, so it

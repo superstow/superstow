@@ -26,12 +26,8 @@ type Props = {
  *
  * "Lock vault", not "Sign out": there is no account and no server session to
  * sign out of. The control drops the key from memory and returns to the unlock
- * screen, the same thing the idle timer does, on demand.
- *
- * It is absent, not disabled, on a vault whose only door is the OS keyring.
- * There the next click re-opens it with no secret asked, so the control would
- * undo itself and the word "lock" would be promising a barrier that is not
- * there.
+ * screen, the same thing the idle timer does, on demand. Without a lock
+ * handler it is absent rather than disabled.
  */
 export function InstrumentStatusLine(props: Props) {
   const iconButton =

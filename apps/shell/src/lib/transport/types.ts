@@ -1,10 +1,8 @@
 /**
  * The transport seam. The frontend calls these gateways with PLAINTEXT domain
  * operations; the `Transport` implementation decides how the bytes travel.
- * There is one implementation: `IpcTransport`, which sends plaintext to the
- * local Rust engine over Tauri commands — the engine seals where sealing is
- * still needed (drafts, the sync boundary), and the webview never holds key
- * bytes.
+ * There is one implementation: `HttpTransport`, which seals in the browser and
+ * sends only ciphertext to the server.
  *
  * Every interface here is declared explicitly, in this file. They used to be
  * indexed off the hosted API client's method types (`ApiClient["folders"]`),
@@ -43,9 +41,8 @@ import type { EnvelopeErrorCode } from "./errors";
  * its KDF parameters (from the server's login params). The web opens the
  * account's key wrap in the browser: the id binds the wrap's AD, and the
  * parameters are what a first wrap is made under when an unfinished signup
- * has none. The desktop engine reads both from its own store and ignores the
- * fields. There is deliberately no raw-key variant to tempt key bytes through
- * a component.
+ * has none. There is deliberately no raw-key variant to tempt key bytes
+ * through a component.
  */
 export type UnlockSecret = {
   readonly passphrase: string;
@@ -112,7 +109,7 @@ export interface NotesGateway {
   restore(noteId: string): Promise<NoteMetadata>;
   delete(noteId: string): Promise<void>;
   purge(noteId: string): Promise<void>;
-  /** Op history. Absent on desktop: the editor reads whole bodies. */
+  /** Op history. */
   opsSince(noteId: string, since: string): Promise<ReadonlyArray<Op>>;
 
   readBody(noteId: string): Promise<DecryptedSnapshot>;
@@ -128,8 +125,7 @@ export interface ProposalsGateway {
   dismiss(proposalId: string): Promise<void>;
   undo(proposalId: string): Promise<void>;
 
-  /** Read one proposal's body. Async: the desktop reads it from the engine
-   *  over a command round-trip. */
+  /** Read one proposal's body, opened in the browser. */
   readBody(proposal: Proposal): Promise<ProposalBodyResult>;
   /** Accept a proposal, committing the reviewer's final body. Returns the
    *  affected note id.
@@ -152,13 +148,6 @@ export interface ProposalsGateway {
   ): Promise<string>;
 }
 
-/** What minting (or re-minting) a pairing returns: the pairing row and the
- *  one-time bearer credential. */
-export interface PairingCreateResult {
-  readonly pairing: McpPairing;
-  readonly bearer_token: string;
-}
-
 /**
  * Bridges: programs the user runs that serve their shared notes to agents.
  * The web app's agent path. Approving one seals the shared key to it in this
@@ -177,13 +166,10 @@ export interface BridgesGateway {
   revoke(bridgeId: string): Promise<void>;
 }
 
+/** The agents a proposal can come from, in the pairing shape a proposal's
+ *  `pairing_id` refers to. Read only: it labels who proposed what. */
 export interface PairingsGateway {
   list(): Promise<ReadonlyArray<McpPairing>>;
-  /** Mint a pairing the user labelled. The engine wraps the escrow material on
-   *  its side; only the label and TTL cross from here. */
-  create(input: { label: string; ttl_days?: number | null }): Promise<PairingCreateResult>;
-  revoke(pairingId: string): Promise<void>;
-  remint(pairingId: string, ttlDays: number | null): Promise<PairingCreateResult>;
 }
 
 /** A draft of a proposal under review: the user's in-progress edits, held
@@ -202,7 +188,7 @@ export interface Draft {
 
 /**
  * Review drafts. Not vault content — no note, no op, no history — but
- * sensitive, so the engine seals them at rest on its side of the boundary.
+ * sensitive, so they are sealed in the browser before they touch storage.
  */
 export interface DraftsGateway {
   /**
@@ -219,35 +205,6 @@ export interface DraftsGateway {
    *  work, so the record is left intact for the next unlock. */
   load(proposalId: string): Promise<Draft | null>;
   delete(proposalId: string): Promise<void>;
-}
-
-/// Where the notes live, and what is in that directory.
-export interface VaultLocationGateway {
-  /** The notes directory, and whether the user picked it or it is the default. */
-  root(): Promise<{ path: string; chosen: boolean }>;
-  /** Choose the notes directory. Takes effect on the next launch. */
-  setRoot(path: string): Promise<void>;
-  /** Re-read the directory and reconcile the index with it. */
-  reindex(): Promise<ReindexReport>;
-  /**
-   * Open the OS file manager at a note's folder, a folder, or the vault root
-   * (`null`). Notes are files on the user's disk, so showing them there is a
-   * reasonable thing to ask of a notes app. The path is validated against the
-   * vault root before anything is spawned.
-   */
-  revealInFileManager(path: string | null, isFolder?: boolean): Promise<void>;
-}
-
-export interface ReindexReport {
-  readonly added: number;
-  readonly changed: number;
-  readonly moved: number;
-  readonly removed: number;
-  readonly known: number;
-  /** Notes the run could not bring into the index; the rest imported. */
-  readonly skipped: number;
-  /** Files were missing, but too many to believe. Nothing was removed. */
-  readonly removalsWithheld: boolean;
 }
 
 /** Folder markers: the tree, plus the trash lifecycle. */
@@ -280,8 +237,7 @@ export interface FoldersGateway {
   readonly settings: FolderSettingsGateway;
 }
 
-/** Server sessions. Do not exist on a local vault — the IPC transport
- *  refuses the domain; the type exists so the interface is complete. */
+/** Server sessions: where this account is signed in. */
 export interface SessionsGateway {
   list(): Promise<ReadonlyArray<Session>>;
   revoke(sessionId: string): Promise<void>;
@@ -291,15 +247,14 @@ export interface AccountGateway {
   get(): Promise<Account>;
 }
 
-/** The plan and paying for time. Web only: the desktop has no hosted plan. */
+/** The plan and paying for time. */
 export interface BillingGateway {
   summary(): Promise<BillingSummary>;
   /** Start paying for `months`; answers with the checkout page to open. */
   checkout(months: number): Promise<string>;
 }
 
-/** Hosted auth. Absent from the desktop build; the types survive so the
- *  interface stays complete and the refusal messages stay truthful. */
+/** Account sign-up and sign-in. */
 export interface AuthGateway {
   signup(body: AuthSignupRequest): Promise<AuthSignupResponse>;
   loginParams(accountId: string): Promise<AuthLoginParamsResponse>;
@@ -308,7 +263,6 @@ export interface AuthGateway {
 
 export interface Transport {
   readonly notes: NotesGateway;
-  readonly vaultLocation: VaultLocationGateway;
   readonly proposals: ProposalsGateway;
   readonly drafts: DraftsGateway;
   readonly folders: FoldersGateway;
@@ -319,21 +273,21 @@ export interface Transport {
   readonly account: AccountGateway;
   readonly auth: AuthGateway;
 
-  /** Unlock the vault. Async: the passphrase round-trips to the engine. */
+  /** Unlock the vault: derive the key from the passphrase and open the
+   *  account's key wrap. */
   unlock(secret: UnlockSecret): Promise<void>;
   /**
    * Change the passphrase while unlocked. Re-wraps the same content key, so
    * no note is re-encrypted, and signs out every other session. Resolves to
-   * how many sessions were signed out. Web only for now.
+   * how many sessions were signed out.
    */
   changePassphrase(input: ChangePassphraseInput): Promise<{ readonly revokedSessions: number }>;
   /**
-   * Erase the account and everything in it, proving the passphrase. Web only.
+   * Erase the account and everything in it, proving the passphrase.
    * The transport derives the proof itself, so the passphrase goes no further.
    */
   deleteAccount(passphrase: string): Promise<void>;
   lock(): void;
-  /** Reactive presence check for guards / resource sources. Mirrors the
-   *  engine's state; every state-changing path writes through. */
+  /** Reactive presence check for guards / resource sources. */
   isUnlocked(): boolean;
 }

@@ -11,12 +11,6 @@ For contributors building from source. There is no packaged release to run yet.
 
 ## Quick start
 
-remstow is web-first. One shell serves two builds: the web app (the main
-product) and the desktop app (parked, kept building). Pick the one you are
-working on.
-
-### The web app
-
 ```sh
 # 1. Install shell dependencies
 cd apps/shell && bun install && cd ../..
@@ -48,49 +42,6 @@ which has two visible effects in development:
   reloading" in the terminal). That relocks the vault. It happens once per
   dependency and never in a production build.
 
-### The desktop app (parked)
-
-The desktop app is parked: kept compiling, not developed. Its CI job runs only
-when the app, a crate it is built from, or the lockfile changes, plus once a
-week, and `just check` and `just test` leave it out so they run without GTK.
-Check it on its own when you touch something it uses:
-
-```sh
-just check-desktop   # clippy for the desktop crate
-just test-desktop    # its tests, under a session bus for the keyring
-```
-
-Both need the GTK and webkit development libraries and the web dist built
-first, because the desktop embeds it (`just build-crypto-wasm`, then
-`bun run build` in `apps/shell`). To run it:
-
-```sh
-just dev-desktop
-```
-
-`just dev-desktop` starts the shell's dev server with `VITE_DESKTOP=true` and
-launches the Tauri app against it, together, so the two halves cannot drift
-apart. After editing Rust, quit the app and re-run to recompile.
-
-`VITE_DESKTOP` is what folds the frontend onto the IPC transport instead of the
-HTTP one, and decides which screens exist. It is set for you here
-deliberately: a desktop window running the web bundle would *appear* to work
-while testing nothing about the desktop stack.
-
-The recipe takes a throwaway vault directory and a short idle-lock timeout so
-neither has to be typed:
-
-```sh
-just dev-desktop /tmp/my-vault 5
-```
-
-### Keeping the two builds apart
-
-`scripts/bundle-guard.sh` builds both bundles and asserts that each carries its
-own wiring and none of the other's. Run it after touching anything that
-branches on `VITE_DESKTOP` (`lib/platform.ts`, the transport and realtime
-singletons, or a screen that only one build has).
-
 ## Dev credentials
 
 The `seed` command inserts a fixed dev account for local testing:
@@ -106,12 +57,9 @@ These are public fixtures. Never use them against a real database.
 ## Running checks and tests
 
 ```sh
-just check   # cargo fmt + clippy + biome + tsc, without the desktop app
-just test    # cargo nextest + vitest, without the desktop app
+just check   # cargo fmt + clippy + biome + tsc
+just test    # cargo nextest + vitest
 ```
-
-The desktop app has its own recipes, `just check-desktop` and
-`just test-desktop` (see above).
 
 ## Environment variables
 

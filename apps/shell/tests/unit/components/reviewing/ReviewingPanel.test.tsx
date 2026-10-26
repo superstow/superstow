@@ -1,5 +1,5 @@
 /**
- * Integration test: render ReviewingPanel against the seeded fake engine,
+ * Integration test: render ReviewingPanel against the seeded fake transport,
  * exercise pending + history views, the body-read path, empty state, the
  * no-key unauthorised redirect, and the accept/undo action loop.
  */
@@ -12,18 +12,13 @@ import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 import { _resetMockBusForTests, publish } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { install, nowIso, store } from "../../../support/fake-engine";
+import { nowIso, seed, store } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
-
-// These panels carry desktop-only actions (revealing a file on disk, agent
-// surfaces) that the web build folds away. The suite drives them over
-// the IPC fake engine, so it renders the desktop variant.
-vi.mock("@/lib/platform", () => ({ IS_DESKTOP: true }));
 
 /**
  * Arrange history out of band: flip a seeded proposal to a resolved state by
- * poking the store (status + resolved_at), the way a desktop integration test
- * would poke the vault. We are simulating history, not testing the accept flow.
+ * poking the store (status + resolved_at). We are simulating history, not
+ * testing the accept flow.
  */
 function resolveInStore(proposalId: string, status: "accepted" | "rejected" | "dismissed"): void {
   const proposal = store.proposals.get(proposalId);
@@ -37,7 +32,7 @@ beforeEach(() => {
   lockForTest();
   _resetShortcutRegistryForTests();
   _resetMockBusForTests();
-  install();
+  seed();
 });
 
 afterEach(() => {
@@ -63,7 +58,7 @@ describe("ReviewingPanel — pending", () => {
 
   it("renders the empty state when no proposals are pending", async () => {
     await unlockForTest();
-    // Pre-resolve all seeded proposals in the engine store so the list comes
+    // Pre-resolve all seeded proposals in the store so the list comes
     // back empty for the pending view.
     resolveInStore("prop-001", "accepted");
     resolveInStore("prop-002", "dismissed");
@@ -322,7 +317,7 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     await unlockForTest();
 
     // Force every undo to fail at the transport seam. The dismiss itself
-    // genuinely landed in the engine, so the card won't reappear — the
+    // genuinely landed in the store, so the card won't reappear — the
     // danger toast is the only honest signal the user has.
     vi.spyOn(transport.proposals, "undo").mockRejectedValue(
       new ApiErrorResponse(500, { code: "server_error", message: "Synthetic undo failure" }),
@@ -503,11 +498,9 @@ describe("ReviewingPanel — conflict dialog", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Target note changed")).toBeInTheDocument();
-    // desktop wire: an accept conflict carries no paragraph list — the
-    // engine's conflict details ({ base, ... }) fail the frontend's stricter
-    // ConflictDetails guard, so the dialog renders its detail-less fallback.
-    // The old `conflict-changed-paragraphs` assertion was built on the
-    // retired HTTP mock's shaped payload.
+    // This conflict carries no paragraph list — its details ({ base, ... })
+    // fail the frontend's stricter ConflictDetails guard, so the dialog
+    // renders its detail-less fallback.
     expect(within(dialog).queryByTestId("conflict-changed-paragraphs")).not.toBeInTheDocument();
 
     // Card was optimistically hidden during the failed accept; the
@@ -602,7 +595,7 @@ describe("ReviewingPanel — live updates", () => {
       timeout: 5000,
     });
 
-    // An agent proposal arriving: insert the row into the engine store and
+    // An agent proposal arriving: insert the row into the store and
     // publish the domain event over the bus. The panel refetches, and the
     // new card renders from the store's body.
     store.proposals.set("prop-live", {

@@ -1,23 +1,29 @@
 /**
- * Initial fixture data, mirroring what the retired HTTP mock seeded so the
- * component suites keep their shape: one account, three notes, three
- * proposals, one paired MCP client.
+ * Initial fixture data: one account signed in once, three notes, three
+ * proposals, and the one agent those proposals came from.
  *
- * Everything is plaintext — the fake models the desktop engine, where there
- * is nothing to derive and nothing to seal on this side of the boundary.
+ * Everything is plaintext — what the transport hands to components.
  */
 
 import { nowIso, reset, store } from "./store";
 
 /** The seeded vault opens with this passphrase. */
 export const SEED_PASSPHRASE = "correcthorsebatterystaple";
-export const SEED_ACCOUNT_ID = "ACRN-TEST-FAKE-ENGINE-0001";
+export const SEED_ACCOUNT_ID = "ACRN-TEST-FAKE-TRANSPORT-0001";
+/** What the server's login params would answer for the seeded account. */
+export const SEED_KDF_PARAMS: import("@/lib/api/types").KdfParams = {
+  algorithm: "argon2id",
+  v: 19,
+  t: 2,
+  m: 19_456,
+  p: 1,
+  salt: "AAAAAAAAAAAAAAAAAAAAAA==",
+};
 
 export function seed(): void {
   reset();
   const now = nowIso();
 
-  store.vaultExists = true;
   store.account_id = SEED_ACCOUNT_ID;
   store.passphrase = SEED_PASSPHRASE;
   store.account = {
@@ -27,6 +33,15 @@ export function seed(): void {
     last_login_at: now,
     created_at: now,
   };
+
+  store.sessions.set("sess-001", {
+    session_id: "sess-001",
+    account_id: SEED_ACCOUNT_ID,
+    created_at: now,
+    last_seen_at: now,
+    user_agent: null,
+    is_current: true,
+  });
 
   const noteSpecs: ReadonlyArray<{
     note_id: string;
@@ -73,8 +88,7 @@ export function seed(): void {
     });
   }
 
-  // Declared folder markers for the directories the seeded notes live in —
-  // on a real vault the directory index declares a marker for every folder.
+  // Declared folder markers for the directories the seeded notes live in.
   for (const folderPath of ["captures", "decisions", "projects"]) {
     store.folders.set(folderPath, { folder_path: folderPath, deleted_at: null });
   }

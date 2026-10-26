@@ -49,15 +49,9 @@ jobs:
         with:
           tool: cargo-nextest,cargo-deny
 
-      # --all covers every workspace member including the desktop shell:
-      # rustfmt parses, it does not compile, so this needs no system libraries.
       - name: cargo fmt --check
         run: cargo fmt --all --check
 
-      # Deliberately NOT --workspace. That flag selects every member, which
-      # pulls the desktop shell and with it GTK and webkit. Default members
-      # (crates/*) keep this job headless; see scripts/headless-build-guard.sh.
-      # The desktop crate is covered by desktop.yml.
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
 
@@ -119,12 +113,9 @@ jobs:
       - name: vitest
         run: bun run --cwd apps/shell test
 
-      # Builds the web and desktop bundles and checks neither carries the
-      # other's wiring (the desktop must not ship the browser crypto or the
-      # web auth screens, and the web must not ship IPC). Invisible to tsc and
-      # to every unit test, so it runs against real build output.
-      - name: bundle guard
-        run: bash scripts/bundle-guard.sh
+      # The production build, which neither tsc nor vitest exercises.
+      - name: web build
+        run: bun run --cwd apps/shell build
 
   security:
     name: security (trufflehog, semgrep)

@@ -1,18 +1,18 @@
 /**
- * Integration test: render NoteReadView against the seeded fake engine and
+ * Integration test: render NoteReadView against the seeded fake transport and
  * exercise the error paths the surface handles.
  */
 
 import { MemoryRouter, Route } from "@solidjs/router";
 import { render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { NoteReadView } from "@/components/notes/NoteReadView";
+import { ApiErrorResponse } from "@/lib/api/errors";
 import { _resetNotesStoreForTests, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { install } from "../../../support/fake-engine";
-import { failCommand } from "../../../support/invoke-stub";
+import { seed } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 // NoteReadView embeds NoteRightPane, which uses useNavigate — renders need a
@@ -28,7 +28,7 @@ function renderView(component: () => JSX.Element) {
 beforeEach(() => {
   sessionStore.signOut();
   lockForTest();
-  install();
+  seed();
   _resetNotesStoreForTests();
 });
 
@@ -83,9 +83,8 @@ describe("NoteReadView", () => {
   });
 
   it("calls onUnauthorized when the vault is locked", async () => {
-    // Lock AFTER the render's setup: a locked vault is the desktop equivalent
-    // of the old "no content key in memory" state (browser crypto is retired —
-    // the engine holds the key and refuses reads while locked).
+    // Lock AFTER the render's setup: a locked vault has no content key in
+    // memory, so reads are refused.
     lockForTest();
     const onUnauthorized = vi.fn();
     renderView(() => <NoteReadView noteId="note-001" onUnauthorized={onUnauthorized} />);
@@ -94,9 +93,12 @@ describe("NoteReadView", () => {
 
   it("shows the network-error state and Try again button on a server error", async () => {
     await unlockForTest();
-    // desktop wire: no mock fail-knob — fail the read at the command boundary
-    // instead, in the command layer's rejection shape.
-    failCommand("read_body", "Synthetic backend failure");
+    const read = vi
+      .spyOn(transport.notes, "readBody")
+      .mockRejectedValue(
+        new ApiErrorResponse(500, { code: "server_error", message: "Synthetic backend failure" }),
+      );
+    onTestFinished(() => read.mockRestore());
     renderView(() => <NoteReadView noteId="note-001" />);
     await waitFor(() => expect(screen.getByText(/Couldn't load this note/)).toBeInTheDocument(), {
       timeout: 3000,

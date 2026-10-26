@@ -78,7 +78,7 @@ fn format(ts: OffsetDateTime) -> String {
 /// `ts` moved by `months` calendar months (negative goes back), keeping the
 /// time of day; a day the target month lacks becomes its last day (31 Jan
 /// plus one month is 28 or 29 Feb).
-pub fn add_months(ts: OffsetDateTime, months: i64) -> OffsetDateTime {
+pub(crate) fn add_months(ts: OffsetDateTime, months: i64) -> OffsetDateTime {
     let zero_based = ts.year() as i64 * 12 + (ts.month() as i64 - 1) + months;
     let year = zero_based.div_euclid(12) as i32;
     let month = Month::try_from((zero_based.rem_euclid(12) + 1) as u8).expect("1..=12");

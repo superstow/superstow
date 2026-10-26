@@ -1,6 +1,6 @@
 /**
  * Integration test: render ReviewEditorPanel (editor review mode) against
- * the seeded fake engine inside a MemoryRouter. Covers load + ribbon, draft
+ * the seeded fake transport inside a MemoryRouter. Covers load + ribbon, draft
  * rehydration, and the accept / discard flows (which materialise or dismiss
  * the proposal, clear the working copy, and return to the queue).
  */
@@ -13,7 +13,7 @@ import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { install, store } from "../../../support/fake-engine";
+import { seed, store } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi, renderWithUi } from "../../../support/workspace-ui";
 
@@ -58,7 +58,7 @@ beforeEach(() => {
   lockForTest();
   // Fresh in-memory draft backend per test (jsdom has no IndexedDB).
   _resetMockBusForTests();
-  install();
+  seed();
 });
 
 afterEach(() => {
@@ -133,8 +133,8 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     const updateSpy = vi.spyOn(transport.notes, "updateMetadata");
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
     await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
-    // The accept carries the rail's frontmatter to the desktop command, which
-    // applies it to the new note — no client-side updateMetadata follow-up.
+    // The accept carries the rail's frontmatter, which is applied to the new
+    // note — no client-side updateMetadata follow-up.
     // Before this worked, the reviewer's working-copy edits were dropped and
     // the note silently took the proposal row's frontmatter instead.
     expect(updateSpy).not.toHaveBeenCalled();

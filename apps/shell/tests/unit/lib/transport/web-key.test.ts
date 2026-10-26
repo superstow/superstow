@@ -87,12 +87,16 @@ describe("openContentKey", () => {
     expect(create).toHaveBeenCalledTimes(1);
   });
 
-  it("refuses an account whose only doors the web cannot open", async () => {
+  it("refuses an account whose only doors it does not know", async () => {
     const create = vi.fn();
     await expect(
       openContentKey(
         {
-          listWraps: async () => [{ method: "keyring", wrapped_key: "x", kdf_params: KDF }],
+          // A method this app has never made: the server is not trusted to
+          // say there is no way in, so no fresh key is minted over it.
+          listWraps: async () => [
+            { method: "other" as unknown as "passphrase", wrapped_key: "x", kdf_params: KDF },
+          ],
           createPassphraseWrap: create,
           hasNotes: async () => false,
         },

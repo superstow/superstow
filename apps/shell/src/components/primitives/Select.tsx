@@ -32,11 +32,8 @@ export function optionLabel(opt: SelectOption): string {
  *
  * This was a native `<select>` with `appearance-none`, which styles the closed
  * control and nothing else: the list a native select opens is drawn by the
- * platform, outside the document, where no CSS reaches it. On WebKitGTK that
- * is a GTK menu following the desktop's GTK theme, so a dark app opened a
- * white list with a blue highlight no matter what the page said. `color-scheme`
- * does not reach it either -- it changes how the engine paints controls, not
- * what GTK draws.
+ * platform, outside the document, where no CSS reaches it, so a dark app
+ * could open a white list with a blue highlight no matter what the page said.
  *
  * So the list is a real element now, portalled and positioned under the
  * trigger. That is the only way to theme it, and it brings the usual

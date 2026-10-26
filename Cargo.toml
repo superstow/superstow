@@ -1,9 +1,5 @@
 [workspace]
-# The desktop shell is a member so it shares this lockfile and target dir, but is
-# NOT a default member: a bare `cargo build`/`cargo test` and CI must never pull
-# GTK/webkit. Build it explicitly with `-p remstow-desktop`.
-members = ["crates/*", "apps/desktop"]
-default-members = ["crates/*"]
+members = ["crates/*"]
 resolver = "2"
 
 [workspace.package]

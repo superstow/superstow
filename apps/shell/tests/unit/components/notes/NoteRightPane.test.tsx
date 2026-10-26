@@ -12,7 +12,7 @@ import type { Frontmatter } from "@/lib/api/types";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { install } from "../../../support/fake-engine";
+import { seed } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 // NoteRightPane uses useNavigate (the "Referenced by" rows), so renders need a
@@ -27,7 +27,7 @@ function renderPane(component: () => JSX.Element) {
 
 beforeEach(async () => {
   sessionStore.signOut();
-  install();
+  seed();
   _resetNotesStoreForTests();
   await unlockForTest();
 });
@@ -174,8 +174,6 @@ describe("NoteRightPane (referenced by)", () => {
   });
 
   it("shows a read-only origin line resolved to the pairing label", async () => {
-    // desktop wire: the pairings lookup is local and needs no session, so the
-    // label resolves straight from the engine.
     renderPane(() => (
       <NoteRightPane
         frontmatter={{}}

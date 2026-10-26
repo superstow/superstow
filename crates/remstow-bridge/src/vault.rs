@@ -392,6 +392,48 @@ mod tests {
         assert_eq!(resolve("elsewhere", &rules), "private");
     }
 
+    /// The web app's resolver reads the same cases, so the two cannot drift.
+    #[test]
+    fn resolution_matches_the_shared_cases() {
+        #[derive(Deserialize)]
+        struct CaseRule {
+            key: String,
+            kind: String,
+            access: String,
+        }
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            rules: Vec<CaseRule>,
+            path: Option<String>,
+            expect: String,
+        }
+        #[derive(Deserialize)]
+        struct Cases {
+            cases: Vec<Case>,
+        }
+
+        let raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/access-resolution-cases.json"
+        ));
+        let cases: Cases = serde_json::from_str(raw).expect("fixture parses");
+        assert!(!cases.cases.is_empty());
+        for case in cases.cases {
+            let rules: Vec<Rule> = case
+                .rules
+                .into_iter()
+                .map(|r| rule(&r.key, &r.access, &r.kind))
+                .collect();
+            // An unfiled note has no path to resolve: it is private.
+            let got = case
+                .path
+                .as_deref()
+                .map_or_else(|| "private".to_string(), |p| resolve(p, &rules));
+            assert_eq!(got, case.expect, "{}", case.name);
+        }
+    }
+
     #[test]
     fn paths_follow_the_browser_rules() {
         for ok in ["a", "a/b c", "notes/2026-10-10"] {

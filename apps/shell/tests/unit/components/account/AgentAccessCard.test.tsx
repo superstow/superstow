@@ -10,14 +10,16 @@ import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store"
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { install } from "../../../support/fake-engine";
+import { seed } from "../../../support/fake-transport";
 import { chooseOption, selectedLabel } from "../../../support/select";
+import { unlockForTest } from "../../../support/unlock";
 
-beforeEach(() => {
+beforeEach(async () => {
   sessionStore.signOut();
-  install();
+  seed();
   _resetNotesStoreForTests();
   _resetFolderSettingsStoreForTests();
+  await unlockForTest();
   enableNotesOnClient();
   refetchNotes();
 });

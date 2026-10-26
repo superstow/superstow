@@ -3,12 +3,11 @@
  * is waiting, so the person can switch to it rather than run old code without
  * knowing.
  *
- * Web production builds only: the desktop app ships its code in the binary,
- * and in development a worker would serve stale modules over the dev server.
+ * Production builds only: in development a worker would serve stale modules
+ * over the dev server.
  */
 
-const ENABLED =
-  import.meta.env.PROD && import.meta.env.VITE_DESKTOP !== "true" && typeof window !== "undefined";
+const ENABLED = import.meta.env.PROD && typeof window !== "undefined";
 
 /**
  * Register `/sw.js`. `onUpdate` is called with a function that switches to the

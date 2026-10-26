@@ -93,10 +93,9 @@ pub fn ad_for_key_wrap(account_id: &str) -> Vec<u8> {
 /// Single-field encoding — no collision risk.
 ///
 /// This mirrors `adForWorkingCopy` in `apps/shell/src/lib/crypto/envelope.ts`
-/// byte for byte. The two never read each other's drafts — the browser keeps
-/// them in IndexedDB, the desktop in its vault directory — but the domain
-/// separation is one contract, and a drifted tag would be a silent difference
-/// in what a sealed record is bound to. The test below pins the bytes.
+/// byte for byte. The domain separation is one contract, and a drifted tag
+/// would be a silent difference in what a sealed record is bound to. The test
+/// below pins the bytes.
 pub fn ad_for_working_copy(proposal_id: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(proposal_id.len() + 1);
     out.extend_from_slice(proposal_id.as_bytes());

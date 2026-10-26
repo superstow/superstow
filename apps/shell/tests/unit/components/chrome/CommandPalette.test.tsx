@@ -13,12 +13,12 @@ import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
 import { sessionStore } from "@/lib/session";
 import { applyExpandedFolders } from "@/lib/theme";
-import { install, store } from "../../../support/fake-engine";
+import { seed, store } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 beforeEach(async () => {
   sessionStore.signOut();
-  install();
+  seed();
   _resetNotesStoreForTests();
   _resetPendingCountForTests();
   await unlockForTest();

@@ -3,10 +3,8 @@
  *
  * Deliberately NOT part of `HttpTransport`: a draft never touches the network,
  * so nothing here is HTTP-shaped. It is client-local state that happens to be
- * ciphertext, and the desktop `IpcTransport` will want byte-identical behaviour
- * over the same IndexedDB records. Composing this factory keeps the AD binding
- * and the prune-vs-preserve taxonomy defined ONCE, rather than duplicated per
- * transport implementation — the same consolidation the seam exists to achieve.
+ * ciphertext. Its own factory keeps the AD binding and the prune-vs-preserve
+ * taxonomy in one place.
  *
  * The key arrives as a thunk rather than a value so the gateway always reads
  * the transport's CURRENT custody state (and so it never holds a reference that

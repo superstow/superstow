@@ -11,8 +11,8 @@ import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { install } from "../../../support/fake-engine";
-import { store } from "../../../support/fake-engine/store";
+import { seed } from "../../../support/fake-transport";
+import { store } from "../../../support/fake-transport/store";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi, renderWithUi } from "../../../support/workspace-ui";
 
@@ -58,7 +58,7 @@ beforeEach(() => {
   sessionStore.signOut();
   lockForTest();
   _resetMockBusForTests();
-  install();
+  seed();
 });
 
 afterEach(() => {

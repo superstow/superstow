@@ -7,18 +7,4 @@ import { mount, StartClient } from "@solidjs/start/client";
 const root = document.getElementById("app");
 if (!root) throw new Error("Root element #app not found");
 
-/** Folded at build time, so the desktop boot never reaches the web bundle —
- *  the same arrangement that keeps the dev API mock out of production. */
-const USE_DESKTOP = import.meta.env.VITE_DESKTOP === "true";
-
-async function start(): Promise<void> {
-  if (USE_DESKTOP) {
-    // Resolve the vault before the first render, so a returning user sees their
-    // notes rather than a prompt they do not need.
-    const { bootDesktopVault } = await import("./lib/desktop/boot");
-    await bootDesktopVault();
-  }
-  mount(() => <StartClient />, root!);
-}
-
-void start();
+mount(() => <StartClient />, root);

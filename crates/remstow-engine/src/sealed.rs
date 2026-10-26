@@ -6,10 +6,6 @@
 //! moves, deletes and restores are planned in the browser and arrive here as
 //! one batch of per-note changes, applied in a single transaction or not at
 //! all.
-//!
-//! The plaintext functions elsewhere in this crate (prefix cascades, search,
-//! path-keyed rules) stay for the parked desktop app, whose notes are files on
-//! its own disk. Nothing here calls them.
 
 use remstow_db::{
     folder_settings::Access,

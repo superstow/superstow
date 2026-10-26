@@ -44,120 +44,6 @@ pub async fn upsert(
     Ok(())
 }
 
-/// Hard-delete a folder marker regardless of its `deleted_at` state. Used by
-/// folder move to drop the source marker after the destination is written.
-pub async fn delete_marker(
-    executor: impl Executor<'_, Database = sqlx::Sqlite>,
-    account_id: &str,
-    folder_path: &str,
-) -> Result<(), DbError> {
-    sqlx::query("DELETE FROM folders WHERE account_id = ? AND folder_path = ?")
-        .bind(account_id)
-        .bind(folder_path)
-        .execute(executor)
-        .await?;
-    Ok(())
-}
-
-/// True when a LIVE declared marker exists at `folder_path`. Used to detect a
-/// folder-move target conflict.
-pub async fn exists_live(
-    executor: impl Executor<'_, Database = sqlx::Sqlite>,
-    account_id: &str,
-    folder_path: &str,
-) -> Result<bool, DbError> {
-    let row: (i64,) = sqlx::query_as(
-        "SELECT count(*) FROM folders \
-         WHERE account_id = ? AND folder_path = ? AND deleted_at IS NULL",
-    )
-    .bind(account_id)
-    .bind(folder_path)
-    .fetch_one(executor)
-    .await?;
-    Ok(row.0 > 0)
-}
-
-/// Soft-delete a folder marker. Returns `true` if a matching live row was modified.
-pub async fn soft_delete(
-    executor: impl Executor<'_, Database = sqlx::Sqlite>,
-    account_id: &str,
-    folder_path: &str,
-    when: &str,
-) -> Result<bool, DbError> {
-    let result = sqlx::query(
-        "UPDATE folders SET deleted_at = ?, updated_at = ? \
-         WHERE account_id = ? AND folder_path = ? AND deleted_at IS NULL",
-    )
-    .bind(when)
-    .bind(when)
-    .bind(account_id)
-    .bind(folder_path)
-    .execute(executor)
-    .await?;
-    Ok(result.rows_affected() > 0)
-}
-
-/// Trash a folder, creating a marker if the folder was only derived from note
-/// paths (no declared row). Always leaves a trashed (`deleted_at` set) marker so
-/// the folder shows in the bin and can be restored as a unit. Idempotent.
-pub async fn trash(
-    executor: impl Executor<'_, Database = sqlx::Sqlite>,
-    account_id: &str,
-    folder_path: &str,
-    when: &str,
-) -> Result<(), DbError> {
-    sqlx::query(
-        "INSERT INTO folders (account_id, folder_path, created_at, updated_at, deleted_at) \
-         VALUES (?, ?, ?, ?, ?) \
-         ON CONFLICT(account_id, folder_path) DO UPDATE SET \
-           deleted_at = excluded.deleted_at, \
-           updated_at = excluded.updated_at",
-    )
-    .bind(account_id)
-    .bind(folder_path)
-    .bind(when)
-    .bind(when)
-    .bind(when)
-    .execute(executor)
-    .await?;
-    Ok(())
-}
-
-/// Restore a soft-deleted folder marker. Returns `true` if a matching trashed row was modified.
-pub async fn restore(
-    executor: impl Executor<'_, Database = sqlx::Sqlite>,
-    account_id: &str,
-    folder_path: &str,
-    when: &str,
-) -> Result<bool, DbError> {
-    let result = sqlx::query(
-        "UPDATE folders SET deleted_at = NULL, updated_at = ? \
-         WHERE account_id = ? AND folder_path = ? AND deleted_at IS NOT NULL",
-    )
-    .bind(when)
-    .bind(account_id)
-    .bind(folder_path)
-    .execute(executor)
-    .await?;
-    Ok(result.rows_affected() > 0)
-}
-
-/// Hard-delete a single folder marker. Used for user-initiated permanent delete.
-pub async fn purge(
-    executor: impl Executor<'_, Database = sqlx::Sqlite>,
-    account_id: &str,
-    folder_path: &str,
-) -> Result<bool, DbError> {
-    let result = sqlx::query(
-        "DELETE FROM folders WHERE account_id = ? AND folder_path = ? AND deleted_at IS NOT NULL",
-    )
-    .bind(account_id)
-    .bind(folder_path)
-    .execute(executor)
-    .await?;
-    Ok(result.rows_affected() > 0)
-}
-
 /// Hard-delete all expired folder markers. `before_when` is an ISO 8601 cutoff.
 pub async fn purge_expired(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
@@ -189,6 +75,27 @@ pub async fn list_for_account(
     Ok(rows)
 }
 
+/// Soft-delete a folder marker. Returns `true` if a matching live row was modified.
+#[cfg(test)]
+pub(crate) async fn soft_delete(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    folder_path: &str,
+    when: &str,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE folders SET deleted_at = ?, updated_at = ? \
+         WHERE account_id = ? AND folder_path = ? AND deleted_at IS NULL",
+    )
+    .bind(when)
+    .bind(when)
+    .bind(account_id)
+    .bind(folder_path)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,115 +112,6 @@ mod tests {
         .await
         .unwrap();
         pool
-    }
-
-    #[tokio::test]
-    async fn upsert_list_purge_roundtrip() {
-        let pool = pool_with_account("ACRN-F").await;
-
-        upsert(&pool, "ACRN-F", "captures", "2026-06-13T00:00:00Z")
-            .await
-            .unwrap();
-        // Re-upsert is idempotent (no duplicate row).
-        upsert(&pool, "ACRN-F", "captures", "2026-06-13T00:01:00Z")
-            .await
-            .unwrap();
-        let rows = list_for_account(&pool, "ACRN-F", false).await.unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].folder_path, "captures");
-        assert!(rows[0].deleted_at.is_none());
-
-        // Account isolation: another account sees nothing.
-        let other = pool_with_account("ACRN-OTHER").await;
-        assert!(list_for_account(&other, "ACRN-OTHER", false)
-            .await
-            .unwrap()
-            .is_empty());
-
-        assert!(
-            soft_delete(&pool, "ACRN-F", "captures", "2026-06-13T01:00:00Z")
-                .await
-                .unwrap()
-        );
-        assert!(purge(&pool, "ACRN-F", "captures").await.unwrap());
-        assert!(!purge(&pool, "ACRN-F", "captures").await.unwrap());
-        assert!(list_for_account(&pool, "ACRN-F", true)
-            .await
-            .unwrap()
-            .is_empty());
-    }
-
-    #[tokio::test]
-    async fn trash_creates_a_marker_for_a_derived_folder() {
-        let pool = pool_with_account("ACRN-FT").await;
-
-        // No declared row exists (the folder is derived from note paths); trash
-        // must still leave a trashed marker so the folder shows in the bin.
-        assert!(list_for_account(&pool, "ACRN-FT", true)
-            .await
-            .unwrap()
-            .is_empty());
-        trash(&pool, "ACRN-FT", "captures", "2026-06-13T01:00:00Z")
-            .await
-            .unwrap();
-        let all = list_for_account(&pool, "ACRN-FT", true).await.unwrap();
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].deleted_at.as_deref(), Some("2026-06-13T01:00:00Z"));
-        // It's trashed, so it isn't a live folder.
-        assert!(list_for_account(&pool, "ACRN-FT", false)
-            .await
-            .unwrap()
-            .is_empty());
-
-        // Restore brings it back as a live (now declared) folder.
-        assert!(
-            restore(&pool, "ACRN-FT", "captures", "2026-06-13T02:00:00Z")
-                .await
-                .unwrap()
-        );
-        assert_eq!(
-            list_for_account(&pool, "ACRN-FT", false)
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-    }
-
-    #[tokio::test]
-    async fn soft_delete_and_restore_roundtrip() {
-        let pool = pool_with_account("ACRN-FSR").await;
-
-        upsert(&pool, "ACRN-FSR", "captures", "2026-06-13T00:00:00Z")
-            .await
-            .unwrap();
-        assert!(
-            soft_delete(&pool, "ACRN-FSR", "captures", "2026-06-13T01:00:00Z")
-                .await
-                .unwrap()
-        );
-        // Idempotent: second soft-delete on a trashed row is a no-op.
-        assert!(
-            !soft_delete(&pool, "ACRN-FSR", "captures", "2026-06-13T01:00:00Z")
-                .await
-                .unwrap()
-        );
-
-        let live = list_for_account(&pool, "ACRN-FSR", false).await.unwrap();
-        assert!(live.is_empty());
-
-        let all = list_for_account(&pool, "ACRN-FSR", true).await.unwrap();
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].deleted_at.as_deref(), Some("2026-06-13T01:00:00Z"));
-
-        assert!(
-            restore(&pool, "ACRN-FSR", "captures", "2026-06-13T02:00:00Z")
-                .await
-                .unwrap()
-        );
-        let restored = list_for_account(&pool, "ACRN-FSR", false).await.unwrap();
-        assert_eq!(restored.len(), 1);
-        assert!(restored[0].deleted_at.is_none());
     }
 
     #[tokio::test]

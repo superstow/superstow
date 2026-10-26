@@ -94,13 +94,6 @@ function mintNoteId(): string {
   return `note_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
-/** A whole domain the web app does not serve. Every call rejects with a clear
- *  message, so a screen that reaches for it fails visibly rather than
- *  rendering with nothing behind it. Never read one of these eagerly. */
-function notOnWeb(capability: string): () => Promise<never> {
-  return () => Promise.reject(new Error(`${capability} is not available in the web app`));
-}
-
 /** Reject a server that answered with a different note than the one asked
  *  for. The AD is built from `snap.note_id`, so a substituted note would
  *  decrypt cleanly against its own AD and hand back a valid-but-wrong body.
@@ -432,7 +425,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     list: async (status?: "pending" | "resolved") =>
       (await api.proposals.list(status)).map(openProposal),
     // The reason stays client-side: sending it would mean sealing a field no
-    // surface reads yet. The desktop engine ignores it too.
+    // surface reads yet.
     reject: (proposalId: string) => api.proposals.reject(proposalId, {}),
     dismiss: api.proposals.dismiss,
     undo: async (proposalId: string) => {
@@ -561,9 +554,6 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
         rate_limit_per_minute: 240,
         auto_accept_hourly_cap: 240,
       })),
-    create: notOnWeb("Creating an MCP pairing") as PairingsGateway["create"],
-    remint: notOnWeb("Re-minting an MCP pairing") as PairingsGateway["remint"],
-    revoke: notOnWeb("Revoking an MCP pairing") as PairingsGateway["revoke"],
   };
 
   const nowIso = () => new Date().toISOString();
@@ -731,14 +721,6 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     sessions: api.sessions,
     account: api.account,
     auth: api.auth,
-
-    // A browser cannot be handed a folder to keep files in.
-    vaultLocation: {
-      root: notOnWeb("A notes directory"),
-      setRoot: notOnWeb("A notes directory"),
-      reindex: notOnWeb("A notes directory"),
-      revealInFileManager: notOnWeb("Revealing files"),
-    },
 
     async unlock(secret: UnlockSecret): Promise<void> {
       // The web opens the key here, never in a component, so it only ever

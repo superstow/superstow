@@ -1,0 +1,582 @@
+/**
+ * An in-memory `Transport` for the component suites, standing in for the web
+ * transport's singleton (vitest.config.ts aliases it in).
+ *
+ * It models the semantics the server and the web transport give components —
+ * conflicts, locking, cascades, the trash lifecycle — over plaintext held in
+ * the store. Where the web transport needs the key (opening metadata, bodies
+ * and rules), the fake refuses while locked, as it does. Failures throw what the web transport throws: `ApiErrorResponse`
+ * with the server's error code and status, or `TransportLockedError`, so
+ * callers branch on them exactly as they do in the app.
+ *
+ * Sign-in, bridges and billing are not modelled:
+ * a suite that needs one mocks it. Every access throws, so a surface that
+ * reaches for one unmocked fails visibly instead of rendering empty.
+ *
+ * Events are published to the in-memory realtime bus with no origin client,
+ * the way the server emits domain events for every write.
+ */
+
+import type { DecryptedProposal } from "@/components/reviewing/proposal-data";
+import type { ApiErrorCode } from "@/lib/api/errors";
+import { ApiErrorResponse } from "@/lib/api/errors";
+import type { Access, NoteMetadata, Proposal, RuleKind } from "@/lib/api/types";
+import { WrongPassphraseError } from "@/lib/crypto/key-wrap";
+import { publish } from "@/lib/realtime/bus";
+import { TransportLockedError } from "@/lib/transport/errors";
+import type {
+  CreateNoteInput,
+  DecryptedSnapshot,
+  Draft,
+  PatchBodyInput,
+  ProposalBodyResult,
+  Transport,
+} from "@/lib/transport/types";
+import {
+  type FakeFolderSetting,
+  type FakeNote,
+  type FakeProposal,
+  mintId,
+  nowIso,
+  store,
+} from "./store";
+
+function fail(
+  status: number,
+  code: ApiErrorCode,
+  message: string,
+  details?: Record<string, unknown>,
+): never {
+  throw new ApiErrorResponse(status, { code, message, details });
+}
+
+const notFound = (message: string): never => fail(404, "not_found", message);
+const invalidInput = (message: string): never => fail(400, "invalid_input", message);
+const conflict = (message: string, details?: Record<string, unknown>): never =>
+  fail(409, "conflict", message, details);
+
+function requireUnlocked(): void {
+  if (!store.unlocked) throw new TransportLockedError();
+}
+
+/** A single method the fake does not model. Unlike `notModelled`, it is
+ *  callable, so a call fails with this message rather than "not a function". */
+function methodNotModelled(what: string): () => Promise<never> {
+  return () => Promise.reject(new Error(`the fake transport does not model ${what}`));
+}
+
+/** A domain the fake does not model. Every method access throws. */
+function notModelled<T>(domain: string): T {
+  return new Proxy(
+    {},
+    {
+      get: () => () => {
+        throw new Error(`the fake transport does not model ${domain}; mock it in the suite`);
+      },
+    },
+  ) as T;
+}
+
+function noteWire(note: FakeNote): NoteMetadata {
+  return {
+    note_id: note.note_id,
+    path: note.path,
+    frontmatter: note.frontmatter,
+    structure: note.structure,
+    created_at: note.created_at,
+    updated_at: note.updated_at,
+    deleted_at: note.deleted_at,
+  } as NoteMetadata;
+}
+
+function liveNote(noteId: string): FakeNote {
+  const note = store.notes.get(noteId);
+  if (!note || note.deleted_at !== null) return notFound("note not found");
+  return note;
+}
+
+function snapshotWire(note: FakeNote): DecryptedSnapshot {
+  return {
+    noteId: note.note_id,
+    snapshotId: note.snapshot_id,
+    opCount: note.op_count,
+    body: note.body,
+  };
+}
+
+/** Overwrite a note body the way a write does: new snapshot, op++. */
+function writeBody(note: FakeNote, body: string): void {
+  note.body = body;
+  note.snapshot_id = `snap-${note.note_id}-${note.op_count + 2}`;
+  note.op_count += 1;
+  note.updated_at = nowIso();
+  publish({ type: "note.updated", note_id: note.note_id, snapshot_id: note.snapshot_id });
+}
+
+function proposalWire(proposal: FakeProposal): Proposal {
+  // Optional fields absent rather than null, as the server sends them.
+  return {
+    proposal_id: proposal.proposal_id,
+    target_note_id: proposal.target_note_id,
+    pairing_id: proposal.pairing_id,
+    // The real wire carries ciphertext; the shape is what consumers see.
+    body_ciphertext: "fake-sealed",
+    nonce: "",
+    associated_data: "",
+    status: proposal.status,
+    created_at: proposal.created_at,
+    resolved_at: proposal.resolved_at,
+    resolution_reason_ciphertext: proposal.resolution_reason_ciphertext,
+    auto_accepted: proposal.auto_accepted,
+    ...(proposal.path ? { path: proposal.path } : {}),
+    ...(proposal.frontmatter !== undefined ? { frontmatter: proposal.frontmatter } : {}),
+    ...(proposal.hints !== undefined ? { hints: proposal.hints } : {}),
+    ...(proposal.base_snapshot_id ? { base_snapshot_id: proposal.base_snapshot_id } : {}),
+  } as Proposal;
+}
+
+function getProposal(proposalId: string): FakeProposal {
+  return store.proposals.get(proposalId) ?? notFound("proposal not found");
+}
+
+function resolveProposal(proposal: FakeProposal, status: FakeProposal["status"]): Proposal {
+  proposal.status = status;
+  proposal.resolved_at = nowIso();
+  const wire = proposalWire(proposal);
+  publish({ type: "proposal.resolved", proposal: wire });
+  return wire;
+}
+
+/** Whether `path` is `prefix` or sits under it. */
+const isUnder = (path: string | null, prefix: string) =>
+  path === prefix || (path?.startsWith(`${prefix}/`) ?? false);
+
+/**
+ * Move or drop the rule for a note whose path changed.
+ *
+ * Mirrors the server's cascade, including the conflict rule: a rule already at
+ * the destination was written about that location deliberately and wins, and
+ * the source row goes either way so no rule is left pointing at a vacated path.
+ * Unfiling drops the rule outright -- an unfiled note has no key to hang one on.
+ */
+function moveFileRule(from: string | null, to: string | null): void {
+  if (from === null || from === to) return;
+  const rule = store.folderSettings.get(from);
+  if (rule === undefined || rule.kind !== "file") return;
+  store.folderSettings.delete(from);
+  if (to !== null && !store.folderSettings.has(to)) {
+    store.folderSettings.set(to, { ...rule, folder_path: to });
+  }
+}
+
+function listProposals(status?: string): Proposal[] {
+  // "pending" and "resolved" are the only recognised filters; anything else
+  // means all.
+  return [...store.proposals.values()]
+    .filter((p) => {
+      if (status === "pending") return p.status === "pending";
+      if (status === "resolved") return p.status !== "pending";
+      return true;
+    })
+    .map((p) => {
+      // The stale-read verdict: a recorded base that is no longer the note's
+      // head. Only a pending proposal gains the hint, so resolved rows stay
+      // clean.
+      const stale =
+        p.status === "pending" &&
+        p.target_note_id != null &&
+        p.base_snapshot_id != null &&
+        store.notes.get(p.target_note_id)?.snapshot_id !== p.base_snapshot_id;
+      return proposalWire({
+        ...p,
+        hints: stale
+          ? [
+              ...(p.hints ?? []),
+              {
+                kind: "stale_read",
+                note_id: p.target_note_id ?? "",
+                note_path: store.notes.get(p.target_note_id ?? "")?.path ?? "",
+              },
+            ]
+          : p.hints,
+      });
+    });
+}
+
+function acceptProposal(
+  item: DecryptedProposal,
+  opts?: { frontmatter?: Record<string, unknown>; path?: string },
+): string {
+  if (item.body === null) {
+    throw new Error("Proposal body could not be decrypted — cannot accept.");
+  }
+  requireUnlocked();
+  const proposal = getProposal(item.proposal.proposal_id);
+  if (proposal.status !== "pending") {
+    conflict(`proposal is ${proposal.status}, not pending`);
+  }
+  if (proposal.force_conflict_on_accept) {
+    conflict("the note changed since the proposal was written", { base: "" });
+  }
+  const body = item.body;
+  // The reviewer's frontmatter, when a rail-bearing surface sent it; new notes
+  // fall back to the proposal's own. Absent, the note's frontmatter is left.
+  const reviewerFm =
+    opts?.frontmatter ?? (proposal.target_note_id === null ? proposal.frontmatter : undefined);
+
+  let noteId: string;
+  if (proposal.target_note_id !== null) {
+    const note = liveNote(proposal.target_note_id);
+    writeBody(note, body);
+    if (reviewerFm) {
+      note.frontmatter = { ...note.frontmatter, ...reviewerFm };
+      publish({ type: "note.updated", note_id: note.note_id, snapshot_id: note.snapshot_id });
+    }
+    noteId = note.note_id;
+  } else {
+    // A new note lands where the reviewer retargeted it, else where the agent
+    // proposed, else at a name derived from the body's first heading.
+    const heading = /^#\s+(.+)$/m.exec(body)?.[1];
+    const slug = (heading ?? proposal.proposal_id)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    const proposedPath = opts?.path?.trim() || proposal.path?.trim();
+    noteId = mintId("note");
+    const now = nowIso();
+    const note: FakeNote = {
+      note_id: noteId,
+      path: proposedPath ? proposedPath : `notes/${slug}`,
+      frontmatter: { ...(proposal.frontmatter ?? {}), ...(reviewerFm ?? {}) },
+      structure: null,
+      created_at: now,
+      updated_at: now,
+      deleted_at: null,
+      body,
+      snapshot_id: `snap-${noteId}-1`,
+      op_count: 0,
+    };
+    store.notes.set(noteId, note);
+    publish({ type: "note.updated", note_id: noteId, snapshot_id: note.snapshot_id });
+  }
+  resolveProposal(proposal, "accepted");
+  return noteId;
+}
+
+function moveFolder(from: string, to: string) {
+  if (to.startsWith(`${from}/`)) {
+    invalidInput("cannot move a folder into its own subtree");
+  }
+  // Occupied destination: a live marker or a live note already at it.
+  const target = store.folders.get(to);
+  const occupiedByNote = [...store.notes.values()].some(
+    (n) => n.deleted_at === null && isUnder(n.path, to),
+  );
+  if ((target && target.deleted_at === null) || occupiedByNote) {
+    conflict("a folder with that name already exists there");
+  }
+  // The move is atomic: every note, marker and rule under the prefix is
+  // rewritten together. The source marker need not exist.
+  const rewrite = (path: string | null): string | null => {
+    if (path === from) return to;
+    if (path?.startsWith(`${from}/`)) return to + path.slice(from.length);
+    return path;
+  };
+  for (const note of store.notes.values()) note.path = rewrite(note.path);
+  for (const [key, folder] of store.folders) {
+    const next = rewrite(key) as string;
+    if (next !== key) {
+      store.folders.delete(key);
+      store.folders.set(next, { ...folder, folder_path: next });
+    }
+  }
+  for (const [key, setting] of store.folderSettings) {
+    const next = rewrite(key) as string;
+    if (next !== key) {
+      store.folderSettings.delete(key);
+      store.folderSettings.set(next, { ...setting, folder_path: next });
+    }
+  }
+  return { folder_path: to, deleted_at: null };
+}
+
+function setAccess(key: string, access: Access | null, kind: RuleKind): FakeFolderSetting | null {
+  const existing = store.folderSettings.get(key);
+  // A note and a folder can share a path; one never rewrites or clears the
+  // other's rule.
+  if (access === null) {
+    if (existing?.kind === kind) store.folderSettings.delete(key);
+    return null;
+  }
+  if (existing !== undefined && existing.kind !== kind) {
+    conflict(`${key} already has a rule of the other kind`);
+  }
+  const setting: FakeFolderSetting = { folder_path: key, access, kind };
+  store.folderSettings.set(key, setting);
+  return setting;
+}
+
+export function createFakeTransport(): Transport {
+  return {
+    notes: {
+      async list(opts) {
+        requireUnlocked();
+        return [...store.notes.values()]
+          .filter((n) => opts?.include_deleted || n.deleted_at === null)
+          .map(noteWire);
+      },
+      async search(query, limit = 20) {
+        const q = query.trim().toLowerCase();
+        if (q === "") return [];
+        requireUnlocked();
+        return [...store.notes.values()]
+          .filter((n) => n.deleted_at === null)
+          .filter(
+            (n) =>
+              (n.path ?? "").toLowerCase().includes(q) ||
+              JSON.stringify(n.frontmatter).toLowerCase().includes(q) ||
+              n.body.toLowerCase().includes(q),
+          )
+          .slice(0, limit)
+          .map(noteWire);
+      },
+      async updateMetadata(noteId, patch) {
+        requireUnlocked();
+        const note = store.notes.get(noteId) ?? notFound("note not found");
+        if (note.deleted_at !== null) notFound("note is deleted");
+        const input = patch as {
+          path?: string | null;
+          frontmatter?: Record<string, unknown>;
+          structure?: unknown;
+        };
+        // Tri-state path: absent leaves it, null unfiles, a value moves.
+        if ("path" in input) {
+          const from = note.path;
+          note.path = input.path ?? null;
+          // A note's own sharing rule is keyed on its path, so a path change
+          // has to carry it. Left behind, a withheld note would be re-exposed.
+          moveFileRule(from, input.path ?? null);
+        }
+        if (input.frontmatter !== undefined) note.frontmatter = input.frontmatter;
+        if (input.structure !== undefined) note.structure = input.structure;
+        note.updated_at = nowIso();
+        publish({ type: "note.updated", note_id: note.note_id });
+        return noteWire(note);
+      },
+      async restore(noteId) {
+        requireUnlocked();
+        const note = store.notes.get(noteId);
+        // Only a trashed note can be restored.
+        if (!note?.deleted_at) return notFound("note not found");
+        note.deleted_at = null;
+        note.updated_at = nowIso();
+        publish({ type: "note.updated", note_id: note.note_id });
+        return noteWire(note);
+      },
+      async delete(noteId) {
+        requireUnlocked();
+        const note = store.notes.get(noteId) ?? notFound("note not found");
+        note.deleted_at = nowIso();
+        publish({ type: "note.updated", note_id: note.note_id });
+      },
+      async purge(noteId) {
+        requireUnlocked();
+        if (!store.notes.delete(noteId)) notFound("note not found");
+        publish({ type: "note.updated", note_id: noteId });
+      },
+      opsSince: methodNotModelled("op history"),
+      async readBody(noteId) {
+        requireUnlocked();
+        return snapshotWire(liveNote(noteId));
+      },
+      async createNote(input: CreateNoteInput) {
+        requireUnlocked();
+        const noteId = mintId("note");
+        const now = nowIso();
+        const note: FakeNote = {
+          note_id: noteId,
+          path: input.path ?? null,
+          frontmatter: input.frontmatter ?? {},
+          structure: null,
+          created_at: now,
+          updated_at: now,
+          deleted_at: null,
+          body: input.body ?? "",
+          snapshot_id: `snap-${noteId}-1`,
+          op_count: 0,
+        };
+        store.notes.set(noteId, note);
+        publish({ type: "note.updated", note_id: noteId, snapshot_id: note.snapshot_id });
+        return noteWire(note);
+      },
+      async patchBody(noteId, input: PatchBodyInput) {
+        requireUnlocked();
+        const note = liveNote(noteId);
+        // `force` is ignored, as the web transport ignores it: the server
+        // refuses a stale base outright.
+        if (input.previousSnapshotId !== note.snapshot_id) {
+          // The note moved since the reader's base: overlapping edits never
+          // merge silently and never write anything.
+          conflict("the note changed since you opened it", {
+            path: note.path,
+            base: note.body,
+            ours: input.body ?? "",
+            theirs: note.body,
+          });
+        }
+        writeBody(note, String(input.body ?? ""));
+        return snapshotWire(note);
+      },
+    },
+
+    proposals: {
+      list: async (status) => listProposals(status),
+      async reject(proposalId) {
+        return resolveProposal(getProposal(proposalId), "rejected");
+      },
+      async dismiss(proposalId) {
+        resolveProposal(getProposal(proposalId), "dismissed");
+      },
+      async undo(proposalId) {
+        // The queue-visible half of an undo: the proposal returns to pending.
+        const proposal = getProposal(proposalId);
+        if (proposal.status === "pending") return;
+        proposal.status = "pending";
+        proposal.resolved_at = null;
+        publish({ type: "proposal.created", proposal: proposalWire(proposal) });
+      },
+      async readBody(proposal): Promise<ProposalBodyResult> {
+        requireUnlocked();
+        const stored = getProposal(proposal.proposal_id);
+        if (stored.force_decrypt_error) return { decryptError: "decrypt_failed" };
+        return { body: stored.body };
+      },
+      accept: async (item, opts) => acceptProposal(item, opts),
+    },
+
+    drafts: {
+      async save(draft: Draft) {
+        // Saving on a locked vault fails rather than degrading to an unsealed
+        // write; the asymmetry with load is deliberate.
+        requireUnlocked();
+        store.drafts.set(draft.proposalId, { ...draft });
+      },
+      async load(proposalId) {
+        // "Cannot read it right now" must not look like "no draft" and prune
+        // the user's work, so a locked vault answers null.
+        if (!store.unlocked) return null;
+        return store.drafts.get(proposalId) ?? null;
+      },
+      async delete(proposalId) {
+        store.drafts.delete(proposalId);
+      },
+    },
+
+    folders: {
+      dirs: {
+        async list(opts) {
+          requireUnlocked();
+          return [...store.folders.values()].filter(
+            (f) => opts?.include_deleted || f.deleted_at === null,
+          );
+        },
+        async create(folderPath) {
+          requireUnlocked();
+          const existing = store.folders.get(folderPath);
+          if (existing && existing.deleted_at === null) conflict("folder already exists");
+          const folder = { folder_path: folderPath, deleted_at: null };
+          store.folders.set(folderPath, folder);
+          return folder;
+        },
+        async delete(folderPath) {
+          requireUnlocked();
+          // Trashing an undeclared folder declares it trashed. Never not_found.
+          const folder = store.folders.get(folderPath) ?? {
+            folder_path: folderPath,
+            deleted_at: null,
+          };
+          folder.deleted_at = nowIso();
+          store.folders.set(folderPath, folder);
+          // Notes under the prefix go to the trash with the folder.
+          for (const note of store.notes.values()) {
+            if (isUnder(note.path, folderPath) && note.deleted_at === null) {
+              note.deleted_at = folder.deleted_at;
+            }
+          }
+        },
+        async restore(folderPath) {
+          requireUnlocked();
+          const folder = store.folders.get(folderPath);
+          if (!folder || folder.deleted_at === null) return notFound("folder not found");
+          folder.deleted_at = null;
+          for (const note of store.notes.values()) {
+            if (isUnder(note.path, folderPath)) note.deleted_at = null;
+          }
+          return folder;
+        },
+        async move(from, to) {
+          requireUnlocked();
+          return moveFolder(from, to);
+        },
+        async purge(folderPath) {
+          requireUnlocked();
+          // Only a trashed marker can be purged, and only the marker goes.
+          const folder = store.folders.get(folderPath);
+          if (folder && folder.deleted_at !== null) store.folders.delete(folderPath);
+        },
+      },
+      settings: {
+        async list() {
+          requireUnlocked();
+          return [...store.folderSettings.values()];
+        },
+        async set(key, access, kind = "folder") {
+          requireUnlocked();
+          return setAccess(key, access, kind);
+        },
+        async delete(key) {
+          requireUnlocked();
+          store.folderSettings.delete(key);
+        },
+      },
+    },
+
+    pairings: { list: async () => [...store.pairings.values()].map((p) => ({ ...p })) },
+    account: {
+      async get() {
+        if (!store.account) return notFound("no account");
+        return { ...store.account } as Awaited<ReturnType<Transport["account"]["get"]>>;
+      },
+    },
+
+    sessions: {
+      list: async () => [...store.sessions.values()],
+      async revoke(sessionId) {
+        if (!store.sessions.delete(sessionId)) notFound("session not found");
+      },
+    },
+    auth: notModelled<Transport["auth"]>("sign-in"),
+    bridges: notModelled<Transport["bridges"]>("bridges"),
+    billing: notModelled<Transport["billing"]>("billing"),
+    changePassphrase: () => Promise.reject(new Error("the fake transport does not model this")),
+    deleteAccount: () => Promise.reject(new Error("the fake transport does not model this")),
+
+    async unlock(secret) {
+      // The web transport needs both to open the account's key wrap.
+      if (!secret.kdfParams || !secret.accountId) {
+        throw new Error("the web app needs the account id and KDF parameters to unlock");
+      }
+      if (store.passphrase === null || secret.passphrase !== store.passphrase) {
+        throw new WrongPassphraseError();
+      }
+      store.unlocked = true;
+    },
+    lock() {
+      store.unlocked = false;
+    },
+    isUnlocked: () => store.unlocked,
+  };
+}
+
+/** The singleton the app's `@/lib/transport` resolves to under the test runner. */
+export const transport: Transport = createFakeTransport();

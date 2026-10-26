@@ -62,12 +62,9 @@ function flushOverlayDrops(): void {
 // One realtime subscription for the whole app. When a note changes, an
 // `note.updated` event arrives and we reconcile by refetching.
 //
-// This used to assume the event never described our OWN write, because the
-// hosted server excluded a client from its own events. The desktop bus has no
-// such exclusion -- it forwards every engine event to the app that caused it --
-// and the desktop is the only frontend now, so a local edit reliably comes
-// straight back as a reconcile. Debounced so a replay burst collapses into a
-// single refetch.
+// The server does not echo this tab's own writes, so an event here is another
+// tab's or device's write, or a replay after reconnecting. Debounced so a
+// replay burst collapses into a single refetch.
 let realtimeUnsub: (() => void) | null = null;
 let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
 const pendingReconcile = new Set<string>();

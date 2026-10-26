@@ -1,8 +1,8 @@
 /**
  * The web transport against a recording fake of the server's HTTP surface.
  *
- * The component suite runs on the IPC transport, so this file is the only
- * place the web transport's own contract is pinned: what it puts on the wire,
+ * The component suites run on an in-memory fake transport, so this file is the
+ * only place the web transport's own contract is pinned: what it puts on the wire,
  * what it refuses, and what it never sends.
  */
 
@@ -330,15 +330,7 @@ describe("HttpTransport", () => {
     expect(fresh.isUnlocked()).toBe(false);
   });
 
-  it("refuses what only the desktop can do, rather than faking it", async () => {
-    const before = server.calls.length;
-    await expect(transport.pairings.create({ label: "agent" })).rejects.toThrow(/web app/);
-    await expect(transport.pairings.remint("pair_1", null)).rejects.toThrow(/web app/);
-    await expect(transport.vaultLocation.root()).rejects.toThrow(/web app/);
-    await expect(transport.pairings.revoke("pair_1")).rejects.toThrow(/web app/);
-    // None of those reached the network: a refusal is local.
-    expect(server.calls).toHaveLength(before);
-    // Listing answers with the bridges, the web app's agents.
+  it("lists the bridges as the agents a proposal can come from", async () => {
     await expect(transport.pairings.list()).resolves.toEqual([]);
   });
 

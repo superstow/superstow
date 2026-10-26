@@ -10,21 +10,19 @@ use sqlx::{Executor, FromRow};
 use crate::error::DbError;
 use crate::pool::DbPool;
 
-/// How a wrap is opened. A vault may have one of each, over the same content
-/// key, which is what lets a keyring vault later gain a passphrase.
+/// How a wrap is opened. The table allows one wrap per method over the same
+/// content key; the passphrase is the only method today.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 pub enum WrapMethod {
     Passphrase,
-    Keyring,
 }
 
 impl WrapMethod {
     pub fn as_str(self) -> &'static str {
         match self {
             WrapMethod::Passphrase => "passphrase",
-            WrapMethod::Keyring => "keyring",
         }
     }
 }
@@ -127,19 +125,6 @@ pub async fn list_for_account(pool: &DbPool, account_id: &str) -> Result<Vec<Key
     )
 }
 
-/// Remove one door. Returns whether a row went.
-///
-/// The caller is responsible for not removing the last one: a vault with no
-/// wraps cannot be opened by anyone, ever.
-pub async fn delete(pool: &DbPool, account_id: &str, method: WrapMethod) -> Result<bool, DbError> {
-    let res = sqlx::query("DELETE FROM key_wraps WHERE account_id = ? AND method = ?")
-        .bind(account_id)
-        .bind(method.as_str())
-        .execute(pool)
-        .await?;
-    Ok(res.rows_affected() > 0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,22 +170,6 @@ mod tests {
         assert_eq!(got.method, WrapMethod::Passphrase);
     }
 
-    /// Two doors onto one vault is the point of the table.
-    #[tokio::test]
-    async fn a_vault_can_have_both_a_keyring_and_a_passphrase_door() {
-        let pool = test_pool().await;
-        let acc = account(&pool).await;
-        upsert(&pool, &row(&acc, WrapMethod::Passphrase, "by-passphrase"))
-            .await
-            .unwrap();
-        upsert(&pool, &row(&acc, WrapMethod::Keyring, "by-keyring"))
-            .await
-            .unwrap();
-
-        let all = list_for_account(&pool, &acc).await.unwrap();
-        assert_eq!(all.len(), 2);
-    }
-
     /// Changing a passphrase must leave one passphrase door, not two.
     #[tokio::test]
     async fn re_wrapping_replaces_rather_than_accumulates() {
@@ -216,22 +185,6 @@ mod tests {
         let all = list_for_account(&pool, &acc).await.unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].wrapped_key, "new");
-    }
-
-    #[tokio::test]
-    async fn deleting_a_door_leaves_the_other() {
-        let pool = test_pool().await;
-        let acc = account(&pool).await;
-        upsert(&pool, &row(&acc, WrapMethod::Passphrase, "p"))
-            .await
-            .unwrap();
-        upsert(&pool, &row(&acc, WrapMethod::Keyring, "k"))
-            .await
-            .unwrap();
-
-        assert!(delete(&pool, &acc, WrapMethod::Keyring).await.unwrap());
-        assert!(!delete(&pool, &acc, WrapMethod::Keyring).await.unwrap());
-        assert_eq!(list_for_account(&pool, &acc).await.unwrap().len(), 1);
     }
 
     /// Wraps belong to their account and must not be visible from another.

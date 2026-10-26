@@ -4,30 +4,7 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-  # The GTK3 Rust bindings family + proc-macro-error, all pulled transitively by
-  # the Tauri desktop stack (tauri -> muda/tao -> gtk -> glib/atk/gdk -> ...).
-  # gtk-rs's GTK3 bindings are unmaintained upstream (GTK4 is the successor);
-  # Tauri v2 on Linux still targets GTK3, so there is no upgrade path from the
-  # app's side. All are `unmaintained`, none is a vulnerability, and none is in
-  # the default headless build (the desktop crate is out of default-members).
-  "RUSTSEC-2024-0370", # proc-macro-error (via glib-macros)
-  "RUSTSEC-2024-0411", # gdkwayland-sys / gtk3 family
-  "RUSTSEC-2024-0412",
-  "RUSTSEC-2024-0413",
-  "RUSTSEC-2024-0414",
-  "RUSTSEC-2024-0415",
-  "RUSTSEC-2024-0416",
-  "RUSTSEC-2024-0417",
-  "RUSTSEC-2024-0418",
-  "RUSTSEC-2024-0419",
-  "RUSTSEC-2024-0420",
-  "RUSTSEC-2025-0075", # further unmaintained transitive deps in the same stack
-  "RUSTSEC-2025-0080",
-  "RUSTSEC-2025-0081",
-  "RUSTSEC-2025-0098",
-  "RUSTSEC-2025-0100",
-]
+ignore = []
 
 [licenses]
 version = 2

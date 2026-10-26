@@ -17,11 +17,8 @@ export class TransportLockedError extends Error {
 }
 
 /**
- * The envelope failure codes, elected from the retired browser crypto module.
- * Sealing moved into the engine with files-first, so the class itself is only
- * kept for the decrypt-failure classification the review/read surfaces render
- * (`ProposalBodyResult.decryptError`, the unreadable-note state) — nothing on
- * this side of the boundary seals or unseals any more.
+ * Why an envelope would not open. The review and read surfaces render these
+ * (`ProposalBodyResult.decryptError`, the unreadable-note state).
  */
 export type EnvelopeErrorCode = "version_mismatch" | "ad_mismatch" | "decrypt_failed" | "malformed";
 

@@ -1,15 +1,12 @@
-//! Op-row construction — the single home for logic previously duplicated across
-//! the HTTP proposal-accept handler, the note create/patch handlers, and the
-//! MCP auto-accept path.
+//! Op-row construction — the single home for logic shared by the proposal
+//! accept and the note create/patch paths.
 
 use remstow_core::new_op_id;
 use remstow_db::ops::OpRow;
 use serde::Deserialize;
 
-/// A single op to persist. Ciphertext is already sealed by the caller (the web
-/// client, or the MCP server which holds the content key). Transport-agnostic:
-/// the HTTP layer deserialises request JSON into this directly; MCP constructs
-/// it after sealing server-side.
+/// A single op to persist. Ciphertext is already sealed by the caller. The
+/// HTTP layer deserialises request JSON into this directly.
 #[derive(Debug, Clone, Deserialize)]
 pub struct OpInput {
     pub kind: String,
@@ -29,32 +26,10 @@ pub struct OpProvenance<'a> {
     pub session_id: Option<&'a str>,
 }
 
-/// Owned form of [`OpProvenance`], for inputs that carry provenance across an
-/// API boundary (e.g. the MCP auto-accept commit, where the caller owns the
-/// strings). Borrow it as an [`OpProvenance`] for [`build_op_rows`].
-#[derive(Debug, Default, Clone)]
-pub struct OwnedOpProvenance {
-    pub pairing_id: Option<String>,
-    pub model: Option<String>,
-    pub prompt_hint: Option<String>,
-    pub session_id: Option<String>,
-}
-
-impl OwnedOpProvenance {
-    pub fn as_provenance(&self) -> OpProvenance<'_> {
-        OpProvenance {
-            pairing_id: self.pairing_id.as_deref(),
-            model: self.model.as_deref(),
-            prompt_hint: self.prompt_hint.as_deref(),
-            session_id: self.session_id.as_deref(),
-        }
-    }
-}
-
 /// Build persistable op rows from inputs, minting an id per op and stamping the
 /// shared timestamp + provenance. Behaviour is identical to the prior inline
 /// builders; this is their single source of truth.
-pub fn build_op_rows(
+pub(crate) fn build_op_rows(
     inputs: &[OpInput],
     note_id: &str,
     account_id: &str,

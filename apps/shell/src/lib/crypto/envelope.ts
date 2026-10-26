@@ -258,7 +258,7 @@ export function adForOpUnderProposal(proposalId: string): Uint8Array {
  * so a wrap copied onto another account's row fails to open there.
  *
  * Encoding: UTF-8(account_id) ‖ 0x03. Mirrors Rust's `ad_for_key_wrap`
- * byte-for-byte; the desktop app seals the same wraps.
+ * byte-for-byte.
  */
 export function adForKeyWrap(accountId: string): Uint8Array {
   const id = textEncoder.encode(accountId);

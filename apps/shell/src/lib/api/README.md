@@ -1,24 +1,21 @@
 # Wire contract types
 
 Contributor-facing documentation (not user-facing product copy). This
-directory holds the types the frontend shares with the backend over the
-command boundary — auditable source, intentionally public.
+directory holds the HTTP client for the Rust API server and the types the
+frontend shares with it -- auditable source, intentionally public.
 
 ## Layout
 
 ```
 api/
+├── client.ts  # the HTTP client for /api/v1 (session cookie auth)
 ├── types.ts   # every type that crosses the wire (snake_case JSON)
 └── errors.ts  # ApiErrorResponse, the error shape callers classify on
 ```
 
-The HTTP client and the mock server that used to live here are gone with the
-browser client. Transport is IPC only: the frontend speaks Tauri commands to
-the local engine, and the authoritative wire shapes are the Rust command
-layer's structs (`apps/desktop/src/commands/*.rs`), pinned by key-set tests
-against `crates/remstow-server/src/wire.rs`.
-
-Surfaces call the transport (`@/lib/transport`), never the wire directly:
+Surfaces call the transport (`@/lib/transport`), never the client directly.
+The transport seals and opens note content in the browser, so nothing a
+component handles is ciphertext:
 
 ```ts
 import { transport } from "@/lib/transport";

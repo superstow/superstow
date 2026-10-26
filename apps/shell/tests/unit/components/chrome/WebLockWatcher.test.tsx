@@ -11,7 +11,7 @@ import { WebLockWatcher } from "@/components/chrome/WebLockWatcher";
 import { sessionStore } from "@/lib/session";
 import { applyIdleLockMinutes } from "@/lib/theme";
 import { transport } from "@/lib/transport";
-import { install } from "../../../support/fake-engine";
+import { seed } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 const MINUTE = 60_000;
@@ -29,7 +29,7 @@ function mountAt(path: string) {
 
 beforeEach(async () => {
   sessionStore.signOut();
-  install();
+  seed();
   localStorage.clear();
   await unlockForTest();
   vi.useFakeTimers();

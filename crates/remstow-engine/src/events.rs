@@ -1,10 +1,8 @@
 //! Transport-agnostic event emission.
 //!
 //! The engine persists events durably (in the write transaction) and then hands
-//! the live fan-out to an injected [`EventSink`]. This mirrors the proven
-//! callback pattern in `remstow-mcp` (an `Fn(account_id, payload)` bound to the
-//! server's in-process `EventBus` at the composition root), but as a trait so
-//! the server, MCP, and a future desktop emitter can each provide their own.
+//! the live fan-out to an injected [`EventSink`], which the server binds to
+//! its in-process `EventBus` at the composition root.
 //!
 //! The engine emits the JSON payload it persisted plus its `event_id`, and a
 //! replay adds the same field from the row, so a reconnecting WS client sees the
@@ -28,9 +26,8 @@ impl EventSink for NullEventSink {
     fn emit(&self, _account_id: &str, _payload: Arc<String>) {}
 }
 
-/// Adapts a plain closure into an [`EventSink`], matching the existing
-/// `remstow_mcp::EventPublisher` shape so the composition roots can keep
-/// binding to `EventBus::publish` with a one-line wrapper.
+/// Adapts a plain closure into an [`EventSink`], so the composition root can
+/// bind to `EventBus::publish` with a one-line wrapper.
 pub struct FnEventSink<F>(pub F)
 where
     F: Fn(&str, Arc<String>) + Send + Sync;

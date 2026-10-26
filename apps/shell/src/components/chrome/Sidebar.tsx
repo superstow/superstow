@@ -70,7 +70,6 @@ import {
   UNFILED,
 } from "@/lib/notes/tree";
 import { validatePath } from "@/lib/notes/validate";
-import { IS_DESKTOP } from "@/lib/platform";
 import { realtime } from "@/lib/realtime";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import {
@@ -86,10 +85,6 @@ import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
 import { MoveToDialog } from "./MoveToDialog";
 import { ShareFolderDialog } from "./ShareFolderDialog";
-
-/** Notes are files in a folder on the desktop; the web keeps them on the
- *  server, so the disk actions only exist in the desktop build. */
-const HAS_FILES_ON_DISK = IS_DESKTOP;
 
 // Stable per-row key for the tree. `buildNoteTree` returns fresh node objects on
 // every refetch, so a reference-keyed `<For>` would recreate every row's DOM (a
@@ -354,8 +349,6 @@ export function Sidebar(props: Props) {
       const snapshot = await transport.notes.readBody(noteId);
       const created = await transport.notes.createNote({
         body: snapshot?.body ?? "",
-        // `create_note` finds a free name, so a second copy does not collide
-        // with the first.
         ...(note.path ? { path: `${note.path} copy` } : {}),
         frontmatter: note.frontmatter,
       });
@@ -386,28 +379,6 @@ export function Sidebar(props: Props) {
       void refetchFolders();
     } catch (err) {
       setMutationError(messageFor(err, "Couldn't copy the folder."));
-    }
-  }
-
-  /** The absolute path on disk, for pasting into a terminal or another app. */
-  async function copyAbsolutePath(path: string | null, isFolder = true) {
-    if (path === null) return;
-    try {
-      const { path: root } = await transport.vaultLocation.root();
-      const trimmed = root.replace(/\/+$/, "");
-      // A note is a file with an extension; a folder is a directory.
-      await copyText(`${trimmed}/${path}${isFolder ? "" : ".md"}`, "path");
-    } catch (err) {
-      setMutationError(messageFor(err, "Couldn't work out the path."));
-    }
-  }
-
-  async function revealInFileManager(path: string | null, isFolder: boolean) {
-    setMutationError(null);
-    try {
-      await transport.vaultLocation.revealInFileManager(path, isFolder);
-    } catch (err) {
-      setMutationError(messageFor(err, "Couldn't open the file manager."));
     }
   }
 
@@ -966,25 +937,10 @@ export function Sidebar(props: Props) {
           onSelect: () => toggleBookmark({ kind: "folder", folderPath }),
         },
         {
-          label: "Copy path (from vault folder)",
+          label: "Copy path",
           icon: "i-iconoir-link",
           onSelect: () => void copyText(folderPath, "path"),
         },
-        // A path on disk and a file manager exist only on the desktop.
-        ...(HAS_FILES_ON_DISK
-          ? [
-              {
-                label: "Copy path (from system root)",
-                icon: "i-iconoir-link",
-                onSelect: () => void copyAbsolutePath(folderPath),
-              },
-              {
-                label: "Show in system explorer",
-                icon: "i-iconoir-open-new-window",
-                onSelect: () => void revealInFileManager(folderPath, true),
-              },
-            ]
-          : []),
       ];
       items.push(accessMenuItem(folderPath, "folder", noteCount, anchor));
       items.push({
@@ -1032,26 +988,11 @@ export function Sidebar(props: Props) {
         onSelect: () => toggleBookmark({ kind: "note", noteId: target.noteId }),
       },
       {
-        label: "Copy path (from vault folder)",
+        label: "Copy path",
         icon: "i-iconoir-link",
         disabled: target.currentPath === null,
         onSelect: () => void copyText(target.currentPath ?? "", "path"),
       },
-      ...(HAS_FILES_ON_DISK
-        ? [
-            {
-              label: "Copy path (from system root)",
-              icon: "i-iconoir-link",
-              disabled: target.currentPath === null,
-              onSelect: () => void copyAbsolutePath(target.currentPath, false),
-            },
-            {
-              label: "Show in system explorer",
-              icon: "i-iconoir-open-new-window",
-              onSelect: () => void revealInFileManager(target.currentPath, false),
-            },
-          ]
-        : []),
       // Hidden for an unfiled note rather than disabled. A rule is keyed on a
       // path and an unfiled note has none, so there is nothing to attach one
       // to -- a greyed-out entry would suggest the note is merely ineligible

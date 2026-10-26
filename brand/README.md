@@ -90,5 +90,3 @@ Build dependencies: `uv` (resolves `fonttools` from the script's PEP 723
 metadata block), `rsvg-convert` (librsvg), `magick` (ImageMagick: the `.ico` bundle and the
 small brain copies for the favicon and the app).
 
-The desktop app icons in `apps/desktop/icons/` are drawn by hand and are not
-written by the script.

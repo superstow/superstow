@@ -12,8 +12,7 @@ use crate::event_bus::EventBus;
 use crate::rate_limit::{IpRateLimiter, RateLimiter};
 
 /// Resolve the engine's [`AuthPolicy`], applying deployment overrides here at
-/// the composition root so the engine stays configuration-agnostic (it also
-/// backs the desktop build, which has no server env). `SESSION_DURATION_DAYS`
+/// the composition root so the engine stays configuration-agnostic. `SESSION_DURATION_DAYS`
 /// overrides the long-session lifetime for self-hosters with stricter policies;
 /// it must parse as a positive integer, and is read once at startup.
 fn auth_policy() -> AuthPolicy {

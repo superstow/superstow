@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteProposals } from "@/components/notes/NoteProposals";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { install, store } from "../../../support/fake-engine";
+import { seed, store } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 function renderFor(
@@ -44,7 +44,7 @@ function renderFor(
 
 beforeEach(async () => {
   sessionStore.signOut();
-  install();
+  seed();
   await unlockForTest();
 });
 

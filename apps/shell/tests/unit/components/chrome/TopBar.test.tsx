@@ -14,13 +14,13 @@ import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { install } from "../../../support/fake-engine";
+import { seed } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi } from "../../../support/workspace-ui";
 
 beforeEach(async () => {
   sessionStore.signOut();
-  install();
+  seed();
   _resetNotesStoreForTests();
   _resetPendingCountForTests();
   await unlockForTest();

@@ -6,22 +6,23 @@
 
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { render, screen, waitFor } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { NoteReadView } from "@/components/notes/NoteReadView";
+import { ApiErrorResponse } from "@/lib/api/errors";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { applyExpandedFolders } from "@/lib/theme";
-import { install } from "../../../support/fake-engine";
-import { failCommand } from "../../../support/invoke-stub";
+import { transport } from "@/lib/transport";
+import { seed } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 beforeEach(async () => {
   sessionStore.signOut();
   lockForTest();
-  install();
+  seed();
   _resetNotesStoreForTests();
   _resetFolderSettingsStoreForTests();
   applyExpandedFolders(new Set(["captures"]));
@@ -35,7 +36,12 @@ afterEach(() => {
 
 describe("a note that fails to load after unlock", () => {
   it("still opens the workspace, with the error on the note only", async () => {
-    failCommand("read_body", "Synthetic backend failure");
+    const read = vi
+      .spyOn(transport.notes, "readBody")
+      .mockRejectedValue(
+        new ApiErrorResponse(500, { code: "server_error", message: "Synthetic backend failure" }),
+      );
+    onTestFinished(() => read.mockRestore());
     const history = createMemoryHistory();
     history.set({ value: "/notes/note-001" });
     render(() => (

@@ -19,16 +19,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImportCard } from "@/components/account/ImportCard";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { install } from "../../../../tests/support/fake-engine";
+import { seed } from "../../../../tests/support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 const originalFetch = globalThis.fetch;
 
 beforeEach(async () => {
-  (globalThis as { window?: object }).window ??= {};
-  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   sessionStore.signOut();
-  await install();
+  seed();
   // The card refuses to import into a locked vault, and says so instead of
   // showing a preview. Without this the assertions below pass vacuously
   // against a "your notes are locked" screen.

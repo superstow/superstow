@@ -6,7 +6,7 @@
 //! key derivation, the XChaCha20Poly1305 envelope, and the associated-data
 //! constructors that bind each ciphertext to its context. It has no async,
 //! server, or database dependencies, so it compiles both native (server,
-//! desktop core) and to `wasm32` (the web app, replacing `hash-wasm` +
+//! bridge) and to `wasm32` (the web app, replacing `hash-wasm` +
 //! `@noble/ciphers`). One implementation everywhere dissolves the
 //! JS-vs-Rust ciphertext-parity risk.
 //!

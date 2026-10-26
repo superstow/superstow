@@ -1,8 +1,8 @@
 //! Engine error taxonomy.
 //!
 //! Domain-meaningful errors that transport adapters map to their own shapes:
-//! the HTTP server maps these to `ApiError` + a `StatusCode`, the MCP server to
-//! a JSON-RPC error. The engine never knows about HTTP status codes.
+//! the HTTP server maps these to `ApiError` + a `StatusCode`. The engine never
+//! knows about HTTP status codes.
 
 use remstow_db::DbError;
 
@@ -57,10 +57,6 @@ impl EngineError {
 
     pub fn invalid_input(msg: impl Into<String>) -> Self {
         Self::InvalidInput(msg.into())
-    }
-
-    pub fn not_authorized(msg: impl Into<String>) -> Self {
-        Self::NotAuthorized(msg.into())
     }
 
     pub fn passphrase_too_weak(msg: impl Into<String>) -> Self {

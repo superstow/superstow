@@ -2,53 +2,39 @@
 //!
 //! All vault business logic (validation, op-row construction, snapshot
 //! materialisation, multi-write orchestration, event emission) lives here, over
-//! `remstow-db`. The HTTP server and the MCP server are thin adapters that
-//! translate their transport into engine calls; a future desktop IPC adapter
-//! will reuse the same engine.
+//! `remstow-db`. The HTTP server is a thin adapter that translates requests
+//! into engine calls.
 //!
 //! The engine is **ciphertext-shaped**: it never encrypts. Callers hand it
-//! already-sealed blobs (the web client seals in the browser; the MCP server
-//! seals server-side because it holds the content key). This keeps one engine
-//! serving both callers while staying zero-knowledge-shaped.
+//! already-sealed blobs (the web client and the bridge seal on the user's
+//! machine), so the server stays zero-knowledge.
 
 use std::sync::Arc;
 
 use remstow_db::DbPool;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
-pub mod agent;
-pub mod auth;
-pub mod auto_accept;
+mod auth;
 pub mod billing;
 pub mod bridges;
-pub mod error;
+mod error;
 pub mod events;
-pub mod folder_settings;
-pub mod folders;
-pub mod input;
-pub mod key_wraps;
-pub mod maintenance;
-pub mod notes;
-pub mod ops;
-pub mod pairings;
-pub mod proposals;
+mod input;
+mod key_wraps;
+mod maintenance;
+mod notes;
+mod ops;
+mod proposals;
 pub mod sealed;
 pub mod validation;
-pub mod vault;
 
-pub use auto_accept::{AutoAcceptCommit, DEFAULT_AUTO_ACCEPT_HOURLY_CAP};
 pub use error::{EngineError, EngineResult};
 pub use events::{EventSink, FnEventSink, NullEventSink};
-pub use input::{ChangePassphraseInput, KeyWrapInput};
 pub use input::{
-    InitialSnapshotInput, KdfParams, LoginInput, MaterializedSnapshotInput, NoteCreateInput,
-    NoteMetadataPatchInput, NotePatchInput, NoteQuery, PairingCreateInput, PatchSnapshotInput,
+    ChangePassphraseInput, KdfParams, KeyWrapInput, LoginInput, NoteCreateInput, NotePatchInput,
     ProposalAcceptInput, SignupInput,
 };
-pub use notes::{RelatedNote, RelationKind};
-pub use ops::{build_op_rows, OpInput, OpProvenance, OwnedOpProvenance};
 pub use proposals::{ProposalStatusFilter, ProposalWithTarget};
-pub use vault::VaultSummary;
 
 /// How many events per account the durable ring buffer retains for WS replay.
 pub const EVENT_RING_CAPACITY: i64 = 1000;
@@ -125,9 +111,9 @@ impl Engine {
     }
 
     /// Construct an engine with no live event fan-out (durable persistence
-    /// still happens) and the default auth policy. For tests and contexts with
-    /// no subscribers.
-    pub fn without_sink(db: DbPool) -> Self {
+    /// still happens) and the default auth policy.
+    #[cfg(test)]
+    pub(crate) fn without_sink(db: DbPool) -> Self {
         Self {
             db,
             sink: Arc::new(NullEventSink),

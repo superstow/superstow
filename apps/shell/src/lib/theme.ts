@@ -122,10 +122,6 @@ export type UiPrefs = {
    * Per-device, like the rest of this file, and deliberately so: the right
    * timeout depends on where the machine is, not on whose vault it is. A
    * laptop in a shared office and a desktop at home want different answers.
-   *
-   * Only ever applied to a vault with a passphrase door. Rust refuses to set
-   * one otherwise, so a stale preference on a keyring vault is inert rather
-   * than a lock that cannot be undone.
    */
   idleLockMinutes?: number | null;
 };

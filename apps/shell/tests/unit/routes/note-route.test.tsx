@@ -12,12 +12,12 @@ import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import NoteRoute from "@/routes/(app)/notes/[id]";
-import { install } from "../../support/fake-engine";
+import { seed } from "../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../support/unlock";
 
 beforeEach(async () => {
   sessionStore.signOut();
-  install();
+  seed();
   _resetNotesStoreForTests();
   await unlockForTest();
 });

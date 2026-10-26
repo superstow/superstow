@@ -1,8 +1,8 @@
 /**
  * Connects real user interaction to the web idle lock, and locks when it fires.
  *
- * Mounted in the app layout, so it only exists while the vault is open, the
- * same arrangement as the desktop watcher. Locking goes through the same path
+ * Mounted in the app layout, so it only exists while the vault is open.
+ * Locking goes through the same path
  * as the "Lock vault" control: the key leaves memory and the user lands on the
  * unlock screen with `?return=` pointing back where they were. The server
  * session is left alone, so unlocking asks for the passphrase only.

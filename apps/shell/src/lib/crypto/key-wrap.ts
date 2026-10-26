@@ -9,8 +9,7 @@
  * account have more than one way in.
  *
  * A wrap is an ordinary envelope over the 32 key bytes, with AD bound to the
- * account (`adForKeyWrap`), byte-identical to what the desktop app seals in
- * Rust.
+ * account (`adForKeyWrap`), byte-identical to Rust's `ad_for_key_wrap`.
  */
 
 import { adForKeyWrap, decryptEnvelope, encryptEnvelope } from "./envelope";

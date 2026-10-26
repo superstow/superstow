@@ -493,10 +493,6 @@ def main() -> int:
     rasterise(pwa_standard, OUT_DIR / "android-chrome-512.png", w=512, h=512)
     rasterise(pwa_maskable, OUT_DIR / "maskable-icon-512.png", w=512, h=512)
 
-    # The desktop app icons (apps/desktop/icons/) are drawn by hand, not
-    # generated: the script's inset tile looked worse at launcher sizes. This
-    # script never writes there, so a brand rebuild leaves them alone.
-
     # High-resolution wordmark rasters for press use, README headers, etc.
     rasterise(OUT_DIR / "wordmark-dark.svg", OUT_DIR / "wordmark-dark@2x.png", w=2400)
     rasterise(OUT_DIR / "wordmark-light.svg", OUT_DIR / "wordmark-light@2x.png", w=2400)

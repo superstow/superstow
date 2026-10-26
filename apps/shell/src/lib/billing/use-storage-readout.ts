@@ -1,12 +1,10 @@
 import { createMemo, createResource, onCleanup, onMount } from "solid-js";
 import { type StorageReadout, storageReadout } from "@/lib/billing/storage-readout";
-import { IS_DESKTOP } from "@/lib/platform";
 import { transport } from "@/lib/transport";
 
 /**
- * The storage readout for the explorer footer, or undefined while loading,
- * on failure, or on the desktop build (which has no hosted plan, and whose
- * transport refuses billing calls).
+ * The storage readout for the explorer footer, or undefined while loading or
+ * on failure.
  *
  * Read through `.latest` and only once loaded, so neither the first load nor
  * a refetch suspends whatever boundary the footer sits under. Refreshed whenever the
@@ -14,13 +12,10 @@ import { transport } from "@/lib/transport";
  * writing without polling.
  */
 export function useStorageReadout(): () => StorageReadout | undefined {
-  const [summary, { refetch }] = createResource(
-    () => !IS_DESKTOP,
-    () => transport.billing.summary(),
-  );
+  const [summary, { refetch }] = createResource(() => transport.billing.summary());
   onMount(() => {
     const onVisible = () => {
-      if (document.visibilityState === "visible" && !IS_DESKTOP) void refetch();
+      if (document.visibilityState === "visible") void refetch();
     };
     document.addEventListener("visibilitychange", onVisible);
     onCleanup(() => document.removeEventListener("visibilitychange", onVisible));

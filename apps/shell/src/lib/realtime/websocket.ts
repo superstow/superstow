@@ -15,8 +15,7 @@
  * tab's own writes are not echoed back, but their ids are, as `cursor`
  * frames, so the resume point keeps up when this tab is the only writer.
  *
- * Isolated in its own module so the desktop build, which listens to Tauri
- * events instead, can tree-shake it out. Authenticates with the session cookie
+ * Authenticates with the session cookie
  * the server sets at login: a browser WebSocket cannot carry an Authorization
  * header.
  */

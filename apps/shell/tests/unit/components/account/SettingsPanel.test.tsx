@@ -1,48 +1,50 @@
 /**
- * Integration test: the Settings page's MCP section shows the paired clients
- * on the desktop, apart from the Agents section's folder cards.
+ * The Settings page: agents connect through a bridge, and the idle lock is
+ * always offered because a web account always has a passphrase.
  */
 
 import { MemoryRouter, Route } from "@solidjs/router";
 import { render, screen, waitFor } from "@solidjs/testing-library";
-import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsPanel } from "@/components/account/SettingsPanel";
 import { sessionStore } from "@/lib/session";
-import { install } from "../../../support/fake-engine";
+import { seed } from "../../../support/fake-transport";
 
-vi.hoisted(() => {
-  // The panel folds the MCP section out of the web build at module load. Stub
-  // before imports so this suite renders the desktop surface.
-  vi.stubEnv("VITE_DESKTOP", "true");
-});
-
-function renderRouted(component: () => JSX.Element) {
-  return render(() => (
-    <MemoryRouter>
-      <Route path="*" component={component} />
-    </MemoryRouter>
-  ));
-}
+// The account panel is covered by its own suite.
+vi.mock("@/components/account/AccountPanel", () => ({ AccountPanel: () => null }));
 
 beforeEach(() => {
   sessionStore.signOut();
-  install();
+  seed();
 });
 
 afterEach(() => {
   sessionStore.signOut();
-  vi.unstubAllEnvs();
 });
 
-describe("SettingsPanel MCP section", () => {
-  it("shows the paired clients in the Agents section, not the bridge set-up", async () => {
-    renderRouted(() => <SettingsPanel />);
-    await waitFor(() => expect(screen.getByText(/Add MCP client/)).toBeInTheDocument(), {
+describe("SettingsPanel", () => {
+  it("offers agent access and the bridge set-up", async () => {
+    render(() => (
+      <MemoryRouter>
+        <Route path="*" component={() => <SettingsPanel />} />
+      </MemoryRouter>
+    ));
+    await waitFor(() => expect(screen.getByTestId("connect-agent-guide")).toBeInTheDocument(), {
       timeout: 3000,
     });
-    const agents = screen.getByText("Agents").closest("section");
-    expect(agents?.textContent).toContain("MCP clients");
-    expect(screen.queryByTestId("connect-agent-guide")).toBeNull();
+    expect(screen.getAllByText("Agent access").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("connect-agent-snippet").textContent).toContain("@remstow/bridge");
+  });
+
+  it("offers the idle lock", async () => {
+    render(() => (
+      <MemoryRouter>
+        <Route path="*" component={() => <SettingsPanel />} />
+      </MemoryRouter>
+    ));
+    await waitFor(() => expect(screen.getByText("Locking")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    expect(screen.getByText(/setting for this browser/)).toBeInTheDocument();
   });
 });

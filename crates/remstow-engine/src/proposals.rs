@@ -121,7 +121,7 @@ impl ProposalWithTarget {
     /// derived from the target). This hands back the reachable pair directly so
     /// a caller can't accidentally write a guard that silently drops the hint if
     /// that derivation ever changes.
-    pub fn stale_target(&self) -> Option<&NoteRow> {
+    pub(crate) fn stale_target(&self) -> Option<&NoteRow> {
         if self.stale_read {
             self.target.as_ref()
         } else {
@@ -129,9 +129,8 @@ impl ProposalWithTarget {
         }
     }
 
-    /// The stale-read hint's payload, derived once here so every surface
-    /// that projects it — the hosted route and the desktop queue — names
-    /// the same note and agrees on when the hint exists at all.
+    /// The stale-read hint's payload, derived once here so every route that
+    /// projects it names the same note and agrees on when the hint exists.
     pub fn stale_read_hint(&self) -> Option<StaleReadHint> {
         self.stale_target().map(|note| StaleReadHint {
             note_id: note.note_id.clone(),
@@ -476,16 +475,6 @@ impl Engine {
 
     /* ───────────────────────────── reads ───────────────────────────── */
 
-    /// One proposal by id, or `None` when it doesn't exist or belongs to
-    /// another account.
-    pub async fn get_proposal(
-        &self,
-        account_id: &str,
-        proposal_id: &str,
-    ) -> EngineResult<Option<ProposalRow>> {
-        Ok(proposals::get_by_id(&self.db, proposal_id, account_id).await?)
-    }
-
     /// Proposals for the account, optionally narrowed to one exact status.
     /// Pass `None` for every status.
     pub async fn list_proposals(
@@ -494,16 +483,6 @@ impl Engine {
         status: Option<ProposalStatus>,
     ) -> EngineResult<Vec<ProposalRow>> {
         Ok(proposals::list_for_account(&self.db, account_id, status).await?)
-    }
-
-    /// How many proposals this pairing has auto-accepted since `since`.
-    /// Pairing-scoped, not account-scoped: the cap is a property of the pairing.
-    pub async fn count_auto_accepted_since(
-        &self,
-        pairing_id: &str,
-        since: &str,
-    ) -> EngineResult<i64> {
-        Ok(proposals::count_auto_accepted_since(&self.db, pairing_id, since).await?)
     }
 
     /// Read the review queue: proposals for the account, narrowed by
@@ -547,8 +526,8 @@ impl Engine {
             .collect();
 
         // One batched lookup of every target's head snapshot id. When a
-        // proposal records the snapshot the agent read (the MCP create path
-        // captures it), staleness is exact: the
+        // proposal records the snapshot the agent read (the bridge's propose
+        // path captures it), staleness is exact: the
         // note's current head differs from the base the agent read. A
         // content change always materialises a snapshot, so this cannot
         // miss an edit; conversely a metadata-only touch (frontmatter fix
@@ -591,48 +570,6 @@ impl Engine {
                 }
             })
             .collect())
-    }
-
-    /// Persist a caller-built proposal row into the review queue.
-    ///
-    /// Unlike the resolve operations above, this takes the row whole: the
-    /// adapter has already sealed the body (the engine never encrypts) and
-    /// minted the ids, so there is no domain decision left to make.
-    ///
-    /// `account_id` is the caller's authenticated scope and is checked against
-    /// the row rather than taken from it. Every other write on this seam derives
-    /// its scope from a parameter (see
-    /// [`Engine::commit_auto_accepted`](crate::Engine::commit_auto_accepted),
-    /// which performs the same check); a row-carried account id would be the one
-    /// write where an adapter's mistake reaches storage unchallenged. The engine
-    /// is meant to be the backstop, not to trust its callers.
-    ///
-    /// **`proposals::insert` does not persist `hints_json`.** Stored hints are
-    /// written separately, by [`Engine::set_proposal_hints`]; a caller that sets
-    /// `hints_json` on the row it passes will find the value silently dropped.
-    pub async fn create_proposal(&self, account_id: &str, row: &ProposalRow) -> EngineResult<()> {
-        if row.account_id != account_id {
-            return Err(EngineError::not_authorized(
-                "proposal account does not match the scoped account",
-            ));
-        }
-        Ok(proposals::insert(&self.db, row).await?)
-    }
-
-    /// Attach computed review hints to a pending proposal. Account-scoped in
-    /// SQL, so a mismatched account is a no-op rather than a cross-account
-    /// write.
-    ///
-    /// Callers treat this as best-effort: hints are a review aid, and failing to
-    /// store them must not fail a proposal that is already queued.
-    pub async fn set_proposal_hints(
-        &self,
-        account_id: &str,
-        proposal_id: &str,
-        hints_json: &str,
-    ) -> EngineResult<()> {
-        proposals::set_hints(&self.db, proposal_id, account_id, hints_json).await?;
-        Ok(())
     }
 }
 
@@ -779,87 +716,6 @@ mod tests {
         .unwrap();
     }
 
-    /// No MCP path writes stored hints today, so cover the write at the engine.
-    #[tokio::test]
-    async fn hints_round_trip_onto_a_proposal() {
-        let engine = queue_fixture().await;
-        let id = insert_proposal(&engine, None, ProposalStatus::Pending, EARLY).await;
-
-        let hints = r#"[{"kind":"refs_deleted","deleted_note_paths":[]}]"#;
-        engine
-            .set_proposal_hints(ACCOUNT, &id, hints)
-            .await
-            .unwrap();
-
-        let stored = engine.get_proposal(ACCOUNT, &id).await.unwrap().unwrap();
-        assert_eq!(stored.hints_json.as_deref(), Some(hints));
-    }
-
-    #[tokio::test]
-    async fn a_proposal_cannot_be_queued_into_another_account() {
-        let engine = queue_fixture().await;
-        let row = ProposalRow {
-            proposal_id: new_proposal_id(),
-            // The row claims a different account than the caller's scope.
-            account_id: "ACRN-SOMEONE-ELSE-0001".into(),
-            target_note_id: None,
-            path: None,
-            pairing_id: "pair-q".into(),
-            body_ciphertext: "c".into(),
-            nonce: String::new(),
-            associated_data: String::new(),
-            status: ProposalStatus::Pending,
-            resolution_reason_ciphertext: None,
-            created_at: EARLY.into(),
-            resolved_at: None,
-            hints_json: None,
-            auto_accepted: false,
-            frontmatter_json: None,
-            model: None,
-            prompt_hint: None,
-            summary: None,
-            session_id: None,
-            base_snapshot_id: None,
-            sealed_under: remstow_db::proposals::SEALED_UNDER_CONTENT.into(),
-        };
-
-        let err = engine.create_proposal(ACCOUNT, &row).await.unwrap_err();
-        assert!(
-            matches!(err, EngineError::NotAuthorized(_)),
-            "expected NotAuthorized, got {err:?}"
-        );
-        assert!(
-            engine
-                .list_proposals(ACCOUNT, None)
-                .await
-                .unwrap()
-                .is_empty(),
-            "nothing may be written when the scope check fails"
-        );
-    }
-
-    #[tokio::test]
-    async fn hints_cannot_be_written_across_accounts() {
-        let engine = queue_fixture().await;
-        let id = insert_proposal(&engine, None, ProposalStatus::Pending, EARLY).await;
-
-        // A mismatched account is a silent no-op, not a cross-account write.
-        engine
-            .set_proposal_hints(
-                "ACRN-SOMEONE-ELSE-0001",
-                &id,
-                r#"[{"kind":"refs_deleted"}]"#,
-            )
-            .await
-            .unwrap();
-
-        let stored = engine.get_proposal(ACCOUNT, &id).await.unwrap().unwrap();
-        assert!(
-            stored.hints_json.is_none(),
-            "another account must not be able to attach hints"
-        );
-    }
-
     #[tokio::test]
     async fn filter_splits_pending_from_resolved() {
         let engine = queue_fixture().await;
@@ -961,7 +817,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_recorded_base_snapshot_makes_staleness_exact() {
-        // The MCP create path records the snapshot the agent read. Staleness is
+        // The bridge's propose path records the snapshot the agent read. Staleness is
         // then that base against the note's current head -- so an edit AFTER
         // the read is stale even though the note's updated_at predates the
         // proposal (the host clock says one thing, the content another), and

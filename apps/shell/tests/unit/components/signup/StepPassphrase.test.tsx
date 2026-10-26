@@ -22,8 +22,8 @@ let originalAuth: Transport["auth"];
 const signup = vi.fn();
 
 beforeEach(() => {
-  // The suite runs on the desktop transport, which has no hosted auth; give it
-  // a stand-in for just this domain.
+  // The fake transport does not model sign-up; give it a stand-in for just
+  // this domain.
   originalAuth = transport.auth;
   (transport as { auth: Transport["auth"] }).auth = {
     ...originalAuth,

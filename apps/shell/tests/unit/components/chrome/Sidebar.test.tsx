@@ -19,14 +19,9 @@ import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
 import { applyBookmarks, applyExpandedFolders } from "@/lib/theme";
 import { transport } from "@/lib/transport";
-import { install, store } from "../../../support/fake-engine";
+import { seed, store } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 import { createWorkspaceUi } from "../../../support/workspace-ui";
-
-// These panels carry desktop-only actions (revealing a file on disk, agent
-// surfaces) that the web build folds away. The suite drives them over
-// the IPC fake engine, so it renders the desktop variant.
-vi.mock("@/lib/platform", () => ({ IS_DESKTOP: true }));
 
 function renderAt(path: string, component: () => JSX.Element) {
   const history = createMemoryHistory();
@@ -41,7 +36,7 @@ function renderAt(path: string, component: () => JSX.Element) {
 
 beforeEach(async () => {
   sessionStore.signOut();
-  install();
+  seed();
   _resetNotesStoreForTests();
   _resetFolderSettingsStoreForTests();
   // The explorer defaults to collapsed folders; most tests interact with
@@ -624,21 +619,6 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.queryByTestId("bookmarks-section")).not.toBeInTheDocument());
   });
 
-  it("reveals a note's folder in the system file manager", async () => {
-    renderAt("/welcome", () => <Sidebar />);
-    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-
-    fireEvent.contextMenu(rowButton("mock-layer"), { clientX: 100, clientY: 100 });
-    await waitFor(() => expect(screen.getByTestId("context-menu")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("menuitem", { name: "Show in system explorer" }));
-
-    await waitFor(() =>
-      expect(store.revealed).toContainEqual({ path: "decisions/mock-layer", isFolder: false }),
-    );
-  });
-
   it("searches one folder by opening the palette narrowed to it", async () => {
     const ui = createWorkspaceUi();
     const opened: Array<string | null | undefined> = [];
@@ -679,7 +659,7 @@ describe("Sidebar", () => {
 describe("Sidebar — folder expansion default + persistence", () => {
   beforeEach(async () => {
     sessionStore.signOut();
-    install();
+    seed();
     _resetNotesStoreForTests();
     // This suite exercises the cold default: no persisted open set.
     applyExpandedFolders(new Set());
@@ -831,8 +811,12 @@ describe("Sidebar Unfiled", () => {
   });
 
   it("marks a note it makes as new, so its title takes focus", async () => {
+    const seeded = store.notes.get("note-001");
+    if (!seeded) throw new Error("seed changed");
+    store.notes.set("note-loose", { ...seeded, note_id: "note-loose", path: null });
     const { history } = renderAt("/welcome", () => <Sidebar />);
-    fireEvent.click(await screen.findByRole("button", { name: "New note" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New in Unfiled" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New note" }));
     await waitFor(() => expect(history.get()).toMatch(/^\/notes\//));
     const id = history.get().slice("/notes/".length);
     expect(takeNewNote(id)).toBe(true);

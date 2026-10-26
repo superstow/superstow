@@ -19,7 +19,7 @@ type StoredNote = { body: string; path: string; frontmatter: Frontmatter };
  *
  * The double this replaced did neither. It adopted whatever id the caller
  * offered, so an import that made up ids and patched them looked correct here
- * while, against the desktop store -- which mints its own -- every patch
+ * while, against a real store -- which mints its own -- every patch
  * addressed a note that did not exist, and a whole vault imported unfiled and
  * named after raw ids. A double that accepts what no real store accepts cannot
  * fail, and a test that cannot fail is not a test.

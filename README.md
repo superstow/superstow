@@ -12,7 +12,7 @@ Pre-release. The web app runs from source (see Development below and [`docs/deve
 
 Agents connect through `remstow-bridge`, a small program on your own computer that your agent's MCP client starts. Approve it once in the web app by comparing a short code; it can then read only the notes you have shared, and what it writes arrives as a proposal for you to accept, or lands at once in a place you marked trusted. The server never holds a key that can read your notes, and never calls a model.
 
-See [`docs/mcp-setup.md`](./docs/mcp-setup.md) for set-up, the tools, and the paused desktop app.
+See [`docs/mcp-setup.md`](./docs/mcp-setup.md) for set-up and the tools.
 
 ## Development
 
@@ -22,14 +22,12 @@ just build-crypto-wasm
 just dev-web        # the web app, at http://localhost:3007
 ```
 
-The desktop app is parked: it is kept compiling and its tests run in CI when
-something it is built from changes, but it is not being developed. `just
-dev-desktop` still runs it. See [`docs/developing.md`](./docs/developing.md)
-for the full contributor runbook.
+See [`docs/developing.md`](./docs/developing.md) for the full contributor
+runbook.
 
 ```sh
-just check   # cargo fmt + clippy + biome + tsc, without the desktop app
-just test    # cargo nextest + vitest, without the desktop app
+just check   # cargo fmt + clippy + biome + tsc
+just test    # cargo nextest + vitest
 ```
 
 See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for the contribution workflow.

@@ -71,21 +71,6 @@ The bridge keeps its private key and token in one file readable only by you:
 `remstow-bridge status` shows where it points; `remstow-bridge forget` deletes
 it.
 
-## The desktop app (paused)
-
-The desktop app is paused while the web app is the priority, but its agent
-connection works. It runs the MCP server itself, on this machine only:
-
-1. Open the app and go to **Settings**, **MCP**, **Add MCP client**.
-2. Choose which folders the client may read, then copy the token it shows. It
-   is shown once.
-3. Add the client configuration the dialog gives you. The app's binary, run
-   with `--mcp-stdio`, forwards an agent's requests to the running app over
-   the loopback interface, and only there.
-
-Each client gets its own token. Revoke it from the same Settings section;
-requests carrying it then fail at once.
-
 ## Older instructions
 
 Earlier versions of this page described pairing a client against a hosted

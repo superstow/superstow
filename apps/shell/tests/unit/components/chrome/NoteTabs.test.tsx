@@ -11,7 +11,7 @@ import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
 import { applyOpenTabs, getOpenTabs } from "@/lib/theme";
-import { install } from "../../../support/fake-engine";
+import { seed } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 function renderAt(path: string) {
@@ -27,7 +27,7 @@ function renderAt(path: string) {
 
 beforeEach(async () => {
   sessionStore.signOut();
-  install();
+  seed();
   _resetNotesStoreForTests();
   applyOpenTabs([]);
   await unlockForTest();

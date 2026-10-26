@@ -3,40 +3,6 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 default:
     @just --list
 
-# Run the desktop app against a desktop-flavoured dev server.
-#
-# The only dev entry point. VITE_DESKTOP is what folds the frontend onto the
-# IPC transport, and the shell is started together with the app here so it
-# cannot be forgotten: a shell served without that flag would try to talk to an
-# HTTP API that no longer exists.
-#
-# Unlike the AppImage this is a debug build, which is the point: the proposal
-# seeding command is `#[cfg(debug_assertions)]` and is genuinely absent from a
-# release binary, so the review loop can only be exercised here.
-#
-# REMSTOW_VAULT_DIR keeps this off your real vault. REMSTOW_IDLE_MINUTES makes
-# the idle lock testable without waiting the default quarter of an hour.
-[doc("Run the desktop app (debug) against a desktop-flavoured dev server")]
-dev-desktop vault_dir="/tmp/remstow-dev-vault" idle_minutes="1":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # Something already on this port is the trap: the readiness check below
-    # would pass against it, and the app would run whatever that is.
-    if curl -sf -o /dev/null http://localhost:3006; then
-        echo "Port 3006 is already serving something." >&2
-        echo "Stop it first: this recipe needs its own VITE_DESKTOP=true server," >&2
-        echo "and reusing another one would test the wrong bundle." >&2
-        exit 1
-    fi
-    (cd apps/shell && VITE_DESKTOP=true PORT=3006 bun run dev) &
-    WEB_PID=$!
-    trap "kill $WEB_PID 2>/dev/null || true; wait $WEB_PID 2>/dev/null || true" EXIT INT TERM
-    until curl -sf -o /dev/null http://localhost:3006; do sleep 0.5; done
-    cd apps/desktop && \
-        REMSTOW_VAULT_DIR={{vault_dir}} \
-        REMSTOW_IDLE_MINUTES={{idle_minutes}} \
-        cargo tauri dev
-
 # Run the web app against a local API server.
 #
 # The Rust server serves the API on :3011 against a throwaway database, and the
@@ -83,31 +49,6 @@ dev-web data_dir="/tmp/remstow-web-dev":
     cd apps/shell && REMSTOW_API_ORIGIN=http://127.0.0.1:3011 \
         VITE_REMSTOW_WS_ORIGIN=ws://localhost:3011 PORT=3007 bun run dev
 
-# Drive the real desktop app through WebDriver and assert the acceptance.
-#
-# Tauri on Linux is WebKitGTK, so browser devtools tooling cannot see it. This
-# closes the one gate no unit test reaches: whether the app actually renders and
-# responds. Needs `cargo install tauri-driver --locked` and the webkitgtk-6.0
-# package; see the header of scripts/ui/drive.sh.
-[doc("Drive the real desktop app through WebDriver and assert the acceptance")]
-ui-acceptance:
-    cargo build -p remstow-desktop
-    scripts/ui/drive.sh
-
-# Boot the shipped binary for real, twice, against one vault.
-#
-# `ui-acceptance` drives a DEBUG binary against a dev server and cannot be
-# pointed at the release build: WebKit only accepts an automation session from a
-# debug build. So the artifact users actually run had never been started by any
-# gate, and the fault that proved it -- an app that would not open a vault it
-# had made earlier -- was invisible to 502 Rust tests, 1033 frontend tests and
-# an acceptance at 33/33.
-#
-# Needs a release binary: scripts/build-desktop.sh, which now runs this itself.
-[doc("Boot the shipped binary twice against one vault")]
-ui-production:
-    scripts/ui/production-smoke.sh
-
 # Run only the Rust API server (API-only, no frontend bundle).
 serve-api:
     cargo run -p remstow-cli -- serve
@@ -127,14 +68,10 @@ build-crypto-wasm:
 build:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ -f apps/shell/package.json ]; then
-        (cd apps/shell && bun run build)
-    else
-        echo "[skip] apps/shell not scaffolded yet"
-    fi
+    (cd apps/shell && bun run build)
     cargo build --release
 
-# Lint everything but the parked desktop app (no GTK needed, matching CI)
+# Lint everything (matching CI)
 check:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -151,7 +88,7 @@ check:
         echo "[skip] tsc — apps/shell/tsconfig.json absent"
     fi
 
-# Test everything but the parked desktop app (no GTK needed, matching CI)
+# Test everything (matching CI)
 test:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -161,18 +98,6 @@ test:
     else
         echo "[skip] bun test — frontend not scaffolded"
     fi
-
-# The desktop app is parked: kept compiling, not developed. Its recipes need
-# the GTK and webkit dev libraries and the web dist built first, because the
-# desktop embeds it: `just build-crypto-wasm && (cd apps/shell && bun run build)`.
-
-# Lint the parked desktop app (needs GTK and the built web dist)
-check-desktop:
-    cargo clippy -p remstow-desktop --all-targets -- -D warnings
-
-# Test the parked desktop app (needs GTK and the built web dist)
-test-desktop:
-    dbus-run-session -- cargo nextest run -p remstow-desktop --no-tests=pass
 
 migrate *args:
     cargo run -p remstow-cli -- migrate {{ args }}

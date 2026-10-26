@@ -1,13 +1,11 @@
 /**
- * What agents may do with a folder or a note, resolved the same way the engine
- * resolves it.
+ * What agents may do with a folder or a note.
  *
- * The rule lives in `resolve_access` in the Rust db layer, which is the one
- * that actually guards the data. This is the client's copy, and it exists only
- * so the interface can show the user each item's level without a round trip
- * per row. It decides nothing: a wrong answer here is a wrong label, never a
- * disclosure. Both copies are tested against one shared case file
- * (`fixtures/access-resolution-cases.json`) so they cannot drift.
+ * The server cannot read paths or rules, so this is where a note's effective
+ * level is decided: the browser computes it and sends it with the note's
+ * sealed metadata. The bridge carries a Rust copy (`resolve` in
+ * `crates/remstow-bridge/src/vault.rs`). Both are tested against one shared
+ * case file (`fixtures/access-resolution-cases.json`) so they cannot drift.
  */
 
 import type { Access, FolderSetting, RuleKind } from "@/lib/api/types";

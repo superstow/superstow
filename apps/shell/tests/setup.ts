@@ -2,12 +2,11 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@solidjs/testing-library";
 import { afterEach } from "vitest";
 import { transport } from "@/lib/transport";
-import { install } from "./support/fake-engine";
+import { seed } from "./support/fake-transport";
 
-// The whole suite runs over the fake engine: every `invoke` a component or
-// transport makes is answered with the fake store's semantics, seeded fresh.
+// The component suites run over the in-memory fake transport, seeded fresh.
 // Suites that need arranged state re-seed or poke the store in beforeEach.
-install();
+seed();
 
 // Deterministic localStorage for the test environment. Node 24 ships an
 // experimental `globalThis.localStorage` that is undefined unless
@@ -84,10 +83,8 @@ if (typeof Element !== "undefined") {
 
 afterEach(() => {
   cleanup();
-  // Never leak the vault state or a draft store across tests. Reinstall first:
-  // a suite may legitimately uninstall the fake (or stub over it), and lock
-  // still needs `invoke` to answer. Reinstalling also reseeds the store, so
-  // each test starts from the seeded world regardless of what its suite did.
-  install();
+  // Never leak the vault state or a draft store across tests: each test starts
+  // from the seeded world regardless of what its suite did.
+  seed();
   transport.lock();
 });

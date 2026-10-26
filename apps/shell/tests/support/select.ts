@@ -2,8 +2,7 @@
  * Driving the app's dropdown from a test.
  *
  * The dropdown is not a native `<select>` any more: a native one opens a list
- * the platform draws outside the document, which on WebKitGTK is a GTK menu no
- * CSS in the app can reach. Rebuilding it as a real listbox is the only way to
+ * the platform draws outside the document, which no CSS in the app can reach. Rebuilding it as a real listbox is the only way to
  * theme it, and the cost is that `fireEvent.change(select, ...)` no longer
  * means anything -- there is no select to change. Tests drive it the way a
  * person does: open it, then choose.

@@ -7,11 +7,15 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   plugins: [wasm(), topLevelAwait(), solid()],
   resolve: {
-    alias: {
-      "@": resolve(__dirname, "src"),
-      // The suite runs on the IPC transport over the fake engine.
-      "@transport-impl": resolve(__dirname, "src/lib/transport/impl/desktop.ts"),
-    },
+    alias: [
+      // The component suites run on the in-memory fake transport. The web
+      // transport has its own suite against a fake server.
+      {
+        find: /^@\/lib\/transport\/singleton$/,
+        replacement: resolve(__dirname, "tests/support/fake-transport/transport.ts"),
+      },
+      { find: "@", replacement: resolve(__dirname, "src") },
+    ],
     conditions: ["development", "browser"],
   },
   test: {

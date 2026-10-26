@@ -1,29 +1,15 @@
 /**
- * Integration test: render the AccountPanel against the seeded fake engine and
- * exercise the identity card.
- *
- * The paired-MCP-clients list moved to the Settings page's MCP section; the
- * composition lives with SettingsPanel. The sessions flows from the hosted
- * mock are gone: a local vault is one process holding one key, so the desktop
- * build folds the sessions card away (the transport refuses the domain
- * outright). Sessions are a retired subject here, not a hidden empty state.
+ * Integration test: render the AccountPanel against the seeded fake transport
+ * and exercise the identity card and the sessions card.
  */
 
 import { MemoryRouter, Route } from "@solidjs/router";
 import { render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AccountPanel } from "@/components/account/AccountPanel";
 import { sessionStore } from "@/lib/session";
-import { install, SEED_ACCOUNT_ID } from "../../../support/fake-engine";
-
-vi.hoisted(() => {
-  // The panel reads import.meta.env.VITE_DESKTOP at module-load to fold the
-  // server-sessions card out of the desktop build. Stub it before imports so
-  // this suite renders the desktop surface — the only surface the IPC
-  // transport can serve.
-  vi.stubEnv("VITE_DESKTOP", "true");
-});
+import { SEED_ACCOUNT_ID, seed } from "../../../support/fake-transport";
 
 /**
  * Render a component inside a router context. AppShell uses <A>, which
@@ -39,12 +25,11 @@ function renderRouted(component: () => JSX.Element) {
 
 beforeEach(() => {
   sessionStore.signOut();
-  install();
+  seed();
 });
 
 afterEach(() => {
   sessionStore.signOut();
-  vi.unstubAllEnvs();
 });
 
 describe("AccountPanel", () => {
@@ -56,13 +41,10 @@ describe("AccountPanel", () => {
     expect(screen.getByText("Active")).toBeInTheDocument();
   });
 
-  it("folds the server-sessions card out of the desktop build", async () => {
-    // desktop wire: there are no server sessions on a local vault, so the
-    // card is folded away rather than rendered empty.
+  it("shows the account's sessions", async () => {
     renderRouted(() => <AccountPanel />);
-    await waitFor(() => expect(screen.getByText(SEED_ACCOUNT_ID)).toBeInTheDocument(), {
+    await waitFor(() => expect(screen.getByText("Sessions")).toBeInTheDocument(), {
       timeout: 3000,
     });
-    expect(screen.queryByText("Sessions")).not.toBeInTheDocument();
   });
 });

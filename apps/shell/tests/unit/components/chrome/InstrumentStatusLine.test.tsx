@@ -36,9 +36,8 @@ describe("InstrumentStatusLine", () => {
     expect(screen.queryByRole("button", { name: /sign out/i })).toBeNull();
   });
 
-  /// A keyring-only vault re-opens on the next click with no secret asked, so
-  /// the layout passes no handler. Absent rather than disabled.
-  it("offers no lock control when locking would not keep anyone out", () => {
+  /// Without a handler there is nothing to lock: absent rather than disabled.
+  it("offers no lock control without a lock handler", () => {
     render(() => <InstrumentStatusLine />);
     expect(screen.queryByTestId("lock-vault")).toBeNull();
     expect(screen.getByRole("button", { name: "Settings" })).toBeTruthy();

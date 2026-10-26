@@ -13,15 +13,15 @@ import {
 import { _resetMockBusForTests, publish as publishWs } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
-import { install } from "../../../support/fake-engine";
+import { seed } from "../../../support/fake-transport";
+import { unlockForTest } from "../../../support/unlock";
 
 beforeEach(async () => {
-  (globalThis as { window?: object }).window ??= {};
-  (window as unknown as Record<string, unknown>).__mvMockLatency = false;
   sessionStore.signOut();
-  await install();
+  seed();
   _resetNotesStoreForTests();
   _resetMockBusForTests();
+  await unlockForTest();
 });
 
 afterEach(() => {
@@ -141,8 +141,8 @@ describe("notes store — realtime reconcile", () => {
   });
 
   it("does not uncover an optimistic edit while its refetch is still in flight", async () => {
-    // The desktop bus forwards an app's OWN writes back to it, so a local edit
-    // reliably triggers this reconcile path. Clearing the overlay at reconcile
+    // Another tab's or device's write triggers this reconcile path while a
+    // local edit is still overlaid. Clearing the overlay at reconcile
     // time rather than when fresh data lands left the note rendering from the
     // stale pre-edit list for the length of the request: the edit appeared,
     // vanished, and came back. It was never lost, just uncovered too early.

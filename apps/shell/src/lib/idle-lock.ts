@@ -1,8 +1,7 @@
 /**
  * The web idle lock: forget the key after a period without interaction.
  *
- * The desktop's timer lives in Rust and is fed by a heartbeat; the web has no
- * engine to hold it, so the tab keeps time itself. The rule compares wall-clock
+ * The tab keeps time itself. The rule compares wall-clock
  * time rather than counting ticks, because browsers throttle timers in a
  * background tab to once a minute or slower: a tab left behind for an hour must
  * lock the moment it next looks, not after its throttled interval has caught

@@ -3,8 +3,7 @@
  *
  * Two things are worth pinning down. First, the deliberate control really does
  * drop the key rather than only navigating — a "Lock vault" button that left
- * the key in memory would be a lie, and the engine would keep serving
- * plaintext. Second, it carries `?return=`, so unlocking puts the user back on
+ * the key in memory would be a lie, and the tab could keep opening notes. Second, it carries `?return=`, so unlocking puts the user back on
  * the note they were reading; that behaviour used to belong to the idle lock
  * alone, and the difference was invisible until you tried it.
  */
@@ -15,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { sessionStore } from "@/lib/session";
 import { useSessionNav } from "@/lib/session-nav";
 import { transport } from "@/lib/transport";
-import { install } from "../../support/fake-engine";
+import { seed } from "../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../support/unlock";
 
 /** Mount the hook at `path` and hand back its callbacks plus the history. */
@@ -39,7 +38,7 @@ function navAt(path: string) {
 
 beforeEach(async () => {
   sessionStore.signOut();
-  install();
+  seed();
   await unlockForTest();
 });
 
