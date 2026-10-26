@@ -66,6 +66,9 @@ export function NoteEditor(props: Props) {
   let forceNextSave = false;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let unmounted = false;
+  /// True while the page is being replaced by a version from elsewhere, which
+  /// the editor reports as a change but is not typing.
+  let replacing = false;
   let currentSnapshotId = props.initialSnapshot.snapshotId;
 
   const [state, setState] = createSignal<SaveState>("idle");
@@ -163,6 +166,7 @@ export function NoteEditor(props: Props) {
   }
 
   function handleDocChange(doc: Node) {
+    if (replacing) return;
     pendingDoc = doc;
     lastDoc = doc;
     setState("dirty");
@@ -188,8 +192,13 @@ export function NoteEditor(props: Props) {
   });
 
   onCleanup(() => {
+    // Leaving the note (a tab switch, a sidebar click) inside the debounce
+    // would otherwise drop the last edit: send it now. `unmounted` keeps the
+    // save from touching this component's state when it lands.
+    const unsaved = pendingDoc !== null;
     unmounted = true;
-    clearDebounce();
+    if (unsaved) void flushSave();
+    else clearDebounce();
     editor?.destroy();
     setHandle(null);
   });
@@ -208,12 +217,25 @@ export function NoteEditor(props: Props) {
       () => props.initialSnapshot.snapshotId,
       (snapshotId) => {
         if (snapshotId === currentSnapshotId) return; // our own save echo
-        editor?.replaceDoc(markdownToDoc(props.initialSnapshot.body));
+        // Typing not yet saved: replacing the page would lose it. Treat it as
+        // the conflict it is, so the card offers to reload or keep mine. As
+        // after a refused save, the typing waits in `lastDoc` for keep mine,
+        // and a reload is then free to replace the page.
+        if (pendingDoc !== null) {
+          clearDebounce();
+          pendingDoc = null;
+          setState("conflict");
+          return;
+        }
+        replacing = true;
+        try {
+          editor?.replaceDoc(markdownToDoc(props.initialSnapshot.body));
+        } finally {
+          replacing = false;
+        }
         currentSnapshotId = snapshotId;
-        // replaceDoc reports a doc change, which queued a save of the text
-        // the server already holds; drop it and show the page as saved.
-        pendingDoc = null;
-        clearDebounce();
+        // A new head from outside also ends any conflict, gone or full
+        // state: the page now matches it.
         setState("idle");
       },
       { defer: true },

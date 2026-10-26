@@ -6,6 +6,7 @@
 
 import { MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteProposals } from "@/components/notes/NoteProposals";
 import { sessionStore } from "@/lib/session";
@@ -15,8 +16,14 @@ import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 function renderFor(
   noteId: string,
-  opts: { canAccept?: boolean; onNoteChanged?: () => void; snapshotId?: string } = {},
+  opts: {
+    canAccept?: boolean | (() => boolean);
+    onNoteChanged?: () => void;
+    snapshotId?: string;
+  } = {},
 ) {
+  const canAccept = opts.canAccept ?? true;
+  const allowed = typeof canAccept === "function" ? canAccept : () => canAccept;
   render(() => (
     <MemoryRouter>
       <Route
@@ -26,7 +33,7 @@ function renderFor(
             noteId={noteId}
             body="The original text."
             snapshotId={opts.snapshotId ?? "head"}
-            canAccept={opts.canAccept ?? true}
+            canAccept={allowed()}
             onNoteChanged={opts.onNoteChanged ?? (() => {})}
           />
         )}
@@ -110,5 +117,23 @@ describe("NoteProposals", () => {
     renderFor("note-002", { snapshotId: "head" });
     await screen.findByTestId("note-proposal");
     expect(screen.queryByText(/Written against an earlier version/)).toBeNull();
+  });
+  it("withdraws Undo once you type over the accepted text", async () => {
+    const [canAccept, setCanAccept] = createSignal(true);
+    renderFor("note-002", { canAccept });
+    fireEvent.click(await screen.findByRole("button", { name: "Accept" }));
+    await screen.findByText("Proposal accepted.");
+    setCanAccept(false);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Undo" })).toBeNull());
+  });
+
+  it("says when an undo fails", async () => {
+    renderFor("note-002");
+    fireEvent.click(await screen.findByRole("button", { name: "Accept" }));
+    await screen.findByText("Proposal accepted.");
+    vi.spyOn(transport.proposals, "undo").mockRejectedValueOnce(new Error("Too late to undo."));
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Too late to undo.");
+    vi.restoreAllMocks();
   });
 });

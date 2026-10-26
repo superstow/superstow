@@ -1,5 +1,14 @@
 import { A } from "@solidjs/router";
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import { type DecryptedProposal, projectProposals } from "@/components/reviewing/proposal-data";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { changeCount, compactDiff } from "@/lib/diff/compact";
@@ -23,6 +32,9 @@ type Props = {
 
 type Outcome = { readonly id: string; readonly kind: "accepted" | "discarded" };
 
+/** The server refuses an undo this long after the accept. */
+const UNDO_WINDOW_MS = 10_000;
+
 /**
  * Agent proposals for this note, shown in place at the top of the page, each
  * as its own block: who proposed it, what changes (a trimmed inline diff), and
@@ -36,14 +48,19 @@ export function NoteProposals(props: Props) {
   const [error, setError] = createSignal<{ id: string; message: string } | null>(null);
   const [outcome, setOutcome] = createSignal<Outcome | null>(null);
 
+  // Realtime events can start loads faster than they finish; only the newest
+  // may write, or a slow one started before an accept brings it back.
+  let loadSeq = 0;
   async function load() {
+    const seq = ++loadSeq;
     try {
       const [pending, pairings] = await Promise.all([
         transport.proposals.list("pending"),
         transport.pairings.list(),
       ]);
       const mine = pending.filter((p) => p.target_note_id === props.noteId);
-      setItems(mine.length === 0 ? [] : await projectProposals(mine, pairings));
+      const next = mine.length === 0 ? [] : await projectProposals(mine, pairings);
+      if (seq === loadSeq) setItems(next);
     } catch (err) {
       // The block is a shortcut; the queue still has them.
       console.warn("[remstow] note proposals failed to load", err);
@@ -63,6 +80,26 @@ export function NoteProposals(props: Props) {
     });
     onCleanup(unsubscribe);
   });
+
+  // Undo is offered only while it can work and while it would undo only the
+  // proposal: once the window closes, or once you type over the result, an
+  // undo would either be refused or quietly leave your typing on top.
+  createEffect(
+    on(outcome, (o) => {
+      if (!o) return;
+      const t = setTimeout(() => setOutcome(null), UNDO_WINDOW_MS);
+      onCleanup(() => clearTimeout(t));
+    }),
+  );
+  createEffect(
+    on(
+      () => props.canAccept,
+      (ok) => {
+        if (!ok) setOutcome(null);
+      },
+      { defer: true },
+    ),
+  );
 
   async function act(item: DecryptedProposal, kind: Outcome["kind"]) {
     const id = item.proposal.proposal_id;
@@ -112,11 +149,16 @@ export function NoteProposals(props: Props) {
             <button
               type="button"
               class="bg-transparent border-none p-0 font-mono text-[11px] text-accent-ink cursor-pointer underline underline-offset-3 focus-ring rounded-sm"
-              disabled={busy() === o().id}
+              disabled={busy() === o().id || !props.canAccept}
               onClick={() => void undo(o())}
             >
               Undo
             </button>
+            <Show when={error()?.id === o().id}>
+              <span class="font-sans text-caption text-warning" role="alert">
+                {error()?.message}
+              </span>
+            </Show>
           </p>
         )}
       </Show>

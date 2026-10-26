@@ -7,6 +7,7 @@
  */
 
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteEditor } from "@/components/notes/NoteEditor";
 import { ApiErrorResponse } from "@/lib/api/errors";
@@ -187,5 +188,64 @@ describe("NoteEditor", () => {
 
     await waitFor(() => expect(patchSpy).toHaveBeenCalled());
     expect((patchSpy.mock.calls[0][1] as PatchBodyInput).force).toBeUndefined();
+  });
+  it("saves typing still in the debounce when the editor goes away", async () => {
+    patchSpy.mockResolvedValue({
+      noteId: NOTE_ID,
+      snapshotId: "snap-next",
+      opCount: 1,
+      body: "Hello world",
+    } satisfies DecryptedSnapshot);
+
+    const { unmount } = render(() => (
+      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
+    ));
+    typeInEditor(" world");
+    // ProseMirror reads typed DOM a moment later; stay inside the debounce.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(patchSpy).not.toHaveBeenCalled();
+    unmount();
+
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+    expect((patchSpy.mock.calls[0]?.[1] as PatchBodyInput).body).toContain("world");
+  });
+
+  it("does not replace unsaved typing with a version from elsewhere", async () => {
+    const [snapshot, setSnapshot] = createSignal(makeSnapshot("Hello"));
+    render(() => <NoteEditor initialSnapshot={snapshot()} structure={null} />);
+
+    typeInEditor(" mine");
+    await vi.advanceTimersByTimeAsync(100);
+    setSnapshot({ noteId: NOTE_ID, snapshotId: "snap-theirs", opCount: 1, body: "Theirs" });
+
+    await waitFor(() => expect(screen.getByText(/changed somewhere else/i)).toBeInTheDocument());
+    const surface = screen.getByTestId("note-editor-surface");
+    expect(surface.textContent).toContain("mine");
+    expect(surface.textContent).not.toContain("Theirs");
+    // The debounced save was dropped, not sent over the newer version.
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(patchSpy).not.toHaveBeenCalled();
+  });
+
+  it("takes a version from elsewhere in place when nothing is unsaved", async () => {
+    const onSavedStateChange = vi.fn();
+    const [snapshot, setSnapshot] = createSignal(makeSnapshot("Hello"));
+    render(() => (
+      <NoteEditor
+        initialSnapshot={snapshot()}
+        structure={null}
+        onSavedStateChange={onSavedStateChange}
+      />
+    ));
+
+    setSnapshot({ noteId: NOTE_ID, snapshotId: "snap-theirs", opCount: 1, body: "Theirs" });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("note-editor-surface").textContent).toContain("Theirs"),
+    );
+    // Replacing the page is not typing: it never reads as unsaved.
+    expect(onSavedStateChange).not.toHaveBeenCalledWith(false);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(patchSpy).not.toHaveBeenCalled();
   });
 });
