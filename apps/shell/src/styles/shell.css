@@ -71,15 +71,12 @@
   /* The bar's left padding is inside the explorer's width. */
   width: calc(var(--sidebar-width) - 16px);
 }
+/* The same lockup whether the explorer is open or not: only the slot's
+   width follows the explorer. */
 .app-topbar__wordmark {
+  display: inline-flex;
   margin-right: auto;
-}
-.app-topbar__brand[data-explorer="open"] .app-topbar__wordmark {
   border-radius: var(--radius-sm);
-  color: var(--color-text);
-  font-family: var(--font-brand);
-  font-size: 16px;
-  font-weight: 500;
   text-decoration: none;
   white-space: nowrap;
 }
@@ -195,13 +192,52 @@
 
 /* Open-note tabs. Scroll sideways when there are more than fit; the
    scrollbar stays hidden because the strip is short. */
+.note-tabs-wrap {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+/* Tabs past either end fade out under an arrow that scrolls to them. */
 .note-tabs {
+  --fade-start: 0px;
+  --fade-end: 0px;
   display: flex;
   align-items: center;
   gap: 2px;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--fade-start),
+    #000 calc(100% - var(--fade-end)),
+    transparent
+  );
+}
+.note-tabs[data-more-start] {
+  --fade-start: 32px;
+}
+.note-tabs[data-more-end] {
+  --fade-end: 32px;
+}
+.note-tabs__more {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.note-tabs__more:hover {
+  color: var(--color-text);
+  background: var(--ink-06);
 }
 .note-tabs::-webkit-scrollbar {
   display: none;
@@ -350,7 +386,7 @@
     width: auto;
   }
   /* A phone has one note at a time; the explorer is how you switch. */
-  .note-tabs {
+  .note-tabs-wrap {
     display: none;
   }
   .topbar-cmdk {

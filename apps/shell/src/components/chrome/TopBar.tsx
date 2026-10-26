@@ -2,6 +2,7 @@ import { A, useNavigate } from "@solidjs/router";
 import { createSignal, Show } from "solid-js";
 import { NoteTabs } from "@/components/chrome/NoteTabs";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
+import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import { displayCombo } from "@/lib/keyboard/registry";
 import { createEmptyNote } from "@/lib/notes/create-note";
@@ -44,7 +45,7 @@ export function TopBar(props: {
     <header class="app-topbar" data-testid="topbar">
       <div class="app-topbar__brand" data-explorer={explorerOpen() ? "open" : "closed"}>
         <A href={WORKSPACE_HOME} class="app-topbar__wordmark focus-ring" aria-label="Remstow home">
-          Remstow
+          <BrandLockup size="sm" />
         </A>
         <button
           type="button"
@@ -56,7 +57,11 @@ export function TopBar(props: {
           title={`${explorerOpen() ? "Hide" : "Show"} explorer (${displayCombo("Mod+\\")})`}
           data-testid="explorer-toggle"
         >
-          <span aria-hidden="true" class="i-iconoir-layout-left icon-md" />
+          {/* Points the way the explorer will go. */}
+          <span
+            aria-hidden="true"
+            class={`${explorerOpen() ? "i-iconoir-fast-arrow-left" : "i-iconoir-fast-arrow-right"} icon-md`}
+          />
         </button>
       </div>
 
@@ -105,7 +110,11 @@ export function TopBar(props: {
             title={`${frontmatterOpen() ? "Hide" : "Show"} frontmatter (${displayCombo("Shift+Mod+\\")})`}
             data-testid="frontmatter-toggle"
           >
-            <span aria-hidden="true" class="i-iconoir-layout-right icon-md" />
+            {/* Points the way the frontmatter will go. */}
+            <span
+              aria-hidden="true"
+              class={`${frontmatterOpen() ? "i-iconoir-fast-arrow-right" : "i-iconoir-fast-arrow-left"} icon-md`}
+            />
           </button>
         </Show>
       </div>
