@@ -1362,7 +1362,7 @@ export function Sidebar(props: Props) {
                       active={activeNoteId() === note.note_id}
                       onClick={() => navigate(`/notes/${note.note_id}`)}
                     >
-                      {displayNameFromPath(note.path) ?? note.note_id}
+                      {noteDisplayName(note)}
                     </NoteRow>
                   )}
                 </For>
@@ -1726,7 +1726,7 @@ type NoteListItemProps = {
 
 function NoteListItem(props: NoteListItemProps) {
   const navigate = useNavigate();
-  const label = () => displayNameFromPath(props.note.path) ?? props.note.note_id;
+  const label = () => noteDisplayName(props.note);
   const href = () => `/notes/${props.note.note_id}`;
   const target = (): MenuTarget => ({
     kind: "note",
