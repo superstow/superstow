@@ -248,7 +248,7 @@ export function Sidebar(props: Props) {
     const rules = accessRules();
     return accessMarkFor(
       accessStateOf(key, rules, kind),
-      parentLevelOf(key, rules, kind),
+      () => parentLevelOf(key, rules, kind),
       (from) => displayNameFromPath(from) ?? from,
     );
   };

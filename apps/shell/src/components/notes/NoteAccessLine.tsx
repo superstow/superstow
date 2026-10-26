@@ -29,17 +29,11 @@ export function NoteAccessLine(props: { path: string | null }) {
     if (!r || !path) return null;
     const spec = accessMarkFor(
       accessStateOf(path, r, "file"),
-      parentLevelOf(path, r, "file"),
+      () => parentLevelOf(path, r, "file"),
       (from) => displayNameFromPath(from) ?? from,
     );
     if (!spec) return null;
-    const state = accessStateOf(path, r, "file");
-    const where = state.own
-      ? "set here"
-      : state.from
-        ? `from ${displayNameFromPath(state.from) ?? state.from}`
-        : "inherited";
-    return { spec, words: `${levelInfo(spec.level).label} · ${where}` };
+    return { spec, words: `${levelInfo(spec.level).label} · ${spec.where}` };
   });
   return (
     <Show when={mark()}>
