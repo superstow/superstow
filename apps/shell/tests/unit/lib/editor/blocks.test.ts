@@ -38,3 +38,19 @@ describe("blockMarkdown", () => {
     expect(blockMarkdown(list)).toBe("- [ ] task one\n- [x] task two");
   });
 });
+
+describe("block toolbar", () => {
+  it("is added with the editor and removed with it", async () => {
+    const { EditorView } = await import("prosemirror-view");
+    const { blocksPlugin } = await import("@/lib/editor/blocks");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const view = new EditorView(host, {
+      state: EditorState.create({ doc: markdownToDoc("One."), schema, plugins: [blocksPlugin()] }),
+    });
+    expect(host.querySelector(".pm-block-toolbar")).not.toBeNull();
+    view.destroy();
+    expect(host.querySelector(".pm-block-toolbar")).toBeNull();
+    host.remove();
+  });
+});

@@ -132,6 +132,12 @@ a:hover {
   pointer-events: none;
   transition: opacity var(--motion-fast) linear;
 }
+/* `display: flex` above beats the browser's own hiding of [hidden], so hide
+   it here. Not with display: none, which would leave the toolbar without an
+   offsetParent to measure against, so it could never show again. */
+.pm-block-toolbar[hidden] {
+  visibility: hidden;
+}
 .remstow-editor:focus-within .pm-block-toolbar:not([hidden]) {
   opacity: 1;
   pointer-events: auto;

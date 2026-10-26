@@ -51,6 +51,7 @@ class BlockToolbar {
   private readonly el: HTMLDivElement;
   private readonly copy: HTMLButtonElement;
   private resetLabel: ReturnType<typeof setTimeout> | null = null;
+  private readonly resize: ResizeObserver | null;
 
   constructor(private readonly view: EditorView) {
     this.el = document.createElement("div");
@@ -68,12 +69,13 @@ class BlockToolbar {
     this.copy.addEventListener("click", () => void this.copyBlock());
     this.el.append(this.copy);
     view.dom.parentElement?.append(this.el);
-    // The block moves with the layout, not only with edits.
-    window.addEventListener("resize", this.onResize);
+    // The block moves with the layout, not only with edits: a window resize
+    // or a drawer peeling open changes the editor's width.
+    this.resize =
+      typeof ResizeObserver === "function" ? new ResizeObserver(() => this.update()) : null;
+    this.resize?.observe(view.dom);
     this.update();
   }
-
-  private readonly onResize = () => this.update();
 
   update() {
     const range = currentBlockRange(this.view.state);
@@ -109,7 +111,7 @@ class BlockToolbar {
   }
 
   destroy() {
-    window.removeEventListener("resize", this.onResize);
+    this.resize?.disconnect();
     if (this.resetLabel) clearTimeout(this.resetLabel);
     this.el.remove();
   }
