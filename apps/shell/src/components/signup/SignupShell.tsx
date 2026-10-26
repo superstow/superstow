@@ -1,5 +1,5 @@
-import { Match, Switch } from "solid-js";
-import { AuthCardLayout } from "@/components/auth/AuthCardLayout";
+import { For, Match, Switch } from "solid-js";
+import { AuthFrame } from "@/components/auth/AuthFrame";
 import { createSignupState, STEP_ORDER } from "@/lib/signup/state";
 import { StepAccountNumber } from "./StepAccountNumber";
 import { StepAcknowledge } from "./StepAcknowledge";
@@ -14,13 +14,30 @@ type Props = {
   onComplete: () => void;
 };
 
+/** Sign-up, in the same frame as sign-in and unlock, one step at a time. */
 export function SignupShell(props: Props) {
   const controller = createSignupState();
 
   const stepNumber = () => STEP_ORDER.indexOf(controller.state.step) + 1;
 
   return (
-    <AuthCardLayout eyebrow={`Step ${stepNumber()} of ${STEP_ORDER.length}`}>
+    <AuthFrame>
+      <div class="flex flex-col gap-2.5 mb-8">
+        <span class="eyebrow-label">
+          Step {stepNumber()} of {STEP_ORDER.length}
+        </span>
+        <div class="flex gap-1.5" aria-hidden="true">
+          <For each={STEP_ORDER}>
+            {(_, i) => (
+              <span
+                class={`h-[3px] flex-1 rounded-sm transition-colors duration-slow ease-remstow ${
+                  i() < stepNumber() ? "bg-accent" : "bg-ink-10"
+                }`}
+              />
+            )}
+          </For>
+        </div>
+      </div>
       <Switch>
         <Match when={controller.state.step === "passphrase"}>
           <StepPassphrase controller={controller} />
@@ -35,6 +52,6 @@ export function SignupShell(props: Props) {
           <StepAcknowledge controller={controller} onComplete={props.onComplete} />
         </Match>
       </Switch>
-    </AuthCardLayout>
+    </AuthFrame>
   );
 }

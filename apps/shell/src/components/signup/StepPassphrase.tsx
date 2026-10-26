@@ -1,13 +1,14 @@
 import { createSignal, Show } from "solid-js";
+import { AuthPassphraseField } from "@/components/auth/AuthPassphraseField";
+import { AuthSubmit } from "@/components/auth/AuthSubmit";
 import { PassphraseStrengthMeter } from "@/components/auth/PassphraseStrengthMeter";
-import { Button } from "@/components/primitives/Button";
-import { Input } from "@/components/primitives/Input";
 import type { KdfParams } from "@/lib/api/types";
 import { ratePassphrase, STRENGTH_CHECK_FAILED } from "@/lib/auth/passphrase-strength";
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
 import { sessionStore } from "@/lib/session";
 import type { SignupController } from "@/lib/signup/state";
 import { ApiErrorResponse, transport } from "@/lib/transport";
+import { StepHeader } from "./StepHeader";
 
 type Props = {
   controller: SignupController;
@@ -30,8 +31,7 @@ export function StepPassphrase(props: Props) {
   // login hash was made from it, so its key must be wrapped under the same one.
   const [pending, setPending] = createSignal<PendingAccount | null>(null);
 
-  async function onPassphraseInput(e: Event) {
-    const value = (e.currentTarget as HTMLInputElement).value;
+  async function onPassphraseInput(value: string) {
     setState("passphrase", value);
     let level: Awaited<ReturnType<typeof ratePassphrase>>;
     try {
@@ -57,7 +57,8 @@ export function StepPassphrase(props: Props) {
     recordMintedAccount(account.accountId);
   }
 
-  async function onContinue() {
+  async function onContinue(e: Event) {
+    e.preventDefault();
     if (!passphraseValid() || submitting()) return;
     // An account already exists for this run of the flow; signing up again
     // would mint a second one and orphan the first.
@@ -93,79 +94,58 @@ export function StepPassphrase(props: Props) {
     }
   }
 
-  return (
-    <div class="flex flex-col gap-8">
-      <header class="flex flex-col gap-3">
-        <h2 class="font-serif text-h2 text-fg">Set your passphrase</h2>
-        <p class="text-body text-fg-secondary leading-relaxed">
-          Encrypts the vault and is required at every sign-in. Minimum 12 characters — "fair"
-          strength or above to continue.
-        </p>
-      </header>
+  const mismatch = () => state.confirm.length > 0 && state.confirm !== state.passphrase;
 
-      <div class="flex flex-col gap-5">
-        <div class="flex flex-col gap-2">
-          <label for="signup-passphrase" class="font-sans text-caption text-fg-secondary">
-            Passphrase
-          </label>
-          <div class="relative">
-            <Input
-              id="signup-passphrase"
-              type={showPassphrase() ? "text" : "password"}
-              value={state.passphrase}
-              onInput={onPassphraseInput}
-              readOnly={pending() !== null}
-              aria-describedby="pp-meter"
-              autocomplete="new-password"
-              spellcheck={false}
-            />
-            <button
-              type="button"
-              class="absolute right-3 top-1/2 -translate-y-1/2 font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer"
-              onClick={() => setShowPassphrase(!showPassphrase())}
-              aria-label={showPassphrase() ? "Hide passphrase" : "Show passphrase"}
-            >
-              {showPassphrase() ? "hide" : "show"}
-            </button>
-          </div>
+  return (
+    <form
+      class="flex flex-col gap-7"
+      onSubmit={onContinue}
+      noValidate
+      aria-label="Set your passphrase"
+    >
+      <StepHeader title="Set your passphrase">
+        It encrypts your vault and you'll need it at every sign-in. At least 12 characters, and
+        "fair" strength or better.
+      </StepHeader>
+
+      <div class="flex flex-col gap-2.5">
+        <AuthPassphraseField
+          id="signup-passphrase"
+          value={state.passphrase}
+          onValue={(v) => void onPassphraseInput(v)}
+          visible={showPassphrase()}
+          onToggleVisible={() => setShowPassphrase(!showPassphrase())}
+          autocomplete="new-password"
+          readOnly={pending() !== null}
+          describedBy="pp-meter"
+        />
+        <div class="px-0.5">
           <PassphraseStrengthMeter id="pp-meter" level={state.strength} />
         </div>
-
-        <div class="flex flex-col gap-2">
-          <label for="signup-confirm" class="font-sans text-caption text-fg-secondary">
-            Confirm passphrase
-          </label>
-          <Input
-            id="signup-confirm"
-            type={showPassphrase() ? "text" : "password"}
-            value={state.confirm}
-            onInput={(e) => setState("confirm", (e.currentTarget as HTMLInputElement).value)}
-            readOnly={pending() !== null}
-            invalid={state.confirm.length > 0 && state.confirm !== state.passphrase}
-            autocomplete="new-password"
-            spellcheck={false}
-          />
-          <Show when={state.confirm.length > 0 && state.confirm !== state.passphrase}>
-            <span class="font-sans text-caption text-danger">Passphrases don't match.</span>
-          </Show>
-        </div>
+        <AuthPassphraseField
+          id="signup-confirm"
+          label="Confirm passphrase"
+          value={state.confirm}
+          onValue={(v) => setState("confirm", v)}
+          visible={showPassphrase()}
+          autocomplete="new-password"
+          readOnly={pending() !== null}
+          invalid={mismatch()}
+        />
+        <Show when={mismatch()}>
+          <span class="px-0.5 font-sans text-caption text-danger">Passphrases don't match.</span>
+        </Show>
       </div>
 
       <Show when={error()}>
-        <p class="font-sans text-caption text-danger" role="alert">
+        <p class="font-sans text-caption text-danger m-0" role="alert">
           {error()}
         </p>
       </Show>
 
-      <Button
-        variant="primary"
-        size="lg"
-        class="w-full"
-        disabled={!passphraseValid() || submitting()}
-        onClick={onContinue}
-      >
+      <AuthSubmit disabled={!passphraseValid() || submitting()}>
         {submitting() ? "Creating account…" : "Continue"}
-      </Button>
-    </div>
+      </AuthSubmit>
+    </form>
   );
 }

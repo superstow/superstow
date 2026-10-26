@@ -1,6 +1,7 @@
-import { Show } from "solid-js";
-import { Button } from "@/components/primitives/Button";
+import { For, Show } from "solid-js";
+import { AuthSubmit } from "@/components/auth/AuthSubmit";
 import type { SignupController } from "@/lib/signup/state";
+import { StepHeader } from "./StepHeader";
 
 type Props = {
   controller: SignupController;
@@ -25,57 +26,55 @@ export function StepAcknowledge(props: Props) {
     setState(key, !state[key]);
   }
 
-  function onOpen() {
+  function onOpen(e: Event) {
+    e.preventDefault();
     if (!step4CanAdvance()) return;
     props.onComplete();
   }
 
   return (
-    <div class="flex flex-col gap-8">
-      <header class="flex flex-col gap-3">
-        <h2 class="font-serif text-h2 text-fg">Before we open your vault</h2>
-        <p class="text-body text-fg-secondary leading-relaxed">
-          Three quick confirmations. There's no recovery email, so this matters.
-        </p>
-      </header>
+    <form
+      class="flex flex-col gap-7"
+      onSubmit={onOpen}
+      noValidate
+      aria-label="Before we open your vault"
+    >
+      <StepHeader title="Before we open your vault">
+        Three quick confirmations. There's no recovery email, so this matters.
+      </StepHeader>
 
-      <fieldset class="flex flex-col gap-4 border-0 p-0 m-0" aria-label="Acknowledgements">
-        {ACKS.map((ack) => (
-          <label class="flex items-start gap-3 cursor-pointer">
-            <input
-              type="checkbox"
-              class="sr-only peer"
-              checked={state[ack.key]}
-              onChange={() => toggle(ack.key)}
-            />
-            <span
-              aria-hidden="true"
-              class="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border border-hairline-1 peer-checked:bg-accent-ink peer-checked:border-accent-ink transition-colors duration-fast ease-remstow"
-            >
-              <Show when={state[ack.key]}>
-                <span class="i-iconoir-check icon-sm text-page" />
-              </Show>
-            </span>
-            <span class="font-sans text-body text-fg leading-relaxed">{ack.label}</span>
-          </label>
-        ))}
+      <fieldset class="flex flex-col gap-3.5 border-0 p-0 m-0" aria-label="Acknowledgements">
+        <For each={ACKS}>
+          {(ack) => (
+            <label class="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                class="sr-only peer"
+                checked={state[ack.key]}
+                onChange={() => toggle(ack.key)}
+              />
+              <span
+                aria-hidden="true"
+                class="mt-px inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-sm border border-hairline-1 peer-checked:bg-accent peer-checked:border-accent peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-accent-ink peer-focus-visible:outline-offset-2 transition-colors duration-fast ease-remstow"
+              >
+                <Show when={state[ack.key]}>
+                  <span class="i-iconoir-check icon-xs text-on-accent" />
+                </Show>
+              </span>
+              <span class="font-sans text-[13px] text-fg leading-relaxed">{ack.label}</span>
+            </label>
+          )}
+        </For>
       </fieldset>
 
-      <Button
-        variant="primary"
-        size="lg"
-        class="w-full"
-        disabled={!step4CanAdvance()}
-        onClick={onOpen}
-      >
-        Open my vault
-      </Button>
-
-      <Show when={!step4CanAdvance()}>
-        <p class="font-sans text-caption text-fg-tertiary text-center">
-          Tick all three to continue.
-        </p>
-      </Show>
-    </div>
+      <div class="flex flex-col gap-2.5">
+        <AuthSubmit disabled={!step4CanAdvance()}>Open my vault</AuthSubmit>
+        <Show when={!step4CanAdvance()}>
+          <p class="font-sans text-caption text-fg-tertiary text-center m-0">
+            Tick all three to continue.
+          </p>
+        </Show>
+      </div>
+    </form>
   );
 }

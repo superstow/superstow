@@ -1,8 +1,9 @@
 import { createSignal, Show } from "solid-js";
-import { Button } from "@/components/primitives/Button";
+import { AuthSubmit } from "@/components/auth/AuthSubmit";
 import { Input } from "@/components/primitives/Input";
 import { ACCOUNT_NUMBER_STRICT_REGEX, extractAccountNumber } from "@/lib/recovery-card";
 import type { SignupController } from "@/lib/signup/state";
+import { StepHeader } from "./StepHeader";
 
 type Props = {
   controller: SignupController;
@@ -21,7 +22,8 @@ export function StepVerify(props: Props) {
     if (error()) setError(null);
   }
 
-  function onVerify() {
+  function onVerify(e: Event) {
+    e.preventDefault();
     const value = state.verifyInput;
     if (!ACCOUNT_NUMBER_STRICT_REGEX.test(value)) {
       setError("Account numbers look like ACRN-XXXX-XXXX-XXXX-XXXX.");
@@ -35,64 +37,60 @@ export function StepVerify(props: Props) {
   }
 
   return (
-    <div class="flex flex-col gap-8">
-      <header class="flex flex-col gap-3">
-        <h2 class="font-serif text-h2 text-fg">Verify you've saved it</h2>
-        <p class="text-body text-fg-secondary leading-relaxed">
-          Paste or type your account number back. This confirms the saved copy works.
-        </p>
-      </header>
+    <form
+      class="flex flex-col gap-7"
+      onSubmit={onVerify}
+      noValidate
+      aria-label="Check your saved copy"
+    >
+      <StepHeader title="Check your saved copy">
+        Paste or type your account number back, to be sure the copy you saved works.
+      </StepHeader>
 
       <div class="flex flex-col gap-2">
-        <label for="signup-verify" class="font-sans text-caption text-fg-secondary">
-          Account number
-        </label>
         <Input
+          filled
+          mono
           id="signup-verify"
           type="text"
-          class="font-mono"
+          aria-label="Account number"
+          placeholder="ACRN-XXXX-XXXX-XXXX-XXXX"
+          class="text-[13px] tracking-[0.06em]"
           value={state.verifyInput}
           onInput={onInput}
           autocapitalize="off"
           autocomplete="off"
           spellcheck={false}
           invalid={Boolean(error())}
+          aria-describedby="signup-verify-hint"
         />
-        <span class="font-sans text-caption text-fg-tertiary">
-          Pasting the whole recovery card works — we'll find the number in it.
+        <span id="signup-verify-hint" class="px-0.5 font-sans text-caption text-fg-tertiary">
+          Pasting the whole recovery card works too: the number is picked out of it.
         </span>
       </div>
 
       <Show when={error()}>
-        <p class="font-sans text-caption text-danger" role="alert">
+        <p class="font-sans text-caption text-danger m-0" role="alert">
           {error()}
         </p>
       </Show>
 
-      <Button variant="primary" size="lg" class="w-full" onClick={onVerify}>
-        Verify
-      </Button>
+      <AuthSubmit>Verify</AuthSubmit>
 
       <Show when={state.verifyAttempts >= NUDGE_THRESHOLD}>
-        <p class="font-sans text-caption text-fg-secondary text-center">
-          Trouble matching?{" "}
-          <button
-            type="button"
-            class="underline hover:text-fg cursor-pointer"
-            onClick={() => goTo("account-number")}
-          >
-            Go back and view your account number again.
-          </button>
+        <p class="font-sans text-caption text-fg-secondary text-center m-0">
+          Trouble matching? Go back and look at it again.
         </p>
       </Show>
 
       <button
         type="button"
-        class="font-sans text-caption text-fg-tertiary hover:text-fg-secondary cursor-pointer self-start"
+        class="inline-flex items-center gap-1.5 self-start bg-transparent border-none p-0 font-sans text-caption text-fg-tertiary hover:text-fg-secondary cursor-pointer focus-ring rounded-sm"
         onClick={() => goTo("account-number")}
       >
-        ← Back to view it again
+        <span aria-hidden="true" class="i-iconoir-arrow-left icon-xs" />
+        Back to the account number
       </button>
-    </div>
+    </form>
   );
 }

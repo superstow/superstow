@@ -35,7 +35,7 @@ WEB_MARKERS=(
   "/api/v1"
   "/api/v1/ws"
   "Your key was cleared when the page reloaded"
-  "Receive your account number"
+  "Save your account number"
 )
 
 fail=0

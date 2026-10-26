@@ -1,7 +1,9 @@
 import { createSignal, Show } from "solid-js";
+import { AuthSubmit } from "@/components/auth/AuthSubmit";
 import { Button } from "@/components/primitives/Button";
 import { downloadRecoveryCard } from "@/lib/recovery-card";
 import type { SignupController } from "@/lib/signup/state";
+import { StepHeader } from "./StepHeader";
 
 type Props = {
   controller: SignupController;
@@ -41,51 +43,47 @@ export function StepAccountNumber(props: Props) {
   }
 
   return (
-    <div class="flex flex-col gap-8">
-      <header class="flex flex-col gap-3">
-        <h2 class="font-serif text-h2 text-fg">Receive your account number</h2>
-        <p class="text-body text-fg-secondary leading-relaxed">
-          This is the only time the account number is shown. Save it now — Continue is gated on Copy
-          or Download.
-        </p>
-      </header>
+    <div class="flex flex-col gap-7">
+      <StepHeader title="Save your account number">
+        You'll need it, with your passphrase, every time you sign in. This is the only time it's
+        shown: Remstow can't send it to you again.
+      </StepHeader>
 
-      <div class="border border-hairline-2 rounded-md bg-accent-soft/10 px-6 py-5 flex flex-col items-center gap-2">
-        <span class="font-sans text-caption text-fg-tertiary">Your account number</span>
-        <code class="font-mono text-h3 text-fg tracking-wide select-all">
-          {state.accountNumber}
-        </code>
+      <div class="flex flex-col gap-2.5">
+        <div class="flex flex-col gap-1.5 rounded-md border border-hairline-2 bg-ink-04 px-4 py-3.5">
+          <span class="eyebrow-label">Your account number</span>
+          <code class="font-mono text-[15px] tracking-[0.06em] text-fg select-all break-all">
+            {state.accountNumber}
+          </code>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <Button variant="secondary" size="md" onClick={onCopy}>
+            <span
+              aria-hidden="true"
+              class={`${copyFlashed() ? "i-iconoir-check" : "i-iconoir-copy"} icon-sm`}
+            />
+            {copyFlashed() ? "Copied" : "Copy"}
+          </Button>
+          <Button variant="secondary" size="md" onClick={onDownload}>
+            <span
+              aria-hidden="true"
+              class={`${downloadFlashed() ? "i-iconoir-check" : "i-iconoir-download"} icon-sm`}
+            />
+            {downloadFlashed() ? "Downloaded" : "Recovery card"}
+          </Button>
+        </div>
       </div>
 
-      <p class="text-body text-fg-secondary leading-relaxed">
-        This is the only copy of your account number. You'll need it every time you sign in. Remstow
-        cannot send it to you again.
-      </p>
-
-      <div class="flex flex-col sm:flex-row gap-3">
-        <Button variant="secondary" size="md" class="flex-1" onClick={onCopy}>
-          {copyFlashed() ? "Copied ✓" : "Copy account number"}
-        </Button>
-        <Button variant="secondary" size="md" class="flex-1" onClick={onDownload}>
-          {downloadFlashed() ? "Downloaded ✓" : "Download recovery card"}
-        </Button>
+      <div class="flex flex-col gap-2.5">
+        <AuthSubmit type="button" disabled={!step2CanAdvance()} onClick={() => goTo("verify")}>
+          I've saved it
+        </AuthSubmit>
+        <Show when={!step2CanAdvance()}>
+          <p class="font-sans text-caption text-fg-tertiary text-center m-0">
+            Copy or download it first.
+          </p>
+        </Show>
       </div>
-
-      <Button
-        variant="primary"
-        size="lg"
-        class="w-full"
-        disabled={!step2CanAdvance()}
-        onClick={() => goTo("verify")}
-      >
-        I've saved my account number — Continue
-      </Button>
-
-      <Show when={!step2CanAdvance()}>
-        <p class="font-sans text-caption text-fg-tertiary text-center">
-          Save your account number first.
-        </p>
-      </Show>
 
       {/* No way back to the passphrase step: the account was created when it
           was submitted, so going back could only mint a second account and
