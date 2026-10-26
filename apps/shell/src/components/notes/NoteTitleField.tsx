@@ -1,4 +1,4 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, onMount, Show } from "solid-js";
 import { NAME_HAS_SEPARATOR } from "@/lib/notes/paths";
 
 type Props = {
@@ -7,19 +7,31 @@ type Props = {
   /** Commit a new leaf name (null clears it). The caller reconstructs the full
    *  path (preserving the parent folder) and validates it. */
   onCommit: (next: string | null) => void;
+  /** Focus the field with its text selected on mount, for a note just made. */
+  autofocus?: boolean;
+  /** After Enter commits the name, unless the field kept focus for an error. */
+  onEnter?: () => void;
 };
 
 /**
  * The note title — the first line inside the paper. Shows the note's leaf
  * name (not the full path); committing renames it while the caller
  * keeps the note in its folder. Looks like a heading until focused; commits on
- * Enter or blur, reverts on Escape.
+ * Enter (moving on into the text) or blur, reverts on Escape.
  */
 export function NoteTitleField(props: Props) {
   // `draft` is the live edit buffer while focused; null means "not editing".
   const [draft, setDraft] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const value = () => draft() ?? props.name ?? "";
+  let inputRef: HTMLInputElement | undefined;
+
+  // Selected, so typing a name replaces a placeholder leaf like "untitled".
+  onMount(() => {
+    if (!props.autofocus || !inputRef) return;
+    inputRef.focus();
+    inputRef.select();
+  });
 
   function commit(el: HTMLInputElement) {
     const raw = (draft() ?? "").trim();
@@ -44,6 +56,7 @@ export function NoteTitleField(props: Props) {
   return (
     <div class="flex flex-col gap-1 min-w-0">
       <input
+        ref={inputRef}
         value={value()}
         onFocus={() => setDraft(props.name ?? "")}
         onInput={(e) => setDraft(e.currentTarget.value)}
@@ -52,9 +65,11 @@ export function NoteTitleField(props: Props) {
           if (e.key === "/") {
             e.preventDefault();
             setError(NAME_HAS_SEPARATOR);
-          } else if (e.key === "Enter") {
+          } else if (e.key === "Enter" && !e.isComposing) {
             e.preventDefault();
-            e.currentTarget.blur();
+            const el = e.currentTarget;
+            el.blur();
+            if (document.activeElement !== el) props.onEnter?.();
           } else if (e.key === "Escape") {
             e.preventDefault();
             setDraft(null);

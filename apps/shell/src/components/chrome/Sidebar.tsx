@@ -43,6 +43,7 @@ import {
 } from "@/lib/folders/sharing";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
+import { markNewNote } from "@/lib/notes/new-note";
 import {
   isInSubtree,
   isUnderPath,
@@ -494,6 +495,7 @@ export function Sidebar(props: Props) {
         path: folder ? `${folder}/untitled` : undefined,
       });
       refetchNotes();
+      markNewNote(created.note_id);
       navigate(`/notes/${created.note_id}`);
     } catch (err) {
       setMutationError(messageFor(err, "Couldn't create note."));

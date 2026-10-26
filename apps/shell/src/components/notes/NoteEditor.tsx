@@ -24,8 +24,11 @@ type Props = {
   initialSnapshot: DecryptedSnapshot;
   /** Previous structure to merge against — preserves ids across edits. */
   structure: NoteStructure | null;
-  /** The note title, rendered as the first line of the document. */
-  title?: JSX.Element;
+  /**
+   * The note title, rendered as the first line of the document. Given a
+   * callback that moves the caret into the text, for Enter in the title.
+   */
+  title?: (focusBody: () => void) => JSX.Element;
   /** Mono meta line under the title — e.g. `type · status · date`. */
   meta?: JSX.Element;
   /** Shown between the meta line and the text (e.g. an agent's proposals). */
@@ -335,7 +338,7 @@ export function NoteEditor(props: Props) {
           </Show>
 
           <Show when={props.title}>
-            <div class="mb-2">{props.title}</div>
+            {(title) => <div class="mb-2">{title()(() => editor?.focus())}</div>}
           </Show>
 
           <Show when={props.meta}>

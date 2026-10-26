@@ -12,6 +12,7 @@ import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
+import { takeNewNote } from "@/lib/notes/new-note";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
@@ -818,5 +819,13 @@ describe("Sidebar Unfiled", () => {
     await waitFor(() => expect(create).toHaveBeenCalled());
     expect(create.mock.calls[0]?.[0].path).toBeUndefined();
     vi.restoreAllMocks();
+  });
+
+  it("marks a note it makes as new, so its title takes focus", async () => {
+    const { history } = renderAt("/welcome", () => <Sidebar />);
+    fireEvent.click(await screen.findByRole("button", { name: "New note" }));
+    await waitFor(() => expect(history.get()).toMatch(/^\/notes\//));
+    const id = history.get().slice("/notes/".length);
+    expect(takeNewNote(id)).toBe(true);
   });
 });

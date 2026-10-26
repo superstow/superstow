@@ -64,6 +64,8 @@ type Props = {
    * pattern as AppShell / StepAcknowledge.
    */
   onUnauthorized?: () => void;
+  /** Just made: the title takes focus so the note can be named straight away. */
+  isNew?: boolean;
 };
 
 /**
@@ -290,12 +292,14 @@ export function NoteReadView(props: Props) {
                 <NoteEditor
                   initialSnapshot={liveSnapshot() ?? data()}
                   structure={metadata()?.structure ?? null}
-                  title={
+                  title={(focusBody) => (
                     <NoteTitleField
                       name={displayNameFromPath(metadata()?.path ?? null)}
+                      autofocus={props.isNew}
                       onCommit={(leaf) => void renameLeaf(leaf)}
+                      onEnter={focusBody}
                     />
-                  }
+                  )}
                   meta={
                     <>
                       <NoteAccessLine path={metadata()?.path ?? null} />

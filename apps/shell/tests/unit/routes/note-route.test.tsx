@@ -7,6 +7,7 @@
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { markNewNote } from "@/lib/notes/new-note";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
@@ -55,5 +56,44 @@ describe("note route", () => {
       timeout: 3000,
     });
     expect(surfaceText()).not.toContain("First capture");
+  });
+
+  function renderRoute(path: string) {
+    const history = createMemoryHistory();
+    history.set({ value: path });
+    render(() => (
+      <MemoryRouter history={history}>
+        <Route path="/notes/:id" component={NoteRoute} />
+      </MemoryRouter>
+    ));
+  }
+
+  it("focuses the title of a note just made, with its name selected", async () => {
+    markNewNote("note-001");
+    renderRoute("/notes/note-001");
+    const title = (await screen.findByTestId(
+      "note-title",
+      {},
+      { timeout: 3000 },
+    )) as HTMLInputElement;
+    await waitFor(() => expect(document.activeElement).toBe(title));
+    expect(title.selectionStart).toBe(0);
+    expect(title.selectionEnd).toBe(title.value.length);
+
+    // Enter names it and carries on into the text.
+    fireEvent.keyDown(title, { key: "Enter" });
+    const editable = screen
+      .getByTestId("note-editor-surface")
+      .querySelector<HTMLElement>("[contenteditable]");
+    expect(document.activeElement).toBe(editable);
+  });
+
+  it("leaves focus alone when opening a note that already exists", async () => {
+    // Marked for another note: this one was not just made.
+    markNewNote("note-002");
+    renderRoute("/notes/note-001");
+    const title = await screen.findByTestId("note-title", {}, { timeout: 3000 });
+    await waitFor(() => expect(surfaceText()).toContain("First capture body"));
+    expect(document.activeElement).not.toBe(title);
   });
 });
