@@ -68,6 +68,7 @@ import {
   type TreeFolder,
   type TreeLeaf,
   type TreeNode,
+  UNFILED,
 } from "@/lib/notes/tree";
 import { validatePath } from "@/lib/notes/validate";
 import { IS_DESKTOP } from "@/lib/platform";
@@ -484,9 +485,13 @@ export function Sidebar(props: Props) {
     try {
       // The transport mints the id, seals the empty body, and folds in the
       // path follow-up.
+      // "Unfiled" is the explorer's bucket for notes with no folder, not a
+      // folder: a note made there has no folder either. Filing it under a
+      // real "Unfiled" folder hid it behind the bucket of the same name.
+      const folder = folderPath === UNFILED ? null : folderPath;
       const created = await transport.notes.createNote({
         body: "",
-        path: folderPath ? `${folderPath}/untitled` : undefined,
+        path: folder ? `${folder}/untitled` : undefined,
       });
       refetchNotes();
       navigate(`/notes/${created.note_id}`);
@@ -503,8 +508,10 @@ export function Sidebar(props: Props) {
   // nothing. Replaces the window.prompt placeholder. The target folder is
   // expanded so the new row is visible immediately.
   function startCreateFolder(parentPath: string | null) {
-    setNewFolder({ parentPath });
-    if (parentPath !== null) openFolder(parentPath);
+    // As for notes: a folder made in the Unfiled bucket goes at the top.
+    const parent = parentPath === UNFILED ? null : parentPath;
+    setNewFolder({ parentPath: parent });
+    if (parent !== null) openFolder(parent);
   }
 
   async function commitCreateFolder(raw: string) {

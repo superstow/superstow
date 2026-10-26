@@ -805,3 +805,18 @@ describe("Sidebar per-note access", () => {
     );
   });
 });
+
+describe("Sidebar Unfiled", () => {
+  it("makes a note with no folder from the Unfiled bucket", async () => {
+    const seeded = store.notes.get("note-001");
+    if (!seeded) throw new Error("seed changed");
+    store.notes.set("note-loose", { ...seeded, note_id: "note-loose", path: null });
+    const create = vi.spyOn(transport.notes, "createNote");
+    renderAt("/notes/note-001", () => <Sidebar />);
+    fireEvent.click(await screen.findByRole("button", { name: "New in Unfiled" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New note" }));
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(create.mock.calls[0]?.[0].path).toBeUndefined();
+    vi.restoreAllMocks();
+  });
+});
