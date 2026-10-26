@@ -3,13 +3,15 @@
  *
  * The reviewing spec wants a track-changes / suggesting-mode representation
  * (additions accent-underlined, deletions struck through) rather than a
- * `+`/`-` line diff, which reads like a code review. This computes an
- * intra-text diff over word/whitespace/punctuation tokens via a
- * longest-common-subsequence DP, then coalesces runs of the same kind into
- * segments a renderer can wrap directly.
+ * `+`/`-` line diff, which reads like a code review. This diffs word,
+ * whitespace and punctuation tokens, then coalesces runs of the same kind
+ * into segments a renderer can wrap directly.
  *
- * O(n·m) over token counts — fine for note-sized prose; swap for Myers if
- * real-world bodies outgrow it.
+ * Runs on every save while a proposal is open, so it has to stay cheap on a
+ * long note: the shared start and end are trimmed first, then the middle goes
+ * through Myers' diff, which costs O((n+m)·D) for D edits rather than the
+ * O(n·m) of a full table. A proposal usually touches a small part of a note,
+ * so D is small.
  */
 
 export type InlineSegment = {
@@ -29,82 +31,137 @@ function tokenize(text: string): ReadonlyArray<string> {
 }
 
 /**
- * DP-table cell ceiling. Word-level tokenisation makes counts ~10x the line
- * diff, and the table is `(n+1)·(m+1)` numbers, so two very large bodies could
- * allocate hundreds of MB and freeze the tab. Above this, degrade to a coarse
- * "whole block replaced" diff (no per-word marks) rather than risk an OOM —
- * the editor stays the source of truth for accept, the marks are advisory.
- * ~2M cells is well under 100ms and a modest allocation.
+ * The most token edits worked out word by word. Myers keeps one row of
+ * positions per edit, (D+1)² numbers in all, so this bounds the memory to a
+ * few MB. Above it, the changed middle shows as one block replaced (no
+ * per-word marks): the editor stays the source of truth for accept, the marks
+ * are advisory.
  */
-const MAX_DP_CELLS = 2_000_000;
+const MAX_EDITS = 1500;
+
+type Kind = InlineSegment["kind"];
+
+/**
+ * Myers' shortest edit script over interned tokens, as kinds in order, or
+ * null when it needs more than `maxEdits` edits. A replacement comes out as
+ * removed then added: at each step the search prefers a deletion.
+ */
+function editScript(a: Int32Array, b: Int32Array, maxEdits: number): Kind[] | null {
+  const n = a.length;
+  const m = b.length;
+  const max = n + m;
+  const offset = max + 1;
+  const v = new Int32Array(2 * max + 3);
+  // trace[d] holds v for diagonals -d..d before step d.
+  const trace: Int32Array[] = [];
+  let found = -1;
+  for (let d = 0; d <= Math.min(max, maxEdits) && found < 0; d++) {
+    trace.push(v.slice(offset - d, offset + d + 1));
+    for (let k = -d; k <= d; k += 2) {
+      let x =
+        k === -d || (k !== d && v[offset + k - 1]! < v[offset + k + 1]!)
+          ? v[offset + k + 1]!
+          : v[offset + k - 1]! + 1;
+      let y = x - k;
+      while (x < n && y < m && a[x] === b[y]) {
+        x++;
+        y++;
+      }
+      v[offset + k] = x;
+      if (x >= n && y >= m) {
+        found = d;
+        break;
+      }
+    }
+  }
+  if (found < 0) return null;
+
+  // Walk back from the end; the kinds come out last first.
+  const rev: Kind[] = [];
+  let x = n;
+  let y = m;
+  for (let d = found; d >= 0; d--) {
+    const row = trace[d]!;
+    const at = (k: number) => row[k + d]!;
+    const k = x - y;
+    const prevK = k === -d || (k !== d && at(k - 1) < at(k + 1)) ? k + 1 : k - 1;
+    const prevX = d === 0 ? 0 : at(prevK);
+    const prevY = d === 0 ? 0 : prevX - prevK;
+    while (x > prevX && y > prevY) {
+      rev.push("equal");
+      x--;
+      y--;
+    }
+    if (d === 0) break;
+    rev.push(x === prevX ? "added" : "removed");
+    x = prevX;
+    y = prevY;
+  }
+  return rev.reverse();
+}
 
 export function diffInline(before: string, after: string): ReadonlyArray<InlineSegment> {
   const a = tokenize(before);
   const b = tokenize(after);
-  const n = a.length;
-  const m = b.length;
 
-  if (n * m > MAX_DP_CELLS) {
-    if (before === after) return [{ kind: "equal", text: before }];
-    const coarse: InlineSegment[] = [];
-    if (before !== "") coarse.push({ kind: "removed", text: before });
-    if (after !== "") coarse.push({ kind: "added", text: after });
-    return coarse;
+  // The shared start and end need no search.
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
   }
 
-  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
-  for (let i = 1; i <= n; i++) {
-    for (let j = 1; j <= m; j++) {
-      dp[i]![j] =
-        a[i - 1] === b[j - 1] ? dp[i - 1]![j - 1]! + 1 : Math.max(dp[i - 1]![j]!, dp[i]![j - 1]!);
-    }
-  }
-
-  const rev: InlineSegment["kind"][] = [];
+  const kinds: Kind[] = [];
   const tokens: string[] = [];
-  let i = n;
-  let j = m;
-  while (i > 0 && j > 0) {
-    if (a[i - 1] === b[j - 1]) {
-      rev.push("equal");
-      tokens.push(a[i - 1]!);
-      i--;
-      j--;
-    } else if (dp[i - 1]![j]! > dp[i]![j - 1]!) {
-      // Strictly-greater tie-break so a replacement renders as "removed then
-      // added" once the reverse walk is reconstructed forward.
-      rev.push("removed");
-      tokens.push(a[i - 1]!);
-      i--;
-    } else {
-      rev.push("added");
-      tokens.push(b[j - 1]!);
-      j--;
-    }
-  }
-  while (i > 0) {
-    rev.push("removed");
-    tokens.push(a[i - 1]!);
-    i--;
-  }
-  while (j > 0) {
-    rev.push("added");
-    tokens.push(b[j - 1]!);
-    j--;
-  }
+  const push = (kind: Kind, token: string) => {
+    kinds.push(kind);
+    tokens.push(token);
+  };
+  for (let i = 0; i < start; i++) push("equal", a[i]!);
 
-  // Walk the reverse-order arrays backward (this backward iteration is the
-  // reversal), coalescing adjacent same-kind runs into single segments.
-  const segments: InlineSegment[] = [];
-  for (let k = rev.length - 1; k >= 0; k--) {
-    const kind = rev[k]!;
-    const text = tokens[k]!;
-    const last = segments[segments.length - 1];
-    if (last && last.kind === kind) {
-      segments[segments.length - 1] = { kind, text: last.text + text };
-    } else {
-      segments.push({ kind, text });
+  // Intern the middle's tokens so the search compares numbers.
+  const ids = new Map<string, number>();
+  const intern = (list: ReadonlyArray<string>, from: number, to: number) => {
+    const out = new Int32Array(to - from);
+    for (let i = from; i < to; i++) {
+      let id = ids.get(list[i]!);
+      if (id === undefined) {
+        id = ids.size;
+        ids.set(list[i]!, id);
+      }
+      out[i - from] = id;
     }
+    return out;
+  };
+  const script = editScript(intern(a, start, endA), intern(b, start, endB), MAX_EDITS);
+  if (script) {
+    let i = start;
+    let j = start;
+    for (const kind of script) {
+      if (kind === "added") push(kind, b[j++]!);
+      else {
+        push(kind, a[i]!);
+        i++;
+        if (kind === "equal") j++;
+      }
+    }
+  } else {
+    for (let i = start; i < endA; i++) push("removed", a[i]!);
+    for (let j = start; j < endB; j++) push("added", b[j]!);
+  }
+  for (let i = endA; i < a.length; i++) push("equal", a[i]!);
+
+  // Coalesce adjacent same-kind runs into single segments.
+  const segments: InlineSegment[] = [];
+  for (let k = 0; k < kinds.length; ) {
+    const kind = kinds[k]!;
+    let end = k + 1;
+    while (end < kinds.length && kinds[end] === kind) end++;
+    segments.push({ kind, text: tokens.slice(k, end).join("") });
+    k = end;
   }
   return segments;
 }

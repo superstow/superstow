@@ -73,8 +73,8 @@ describe("diffInline", () => {
     expect(segs.some((s) => s.kind === "equal" && s.text.includes("日本語"))).toBe(true);
   });
 
-  it("degrades to a coarse block replacement above the size ceiling (no freeze)", () => {
-    // ~3000 tokens each → 9M cell product, over the 2M ceiling.
+  it("degrades to a coarse block replacement above the edit ceiling (no freeze)", () => {
+    // Every word differs: ~3000 edits, over the ceiling.
     const a = Array.from({ length: 1500 }, (_, i) => `wa${i}`).join(" ");
     const b = Array.from({ length: 1500 }, (_, i) => `wb${i}`).join(" ");
     const segs = diffInline(a, b);
@@ -82,5 +82,60 @@ describe("diffInline", () => {
     // Still lossless even in the degraded path.
     expect(leftSide(segs)).toBe(a);
     expect(rightSide(segs)).toBe(b);
+  });
+
+  it("keeps word marks on a long note with a few scattered edits", () => {
+    const words = Array.from({ length: 20_000 }, (_, i) => `w${i}`);
+    const before = words.join(" ");
+    const edited = [...words];
+    edited[10] = "first";
+    edited[10_000] = "middle";
+    edited[19_990] = "last";
+    const after = edited.join(" ");
+    const started = performance.now();
+    const segs = diffInline(before, after);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(segs.filter((s) => s.kind === "added").map((s) => s.text)).toEqual([
+      "first",
+      "middle",
+      "last",
+    ]);
+    expect(leftSide(segs)).toBe(before);
+    expect(rightSide(segs)).toBe(after);
+  });
+
+  it("keeps as much text equal as a full table would (random cases)", () => {
+    // The textbook longest-common-subsequence length, over the same tokens.
+    const lcs = (a: string[], b: string[]) => {
+      const row = new Array<number>(b.length + 1).fill(0);
+      for (const x of a) {
+        let diag = 0;
+        for (let j = 1; j <= b.length; j++) {
+          const up = row[j]!;
+          row[j] = x === b[j - 1] ? diag + 1 : Math.max(up, row[j - 1]!);
+          diag = up;
+        }
+      }
+      return row[b.length]!;
+    };
+    let seed = 7;
+    const rand = (n: number) => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed % n;
+    };
+    const vocab = ["a", "b", "c", "d"];
+    const text = () => Array.from({ length: rand(12) }, () => vocab[rand(4)]).join(" ");
+    for (let run = 0; run < 300; run++) {
+      const before = text();
+      const after = text();
+      const segs = diffInline(before, after);
+      expect(leftSide(segs)).toBe(before);
+      expect(rightSide(segs)).toBe(after);
+      const tokens = (t: string) => t.match(/\s+|[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]+/gu) ?? [];
+      const equalTokens = segs
+        .filter((s) => s.kind === "equal")
+        .reduce((sum, s) => sum + tokens(s.text).length, 0);
+      expect(equalTokens).toBe(lcs(tokens(before), tokens(after)));
+    }
   });
 });
