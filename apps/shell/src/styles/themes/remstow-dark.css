@@ -34,6 +34,9 @@
   --accent-hi: #e4d7c4;
   --accent-ink: #d6c6b0;
   --on-accent: #0b0b0c;
+  /* The slow sand glow behind the top of the page. Faint enough that every
+     text tier still clears its minimum on the glow's brightest point. */
+  --glow: rgba(214, 198, 176, 0.07);
 
   /* Warning / over-threshold only. */
   --warn: #d3897c;

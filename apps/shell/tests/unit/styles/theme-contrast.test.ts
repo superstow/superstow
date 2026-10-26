@@ -145,6 +145,22 @@ describe.each(["remstow-dark", "remstow-light"])("%s clears WCAG AA", (theme) =>
     }
   });
 
+  it("text stays legible under the glow's brightest point", () => {
+    const bg = resolveColour(tokens["--glow"] as string, parseHex(tokens["--skin"] as string));
+    const checks: ReadonlyArray<readonly [string, number]> = [
+      ...TEXT_MINIMUMS,
+      ["--accent-ink", 4.5],
+      ["--warn", 4.5],
+    ];
+    for (const [token, minimum] of checks) {
+      const ratio = contrast(resolveColour(tokens[token] as string, bg), bg);
+      expect(
+        Number(ratio.toFixed(2)),
+        `${theme}: ${token} under --glow is ${ratio.toFixed(2)}:1, needs ${minimum}:1`,
+      ).toBeGreaterThanOrEqual(minimum);
+    }
+  });
+
   it("text on an accent fill is legible", () => {
     for (const token of ["--accent", "--accent-hi"]) {
       const bg = parseHex(tokens[token] as string);

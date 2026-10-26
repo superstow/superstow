@@ -64,6 +64,33 @@
   right: var(--info-width);
   box-shadow: 18px 0 50px var(--peel-shadow);
 }
+/* A slow sand glow behind the top right of the page. The skin is its own
+   stacking context (z-index above), so z-index -1 paints the glow over the
+   skin's background and under everything on it. */
+.peel-skin::before {
+  content: "";
+  position: absolute;
+  top: -260px;
+  right: -220px;
+  z-index: -1;
+  width: 760px;
+  height: 620px;
+  /* Eased falloff: a straight fade to transparent leaves a visible rim. */
+  background: radial-gradient(
+    closest-side,
+    var(--glow),
+    color-mix(in srgb, var(--glow) 55%, transparent) 40%,
+    color-mix(in srgb, var(--glow) 18%, transparent) 70%,
+    transparent
+  );
+  pointer-events: none;
+  animation: skin-glow-drift 14s ease-in-out infinite alternate;
+}
+@keyframes skin-glow-drift {
+  to {
+    transform: translate(-80px, 40px);
+  }
+}
 /* Both peeled: combine the two edge shadows. */
 .peel-skin[data-explorer="open"][data-frontmatter="open"] {
   box-shadow:
