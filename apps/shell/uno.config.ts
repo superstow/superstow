@@ -36,6 +36,11 @@ export default defineConfig({
       getCSS: () => `*, *::before, *::after { border: 0 solid; }`,
     },
   ],
+  // Variants take a colon only (`focus:x`), never a dash. With the default
+  // dash separator too, the `focus-ring` shortcut also parsed as the `focus`
+  // variant of `ring`, so every element using it drew a default blue 3px
+  // ring on any focus, mouse clicks included.
+  separators: [":"],
   presets: [
     presetWind3(),
     presetIcons({
@@ -151,11 +156,13 @@ export default defineConfig({
       eyebrow: ["var(--type-eyebrow)", { lineHeight: "1.3", letterSpacing: "0.13em" }],
       code: ["var(--type-code)", { lineHeight: "1.5" }],
     },
-    transitionDuration: {
+    // presetWind3 reads `duration` and `easing`; the Tailwind names
+    // (transitionDuration, transitionTimingFunction) are silently ignored.
+    duration: {
       fast: "var(--motion-fast)",
       slow: "var(--motion-slow)",
     },
-    transitionTimingFunction: {
+    easing: {
       remstow: "var(--motion-easing)",
     },
   },
