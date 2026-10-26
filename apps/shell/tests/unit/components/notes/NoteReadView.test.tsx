@@ -84,8 +84,11 @@ describe("NoteReadView", () => {
 
   it("calls onUnauthorized when the vault is locked", async () => {
     // Lock AFTER the render's setup: a locked vault has no content key in
-    // memory, so reads are refused.
+    // memory, so reads are refused. The body read is under test; the notes
+    // list behind the view would be refused too, with nothing to catch it.
     lockForTest();
+    const list = vi.spyOn(transport.notes, "list").mockResolvedValue([]);
+    onTestFinished(() => list.mockRestore());
     const onUnauthorized = vi.fn();
     renderView(() => <NoteReadView noteId="note-001" onUnauthorized={onUnauthorized} />);
     await waitFor(() => expect(onUnauthorized).toHaveBeenCalled(), { timeout: 1000 });

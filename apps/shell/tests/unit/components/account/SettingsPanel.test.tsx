@@ -9,13 +9,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsPanel } from "@/components/account/SettingsPanel";
 import { sessionStore } from "@/lib/session";
 import { seed } from "../../../support/fake-transport";
+import { unlockForTest } from "../../../support/unlock";
 
 // The account panel is covered by its own suite.
 vi.mock("@/components/account/AccountPanel", () => ({ AccountPanel: () => null }));
 
-beforeEach(() => {
+// Settings is only reachable with the vault open.
+beforeEach(async () => {
   sessionStore.signOut();
   seed();
+  await unlockForTest();
 });
 
 afterEach(() => {
