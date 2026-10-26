@@ -30,7 +30,7 @@ type Props = {
    * callback that moves the caret into the text, for Enter in the title.
    */
   title?: (focusBody: () => void) => JSX.Element;
-  /** Mono meta line under the title — e.g. `type · status · date`. */
+  /** The mono line above the title: where the note is, and its access. */
   meta?: JSX.Element;
   /** Shown between the meta line and the text (e.g. an agent's proposals). */
   beforeBody?: JSX.Element;
@@ -351,14 +351,14 @@ export function NoteEditor(props: Props) {
             </Card>
           </Show>
 
-          <Show when={props.title}>
-            {(title) => <div class="mb-2">{title()(() => editor?.focus())}</div>}
+          <Show when={props.meta}>
+            <div class="flex items-center gap-2.5 mb-3 font-mono text-[10.5px] uppercase tracking-[0.08em] text-fg-tertiary">
+              {props.meta}
+            </div>
           </Show>
 
-          <Show when={props.meta}>
-            <p class="font-mono text-[11px] text-fg-tertiary tracking-[0.02em] flex gap-[14px] mb-9">
-              {props.meta}
-            </p>
+          <Show when={props.title}>
+            {(title) => <div class="mb-6">{title()(() => editor?.focus())}</div>}
           </Show>
 
           <Show when={props.beforeBody}>

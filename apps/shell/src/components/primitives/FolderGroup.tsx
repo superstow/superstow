@@ -31,21 +31,21 @@ type FolderGroupProps = {
 };
 
 /**
- * A folder row in the explorer tree: an indent rail (with guide lines) + a
- * disclosure chevron + a folder icon + the folder name, in a conventional
- * file-tree style. Clicking the row toggles open/closed; its children render
+ * A folder row in the explorer tree: the indent + a disclosure chevron + a
+ * folder icon + the folder name, its access pips at the far end. An inset
+ * rounded row; clicking it toggles open/closed, and its children render
  * indented beneath it when open.
  */
 export function FolderGroup(props: FolderGroupProps) {
   return (
     <div class={props.class}>
       <div
-        class="group flex items-stretch transition-colors duration-fast ease-remstow hover:bg-ink-04"
+        class="group flex items-stretch mx-2 rounded-md text-fg-secondary transition-colors duration-fast ease-remstow hover:bg-ink-05 hover:text-fg"
         classList={{ "bg-accent-soft-2": props.dropActive }}
       >
         <button
           type="button"
-          class="tree-row flex flex-1 items-center gap-1.5 h-[24px] pl-1 pr-1 bg-transparent border-none cursor-pointer text-left focus-ring whitespace-nowrap text-fg-secondary group-hover:text-fg"
+          class="tree-row flex flex-1 items-center gap-2 h-[26px] pl-2 pr-2 bg-transparent border-none rounded-md cursor-pointer text-left focus-ring whitespace-nowrap text-inherit"
           ref={attachLongPress}
           onClick={props.onToggle}
           onContextMenu={(e) => props.onContextMenu?.(e)}
@@ -57,19 +57,19 @@ export function FolderGroup(props: FolderGroupProps) {
         >
           <TreeIndent depth={props.depth ?? 0} />
           <span
-            class={`i-iconoir-nav-arrow-right icon-xs text-fg-tertiary transition-transform duration-[120ms] ${
+            class={`i-iconoir-nav-arrow-right w-3.5 h-3.5 shrink-0 text-fg-tertiary transition-transform duration-fast ease-remstow ${
               props.open ? "rotate-90" : ""
             }`}
             aria-hidden="true"
           />
-          <span class="i-iconoir-folder icon-xs text-fg-tertiary" aria-hidden="true" />
-          <span class="text-[13px] leading-none">{props.name}</span>
+          <span class="i-iconoir-folder icon-md" aria-hidden="true" />
+          <span class="flex-1 text-[12.5px] leading-none">{props.name}</span>
           <RowBadges mark={props.mark} />
         </button>
         <Show when={props.onAdd}>
           <button
             type="button"
-            class="opacity-0 group-hover:opacity-100 inline-flex items-center p-[3px] mr-2 rounded-sm border-none bg-transparent text-fg-tertiary transition-opacity duration-[120ms] cursor-pointer hover:text-fg hover:bg-[rgba(234,236,238,0.05)] focus-ring"
+            class="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 self-center inline-flex items-center p-[3px] mr-1 rounded-sm border-none bg-transparent text-fg-tertiary transition-opacity duration-fast cursor-pointer hover:text-fg hover:bg-ink-06 focus-ring"
             aria-label={`New in ${props.name}`}
             onClick={(e) => props.onAdd?.(e)}
           >

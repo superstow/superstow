@@ -356,6 +356,11 @@
   }
 }
 
+/* The open note's icon takes the accent. */
+.tree-row[data-active] .tree-row__icon {
+  color: var(--accent-ink);
+}
+
 /* Touch: the explorer's compact rows are too small to tap reliably. */
 @media (pointer: coarse) {
   .app-explorer .tree-row {

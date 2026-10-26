@@ -25,7 +25,7 @@ type Props = {
 export function PaperSheet(props: Props) {
   return (
     <div
-      class={`mx-auto w-full max-w-[1000px] px-4 sm:px-12 pt-6 sm:pt-12 pb-20 ${props.class ?? ""}`}
+      class={`mx-auto w-full max-w-[1000px] px-4 sm:px-12 pt-6 sm:pt-[34px] pb-20 ${props.class ?? ""}`}
     >
       <div class="mx-auto w-full max-w-[var(--reading-width)]">{props.children}</div>
     </div>

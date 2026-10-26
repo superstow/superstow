@@ -19,7 +19,7 @@ import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { Frontmatter } from "@/lib/api/types";
-import { displayNameFromPath } from "@/lib/notes/display-name";
+import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
 import { withLeaf } from "@/lib/notes/paths";
 import {
   applyNoteMetadata,
@@ -168,6 +168,13 @@ export function NoteReadView(props: Props) {
 
   // Mono meta line under the title: `status · date`. Only the parts that
   // exist are shown; the separator dots sit between them.
+  // Where the note is: its folders and name, as the mono line above the title.
+  const breadcrumb = createMemo(() => {
+    const m = metadata();
+    if (!m) return "";
+    return m.path ? m.path.split("/").filter(Boolean).join(" / ") : noteDisplayName(m);
+  });
+
   const metaParts = createMemo<ReadonlyArray<string>>(() => {
     const m = metadata();
     if (!m) return [];
@@ -307,19 +314,13 @@ export function NoteReadView(props: Props) {
                   )}
                   meta={
                     <>
-                      <NoteAccessLine path={metadata()?.path ?? null} />
-                      <For each={metaParts()}>
-                        {(part, i) => (
-                          <>
-                            <Show when={i() > 0}>
-                              <span class="text-hairline-1" aria-hidden="true">
-                                ·
-                              </span>
-                            </Show>
-                            <span>{part}</span>
-                          </>
-                        )}
-                      </For>
+                      <span class="truncate" data-testid="note-breadcrumb">
+                        {breadcrumb()}
+                      </span>
+                      <span class="ml-auto flex items-center gap-2.5 shrink-0">
+                        <For each={metaParts()}>{(part) => <span>{part}</span>}</For>
+                        <NoteAccessLine path={metadata()?.path ?? null} />
+                      </span>
                     </>
                   }
                   beforeBody={

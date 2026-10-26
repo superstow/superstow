@@ -1697,8 +1697,8 @@ function NoteListItem(props: NoteListItemProps) {
           draggable
           aria-haspopup="menu"
         >
-          <span class="i-iconoir-page icon-xs text-fg-tertiary" aria-hidden="true" />
-          <span class="leading-none">{label()}</span>
+          <span class="i-iconoir-page icon-md tree-row__icon" aria-hidden="true" />
+          <span class="flex-1 leading-none">{label()}</span>
           <RowBadges mark={props.mark} />
         </NoteRow>
       }
