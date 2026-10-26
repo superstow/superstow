@@ -8,7 +8,7 @@ describe("EncryptionCue", () => {
     // Normalise whitespace (JSX wraps the text across lines).
     const text = container.textContent?.replace(/\s+/g, " ").trim();
     expect(text).toBe(
-      "your notes, their titles, folder names and frontmatter are encrypted on this device before upload, so the server can't read them. your passphrase unlocks the key here, where it lives in memory, and it can't be reset.",
+      "Your notes, their titles, folder names and frontmatter are encrypted on this device before upload, so the server can't read them. Your passphrase unlocks the key here, where it lives in memory, and it can't be reset.",
     );
   });
 

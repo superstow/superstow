@@ -13,8 +13,8 @@
 export function EncryptionCue() {
   return (
     <p class="font-mono text-[10.5px] leading-[1.75] tracking-[0.01em] text-fg-tertiary max-w-[340px]">
-      your notes, their titles, folder names and frontmatter are encrypted on this device before
-      upload, so the server can't read them. your passphrase unlocks the key here, where it lives in
+      Your notes, their titles, folder names and frontmatter are encrypted on this device before
+      upload, so the server can't read them. Your passphrase unlocks the key here, where it lives in
       memory, and <span class="text-fg-secondary">it can't be reset</span>.
     </p>
   );
