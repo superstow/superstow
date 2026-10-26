@@ -5,8 +5,8 @@ type InputProps = {
   invalid?: boolean;
   /** Render the value in the monospaced font (paths, refs, hashes). */
   mono?: boolean;
-  /** Borderless field with only a bottom hairline (the auth screens). */
-  underline?: boolean;
+  /** Taller filled field with a soft accent ring on focus (the auth screens). */
+  filled?: boolean;
 } & JSX.InputHTMLAttributes<HTMLInputElement>;
 
 const inputClass = cva(
@@ -15,7 +15,7 @@ const inputClass = cva(
     variants: {
       shape: {
         box: "border rounded-sm px-3 h-[38px]",
-        underline: "border-0 border-b rounded-none px-0.5 pb-2",
+        filled: "auth-field border rounded-md px-3.5 h-11 bg-ink-04",
       },
       validity: {
         invalid: "border-danger hover:border-danger focus:border-danger",
@@ -31,12 +31,12 @@ const inputClass = cva(
 );
 
 export function Input(props: InputProps) {
-  const [local, rest] = splitProps(props, ["invalid", "mono", "underline", "class"]);
+  const [local, rest] = splitProps(props, ["invalid", "mono", "filled", "class"]);
   return (
     <input
       data-invalid={local.invalid ? "" : undefined}
       data-mono={local.mono ? "" : undefined}
-      class={`${inputClass({ shape: local.underline ? "underline" : "box", validity: local.invalid ? "invalid" : "valid", family: local.mono ? "mono" : "sans" })} ${local.class ?? ""}`}
+      class={`${inputClass({ shape: local.filled ? "filled" : "box", validity: local.invalid ? "invalid" : "valid", family: local.mono ? "mono" : "sans" })} ${local.class ?? ""}`}
       {...rest}
     />
   );

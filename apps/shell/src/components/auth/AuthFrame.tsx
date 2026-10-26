@@ -3,11 +3,11 @@ import { type JSX, Show } from "solid-js";
 import { BrandLockup } from "@/components/primitives/BrandLockup";
 
 /**
- * The shared sign-in / unlock skeleton (redesign spec 06). A monochrome left
- * half holds the credential block (the passed children) centred, with a larger
- * wordmark above it; the right half is a decorative monochrome gradient panel.
+ * The shared sign-in / unlock skeleton. The left half holds the credential
+ * block (the passed children) centred, with a larger wordmark above it; the
+ * right half is a decorative panel: a dot matrix over a slow accent glow.
  *
- * The gradient is the feature itself, not a photo placeholder; it's purely
+ * The panel is the feature itself, not a photo placeholder; it's purely
  * decorative (aria-hidden) and drops on narrow viewports so the credentials
  * always have room.
  */
@@ -48,17 +48,11 @@ export function AuthFrame(props: {
         </div>
       </div>
 
-      {/* Right half: a decorative monochrome gradient panel. Built from ink
-          washes rather than literal white, so the lock screen has a gradient
-          in light mode too rather than a flat slab of canvas. */}
-      <div
-        class="hidden lg:block w-1/2 shrink-0"
-        style={{
-          background:
-            "radial-gradient(120% 70% at 52% 4%, var(--ink-06), transparent 52%), linear-gradient(90deg, transparent 30%, var(--ink-04) 50%, transparent 70%), var(--base)",
-        }}
-        aria-hidden="true"
-      />
+      {/* Right half: a decorative dot matrix over a slow accent glow
+          (styles in global.css). Hidden on narrow viewports. */}
+      <div class="hidden lg:block w-1/2 shrink-0 p-5" aria-hidden="true">
+        <div class="auth-panel h-full" />
+      </div>
     </main>
   );
 }

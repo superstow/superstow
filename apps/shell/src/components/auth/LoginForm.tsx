@@ -99,21 +99,21 @@ export function LoginForm(props: Props) {
 
   return (
     <form class="flex flex-col gap-7" onSubmit={onSubmit} noValidate aria-label="Sign in">
-      <div class="flex flex-col gap-6">
+      <div class="flex flex-col gap-2.5">
         <Input
-          underline
+          filled
           mono
           id="login-account"
           type="text"
           aria-label="Account number"
-          class="text-[15px] tracking-[0.06em]"
+          class="text-[13px] tracking-[0.06em]"
           value={state.accountInput}
           onInput={(e) => setAccount((e.currentTarget as HTMLInputElement).value)}
           autocapitalize="off"
           autocomplete="username"
           spellcheck={false}
           invalid={state.errorCode === "invalid_input"}
-          placeholder="account number"
+          placeholder="Account number"
           disabled={state.status === "submitting"}
         />
 
@@ -128,7 +128,7 @@ export function LoginForm(props: Props) {
       </div>
 
       <div class="flex items-center justify-between gap-4 px-0.5">
-        <span class="font-sans text-[13px] text-fg-tertiary">stay signed in on this device</span>
+        <span class="font-sans text-[13px] text-fg-secondary">Stay signed in on this device</span>
         <Toggle
           checked={remember()}
           onChange={setRemember}
