@@ -42,8 +42,9 @@ export default defineConfig({
   // ring on any focus, mouse clicks included.
   separators: [":"],
   // UnoCSS reads classes from components only (.tsx and the like) by default.
-  // The editor's plugins build their DOM in plain .ts and name iconoir icons
-  // there, so scan them too, or those icons are never generated.
+  // The editor's table controls name an iconoir icon in plain .ts
+  // (TABLE_ACTIONS in lib/editor/view.ts), so scan the editor too, or that
+  // icon is never generated.
   content: {
     pipeline: {
       include: [/\.(vue|svelte|[jt]sx|mdx?|astro|html)($|\?)/, /src\/lib\/editor\/.*\.ts($|\?)/],

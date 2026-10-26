@@ -37,7 +37,7 @@ const UNDO_WINDOW_MS = 10_000;
 
 /**
  * Agent proposals for this note, shown in place at the top of the page, each
- * as its own block: who proposed it, what changes (a trimmed inline diff), and
+ * as its own panel: who proposed it, what changes (a trimmed inline diff), and
  * Accept or Discard. The queue in To review still holds the same proposals;
  * this is a shortcut for the note in front of you, and "Open in review" goes
  * there for anything that needs editing first.
@@ -62,7 +62,7 @@ export function NoteProposals(props: Props) {
       const next = mine.length === 0 ? [] : await projectProposals(mine, pairings);
       if (seq === loadSeq) setItems(next);
     } catch (err) {
-      // The block is a shortcut; the queue still has them.
+      // The panel is a shortcut; the queue still has them.
       console.warn("[remstow] note proposals failed to load", err);
     }
   }

@@ -6,10 +6,11 @@
 
 import { history } from "prosemirror-history";
 import { EditorState, TextSelection } from "prosemirror-state";
+import { EditorView } from "prosemirror-view";
 import { describe, expect, it } from "vitest";
 import { schema } from "@/lib/editor/schema";
-import { markdownToDoc } from "@/lib/editor/serialise";
-import { readEditorState } from "@/lib/editor/view";
+import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
+import { editorPlugins, readEditorState } from "@/lib/editor/view";
 
 function stateFromMarkdown(md: string, selectAll = false): EditorState {
   const doc = markdownToDoc(md);
@@ -63,5 +64,27 @@ describe("readEditorState", () => {
     const snap = readEditorState(stateFromMarkdown("hello"));
     expect(snap.can.undo).toBe(false);
     expect(snap.can.redo).toBe(false);
+  });
+});
+
+describe("typing", () => {
+  it("keeps the bullet marker typed, so the note saves as written", () => {
+    const host = document.createElement("div");
+    const view = new EditorView(host, {
+      state: EditorState.create({
+        doc: markdownToDoc(""),
+        schema,
+        plugins: editorPlugins(() => true),
+      }),
+    });
+    view.dispatch(view.state.tr.insertText("+"));
+    const at = view.state.selection.from;
+    // Input rules fire on typed text, which arrives through handleTextInput.
+    view.someProp("handleTextInput", (f) =>
+      f(view, at, at, " ", () => view.state.tr.insertText(" ")),
+    );
+    view.dispatch(view.state.tr.insertText("item"));
+    expect(docToMarkdown(view.state.doc)).toBe("+ item");
+    view.destroy();
   });
 });

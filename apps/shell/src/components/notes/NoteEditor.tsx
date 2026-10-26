@@ -14,6 +14,8 @@ import { mergeStructure } from "@/lib/notes/sections";
 import { ApiErrorResponse, type DecryptedSnapshot, transport } from "@/lib/transport";
 import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 import { DocumentSurface } from "./DocumentSurface";
+import { EditorHeader } from "./EditorHeader";
+import { createToolbarBinding } from "./EditorToolbar";
 import { PaperSheet } from "./PaperSheet";
 
 const SAVE_DEBOUNCE_MS = 1500;
@@ -50,9 +52,9 @@ type Props = {
 
 /**
  * The note paper. Owns the ProseMirror view, the save state machine, and the
- * save → transport pipeline. Always editable: formatting comes from a bar over
- * selected text and a "/" menu (both editor plugins), the title is the first
- * line in the paper, and the save status sits in the shell's top bar.
+ * save → transport pipeline. Always editable: the formatting toolbar is pinned
+ * over the page, the title is the first line in the paper, and the save status
+ * sits in the shell's top bar.
  *
  * It speaks plaintext to `transport.notes.patchBody`; the transport mints the
  * snapshot id, seals under the snapshot AD, and PATCHes — this component never
@@ -62,6 +64,7 @@ export function NoteEditor(props: Props) {
   const ui = useWorkspaceUi();
   let containerRef: HTMLDivElement | undefined;
   let editor: EditorHandle | undefined;
+  const toolbar = createToolbarBinding();
   let pendingDoc: Node | null = null;
   /// The last document seen, kept so a forced save has something to write even
   /// after the pending one was consumed by the save that conflicted.
@@ -195,8 +198,10 @@ export function NoteEditor(props: Props) {
       container: containerRef,
       initialDoc: markdownToDoc(props.initialSnapshot.body),
       onChange: handleDocChange,
+      onStateChange: toolbar.onStateChange,
       onSaveShortcut: handleSaveShortcut,
     });
+    toolbar.attach(editor);
   });
 
   onCleanup(() => {
@@ -208,6 +213,7 @@ export function NoteEditor(props: Props) {
     if (unsaved) void flushSave();
     else clearDebounce();
     editor?.destroy();
+    toolbar.attach(null);
   });
 
   // The editor is never remounted, so a reload (conflict reload / decrypt
@@ -263,6 +269,7 @@ export function NoteEditor(props: Props) {
 
   return (
     <div class="flex flex-col h-full min-h-0">
+      <EditorHeader toolbar={toolbar.toolbar()} />
       {/* The save status sits in the shell's top bar; outside a shell (tests,
           embeds) it stays with the editor. */}
       <Show when={ui?.statusMount()} fallback={<SaveStatus state={state()} savedAt={savedAt()} />}>

@@ -90,192 +90,6 @@ a:hover {
 }
 .remstow-editor .ProseMirror {
   outline: none;
-  /* Block lifts paint behind the text, inside this context only. */
-  isolation: isolate;
-}
-/* Blocks: each top-level block lifts on hover; the one holding the cursor
- * gets an accent edge while the editor has focus. Drawn on a pseudo-element
- * outset from the block, so the text itself never moves. */
-.remstow-editor .ProseMirror > * {
-  position: relative;
-}
-.remstow-editor .ProseMirror > *::before {
-  content: "";
-  position: absolute;
-  inset: -6px -16px;
-  z-index: -1;
-  border-radius: var(--radius-md);
-  pointer-events: none;
-  transition:
-    background-color var(--motion-fast) var(--motion-easing),
-    box-shadow var(--motion-slow) var(--motion-easing);
-}
-.remstow-editor .ProseMirror > *:hover::before {
-  background: var(--ink-04);
-}
-.remstow-editor .ProseMirror-focused > .pm-block--current::before {
-  background: var(--ink-04);
-  box-shadow: inset 2px 0 0 var(--accent-ink);
-}
-.pm-block-toolbar {
-  position: absolute;
-  z-index: 1;
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  transform: translate(calc(-100% + 12px), -14px);
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-raised);
-  box-shadow: var(--shadow-popover);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--motion-fast) linear;
-}
-/* `display: flex` above beats the browser's own hiding of [hidden], so hide
-   it here. Not with display: none, which would leave the toolbar without an
-   offsetParent to measure against, so it could never show again. */
-.pm-block-toolbar[hidden] {
-  visibility: hidden;
-}
-.remstow-editor:focus-within .pm-block-toolbar:not([hidden]) {
-  opacity: 1;
-  pointer-events: auto;
-}
-.pm-block-toolbar__btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-tertiary);
-  cursor: pointer;
-}
-.pm-block-toolbar__btn:hover,
-.pm-block-toolbar__btn[data-done] {
-  background: var(--ink-06);
-  color: var(--accent-ink);
-}
-/* Floating formatting: the bar over a text selection, and the table bar
- * over a table. Same raised chip as the block toolbar. Hidden with
- * display: none (they are measured against the editor, not themselves). */
-.pm-bubble {
-  position: absolute;
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  transform: translate(-50%, calc(-100% - 8px));
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-raised);
-  box-shadow: var(--shadow-popover);
-  animation: pm-pop-in var(--motion-fast) var(--motion-easing);
-}
-.pm-bubble--table {
-  transform: translateY(calc(-100% - 6px));
-}
-.pm-bubble[hidden],
-.pm-bubble [hidden] {
-  display: none;
-}
-.pm-bubble__btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 26px;
-  height: 26px;
-  padding: 0 4px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  transition:
-    background-color var(--motion-fast) var(--motion-easing),
-    color var(--motion-fast) var(--motion-easing);
-}
-.pm-bubble__btn:hover {
-  background: var(--ink-06);
-  color: var(--color-text);
-}
-.pm-bubble__btn[aria-pressed="true"] {
-  background: var(--color-accent-soft);
-  color: var(--accent-ink);
-}
-.pm-bubble__glyph {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
-}
-.pm-bubble__sep {
-  width: 1px;
-  height: 16px;
-  margin: 0 3px;
-  background: var(--hairline-2);
-}
-.pm-bubble__link input {
-  width: 240px;
-  height: 26px;
-  padding: 0 8px;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--color-text);
-  font-family: var(--font-sans);
-  font-size: 12.5px;
-}
-.pm-bubble__link input::placeholder {
-  color: var(--color-text-tertiary);
-}
-
-/* The "/" menu: a raised list under the cursor. */
-.pm-slash-menu {
-  position: absolute;
-  z-index: 3;
-  width: 220px;
-  max-height: min(380px, 50vh);
-  overflow-y: auto;
-  scrollbar-width: thin;
-  padding: 4px;
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-raised);
-  box-shadow: var(--shadow-popover);
-  animation: pm-pop-in var(--motion-fast) var(--motion-easing);
-}
-.pm-slash-menu[hidden] {
-  display: none;
-}
-.pm-slash-menu__item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 8px;
-  border-radius: var(--radius-sm);
-  color: var(--color-text-secondary);
-  font-family: var(--font-sans);
-  font-size: 12.5px;
-  cursor: pointer;
-}
-.pm-slash-menu__item:hover,
-.pm-slash-menu__item[aria-selected="true"] {
-  background: var(--color-accent-soft);
-  color: var(--color-text);
-}
-.pm-slash-menu__item[aria-selected="true"] > span {
-  color: var(--accent-ink);
-}
-@keyframes pm-pop-in {
-  from {
-    opacity: 0;
-  }
 }
 
 .remstow-editor .ProseMirror > :first-child {
@@ -631,16 +445,14 @@ input.auth-field:focus:not([data-invalid]) {
   }
 }
 
-/* ── Proposal block ──────────────────────────────────────────────────────────
- * An agent's proposal for the open note, in place above the text: an accent
- * edge and a faint accent wash so it reads as a visitor on the page, with the
- * change shown as an inline diff (struck out, underlined in). */
+/* ── Proposal panel ──────────────────────────────────────────────────────────
+ * An agent's proposal for the open note, above the text: a plain bordered
+ * panel, with the change shown as an inline diff (struck out, underlined in).
+ * The review queue lists the same proposals. */
 .note-proposal {
-  border: 1px solid var(--color-accent-line);
+  border: 1px solid var(--hairline-2);
   border-radius: var(--radius-md);
-  background: linear-gradient(180deg, var(--color-accent-soft-2), transparent 70%);
   overflow: hidden;
-  animation: block-in var(--motion-slow) var(--motion-easing) both;
 }
 .note-proposal__head {
   display: flex;
@@ -735,14 +547,4 @@ input.auth-field:focus:not([data-invalid]) {
 }
 .note-proposal__open:hover {
   color: var(--color-text);
-}
-@keyframes block-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
 }
