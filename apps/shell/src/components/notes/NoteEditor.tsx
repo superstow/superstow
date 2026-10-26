@@ -4,18 +4,16 @@ import { createEffect, createSignal, type JSX, on, onCleanup, onMount, Show } fr
 import { Portal } from "solid-js/web";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { DocumentScroll } from "@/components/notes/DocumentScroll";
-import { EditorHeader } from "@/components/notes/EditorHeader";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
 import type { NoteStructure } from "@/lib/api/types";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
-import { createEditor, type EditorHandle, type EditorStateSnapshot } from "@/lib/editor/view";
+import { createEditor, type EditorHandle } from "@/lib/editor/view";
 import { mergeStructure } from "@/lib/notes/sections";
 import { ApiErrorResponse, type DecryptedSnapshot, transport } from "@/lib/transport";
 import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 import { DocumentSurface } from "./DocumentSurface";
-import { EditorToolbar } from "./EditorToolbar";
 import { PaperSheet } from "./PaperSheet";
 
 const SAVE_DEBOUNCE_MS = 1500;
@@ -52,9 +50,9 @@ type Props = {
 
 /**
  * The note paper. Owns the ProseMirror view, the save state machine, and the
- * save → transport pipeline. Always editable: the formatting toolbar is the top
- * band, the title is the first line in the paper, and the save status floats
- * over the canvas.
+ * save → transport pipeline. Always editable: formatting comes from a bar over
+ * selected text and a "/" menu (both editor plugins), the title is the first
+ * line in the paper, and the save status sits in the shell's top bar.
  *
  * It speaks plaintext to `transport.notes.patchBody`; the transport mints the
  * snapshot id, seals under the snapshot AD, and PATCHes — this component never
@@ -80,8 +78,6 @@ export function NoteEditor(props: Props) {
 
   const [state, setState] = createSignal<SaveState>("idle");
   const [fullMessage, setFullMessage] = createSignal("");
-  const [editorState, setEditorState] = createSignal<EditorStateSnapshot | null>(null);
-  const [handle, setHandle] = createSignal<EditorHandle | null>(null);
 
   function clearDebounce() {
     if (debounceTimer !== null) {
@@ -197,9 +193,7 @@ export function NoteEditor(props: Props) {
       initialDoc: markdownToDoc(props.initialSnapshot.body),
       onChange: handleDocChange,
       onSaveShortcut: handleSaveShortcut,
-      onStateChange: setEditorState,
     });
-    setHandle(editor);
   });
 
   onCleanup(() => {
@@ -211,7 +205,6 @@ export function NoteEditor(props: Props) {
     if (unsaved) void flushSave();
     else clearDebounce();
     editor?.destroy();
-    setHandle(null);
   });
 
   // The editor is never remounted, so a reload (conflict reload / decrypt
@@ -267,10 +260,6 @@ export function NoteEditor(props: Props) {
 
   return (
     <div class="flex flex-col h-full min-h-0">
-      {/* ── Floating formatting toolbar: sticky atop the editor, no chrome —
-          transparent, no border/blur/shadow. Centered, with the save status
-          and the frontmatter affordance sitting quiet on the right. ── */}
-      <EditorHeader toolbar={<EditorToolbar state={editorState} commands={handle} />} />
       {/* The save status sits in the shell's top bar; outside a shell (tests,
           embeds) it stays with the editor. */}
       <Show when={ui?.statusMount()} fallback={<SaveStatus state={state()} savedAt={savedAt()} />}>

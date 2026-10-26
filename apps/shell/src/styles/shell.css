@@ -71,10 +71,10 @@
   /* The bar's left padding is inside the explorer's width. */
   width: calc(var(--sidebar-width) - 16px);
 }
-.app-topbar__brand[data-explorer="open"] .app-topbar__wordmark {
+.app-topbar__wordmark {
   margin-right: auto;
 }
-.app-topbar__wordmark {
+.app-topbar__brand[data-explorer="open"] .app-topbar__wordmark {
   border-radius: var(--radius-sm);
   color: var(--color-text);
   font-family: var(--font-brand);
@@ -324,11 +324,16 @@
     bottom: 0;
     z-index: 4;
     width: min(85vw, 320px);
-    margin: 0 !important;
     visibility: hidden;
     transition:
       transform var(--drawer-duration) var(--drawer-easing),
       visibility 0s linear var(--drawer-duration);
+  }
+  /* As specific as the wide-screen hiding rules, so a drawer never takes a
+     column's negative margin. */
+  .app-frame[data-explorer] .app-explorer,
+  .app-frame[data-frontmatter] .app-frontmatter {
+    margin: 0;
   }
   .app-explorer {
     left: 0;

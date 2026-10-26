@@ -41,6 +41,14 @@ export default defineConfig({
   // variant of `ring`, so every element using it drew a default blue 3px
   // ring on any focus, mouse clicks included.
   separators: [":"],
+  // UnoCSS reads classes from components only (.tsx and the like) by default.
+  // The editor's plugins build their DOM in plain .ts and name iconoir icons
+  // there, so scan them too, or those icons are never generated.
+  content: {
+    pipeline: {
+      include: [/\.(vue|svelte|[jt]sx|mdx?|astro|html)($|\?)/, /src\/lib\/editor\/.*\.ts($|\?)/],
+    },
+  },
   presets: [
     presetWind3(),
     presetIcons({

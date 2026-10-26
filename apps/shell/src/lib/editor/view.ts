@@ -35,8 +35,10 @@ import {
 } from "prosemirror-tables";
 import { EditorView } from "prosemirror-view";
 import { blocksPlugin } from "./blocks";
+import { type BubbleAction, bubblePlugin } from "./bubble";
 import { safeUrl } from "./safe-url";
 import { schema } from "./schema";
+import { type SlashItem, slashMenuPlugin } from "./slash-menu";
 
 /**
  * Toggle a task-list checkbox when its box is clicked. The checkbox span is
@@ -54,9 +56,9 @@ const taskToggle = new Plugin({
   },
 });
 
-/** A toggleable inline mark the toolbar exposes. Maps 1:1 to a schema mark. */
+/** A toggleable inline mark. Maps 1:1 to a schema mark. */
 export type MarkName = "strong" | "em" | "code" | "link";
-/** What the toolbar can do to the table the cursor is in. */
+/** What can be done to the table the cursor is in. */
 export type TableAction =
   | "rowAbove"
   | "rowBelow"
@@ -202,7 +204,7 @@ export const pasteIntoCell = new Plugin({
   },
 });
 
-/** A block type the toolbar can set the current textblock to. */
+/** A block type the current textblock can be set to. */
 export type BlockName = "paragraph" | "heading1" | "heading2" | "heading3" | "code_block";
 
 /**
@@ -226,9 +228,6 @@ type CreateEditorOptions = {
   initialDoc: Node;
   onChange: (doc: Node) => void;
   onSaveShortcut: () => boolean;
-  /** Fires on every transaction (incl. caret-only moves) so a toolbar can
-   *  reflect the live selection. Optional — omit for a read-only mount. */
-  onStateChange?: (snapshot: EditorStateSnapshot) => void;
   readOnly?: boolean;
 };
 
@@ -269,8 +268,8 @@ function blockActive(state: EditorState, nodeType: NodeType, attrs?: Record<stri
   return true;
 }
 
-/** Derive the plain selection snapshot the toolbar renders from. Exported for
- *  unit tests; the editor calls it internally on every transaction. */
+/** What the selection is in: its marks, block, list and quote. The floating
+ *  controls and the list and quote toggles read it. Exported for unit tests. */
 export function readEditorState(state: EditorState): EditorStateSnapshot {
   const { $from } = state.selection;
   const parent = $from.parent;
@@ -324,7 +323,10 @@ function buildInputRules() {
         (match) => ({ order: Number(match[1]) }),
         (match, node) => node.childCount + (node.attrs.order as number) === Number(match[1]),
       ),
-      wrappingInputRule(/^\s*([-+*])\s$/, schema.nodes.bullet_list),
+      // Keeps the marker typed, so the note saves the way it was written.
+      wrappingInputRule(/^\s*([-+*])\s$/, schema.nodes.bullet_list, (match) => ({
+        bullet: match[1] ?? "-",
+      })),
       textblockTypeInputRule(/^```$/, schema.nodes.code_block),
       textblockTypeInputRule(/^(#{1,6})\s$/, schema.nodes.heading, (match) => ({
         level: match[1]?.length ?? 1,
@@ -343,6 +345,218 @@ function setHeading(level: number) {
   };
 }
 
+/** A list made here, not typed: a dash, the most common Markdown bullet. */
+const NEW_BULLET = { bullet: "-" } as const;
+
+/** Toggle the selection's block between a code block and paragraph. */
+const toggleCodeBlock: Command = (state, dispatch) =>
+  blockActive(state, schema.nodes.code_block)
+    ? setBlockType(schema.nodes.paragraph)(state, dispatch)
+    : setBlockType(schema.nodes.code_block)(state, dispatch);
+
+/** Wrap the selection in a list of `kind`, or lift it out if already in one. */
+function toggleList(kind: "bullet" | "ordered"): Command {
+  return (state, dispatch) =>
+    readEditorState(state).list === kind
+      ? liftListItem(schema.nodes.list_item)(state, dispatch)
+      : (kind === "bullet"
+          ? wrapInList(schema.nodes.bullet_list, NEW_BULLET)
+          : wrapInList(schema.nodes.ordered_list))(state, dispatch);
+}
+
+/** Wrap the selection in a quote, or lift it out of one. */
+const toggleBlockquote: Command = (state, dispatch) =>
+  readEditorState(state).blockquote
+    ? lift(state, dispatch)
+    : wrapIn(schema.nodes.blockquote)(state, dispatch);
+
+/** A bullet list whose item is an unticked task. */
+const insertTaskList: Command = (state, dispatch) => {
+  const wrap = wrapInList(schema.nodes.bullet_list, NEW_BULLET);
+  if (!wrap(state)) return false;
+  if (!dispatch) return true;
+  return wrap(state, (tr) => {
+    const $pos = tr.doc.resolve(tr.mapping.map(state.selection.from));
+    for (let d = $pos.depth; d > 0; d--) {
+      if ($pos.node(d).type === schema.nodes.list_item) {
+        tr.setNodeAttribute($pos.before(d), "checked", false);
+        break;
+      }
+    }
+    dispatch(tr);
+  });
+};
+
+/**
+ * Set the link on the selection, or clear it with null. Sanitised first: an
+ * unsafe scheme (javascript:, data:, ...) sanitises to "" and clears instead.
+ */
+function setLink(href: string | null): Command {
+  return (state, dispatch) => {
+    const type = schema.marks.link;
+    const { from, to } = state.selection;
+    const safe = href === null ? "" : safeUrl(href);
+    const tr = state.tr.removeMark(from, to, type);
+    if (safe) tr.addMark(from, to, type.create({ href: safe }));
+    dispatch?.(tr);
+    return true;
+  };
+}
+
+/** The link on the selection's start, for editing it. */
+function linkHref(state: EditorState): string {
+  const mark = schema.marks.link.isInSet(state.selection.$from.marks());
+  return typeof mark?.attrs.href === "string" ? mark.attrs.href : "";
+}
+
+const heading = (level: 1 | 2 | 3): BubbleAction => ({
+  id: `h${level}`,
+  label: `Heading ${level}`,
+  glyph: `H${level}`,
+  active: (state) => blockActive(state, schema.nodes.heading, { level }),
+  run: setHeading(level),
+});
+
+/** The floating bars: over a selection, and over a table. */
+const BUBBLE = {
+  marks: [
+    {
+      id: "bold",
+      label: "Bold",
+      icon: "i-iconoir-bold",
+      active: (s: EditorState) => markActive(s, schema.marks.strong),
+      run: toggleMark(schema.marks.strong),
+    },
+    {
+      id: "italic",
+      label: "Italic",
+      icon: "i-iconoir-italic",
+      active: (s: EditorState) => markActive(s, schema.marks.em),
+      run: toggleMark(schema.marks.em),
+    },
+    {
+      id: "code",
+      label: "Inline code",
+      icon: "i-iconoir-code",
+      active: (s: EditorState) => markActive(s, schema.marks.code),
+      run: toggleMark(schema.marks.code),
+    },
+  ],
+  blocks: [
+    heading(1),
+    heading(2),
+    heading(3),
+    {
+      id: "bullet",
+      label: "Bullet list",
+      icon: "i-iconoir-list",
+      active: (s: EditorState) => readEditorState(s).list === "bullet",
+      run: toggleList("bullet"),
+    },
+    {
+      id: "ordered",
+      label: "Numbered list",
+      icon: "i-iconoir-numbered-list-left",
+      active: (s: EditorState) => readEditorState(s).list === "ordered",
+      run: toggleList("ordered"),
+    },
+    {
+      id: "quote",
+      label: "Quote",
+      icon: "i-iconoir-quote",
+      active: (s: EditorState) => readEditorState(s).blockquote,
+      run: toggleBlockquote,
+    },
+  ],
+  link: {
+    active: (s: EditorState) => markActive(s, schema.marks.link),
+    href: linkHref,
+    set: setLink,
+  },
+  table: [
+    { id: "row-below", label: "Add row below", glyph: "+row", run: addRowAfter },
+    { id: "col-right", label: "Add column right", glyph: "+col", run: addColumnAfter },
+    { id: "del-row", label: "Delete row", glyph: "-row", run: deleteRow },
+    { id: "del-col", label: "Delete column", glyph: "-col", run: deleteColumn },
+    { id: "del-table", label: "Delete table", icon: "i-iconoir-trash", run: deleteTable },
+  ],
+} satisfies Parameters<typeof bubblePlugin>[0];
+
+/** What "/" offers. */
+export const SLASH_ITEMS: ReadonlyArray<SlashItem> = [
+  {
+    id: "text",
+    label: "Text",
+    icon: "i-iconoir-text",
+    keywords: "paragraph plain",
+    run: setBlockType(schema.nodes.paragraph),
+  },
+  {
+    id: "h1",
+    label: "Heading 1",
+    icon: "i-iconoir-text-size",
+    keywords: "title h1",
+    run: setBlockType(schema.nodes.heading, { level: 1 }),
+  },
+  {
+    id: "h2",
+    label: "Heading 2",
+    icon: "i-iconoir-text-size",
+    keywords: "subtitle h2",
+    run: setBlockType(schema.nodes.heading, { level: 2 }),
+  },
+  {
+    id: "h3",
+    label: "Heading 3",
+    icon: "i-iconoir-text-size",
+    keywords: "h3",
+    run: setBlockType(schema.nodes.heading, { level: 3 }),
+  },
+  {
+    id: "bullet",
+    label: "Bullet list",
+    icon: "i-iconoir-list",
+    keywords: "unordered ul",
+    run: wrapInList(schema.nodes.bullet_list, NEW_BULLET),
+  },
+  {
+    id: "ordered",
+    label: "Numbered list",
+    icon: "i-iconoir-numbered-list-left",
+    keywords: "ordered ol",
+    run: wrapInList(schema.nodes.ordered_list),
+  },
+  {
+    id: "task",
+    label: "To-do list",
+    icon: "i-iconoir-check-circle",
+    keywords: "task checkbox todo",
+    run: insertTaskList,
+  },
+  {
+    id: "quote",
+    label: "Quote",
+    icon: "i-iconoir-quote",
+    keywords: "blockquote",
+    run: wrapIn(schema.nodes.blockquote),
+  },
+  {
+    id: "code",
+    label: "Code block",
+    icon: "i-iconoir-code-brackets-square",
+    keywords: "pre snippet",
+    run: setBlockType(schema.nodes.code_block),
+  },
+  { id: "table", label: "Table", icon: "i-iconoir-table", keywords: "grid", run: insertTable },
+  {
+    id: "divider",
+    label: "Divider",
+    icon: "i-iconoir-minus",
+    keywords: "rule hr line",
+    run: (state, dispatch) => insertRule(state, dispatch),
+  },
+];
+
 /**
  * Every plugin the note editor runs, in precedence order. Exported so tests can
  * drive a view with exactly the editor's behaviour.
@@ -358,15 +572,15 @@ export function editorPlugins(onSaveShortcut: () => boolean): Plugin[] {
     "Mod-b": toggleMark(schema.marks.strong),
     "Mod-i": toggleMark(schema.marks.em),
     "Mod-`": toggleMark(schema.marks.code),
-    // Heading shortcuts — the keyboard path now that the persistent toolbar is
-    // gone (the `# ` input rule also works). Toggles back to paragraph if active.
+    // Heading shortcuts, beside the "/" menu and the `# ` input rule. Toggles
+    // back to paragraph if active.
     "Mod-Alt-1": setHeading(1),
     "Mod-Alt-2": setHeading(2),
     "Mod-Alt-3": setHeading(3),
     Enter: splitListItem(schema.nodes.list_item),
     Tab: sinkListItem(schema.nodes.list_item),
     "Shift-Tab": liftListItem(schema.nodes.list_item),
-    "Mod-Shift-8": wrapInList(schema.nodes.bullet_list),
+    "Mod-Shift-8": wrapInList(schema.nodes.bullet_list, NEW_BULLET),
     "Mod-Shift-7": wrapInList(schema.nodes.ordered_list),
   });
 
@@ -381,6 +595,8 @@ export function editorPlugins(onSaveShortcut: () => boolean): Plugin[] {
   });
 
   return [
+    // First, so its Up, Down, Enter, Tab and Escape win while it is open.
+    slashMenuPlugin(SLASH_ITEMS),
     buildInputRules(),
     history(),
     keymap({ "Mod-z": undo, "Mod-y": redo, "Mod-Shift-z": redo }),
@@ -396,6 +612,7 @@ export function editorPlugins(onSaveShortcut: () => boolean): Plugin[] {
     // note (or a list item), where there is no text to put it in.
     gapCursor(),
     blocksPlugin(),
+    bubblePlugin(BUBBLE),
   ];
 }
 
@@ -419,15 +636,9 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
     dispatchTransaction(tr: Transaction) {
       const newState = view.state.apply(tr);
       view.updateState(newState);
-      // Selection-only transactions don't set docChanged but must still
-      // refresh the toolbar — so report state outside the save guard.
-      opts.onStateChange?.(readEditorState(newState));
       if (tr.docChanged) opts.onChange(newState.doc);
     },
   });
-
-  // Seed the toolbar with the initial selection before any edit.
-  opts.onStateChange?.(readEditorState(view.state));
 
   function run(command: (s: EditorState, d?: typeof view.dispatch) => boolean) {
     command(view.state, view.dispatch);
@@ -455,32 +666,15 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
       run(toggleMark(schema.marks[name]));
     },
     setBlock(name) {
-      const para = schema.nodes.paragraph;
-      if (name === "paragraph") {
-        run(setBlockType(para));
-        return;
-      }
-      if (name === "code_block") {
-        const active = blockActive(view.state, schema.nodes.code_block);
-        run(setBlockType(active ? para : schema.nodes.code_block));
-        return;
-      }
-      const level = Number(name.slice("heading".length));
-      const active = blockActive(view.state, schema.nodes.heading, { level });
-      run(active ? setBlockType(para) : setBlockType(schema.nodes.heading, { level }));
+      if (name === "paragraph") run(setBlockType(schema.nodes.paragraph));
+      else if (name === "code_block") run(toggleCodeBlock);
+      else run(setHeading(Number(name.slice("heading".length))));
     },
     toggleList(kind) {
-      const inSame = readEditorState(view.state).list === kind;
-      if (inSame) {
-        run(liftListItem(schema.nodes.list_item));
-      } else {
-        const listType = kind === "bullet" ? schema.nodes.bullet_list : schema.nodes.ordered_list;
-        run(wrapInList(listType));
-      }
+      run(toggleList(kind));
     },
     toggleBlockquote() {
-      if (readEditorState(view.state).blockquote) run(lift);
-      else run(wrapIn(schema.nodes.blockquote));
+      run(toggleBlockquote);
     },
     insertHorizontalRule() {
       run(insertRule);
@@ -492,17 +686,7 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
       run(TABLE_COMMANDS[action]);
     },
     setLink(href) {
-      const type = schema.marks.link;
-      // Sanitize first: an unsafe scheme (javascript:, data:, …) sanitizes to
-      // "" and is treated as a clear rather than applying a dangerous link.
-      const safe = href === null ? "" : safeUrl(href);
-      if (!safe) {
-        const { from, to } = view.state.selection;
-        view.dispatch(view.state.tr.removeMark(from, to, type));
-      } else {
-        toggleMark(type, { href: safe })(view.state, view.dispatch);
-      }
-      view.focus();
+      run(setLink(href));
     },
     undo() {
       run(undo);

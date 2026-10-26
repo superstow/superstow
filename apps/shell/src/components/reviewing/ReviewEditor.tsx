@@ -1,11 +1,9 @@
-import { createSignal, type JSX, onCleanup, onMount, Show } from "solid-js";
+import { type JSX, onCleanup, onMount, Show } from "solid-js";
 import { DocumentScroll } from "@/components/notes/DocumentScroll";
 import { DocumentSurface } from "@/components/notes/DocumentSurface";
-import { EditorHeader } from "@/components/notes/EditorHeader";
-import { EditorToolbar } from "@/components/notes/EditorToolbar";
 import { PaperSheet } from "@/components/notes/PaperSheet";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
-import { createEditor, type EditorHandle, type EditorStateSnapshot } from "@/lib/editor/view";
+import { createEditor, type EditorHandle } from "@/lib/editor/view";
 
 type Props = {
   /** Initial markdown to seed the editor — the working copy if one exists,
@@ -21,8 +19,8 @@ type Props = {
 };
 
 /**
- * The editor surface for review mode. The same ProseMirror stack, toolbar,
- * and paper sheet the drafting surface uses, but with no vault save: changes
+ * The editor surface for review mode. The same ProseMirror stack, floating
+ * formatting controls and paper sheet the drafting surface uses, but with no vault save: changes
  * are emitted to the caller as markdown, which persists them to the
  * client-side working copy. Nothing here writes to the server — only Accept
  * (in the panel) materialises the edited body into the vault.
@@ -33,8 +31,6 @@ type Props = {
 export function ReviewEditor(props: Props) {
   let containerRef: HTMLDivElement | undefined;
   let editor: EditorHandle | undefined;
-  const [editorState, setEditorState] = createSignal<EditorStateSnapshot | null>(null);
-  const [handle, setHandle] = createSignal<EditorHandle | null>(null);
 
   onMount(() => {
     if (!containerRef) return;
@@ -45,20 +41,15 @@ export function ReviewEditor(props: Props) {
       // Mod-S has nothing to flush to (autosave handles persistence); just
       // swallow the browser's save dialog.
       onSaveShortcut: () => true,
-      onStateChange: setEditorState,
     });
-    setHandle(editor);
   });
 
   onCleanup(() => {
     editor?.destroy();
-    setHandle(null);
   });
 
   return (
     <div class="flex flex-col h-full min-h-0">
-      <EditorHeader toolbar={<EditorToolbar state={editorState} commands={handle} />} />
-
       <DocumentScroll>
         <PaperSheet>
           <Show when={props.title}>

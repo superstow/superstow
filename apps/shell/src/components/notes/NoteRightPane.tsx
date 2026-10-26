@@ -17,7 +17,7 @@ type Props = {
   origin?: AgentProvenance;
   /** Persist a frontmatter edit; a returned save reports its failure inline. */
   onChange: (next: Frontmatter) => unknown;
-  /** Collapse the pane (the toolbar's show-details button reopens it). */
+  /** Hide the pane (the top bar's frontmatter toggle shows it again). */
   onClose: () => void;
 };
 
