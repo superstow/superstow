@@ -113,7 +113,7 @@ describe("ImportCard hidden folders", () => {
     const input = container.querySelector("input[type=file]") as HTMLInputElement;
     const files = [
       mdFile("vault/.git/notes.md", "x"),
-      mdFile("vault/.mondview/trash/1788829311570/personal/fitness/test.md", "x"),
+      mdFile("vault/.trash/1788829311570/personal/fitness/test.md", "x"),
       mdFile("vault/personal/plan.md", "kept"),
     ];
     Object.defineProperty(input, "files", { value: files, configurable: true });
@@ -125,7 +125,7 @@ describe("ImportCard hidden folders", () => {
     expect(screen.getByTestId("import-hidden-skipped")).toHaveTextContent(
       "2 files in hidden folders skipped",
     );
-    expect(screen.queryByText(/\.mondview/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/\.trash/)).not.toBeInTheDocument();
   });
 
   it("explains an empty result when everything was hidden", async () => {

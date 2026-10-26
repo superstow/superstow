@@ -60,7 +60,7 @@ describe("hidden folders", () => {
   const HIDDEN = [
     "vault/.editor-settings/workspace.md",
     "vault/.git/notes.md",
-    "vault/.mondview/trash/1788829311570/personal/fitness/test.md",
+    "vault/.trash/1788829311570/personal/fitness/test.md",
     "vault/notes/.draft.md",
   ];
 
