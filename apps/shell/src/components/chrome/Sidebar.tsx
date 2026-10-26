@@ -12,17 +12,23 @@ import {
 } from "solid-js";
 import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
 import { SidebarEmptyState } from "@/components/chrome/SidebarEmptyState";
+import { AccessMark } from "@/components/primitives/AccessMark";
 import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { FolderGroup } from "@/components/primitives/FolderGroup";
 import { NoteRow } from "@/components/primitives/NoteRow";
 import { ReviewRow } from "@/components/primitives/ReviewRow";
-import { type RowBadge, RowBadges } from "@/components/primitives/RowBadges";
+import { RowBadges } from "@/components/primitives/RowBadges";
 import { SearchInput } from "@/components/primitives/SearchInput";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
 import type { Access, NoteMetadata, RuleKind } from "@/lib/api/types";
 import { useStorageReadout } from "@/lib/billing/use-storage-readout";
-import { ACCESS_LEVELS, levelInfo } from "@/lib/folders/access-levels";
+import {
+  ACCESS_LEVELS,
+  type AccessMarkSpec,
+  accessMarkFor,
+  levelInfo,
+} from "@/lib/folders/access-levels";
 import {
   createFolderSettingsStore,
   enableFolderSettingsOnClient,
@@ -233,23 +239,18 @@ export function Sidebar(props: Props) {
   const accessRules = createMemo(() => rulesFrom(folderSettings.latest ?? []));
 
   /**
-   * The marker a row carries, so its agent access is visible rather than
-   * remembered. Folders and notes both use this.
-   *
-   * Only rows with a rule of their own are marked, so a badge means "a
-   * decision was made here"; an inherited level is left unmarked. Private is
-   * the default and goes unmarked too, except where it is an exception: a
-   * private rule inside a shared or trusted parent always shows, because an
-   * exception that cannot be seen is the one a person forgets.
+   * The access mark a row carries, so its agent access is visible rather than
+   * remembered. Folders and notes both use this; the rule for when a mark
+   * shows lives in `accessMarkFor`.
    */
-  const rowBadges = (key: string | null, kind: RuleKind): ReadonlyArray<RowBadge> => {
-    if (key === null) return [];
+  const rowMark = (key: string | null, kind: RuleKind): AccessMarkSpec | null => {
+    if (key === null) return null;
     const rules = accessRules();
-    const state = accessStateOf(key, rules, kind);
-    if (!state.own) return [];
-    if (state.level === "private" && !mayRead(parentLevelOf(key, rules, kind))) return [];
-    const info = levelInfo(state.level);
-    return [{ icon: info.icon, title: `${info.label}: ${info.description}` }];
+    return accessMarkFor(
+      accessStateOf(key, rules, kind),
+      parentLevelOf(key, rules, kind),
+      (from) => displayNameFromPath(from) ?? from,
+    );
   };
   // Feed the builder live notes AND trashed notes: it routes deleted_at rows
   // into `.trash` and the rest into the live tree, so the bin surfaces trashed
@@ -868,6 +869,8 @@ export function Sidebar(props: Props) {
     const items: ContextMenuItem[] = ACCESS_LEVELS.map((level) => ({
       label: level.label,
       description: level.description,
+      // The mark beside each level is how the marks get learned.
+      trailing: <AccessMark level={level.access} />,
       checked: state.own && state.level === level.access,
       onSelect: () => chooseAccess(key, kind, level.access, noteCount),
     }));
@@ -907,10 +910,11 @@ export function Sidebar(props: Props) {
     noteCount: number,
     anchor: { x: number; y: number },
   ): ContextMenuItem {
-    const level = accessStateOf(key, accessRules(), kind).level;
+    const state = accessStateOf(key, accessRules(), kind);
+    const level = state.level;
     return {
       label: `Agent access: ${levelInfo(level).label.toLowerCase()}`,
-      icon: levelInfo(level).icon,
+      leading: <AccessMark level={level} inherited={!state.own} />,
       onSelect: () => setAccessMenu({ ...anchor, key, kind, noteCount }),
     };
   }
@@ -1163,7 +1167,7 @@ export function Sidebar(props: Props) {
           onCommitNewFolder={(v) => void commitCreateFolder(v)}
           onCancelNewFolder={() => setNewFolder(null)}
           dropTarget={dropTarget()}
-          rowBadges={rowBadges}
+          rowMark={rowMark}
           onNoteDragStart={onNoteDragStart}
           onFolderDragStart={onFolderDragStart}
           onFolderDragOver={onFolderDragOver}
@@ -1632,8 +1636,8 @@ type ProjectTreeNodeProps = {
   onFolderDragOver: (e: DragEvent, folderPath: string) => void;
   onFolderDragLeave: (folderPath: string) => void;
   onFolderDrop: (e: DragEvent, folderPath: string) => void;
-  /** Sharing/trust markers for a row. Empty when nothing was decided here. */
-  rowBadges: (key: string | null, kind: RuleKind) => ReadonlyArray<RowBadge>;
+  /** The access mark for a row, or null for none. */
+  rowMark: (key: string | null, kind: RuleKind) => AccessMarkSpec | null;
 };
 
 function ProjectTreeNode(props: ProjectTreeNodeProps) {
@@ -1656,7 +1660,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
               onCancelRename={props.onCancelRename}
               onOpenMenu={props.onOpenMenu}
               onNoteDragStart={props.onNoteDragStart}
-              badges={props.rowBadges(n().path, "file")}
+              mark={props.rowMark(n().path, "file")}
             />
           )}
         </Show>
@@ -1679,7 +1683,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
             onDragLeave={() => props.onFolderDragLeave(f().path)}
             onDrop={(e) => props.onFolderDrop(e, f().path)}
             dropActive={isDropActive()}
-            badges={props.rowBadges(f().path, "folder")}
+            mark={props.rowMark(f().path, "folder")}
           >
             <Show when={showNewFolderRow()}>
               <NewFolderRow
@@ -1709,8 +1713,8 @@ type NoteListItemProps = {
   onCancelRename: () => void;
   onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
   onNoteDragStart: (e: DragEvent, noteId: string) => void;
-  /** Sharing/trust markers, rendered the same way as on a folder row. */
-  badges?: ReadonlyArray<RowBadge>;
+  /** The access mark, rendered the same way as on a folder row. */
+  mark?: AccessMarkSpec | null;
 };
 
 function NoteListItem(props: NoteListItemProps) {
@@ -1748,7 +1752,7 @@ function NoteListItem(props: NoteListItemProps) {
         >
           <span class="i-iconoir-page icon-xs text-fg-tertiary" aria-hidden="true" />
           <span class="leading-none">{label()}</span>
-          <RowBadges badges={props.badges} />
+          <RowBadges mark={props.mark} />
         </NoteRow>
       }
     >

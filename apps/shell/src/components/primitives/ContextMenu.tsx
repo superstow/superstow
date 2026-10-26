@@ -1,10 +1,14 @@
-import { createUniqueId, For, onCleanup, onMount } from "solid-js";
+import { createUniqueId, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 
 export type ContextMenuItem = {
   label: string;
   /** Optional icon class, e.g. `i-iconoir-edit-pencil`. */
   icon?: string;
+  /** A small decorative mark in the icon slot, when an icon class won't do. */
+  leading?: JSX.Element;
+  /** A small decorative mark at the end of the row (e.g. an access mark). */
+  trailing?: JSX.Element;
   /** Render in danger style (red). Useful for delete actions. */
   danger?: boolean;
   /** Disable the item. */
@@ -142,6 +146,10 @@ export function ContextMenu(props: Props) {
                   aria-hidden="true"
                   class={`icon-sm ${item.checked ? "i-iconoir-check" : ""}`}
                 />
+              ) : item.leading ? (
+                <span aria-hidden="true" class="icon-sm inline-flex items-center justify-center">
+                  {item.leading}
+                </span>
               ) : item.icon ? (
                 <span aria-hidden="true" class={`${item.icon} icon-sm`} />
               ) : (
@@ -163,6 +171,11 @@ export function ContextMenu(props: Props) {
               ) : (
                 <span class="truncate">{item.label}</span>
               )}
+              <Show when={item.trailing}>
+                <span aria-hidden="true" class="ml-auto pl-3 inline-flex items-center">
+                  {item.trailing}
+                </span>
+              </Show>
             </button>
           )}
         </For>

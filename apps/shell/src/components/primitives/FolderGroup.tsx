@@ -1,6 +1,7 @@
 import { type JSX, Show } from "solid-js";
+import type { AccessMarkSpec } from "@/lib/folders/access-levels";
 import { attachLongPress } from "@/lib/ui/long-press";
-import { type RowBadge, RowBadges } from "./RowBadges";
+import { RowBadges } from "./RowBadges";
 import { TreeIndent } from "./TreeIndent";
 
 type FolderGroupProps = {
@@ -22,12 +23,11 @@ type FolderGroupProps = {
   onDrop?: (e: DragEvent) => void;
   dropActive?: boolean;
   /**
-   * Markers shown after the folder name: the agent-sharing state and, when it
-   * is set, trust. Both have to be something the user can see rather than
-   * remember, because a folder that agents can read looks otherwise identical
-   * to one they cannot.
+   * The agent-access mark shown after the folder name. It has to be something
+   * the user can see rather than remember, because a folder that agents can
+   * read looks otherwise identical to one they cannot.
    */
-  badges?: ReadonlyArray<RowBadge>;
+  mark?: AccessMarkSpec | null;
 };
 
 /**
@@ -64,7 +64,7 @@ export function FolderGroup(props: FolderGroupProps) {
           />
           <span class="i-iconoir-folder icon-xs text-fg-tertiary" aria-hidden="true" />
           <span class="text-[13px] leading-none">{props.name}</span>
-          <RowBadges badges={props.badges} />
+          <RowBadges mark={props.mark} />
         </button>
         <Show when={props.onAdd}>
           <button

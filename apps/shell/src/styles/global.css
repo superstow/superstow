@@ -410,8 +410,16 @@ input.auth-field:focus:not([data-invalid]) {
   position: absolute;
   inset: -20%;
   background:
-    radial-gradient(40% 35% at 70% 25%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%),
-    radial-gradient(45% 40% at 25% 80%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 70%);
+    radial-gradient(
+      40% 35% at 70% 25%,
+      color-mix(in srgb, var(--accent) 22%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      45% 40% at 25% 80%,
+      color-mix(in srgb, var(--accent) 10%, transparent),
+      transparent 70%
+    );
   animation: auth-drift 16s ease-in-out infinite alternate;
 }
 .auth-panel::after {

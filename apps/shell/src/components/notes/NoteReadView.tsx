@@ -13,6 +13,7 @@ import {
 } from "solid-js";
 import { Portal } from "solid-js/web";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
+import { NoteAccessLine } from "@/components/notes/NoteAccessLine";
 import { NoteTitleField } from "@/components/notes/NoteTitleField";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
@@ -275,18 +276,21 @@ export function NoteReadView(props: Props) {
                     />
                   }
                   meta={
-                    <For each={metaParts()}>
-                      {(part, i) => (
-                        <>
-                          <Show when={i() > 0}>
-                            <span class="text-hairline-1" aria-hidden="true">
-                              ·
-                            </span>
-                          </Show>
-                          <span>{part}</span>
-                        </>
-                      )}
-                    </For>
+                    <>
+                      <NoteAccessLine path={metadata()?.path ?? null} />
+                      <For each={metaParts()}>
+                        {(part, i) => (
+                          <>
+                            <Show when={i() > 0}>
+                              <span class="text-hairline-1" aria-hidden="true">
+                                ·
+                              </span>
+                            </Show>
+                            <span>{part}</span>
+                          </>
+                        )}
+                      </For>
+                    </>
                   }
                   onStructureChange={(next) => {
                     // Optimistic + background: a body save recomputes the

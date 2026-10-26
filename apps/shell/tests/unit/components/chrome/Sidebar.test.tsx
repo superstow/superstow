@@ -365,7 +365,9 @@ describe("Sidebar", () => {
     );
     // Visible in the tree, so the level is something the user can see rather
     // than remember.
-    await waitFor(() => expect(screen.getByRole("img", { name: /^Trusted:/ })).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByRole("img", { name: "Trusted, set here" })).toBeInTheDocument(),
+    );
   });
 
   it("the level menu says what applies when the row has no rule of its own", async () => {
@@ -745,7 +747,9 @@ describe("Sidebar per-note access", () => {
         { folder_path: "decisions/mock-layer", access: "shared", kind: "file" },
       ]),
     );
-    await waitFor(() => expect(screen.getAllByRole("img", { name: /^Shared:/ })).toHaveLength(1));
+    await waitFor(() =>
+      expect(screen.getAllByRole("img", { name: "Shared, set here" })).toHaveLength(1),
+    );
   });
 
   it("holds one note back inside a shared folder, and the exception is visible", async () => {
@@ -765,7 +769,22 @@ describe("Sidebar per-note access", () => {
     });
     // Private is normally unmarked, but an exception inside a shared parent
     // always shows.
-    await waitFor(() => expect(screen.getByRole("img", { name: /^Private:/ })).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByRole("img", { name: "Private, set here" })).toBeInTheDocument(),
+    );
+  });
+
+  it("marks what a note inherits, dimmed, so it never looks private", async () => {
+    await transport.folders.settings.set("decisions", "shared");
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    const inherited = await screen.findByRole("img", {
+      name: /^Shared, inherited, from decisions$/,
+    });
+    expect(inherited).toHaveAttribute("data-inherited");
+    expect(inherited.className).toContain("text-fg-tertiary");
   });
 
   it("trusts a single note", async () => {
@@ -781,6 +800,8 @@ describe("Sidebar per-note access", () => {
         { folder_path: "decisions/mock-layer", access: "trusted", kind: "file" },
       ]),
     );
-    await waitFor(() => expect(screen.getByRole("img", { name: /^Trusted:/ })).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByRole("img", { name: "Trusted, set here" })).toBeInTheDocument(),
+    );
   });
 });
