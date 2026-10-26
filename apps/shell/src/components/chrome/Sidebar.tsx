@@ -6,12 +6,12 @@ import {
   createResource,
   createSignal,
   For,
-  type JSX,
   onCleanup,
   onMount,
   Show,
 } from "solid-js";
 import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
+import { SidebarEmptyState } from "@/components/chrome/SidebarEmptyState";
 import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { FolderGroup } from "@/components/primitives/FolderGroup";
@@ -21,6 +21,7 @@ import { type RowBadge, RowBadges } from "@/components/primitives/RowBadges";
 import { SearchInput } from "@/components/primitives/SearchInput";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
 import type { Access, NoteMetadata, RuleKind } from "@/lib/api/types";
+import { useStorageReadout } from "@/lib/billing/use-storage-readout";
 import { ACCESS_LEVELS, levelInfo } from "@/lib/folders/access-levels";
 import {
   createFolderSettingsStore,
@@ -66,7 +67,6 @@ import { validatePath } from "@/lib/notes/validate";
 import { IS_DESKTOP } from "@/lib/platform";
 import { realtime } from "@/lib/realtime";
 import { WORKSPACE_HOME } from "@/lib/routes";
-import { sessionStore } from "@/lib/session";
 import {
   applyBookmarks,
   applyExpandedFolders,
@@ -137,6 +137,7 @@ export function Sidebar(props: Props) {
 
   const location = useLocation();
   const navigate = useNavigate();
+  const storage = useStorageReadout();
 
   const activeNoteId = createMemo(() => {
     const m = location.pathname.match(/^\/notes\/([^/]+)/);
@@ -1235,10 +1236,15 @@ export function Sidebar(props: Props) {
     </div>
   );
 
-  const renderPivot = (nodes: () => ReadonlyArray<TreeNode>, emptyHint: JSX.Element) => (
+  const renderPivot = (nodes: () => ReadonlyArray<TreeNode>) => (
     <Show
       when={nodes().length > 0 || rootNewFolderRow()}
-      fallback={<p class="px-3 py-2 font-sans text-caption text-fg-tertiary italic">{emptyHint}</p>}
+      fallback={
+        <SidebarEmptyState
+          onNewNote={() => void createNote()}
+          onImport={() => navigate("/settings#notes")}
+        />
+      }
     >
       {/* w-max so the inner tree can exceed the drawer width (deep nesting /
           long names scroll horizontally); min-w-full so every row's highlight
@@ -1444,13 +1450,7 @@ export function Sidebar(props: Props) {
               </Show>
 
               {/* ── Live notes: the folder tree is the only spatial view ── */}
-              {renderPivot(
-                () => folderTree().live,
-                <>
-                  Nothing here yet. Create a note or a folder with <span class="font-mono">+</span>{" "}
-                  above.
-                </>,
-              )}
+              {renderPivot(() => folderTree().live)}
             </Show>
           </Show>
         </Show>
@@ -1462,8 +1462,8 @@ export function Sidebar(props: Props) {
 
       {/* ── Instrument status line ── */}
       <InstrumentStatusLine
-        accountSuffix={sessionStore.getAccountSuffix() || "…"}
-        noteCount={liveNotes().length}
+        storage={storage()}
+        onStorage={() => navigate("/settings#plan-section")}
         trashActive={trashMode()}
         onTrash={() => setTrashMode((t) => !t)}
         onSettings={() => navigate("/settings")}
