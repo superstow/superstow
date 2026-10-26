@@ -1,0 +1,77 @@
+/**
+ * Open-note tabs: opening a note adds a tab, the cross closes it and moves to
+ * a neighbour, and the strip is a nav of links with the open note marked.
+ */
+
+import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { NoteTabs } from "@/components/chrome/NoteTabs";
+import { _resetNotesStoreForTests } from "@/lib/notes/store";
+import { WORKSPACE_HOME } from "@/lib/routes";
+import { sessionStore } from "@/lib/session";
+import { applyOpenTabs, getOpenTabs } from "@/lib/theme";
+import { install } from "../../../support/fake-engine";
+import { lockForTest, unlockForTest } from "../../../support/unlock";
+
+function renderAt(path: string) {
+  const history = createMemoryHistory();
+  history.set({ value: path });
+  render(() => (
+    <MemoryRouter history={history}>
+      <Route path="*" component={NoteTabs} />
+    </MemoryRouter>
+  ));
+  return history;
+}
+
+beforeEach(async () => {
+  sessionStore.signOut();
+  install();
+  _resetNotesStoreForTests();
+  applyOpenTabs([]);
+  await unlockForTest();
+});
+
+afterEach(() => {
+  sessionStore.signOut();
+  lockForTest();
+});
+
+describe("NoteTabs", () => {
+  it("opens a tab for the note on screen and marks it current", async () => {
+    renderAt("/notes/note-001");
+    const nav = await screen.findByRole("navigation", { name: "Open notes" });
+    const link = await waitFor(() => {
+      const current = nav.querySelector('a[aria-current="page"]');
+      expect(current).toBeTruthy();
+      return current as HTMLAnchorElement;
+    });
+    expect(link.getAttribute("href")).toBe("/notes/note-001");
+    expect(getOpenTabs()).toEqual(["note-001"]);
+  });
+
+  it("closing the open tab moves to its neighbour", async () => {
+    applyOpenTabs(["note-001", "note-002"]);
+    const history = renderAt("/notes/note-001");
+    await screen.findByRole("navigation", { name: "Open notes" });
+    const closers = await screen.findAllByRole("button", { name: /^Close / });
+    fireEvent.click(closers[0] as HTMLElement);
+    await waitFor(() => expect(history.get()).toBe("/notes/note-002"));
+    expect(getOpenTabs()).toEqual(["note-002"]);
+  });
+
+  it("closing the last tab goes home", async () => {
+    const history = renderAt("/notes/note-001");
+    const closer = await screen.findByRole("button", { name: /^Close / });
+    fireEvent.click(closer);
+    await waitFor(() => expect(history.get()).toBe(WORKSPACE_HOME));
+    expect(screen.queryByRole("navigation", { name: "Open notes" })).toBeNull();
+  });
+
+  it("drops a tab whose note no longer exists", async () => {
+    applyOpenTabs(["note-001", "note-gone"]);
+    renderAt("/notes/note-001");
+    await waitFor(() => expect(getOpenTabs()).toEqual(["note-001"]));
+  });
+});

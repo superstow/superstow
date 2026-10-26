@@ -118,6 +118,97 @@
   display: none;
 }
 
+/* Open-note tabs along the top of the skin. Scrolls sideways when there are
+   more than fit; the scrollbar stays hidden because the strip is short. Inset
+   past the spines so a tab is never under a grabber. */
+.note-tabs {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--hairline-3);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.note-tabs::-webkit-scrollbar {
+  display: none;
+}
+.note-tab {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  max-width: 220px;
+  height: 28px;
+  border-radius: var(--radius-md);
+  color: var(--color-text-tertiary);
+  transition:
+    background-color var(--motion-fast) var(--motion-easing),
+    color var(--motion-fast) var(--motion-easing);
+  animation: note-tab-in var(--motion-slow) var(--motion-easing);
+}
+.note-tab:hover {
+  background: var(--ink-04);
+  color: var(--color-text-secondary);
+}
+.note-tab[data-active] {
+  background: var(--ink-08);
+  color: var(--color-text);
+}
+.note-tab__link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px 0 10px;
+  border-radius: var(--radius-md);
+  color: inherit;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  text-decoration: none;
+}
+.note-tab[data-active] .note-tab__icon {
+  color: var(--accent-ink);
+}
+.note-tab__close {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 4px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--motion-fast) linear;
+}
+.note-tab:hover .note-tab__close,
+.note-tab[data-active] .note-tab__close,
+.note-tab__close:focus-visible {
+  opacity: 0.7;
+}
+.note-tab__close:hover {
+  opacity: 1;
+  background: var(--ink-08);
+}
+@keyframes note-tab-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 /* Narrow screens (phones, a split tablet): there is no room to push the page
    aside, so a drawer slides over it instead, above a scrim that closes it.
    Keep this width in step with NARROW_QUERY in WorkspaceShell. */
@@ -129,6 +220,10 @@
     box-shadow: none;
   }
   .peel-spine {
+    display: none;
+  }
+  /* A phone has one note at a time; the explorer is how you switch. */
+  .note-tabs {
     display: none;
   }
   .peel-drawer {

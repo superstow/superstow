@@ -109,6 +109,11 @@ export type UiPrefs = {
    */
   bookmarks?: Bookmark[];
   /**
+   * Open-note tabs, by note id, in the order shown. Per-device for the same
+   * reason as bookmarks: it is about how you work on this machine.
+   */
+  openTabs?: string[];
+  /**
    * Minutes without interaction before the vault locks itself, or `null` for
    * never. Absent means the app's default.
    *
@@ -240,6 +245,18 @@ export function getBookmarks(): ReadonlyArray<Bookmark> {
 export function applyBookmarks(bookmarks: ReadonlyArray<Bookmark>): void {
   const prefs = readPrefs();
   prefs.bookmarks = [...bookmarks];
+  writePrefs(prefs);
+}
+
+export function getOpenTabs(): ReadonlyArray<string> {
+  const stored = readPrefs().openTabs;
+  return Array.isArray(stored) ? stored.filter((t): t is string => typeof t === "string") : [];
+}
+
+/** Persist the open-note tabs, in order. */
+export function applyOpenTabs(tabs: ReadonlyArray<string>): void {
+  const prefs = readPrefs();
+  prefs.openTabs = [...tabs];
   writePrefs(prefs);
 }
 

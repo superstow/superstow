@@ -1,0 +1,112 @@
+import { A, useLocation, useNavigate } from "@solidjs/router";
+import { createEffect, createMemo, createSignal, For, on, onMount, Show } from "solid-js";
+import { noteDisplayName } from "@/lib/notes/display-name";
+import { closeTab, openTab, pruneTabs } from "@/lib/notes/open-tabs";
+import { createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
+import { WORKSPACE_HOME } from "@/lib/routes";
+import { applyOpenTabs, getOpenTabs } from "@/lib/theme";
+
+const NOTE_ROUTE = /^\/notes\/([^/?#]+)/;
+
+/**
+ * The open notes, as tabs along the top of the page. Opening a note adds a
+ * tab beside the current one; clicking a tab switches to it; the cross or a
+ * middle-click closes it. Tabs persist per device and drop themselves when
+ * their note is deleted.
+ *
+ * They are links in a nav, not an ARIA tablist: each one goes to a page, and
+ * the page is the note, so `aria-current` says which is showing.
+ */
+export function NoteTabs() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const store = createNotesStore();
+  onMount(() => enableNotesOnClient());
+
+  const [tabs, setTabsRaw] = createSignal<ReadonlyArray<string>>([]);
+  const setTabs = (next: ReadonlyArray<string>) => {
+    if (next === tabs()) return;
+    setTabsRaw(next);
+    applyOpenTabs(next);
+  };
+  onMount(() => setTabsRaw(getOpenTabs()));
+
+  const activeId = createMemo(() => NOTE_ROUTE.exec(location.pathname)?.[1] ?? null);
+
+  // Opening a note opens its tab, beside the one that was showing.
+  let previousActive: string | null = null;
+  createEffect(
+    on(activeId, (id) => {
+      if (id) setTabs(openTab(tabs(), id, previousActive));
+      previousActive = id;
+    }),
+  );
+
+  const byId = createMemo(() => new Map(store.allNotes().map((n) => [n.note_id, n])));
+
+  // Once the list is in, close tabs whose note is gone.
+  createEffect(() => {
+    if (store.resource.state !== "ready") return;
+    const notes = byId();
+    setTabs(
+      pruneTabs(
+        tabs(),
+        (id) => {
+          const n = notes.get(id);
+          return n !== undefined && n.deleted_at === null;
+        },
+        activeId(),
+      ),
+    );
+  });
+
+  const label = (id: string) => {
+    const n = byId().get(id);
+    return n ? noteDisplayName(n) : "Untitled note";
+  };
+
+  function close(id: string) {
+    const { tabs: rest, next } = closeTab(tabs(), id);
+    setTabs(rest);
+    if (id === activeId()) navigate(next ? `/notes/${next}` : WORKSPACE_HOME);
+  }
+
+  return (
+    <Show when={tabs().length > 0}>
+      <nav aria-label="Open notes" class="note-tabs" data-testid="note-tabs">
+        <For each={tabs()}>
+          {(id) => {
+            const active = () => id === activeId();
+            return (
+              <div class="note-tab group" data-active={active() || undefined}>
+                <A
+                  href={`/notes/${id}`}
+                  class="note-tab__link focus-ring"
+                  aria-current={active() ? "page" : undefined}
+                  title={label(id)}
+                  onAuxClick={(e) => {
+                    if (e.button !== 1) return;
+                    e.preventDefault();
+                    close(id);
+                  }}
+                >
+                  <span class="i-iconoir-page icon-sm note-tab__icon" aria-hidden="true" />
+                  <span class="truncate">{label(id)}</span>
+                </A>
+                <button
+                  type="button"
+                  class="note-tab__close focus-ring"
+                  aria-label={`Close ${label(id)}`}
+                  title="Close"
+                  onClick={() => close(id)}
+                >
+                  <span class="i-iconoir-xmark icon-xs" aria-hidden="true" />
+                </button>
+              </div>
+            );
+          }}
+        </For>
+      </nav>
+    </Show>
+  );
+}

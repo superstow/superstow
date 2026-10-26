@@ -10,6 +10,7 @@ import {
   Show,
 } from "solid-js";
 import { isServer } from "solid-js/web";
+import { NoteTabs } from "@/components/chrome/NoteTabs";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { unlockUrlReturningTo } from "@/lib/auth/return-to";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
@@ -296,6 +297,8 @@ export function WorkspaceShell(props: Props) {
               </button>
             </Show>
           </div>
+
+          <NoteTabs />
 
           {/* The page-content scroll region. Simple pages scroll within it;
               the note surfaces are h-full and own their inner scroll. */}
