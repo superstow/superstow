@@ -32,7 +32,7 @@ export function ThemeToggle() {
       onClick={() => applyTheme(next() === "light" ? "remstow-light" : "remstow-dark")}
     >
       <span
-        class={next() === "light" ? "i-iconoir-sun-light icon-lg" : "i-iconoir-half-moon icon-lg"}
+        class={next() === "light" ? "i-iconoir-sun-light icon-md" : "i-iconoir-half-moon icon-md"}
         aria-hidden="true"
       />
     </button>
