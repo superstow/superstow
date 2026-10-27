@@ -2,6 +2,7 @@ import { defineConfig } from "@solidjs/start/config";
 import unocss from "unocss/vite";
 import topLevelAwait from "vite-plugin-top-level-await";
 import wasm from "vite-plugin-wasm";
+import { stampServiceWorker } from "./build/service-worker";
 
 const includeDesignRoute = process.env.VITE_INCLUDE_DESIGN_ROUTE !== "false";
 
@@ -12,7 +13,7 @@ const includeDesignRoute = process.env.VITE_INCLUDE_DESIGN_ROUTE !== "false";
 // upgrade), so `VITE_REMSTOW_WS_ORIGIN` points realtime at the API port.
 const API_ORIGIN = process.env.REMSTOW_API_ORIGIN ?? "http://127.0.0.1:3011";
 
-export default defineConfig({
+const app = defineConfig({
   ssr: false,
   vite: {
     plugins: [wasm(), topLevelAwait(), unocss()],
@@ -31,3 +32,14 @@ export default defineConfig({
     },
   },
 });
+
+// Once the static output is complete, give the service worker this build's
+// id, so a deploy reaches browsers that already have the app installed.
+app.hooks.hook(
+  "app:build:nitro:prerender:end",
+  async ({ nitro }: { nitro: { options: { output: { publicDir: string } } } }) => {
+    await stampServiceWorker(nitro.options.output.publicDir);
+  },
+);
+
+export default app;

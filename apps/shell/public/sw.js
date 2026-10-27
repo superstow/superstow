@@ -6,7 +6,9 @@
 // and must not be kept anywhere a later visitor to this device could find
 // them. Every API request goes to the network, every time.
 
-const CACHE = "remstow-shell-v1";
+// The build fills in its id (build/service-worker.ts), so each deploy is a
+// new worker with its own cache, and activating it clears the last one.
+const CACHE = "remstow-shell-__REMSTOW_BUILD_ID__";
 const SHELL = ["/", "/manifest.webmanifest", "/brand/favicon.svg"];
 
 self.addEventListener("install", (event) => {
