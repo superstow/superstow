@@ -1,18 +1,8 @@
 import { A } from "@solidjs/router";
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  on,
-  onCleanup,
-  onMount,
-  Show,
-} from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { ProposalPanelView } from "@/components/notes/ProposalPanelView";
 import { type DecryptedProposal, projectProposals } from "@/components/reviewing/proposal-data";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import { changeCount, compactDiff } from "@/lib/diff/compact";
-import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
 import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
@@ -194,101 +184,26 @@ function ProposalBlock(props: {
   readonly onAccept: () => void;
   readonly onDiscard: () => void;
 }) {
-  const segments = createMemo(() =>
-    props.item.body === null ? [] : diffInline(props.body, props.item.body),
-  );
-  const changes = createMemo(() => changeCount(segments()));
-  const parts = createMemo(() => compactDiff(segments()));
   const p = () => props.item.proposal;
-
   return (
-    <section
-      class="note-proposal"
-      aria-label={`Proposal from ${props.item.pairingLabel}`}
-      data-testid="note-proposal"
-    >
-      <header class="note-proposal__head">
-        <span class="w-1.5 h-1.5 bg-accent shrink-0" aria-hidden="true" />
-        <span class="text-accent-ink">PROPOSAL</span>
-        <span class="truncate">{props.item.pairingLabel}</span>
-        <Show when={p().model}>
-          <span class="text-fg-tertiary truncate">{p().model}</span>
-        </Show>
-        <span aria-hidden="true">·</span>
-        <span>
-          {changes() === 0 ? "no changes" : changes() === 1 ? "1 change" : `${changes()} changes`}
-        </span>
-        <span class="ml-auto text-fg-tertiary">{relativeTime(p().created_at)}</span>
-      </header>
-
-      <Show
-        when={props.item.body !== null}
-        fallback={
-          <p class="note-proposal__body text-fg-tertiary">
-            This proposal can't be read here. Open it in review.
-          </p>
-        }
-      >
-        <Show when={p().summary}>
-          <p class="note-proposal__summary">{p().summary}</p>
-        </Show>
-        <Show when={props.stale}>
-          <p class="note-proposal__summary text-warning">
-            Written against an earlier version of this note, so your later edits show as removals
-            here. Open it in review to merge.
-          </p>
-        </Show>
-        <Show when={changes() > 0}>
-          <div class="note-proposal__body" data-testid="note-proposal-diff">
-            <For each={parts()}>
-              {(part) =>
-                part.kind === "gap" ? (
-                  <span class="text-fg-tertiary">
-                    <span aria-hidden="true">{" … "}</span>
-                    <span class="sr-only">(unchanged text left out)</span>
-                  </span>
-                ) : part.kind === "added" ? (
-                  <ins class="note-proposal__added">{part.text}</ins>
-                ) : part.kind === "removed" ? (
-                  <del class="note-proposal__removed">{part.text}</del>
-                ) : (
-                  <span>{part.text}</span>
-                )
-              }
-            </For>
-          </div>
-        </Show>
-      </Show>
-
-      <Show when={props.error}>
-        <p class="m-0 px-5 pb-2 font-sans text-caption text-warning" role="alert">
-          {props.error}
-        </p>
-      </Show>
-
-      <footer class="note-proposal__foot">
-        <button
-          type="button"
-          class="note-proposal__accept focus-ring"
-          disabled={props.busy || !props.canAccept || props.item.body === null}
-          title={props.canAccept ? undefined : "Wait for your changes to save"}
-          onClick={props.onAccept}
-        >
-          <span class="i-iconoir-check icon-sm" aria-hidden="true" />
-          Accept
-        </button>
-        <button
-          type="button"
-          class="note-proposal__discard focus-ring"
-          disabled={props.busy}
-          onClick={props.onDiscard}
-        >
-          Discard
-        </button>
+    <ProposalPanelView
+      agent={props.item.pairingLabel}
+      model={p().model}
+      when={relativeTime(p().created_at)}
+      summary={p().summary}
+      before={props.body}
+      after={props.item.body}
+      stale={props.stale}
+      canAccept={props.canAccept}
+      busy={props.busy}
+      error={props.error}
+      onAccept={props.onAccept}
+      onDiscard={props.onDiscard}
+      footerEnd={
         <A href="/reviewing" class="note-proposal__open focus-ring">
           Open in review
         </A>
-      </footer>
-    </section>
+      }
+    />
   );
 }

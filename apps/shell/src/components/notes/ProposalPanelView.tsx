@@ -1,0 +1,126 @@
+import { createMemo, For, type JSX, Show } from "solid-js";
+import { changeCount, compactDiff } from "@/lib/diff/compact";
+import { diffInline } from "@/lib/diff/inline";
+
+/**
+ * An agent's proposal for the open note, as it looks above the text: who
+ * wrote it, the change as an inline diff (struck out, underlined in), and
+ * Accept and Discard. No data source: `NoteProposals` feeds it decrypted
+ * proposals, and the landing page's demo feeds it a sample one.
+ */
+export function ProposalPanelView(props: {
+  /** The agent's label, e.g. its pairing name. */
+  readonly agent: string;
+  readonly model?: string | null;
+  /** When it was proposed, already in words ("2 min ago"). */
+  readonly when: string;
+  readonly summary?: string | null;
+  /** The note's body as it stands. */
+  readonly before: string;
+  /** The proposed body; null when it cannot be read here. */
+  readonly after: string | null;
+  /** Written against an older version of the note than the one shown. */
+  readonly stale?: boolean;
+  readonly canAccept: boolean;
+  readonly busy?: boolean;
+  readonly error?: string | null;
+  readonly onAccept: () => void;
+  readonly onDiscard: () => void;
+  /** After the buttons, e.g. a link to the review queue. */
+  readonly footerEnd?: JSX.Element;
+}) {
+  const segments = createMemo(() =>
+    props.after === null ? [] : diffInline(props.before, props.after),
+  );
+  const changes = createMemo(() => changeCount(segments()));
+  const parts = createMemo(() => compactDiff(segments()));
+
+  return (
+    <section
+      class="note-proposal"
+      aria-label={`Proposal from ${props.agent}`}
+      data-testid="note-proposal"
+    >
+      <header class="note-proposal__head">
+        <span class="w-1.5 h-1.5 bg-accent shrink-0" aria-hidden="true" />
+        <span class="text-accent-ink">PROPOSAL</span>
+        <span class="truncate">{props.agent}</span>
+        <Show when={props.model}>
+          <span class="text-fg-tertiary truncate">{props.model}</span>
+        </Show>
+        <span aria-hidden="true">·</span>
+        <span>
+          {changes() === 0 ? "no changes" : changes() === 1 ? "1 change" : `${changes()} changes`}
+        </span>
+        <span class="ml-auto text-fg-tertiary">{props.when}</span>
+      </header>
+
+      <Show
+        when={props.after !== null}
+        fallback={
+          <p class="note-proposal__body text-fg-tertiary">
+            This proposal can't be read here. Open it in review.
+          </p>
+        }
+      >
+        <Show when={props.summary}>
+          <p class="note-proposal__summary">{props.summary}</p>
+        </Show>
+        <Show when={props.stale}>
+          <p class="note-proposal__summary text-warning">
+            Written against an earlier version of this note, so your later edits show as removals
+            here. Open it in review to merge.
+          </p>
+        </Show>
+        <Show when={changes() > 0}>
+          <div class="note-proposal__body" data-testid="note-proposal-diff">
+            <For each={parts()}>
+              {(part) =>
+                part.kind === "gap" ? (
+                  <span class="text-fg-tertiary">
+                    <span aria-hidden="true">{" … "}</span>
+                    <span class="sr-only">(unchanged text left out)</span>
+                  </span>
+                ) : part.kind === "added" ? (
+                  <ins class="note-proposal__added">{part.text}</ins>
+                ) : part.kind === "removed" ? (
+                  <del class="note-proposal__removed">{part.text}</del>
+                ) : (
+                  <span>{part.text}</span>
+                )
+              }
+            </For>
+          </div>
+        </Show>
+      </Show>
+
+      <Show when={props.error}>
+        <p class="m-0 px-5 pb-2 font-sans text-caption text-warning" role="alert">
+          {props.error}
+        </p>
+      </Show>
+
+      <footer class="note-proposal__foot">
+        <button
+          type="button"
+          class="note-proposal__accept focus-ring"
+          disabled={props.busy || !props.canAccept || props.after === null}
+          title={props.canAccept ? undefined : "Wait for your changes to save"}
+          onClick={() => props.onAccept()}
+        >
+          <span class="i-iconoir-check icon-sm" aria-hidden="true" />
+          Accept
+        </button>
+        <button
+          type="button"
+          class="note-proposal__discard focus-ring"
+          disabled={props.busy}
+          onClick={() => props.onDiscard()}
+        >
+          Discard
+        </button>
+        {props.footerEnd}
+      </footer>
+    </section>
+  );
+}
