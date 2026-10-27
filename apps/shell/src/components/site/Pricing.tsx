@@ -22,6 +22,12 @@ const ROWS: ReadonlyArray<Row> = [
     paid: formatBytes(PLANS.paid.storageBytes),
   },
   { label: "Connected agents (bridges)", free: String(PLANS.free.bridges), paid: "No limit" },
+  {
+    label: "An agent's write to a trusted folder",
+    free: "Comes to you for review",
+    paid: "Lands straight away",
+  },
+  { label: "Earlier versions of a note", free: "30 days", paid: "All of them" },
   { label: "Import and export", free: "Yes", paid: "Yes" },
 ];
 
@@ -46,7 +52,7 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
   {
     q: "Do I need to pay to use agents?",
     a: () =>
-      "No. The free plan connects one agent through the bridge. Paid time lifts the limit for people who use several.",
+      "No. On the free plan an agent reads what you share and proposes changes for you to review, through one connected bridge. Paid time lets folders you trust take an agent's writes straight away, and connects every agent you use.",
   },
   {
     q: "Can I run it myself instead?",
@@ -68,8 +74,8 @@ export function Pricing() {
     <>
       <Section
         eyebrow="Pricing"
-        title="Free to use. Pay for room, never for privacy."
-        lead="Both plans are the same app with the same encryption. Paid time buys more storage and more connected agents."
+        title="Free to use. Pay for room and for trusted agents, never for privacy."
+        lead="Both plans are the same app with the same encryption. Paid time buys more storage, more connected agents, and trusted folders that agents write to directly."
       >
         <div class="overflow-x-auto">
           <table class="w-full border-collapse font-sans text-ui">

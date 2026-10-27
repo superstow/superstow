@@ -80,6 +80,10 @@ describe("public pages", () => {
     for (const d of DURATIONS) expect(screen.getByText(`$${d.dollars}`)).toBeInTheDocument();
     expect(screen.getByText("100 MB")).toBeInTheDocument();
     expect(screen.getByText(/no auto-renew/)).toBeInTheDocument();
+    // Trusted writes are what paid time adds for agents; free still reviews.
+    const trusted = screen.getByRole("rowheader", { name: /trusted folder/ }).closest("tr");
+    expect(trusted).toHaveTextContent(/Comes to you for review/);
+    expect(trusted).toHaveTextContent(/Lands straight away/);
   });
 
   it("security, privacy and terms render their headings", () => {

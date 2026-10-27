@@ -77,7 +77,10 @@ export function Landing() {
         </LinkButton>
       </Section>
 
-      <Section eyebrow="Pricing" title="Free to use. Pay for room, never for privacy.">
+      <Section
+        eyebrow="Pricing"
+        title="Free to use. Pay for room and for trusted agents, never for privacy."
+      >
         <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
           <For each={[PLANS.free, PLANS.paid]}>
             {(plan) => (

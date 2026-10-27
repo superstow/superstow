@@ -34,7 +34,8 @@ export const PLANS: Readonly<Record<PlanId, Plan>> = {
     name: "Paid",
     storageBytes: 5 * GB,
     bridges: null,
-    blurb: "The same app, with fifty times the room and every agent you use.",
+    blurb:
+      "The same app, with fifty times the room, every agent you use, and trusted folders agents write to directly.",
   },
 };
 

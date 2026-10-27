@@ -45,7 +45,7 @@ export const LANDING_STEPS: ReadonlyArray<LandingStep> = [
     num: "04",
     short: "Trusted",
     label: "Trusted, where you say so",
-    copy: "For a scratch folder you do not need to review, mark it trusted. Agents write straight in, and every note they write says which agent and model wrote it.",
+    copy: "For a scratch folder you do not need to review, mark it trusted. On a paid plan, agents write straight in, and every note they write says which agent and model wrote it. On the free plan, their writes come to you for review.",
   },
 ];
 
