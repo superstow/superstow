@@ -3,7 +3,7 @@ import unocss from "unocss/vite";
 import topLevelAwait from "vite-plugin-top-level-await";
 import wasm from "vite-plugin-wasm";
 import { stampServiceWorker } from "./build/service-worker";
-import { missingSiteSettings } from "./build/site-settings";
+import { missingSiteSettings, productionEnv } from "./build/site-settings";
 
 const includeDesignRoute = process.env.VITE_INCLUDE_DESIGN_ROUTE !== "false";
 
@@ -37,7 +37,7 @@ const app = defineConfig({
 // The public site must say who runs it and where the data lives; refuse to
 // build it without that, rather than ship pages that leave it out.
 app.hooks.hook("app:build:start", () => {
-  const missing = missingSiteSettings(process.env);
+  const missing = missingSiteSettings(productionEnv(process.cwd(), process.env));
   if (missing.length > 0) {
     throw new Error(`REMSTOW_PUBLIC_SITE build is missing: ${missing.join(", ")}`);
   }
