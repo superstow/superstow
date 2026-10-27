@@ -32,7 +32,7 @@ describe("plans", () => {
     expect(formatBytes(PLANS.free.storageBytes)).toBe("100 MB");
     expect(formatBytes(PLANS.paid.storageBytes)).toBe("5 GB");
     expect(cheapestDuration().months).toBe(12);
-    expect(perMonth({ months: 12, euros: 40 })).toBe("€3.33 a month");
+    expect(perMonth({ months: 12, dollars: 40 })).toBe("$3.33 a month");
   });
 });
 

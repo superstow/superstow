@@ -38,27 +38,28 @@ export const PLANS: Readonly<Record<PlanId, Plan>> = {
   },
 };
 
-/** Prepaid time: what each duration costs, in whole euros. No auto-renew. */
+/** Prepaid time: what each duration costs, in whole US dollars, before any
+ *  tax the payment provider adds at checkout. No auto-renew. */
 export type Duration = {
   readonly months: 1 | 3 | 6 | 12;
-  readonly euros: number;
+  readonly dollars: number;
 };
 
 export const DURATIONS: ReadonlyArray<Duration> = [
-  { months: 1, euros: 5 },
-  { months: 3, euros: 12 },
-  { months: 6, euros: 22 },
-  { months: 12, euros: 40 },
+  { months: 1, dollars: 5 },
+  { months: 3, dollars: 12 },
+  { months: 6, dollars: 22 },
+  { months: 12, dollars: 40 },
 ];
 
 /** The duration with the lowest price per month. */
 export function cheapestDuration(): Duration {
-  return DURATIONS.reduce((a, b) => (b.euros / b.months < a.euros / a.months ? b : a));
+  return DURATIONS.reduce((a, b) => (b.dollars / b.months < a.dollars / a.months ? b : a));
 }
 
-/** "€3.33 a month", for comparing durations. */
+/** "$3.33 a month", for comparing durations. */
 export function perMonth(d: Duration): string {
-  return `€${(d.euros / d.months).toFixed(2)} a month`;
+  return `$${(d.dollars / d.months).toFixed(2)} a month`;
 }
 
 export function durationLabel(months: number): string {

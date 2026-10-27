@@ -41,7 +41,7 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
   {
     q: "Who handles the payment?",
     a: () =>
-      "Polar, our merchant of record. They take the payment, send the receipt and handle VAT. They ask for an email for the receipt; we do not keep it, and never see your card.",
+      "Polar, our merchant of record. They take the payment, send the receipt and handle sales tax and VAT. They ask for an email for the receipt; we do not keep it, and never see your card.",
   },
   {
     q: "Do I need to pay to use agents?",
@@ -78,7 +78,7 @@ export function Pricing() {
                 <th scope="col" class="py-3 pr-4 font-normal text-fg-tertiary" />
                 <th scope="col" class="py-3 px-4 font-normal">
                   <span class="text-h3 text-fg">{PLANS.free.name}</span>
-                  <span class="block text-caption text-fg-tertiary">€0</span>
+                  <span class="block text-caption text-fg-tertiary">$0</span>
                 </th>
                 <th scope="col" class="py-3 pl-4 font-normal">
                   <span class="text-h3 text-fg">{PLANS.paid.name}</span>
@@ -108,14 +108,14 @@ export function Pricing() {
       <Section
         eyebrow="Paid time"
         title="Prepaid. No subscription, no auto-renew."
-        lead="Prices in euros, including VAT where it applies."
+        lead="Prices in US dollars, plus tax where it applies, added at checkout."
       >
         <ul class="list-none p-0 m-0 grid grid-cols-2 md:grid-cols-4 gap-4">
           <For each={DURATIONS}>
             {(d) => (
               <li class="border border-hairline-2 rounded-lg p-5 flex flex-col gap-1">
                 <span class="font-sans text-ui text-fg-secondary">{durationLabel(d.months)}</span>
-                <span class="font-serif text-h1 text-fg">€{d.euros}</span>
+                <span class="font-serif text-h1 text-fg">${d.dollars}</span>
                 <span class="font-sans text-caption text-fg-tertiary">{perMonth(d)}</span>
               </li>
             )}

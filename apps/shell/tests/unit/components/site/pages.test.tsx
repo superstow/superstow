@@ -77,7 +77,7 @@ describe("public pages", () => {
 
   it("pricing lists every duration from the shared table", () => {
     renderPage(Pricing);
-    for (const d of DURATIONS) expect(screen.getByText(`€${d.euros}`)).toBeInTheDocument();
+    for (const d of DURATIONS) expect(screen.getByText(`$${d.dollars}`)).toBeInTheDocument();
     expect(screen.getByText("100 MB")).toBeInTheDocument();
     expect(screen.getByText(/no auto-renew/)).toBeInTheDocument();
   });

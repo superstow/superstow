@@ -2,9 +2,9 @@
   "free": { "storage_bytes": 104857600, "bridges": 1 },
   "paid": { "storage_bytes": 5368709120, "bridges": null },
   "durations": [
-    { "months": 1, "euros": 5 },
-    { "months": 3, "euros": 12 },
-    { "months": 6, "euros": 22 },
-    { "months": 12, "euros": 40 }
+    { "months": 1, "dollars": 5 },
+    { "months": 3, "dollars": 12 },
+    { "months": 6, "dollars": 22 },
+    { "months": 12, "dollars": 40 }
   ]
 }

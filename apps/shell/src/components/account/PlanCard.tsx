@@ -139,7 +139,8 @@ function AddTimeDialog(props: {
       <ModalBody>
         <fieldset class="border-0 p-0 m-0 grid grid-cols-2 gap-3">
           <legend class="font-sans text-caption text-fg-secondary mb-3">
-            Prepaid, in euros. Time adds to what you have and never renews by itself.
+            Prepaid, in US dollars, plus tax where it applies. Time adds to what you have and never
+            renews by itself.
           </legend>
           <For each={DURATIONS}>
             {(d) => (
@@ -155,7 +156,7 @@ function AddTimeDialog(props: {
                   onChange={() => setMonths(d.months)}
                 />
                 <span class="font-sans text-ui text-fg">{durationLabel(d.months)}</span>
-                <span class="font-sans text-body text-fg">€{d.euros}</span>
+                <span class="font-sans text-body text-fg">${d.dollars}</span>
                 <span class="font-sans text-caption text-fg-tertiary">{perMonth(d)}</span>
               </label>
             )}
