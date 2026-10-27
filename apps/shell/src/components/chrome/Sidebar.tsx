@@ -13,11 +13,10 @@ import {
 import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
 import { SidebarEmptyState } from "@/components/chrome/SidebarEmptyState";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
-import { AccessMark } from "@/components/primitives/AccessMark";
+import { AccessIcon, iconKind } from "@/components/primitives/AccessIcon";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { FolderGroup } from "@/components/primitives/FolderGroup";
 import { NoteRow } from "@/components/primitives/NoteRow";
-import { RowBadges } from "@/components/primitives/RowBadges";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
 import type { Access, NoteMetadata, RuleKind } from "@/lib/api/types";
 import { useStorageReadout } from "@/lib/billing/use-storage-readout";
@@ -800,8 +799,8 @@ export function Sidebar(props: Props) {
     const items: ContextMenuItem[] = ACCESS_LEVELS.map((level) => ({
       label: level.label,
       description: level.description,
-      // The mark beside each level is how the marks get learned.
-      trailing: <AccessMark level={level.access} />,
+      // The icon beside each level is how the fills get learned.
+      trailing: <AccessIcon kind={iconKind(kind)} level={level.access} class="icon-sm" />,
       checked: state.own && state.level === level.access,
       onSelect: () => chooseAccess(key, kind, level.access, noteCount),
     }));
@@ -845,7 +844,9 @@ export function Sidebar(props: Props) {
     const level = state.level;
     return {
       label: `Agent access: ${levelInfo(level).label.toLowerCase()}`,
-      leading: <AccessMark level={level} inherited={!state.own} />,
+      leading: (
+        <AccessIcon kind={iconKind(kind)} level={level} inherited={!state.own} class="icon-sm" />
+      ),
       onSelect: () => setAccessMenu({ ...anchor, key, kind, noteCount }),
     };
   }
@@ -1587,9 +1588,14 @@ function NoteListItem(props: NoteListItemProps) {
           draggable
           aria-haspopup="menu"
         >
-          <span class="i-iconoir-page icon-md tree-row__icon" aria-hidden="true" />
+          <AccessIcon
+            kind="note"
+            level={props.mark?.level}
+            inherited={props.mark?.inherited}
+            label={props.mark?.label}
+            class="icon-md tree-row__icon"
+          />
           <span class="flex-1 leading-none">{label()}</span>
-          <RowBadges mark={props.mark} />
         </NoteRow>
       }
     >

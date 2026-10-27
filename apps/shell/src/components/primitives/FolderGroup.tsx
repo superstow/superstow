@@ -1,7 +1,7 @@
 import { type JSX, Show } from "solid-js";
 import type { AccessMarkSpec } from "@/lib/folders/access-levels";
 import { attachLongPress } from "@/lib/ui/long-press";
-import { RowBadges } from "./RowBadges";
+import { AccessIcon } from "./AccessIcon";
 import { TreeIndent } from "./TreeIndent";
 
 type FolderGroupProps = {
@@ -23,16 +23,16 @@ type FolderGroupProps = {
   onDrop?: (e: DragEvent) => void;
   dropActive?: boolean;
   /**
-   * The agent-access mark shown after the folder name. It has to be something
-   * the user can see rather than remember, because a folder that agents can
-   * read looks otherwise identical to one they cannot.
+   * The agent access the folder icon carries. It has to be something the user
+   * can see rather than remember, because a folder that agents can read looks
+   * otherwise identical to one they cannot.
    */
   mark?: AccessMarkSpec | null;
 };
 
 /**
  * A folder row in the explorer tree: the indent + a disclosure chevron + a
- * folder icon + the folder name, its access pips at the far end. An inset
+ * folder icon that carries its agent access + the folder name. An inset
  * rounded row; clicking it toggles open/closed, and its children render
  * indented beneath it when open.
  */
@@ -63,9 +63,13 @@ export function FolderGroup(props: FolderGroupProps) {
             }`}
             aria-hidden="true"
           />
-          <span class="i-iconoir-folder icon-md" aria-hidden="true" />
+          <AccessIcon
+            kind="folder"
+            level={props.mark?.level}
+            inherited={props.mark?.inherited}
+            label={props.mark?.label}
+          />
           <span class="flex-1 text-[12.5px] leading-none">{props.name}</span>
-          <RowBadges mark={props.mark} />
         </button>
         <Show when={props.onAdd}>
           <button

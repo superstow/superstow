@@ -1,5 +1,5 @@
 import { createMemo, onMount, Show } from "solid-js";
-import { AccessMark } from "@/components/primitives/AccessMark";
+import { AccessIcon } from "@/components/primitives/AccessIcon";
 import { accessMarkFor, levelInfo } from "@/lib/folders/access-levels";
 import {
   createFolderSettingsStore,
@@ -9,7 +9,7 @@ import { accessStateOf, parentLevelOf, rulesFrom } from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 
 /**
- * The note's agent access, in the meta line under its title: the access mark
+ * The note's agent access, in the meta line under its title: the access icon
  * and a few words ("Shared · from projects"). Draws nothing for a private
  * note, matching the explorer: private is the default and only an exception
  * is marked.
@@ -43,7 +43,12 @@ export function NoteAccessLine(props: { path: string | null }) {
           title={levelInfo(m().spec.level).description}
           data-testid="note-access"
         >
-          <AccessMark level={m().spec.level} inherited={m().spec.inherited} />
+          <AccessIcon
+            kind="note"
+            level={m().spec.level}
+            inherited={m().spec.inherited}
+            class="icon-sm"
+          />
           {m().words}
         </span>
       )}

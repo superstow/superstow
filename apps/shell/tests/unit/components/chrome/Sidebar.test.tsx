@@ -819,7 +819,7 @@ describe("Sidebar per-note access", () => {
       name: /^Shared, inherited, from decisions$/,
     });
     expect(inherited).toHaveAttribute("data-inherited");
-    expect(inherited.className).toContain("text-fg-tertiary");
+    expect(inherited.getAttribute("class")).toContain("text-fg-tertiary");
   });
 
   it("trusts a single note", async () => {

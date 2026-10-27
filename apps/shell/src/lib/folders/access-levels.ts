@@ -5,7 +5,7 @@ import { type AccessState, mayRead } from "@/lib/folders/sharing";
  * How each agent access level is named and explained, wherever a person picks
  * or reads one: the explorer's Agent access menu, the row marks, the note
  * header and the Settings card. One table, so the words cannot drift between
- * them. The visual mark is `AccessMark`.
+ * them. The visual mark is `AccessIcon`.
  */
 export type AccessLevelInfo = {
   readonly access: Access;

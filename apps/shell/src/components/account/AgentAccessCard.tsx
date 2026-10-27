@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import { ShareFolderDialog } from "@/components/chrome/ShareFolderDialog";
-import { AccessMark } from "@/components/primitives/AccessMark";
+import { AccessIcon, iconKind } from "@/components/primitives/AccessIcon";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Select } from "@/components/primitives/Select";
@@ -123,7 +123,7 @@ export function AgentAccessCard() {
   const row = (rule: AccessRule) => (
     <li class="flex items-center justify-between gap-3 py-2 border-b border-hairline-3 last:border-b-0">
       <span class="flex items-center gap-2.5 font-mono text-ui text-fg-secondary truncate min-w-0">
-        <AccessMark level={rule.access} />
+        <AccessIcon kind={iconKind(rule.kind)} level={rule.access} class="icon-sm" />
         {rule.folderPath}
         <Show when={rule.kind === "file"}>
           <span class="font-sans text-fg-tertiary"> (one note)</span>
@@ -165,7 +165,7 @@ export function AgentAccessCard() {
           {(level) => (
             <li class="flex items-baseline gap-2.5 font-sans text-caption text-fg-tertiary">
               <span class="relative top-[-1px]">
-                <AccessMark level={level.access} />
+                <AccessIcon kind="folder" level={level.access} class="icon-sm" />
               </span>
               <span>
                 <span class="text-fg-secondary">{level.label}:</span> {level.description}
