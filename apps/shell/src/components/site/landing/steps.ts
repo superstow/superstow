@@ -30,7 +30,7 @@ export const LANDING_STEPS: ReadonlyArray<LandingStep> = [
     num: "02",
     short: "Shared",
     label: "Shared on purpose",
-    copy: "Pick a folder and share it. Add Remstow to your agent with one line, check the code it shows matches, and approve. A small bridge on your own computer decrypts what you shared, and nothing else.",
+    copy: "Pick a folder and share it. Connect your agent with one line, confirm the code it shows, and approve. A small bridge on your computer decrypts what you shared, and nothing else.",
     command: true,
   },
   {
@@ -45,7 +45,7 @@ export const LANDING_STEPS: ReadonlyArray<LandingStep> = [
     num: "04",
     short: "Trusted",
     label: "Trusted, where you say so",
-    copy: "For a scratch folder you do not need to review, mark it trusted. On a paid plan, agents write straight in, and every note they write says which agent and model wrote it. On the free plan, their writes come to you for review.",
+    copy: "Some folders don't need you in the loop: an agent's scratch space, benchmark runs, a weekly digest. Mark one trusted and agents write straight in, with every note stamped with the agent and model that wrote it. Trusted takes effect with paid time or self-hosting.",
   },
 ];
 

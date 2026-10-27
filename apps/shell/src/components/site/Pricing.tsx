@@ -9,9 +9,33 @@ import {
   PLANS,
   perMonth,
 } from "@/lib/billing/plans";
+import { levelInfo } from "@/lib/folders/access-levels";
 import { Section } from "./Section";
 
 type Row = { readonly label: string; readonly free: JSX.Element; readonly paid: JSX.Element };
+
+/** The three ways a note is handled, and which plans each works on. Names
+ *  come from the app's own table, so the page says what the app says. */
+const LEVEL_ROWS: ReadonlyArray<Row & { readonly can: string }> = [
+  {
+    label: levelInfo("private").label,
+    can: "Nothing. They can't see the note, or tell that it exists.",
+    free: "Yes",
+    paid: "Yes",
+  },
+  {
+    label: levelInfo("shared").label,
+    can: "Read it and propose changes. Nothing changes until you accept.",
+    free: "Yes",
+    paid: "Yes",
+  },
+  {
+    label: levelInfo("trusted").label,
+    can: "Read it and write to it directly. Every write records the agent and model behind it, and can be undone.",
+    free: "Behaves as Shared",
+    paid: "Yes",
+  },
+];
 
 const ROWS: ReadonlyArray<Row> = [
   { label: "Notes, folders, editor, search", free: "Everything", paid: "Everything" },
@@ -22,11 +46,6 @@ const ROWS: ReadonlyArray<Row> = [
     paid: formatBytes(PLANS.paid.storageBytes),
   },
   { label: "Connected agents (bridges)", free: String(PLANS.free.bridges), paid: "No limit" },
-  {
-    label: "An agent's write to a trusted folder",
-    free: "Comes to you for review",
-    paid: "Lands straight away",
-  },
   { label: "Earlier versions of a note", free: "30 days", paid: "All of them" },
   { label: "Import and export", free: "Yes", paid: "Yes" },
 ];
@@ -109,6 +128,51 @@ export function Pricing() {
             </tbody>
           </table>
         </div>
+      </Section>
+
+      <Section
+        eyebrow="Agent access"
+        title="Every folder is one of three levels. Private is the default."
+        lead="You set the level per folder or per note, and can change it at any time."
+      >
+        <div class="overflow-x-auto">
+          <table class="w-full border-collapse font-sans text-ui">
+            <thead>
+              <tr class="text-left">
+                <th scope="col" class="py-3 pr-4 font-normal text-fg-tertiary">
+                  Level
+                </th>
+                <th scope="col" class="py-3 px-4 font-normal text-fg-tertiary">
+                  What agents can do
+                </th>
+                <th scope="col" class="py-3 px-4 font-normal text-fg-tertiary">
+                  {PLANS.free.name}
+                </th>
+                <th scope="col" class="py-3 pl-4 font-normal text-fg-tertiary">
+                  {PLANS.paid.name}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={LEVEL_ROWS}>
+                {(row) => (
+                  <tr class="border-t border-hairline-2 align-top">
+                    <th scope="row" class="py-3 pr-4 text-left font-normal text-fg">
+                      {row.label}
+                    </th>
+                    <td class="py-3 px-4 text-fg-secondary min-w-[16rem]">{row.can}</td>
+                    <td class="py-3 px-4 text-fg">{row.free}</td>
+                    <td class="py-3 pl-4 text-fg">{row.paid}</td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+        </div>
+        <p class="font-sans text-caption text-fg-tertiary mt-4 mb-0">
+          On Free you can still mark a folder trusted. Agents' writes to it wait for your review, as
+          they do in a shared folder.
+        </p>
       </Section>
 
       <Section

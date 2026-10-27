@@ -80,10 +80,16 @@ describe("public pages", () => {
     for (const d of DURATIONS) expect(screen.getByText(`$${d.dollars}`)).toBeInTheDocument();
     expect(screen.getByText("100 MB")).toBeInTheDocument();
     expect(screen.getByText(/no auto-renew/)).toBeInTheDocument();
-    // Trusted writes are what paid time adds for agents; free still reviews.
-    const trusted = screen.getByRole("rowheader", { name: /trusted folder/ }).closest("tr");
-    expect(trusted).toHaveTextContent(/Comes to you for review/);
-    expect(trusted).toHaveTextContent(/Lands straight away/);
+  });
+
+  it("pricing states the three access levels, and that trusted needs paid time", () => {
+    renderPage(Pricing);
+    for (const name of ["Private", "Shared", "Trusted"]) {
+      expect(screen.getByRole("rowheader", { name })).toBeInTheDocument();
+    }
+    const trusted = screen.getByRole("rowheader", { name: "Trusted" }).closest("tr");
+    expect(trusted).toHaveTextContent(/Behaves as Shared/);
+    expect(trusted).toHaveTextContent(/write to it directly/);
   });
 
   it("security, privacy and terms render their headings", () => {
