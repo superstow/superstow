@@ -4,6 +4,10 @@
  */
 import { api } from "@/lib/api/client";
 import { createHttpTransport } from "./http";
+import { mirrorOpenState } from "./open-flag";
 import type { Transport } from "./types";
 
 export const transport: Transport = createHttpTransport({ api });
+
+// The public pages read the lock state from this flag, not the transport.
+mirrorOpenState(transport);

@@ -5,7 +5,7 @@ import { LinkButton } from "@/components/primitives/Button";
 import { iconButton } from "@/components/primitives/icon-button";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { SITE } from "@/lib/site/config";
-import { transport } from "@/lib/transport";
+import { vaultIsOpen } from "@/lib/transport/open-flag";
 import { SITE_CONTAINER, SITE_HEADER_ROW } from "./layout";
 
 /** The public pages' navigation, in one list for the header and the menu. */
@@ -36,7 +36,8 @@ const FOOTER_LINK = "no-underline py-3 md:py-0 text-fg-tertiary hover:text-fg";
 export function SiteLayout(props: { readonly children: JSX.Element }) {
   const [menuOpen, setMenuOpen] = createSignal(false);
   const location = useLocation();
-  const unlocked = () => transport.isUnlocked();
+  // Not the transport: it would load its crypto on every public page.
+  const unlocked = vaultIsOpen;
 
   const Actions = () => (
     <Show
