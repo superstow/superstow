@@ -6,6 +6,9 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [wasm(), topLevelAwait(), solid()],
+  // Not this folder: its .env.local holds the hosted site's real details, and
+  // the suite must read the same on every machine. Nothing lives here.
+  envDir: resolve(__dirname, "tests/env"),
   resolve: {
     alias: [
       // The component suites run on the in-memory fake transport. The web
