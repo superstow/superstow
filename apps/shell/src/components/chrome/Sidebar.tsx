@@ -10,6 +10,7 @@ import {
   onMount,
   Show,
 } from "solid-js";
+import { accessLevelItems } from "@/components/chrome/access-menu";
 import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
 import { SidebarEmptyState } from "@/components/chrome/SidebarEmptyState";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
@@ -20,12 +21,7 @@ import { NoteRow } from "@/components/primitives/NoteRow";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
 import type { Access, NoteMetadata, RuleKind } from "@/lib/api/types";
 import { useStorageReadout } from "@/lib/billing/use-storage-readout";
-import {
-  ACCESS_LEVELS,
-  type AccessMarkSpec,
-  accessMarkFor,
-  levelInfo,
-} from "@/lib/folders/access-levels";
+import { type AccessMarkSpec, accessMarkFor, levelInfo } from "@/lib/folders/access-levels";
 import {
   createFolderSettingsStore,
   enableFolderSettingsOnClient,
@@ -793,45 +789,6 @@ export function Sidebar(props: Props) {
 
   /** The level choices for one row, current one checked, plus "inherit" when
    *  the row has a rule of its own to clear. */
-  function accessLevelItems(key: string, kind: RuleKind, noteCount: number): ContextMenuItem[] {
-    const rules = accessRules();
-    const state = accessStateOf(key, rules, kind);
-    const items: ContextMenuItem[] = ACCESS_LEVELS.map((level) => ({
-      label: level.label,
-      description: level.description,
-      // The icon beside each level is how the fills get learned.
-      trailing: <AccessIcon kind={iconKind(kind)} level={level.access} class="icon-sm" />,
-      checked: state.own && state.level === level.access,
-      onSelect: () => chooseAccess(key, kind, level.access, noteCount),
-    }));
-    if (state.own) {
-      const parent = parentLevelOf(key, rules, kind);
-      const from = accessStateOf(
-        key,
-        rules.filter((r) => !(r.folderPath === key && r.kind === kind)),
-        kind,
-      ).from;
-      items.push({
-        label: from ? `Inherit from ${displayNameFromPath(from) ?? from}` : "Inherit (private)",
-        description: `Drop this setting and use the parent's: ${levelInfo(parent).label.toLowerCase()}.`,
-        checked: false,
-        onSelect: () => chooseAccess(key, kind, null, noteCount),
-      });
-    } else {
-      // Nothing is checked among the levels, so say what applies now.
-      const now = levelInfo(state.level).label.toLowerCase();
-      items.unshift({
-        label: state.from ? `Inherited: ${now}` : `Default: ${now}`,
-        description: state.from
-          ? `From ${displayNameFromPath(state.from) ?? state.from}. Pick a level to set one here.`
-          : "Nothing above sets a level. Pick one to set it here.",
-        checked: true,
-        disabled: true,
-        onSelect: () => {},
-      });
-    }
-    return items;
-  }
 
   /** The single "Agent access" entry a row's context menu carries. */
   function accessMenuItem(
@@ -1328,7 +1285,9 @@ export function Sidebar(props: Props) {
           <ContextMenu
             x={m().x}
             y={m().y}
-            items={accessLevelItems(m().key, m().kind, m().noteCount)}
+            items={accessLevelItems(m().key, m().kind, accessRules(), (access) =>
+              chooseAccess(m().key, m().kind, access, m().noteCount),
+            )}
             onClose={() => setAccessMenu(null)}
           />
         )}
