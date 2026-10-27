@@ -39,6 +39,15 @@ export const PLANS: Readonly<Record<PlanId, Plan>> = {
   },
 };
 
+/** Running Remstow on your own server: not a plan, since nothing is paid or
+ *  limited, but quoted beside the plans. A server with no payment provider
+ *  set up applies no plan limits at all. */
+export const SELF_HOSTED = {
+  name: "Self-hosted",
+  blurb:
+    "The same app on your own server, free, with every feature and no limits on storage, agents or history.",
+} as const;
+
 /** Prepaid time: what each duration costs, in whole US dollars, before any
  *  tax the payment provider adds at checkout. No auto-renew. */
 export type Duration = {

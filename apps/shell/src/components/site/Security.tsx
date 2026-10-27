@@ -93,10 +93,11 @@ export function Security() {
           </li>
         </ul>
         <p>
-          In a note or folder you mark Trusted, an agent's edit lands without review on a paid plan,
-          recorded and undoable; on the free plan it comes to you for review like any other. That
-          trust is enforced by our server for edits; for a new note placed in a trusted folder it
-          rests on the bridge, because we cannot see your folders. A bridge can never delete.
+          In a note or folder you mark Trusted, an agent's edit lands without review on a paid plan
+          or a self-hosted server, recorded and undoable; on the free plan it comes to you for
+          review like any other. That trust is enforced by our server for edits; for a new note
+          placed in a trusted folder it rests on the bridge, because we cannot see your folders. A
+          bridge can never delete.
         </p>
 
         <h2>What encryption does not protect</h2>

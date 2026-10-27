@@ -13,7 +13,7 @@ import { Privacy } from "@/components/site/Privacy";
 import { Security } from "@/components/site/Security";
 import { SiteLayout } from "@/components/site/SiteLayout";
 import { Terms } from "@/components/site/Terms";
-import { DURATIONS } from "@/lib/billing/plans";
+import { DURATIONS, SELF_HOSTED } from "@/lib/billing/plans";
 
 function renderPage(Page: Component) {
   const history = createMemoryHistory();
@@ -90,6 +90,18 @@ describe("public pages", () => {
     const trusted = screen.getByRole("rowheader", { name: "Trusted" }).closest("tr");
     expect(trusted).toHaveTextContent(/Behaves as Shared/);
     expect(trusted).toHaveTextContent(/write to it directly/);
+  });
+
+  it("pricing quotes self-hosting beside the plans, free and without limits", () => {
+    renderPage(Pricing);
+    expect(screen.getAllByRole("columnheader", { name: /Self-hosted/ })).toHaveLength(2);
+    expect(screen.getByText("Your disk")).toBeInTheDocument();
+    expect(screen.getByText(/Self-hosting is free and has every feature/)).toBeInTheDocument();
+  });
+
+  it("the landing's plans include self-hosting", () => {
+    renderPage(Landing);
+    expect(screen.getByText(SELF_HOSTED.blurb)).toBeInTheDocument();
   });
 
   it("security, privacy and terms render their headings", () => {

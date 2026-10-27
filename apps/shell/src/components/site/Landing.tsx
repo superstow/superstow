@@ -2,7 +2,7 @@ import { A } from "@solidjs/router";
 import { For, Show } from "solid-js";
 import { ConnectAgentGuide } from "@/components/account/ConnectAgentGuide";
 import { LinkButton } from "@/components/primitives/Button";
-import { cheapestDuration, PLANS, perMonth } from "@/lib/billing/plans";
+import { cheapestDuration, PLANS, perMonth, SELF_HOSTED } from "@/lib/billing/plans";
 import { SITE } from "@/lib/site/config";
 import { LandingStory } from "./landing/LandingStory";
 import { PointGrid, Section } from "./Section";
@@ -81,8 +81,8 @@ export function Landing() {
         eyebrow="Pricing"
         title="Free to use. Pay for room and for trusted agents, never for privacy."
       >
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <For each={[PLANS.free, PLANS.paid]}>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <For each={[PLANS.free, PLANS.paid, SELF_HOSTED]}>
             {(plan) => (
               <div class="border border-hairline-2 rounded-lg p-6 flex flex-col gap-3">
                 <span class="font-sans text-h3 text-fg">{plan.name}</span>

@@ -8,46 +8,77 @@ import {
   formatBytes,
   PLANS,
   perMonth,
+  SELF_HOSTED,
 } from "@/lib/billing/plans";
 import { levelInfo } from "@/lib/folders/access-levels";
 import { Section } from "./Section";
 
-type Row = { readonly label: string; readonly free: JSX.Element; readonly paid: JSX.Element };
+type Row = {
+  readonly label: string;
+  readonly free: JSX.Element;
+  readonly paid: JSX.Element;
+  readonly self: JSX.Element;
+};
 
 /** The three ways a note is handled, and which plans each works on. Names
  *  come from the app's own table, so the page says what the app says. */
-const LEVEL_ROWS: ReadonlyArray<Row & { readonly can: string }> = [
+const LEVEL_ROWS: ReadonlyArray<{
+  readonly label: string;
+  readonly can: string;
+  readonly free: string;
+  readonly paid: string;
+  readonly self: string;
+}> = [
   {
     label: levelInfo("private").label,
     can: "Nothing. They can't see the note, or tell that it exists.",
     free: "Yes",
     paid: "Yes",
+    self: "Yes",
   },
   {
     label: levelInfo("shared").label,
     can: "Read it and propose changes. Nothing changes until you accept.",
     free: "Yes",
     paid: "Yes",
+    self: "Yes",
   },
   {
     label: levelInfo("trusted").label,
     can: "Read it and write to it directly. Every write records the agent and model behind it, and can be undone.",
     free: "Behaves as Shared",
     paid: "Yes",
+    self: "Yes",
   },
 ];
 
 const ROWS: ReadonlyArray<Row> = [
-  { label: "Notes, folders, editor, search", free: "Everything", paid: "Everything" },
-  { label: "End-to-end encryption", free: "Yes", paid: "Yes" },
+  {
+    label: "Notes, folders, editor, search",
+    free: "Everything",
+    paid: "Everything",
+    self: "Everything",
+  },
+  { label: "End-to-end encryption", free: "Yes", paid: "Yes", self: "Yes" },
   {
     label: "Storage",
     free: formatBytes(PLANS.free.storageBytes),
     paid: formatBytes(PLANS.paid.storageBytes),
+    self: "Your disk",
   },
-  { label: "Connected agents (bridges)", free: String(PLANS.free.bridges), paid: "No limit" },
-  { label: "Earlier versions of a note", free: "30 days", paid: "All of them" },
-  { label: "Import and export", free: "Yes", paid: "Yes" },
+  {
+    label: "Connected agents (bridges)",
+    free: String(PLANS.free.bridges),
+    paid: "No limit",
+    self: "No limit",
+  },
+  {
+    label: "Earlier versions of a note",
+    free: "30 days",
+    paid: "All of them",
+    self: "All of them",
+  },
+  { label: "Import and export", free: "Yes", paid: "Yes", self: "Yes" },
 ];
 
 /** Answers are functions: one renders a router link, which may only be
@@ -71,14 +102,14 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
   {
     q: "Do I need to pay to use agents?",
     a: () =>
-      "No. On the free plan an agent reads what you share and proposes changes for you to review, through one connected bridge. Paid time lets folders you trust take an agent's writes straight away, and connects every agent you use.",
+      "No. On the free plan an agent reads what you share and proposes changes for you to review, through one connected bridge. Paid time lets folders you trust take an agent's writes straight away, and connects every agent you use. A self-hosted copy does both, free.",
   },
   {
     q: "Can I run it myself instead?",
     a: () => (
       <>
         Yes. Remstow is open source under the AGPL and runs on your own server. A self-hosted copy
-        has no plans and no payments. See the{" "}
+        has every feature and no limits: no plans and no payments. See the{" "}
         <A href="/security" class="text-fg">
           security page
         </A>{" "}
@@ -94,7 +125,7 @@ export function Pricing() {
       <Section
         eyebrow="Pricing"
         title="Free to use. Pay for room and for trusted agents, never for privacy."
-        lead="Both plans are the same app with the same encryption. Paid time buys more storage, more connected agents, and trusted folders that agents write to directly."
+        lead="Self-hosting is free and has every feature, with no limits. On our server, both plans are the same app with the same encryption; paid time buys more room, every agent you use, and trusted folders."
       >
         <div class="overflow-x-auto">
           <table class="w-full border-collapse font-sans text-ui">
@@ -105,11 +136,15 @@ export function Pricing() {
                   <span class="text-h3 text-fg">{PLANS.free.name}</span>
                   <span class="block text-caption text-fg-tertiary">$0</span>
                 </th>
-                <th scope="col" class="py-3 pl-4 font-normal">
+                <th scope="col" class="py-3 px-4 font-normal">
                   <span class="text-h3 text-fg">{PLANS.paid.name}</span>
                   <span class="block text-caption text-fg-tertiary">
                     from {perMonth(cheapestDuration())}
                   </span>
+                </th>
+                <th scope="col" class="py-3 pl-4 font-normal">
+                  <span class="text-h3 text-fg">{SELF_HOSTED.name}</span>
+                  <span class="block text-caption text-fg-tertiary">$0, on your server</span>
                 </th>
               </tr>
             </thead>
@@ -121,7 +156,8 @@ export function Pricing() {
                       {row.label}
                     </th>
                     <td class="py-3 px-4 text-fg">{row.free}</td>
-                    <td class="py-3 pl-4 text-fg">{row.paid}</td>
+                    <td class="py-3 px-4 text-fg">{row.paid}</td>
+                    <td class="py-3 pl-4 text-fg">{row.self}</td>
                   </tr>
                 )}
               </For>
@@ -135,7 +171,21 @@ export function Pricing() {
         title="Every folder is one of three levels. Private is the default."
         lead="You set the level per folder or per note, and can change it at any time."
       >
-        <div class="overflow-x-auto">
+        {/* A phone has no room for five columns: the same rows, stacked. */}
+        <ul class="md:hidden list-none p-0 m-0 font-sans">
+          <For each={LEVEL_ROWS}>
+            {(row) => (
+              <li class="border-t border-hairline-2 py-4">
+                <p class="m-0 text-ui text-fg">{row.label}</p>
+                <p class="m-0 mt-1 text-ui text-fg-secondary">{row.can}</p>
+                <p class="m-0 mt-2 text-caption text-fg-tertiary">
+                  {`${PLANS.free.name}: ${row.free} · ${PLANS.paid.name}: ${row.paid} · ${SELF_HOSTED.name}: ${row.self}`}
+                </p>
+              </li>
+            )}
+          </For>
+        </ul>
+        <div class="hidden md:block">
           <table class="w-full border-collapse font-sans text-ui">
             <thead>
               <tr class="text-left">
@@ -145,11 +195,14 @@ export function Pricing() {
                 <th scope="col" class="py-3 px-4 font-normal text-fg-tertiary">
                   What agents can do
                 </th>
-                <th scope="col" class="py-3 px-4 font-normal text-fg-tertiary">
+                <th scope="col" class="py-3 px-4 font-normal text-fg-tertiary whitespace-nowrap">
                   {PLANS.free.name}
                 </th>
-                <th scope="col" class="py-3 pl-4 font-normal text-fg-tertiary">
+                <th scope="col" class="py-3 px-4 font-normal text-fg-tertiary whitespace-nowrap">
                   {PLANS.paid.name}
+                </th>
+                <th scope="col" class="py-3 pl-4 font-normal text-fg-tertiary whitespace-nowrap">
+                  {SELF_HOSTED.name}
                 </th>
               </tr>
             </thead>
@@ -161,8 +214,9 @@ export function Pricing() {
                       {row.label}
                     </th>
                     <td class="py-3 px-4 text-fg-secondary min-w-[16rem]">{row.can}</td>
-                    <td class="py-3 px-4 text-fg">{row.free}</td>
-                    <td class="py-3 pl-4 text-fg">{row.paid}</td>
+                    <td class="py-3 px-4 text-fg whitespace-nowrap">{row.free}</td>
+                    <td class="py-3 px-4 text-fg whitespace-nowrap">{row.paid}</td>
+                    <td class="py-3 pl-4 text-fg whitespace-nowrap">{row.self}</td>
                   </tr>
                 )}
               </For>
