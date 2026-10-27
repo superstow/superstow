@@ -61,6 +61,18 @@ describe("NoteTabs", () => {
     expect(getOpenTabs()).toEqual(["note-002"]);
   });
 
+  it("closing the focused tab moves focus to the tab that takes its place", async () => {
+    applyOpenTabs(["note-001", "note-002"]);
+    renderAt("/notes/note-001");
+    const closers = await screen.findAllByRole("button", { name: /^Close / });
+    const closer = closers[0] as HTMLElement;
+    closer.focus();
+    fireEvent.click(closer);
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("href")).toBe("/notes/note-002"),
+    );
+  });
+
   it("closing the last tab goes home", async () => {
     const history = renderAt("/notes/note-001");
     const closer = await screen.findByRole("button", { name: /^Close / });

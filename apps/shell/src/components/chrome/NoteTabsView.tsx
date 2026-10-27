@@ -4,12 +4,13 @@ import { createScrollOverflow } from "@/lib/ui/scroll-overflow";
 
 /**
  * The open-note tab strip as it looks: the tabs, the fade and the arrows at
- * an end with more tabs past it, and each tab's close cross. No routing, no
- * store, no keys: `NoteTabs` owns those, and the landing page's demo drives
- * this with sample notes.
+ * an end with more tabs past it, and each tab's close cross. No store and no
+ * keys: `NoteTabs` owns those, and the landing page's demo drives this with
+ * sample notes.
  *
- * With `hrefFor` each tab is a link (the app, where a tab is a page); without
- * it each tab is a button that calls `onSelect`.
+ * With `hrefFor` each tab is a router link (the app, where a tab is a page),
+ * which needs a `<Router>` above it. Without it each tab is a button that
+ * calls `onSelect`, and nothing here touches the router.
  */
 export function NoteTabsView(props: {
   readonly ids: ReadonlyArray<string>;
@@ -79,7 +80,7 @@ export function NoteTabsView(props: {
                     fallback={
                       <button
                         type="button"
-                        class="note-tab__link bg-transparent border-none cursor-pointer focus-ring"
+                        class="note-tab__link cursor-pointer focus-ring"
                         data-tab-id={id}
                         aria-current={active() ? "page" : undefined}
                         title={props.label(id)}

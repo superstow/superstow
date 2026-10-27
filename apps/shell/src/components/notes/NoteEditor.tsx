@@ -16,7 +16,7 @@ import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 import { DocumentSurface } from "./DocumentSurface";
 import { EditorHeader } from "./EditorHeader";
 import { createToolbarBinding } from "./EditorToolbar";
-import { NOTE_META_LINE } from "./note-type";
+import { NOTE_META_LINE } from "./note-typography";
 import { PaperSheet } from "./PaperSheet";
 
 const SAVE_DEBOUNCE_MS = 1500;

@@ -1,6 +1,6 @@
 import { createSignal, onMount, Show } from "solid-js";
 import { NAME_HAS_SEPARATOR } from "@/lib/notes/paths";
-import { NOTE_TITLE_TYPE } from "./note-type";
+import { NOTE_TITLE_TYPE } from "./note-typography";
 
 type Props = {
   /** The note's display name (the path's trailing segment); null = untitled. */
