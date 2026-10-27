@@ -74,6 +74,9 @@ export default defineConfig({
   theme: {
     colors: {
       page: "var(--color-bg)",
+      // The app frame: the one surface behind the top bar and columns. The
+      // public site sits on it too, so a page there matches the app.
+      frame: "var(--frame)",
       surface: "var(--color-surface)",
       "surface-2": "var(--color-surface-2)",
       "surface-raised": "var(--color-surface-raised)",
@@ -188,7 +191,7 @@ export default defineConfig({
     "eyebrow-label": "font-mono text-eyebrow text-fg-tertiary uppercase",
     /** Frosted, sticky top-of-page chrome. */
     "topbar-surface":
-      "sticky top-0 z-topbar backdrop-blur-[var(--blur-topbar)] bg-page/92 border-b border-hairline-2",
+      "sticky top-0 z-topbar backdrop-blur-[var(--blur-topbar)] bg-frame/92 border-b border-hairline-2",
     /** 2px accent hairline pinned to the very top edge of the workspace shell. */
     "accent-thread": "h-[2px] w-full bg-accent shrink-0",
     /**

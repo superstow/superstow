@@ -80,5 +80,10 @@ describe("public pages", () => {
       expect(screen.getAllByRole("link", { name }).length).toBeGreaterThan(0);
     }
     expect(screen.getByRole("link", { name: "Skip to content" })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Footer" })).toBeInTheDocument();
+    expect(screen.getByText("Open source, AGPL")).toBeInTheDocument();
+    // The header leads with the pages and the way in, not an in-page anchor.
+    expect(screen.queryByRole("link", { name: "How it works" })).toBeNull();
+    expect(screen.getAllByRole("link", { name: "Start free" }).length).toBeGreaterThan(0);
   });
 });

@@ -10,7 +10,6 @@ import { SITE_CONTAINER } from "./layout";
 
 /** The public pages' navigation, in one list for the header and the menu. */
 const NAV: ReadonlyArray<{ readonly href: string; readonly label: string }> = [
-  { href: "/#how", label: "How it works" },
   { href: "/pricing", label: "Pricing" },
   { href: "/security", label: "Security" },
 ];
@@ -26,6 +25,8 @@ const FOOTER: ReadonlyArray<{
   { href: "/terms", label: "Terms" },
   ...(SITE.sourceUrl ? [{ href: SITE.sourceUrl, label: "Source", external: true }] : []),
 ];
+
+const FOOTER_LINK = "no-underline py-3 md:py-0 text-fg-tertiary hover:text-fg";
 
 /**
  * The frame every public page shares: a quiet header with the way in, and a
@@ -56,10 +57,10 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
   );
 
   return (
-    <div class="min-h-screen flex flex-col bg-page text-fg">
+    <div class="min-h-screen flex flex-col bg-frame text-fg">
       <a
         href="#main"
-        class="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-modal bg-page px-3 py-2"
+        class="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-modal bg-frame px-3 py-2"
       >
         Skip to content
       </a>
@@ -127,32 +128,26 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
         {props.children}
       </main>
 
-      <footer class="border-t border-hairline-2 mt-24">
+      {/* One mono line: the licence, a hairline, the pages a careful reader
+          looks for. On a phone the licence takes its own line and the links
+          wrap under it, each tall enough to tap. */}
+      <footer class="mt-24">
         <div
-          class={`${SITE_CONTAINER} py-10 flex flex-col md:flex-row gap-6 md:items-center md:justify-between`}
+          class={`${SITE_CONTAINER} pt-8 pb-10 flex flex-wrap items-center gap-x-5 font-mono text-[11px] text-fg-tertiary`}
         >
-          <div class="flex flex-col gap-2">
-            <BrandLockup size="sm" />
-            <span class="font-sans text-caption text-fg-tertiary">
-              Open source under the AGPL. Run it yourself, or let us host it.
-            </span>
-          </div>
-          <nav aria-label="Footer" class="flex flex-wrap gap-x-6 gap-y-2">
+          {/* The rule sits inline on a wide screen and above the line on a phone. */}
+          <span class="md:hidden basis-full h-px mb-6 -mt-8 bg-hairline-2" aria-hidden="true" />
+          <span class="basis-full md:basis-auto pb-1 md:pb-0">Open source, AGPL</span>
+          <span class="hidden md:block flex-1 h-px bg-hairline-2" aria-hidden="true" />
+          <nav aria-label="Footer" class="flex flex-wrap gap-x-5">
             <For each={FOOTER}>
               {(item) =>
                 item.external ? (
-                  <a
-                    href={item.href}
-                    rel="noopener noreferrer"
-                    class="no-underline font-sans text-caption text-fg-secondary hover:text-fg"
-                  >
+                  <a href={item.href} rel="noopener noreferrer" class={FOOTER_LINK}>
                     {item.label}
                   </a>
                 ) : (
-                  <A
-                    href={item.href}
-                    class="no-underline font-sans text-caption text-fg-secondary hover:text-fg"
-                  >
+                  <A href={item.href} class={FOOTER_LINK}>
                     {item.label}
                   </A>
                 )
