@@ -44,9 +44,10 @@ export function ProposalPanelView(props: {
       <header class="note-proposal__head">
         <span class="w-1.5 h-1.5 bg-accent shrink-0" aria-hidden="true" />
         <span class="text-accent-ink">PROPOSAL</span>
-        <span class="truncate">{props.agent}</span>
+        {/* Who proposed it keeps its room; the model gives way first. */}
+        <span class="shrink-0 max-w-[12rem] truncate">{props.agent}</span>
         <Show when={props.model}>
-          <span class="text-fg-tertiary truncate">{props.model}</span>
+          <span class="min-w-0 text-fg-tertiary truncate">{props.model}</span>
         </Show>
         <span aria-hidden="true">·</span>
         <span>
