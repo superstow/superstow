@@ -34,9 +34,9 @@ export function NoteTabsView(props: {
     on([() => props.ids, () => props.activeId], () => {
       // After the tabs render: bring the showing one into view, then measure.
       queueMicrotask(() => {
-        strip()
-          ?.querySelector('[aria-current="page"]')
-          ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        const el = strip();
+        const tab = el?.querySelector('[aria-current="page"]')?.closest(".note-tab");
+        if (el && tab) scrollWithin(el, tab);
         overflow.refresh();
       });
     }),
@@ -124,6 +124,18 @@ export function NoteTabsView(props: {
       </div>
     </Show>
   );
+}
+
+/**
+ * Bring `tab` into view by scrolling the strip alone. `scrollIntoView` would
+ * also scroll every scrolling ancestor, the page included, which on a page
+ * that shows the strip partly off screen pulls the page under the reader.
+ */
+function scrollWithin(strip: Element, tab: Element) {
+  const s = strip.getBoundingClientRect();
+  const t = tab.getBoundingClientRect();
+  if (t.left < s.left) strip.scrollLeft -= s.left - t.left;
+  else if (t.right > s.right) strip.scrollLeft += t.right - s.right;
 }
 
 /** Scrolls the tab strip a page towards one end. Pointer only: the keyboard
