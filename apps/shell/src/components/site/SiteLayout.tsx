@@ -1,5 +1,5 @@
 import { A, useLocation } from "@solidjs/router";
-import { createSignal, For, type JSX, Show } from "solid-js";
+import { createSignal, For, type JSX, onMount, Show } from "solid-js";
 import { BrandLockup } from "@/components/primitives/BrandLockup";
 import { LinkButton } from "@/components/primitives/Button";
 import { iconButton } from "@/components/primitives/icon-button";
@@ -40,6 +40,13 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
   const location = useLocation();
   // Not the transport: it would load its crypto on every public page.
   const unlocked = vaultIsOpen;
+
+  // The pages render in the browser, after it has already looked for the
+  // address's #anchor and found nothing; look again once they are there.
+  onMount(() => {
+    const id = decodeURIComponent(location.hash.slice(1));
+    if (id) requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView());
+  });
 
   const Actions = () => (
     <Show
