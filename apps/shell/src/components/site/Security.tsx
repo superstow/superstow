@@ -101,12 +101,13 @@ export function Security() {
         </p>
 
         <h2 id="web-browser" class="scroll-mt-20">
-          Why Claude in a web browser can't connect
+          Why AI chat in a web browser can't connect
         </h2>
         <p>
           The bridge that unlocks what you share runs on your own computer, started by an agent app
-          that also runs there, such as Claude Desktop or Claude Code. A website can't start
-          programs on your computer, so Claude in a web browser has no way to reach it.
+          that also runs there, such as Claude Desktop, Cursor or Codex. A website can't start
+          programs on your computer, so a chat app in a web browser, such as Claude or ChatGPT on
+          the web, has no way to reach it.
         </p>
         <p>
           Making it work would mean something online unlocking your shared notes for it. Either our

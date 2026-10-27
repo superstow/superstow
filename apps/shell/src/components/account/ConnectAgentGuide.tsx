@@ -41,8 +41,9 @@ export function ConnectAgentGuide(props: Props) {
         data-testid="connect-agent-needs"
       >
         You need Node.js 18 or later (for <code class="font-mono">npx</code>) and an agent app that
-        runs on your computer, such as Claude Desktop, Claude Code, Codex or Cursor. Claude in a web
-        browser can't connect yet: <a href="/security#web-browser">why not</a>.
+        runs on your computer, such as Claude Desktop, Claude Code, Codex or Cursor. AI chat in a
+        web browser, such as Claude or ChatGPT on the web, can't connect yet:{" "}
+        <a href="/security#web-browser">why not</a>.
       </p>
       <Show
         when={props.nothingShared}

@@ -112,9 +112,11 @@ describe("public pages", () => {
     );
   });
 
-  it("security explains why Claude in a web browser can't connect", () => {
+  it("security explains why AI chat in a web browser can't connect", () => {
     renderPage(Security);
-    const heading = screen.getByRole("heading", { name: /web browser can't connect/ });
+    const heading = screen.getByRole("heading", {
+      name: "Why AI chat in a web browser can't connect",
+    });
     expect(heading).toHaveAttribute("id", "web-browser");
     expect(screen.getByText(/keeps our server unable to read your notes/)).toBeInTheDocument();
   });

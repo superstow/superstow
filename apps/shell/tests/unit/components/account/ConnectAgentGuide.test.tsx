@@ -10,11 +10,13 @@ import { ConnectAgentGuide } from "@/components/account/ConnectAgentGuide";
 import { BRIDGE_PUBLISHED } from "@/lib/bridges/setup";
 
 describe("ConnectAgentGuide", () => {
-  it("states what the bridge needs, including that browser Claude can't use it", () => {
+  it("states what the bridge needs, including that chat in a web browser can't use it", () => {
     render(() => <ConnectAgentGuide />);
     const needs = screen.getByTestId("connect-agent-needs");
     expect(needs).toHaveTextContent(/Node\.js 18/);
-    expect(needs).toHaveTextContent(/web browser can't connect yet/);
+    expect(needs).toHaveTextContent(
+      /AI chat in a web browser, such as Claude or ChatGPT on the web, can't connect yet/,
+    );
     expect(within(needs).getByRole("link", { name: "why not" })).toHaveAttribute(
       "href",
       "/security#web-browser",
