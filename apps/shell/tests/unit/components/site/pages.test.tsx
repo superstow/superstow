@@ -7,6 +7,7 @@ import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import type { Component } from "solid-js";
 import { describe, expect, it } from "vitest";
+import { About } from "@/components/site/About";
 import { Landing } from "@/components/site/Landing";
 import { Pricing } from "@/components/site/Pricing";
 import { Privacy } from "@/components/site/Privacy";
@@ -133,10 +134,21 @@ describe("public pages", () => {
     expect(screen.getByRole("heading", { name: "Terms of service" })).toBeInTheDocument();
   });
 
+  it("about says it is one person and their agents, and what that means", () => {
+    renderPage(About);
+    expect(
+      screen.getByRole("heading", { name: "One person, and a few agents." }),
+    ).toBeInTheDocument();
+    // No name is set in the test build, so none is invented.
+    expect(screen.getByText(/built and run by one person\./)).toBeInTheDocument();
+    expect(screen.getByText(/one person's pace/)).toBeInTheDocument();
+    expect(screen.getByText(/export every\s+note as markdown/)).toBeInTheDocument();
+  });
+
   it("the layout carries the navigation and the footer links a careful reader looks for", () => {
     renderPage(() => null);
     // "Source" appears only when the operator sets the repository address.
-    for (const name of ["Pricing", "Security", "Privacy", "Terms"]) {
+    for (const name of ["Pricing", "Security", "About", "Privacy", "Terms"]) {
       expect(screen.getAllByRole("link", { name }).length).toBeGreaterThan(0);
     }
     expect(screen.getByRole("link", { name: "Skip to content" })).toBeInTheDocument();

@@ -14,6 +14,8 @@
  *   the repository's advisory form when the source is set.
  * - `VITE_HOSTING`: every provider that handles the service's traffic or data,
  *   and where, e.g. "Example Hosting GmbH (Germany)".
+ * - `VITE_MAINTAINER_NAME`: the person who builds Remstow, for the about page.
+ * - `VITE_MAINTAINER_URL`: where to find out more about them.
  */
 
 const env = import.meta.env;
@@ -30,4 +32,6 @@ export const SITE = {
   securityUrl:
     opt(env.VITE_SECURITY_URL) ?? (sourceUrl ? `${sourceUrl}/security/advisories/new` : null),
   hosting: opt(env.VITE_HOSTING),
+  maintainer: opt(env.VITE_MAINTAINER_NAME),
+  maintainerUrl: opt(env.VITE_MAINTAINER_URL),
 } as const;

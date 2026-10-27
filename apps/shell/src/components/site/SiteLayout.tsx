@@ -12,6 +12,7 @@ import { SITE_CONTAINER, SITE_HEADER_ROW } from "./layout";
 const NAV: ReadonlyArray<{ readonly href: string; readonly label: string }> = [
   { href: "/pricing", label: "Pricing" },
   { href: "/security", label: "Security" },
+  { href: "/about", label: "About" },
 ];
 
 const FOOTER: ReadonlyArray<{
@@ -21,6 +22,7 @@ const FOOTER: ReadonlyArray<{
 }> = [
   { href: "/pricing", label: "Pricing" },
   { href: "/security", label: "Security" },
+  { href: "/about", label: "About" },
   { href: "/privacy", label: "Privacy" },
   { href: "/terms", label: "Terms" },
   ...(SITE.sourceUrl ? [{ href: SITE.sourceUrl, label: "Source", external: true }] : []),
