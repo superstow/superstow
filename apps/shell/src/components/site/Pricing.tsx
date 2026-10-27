@@ -113,7 +113,7 @@ export function Pricing() {
         <ul class="list-none p-0 m-0 grid grid-cols-2 md:grid-cols-4 gap-4">
           <For each={DURATIONS}>
             {(d) => (
-              <li class="border border-hairline-2 p-5 flex flex-col gap-1">
+              <li class="border border-hairline-2 rounded-lg p-5 flex flex-col gap-1">
                 <span class="font-sans text-ui text-fg-secondary">{durationLabel(d.months)}</span>
                 <span class="font-serif text-h1 text-fg">€{d.euros}</span>
                 <span class="font-sans text-caption text-fg-tertiary">{perMonth(d)}</span>
@@ -136,7 +136,7 @@ export function Pricing() {
           <For each={FAQ}>
             {(item) => (
               <details class="border-t border-hairline-2 py-4 group">
-                <summary class="cursor-pointer font-sans text-body text-fg list-none flex justify-between gap-4">
+                <summary class="cursor-pointer font-sans text-body text-fg list-none flex justify-between gap-4 rounded-sm focus-ring">
                   {item.q}
                   <span
                     class="i-iconoir-nav-arrow-down icon-md text-fg-tertiary transition-transform group-open:rotate-180"

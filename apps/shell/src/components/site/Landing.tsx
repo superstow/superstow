@@ -81,7 +81,7 @@ export function Landing() {
         <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
           <For each={[PLANS.free, PLANS.paid]}>
             {(plan) => (
-              <div class="border border-hairline-2 p-6 flex flex-col gap-3">
+              <div class="border border-hairline-2 rounded-lg p-6 flex flex-col gap-3">
                 <span class="font-sans text-h3 text-fg">{plan.name}</span>
                 <span class="font-sans text-ui text-fg-secondary">{plan.blurb}</span>
               </div>
