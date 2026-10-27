@@ -4,26 +4,8 @@ import { ConnectAgentGuide } from "@/components/account/ConnectAgentGuide";
 import { LinkButton } from "@/components/primitives/Button";
 import { cheapestDuration, PLANS, perMonth } from "@/lib/billing/plans";
 import { SITE } from "@/lib/site/config";
-import { SITE_CONTAINER } from "./layout";
+import { LandingStory } from "./landing/LandingStory";
 import { PointGrid, Section } from "./Section";
-
-const PILLARS = [
-  {
-    icon: "i-iconoir-lock",
-    title: "Private by default",
-    body: "A new note is yours alone. Notes, titles and folder names are encrypted in your browser before they are stored. The server keeps sealed bytes it cannot read.",
-  },
-  {
-    icon: "i-iconoir-eye",
-    title: "Shared on purpose",
-    body: "Choose a folder or a single note and share it with your agents. Everything else stays private, and an agent cannot even tell it exists.",
-  },
-  {
-    icon: "i-iconoir-git-pull-request",
-    title: "Agents propose, you decide",
-    body: "What an agent writes arrives as a change you can read, edit and accept, with which agent wrote it. Somewhere you trust, it lands straight away and stays undoable.",
-  },
-] as const;
 
 const STEPS = [
   {
@@ -63,36 +45,7 @@ export function Landing() {
   const cheapest = cheapestDuration();
   return (
     <>
-      <section class={`${SITE_CONTAINER} pt-20 md:pt-32`}>
-        <p class="eyebrow-label m-0 mb-6">Notes for people who work with AI</p>
-        <h1 class="font-serif text-hero text-fg m-0 max-w-4xl">
-          A vault your agents read from, and ask before they write to.
-        </h1>
-        <p class="font-sans text-body md:text-h3 text-fg-secondary leading-relaxed mt-8 mb-0 max-w-2xl">
-          Remstow is a simple, end-to-end encrypted place for your notes. Share the folders you
-          choose with Claude, Cursor or any agent that speaks MCP. What they write comes to you as a
-          proposal, except where you trust them to just write.
-        </p>
-        <div class="flex flex-wrap gap-3 mt-10">
-          <LinkButton href="/signup" size="lg">
-            Start free
-          </LinkButton>
-          <LinkButton href="#how" size="lg" variant="secondary">
-            See how it works
-          </LinkButton>
-        </div>
-        <p class="font-sans text-caption text-fg-tertiary mt-5 mb-0">
-          No email needed: an account number and a passphrase. Open source.
-        </p>
-      </section>
-
-      <Section
-        id="how"
-        eyebrow="How it works"
-        title="Your knowledge stays yours. Your agents get what you hand them."
-      >
-        <PointGrid items={PILLARS} />
-      </Section>
+      <LandingStory />
 
       <Section
         id="agents"

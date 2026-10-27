@@ -37,8 +37,27 @@ describe("public pages", () => {
     renderPage(Landing);
     const starts = screen.getAllByRole("link", { name: /Start free/ });
     expect(starts.every((a) => a.getAttribute("href") === "/signup")).toBe(true);
-    expect(screen.getByText(/claude mcp add remstow/)).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/ask before they write/);
+    // In step two and in the setup guide further down.
+    expect(screen.getAllByText(/claude mcp add remstow/).length).toBeGreaterThan(0);
+    const h1 = screen.getByRole("heading", { level: 1 });
+    // The rolling agent name is hidden from screen readers; they hear this.
+    expect(h1).toHaveTextContent(/A vault for you\s*and your agents\./);
+  });
+
+  it("the landing walks through the four steps, each with a working demo", async () => {
+    renderPage(Landing);
+    for (const label of [
+      "Private by default",
+      "Shared on purpose",
+      "Agents propose, you decide",
+      "Trusted, where you say so",
+    ]) {
+      expect(screen.getByRole("region", { name: label })).toBeInTheDocument();
+    }
+    // The stage's demo, and one per phone screen; jsdom has no layout, so
+    // every slot counts as near and mounts.
+    expect((await screen.findAllByTestId("app-demo")).length).toBe(5);
+    expect(screen.getByRole("group", { name: "Show a step in the demo" })).toBeInTheDocument();
   });
 
   it("the landing shows each agent's setup, with a way in for an unlisted one", () => {

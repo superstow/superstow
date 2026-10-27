@@ -53,7 +53,132 @@
 .app-frame.app-demo {
   height: 100%;
   min-height: 0;
+  /* Sized by its slot, not the window, so it answers to its own width. */
+  container-type: inline-size;
   border: 1px solid var(--frame-line);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-paper);
+}
+/* In a narrow slot, the top bar does what the app's does on a narrow window
+   (shell.css): the search box shrinks to its icon, leaving the tabs room. */
+@container (max-width: 900px) {
+  .app-demo .topbar-cmdk {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+    border-color: transparent;
+    background: none;
+  }
+  .app-demo .topbar-cmdk__label,
+  .app-demo .topbar-cmdk kbd {
+    display: none;
+  }
+}
+
+/* ── Landing story ────────────────────────────────────────────────────────
+   The hero and the four steps (LandingStory). 3.5rem is the site header's
+   height (h-14 in SiteLayout): the stage and the screens sit just under it.
+
+   Wide screens: the flow is the left column and the stage stays in view on
+   the right. Narrower: no stage; every block in the flow is a screen tall,
+   sticks under the header, and the next one slides up over it. Snapping is
+   proximity, not mandatory, so the page below the story scrolls freely. */
+.landing-story__stage {
+  display: none;
+}
+
+@media (min-width: 1024px) {
+  .landing-story {
+    display: grid;
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.4fr);
+  }
+  .landing-story__flow {
+    padding: 0 clamp(2.5rem, 4vw, 4rem) 4rem;
+  }
+  .story-screen {
+    display: flex;
+    flex-direction: column;
+  }
+  .story-preview {
+    display: none;
+  }
+  .story-hero {
+    min-height: calc(100dvh - 3.5rem);
+    padding: 4rem 0 3rem;
+  }
+  .story-text {
+    min-height: 70vh;
+    padding: 4rem 0;
+  }
+  .landing-story__stage {
+    display: block;
+    position: sticky;
+    top: 3.5rem;
+    align-self: start;
+    height: calc(100dvh - 3.5rem);
+    padding: 1.25rem;
+  }
+}
+
+@media (max-width: 1023px) {
+  html:has(.landing-story) {
+    scroll-snap-type: y proximity;
+    scroll-padding-top: 3.5rem;
+  }
+  .story-screen {
+    position: sticky;
+    top: 3.5rem;
+    display: flex;
+    flex-direction: column;
+    min-height: calc(100svh - 3.5rem);
+    padding: 2.5rem 1.25rem 1.75rem;
+    background: var(--frame);
+    scroll-snap-align: start;
+  }
+  /* Each screen casts a shadow up onto the one it covers. */
+  .story-screen + .story-screen {
+    box-shadow: 0 -28px 56px var(--drawer-shadow);
+  }
+  /* A preview is exactly a screen: the app fills it. */
+  .story-preview {
+    height: calc(100svh - 3.5rem);
+    min-height: 0;
+    padding: 0.625rem;
+  }
+}
+@media (min-width: 640px) and (max-width: 1023px) {
+  .story-screen {
+    padding-left: 2.5rem;
+    padding-right: 2.5rem;
+  }
+  .story-preview {
+    padding: 1rem;
+  }
+}
+
+/* The headline's rolling agent name (HeroDrum). One line tall; the track
+   slides up a word at a time and snaps back without a transition. */
+.hero-drum {
+  display: inline-block;
+  height: 1.1em;
+  overflow: hidden;
+  line-height: 1.1;
+  vertical-align: bottom;
+  color: var(--accent-ink);
+}
+.hero-drum__track {
+  display: block;
+  transition: transform 700ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.hero-drum__track[data-snap] {
+  transition: none;
+}
+/* Each word sits in a taller cell than the window shows: the extra room
+   below takes the word's descenders, which would otherwise reach into the
+   next word's cell and show as a mark under the visible one. */
+.hero-drum__word {
+  display: block;
+  height: 1.1em;
+  margin-bottom: 0.5em;
+  white-space: nowrap;
 }

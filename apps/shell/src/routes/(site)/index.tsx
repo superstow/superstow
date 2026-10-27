@@ -5,7 +5,7 @@ export default function Home() {
   return (
     <>
       <PageMeta
-        title="remstow: notes your agents read from, and ask before they write to"
+        title="Remstow: a vault for you and your agents"
         description="A simple, end-to-end encrypted notes app. Share chosen folders with Claude, Cursor or any MCP agent; what they write waits for your review."
       />
       <Landing />
