@@ -12,6 +12,8 @@ type FolderGroupProps = {
   onToggle?: () => void;
   onAdd?: (e: MouseEvent) => void;
   onContextMenu?: (e: MouseEvent) => void;
+  /** Keys on the row's button, e.g. the menu key opening the row's menu. */
+  onKeyDown?: (e: KeyboardEvent) => void;
   children?: JSX.Element;
   class?: string;
   // Drag-and-drop: the header is draggable and a drop target. `dropActive`
@@ -50,6 +52,7 @@ export function FolderGroup(props: FolderGroupProps) {
           onClick={props.onToggle}
           aria-expanded={props.open ?? false}
           onContextMenu={(e) => props.onContextMenu?.(e)}
+          onKeyDown={(e) => props.onKeyDown?.(e)}
           draggable={props.draggable}
           onDragStart={props.onDragStart}
           onDragOver={props.onDragOver}
