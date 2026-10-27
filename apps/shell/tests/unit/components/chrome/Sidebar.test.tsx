@@ -7,7 +7,7 @@
  */
 
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
@@ -819,7 +819,11 @@ describe("Sidebar per-note access", () => {
       name: /^Shared, inherited, from decisions$/,
     });
     expect(inherited).toHaveAttribute("data-inherited");
-    expect(inherited.getAttribute("class")).toContain("text-fg-tertiary");
+    // Spoken after the name, and the icon before it is dimmed.
+    const row = inherited.closest("button") as HTMLElement;
+    const name = within(row).getByText("mock-layer");
+    expect(name.compareDocumentPosition(inherited) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(row.querySelector("svg")?.getAttribute("class")).toContain("text-fg-tertiary");
   });
 
   it("trusts a single note", async () => {

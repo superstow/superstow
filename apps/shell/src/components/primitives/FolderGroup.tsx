@@ -1,7 +1,7 @@
 import { type JSX, Show } from "solid-js";
 import type { AccessMarkSpec } from "@/lib/folders/access-levels";
 import { attachLongPress } from "@/lib/ui/long-press";
-import { AccessIcon } from "./AccessIcon";
+import { AccessIcon, AccessLabel } from "./AccessIcon";
 import { TreeIndent } from "./TreeIndent";
 
 type FolderGroupProps = {
@@ -67,9 +67,10 @@ export function FolderGroup(props: FolderGroupProps) {
             kind="folder"
             level={props.mark?.level}
             inherited={props.mark?.inherited}
-            label={props.mark?.label}
+            title={props.mark?.label}
           />
           <span class="flex-1 text-[12.5px] leading-none">{props.name}</span>
+          <AccessLabel mark={props.mark} />
         </button>
         <Show when={props.onAdd}>
           <button

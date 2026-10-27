@@ -13,7 +13,7 @@ import {
 import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
 import { SidebarEmptyState } from "@/components/chrome/SidebarEmptyState";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
-import { AccessIcon, iconKind } from "@/components/primitives/AccessIcon";
+import { AccessIcon, AccessLabel, iconKind } from "@/components/primitives/AccessIcon";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { FolderGroup } from "@/components/primitives/FolderGroup";
 import { NoteRow } from "@/components/primitives/NoteRow";
@@ -1592,10 +1592,11 @@ function NoteListItem(props: NoteListItemProps) {
             kind="note"
             level={props.mark?.level}
             inherited={props.mark?.inherited}
-            label={props.mark?.label}
+            title={props.mark?.label}
             class="icon-md tree-row__icon"
           />
           <span class="flex-1 leading-none">{label()}</span>
+          <AccessLabel mark={props.mark} />
         </NoteRow>
       }
     >

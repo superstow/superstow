@@ -451,8 +451,9 @@
   }
 }
 
-/* The open note's icon takes the accent. */
-.tree-row[data-active] .tree-row__icon {
+/* The open note's icon takes the accent, unless its access is inherited:
+   dim is what says so, and the open note is where people check. */
+.tree-row[data-active] .tree-row__icon:not([data-inherited]) {
   color: var(--accent-ink);
 }
 
