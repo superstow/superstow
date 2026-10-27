@@ -1,20 +1,11 @@
-import { A, useLocation, useNavigate } from "@solidjs/router";
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  on,
-  onCleanup,
-  onMount,
-  Show,
-} from "solid-js";
+import { useLocation, useNavigate } from "@solidjs/router";
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
+import { NoteTabsView } from "@/components/chrome/NoteTabsView";
 import { noteDisplayName } from "@/lib/notes/display-name";
 import { closeTab, openTab, pruneTabs, stepTab } from "@/lib/notes/open-tabs";
 import { createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { applyOpenTabs, getOpenTabs } from "@/lib/theme";
-import { createScrollOverflow } from "@/lib/ui/scroll-overflow";
 
 const NOTE_ROUTE = /^\/notes\/([^/?#]+)/;
 
@@ -89,25 +80,6 @@ export function NoteTabs() {
   };
 
   let navEl: HTMLElement | undefined;
-  // The strip scrolls sideways once the tabs outgrow it: a fade and an arrow
-  // at each end with more tabs past it say so.
-  const [strip, setStrip] = createSignal<HTMLElement>();
-  const overflow = createScrollOverflow(strip);
-  // The strip unmounts with the last tab; let go of it, and its listeners.
-  createEffect(() => {
-    if (tabs().length === 0) setStrip(undefined);
-  });
-  createEffect(
-    on([tabs, activeId], () => {
-      // After the tabs render: bring the showing one into view, then measure.
-      queueMicrotask(() => {
-        strip()
-          ?.querySelector('[aria-current="page"]')
-          ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-        overflow.refresh();
-      });
-    }),
-  );
 
   function close(id: string) {
     const { tabs: rest, next } = closeTab(tabs(), id);
@@ -117,7 +89,7 @@ export function NoteTabs() {
     if (id === activeId()) navigate(next ? `/notes/${next}` : WORKSPACE_HOME);
     if (hadFocus && next) {
       queueMicrotask(() =>
-        navEl?.querySelector<HTMLElement>(`a[href="/notes/${CSS.escape(next)}"]`)?.focus(),
+        navEl?.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(next)}"]`)?.focus(),
       );
     }
   }
@@ -144,80 +116,15 @@ export function NoteTabs() {
   });
 
   return (
-    <Show when={tabs().length > 0}>
-      <div class="note-tabs-wrap">
-        <Show when={overflow.edges().start}>
-          <ScrollButton direction={-1} onClick={() => overflow.page(-1)} />
-        </Show>
-        <nav
-          ref={(el) => {
-            navEl = el;
-            setStrip(el);
-          }}
-          aria-label="Open notes"
-          class="note-tabs"
-          data-more-start={overflow.edges().start || undefined}
-          data-more-end={overflow.edges().end || undefined}
-          data-testid="note-tabs"
-        >
-          <For each={tabs()}>
-            {(id) => {
-              const active = () => id === activeId();
-              return (
-                <div class="note-tab group" data-active={active() || undefined}>
-                  <A
-                    href={`/notes/${id}`}
-                    class="note-tab__link focus-ring"
-                    aria-current={active() ? "page" : undefined}
-                    title={label(id)}
-                    onAuxClick={(e) => {
-                      if (e.button !== 1) return;
-                      e.preventDefault();
-                      close(id);
-                    }}
-                  >
-                    <span class="i-iconoir-page icon-sm note-tab__icon" aria-hidden="true" />
-                    <span class="truncate">{label(id)}</span>
-                  </A>
-                  <button
-                    type="button"
-                    class="note-tab__close focus-ring"
-                    aria-label={`Close ${label(id)}`}
-                    title="Close (Alt+W)"
-                    onClick={() => close(id)}
-                  >
-                    <span class="i-iconoir-xmark icon-xs" aria-hidden="true" />
-                  </button>
-                </div>
-              );
-            }}
-          </For>
-        </nav>
-        <Show when={overflow.edges().end}>
-          <ScrollButton direction={1} onClick={() => overflow.page(1)} />
-        </Show>
-      </div>
-    </Show>
-  );
-}
-
-/** Scrolls the tab strip a page towards one end. Pointer only: the keyboard
- *  reaches every tab by Tab, and focus scrolls it into view. */
-function ScrollButton(props: { readonly direction: -1 | 1; readonly onClick: () => void }) {
-  const back = () => props.direction < 0;
-  return (
-    <button
-      type="button"
-      class="note-tabs__more"
-      tabIndex={-1}
-      aria-label={back() ? "Scroll tabs left" : "Scroll tabs right"}
-      title={back() ? "More tabs to the left" : "More tabs to the right"}
-      onClick={() => props.onClick()}
-    >
-      <span
-        aria-hidden="true"
-        class={`${back() ? "i-iconoir-nav-arrow-left" : "i-iconoir-nav-arrow-right"} icon-sm`}
-      />
-    </button>
+    <NoteTabsView
+      ids={tabs()}
+      activeId={activeId()}
+      label={label}
+      onClose={close}
+      hrefFor={(id) => `/notes/${id}`}
+      ref={(el) => {
+        navEl = el;
+      }}
+    />
   );
 }
