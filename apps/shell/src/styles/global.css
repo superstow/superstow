@@ -401,17 +401,18 @@ input.auth-field:focus:not([data-invalid]) {
   transform: translateY(1px);
 }
 
-/* The decorative right half: a dot matrix over a slow-drifting accent glow.
- * The glow layer is oversized so its drift never shows an edge; reduced
- * motion stops the drift (reset.css). */
-.auth-panel {
+/* A panel of dot matrix over a slow-drifting accent glow: the unlock page's
+ * decorative half, and the stage the landing page shows the app on. The
+ * glow layer is oversized so its drift never shows an edge; reduced motion
+ * stops the drift (reset.css). Anything placed inside sits above both. */
+.glow-panel {
   position: relative;
   overflow: hidden;
   border-radius: var(--radius-lg);
   border: 1px solid var(--hairline-2);
   background: var(--color-surface);
 }
-.auth-panel::before {
+.glow-panel::before {
   content: "";
   position: absolute;
   inset: -20%;
@@ -426,9 +427,9 @@ input.auth-field:focus:not([data-invalid]) {
       color-mix(in srgb, var(--accent) 10%, transparent),
       transparent 70%
     );
-  animation: auth-drift 16s ease-in-out infinite alternate;
+  animation: glow-drift 16s ease-in-out infinite alternate;
 }
-.auth-panel::after {
+.glow-panel::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -436,7 +437,11 @@ input.auth-field:focus:not([data-invalid]) {
   background-size: 20px 20px;
   background-position: 10px 10px;
 }
-@keyframes auth-drift {
+.glow-panel > * {
+  position: relative;
+  z-index: 1;
+}
+@keyframes glow-drift {
   from {
     transform: translate(0, 0) scale(1);
   }

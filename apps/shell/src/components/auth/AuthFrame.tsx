@@ -31,7 +31,7 @@ export function AuthFrame(props: { children: JSX.Element }) {
       {/* Right half: a decorative dot matrix over a slow accent glow
           (styles in global.css). Hidden on narrow viewports. */}
       <div class="hidden lg:block w-1/2 shrink-0 p-5" aria-hidden="true">
-        <div class="auth-panel h-full" />
+        <div class="glow-panel h-full" />
       </div>
     </main>
   );
