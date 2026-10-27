@@ -7,6 +7,7 @@ import { WORKSPACE_HOME } from "@/lib/routes";
 import { SITE } from "@/lib/site/config";
 import { vaultIsOpen } from "@/lib/transport/open-flag";
 import { SITE_CONTAINER, SITE_HEADER_ROW } from "./layout";
+import { ThemeToggle } from "./ThemeToggle";
 
 /** The public pages' navigation, in one list for the header and the menu. */
 const NAV: ReadonlyArray<{ readonly href: string; readonly label: string }> = [
@@ -92,22 +93,25 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
               )}
             </For>
           </nav>
-          <div class="hidden md:flex items-center gap-2">
-            <Actions />
+          <div class="flex items-center gap-2">
+            <ThemeToggle />
+            <div class="hidden md:flex items-center gap-2">
+              <Actions />
+            </div>
+            <button
+              type="button"
+              class={`md:hidden ${iconButton({ size: "md", active: menuOpen() ? "true" : "false" })}`}
+              aria-label={menuOpen() ? "Close menu" : "Open menu"}
+              aria-expanded={menuOpen()}
+              aria-controls="site-menu"
+              onClick={() => setMenuOpen(!menuOpen())}
+            >
+              <span
+                class={menuOpen() ? "i-iconoir-xmark icon-lg" : "i-iconoir-menu icon-lg"}
+                aria-hidden="true"
+              />
+            </button>
           </div>
-          <button
-            type="button"
-            class={`md:hidden ${iconButton({ size: "md", active: menuOpen() ? "true" : "false" })}`}
-            aria-label={menuOpen() ? "Close menu" : "Open menu"}
-            aria-expanded={menuOpen()}
-            aria-controls="site-menu"
-            onClick={() => setMenuOpen(!menuOpen())}
-          >
-            <span
-              class={menuOpen() ? "i-iconoir-xmark icon-lg" : "i-iconoir-menu icon-lg"}
-              aria-hidden="true"
-            />
-          </button>
         </div>
         <Show when={menuOpen()}>
           <nav
