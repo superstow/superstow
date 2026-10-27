@@ -6,11 +6,12 @@ import { cheapestDuration, PLANS, perMonth, SELF_HOSTED } from "@/lib/billing/pl
 import { SITE } from "@/lib/site/config";
 import { LandingStory } from "./landing/LandingStory";
 import { PointGrid, Section } from "./Section";
+import { WorksWith } from "./WorksWith";
 
 const STEPS = [
   {
-    title: "1. Paste one line",
-    body: "Add Remstow to Claude Code, Codex, OpenCode, Cursor or any agent that speaks MCP. It starts a small bridge on your computer.",
+    title: "1. Add Remstow to your app",
+    body: "In Claude Desktop, paste a short setup into its settings. In a coding agent, paste one line. Either way, it starts a small bridge on your computer.",
   },
   {
     title: "2. Approve the code",
@@ -50,10 +51,11 @@ export function Landing() {
       <Section
         id="agents"
         eyebrow="Connecting an agent"
-        title="One line, one approval."
-        lead="Agents reach your notes through a bridge that runs on your own computer, started by the agent itself. We never decrypt your notes for anyone, agents included."
+        title="Connect the app you already use."
+        lead="Agents reach your notes through a small bridge that runs on your own computer, started by the agent app itself. We never decrypt your notes for anyone, agents included."
       >
         <PointGrid items={STEPS} />
+        <WorksWith />
         <div class="mt-10 max-w-3xl">
           <ConnectAgentGuide />
         </div>

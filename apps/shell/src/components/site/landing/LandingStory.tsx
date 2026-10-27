@@ -187,17 +187,27 @@ function StepCopy(props: { readonly step: LandingStep; readonly last: boolean })
   );
 }
 
-/** The one line that connects Claude Code, as the setup guide gives it. */
+/** The one line that connects Claude Code, as the setup guide gives it,
+ *  labelled as the developer's route, with the way to every other app. */
 function ConnectLine() {
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const line = clientSetups(origin).find((s) => s.client === "claude-code")?.snippet ?? "";
   return (
-    <p class="mt-6 mb-0 max-w-[36rem] overflow-x-auto whitespace-nowrap rounded-md border border-hairline-2 bg-ink-04 px-3.5 py-3 font-mono text-[12px] text-fg-secondary">
-      <span class="text-accent-ink" aria-hidden="true">
-        ${" "}
-      </span>
-      {line}
-    </p>
+    <div class="mt-6 max-w-[36rem]">
+      <p class="m-0 mb-2 font-sans text-caption text-fg-tertiary">
+        In Claude Code, it's one line. For Claude Desktop and others,{" "}
+        <a href="#agents" class="text-fg-secondary">
+          see the setup
+        </a>
+        .
+      </p>
+      <p class="m-0 overflow-x-auto whitespace-nowrap rounded-md border border-hairline-2 bg-ink-04 px-3.5 py-3 font-mono text-[12px] text-fg-secondary">
+        <span class="text-accent-ink" aria-hidden="true">
+          ${" "}
+        </span>
+        {line}
+      </p>
+    </div>
   );
 }
 

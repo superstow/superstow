@@ -235,7 +235,7 @@ const SCIENTIST: DemoSetup = {
     block: 1,
     after:
       "Incubate at 37 °C for 60 minutes, then read at 450 nm. The v3 kit changed this from 30 minutes.",
-    agent: "OpenCode",
+    agent: "Claude Desktop",
     model: "claude-sonnet-5-5",
     when: "4 min ago",
     summary: "Checked against the kit insert in protocols.",

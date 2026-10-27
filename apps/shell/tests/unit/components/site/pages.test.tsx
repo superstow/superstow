@@ -4,7 +4,7 @@
  */
 
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { fireEvent, render, screen } from "@solidjs/testing-library";
+import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import type { Component } from "solid-js";
 import { describe, expect, it } from "vitest";
 import { Landing } from "@/components/site/Landing";
@@ -97,6 +97,25 @@ describe("public pages", () => {
     expect(screen.getAllByRole("columnheader", { name: /Self-hosted/ })).toHaveLength(2);
     expect(screen.getByText("Your disk")).toBeInTheDocument();
     expect(screen.getByText(/Self-hosting is free and has every feature/)).toBeInTheDocument();
+  });
+
+  it("the landing says what works today, by kind of app, and what doesn't yet", () => {
+    renderPage(Landing);
+    const works = screen.getByTestId("works-with");
+    expect(works).toHaveTextContent(/Chat apps\s*Claude Desktop\./);
+    expect(works).toHaveTextContent(/Claude Code, Codex, OpenCode, and Cursor\./);
+    expect(works).toHaveTextContent(/one-click Claude Desktop extension is in progress/);
+    expect(within(works).getByRole("link", { name: "why not" })).toHaveAttribute(
+      "href",
+      "/security#web-browser",
+    );
+  });
+
+  it("security explains why Claude in a web browser can't connect", () => {
+    renderPage(Security);
+    const heading = screen.getByRole("heading", { name: /web browser can't connect/ });
+    expect(heading).toHaveAttribute("id", "web-browser");
+    expect(screen.getByText(/keeps our server unable to read your notes/)).toBeInTheDocument();
   });
 
   it("the landing's plans include self-hosting", () => {

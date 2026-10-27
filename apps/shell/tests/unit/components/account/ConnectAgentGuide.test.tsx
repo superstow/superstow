@@ -4,7 +4,7 @@
  * which looks broken rather than private.
  */
 
-import { render, screen } from "@solidjs/testing-library";
+import { render, screen, within } from "@solidjs/testing-library";
 import { describe, expect, it } from "vitest";
 import { ConnectAgentGuide } from "@/components/account/ConnectAgentGuide";
 import { BRIDGE_PUBLISHED } from "@/lib/bridges/setup";
@@ -14,7 +14,17 @@ describe("ConnectAgentGuide", () => {
     render(() => <ConnectAgentGuide />);
     const needs = screen.getByTestId("connect-agent-needs");
     expect(needs).toHaveTextContent(/Node\.js 18/);
-    expect(needs).toHaveTextContent(/web browser can't reach the bridge/);
+    expect(needs).toHaveTextContent(/web browser can't connect yet/);
+    expect(within(needs).getByRole("link", { name: "why not" })).toHaveAttribute(
+      "href",
+      "/security#web-browser",
+    );
+  });
+
+  it("starts on Claude Desktop, the app most people already have", () => {
+    render(() => <ConnectAgentGuide />);
+    expect(screen.getByTestId("connect-agent-snippet")).toHaveTextContent(/"mcpServers"/);
+    expect(screen.getByText(/claude_desktop_config\.json/)).toBeInTheDocument();
   });
 
   it("mentions sharing quietly when it is not known whether anything is shared", () => {

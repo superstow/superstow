@@ -30,7 +30,7 @@ export const LANDING_STEPS: ReadonlyArray<LandingStep> = [
     num: "02",
     short: "Shared",
     label: "Shared on purpose",
-    copy: "Pick a folder and share it. Connect your agent with one line, confirm the code it shows, and approve. A small bridge on your computer decrypts what you shared, and nothing else.",
+    copy: "Pick a folder and share it. Connect Claude Desktop or your coding agent, confirm the code it shows, and approve. A small bridge on your computer decrypts what you shared, and nothing else.",
     command: true,
   },
   {

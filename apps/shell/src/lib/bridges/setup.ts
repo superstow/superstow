@@ -31,9 +31,15 @@ export type AgentClient =
   | "claude-desktop"
   | "other";
 
+/** What kind of app it is, so a page can speak to each audience: the chat
+ *  apps most people use, the coding agents developers use, or anything else
+ *  that can start a local MCP server (untested by us). */
+export type ClientGroup = "chat" | "coding" | "other";
+
 export type ClientSetup = {
   readonly client: AgentClient;
   readonly label: string;
+  readonly group: ClientGroup;
   /** Where the snippet goes, in a few words. */
   readonly where: string;
   readonly snippet: string;
@@ -54,22 +60,33 @@ function mcpServersJson(server: string): string {
 export function clientSetups(origin: string): ReadonlyArray<ClientSetup> {
   const server = origin.replace(/\/+$/, "");
   const command = `npx ${args(server).join(" ")}`;
+  // Claude Desktop first: it is the one most people already have.
   return [
+    {
+      client: "claude-desktop",
+      label: "Claude Desktop",
+      group: "chat",
+      where: "Add to claude_desktop_config.json (Settings, Developer, Edit config)",
+      snippet: mcpServersJson(server),
+    },
     {
       client: "claude-code",
       label: "Claude Code",
+      group: "coding",
       where: "Run in a terminal",
       snippet: `claude mcp add remstow -- ${command}`,
     },
     {
       client: "codex",
       label: "Codex",
+      group: "coding",
       where: "Run in a terminal",
       snippet: `codex mcp add remstow -- ${command}`,
     },
     {
       client: "opencode",
       label: "OpenCode",
+      group: "coding",
       where: "Add to ~/.config/opencode/opencode.json",
       snippet: json({
         $schema: "https://opencode.ai/config.json",
@@ -79,18 +96,14 @@ export function clientSetups(origin: string): ReadonlyArray<ClientSetup> {
     {
       client: "cursor",
       label: "Cursor",
+      group: "coding",
       where: "Add to ~/.cursor/mcp.json",
-      snippet: mcpServersJson(server),
-    },
-    {
-      client: "claude-desktop",
-      label: "Claude Desktop",
-      where: "Add to claude_desktop_config.json (Settings, Developer, Edit config)",
       snippet: mcpServersJson(server),
     },
     {
       client: "other",
       label: "Other",
+      group: "other",
       where:
         "Any agent that can start a local MCP server (stdio). Give it this command; most take it as a command plus a list of arguments",
       snippet: command,

@@ -100,6 +100,21 @@ export function Security() {
           bridge can never delete.
         </p>
 
+        <h2 id="web-browser" class="scroll-mt-20">
+          Why Claude in a web browser can't connect
+        </h2>
+        <p>
+          The bridge that unlocks what you share runs on your own computer, started by an agent app
+          that also runs there, such as Claude Desktop or Claude Code. A website can't start
+          programs on your computer, so Claude in a web browser has no way to reach it.
+        </p>
+        <p>
+          Making it work would mean something online unlocking your shared notes for it. Either our
+          server does that, which would mean trusting us with them, or your own computer does, kept
+          on and reachable from the internet. We'd like to support it, but only in a way that keeps
+          our server unable to read your notes, and we haven't built that yet.
+        </p>
+
         <h2>What encryption does not protect</h2>
         <ul>
           <li>

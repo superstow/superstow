@@ -30,7 +30,7 @@ type Props = {
 export function ConnectAgentGuide(props: Props) {
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const setups = createMemo(() => clientSetups(origin));
-  const [client, setClient] = createSignal<AgentClient>("claude-code");
+  const [client, setClient] = createSignal<AgentClient>("claude-desktop");
   const current = createMemo(() => setups().find((s) => s.client === client()) ?? setups()[0]);
   const { copied, copy } = createCopy();
 
@@ -40,9 +40,9 @@ export function ConnectAgentGuide(props: Props) {
         class="font-sans text-caption text-fg-secondary max-w-prose m-0"
         data-testid="connect-agent-needs"
       >
-        You need Node.js 18 or later (for <code class="font-mono">npx</code>) and an agent that runs
-        on your computer, such as Claude Code, Codex, Cursor or Claude Desktop. Claude in a web
-        browser can't reach the bridge.
+        You need Node.js 18 or later (for <code class="font-mono">npx</code>) and an agent app that
+        runs on your computer, such as Claude Desktop, Claude Code, Codex or Cursor. Claude in a web
+        browser can't connect yet: <a href="/security#web-browser">why not</a>.
       </p>
       <Show
         when={props.nothingShared}

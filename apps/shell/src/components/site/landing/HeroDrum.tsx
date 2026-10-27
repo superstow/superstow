@@ -3,10 +3,10 @@ import { prefersReducedMotion } from "./steps";
 
 /** The agents the headline names in turn, ending on the general case. */
 const WORDS: ReadonlyArray<string> = [
+  "Claude.",
   "Claude Code.",
   "Cursor.",
   "Codex.",
-  "OpenCode.",
   "your agents.",
 ];
 const LAST = WORDS.length - 1;

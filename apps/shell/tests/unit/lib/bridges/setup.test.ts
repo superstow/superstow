@@ -38,6 +38,12 @@ describe("every client runs the same bridge command", () => {
     expect(setups.find((s) => s.client === "other")?.snippet).toBe(command.join(" "));
   });
 
+  it("lists Claude Desktop first, and every client in one group", () => {
+    expect(setups[0]?.client).toBe("claude-desktop");
+    expect(setups.find((s) => s.client === "claude-desktop")?.group).toBe("chat");
+    expect(setups.find((s) => s.client === "other")?.group).toBe("other");
+  });
+
   it("each client appears once", () => {
     const ids = setups.map((s) => s.client);
     expect(new Set(ids).size).toBe(ids.length);
