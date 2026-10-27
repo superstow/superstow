@@ -1,5 +1,6 @@
 import { createSignal, onMount, Show } from "solid-js";
 import { NAME_HAS_SEPARATOR } from "@/lib/notes/paths";
+import { NOTE_TITLE_TYPE } from "./note-type";
 
 type Props = {
   /** The note's display name (the path's trailing segment); null = untitled. */
@@ -80,7 +81,7 @@ export function NoteTitleField(props: Props) {
         placeholder="Untitled note"
         aria-label="Note name"
         spellcheck={false}
-        class="w-full max-w-full truncate bg-transparent border-none outline-none font-reading font-medium text-[34px] leading-[1.15] tracking-[-0.01em] text-fg placeholder:text-fg-tertiary rounded-sm px-1 -mx-1 focus-ring"
+        class={`w-full max-w-full truncate bg-transparent border-none outline-none ${NOTE_TITLE_TYPE} placeholder:text-fg-tertiary rounded-sm px-1 -mx-1 focus-ring`}
         data-testid="note-title"
       />
       <Show when={error()}>

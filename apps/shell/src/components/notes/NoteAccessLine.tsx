@@ -1,6 +1,6 @@
-import { createMemo, onMount, Show } from "solid-js";
-import { AccessIcon } from "@/components/primitives/AccessIcon";
-import { accessMarkFor, levelInfo } from "@/lib/folders/access-levels";
+import { createMemo, onMount } from "solid-js";
+import { AccessLineView } from "@/components/notes/AccessLineView";
+import { accessMarkFor } from "@/lib/folders/access-levels";
 import {
   createFolderSettingsStore,
   enableFolderSettingsOnClient,
@@ -27,31 +27,11 @@ export function NoteAccessLine(props: { path: string | null }) {
     const r = rules();
     const path = props.path;
     if (!r || !path) return null;
-    const spec = accessMarkFor(
+    return accessMarkFor(
       accessStateOf(path, r, "file"),
       () => parentLevelOf(path, r, "file"),
       (from) => displayNameFromPath(from) ?? from,
     );
-    if (!spec) return null;
-    return { spec, words: `${levelInfo(spec.level).label} · ${spec.where}` };
   });
-  return (
-    <Show when={mark()}>
-      {(m) => (
-        <span
-          class="inline-flex items-center gap-1.5"
-          title={levelInfo(m().spec.level).description}
-          data-testid="note-access"
-        >
-          <AccessIcon
-            kind="note"
-            level={m().spec.level}
-            inherited={m().spec.inherited}
-            class="icon-sm"
-          />
-          {m().words}
-        </span>
-      )}
-    </Show>
-  );
+  return <AccessLineView mark={mark()} />;
 }

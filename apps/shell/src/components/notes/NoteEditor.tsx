@@ -16,6 +16,7 @@ import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 import { DocumentSurface } from "./DocumentSurface";
 import { EditorHeader } from "./EditorHeader";
 import { createToolbarBinding } from "./EditorToolbar";
+import { NOTE_META_LINE } from "./note-type";
 import { PaperSheet } from "./PaperSheet";
 
 const SAVE_DEBOUNCE_MS = 1500;
@@ -351,9 +352,7 @@ export function NoteEditor(props: Props) {
           </Show>
 
           <Show when={props.meta}>
-            <div class="flex items-center gap-2.5 mb-3 font-mono text-[10.5px] uppercase tracking-[0.08em] text-fg-tertiary">
-              {props.meta}
-            </div>
+            <div class={NOTE_META_LINE}>{props.meta}</div>
           </Show>
 
           <Show when={props.title}>
