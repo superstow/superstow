@@ -62,6 +62,7 @@ import {
   type TreeFolder,
   type TreeLeaf,
   type TreeNode,
+  treeNodeKey,
   UNFILED,
 } from "@/lib/notes/tree";
 import { validatePath } from "@/lib/notes/validate";
@@ -81,12 +82,6 @@ import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
 import { MoveToDialog } from "./MoveToDialog";
 import { ShareFolderDialog } from "./ShareFolderDialog";
-
-// Stable per-row key for the tree. `buildNoteTree` returns fresh node objects on
-// every refetch, so a reference-keyed `<For>` would recreate every row's DOM (a
-// visible flash on create/delete). Keying by the node's stable identity (folder
-// path / note id) lets unchanged rows keep their DOM across rebuilds.
-const nodeKey = (n: TreeNode): string => (n.kind === "folder" ? `d:${n.path}` : `n:${n.note_id}`);
 
 type Props = {
   /** Lock-the-vault handler forwarded from the route. */
@@ -783,9 +778,6 @@ export function Sidebar(props: Props) {
     void writeAccess(key, kind, access);
   }
 
-  /** The level choices for one row, current one checked, plus "inherit" when
-   *  the row has a rule of its own to clear. */
-
   /** The single "Agent access" entry a row's context menu carries. */
   function accessMenuItem(
     key: string,
@@ -1004,7 +996,7 @@ export function Sidebar(props: Props) {
   // *inside* `<Key>` — keeping the `<Key>` element stable across refetches so it
   // can reconcile rows by key instead of the whole list being re-created.
   const renderTree = (nodes: () => ReadonlyArray<TreeNode>) => (
-    <Key each={nodes()} by={nodeKey}>
+    <Key each={nodes()} by={treeNodeKey}>
       {(node) => (
         <ProjectTreeNode
           node={node()}
@@ -1485,7 +1477,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
                 onCancel={props.onCancelNewFolder}
               />
             </Show>
-            <Key each={f().children} by={nodeKey}>
+            <Key each={f().children} by={treeNodeKey}>
               {(child) => <ProjectTreeNode {...props} node={child()} depth={props.depth + 1} />}
             </Key>
           </FolderGroup>

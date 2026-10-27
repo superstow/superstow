@@ -32,6 +32,13 @@ export type TreeLeaf = {
   readonly path: string | null;
 };
 
+// Stable per-row key for the tree. `buildNoteTree` returns fresh node objects on
+// every refetch, so a reference-keyed `<For>` would recreate every row's DOM (a
+// visible flash on create/delete). Keying by the node's stable identity (folder
+// path / note id) lets unchanged rows keep their DOM across rebuilds.
+export const treeNodeKey = (n: TreeNode): string =>
+  n.kind === "folder" ? `d:${n.path}` : `n:${n.note_id}`;
+
 /** Bucket name for notes whose `path` is null or empty. */
 export const UNFILED = "Unfiled";
 
