@@ -115,7 +115,7 @@ fn paid(order: &str, account: &str, product: &str, months: i64) -> Value {
         "data": {
             "id": order, "status": "paid", "product_id": product,
             "metadata": { "account_id": account, "months": months },
-            "total_amount": 1200, "currency": "eur"
+            "total_amount": 1200, "currency": "usd"
         }
     })
 }

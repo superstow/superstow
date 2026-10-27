@@ -141,7 +141,7 @@ pub async fn polar_webhook(
                     account_id: account_id.to_string(),
                     months,
                     amount_cents: order["total_amount"].as_i64().unwrap_or(0),
-                    currency: order["currency"].as_str().unwrap_or("eur").to_string(),
+                    currency: order["currency"].as_str().unwrap_or("usd").to_string(),
                 })
                 .await;
             match applied {

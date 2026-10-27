@@ -88,7 +88,7 @@ pub async fn create_checkout(
         "products": [product],
         "metadata": { "account_id": account_id, "months": months },
         "success_url": format!("{}/billing/return?checkout_id={{CHECKOUT_ID}}", config.public_url),
-        "currency": "eur",
+        "currency": "usd",
         "allow_discount_codes": true,
     });
     let res = client
