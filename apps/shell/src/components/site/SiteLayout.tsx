@@ -6,7 +6,7 @@ import { iconButton } from "@/components/primitives/icon-button";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { SITE } from "@/lib/site/config";
 import { transport } from "@/lib/transport";
-import { SITE_CONTAINER } from "./layout";
+import { SITE_CONTAINER, SITE_HEADER_ROW } from "./layout";
 
 /** The public pages' navigation, in one list for the header and the menu. */
 const NAV: ReadonlyArray<{ readonly href: string; readonly label: string }> = [
@@ -65,7 +65,7 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
         Skip to content
       </a>
       <header class="topbar-surface">
-        <div class={`${SITE_CONTAINER} h-14 flex items-center justify-between gap-6`}>
+        <div class={`${SITE_HEADER_ROW} h-14 flex items-center justify-between gap-6`}>
           <A href="/" class="no-underline text-fg" aria-label="Remstow home">
             <BrandLockup />
           </A>
