@@ -46,3 +46,14 @@
   color: var(--color-text);
   white-space: nowrap;
 }
+
+/* The landing page's working copy of the workspace: the app frame at the size
+   of its slot rather than the window, with a soft edge so it reads as a
+   window on the page. Everything inside is the app's own CSS. */
+.app-frame.app-demo {
+  height: 100%;
+  min-height: 0;
+  border: 1px solid var(--frame-line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-paper);
+}

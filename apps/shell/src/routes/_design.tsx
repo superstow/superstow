@@ -32,6 +32,9 @@ import {
   ToolbarStat,
 } from "@/components/primitives/Toolbar";
 import { Wordmark } from "@/components/primitives/Wordmark";
+import { AppDemo } from "@/components/site/demo/AppDemo";
+import { DEMO_SCENES } from "@/components/site/demo/demo-data";
+import { createDemoVault } from "@/components/site/demo/demo-store";
 import { applyTheme, getThemePreference, THEMES, type ThemeId } from "@/lib/theme";
 
 const INCLUDE_DESIGN_ROUTE = import.meta.env.VITE_INCLUDE_DESIGN_ROUTE !== false;
@@ -161,6 +164,7 @@ function GroupHeader(props: { title: string; note: string }) {
 }
 
 function DesignPage() {
+  const demo = createDemoVault();
   const [segValue, setSegValue] = createSignal<"first" | "second" | "third">("second");
   const [toggleA, setToggleA] = createSignal(true);
   const [passphrase, setPassphrase] = createSignal("correct-horse-battery");
@@ -688,6 +692,33 @@ function DesignPage() {
             <SaveStatus state="gone" />
             <SaveStatus state="error" />
           </div>
+        </div>
+      </Spec>
+
+      {/* ===== LANDING DEMO ===== */}
+      <GroupHeader
+        title="Landing demo"
+        note="The working copy of the workspace on the landing page, with sample notes. Nothing is saved."
+      />
+      <Spec
+        name="AppDemo"
+        desc="Built from the app's own frame, explorer rows, tabs, note page and proposal panel."
+      >
+        <div class="flex gap-2 mb-3">
+          <For each={DEMO_SCENES}>
+            {(scene) => (
+              <Button
+                size="sm"
+                variant={demo.scene() === scene ? "primary" : "secondary"}
+                onClick={() => demo.goTo(scene)}
+              >
+                {scene}
+              </Button>
+            )}
+          </For>
+        </div>
+        <div class="h-[560px]">
+          <AppDemo vault={demo} />
         </div>
       </Spec>
 
