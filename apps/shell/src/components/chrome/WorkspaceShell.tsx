@@ -7,10 +7,7 @@ import { type ExplorerActions, WorkspaceUiProvider } from "@/components/chrome/w
 import { unlockUrlReturningTo } from "@/lib/auth/return-to";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
-
-/** Below this width the explorer and frontmatter slide over the page as
- *  drawers instead of sitting beside it. Keep in step with styles/shell.css. */
-const NARROW_QUERY = "(max-width: 767px)";
+import { NARROW_QUERY } from "@/lib/ui/workspace-layout";
 
 type Props = {
   /** Note-explorer slot. Kept mounted in the left column, never unmounted. */

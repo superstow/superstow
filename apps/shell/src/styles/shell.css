@@ -384,7 +384,7 @@
 
 /* Narrow screens (phones, a split tablet): no room for columns, so each one
    slides over the page as a drawer, above a scrim that closes it. Keep this
-   width in step with NARROW_QUERY in WorkspaceShell. */
+   width in step with NARROW_QUERY in lib/ui/workspace-layout.ts. */
 @media (max-width: 767px) {
   .app-topbar {
     padding: 0 6px 0 12px;

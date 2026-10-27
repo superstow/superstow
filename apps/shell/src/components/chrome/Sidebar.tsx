@@ -76,6 +76,7 @@ import {
   getExpandedFolders,
 } from "@/lib/theme";
 import { ApiErrorResponse, transport } from "@/lib/transport";
+import { isMenuKey } from "@/lib/ui/workspace-layout";
 import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
 import { MoveToDialog } from "./MoveToDialog";
@@ -86,11 +87,6 @@ import { ShareFolderDialog } from "./ShareFolderDialog";
 // visible flash on create/delete). Keying by the node's stable identity (folder
 // path / note id) lets unchanged rows keep their DOM across rebuilds.
 const nodeKey = (n: TreeNode): string => (n.kind === "folder" ? `d:${n.path}` : `n:${n.note_id}`);
-
-/** Shift+F10 or the ContextMenu key opens a row's menu. */
-function isMenuKey(e: KeyboardEvent): boolean {
-  return e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
-}
 
 type Props = {
   /** Lock-the-vault handler forwarded from the route. */
