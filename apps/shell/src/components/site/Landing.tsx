@@ -56,8 +56,8 @@ export function Landing() {
       >
         <PointGrid items={STEPS} />
         <WorksWith />
-        <div class="mt-10 max-w-3xl">
-          <ConnectAgentGuide />
+        <div class="mt-12">
+          <ConnectAgentGuide layout="split" />
         </div>
       </Section>
 
