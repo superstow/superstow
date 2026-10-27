@@ -6,15 +6,11 @@ import { displayNameFromPath } from "@/lib/notes/display-name";
 import { closeTab, openTab } from "@/lib/notes/open-tabs";
 import { buildNoteTree, type TreeNode } from "@/lib/notes/tree";
 import {
-  DEMO_AGENT_NOTE,
-  DEMO_FOLDERS,
-  DEMO_NOTES,
-  DEMO_PROPOSAL,
   type DemoBlock,
   type DemoNote,
   type DemoProposal,
   type DemoScene,
-  SCENE_SETUP,
+  SCENES,
 } from "./demo-data";
 
 /** A fixed time, so nothing in the demo depends on the clock. */
@@ -32,8 +28,6 @@ function toMeta(note: DemoNote): NoteMetadata {
   };
 }
 
-const DECLARED_FOLDERS = DEMO_FOLDERS.map((folder_path) => ({ folder_path, deleted_at: null }));
-
 /**
  * The demo's state and what a person can do to it. The tree, the access
  * marks and the tab rules are the app's own code (`buildNoteTree`,
@@ -41,7 +35,8 @@ const DECLARED_FOLDERS = DEMO_FOLDERS.map((folder_path) => ({ folder_path, delet
  * is what the app would show. Nothing is saved or sent anywhere.
  */
 export function createDemoVault(initial: DemoScene = "private") {
-  const [notes, setNotes] = createSignal<ReadonlyArray<DemoNote>>(DEMO_NOTES);
+  const [notes, setNotes] = createSignal<ReadonlyArray<DemoNote>>([]);
+  const [folders, setFolders] = createSignal<ReadonlyArray<string>>([]);
   const [rules, setRules] = createSignal<ReadonlyArray<AccessRule>>([]);
   const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set());
   const [tabs, setTabs] = createSignal<ReadonlyArray<string>>([]);
@@ -53,7 +48,11 @@ export function createDemoVault(initial: DemoScene = "private") {
 
   const byId = createMemo(() => new Map(notes().map((n) => [n.id, n])));
   const tree = createMemo<ReadonlyArray<TreeNode>>(
-    () => buildNoteTree(notes().map(toMeta), DECLARED_FOLDERS).live,
+    () =>
+      buildNoteTree(
+        notes().map(toMeta),
+        folders().map((folder_path) => ({ folder_path, deleted_at: null })),
+      ).live,
   );
   const activeNote = createMemo(() => {
     const id = active();
@@ -77,15 +76,16 @@ export function createDemoVault(initial: DemoScene = "private") {
   function goTo(next: DemoScene) {
     if (started && next === scene()) return;
     started = true;
-    const s = SCENE_SETUP[next];
+    const s = SCENES[next];
     batch(() => {
       setScene(next);
-      setNotes(s.agentNote ? [...DEMO_NOTES, DEMO_AGENT_NOTE] : DEMO_NOTES);
+      setFolders(s.folders);
+      setNotes(s.notes);
       setRules(s.rules);
       setOpen(new Set(s.open));
       setTabs(s.tabs);
       setActive(s.active);
-      setProposal(s.proposal ? DEMO_PROPOSAL : null);
+      setProposal(s.proposal);
       setFrontmatterOpen(s.frontmatter);
     });
   }
@@ -151,6 +151,7 @@ export function createDemoVault(initial: DemoScene = "private") {
   return {
     // Reads
     scene,
+    owner: () => SCENES[scene()].owner,
     notes,
     rules,
     tree,

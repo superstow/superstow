@@ -108,13 +108,17 @@ export function LandingStory() {
           <div class="flex-1 min-h-0">
             <DemoSlot vault={stageVault} />
           </div>
-          <StepButtons
-            active={stageVault.scene()}
-            onPick={(step) => {
-              holdUntil = Date.now() + HOLD_MS;
-              show(step);
-            }}
-          />
+          <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+            <StepButtons
+              active={stageVault.scene()}
+              onPick={(step) => {
+                holdUntil = Date.now() + HOLD_MS;
+                show(step);
+              }}
+            />
+            {/* Each step is a different person's vault; say whose. */}
+            <p class="eyebrow-label m-0">{stageVault.owner()}</p>
+          </div>
         </div>
       </div>
     </div>
@@ -198,7 +202,8 @@ function ConnectLine() {
 }
 
 /** A narrow screen's full-screen look at the app for one step. Its own demo,
- *  set to that step, mounted when it comes near. */
+ *  set to that step, mounted when it comes near, captioned with whose vault
+ *  it is. */
 function PhonePreview(props: { readonly step: LandingStep }) {
   const vault = createDemoVault(props.step.scene);
   return (
@@ -208,7 +213,7 @@ function PhonePreview(props: { readonly step: LandingStep }) {
           <span>
             <span class="text-accent-ink">{props.step.num}</span> / 04
           </span>
-          <span>{props.step.short}</span>
+          <span>{vault.owner()}</span>
         </p>
         <div class="flex-1 min-h-0">
           <DemoSlot vault={vault} />

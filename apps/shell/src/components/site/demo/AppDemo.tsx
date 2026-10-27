@@ -173,7 +173,7 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
       data-frontmatter={frontmatterOpen() ? "open" : "closed"}
       data-motion="on"
       data-testid="app-demo"
-      aria-label="Remstow demo with sample notes. Nothing you do here is saved."
+      aria-label={`Remstow demo: ${vault.owner()}, with sample notes. Nothing you do here is saved.`}
     >
       <DemoTopBar vault={vault} frontmatterOpen={frontmatterOpen()} explorerId={explorerId} />
 

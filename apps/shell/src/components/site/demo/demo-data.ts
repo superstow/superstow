@@ -1,8 +1,9 @@
 import type { AccessRule } from "@/lib/folders/sharing";
 
 /**
- * The sample vault the landing page's demo shows. Made up, local, and never
- * saved: nothing here reaches the server, a store or the crypto.
+ * The sample vaults the landing page's demo shows, one per step, each
+ * belonging to a different kind of person. Made up, local, and never saved:
+ * nothing here reaches the server, a store or the crypto.
  */
 
 /** A note body as blocks, drawn as static markup styled like the editor. */
@@ -44,157 +45,282 @@ export type DemoProposal = {
   readonly summary: string;
 };
 
-export const DEMO_AGENT = "Claude Code";
-export const DEMO_MODEL = "claude-sonnet-5-5";
-
-export const DEMO_FOLDERS: ReadonlyArray<string> = ["journal", "research", "scratch"];
-
-export const DEMO_NOTES: ReadonlyArray<DemoNote> = [
-  {
-    id: "friday",
-    path: "journal/Friday",
-    body: [
-      {
-        kind: "p",
-        text: "Talked to Priya about moving off the platform team. Not ready to say it out loud yet.",
-      },
-      {
-        kind: "tasks",
-        items: [
-          { text: "Write the pros and cons properly", done: false },
-          { text: "Ask about the March reorg", done: true },
-        ],
-      },
-    ],
-  },
-  {
-    id: "reading",
-    path: "journal/Reading list",
-    body: [
-      { kind: "ul", items: ["Designing Data-Intensive Applications", "The Pragmatic Programmer"] },
-    ],
-  },
-  {
-    id: "sqlite-wal",
-    path: "research/SQLite WAL",
-    body: [
-      {
-        kind: "p",
-        text: "Readers keep going while a writer commits, so a save never blocks the app.",
-      },
-      { kind: "p", text: "A checkpoint runs after every commit." },
-      { kind: "h2", text: "Open questions" },
-      { kind: "ul", items: ["How big does the log get under bulk import?"] },
-    ],
-  },
-  {
-    id: "vacuum",
-    path: "research/Postgres vacuum",
-    body: [
-      {
-        kind: "p",
-        text: "Autovacuum falls behind on tables with heavy updates. Tune the scale factor per table.",
-      },
-    ],
-  },
-  {
-    id: "ingest",
-    path: "scratch/Ingest to do",
-    body: [
-      {
-        kind: "tasks",
-        items: [
-          { text: "Retry failed uploads with backoff", done: true },
-          { text: "Batch the inserts", done: false },
-        ],
-      },
-    ],
-  },
-];
-
-/** The note an agent writes straight into the trusted folder. */
-export const DEMO_AGENT_NOTE: DemoNote = {
-  id: "ingest-findings",
-  path: "scratch/Ingest findings",
-  body: [
-    {
-      kind: "p",
-      text: "Inserting rows one at a time took 41 s on the March export. Batches of 500 took 2.3 s.",
-    },
-    { kind: "ul", items: ["Batch size above 1,000 gave no further gain."] },
-  ],
-  yaml: "tags: [ingest, performance]",
-  origin: { agent: DEMO_AGENT, model: DEMO_MODEL, hint: "Time the ingest batching" },
-};
-
-export const DEMO_PROPOSAL: DemoProposal = {
-  noteId: "sqlite-wal",
-  block: 1,
-  after: "A checkpoint runs after every 1,000 pages of log.",
-  agent: DEMO_AGENT,
-  model: DEMO_MODEL,
-  when: "2 min ago",
-  summary: "Correct when a checkpoint runs.",
-};
-
 /** The steps the page walks through, in order. */
 export type DemoScene = "private" | "shared" | "proposed" | "trusted";
 
 export const DEMO_SCENES: ReadonlyArray<DemoScene> = ["private", "shared", "proposed", "trusted"];
 
-const SHARE_RESEARCH: AccessRule = { folderPath: "research", kind: "folder", access: "shared" };
-const TRUST_SCRATCH: AccessRule = { folderPath: "scratch", kind: "folder", access: "trusted" };
+/** One step's vault: whose it is, what is in it, and what is showing. A
+ *  scene sets the whole picture, so the page can jump to any step in any
+ *  order. */
+export type DemoSetup = {
+  /** Whose vault this is, as the page captions it. */
+  readonly owner: string;
+  readonly folders: ReadonlyArray<string>;
+  readonly notes: ReadonlyArray<DemoNote>;
+  readonly rules: ReadonlyArray<AccessRule>;
+  readonly open: ReadonlyArray<string>;
+  readonly tabs: ReadonlyArray<string>;
+  readonly active: string;
+  readonly proposal: DemoProposal | null;
+  readonly frontmatter: boolean;
+};
 
-/** What each scene shows. A scene sets the whole picture, so the page can
- *  jump to any step in any order. */
-export const SCENE_SETUP: Readonly<
-  Record<
-    DemoScene,
+const folder = (folderPath: string, access: AccessRule["access"]): AccessRule => ({
+  folderPath,
+  kind: "folder",
+  access,
+});
+
+/** Private: notes nobody else should read, agents included. */
+const CFO: DemoSetup = {
+  owner: "A CFO's vault",
+  folders: ["board", "finance"],
+  notes: [
     {
-      readonly rules: ReadonlyArray<AccessRule>;
-      readonly open: ReadonlyArray<string>;
-      readonly tabs: ReadonlyArray<string>;
-      readonly active: string;
-      readonly proposal: boolean;
-      readonly agentNote: boolean;
-      readonly frontmatter: boolean;
-    }
-  >
-> = {
-  private: {
-    rules: [],
-    open: ["journal"],
-    tabs: ["friday"],
-    active: "friday",
-    proposal: false,
-    agentNote: false,
-    frontmatter: false,
+      id: "board-prep",
+      path: "board/Q4 board prep",
+      body: [
+        {
+          kind: "p",
+          text: "Runway is 19 months at current burn, or 14 if the January hires land.",
+        },
+        {
+          kind: "p",
+          text: "Lead with gross margin, up from 61% to 68%, then the hiring plan. Keep the downside case out of the deck, but have it ready if asked.",
+        },
+        {
+          kind: "tasks",
+          items: [
+            { text: "Reconcile deferred revenue with the auditors' figure", done: false },
+            { text: "Send the cap table to legal", done: true },
+          ],
+        },
+      ],
+    },
+    {
+      id: "comp-bands",
+      path: "board/Comp bands 2027",
+      body: [
+        {
+          kind: "p",
+          text: "Proposed bands go to the committee on 3 December. Two job families are still open.",
+        },
+        {
+          kind: "ul",
+          items: [
+            "Engineering: survey data due mid-November",
+            "Sales: agree the split between base and commission",
+          ],
+        },
+      ],
+    },
+    {
+      id: "close",
+      path: "finance/Monthly close",
+      body: [
+        {
+          kind: "tasks",
+          items: [
+            { text: "Accruals booked", done: true },
+            { text: "Bank reconciliation", done: true },
+            { text: "Variance commentary for the board pack", done: false },
+          ],
+        },
+      ],
+    },
+  ],
+  rules: [],
+  open: ["board"],
+  tabs: ["board-prep"],
+  active: "board-prep",
+  proposal: null,
+  frontmatter: false,
+};
+
+/** Shared: research an agent may read and help with, beside plans it may not. */
+const PRODUCT_MANAGER: DemoSetup = {
+  owner: "A product manager's vault",
+  folders: ["discovery", "planning"],
+  notes: [
+    {
+      id: "interviews",
+      path: "discovery/Onboarding interviews",
+      body: [
+        { kind: "p", text: "Six customers, 40 minutes each, over the first week of October." },
+        { kind: "h2", text: "What we heard" },
+        {
+          kind: "ul",
+          items: [
+            "Four of six couldn't find import on first run.",
+            "Two expected their old folder layout to carry over.",
+            "Nobody read the empty state.",
+          ],
+        },
+        { kind: "h2", text: "Open question" },
+        { kind: "p", text: "Is import a first-run step, or a prompt after the first note?" },
+      ],
+    },
+    {
+      id: "churn",
+      path: "discovery/Churn survey",
+      body: [
+        {
+          kind: "p",
+          text: "31 responses. The top reason for leaving was setup time, not price.",
+        },
+      ],
+    },
+    {
+      id: "q1-bets",
+      path: "planning/Q1 bets (draft)",
+      body: [
+        {
+          kind: "ul",
+          items: ["Guided import", "Team spaces, once pricing has an answer"],
+        },
+      ],
+    },
+  ],
+  rules: [folder("discovery", "shared")],
+  open: ["discovery", "planning"],
+  tabs: ["q1-bets", "interviews"],
+  active: "interviews",
+  proposal: null,
+  frontmatter: false,
+};
+
+/** Proposed: an agent checks a protocol against a source in the same folder. */
+const SCIENTIST: DemoSetup = {
+  owner: "A research scientist's vault",
+  folders: ["protocols", "grant"],
+  notes: [
+    {
+      id: "assay",
+      path: "protocols/Assay protocol v3",
+      body: [
+        { kind: "p", text: "Coat the plate overnight at 4 °C, then block for an hour." },
+        { kind: "p", text: "Incubate at 37 °C for 30 minutes, then read at 450 nm." },
+        { kind: "h2", text: "Controls" },
+        { kind: "ul", items: ["A blank, and a standard curve in duplicate on every plate."] },
+      ],
+    },
+    {
+      id: "insert",
+      path: "protocols/Kit insert v3",
+      body: [
+        {
+          kind: "p",
+          text: "Changes from v2: substrate incubation is now 60 minutes at 37 °C. The stop solution volume is unchanged.",
+        },
+      ],
+    },
+    {
+      id: "renewal",
+      path: "grant/Renewal draft",
+      body: [
+        {
+          kind: "p",
+          text: "Aim 2 needs the pilot data from the November runs. Reviewers flagged sample size last round, so answer it in the first paragraph.",
+        },
+      ],
+    },
+  ],
+  rules: [folder("protocols", "shared")],
+  open: ["protocols"],
+  tabs: ["renewal", "assay"],
+  active: "assay",
+  proposal: {
+    noteId: "assay",
+    block: 1,
+    after:
+      "Incubate at 37 °C for 60 minutes, then read at 450 nm. The v3 kit changed this from 30 minutes.",
+    agent: "OpenCode",
+    model: "claude-sonnet-5-5",
+    when: "4 min ago",
+    summary: "Checked against the kit insert in protocols.",
   },
-  shared: {
-    rules: [SHARE_RESEARCH],
-    open: ["journal", "research"],
-    tabs: ["friday", "sqlite-wal"],
-    active: "sqlite-wal",
-    proposal: false,
-    agentNote: false,
-    frontmatter: false,
-  },
-  proposed: {
-    rules: [SHARE_RESEARCH],
-    open: ["research"],
-    tabs: ["friday", "sqlite-wal"],
-    active: "sqlite-wal",
-    proposal: true,
-    agentNote: false,
-    frontmatter: false,
-  },
-  trusted: {
-    rules: [SHARE_RESEARCH, TRUST_SCRATCH],
-    open: ["research", "scratch"],
-    tabs: ["sqlite-wal", "ingest-findings"],
-    active: "ingest-findings",
-    proposal: false,
-    agentNote: true,
-    frontmatter: true,
-  },
+  frontmatter: false,
+};
+
+/** Trusted: an agent's own scratch space, written to without review. */
+const ENGINEER: DemoSetup = {
+  owner: "An engineer's vault",
+  folders: ["ingest", "scratch"],
+  notes: [
+    {
+      id: "design",
+      path: "ingest/Ingest v2 design",
+      body: [
+        { kind: "p", text: "Bulk imports block the app for minutes at a time." },
+        {
+          kind: "p",
+          text: "Move to SQLite in WAL mode, so readers keep going while the importer writes.",
+        },
+        { kind: "h2", text: "Open questions" },
+        { kind: "ul", items: ["How large does the log get during a 2 GB import?"] },
+      ],
+    },
+    {
+      id: "postmortem",
+      path: "ingest/Webhook postmortem",
+      body: [
+        {
+          kind: "p",
+          text: "A retry storm on 14 October processed 312 payments twice. The handler acknowledged each webhook after the database write instead of before.",
+        },
+        { kind: "p", text: "Fix: idempotency keys on the order id." },
+      ],
+    },
+    {
+      id: "todo",
+      path: "scratch/Ingest to do",
+      body: [
+        {
+          kind: "tasks",
+          items: [
+            { text: "Retry failed uploads with backoff", done: true },
+            { text: "Benchmark insert batch sizes", done: true },
+          ],
+        },
+      ],
+    },
+    {
+      id: "benchmark",
+      path: "scratch/Ingest batch benchmark",
+      body: [
+        { kind: "p", text: "On the March export (1.2 M rows), by batch size:" },
+        {
+          kind: "ul",
+          items: [
+            "One at a time: 41 s",
+            "100: 6.8 s",
+            "500: 2.3 s",
+            "1,000: 2.1 s",
+            "5,000: 2.2 s",
+          ],
+        },
+        { kind: "p", text: "Use 1,000. Past that, memory climbs with no gain." },
+      ],
+      yaml: "tags: [ingest, benchmark]",
+      origin: {
+        agent: "Claude Code",
+        model: "claude-opus-5-5",
+        hint: "Benchmark insert batch sizes on the March export",
+      },
+    },
+  ],
+  rules: [folder("ingest", "shared"), folder("scratch", "trusted")],
+  open: ["ingest", "scratch"],
+  tabs: ["design", "benchmark"],
+  active: "benchmark",
+  proposal: null,
+  frontmatter: true,
+};
+
+export const SCENES: Readonly<Record<DemoScene, DemoSetup>> = {
+  private: CFO,
+  shared: PRODUCT_MANAGER,
+  proposed: SCIENTIST,
+  trusted: ENGINEER,
 };
