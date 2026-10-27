@@ -22,7 +22,8 @@ Outputs (under brand/):
   favicon-{16,32}.png, apple-touch-icon{,-light}.png, favicon.ico
   safari-pinned-tab.svg          single-colour 'rs' mask, no canvas
   pwa-icon.svg, pwa-icon-maskable.svg, android-chrome-{192,512}.png,
-  maskable-icon-512.png          brain + wordmark composition, full bleed
+  maskable-icon-512.png          the brain alone, full bleed (as are the
+                                 apple-touch icons): the OS prints the name
   social/*                       brain above wordmark on the brand canvas
   site.webmanifest
 
@@ -71,6 +72,8 @@ BRAIN_WIDTH_FRAC = 0.72
 BRAIN_CENTRE_Y_FRAC = 0.38
 WORDMARK_INK_H_FRAC = 0.10
 WORDMARK_BASELINE_Y_FRAC = 0.90
+# The installed-app icon carries the brain alone, at this width of the tile.
+APP_ICON_BRAIN_WIDTH_FRAC = 0.64
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -338,6 +341,24 @@ def concept_icon_svg(
     return svg_document(size, size, body)
 
 
+def app_icon_svg(*, size: float, dark: bool, maskable: bool = False) -> str:
+    """The installed-app icon: the brain alone, centred on a full-bleed tile.
+
+    No wordmark: the OS prints the app's name under its icon, so a name in
+    the icon says it twice and shrinks the mark. Full bleed, because iOS and
+    Android launchers apply their own corner masks. `maskable` keeps the
+    brain's corners inside Android's safe zone, a centred circle 80% of the
+    tile across.
+    """
+    # The brain's diagonal is ~1.34x its width, so 0.52 keeps it at ~70% of
+    # the tile: inside the safe circle with margin.
+    brain_w = size * (0.52 if maskable else APP_ICON_BRAIN_WIDTH_FRAC)
+    canvas_fill = CANVAS_DARK if dark else CANVAS_LIGHT
+    body = f'<rect width="{size:.3f}" height="{size:.3f}" fill="{canvas_fill}"/>'
+    body += brain_svg(BRAIN_SRC, cx=size / 2, cy=size / 2, width=brain_w)
+    return svg_document(size, size, body)
+
+
 def social_svg(
     font: TTFont,
     *,
@@ -450,14 +471,14 @@ def main() -> int:
 
     # Apple touch icons: iOS masks its own rounded corners, so these must be
     # full-bleed squares — the rounded favicon tile would bake black corners
-    # under the mask. They carry the concept composition at app-icon size.
+    # under the mask. They carry the brain alone, like the PWA icons.
     apple_touch = OUT_DIR / "apple-touch-icon.svg"
     apple_touch_light = OUT_DIR / "apple-touch-icon-light.svg"
     apple_touch.write_text(
-        concept_icon_svg(font, size=180.0, dark=True)
+        app_icon_svg(size=180.0, dark=True)
     )
     apple_touch_light.write_text(
-        concept_icon_svg(font, size=180.0, dark=False)
+        app_icon_svg(size=180.0, dark=False)
     )
     rasterise(apple_touch, OUT_DIR / "apple-touch-icon.png", w=180, h=180)
     rasterise(apple_touch_light, OUT_DIR / "apple-touch-icon-light.png", w=180, h=180)
@@ -478,16 +499,16 @@ def main() -> int:
     )
     favicon_48.unlink()  # intermediate; the .ico bundles it
 
-    # PWA / Android adaptive-icon set: the concept composition (brain +
-    # wordmark) full-bleed on the dark tile. The maskable variant shrinks the
-    # composition into Android's safe zone; the launcher applies its own mask.
+    # PWA / Android adaptive-icon set: the brain alone, full-bleed on the dark
+    # tile. The maskable variant shrinks it into Android's safe zone; the
+    # launcher applies its own mask.
     pwa_standard = OUT_DIR / "pwa-icon.svg"
     pwa_maskable = OUT_DIR / "pwa-icon-maskable.svg"
     pwa_standard.write_text(
-        concept_icon_svg(font, size=512.0, dark=True)
+        app_icon_svg(size=512.0, dark=True)
     )
     pwa_maskable.write_text(
-        concept_icon_svg(font, size=512.0, dark=True, maskable=True)
+        app_icon_svg(size=512.0, dark=True, maskable=True)
     )
     rasterise(pwa_standard, OUT_DIR / "android-chrome-192.png", w=192, h=192)
     rasterise(pwa_standard, OUT_DIR / "android-chrome-512.png", w=512, h=512)
