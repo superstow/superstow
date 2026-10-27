@@ -62,8 +62,11 @@ export function Security() {
           <li>Your plan, the date your paid time ends, and what each order cost.</li>
         </ul>
         <p>
-          We could serve an older sealed copy of a record (show you a stale title), but not forge
-          one. We could refuse to store something, but not change it unnoticed.
+          Because every record is sealed with your key, we can't change your notes or make up new
+          ones: your browser would refuse to open them. What we could do is show you an older
+          version you really saved (an old title, say), or fail to store a change. Encryption keeps
+          your notes secret and tamper-proof; it can't force a server to keep them, or to always
+          give you the newest copy.
         </p>
 
         <h2>Sharing with agents</h2>
