@@ -14,6 +14,9 @@ type FolderGroupProps = {
   onContextMenu?: (e: MouseEvent) => void;
   /** Keys on the row's button, e.g. the menu key opening the row's menu. */
   onKeyDown?: (e: KeyboardEvent) => void;
+  /** The row opens a menu (by right-click or the menu key): say so to
+   *  assistive tech. */
+  hasMenu?: boolean;
   children?: JSX.Element;
   class?: string;
   // Drag-and-drop: the header is draggable and a drop target. `dropActive`
@@ -53,6 +56,7 @@ export function FolderGroup(props: FolderGroupProps) {
           aria-expanded={props.open ?? false}
           onContextMenu={(e) => props.onContextMenu?.(e)}
           onKeyDown={(e) => props.onKeyDown?.(e)}
+          aria-haspopup={props.hasMenu ? "menu" : undefined}
           draggable={props.draggable}
           onDragStart={props.onDragStart}
           onDragOver={props.onDragOver}

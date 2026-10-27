@@ -71,7 +71,12 @@ export function createDemoVault(initial: DemoScene = "private") {
     );
   }
 
+  /** Show a scene. Asking for the one already showing does nothing, so a
+   *  page that repeats itself (a scroll observer firing again) does not undo
+   *  what the person has done since. */
   function goTo(next: DemoScene) {
+    if (started && next === scene()) return;
+    started = true;
     const s = SCENE_SETUP[next];
     batch(() => {
       setScene(next);
@@ -84,6 +89,8 @@ export function createDemoVault(initial: DemoScene = "private") {
       setFrontmatterOpen(s.frontmatter);
     });
   }
+  // The first call sets the scene up even though `scene` already names it.
+  let started = false;
   goTo(initial);
 
   function toggleFolder(path: string) {

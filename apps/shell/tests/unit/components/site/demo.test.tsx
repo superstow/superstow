@@ -6,10 +6,51 @@
 
 import { fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { createRoot } from "solid-js";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppDemo } from "@/components/site/demo/AppDemo";
+import type { DemoScene } from "@/components/site/demo/demo-data";
 import { DEMO_PROPOSAL } from "@/components/site/demo/demo-data";
-import { createDemoVault } from "@/components/site/demo/demo-store";
+import { createDemoVault, type DemoVault } from "@/components/site/demo/demo-store";
+
+// The demo must never reach the server, the stores or the crypto. If anything
+// it renders imports these, the import itself fails the test file.
+vi.mock("@/lib/transport", () => {
+  throw new Error("the demo imported the transport");
+});
+vi.mock("@/lib/notes/store", () => {
+  throw new Error("the demo imported the notes store");
+});
+vi.mock("@/lib/folders/settings-store", () => {
+  throw new Error("the demo imported the folder settings store");
+});
+
+const disposers: Array<() => void> = [];
+afterEach(() => {
+  for (const d of disposers.splice(0)) d();
+  vi.unstubAllGlobals();
+});
+
+/** A vault for a rendered demo, disposed after the test. */
+function vaultAt(scene: DemoScene): DemoVault {
+  return createRoot((dispose) => {
+    disposers.push(dispose);
+    return createDemoVault(scene);
+  });
+}
+
+/** Make the window report a phone-width screen. */
+function asPhone() {
+  vi.stubGlobal(
+    "matchMedia",
+    (query: string) =>
+      ({
+        matches: true,
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }) as unknown as MediaQueryList,
+  );
+}
 
 function withVault<T>(fn: (v: ReturnType<typeof createDemoVault>) => T): T {
   return createRoot((dispose) => {
@@ -71,6 +112,27 @@ describe("demo vault", () => {
     });
   });
 
+  it("asking again for the scene showing keeps what the person did since", () => {
+    withVault((v) => {
+      v.goTo("shared");
+      v.setAccess("journal", "folder", "trusted");
+      v.goTo("shared");
+      expect(v.markFor("journal", "folder")?.level).toBe("trusted");
+      v.goTo("private");
+      expect(v.markFor("journal", "folder")).toBeNull();
+    });
+  });
+
+  it("discarding the proposal leaves the note as it was", () => {
+    withVault((v) => {
+      v.goTo("proposed");
+      const before = v.proposalBefore(DEMO_PROPOSAL);
+      v.discardProposal();
+      expect(v.pending()).toBe(0);
+      expect(v.proposalBefore(DEMO_PROPOSAL)).toBe(before);
+    });
+  });
+
   it("closing the showing tab moves to its neighbour", () => {
     withVault((v) => {
       v.goTo("shared");
@@ -101,7 +163,7 @@ describe("AppDemo", () => {
   });
 
   it("shows the agent's proposal and accepts it", () => {
-    const vault = createRoot(() => createDemoVault("proposed"));
+    const vault = vaultAt("proposed");
     render(() => <AppDemo vault={vault} />);
     expect(screen.getByRole("button", { name: /1 to review/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Accept/ }));
@@ -110,9 +172,67 @@ describe("AppDemo", () => {
   });
 
   it("the trusted scene opens the agent's note and says where it came from", () => {
-    const vault = createRoot(() => createDemoVault("trusted"));
+    const vault = vaultAt("trusted");
     render(() => <AppDemo vault={vault} />);
     expect(screen.getByTestId("note-origin")).toHaveTextContent(/from Claude Code/);
     expect(screen.getByTestId("note-access")).toHaveTextContent("Trusted · from scratch");
+  });
+
+  it("closes a tab from its cross", () => {
+    const vault = vaultAt("shared");
+    render(() => <AppDemo vault={vault} />);
+    fireEvent.click(screen.getByRole("button", { name: "Close SQLite WAL" }));
+    expect(vault.tabs()).toEqual(["friday"]);
+    expect(screen.getByText("Talked to Priya", { exact: false })).toBeInTheDocument();
+  });
+
+  it("opens a note row's menu with the menu key and returns focus to the row", async () => {
+    const vault = vaultAt("shared");
+    render(() => <AppDemo vault={vault} />);
+    const note = row("Postgres vacuum");
+    note.focus();
+    fireEvent.keyDown(note, { key: "ContextMenu" });
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Private/ }));
+    expect(vault.markFor("research/Postgres vacuum", "file")?.level).toBe("private");
+    expect(document.activeElement).toBe(row("Postgres vacuum"));
+  });
+
+  it("is one labelled region, with no banner or complementary landmark of its own", () => {
+    render(() => <AppDemo />);
+    expect(screen.getByRole("region", { name: /Remstow demo/ })).toBeInTheDocument();
+    expect(screen.queryByRole("banner")).toBeNull();
+    expect(screen.queryByRole("complementary")).toBeNull();
+  });
+});
+
+describe("AppDemo on a phone", () => {
+  it("starts with the drawers closed and the page usable", () => {
+    asPhone();
+    const vault = vaultAt("trusted");
+    render(() => <AppDemo vault={vault} />);
+    expect(vault.explorerOpen()).toBe(false);
+    expect(vault.frontmatterOpen()).toBe(false);
+    expect(screen.getByTestId("app-demo").querySelector(".app-main")).not.toHaveAttribute("inert");
+  });
+
+  it("a new scene closes an open drawer; the same scene again leaves it alone", () => {
+    asPhone();
+    const vault = vaultAt("private");
+    render(() => <AppDemo vault={vault} />);
+    vault.toggleExplorer();
+    vault.goTo("private");
+    expect(vault.explorerOpen()).toBe(true);
+    vault.goTo("shared");
+    expect(vault.explorerOpen()).toBe(false);
+  });
+
+  it("opening a note from the explorer drawer closes it", () => {
+    asPhone();
+    const vault = vaultAt("private");
+    render(() => <AppDemo vault={vault} />);
+    vault.toggleExplorer();
+    fireEvent.click(row("Reading list"));
+    expect(vault.explorerOpen()).toBe(false);
+    expect(vault.active()).toBe("reading");
   });
 });

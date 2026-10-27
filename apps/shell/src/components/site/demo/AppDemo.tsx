@@ -1,6 +1,8 @@
+import { Key } from "@solid-primitives/keyed";
 import {
   createEffect,
   createSignal,
+  createUniqueId,
   For,
   type JSX,
   Match,
@@ -32,7 +34,7 @@ import type { RuleKind } from "@/lib/api/types";
 import { storageReadout } from "@/lib/billing/storage-readout";
 import { displayCombo } from "@/lib/keyboard/registry";
 import { displayNameFromPath } from "@/lib/notes/display-name";
-import type { TreeNode } from "@/lib/notes/tree";
+import { type TreeNode, treeNodeKey } from "@/lib/notes/tree";
 import { isMenuKey, NARROW_QUERY } from "@/lib/ui/workspace-layout";
 import type { DemoBlock, DemoNote } from "./demo-data";
 import { createDemoVault, type DemoVault } from "./demo-store";
@@ -92,7 +94,14 @@ type AccessMenu = {
 export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: string }) {
   const vault = props.vault ?? createDemoVault();
   const [narrow, setNarrow] = createSignal(false);
+  // False until the browser has run this: before then the server's markup
+  // shows no drawer open, so a phone never paints the explorer over the page
+  // and then slides it away.
+  const [mounted, setMounted] = createSignal(false);
   const [menu, setMenu] = createSignal<AccessMenu | null>(null);
+  const explorerId = `demo-explorer-${createUniqueId()}`;
+  // Where focus goes back to when the menu closes: the row that opened it.
+  let menuOpener: HTMLElement | null = null;
 
   onMount(() => {
     const media = typeof window.matchMedia === "function" ? window.matchMedia(NARROW_QUERY) : null;
@@ -109,6 +118,7 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
     media.addEventListener("change", sync);
     onCleanup(() => media.removeEventListener("change", sync));
   });
+  onMount(() => setMounted(true));
 
   // As the app does when you go somewhere on a phone: the drawers close, so
   // a new scene shows the page rather than a drawer over it.
@@ -116,6 +126,8 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
     on(
       vault.scene,
       () => {
+        // A menu left open would act on the new scene's rules.
+        setMenu(null);
         if (!narrow()) return;
         if (vault.explorerOpen()) vault.toggleExplorer();
         if (vault.frontmatterOpen()) vault.toggleFrontmatter();
@@ -133,12 +145,19 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
 
   function openMenu(e: MouseEvent | KeyboardEvent, key: string, kind: RuleKind) {
     e.preventDefault();
+    menuOpener = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
     if ("clientX" in e) {
       setMenu({ x: e.clientX, y: e.clientY, key, kind });
       return;
     }
-    const rect = (e.target as HTMLElement).getBoundingClientRect();
+    const rect = (menuOpener ?? (e.target as HTMLElement)).getBoundingClientRect();
     setMenu({ x: rect.left, y: rect.bottom, key, kind });
+  }
+
+  function closeMenu() {
+    setMenu(null);
+    if (menuOpener?.isConnected) menuOpener.focus();
+    menuOpener = null;
   }
 
   function openNote(id: string) {
@@ -148,39 +167,40 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
   }
 
   return (
-    <div
+    <section
       class={`app-frame app-demo ${props.class ?? ""}`}
       data-explorer={vault.explorerOpen() ? "open" : "closed"}
       data-frontmatter={frontmatterOpen() ? "open" : "closed"}
       data-motion="on"
       data-testid="app-demo"
+      aria-label="Remstow demo with sample notes. Nothing you do here is saved."
     >
-      <DemoTopBar vault={vault} frontmatterOpen={frontmatterOpen()} />
+      <DemoTopBar vault={vault} frontmatterOpen={frontmatterOpen()} explorerId={explorerId} />
 
       <div class="app-body">
         <div
           class="app-explorer"
-          id="demo-explorer"
-          data-open={vault.explorerOpen() || undefined}
+          id={explorerId}
+          data-open={(mounted() && vault.explorerOpen()) || undefined}
           inert={!vault.explorerOpen() || undefined}
           aria-hidden={!vault.explorerOpen() || undefined}
         >
-          <aside class="w-full h-full flex flex-col" aria-label="Sample notes">
+          <div class="w-full h-full flex flex-col">
             <div class="flex items-center pl-4 pr-2 pt-2.5 pb-1.5 h-[34px]">
               <span class="eyebrow-label">Vault</span>
             </div>
             <div class="flex-1 overflow-auto py-1">
-              <For each={vault.tree()}>
+              <Key each={vault.tree()} by={treeNodeKey}>
                 {(node) => (
                   <DemoTreeNode
-                    node={node}
+                    node={node()}
                     depth={0}
                     vault={vault}
                     onOpenNote={openNote}
                     onMenu={openMenu}
                   />
                 )}
-              </For>
+              </Key>
             </div>
             {/* The footer as the app shows it. Its buttons lead to places the
                 demo does not have, so it is a picture here, not controls. */}
@@ -191,7 +211,7 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
                 onLockVault={() => {}}
               />
             </div>
-          </aside>
+          </div>
         </div>
 
         <div class="app-main" inert={overlayOpen() || undefined}>
@@ -202,7 +222,7 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
 
         <div
           class="app-frontmatter"
-          data-open={frontmatterOpen() || undefined}
+          data-open={(mounted() && frontmatterOpen()) || undefined}
           inert={frontmatterOpen() ? undefined : true}
           aria-hidden={frontmatterOpen() ? undefined : true}
         >
@@ -257,20 +277,25 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
             items={accessLevelItems(m().key, m().kind, vault.rules(), (access) =>
               vault.setAccess(m().key, m().kind, access),
             )}
-            onClose={() => setMenu(null)}
+            onClose={closeMenu}
           />
         )}
       </Show>
-    </div>
+    </section>
   );
 }
 
-function DemoTopBar(props: { readonly vault: DemoVault; readonly frontmatterOpen: boolean }) {
+function DemoTopBar(props: {
+  readonly vault: DemoVault;
+  readonly frontmatterOpen: boolean;
+  readonly explorerId: string;
+}) {
   const v = props.vault;
   const label = (id: string) =>
     displayNameFromPath(v.noteById(id)?.path ?? null) ?? "Untitled note";
   return (
-    <header class="app-topbar">
+    // A div, not a header: inside the page it would read as a second banner.
+    <div class="app-topbar">
       <div class="app-topbar__brand" data-explorer={v.explorerOpen() ? "open" : "closed"}>
         <span class="app-topbar__wordmark">
           <BrandLockup size="sm" />
@@ -281,7 +306,7 @@ function DemoTopBar(props: { readonly vault: DemoVault; readonly frontmatterOpen
           onClick={() => v.toggleExplorer()}
           aria-label={v.explorerOpen() ? "Hide explorer" : "Show explorer"}
           aria-expanded={v.explorerOpen()}
-          aria-controls="demo-explorer"
+          aria-controls={props.explorerId}
         >
           <span
             aria-hidden="true"
@@ -335,7 +360,7 @@ function DemoTopBar(props: { readonly vault: DemoVault; readonly frontmatterOpen
           </button>
         </Show>
       </div>
-    </header>
+    </div>
   );
 }
 
@@ -361,10 +386,11 @@ function DemoTreeNode(props: {
               if (isMenuKey(e)) props.onMenu(e, folder().path, "folder");
             }}
             mark={v.markFor(folder().path, "folder")}
+            hasMenu
           >
-            <For each={folder().children}>
-              {(child) => <DemoTreeNode {...props} node={child} depth={props.depth + 1} />}
-            </For>
+            <Key each={folder().children} by={treeNodeKey}>
+              {(child) => <DemoTreeNode {...props} node={child()} depth={props.depth + 1} />}
+            </Key>
           </FolderGroup>
         )}
       </Match>
