@@ -12,8 +12,9 @@
  *   this server runs must be offered to its users).
  * - `VITE_SECURITY_URL`: where to report a vulnerability privately; defaults to
  *   the repository's advisory form when the source is set.
- * - `VITE_HOSTING`: every provider that handles the service's traffic or data,
- *   and where, e.g. "Example Hosting GmbH (Germany)".
+ * - `VITE_HOSTING`: every provider that handles the service's traffic or data
+ *   (servers and backups), and where, e.g. "Example Hosting GmbH (servers,
+ *   Germany) and Example Storage, Inc. (backups, EU)".
  * - `VITE_MAINTAINER_NAME`: the person who builds Remstow, for the about page.
  * - `VITE_MAINTAINER_URL`: where to find out more about them.
  */

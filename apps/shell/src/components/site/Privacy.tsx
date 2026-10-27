@@ -72,8 +72,9 @@ export function Privacy() {
           <Show when={SITE.hosting}>
             {(hosting) => (
               <li>
-                <strong>{hosting()}</strong> runs our servers and carries their traffic. They handle
-                what we hold: encrypted data and the items above.
+                Our servers, their traffic and their backups are hosted by{" "}
+                <strong>{hosting()}</strong>. They handle what we hold: encrypted data and the items
+                above.
               </li>
             )}
           </Show>
@@ -104,9 +105,10 @@ export function Privacy() {
         <h2>Your rights</h2>
         <p>
           You can see and correct everything you wrote, export all your notes as markdown at any
-          time (Settings, Your notes, Export), and delete your account. Under the GDPR you also have
-          the right to ask what we hold about you, to object, to restrict processing, and to
-          complain to a data protection authority.
+          time (Settings, Your notes, Export), and delete your account. You can also ask us what we
+          hold about you, or ask us to stop or limit using it. If you're unhappy with how we handle
+          your data, you can complain to the data protection authority where you live. These apply
+          to everyone, wherever you are.
         </p>
 
         <h2>Changes</h2>
