@@ -152,8 +152,8 @@ export function Security() {
         <h2>Hosting and source</h2>
         <p>
           This service is run by {SITE.operator}
-          <Show when={SITE.hosting}>{(h) => <>, on servers run by {h()}</>}</Show>. Remstow is open
-          source under the AGPL
+          <Show when={SITE.hosting}>{(h) => <>, with servers and backups hosted by {h()}</>}</Show>.
+          Remstow is open source under the AGPL
           <Show when={SITE.sourceUrl}>
             {(url) => (
               <>
