@@ -534,3 +534,76 @@ async fn unauthenticated_request_returns_401() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 }
+
+// ─── several heads at once ─────────────────────────────────────────────────
+
+#[tokio::test]
+async fn heads_returns_this_accounts_notes_and_skips_the_rest() {
+    let app = build_app().await;
+    let token_a = signup_and_token(&app).await;
+    let token_b = signup_and_token(&app).await;
+    let first = create_note(&app, &token_a).await;
+    let second = create_note(&app, &token_a).await;
+    let others = create_note(&app, &token_b).await;
+    let (first, second, others) = (
+        first["note_id"].as_str().unwrap(),
+        second["note_id"].as_str().unwrap(),
+        others["note_id"].as_str().unwrap(),
+    );
+
+    let req = authed(
+        req_json(
+            Method::POST,
+            "/api/v1/notes/heads",
+            json!({ "note_ids": [first, others, "note_missing", second, first] }),
+        ),
+        &token_a,
+    );
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let heads = read_json(res.into_body()).await;
+    let ids: Vec<&str> = heads
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["note_id"].as_str().unwrap())
+        .collect();
+    // Another account's note and a missing one are left out; a repeat is
+    // answered once.
+    assert_eq!(ids, vec![first, second]);
+    assert!(heads[0]["snapshot_id"]
+        .as_str()
+        .unwrap()
+        .starts_with("snap_"));
+}
+
+#[tokio::test]
+async fn heads_refuses_more_than_the_limit() {
+    let app = build_app().await;
+    let token = signup_and_token(&app).await;
+    let ids: Vec<String> = (0..=remstow_server::routes::notes::MAX_HEADS_PER_REQUEST)
+        .map(|i| format!("note_{i:020}"))
+        .collect();
+    let req = authed(
+        req_json(
+            Method::POST,
+            "/api/v1/notes/heads",
+            json!({ "note_ids": ids }),
+        ),
+        &token,
+    );
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn heads_needs_a_session() {
+    let app = build_app().await;
+    let req = req_json(
+        Method::POST,
+        "/api/v1/notes/heads",
+        json!({ "note_ids": [] }),
+    );
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}

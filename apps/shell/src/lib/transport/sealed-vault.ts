@@ -539,6 +539,8 @@ export function createSealedVault({
           meta_version,
           access: levels.get(note_id) ?? current.record.access,
           seal_key: reseal.get(note_id) ?? current.record.seal_key,
+          // A re-seal wrote a new head this tab has no id for.
+          head_snapshot_id: reseal.has(note_id) ? null : current.record.head_snapshot_id,
           deleted_at,
           // The server moves `updated_at` only when the metadata changes.
           updated_at: edit?.meta || reseal.has(note_id) ? stamp : current.record.updated_at,
@@ -683,6 +685,43 @@ export function createSealedVault({
       } catch (err) {
         throw asApiError(err);
       }
+    },
+
+    /**
+     * The note's head snapshot as this tab last saw it, or null when it does
+     * not know (not listed yet, a placeholder, or just re-sealed). A body
+     * read at this snapshot is the current body. Snapshot ids are never
+     * reused, so a head that moves away and back (an undo) still names the
+     * body it holds.
+     */
+    headOf(noteId: string): string | null {
+      return notes.get(noteId)?.record.head_snapshot_id ?? null;
+    },
+
+    /** Record a head this tab moved itself (the server does not echo a tab's
+     *  own writes), or forget it (`null`) after a change it cannot see. */
+    setHead(noteId: string, snapshotId: string | null): void {
+      const current = notes.get(noteId);
+      if (!current) return;
+      notes = new Map(notes).set(noteId, {
+        ...current,
+        record: { ...current.record, head_snapshot_id: snapshotId },
+      });
+    },
+
+    /**
+     * Whether `sealKey` is exactly the key the note's own sharing rules give
+     * it now: the content key (0) for a private note, the current shared key
+     * for a shared or trusted one. Read against freshly loaded rules and key
+     * version. Guards a key the server names, so a server cannot talk this
+     * tab into sealing a body where a bridge, or a revoked one, could open it.
+     */
+    async allowsSealKey(noteId: string, sealKey: number): Promise<boolean> {
+      await refreshDocs();
+      const note = notes.get(noteId);
+      if (!note) return false;
+      const level = resolveAccess(note.meta.path, rulesFrom(rules.value));
+      return sealKey === sealFor(level, sharedVersion);
     },
 
     /** The key a note's body must be sealed under now (0 when unknown). */

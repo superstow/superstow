@@ -132,7 +132,7 @@ export function NoteReadView(props: Props) {
    */
   async function reloadInPlace() {
     try {
-      setLiveSnapshot(await transport.notes.readBody(props.noteId));
+      setLiveSnapshot(await transport.notes.readBody(props.noteId, { fresh: true }));
     } catch {
       setLiveSnapshot(null);
       refetch();

@@ -123,6 +123,9 @@ pub struct NoteRecord {
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: Option<String>,
+    /// The head snapshot, so a client can tell whether a body it holds is
+    /// still current. None for a placeholder with no body yet.
+    pub head_snapshot_id: Option<String>,
     /// Agent origin, present only when the note was created by an accepted
     /// agent proposal (auto-accept path). Immutable.
     #[serde(skip_serializing_if = "Option::is_none")]

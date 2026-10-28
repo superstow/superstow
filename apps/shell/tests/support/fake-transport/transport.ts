@@ -325,6 +325,7 @@ export function createFakeTransport(): Transport {
           .filter((n) => opts?.include_deleted || n.deleted_at === null)
           .map(noteWire);
       },
+      prepareSearch() {},
       async search(query, limit = 20) {
         const q = query.trim().toLowerCase();
         if (q === "") return [];

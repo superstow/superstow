@@ -33,6 +33,9 @@ pub struct SealedNoteRow {
     pub origin_model: Option<String>,
     pub origin_prompt_hint: Option<String>,
     pub origin_session_id: Option<String>,
+    /// The note's head snapshot (the newest), or none for a placeholder with
+    /// no body. A client holding a body knows it is current while this holds.
+    pub head_snapshot_id: Option<String>,
 }
 
 /// The notes a bridge may see: live, readable by agents, sealed under a shared
@@ -63,7 +66,9 @@ pub struct LegacyNoteMeta {
 
 const SEALED_COLUMNS: &str =
     "note_id, meta, meta_version, access, seal_key, created_at, updated_at, \
-     deleted_at, origin_pairing_id, origin_model, origin_prompt_hint, origin_session_id";
+     deleted_at, origin_pairing_id, origin_model, origin_prompt_hint, origin_session_id, \
+     (SELECT s.snapshot_id FROM snapshots s WHERE s.note_id = notes.note_id \
+      ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1) AS head_snapshot_id";
 
 pub async fn list_notes(
     pool: &DbPool,

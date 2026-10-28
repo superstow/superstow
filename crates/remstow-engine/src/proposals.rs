@@ -148,6 +148,27 @@ pub struct StaleReadHint {
     pub note_path: String,
 }
 
+/// Record a `note.updated` for a note whose head a proposal moved, inside the
+/// caller's transaction, so the event exists only if the change does. Returns
+/// it for `emit_committed`. No `origin`: every tab, the acting one included,
+/// refreshes the note.
+async fn note_updated(
+    tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+    account_id: &str,
+    note_id: &str,
+    snapshot_id: Option<&str>,
+    now: &str,
+) -> EngineResult<(i64, String)> {
+    let payload = serde_json::to_string(&json!({
+        "type": "note.updated",
+        "note_id": note_id,
+        "snapshot_id": snapshot_id,
+        "origin": Value::Null,
+    }))?;
+    let event_id = events::insert(&mut **tx, account_id, "note.updated", &payload, now).await?;
+    Ok((event_id, payload))
+}
+
 impl Engine {
     /// Accept a proposal: optionally apply the reviewer's edited ops (stamped
     /// with the proposal's agent provenance) and materialise a fresh head
@@ -277,10 +298,18 @@ impl Engine {
             &now,
         )
         .await?;
+        let mut emitted = vec![(event_id, payload_str)];
+        // The target's body changed: other tabs and devices refresh it.
+        if let (Some(note_id), Some(snap)) =
+            (&proposal.target_note_id, &input.materialized_snapshot)
+        {
+            emitted.push(
+                note_updated(&mut tx, account_id, note_id, Some(&snap.snapshot_id), &now).await?,
+            );
+        }
         tx.commit().await.map_err(DbError::from)?;
 
-        self.emit_committed(account_id, vec![(event_id, payload_str)])
-            .await;
+        self.emit_committed(account_id, emitted).await;
         Ok(updated)
     }
 
@@ -431,6 +460,7 @@ impl Engine {
         let now = now_iso();
 
         let mut tx = self.begin().await?;
+        let mut restored = None;
         // Reverse the accept's ops + materialised snapshot (both stamped with
         // `resolved_at`) so reads revert together, then restore `updated_at` to
         // the latest surviving op/snapshot.
@@ -450,6 +480,10 @@ impl Engine {
                 if !restored_at.is_empty() {
                     notes::touch_updated_at(&mut *tx, note_id, account_id, restored_at).await?;
                 }
+                // The head went back: other tabs and devices refresh it.
+                let head = snap.as_ref().map(|s| s.snapshot_id.clone());
+                restored =
+                    Some(note_updated(&mut tx, account_id, note_id, head.as_deref(), &now).await?);
             }
         }
         proposals::update_status(
@@ -468,8 +502,9 @@ impl Engine {
             events::insert(&mut *tx, account_id, "proposal.created", &payload_str, &now).await?;
         tx.commit().await.map_err(DbError::from)?;
 
-        self.emit_committed(account_id, vec![(event_id, payload_str)])
-            .await;
+        let mut emitted = vec![(event_id, payload_str)];
+        emitted.extend(restored);
+        self.emit_committed(account_id, emitted).await;
         Ok(updated)
     }
 

@@ -112,7 +112,13 @@ export interface NotesGateway {
   /** Op history. */
   opsSince(noteId: string, since: string): Promise<ReadonlyArray<Op>>;
 
-  readBody(noteId: string): Promise<DecryptedSnapshot>;
+  /** The note's current body. Served from this session's memory when the
+   *  note has not changed since it was last read; `fresh` always asks the
+   *  server (after an accept or undo the server changed it, not this tab). */
+  readBody(noteId: string, opts?: { readonly fresh?: boolean }): Promise<DecryptedSnapshot>;
+  /** Start fetching what a search reads, without waiting for it: called when
+   *  search opens, so the first query does not pay for it. */
+  prepareSearch(): void;
   createNote(input: CreateNoteInput): Promise<NoteMetadata>;
   /** Write `body` as the new head, merging against whatever the file says;
    *  refuses a stale base unless `force`. */

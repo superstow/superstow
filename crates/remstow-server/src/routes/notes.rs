@@ -1,4 +1,4 @@
-//! Notes endpoints: list, create, get, patch (body), ops.
+//! Notes endpoints: list, create, get, get several, patch (body), ops.
 //!
 //! A note's path, frontmatter and structure travel sealed (`meta`). Changes to
 //! them, to its access level, its trash state, or deleting it for good, go
@@ -19,6 +19,7 @@ use remstow_db::{
     folder_settings::Access, ops::OpRow, sealed::SealedNoteRow, snapshots::SnapshotRow,
 };
 use remstow_engine::{NoteCreateInput, NotePatchInput};
+use serde::Deserialize;
 
 use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
@@ -47,6 +48,7 @@ fn note_record_from_row(row: SealedNoteRow) -> NoteRecord {
         created_at: row.created_at,
         updated_at: row.updated_at,
         deleted_at: row.deleted_at,
+        head_snapshot_id: row.head_snapshot_id,
         origin: row.origin_pairing_id.map(|pairing_id| AgentProvenance {
             pairing_id,
             model: row.origin_model,
@@ -128,6 +130,58 @@ pub async fn get_snapshot(
         .ok_or_else(|| ApiError::not_found("note not found"))?;
     let mut out = snapshot_from_row(&snap);
     out.seal_key = state.engine.snapshot_seal_key(&snap.snapshot_id).await?;
+    Ok(Json(out))
+}
+
+/// The most notes one `POST /api/v1/notes/heads` reads.
+pub const MAX_HEADS_PER_REQUEST: usize = 100;
+/// Roughly how much ciphertext one heads response carries. Past it the
+/// response stops early and the client asks again for the rest, so a vault
+/// of large notes cannot make one response hold a hundred of them.
+const HEADS_RESPONSE_BUDGET: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Deserialize)]
+pub struct HeadsInput {
+    pub note_ids: Vec<String>,
+}
+
+/// `POST /api/v1/notes/heads`: the head snapshot of several notes in one round
+/// trip, so a browser searching its vault does not pay one request per note.
+/// A note that does not exist, or is not this account's, is left out rather
+/// than failing the rest, and a response that reaches its size budget stops
+/// early; the caller sees which ids came back and asks again for the rest.
+pub async fn get_snapshots(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Json(input): Json<HeadsInput>,
+) -> ApiResult<Json<Vec<NoteSnapshot>>> {
+    if input.note_ids.len() > MAX_HEADS_PER_REQUEST {
+        return Err(ApiError::invalid_input(format!(
+            "at most {MAX_HEADS_PER_REQUEST} notes per request"
+        )));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(input.note_ids.len());
+    let mut bytes = 0;
+    for note_id in &input.note_ids {
+        if bytes >= HEADS_RESPONSE_BUDGET {
+            break;
+        }
+        if !seen.insert(note_id.as_str()) {
+            continue;
+        }
+        let Some(snap) = state
+            .engine
+            .get_head_snapshot(&ctx.account_id, note_id)
+            .await?
+        else {
+            continue;
+        };
+        bytes += snap.payload.len();
+        let mut wire = snapshot_from_row(&snap);
+        wire.seal_key = state.engine.snapshot_seal_key(&snap.snapshot_id).await?;
+        out.push(wire);
+    }
     Ok(Json(out))
 }
 

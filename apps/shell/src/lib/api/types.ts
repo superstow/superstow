@@ -201,6 +201,8 @@ export type NoteRecord = {
   readonly created_at: string;
   readonly updated_at: string;
   readonly deleted_at: string | null;
+  /** The newest snapshot, or null for a placeholder with no body yet. */
+  readonly head_snapshot_id: string | null;
   readonly origin?: AgentProvenance;
 };
 

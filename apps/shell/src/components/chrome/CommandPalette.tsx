@@ -318,6 +318,8 @@ export function CommandPalette(props: {
   });
 
   onMount(() => input?.focus());
+  // Fetch what a search reads while the person is still typing.
+  onMount(() => transport.notes.prepareSearch());
 
   const optionId = (i: number) => `palette-option-${i}`;
   const indexOf = (option: Option) => options().indexOf(option);

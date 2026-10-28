@@ -31,7 +31,7 @@ export function ExportCard() {
       let failed = 0;
       for (const meta of metas) {
         try {
-          const { body } = await transport.notes.readBody(meta.note_id);
+          const { body } = await transport.notes.readBody(meta.note_id, { fresh: true });
           notes.push({
             id: meta.note_id,
             path: meta.path ?? `untitled/${meta.note_id}`,

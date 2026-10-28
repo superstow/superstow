@@ -378,6 +378,245 @@ describe("HttpTransport", () => {
     key.fill(0);
   });
 
+  it("accepts an edit without reading the note again first", async () => {
+    const key = await contentKeyFromServer();
+    const target = await transport.notes.createNote({ body: "before" });
+    await transport.notes.readBody(target.note_id); // the review screen's diff base
+    const p = proposal({ target_note_id: target.note_id }, "edited body", key);
+    const before = server.calls.length;
+
+    await transport.proposals.accept({ proposal: p, body: "edited body" } as never);
+
+    const made = server.calls.slice(before).map((c) => `${c.method} ${c.path}`);
+    expect(made).toEqual(["POST /proposals/prop_1/accept"]);
+    key.fill(0);
+  });
+
+  it("seals an accept again under the key the server names when the note was re-sealed", async () => {
+    const key = await contentKeyFromServer();
+    const target = await transport.notes.createNote({ body: "before", path: "work/plan" });
+    await transport.notes.readBody(target.note_id);
+    // Another tab shares the folder after this one read the note.
+    const other = makeTransport();
+    await other.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+    await other.notes.list();
+    await other.folders.settings.set("work", "shared");
+    other.lock();
+    server.acceptsFor(target.note_id);
+    const p = proposal({ target_note_id: target.note_id }, "edited body", key);
+
+    await transport.proposals.accept({ proposal: p, body: "edited body" } as never);
+
+    const accepts = server.calls.filter((c) => c.path === "/proposals/prop_1/accept");
+    const keys = accepts.map(
+      (c) => (c.body?.materialized_snapshot as { seal_key: number }).seal_key,
+    );
+    expect(keys).toEqual([0, 1]);
+    key.fill(0);
+  });
+
+  it("will not seal a private note under a shared key because the server says so", async () => {
+    const key = await contentKeyFromServer();
+    const target = await transport.notes.createNote({ body: "before", path: "journal/day" });
+    await transport.notes.readBody(target.note_id);
+    // The server claims the note is now under the shared key; no rule says so.
+    const row = server.notes.get(target.note_id);
+    if (!row) throw new Error("note missing");
+    row.seal_key = 1;
+    server.acceptsFor(target.note_id);
+    const p = proposal({ target_note_id: target.note_id }, "private edit", key);
+
+    await expect(
+      transport.proposals.accept({ proposal: p, body: "private edit" } as never),
+    ).rejects.toThrow(/sharing rules do not give it/);
+    expect(server.calls.filter((c) => c.path === "/proposals/prop_1/accept")).toHaveLength(1);
+    key.fill(0);
+  });
+
+  it("will not seal a shared note under an old shared key because the server says so", async () => {
+    const key = await contentKeyFromServer();
+    const target = await transport.notes.createNote({ body: "before", path: "work/plan" });
+    await transport.folders.settings.set("work", "shared");
+    await transport.notes.readBody(target.note_id);
+    // The server claims a key other than the current shared one.
+    const row = server.notes.get(target.note_id);
+    if (!row) throw new Error("note missing");
+    row.seal_key = 7;
+    server.acceptsFor(target.note_id);
+    const p = proposal({ target_note_id: target.note_id }, "shared edit", key);
+
+    await expect(
+      transport.proposals.accept({ proposal: p, body: "shared edit" } as never),
+    ).rejects.toThrow(/sharing rules do not give it/);
+    expect(server.calls.filter((c) => c.path === "/proposals/prop_1/accept")).toHaveLength(1);
+    key.fill(0);
+  });
+
+  it("does not retry an accept refused for any other reason", async () => {
+    const key = await contentKeyFromServer();
+    const target = await transport.notes.createNote({ body: "before" });
+    const p = proposal({ target_note_id: target.note_id }, "edited", key);
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: "conflict", message: "stale", details: {} }), {
+        status: 409,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await expect(
+      transport.proposals.accept({ proposal: p, body: "edited" } as never),
+    ).rejects.toThrow();
+    // The refused call never reached the fake; a retry would have.
+    expect(server.calls.filter((c) => c.path === "/proposals/prop_1/accept")).toHaveLength(0);
+    key.fill(0);
+  });
+
+  describe("opened bodies", () => {
+    const reads = (noteId: string) =>
+      server.calls.filter((c) => c.method === "GET" && c.path === `/notes/${noteId}`).length;
+
+    it("opens a note it already read without asking the server again", async () => {
+      const note = await transport.notes.createNote({ body: "hello" });
+      await transport.notes.readBody(note.note_id);
+      const again = await transport.notes.readBody(note.note_id);
+      expect(again.body).toBe("hello");
+      expect(reads(note.note_id)).toBe(1);
+    });
+
+    it("keeps what this tab saved, so reopening needs no request", async () => {
+      const note = await transport.notes.createNote({ body: "one" });
+      const read = await transport.notes.readBody(note.note_id);
+      await transport.notes.patchBody(note.note_id, {
+        body: "two",
+        opCount: read.opCount,
+        previousSnapshotId: read.snapshotId,
+      });
+      expect((await transport.notes.readBody(note.note_id)).body).toBe("two");
+      expect(reads(note.note_id)).toBe(1);
+    });
+
+    it("reads a note again once another device changed it", async () => {
+      const note = await transport.notes.createNote({ body: "mine" });
+      await transport.notes.readBody(note.note_id);
+
+      const other = makeTransport();
+      await other.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+      await other.notes.list();
+      const theirs = await other.notes.readBody(note.note_id);
+      await other.notes.patchBody(note.note_id, {
+        body: "theirs",
+        opCount: theirs.opCount,
+        previousSnapshotId: theirs.snapshotId,
+      });
+      other.lock();
+
+      // The realtime event refreshes the list; the note's version moved.
+      await transport.notes.list();
+      expect((await transport.notes.readBody(note.note_id)).body).toBe("theirs");
+    });
+
+    it("reads a note fresh after an undo moved its head back", async () => {
+      const key = await contentKeyFromServer();
+      const note = await transport.notes.createNote({ body: "before" });
+      await transport.notes.readBody(note.note_id);
+      server.acceptsFor(note.note_id);
+      const p = proposal({ target_note_id: note.note_id }, "edited", key);
+      await transport.proposals.accept({ proposal: p, body: "edited" } as never);
+      expect((await transport.notes.readBody(note.note_id)).body).toBe("edited");
+      const before = reads(note.note_id);
+
+      await transport.proposals.undo("prop_1");
+      expect((await transport.notes.readBody(note.note_id)).body).toBe("before");
+      expect(reads(note.note_id)).toBe(before + 1);
+      key.fill(0);
+    });
+
+    it("does not keep a body that arrives after a lock", async () => {
+      const note = await transport.notes.createNote({ body: "x" });
+      const real = globalThis.fetch;
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((r) => {
+        release = r;
+      });
+      vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (...args) => {
+        await held;
+        return real(...args);
+      });
+      const late = transport.notes.readBody(note.note_id).catch(() => undefined);
+      transport.lock();
+      await transport.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+      await transport.notes.list();
+      release();
+      await late;
+
+      await transport.notes.readBody(note.note_id);
+      expect(reads(note.note_id)).toBe(2);
+    });
+
+    it("does not ask for placeholders, which have no body", async () => {
+      await transport.notes.createNote({ body: null as never, path: "empty one" });
+      await transport.notes.createNote({ body: "a lime", path: "full one" });
+      await transport.notes.search("lime");
+      await transport.notes.search("lime");
+      const asked = server.calls
+        .filter((c) => c.path === "/notes/heads")
+        .flatMap((c) => c.body?.note_ids as string[]);
+      expect(asked).toHaveLength(1);
+    });
+
+    it("asks again for the bodies a capped response left out", async () => {
+      server.capHeads(2);
+      const made: string[] = [];
+      for (let i = 0; i < 5; i++) {
+        made.push((await transport.notes.createNote({ body: `kiwi ${i}` })).note_id);
+      }
+      const found = await transport.notes.search("kiwi");
+      expect(new Set(found.map((n) => n.note_id))).toEqual(new Set(made));
+      expect(server.calls.filter((c) => c.path === "/notes/heads")).toHaveLength(3);
+    });
+
+    it("asks the server when told to read fresh", async () => {
+      const note = await transport.notes.createNote({ body: "x" });
+      await transport.notes.readBody(note.note_id);
+      await transport.notes.readBody(note.note_id, { fresh: true });
+      expect(reads(note.note_id)).toBe(2);
+    });
+
+    it("forgets every opened body on lock", async () => {
+      const note = await transport.notes.createNote({ body: "x" });
+      await transport.notes.readBody(note.note_id);
+      transport.lock();
+      await transport.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
+      await transport.notes.list();
+      await transport.notes.readBody(note.note_id);
+      expect(reads(note.note_id)).toBe(2);
+    });
+
+    it("reads bodies for search a hundred to a request, then reuses them", async () => {
+      const made: string[] = [];
+      for (let i = 0; i < 250; i++) {
+        made.push(
+          (await transport.notes.createNote({ body: i === 7 ? "a zebra" : `note ${i}` })).note_id,
+        );
+      }
+      transport.notes.prepareSearch();
+      const found = await transport.notes.search("zebra");
+
+      expect(found.map((n) => n.note_id)).toEqual([made[7]]);
+      const heads = server.calls.filter((c) => c.path === "/notes/heads");
+      expect(heads).toHaveLength(3);
+      for (const h of heads) expect((h.body?.note_ids as string[]).length).toBeLessThanOrEqual(100);
+      expect(server.calls.some((c) => c.method === "GET" && /^\/notes\/note_/.test(c.path))).toBe(
+        false,
+      );
+
+      // A second search, and opening a note, need no body requests at all.
+      await transport.notes.search("note");
+      await transport.notes.readBody(made[3] as string);
+      expect(server.calls.filter((c) => c.path === "/notes/heads")).toHaveLength(3);
+      expect(reads(made[3] as string)).toBe(0);
+    });
+  });
+
   it("will not open a bridge proposal the server pointed at another note", async () => {
     const shared = sharedKeyFor(await contentKeyFromServer(), 1);
     const enc = new TextEncoder();

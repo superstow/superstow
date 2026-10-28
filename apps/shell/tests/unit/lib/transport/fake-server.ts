@@ -42,6 +42,13 @@ export function installFakeServer(initialKdf: KdfParams) {
   let legacyFolders: Array<{ folder_path: string; deleted_at: string | null }> = [];
   let legacyRules: Array<{ folder_path: string; access: Access; kind: string }> = [];
   let substitute: string | null = null;
+  // The note the next accepts are for: the fake keeps no proposals, so a test
+  // names the target to have an accept checked against its key.
+  let acceptTarget: string | null = null;
+  // How many heads one response carries, as the real server's size budget.
+  let headsCap = Number.POSITIVE_INFINITY;
+  // The head each accepted proposal replaced, for its undo.
+  const undone = new Map<string, FakeNote["snapshot"]>();
   let sharedKeyVersion = 1;
   const bridges: Array<{
     bridge_id: string;
@@ -81,12 +88,13 @@ export function installFakeServer(initialKdf: KdfParams) {
     created_at: STAMP,
     updated_at: n.updated_at,
     deleted_at: n.deleted_at,
+    head_snapshot_id: n.snapshot.payload === "" ? null : n.snapshot.snapshot_id,
   });
 
-  const snapshotResponse = (noteId: string) => {
+  const snapshotOf = (noteId: string) => {
     const n = notes.get(noteId);
-    if (!n) return json(404, { code: "not_found", message: "no note" });
-    return json(200, {
+    if (!n) return null;
+    return {
       note_id: substitute ?? noteId,
       snapshot_id: n.snapshot.snapshot_id,
       ciphertext: n.snapshot.payload,
@@ -95,7 +103,11 @@ export function installFakeServer(initialKdf: KdfParams) {
       associated_data: "",
       op_count: n.snapshot.op_count,
       created_at: STAMP,
-    });
+    };
+  };
+  const snapshotResponse = (noteId: string) => {
+    const snap = snapshotOf(noteId);
+    return snap ? json(200, snap) : json(404, { code: "not_found", message: "no note" });
   };
 
   function applyBatch(body: Record<string, unknown>): Response {
@@ -255,6 +267,16 @@ export function installFakeServer(initialKdf: KdfParams) {
       return json(201, record(n));
     }
     if (method === "POST" && path === "/notes/batch") return applyBatch(body ?? {});
+    if (method === "POST" && path === "/notes/heads") {
+      const ids = (body?.note_ids as string[] | undefined) ?? [];
+      return json(
+        200,
+        [...new Set(ids)]
+          .map(snapshotOf)
+          .filter((s) => s !== null)
+          .slice(0, headsCap),
+      );
+    }
 
     const noteId = path.match(/^\/notes\/([^/]+)$/)?.[1];
     if (noteId && method === "GET") return snapshotResponse(noteId);
@@ -275,7 +297,34 @@ export function installFakeServer(initialKdf: KdfParams) {
       return snapshotResponse(noteId);
     }
 
-    if (/^\/proposals\/[^/]+\/accept$/.test(path) && method === "POST") return json(200, {});
+    const proposalId = path.match(/^\/proposals\/([^/]+)\/(accept|undo)$/);
+    if (proposalId && method === "POST" && proposalId[2] === "accept") {
+      const target = acceptTarget ? notes.get(acceptTarget) : undefined;
+      const snap = body?.materialized_snapshot as
+        | { snapshot_id: string; payload: string; seal_key?: number }
+        | undefined;
+      if (target && snap) {
+        if (typeof snap.seal_key === "number" && snap.seal_key !== target.seal_key) {
+          return conflict({ seal_key: target.seal_key });
+        }
+        // The accepted edit becomes the head, and an undo puts it back.
+        undone.set(proposalId[1] as string, { ...target.snapshot });
+        target.snapshot = {
+          snapshot_id: snap.snapshot_id,
+          payload: snap.payload,
+          op_count: target.snapshot.op_count + 1,
+          seal_key: target.seal_key,
+        };
+        target.updated_at = nextStamp();
+      }
+      return json(200, {});
+    }
+    if (proposalId && method === "POST" && proposalId[2] === "undo") {
+      const before = undone.get(proposalId[1] as string);
+      const target = acceptTarget ? notes.get(acceptTarget) : undefined;
+      if (before && target) target.snapshot = before;
+      return json(200, {});
+    }
 
     if (path === "/account/key-wraps" && method === "GET") return json(200, wraps);
     if (path === "/account/key-wraps/passphrase" && method === "PUT") {
@@ -380,6 +429,14 @@ export function installFakeServer(initialKdf: KdfParams) {
     docs,
     substituteNoteId(id: string) {
       substitute = id;
+    },
+    /** Check the next accepts against this note's key, as the server does. */
+    acceptsFor(noteId: string) {
+      acceptTarget = noteId;
+    },
+    /** Answer at most `n` heads per request, as the size budget does. */
+    capHeads(n: number) {
+      headsCap = n;
     },
     /** Pretend a note exists on the account, written before sealing. */
     seedLegacyNote(noteId: string, legacy: FakeNote["legacy"] = { path: null, frontmatter: {} }) {

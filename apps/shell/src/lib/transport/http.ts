@@ -117,8 +117,18 @@ export function normaliseCode(code: string): string | null {
   return `${raw.slice(0, 5)}-${raw.slice(5)}`;
 }
 
-/** How many note bodies a first search fetches at once. */
-const SEARCH_FETCH_CONCURRENCY = 6;
+/** How many notes one request for bodies asks for (the server's limit). */
+const BODIES_PER_REQUEST = 100;
+/** How many of those requests run at once. */
+const BODY_REQUESTS_AT_ONCE = 4;
+
+/** The key a note is under now, when the server refused a write because it
+ *  was re-sealed since this tab read it; null for any other failure. */
+function resealedTo(err: unknown): number | null {
+  if (!(err instanceof ApiErrorResponse) || err.status !== 409) return null;
+  const sealKey = err.details?.seal_key;
+  return typeof sealKey === "number" ? sealKey : null;
+}
 
 /** The notes as the folder planner sees them. */
 function planNotes(s: VaultState): ReadonlyArray<PlanNote> {
@@ -207,9 +217,114 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
 
   const vault = createSealedVault({ api, getKey: requireKey, getAccountId: () => keyAccountId });
 
-  // Decrypted bodies for search, keyed by note and the time it last changed,
-  // so a second search re-fetches only what moved. Dropped on lock.
-  const searchBodies = new Map<string, { readonly at: string; readonly body: string }>();
+  // Opened bodies, for this session only: kept in memory, dropped on lock,
+  // never written anywhere. Each is kept with the snapshot it was read from,
+  // and served only while that snapshot is still the note's head as the vault
+  // last listed it (`vault.headOf`), so a note another tab or device changed
+  // is read again rather than shown as it was. `null`: it would not open.
+  const bodies = new Map<
+    string,
+    { readonly snapshotId: string; readonly snap: DecryptedSnapshot | null }
+  >();
+  // Bumped on lock and unlock, so a read that lands after one cannot put a
+  // body back into the cache.
+  let generation = 0;
+  // The target of each edit this tab accepted, so an undo knows which note's
+  // head it moved back.
+  const acceptedTargets = new Map<string, string>();
+
+  /** The cached body, if it was read from the note's current head. */
+  function cached(noteId: string): { readonly snap: DecryptedSnapshot | null } | undefined {
+    const head = vault.headOf(noteId);
+    const hit = bodies.get(noteId);
+    return head !== null && hit?.snapshotId === head ? hit : undefined;
+  }
+
+  /** Cache a body read from `snapshotId`. A read that started before a newer
+   *  write may land after it; it never replaces a body that is current. */
+  function keep(
+    noteId: string,
+    snapshotId: string,
+    gen: number,
+    snap: DecryptedSnapshot | null,
+  ): void {
+    if (gen !== generation) return;
+    // A different snapshot than the current one: either a read that started
+    // before a newer write, or a newer head this tab has not listed yet.
+    // Either way the entry held now is in doubt, so drop it, never serve it.
+    if (cached(noteId) !== undefined && snapshotId !== vault.headOf(noteId)) {
+      bodies.delete(noteId);
+      return;
+    }
+    bodies.set(noteId, { snapshotId, snap });
+  }
+
+  /** Read every listed note whose body is not cached at its current head,
+   *  a hundred to a request. The server may answer a request in part (it caps
+   *  how much one response carries); the rest is asked for again. A request
+   *  that fails leaves its notes uncached, so the next search asks again. */
+  async function loadBodies(noteIds: ReadonlyArray<string>, gen = generation): Promise<void> {
+    // A note with no head (a placeholder) has no body to fetch.
+    const wanted = noteIds.filter((id) => vault.headOf(id) !== null && cached(id) === undefined);
+    const chunks: string[][] = [];
+    for (let i = 0; i < wanted.length; i += BODIES_PER_REQUEST) {
+      chunks.push(wanted.slice(i, i + BODIES_PER_REQUEST));
+    }
+    await eachLimited(chunks, BODY_REQUESTS_AT_ONCE, async (chunk) => {
+      let pending = chunk;
+      while (pending.length > 0) {
+        let heads: ReadonlyArray<NoteSnapshot>;
+        try {
+          heads = await api.notes.heads(pending);
+        } catch {
+          return;
+        }
+        if (gen !== generation) return;
+        // Keyed by the id the snapshot names, which is also what its AD binds:
+        // a body the server files under another note's id will not open there.
+        const byId = new Map(heads.map((h) => [h.note_id, h]));
+        for (const id of pending) {
+          const head = byId.get(id);
+          if (!head) continue;
+          let opened: DecryptedSnapshot | null = null;
+          try {
+            opened = openSnapshot(head);
+          } catch {
+            // Unreadable or empty: kept as no body, so it is not fetched
+            // again until it changes. It can still match on its title.
+          }
+          keep(id, head.snapshot_id, gen, opened);
+        }
+        // Gone since the list, or past the response's cap: ask again for the
+        // ones that did not come back, until a round brings nothing new.
+        const next = pending.filter((id) => !byId.has(id));
+        if (next.length === pending.length) return;
+        pending = next;
+      }
+    });
+  }
+
+  // One warm-up at a time: search waits for one already running rather than
+  // asking for the same bodies again.
+  let warming: Promise<void> | null = null;
+  function warm(): Promise<void> {
+    if (warming) return warming;
+    const gen = generation;
+    const run: Promise<void> = vault
+      .listNotes()
+      .then((live) =>
+        loadBodies(
+          live.map((n) => n.note_id),
+          gen,
+        ),
+      )
+      .finally(() => {
+        // Only its own: a lock may have started another since.
+        if (warming === run) warming = null;
+      });
+    warming = run;
+    return run;
+  }
 
   /** The note as it now stands, after a write that touched it. */
   function written(noteId: string): NoteMetadata {
@@ -286,22 +401,27 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     list: (opts?: { include_deleted?: boolean }) => vault.listNotes(opts),
 
     // In the browser, never on the server: the query is as private as the
-    // notes. Bodies are fetched and opened on the first search, then reused.
+    // notes. Bodies are fetched and opened when search opens or on the first
+    // query, then reused until the note changes.
     async search(query: string, limit = 20): Promise<ReadonlyArray<NoteMetadata>> {
       if (searchTerms(query).length === 0) return [];
+      await warming?.catch(() => undefined);
       const live = await vault.listNotes();
-      const stale = live.filter((n) => searchBodies.get(n.note_id)?.at !== n.updated_at);
-      await eachLimited(stale, SEARCH_FETCH_CONCURRENCY, async (n) => {
-        let body = "";
-        try {
-          body = (await notes.readBody(n.note_id)).body;
-        } catch {
-          // Unreadable or empty: remembered as no body, so it is not fetched
-          // again until it changes. It can still match on its title.
-        }
-        searchBodies.set(n.note_id, { at: n.updated_at, body });
-      });
-      return rankNotes(live, (id) => searchBodies.get(id)?.body ?? null, query, limit);
+      await loadBodies(live.map((n) => n.note_id));
+      return rankNotes(
+        live,
+        (id) => {
+          const hit = cached(id);
+          return hit ? (hit.snap?.body ?? "") : null;
+        },
+        query,
+        limit,
+      );
+    },
+
+    prepareSearch(): void {
+      if (!key) return;
+      void warm().catch(() => undefined);
     },
 
     updateMetadata: updateMeta,
@@ -336,11 +456,21 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     // empty ciphertext as an empty body: an empty ciphertext is unauthenticated,
     // and trusting a server-sent "" would let the server blank a note and bait
     // a destructive overwrite on the next save.
-    async readBody(noteId: string): Promise<DecryptedSnapshot> {
+    async readBody(
+      noteId: string,
+      opts?: { readonly fresh?: boolean },
+    ): Promise<DecryptedSnapshot> {
       requireKey();
+      if (!opts?.fresh) {
+        const hit = cached(noteId)?.snap;
+        if (hit) return hit;
+      }
+      const gen = generation;
       const snap = await api.notes.get(noteId);
       assertSameNote(snap, noteId);
-      return openSnapshot(snap);
+      const opened = openSnapshot(snap);
+      keep(noteId, snap.snapshot_id, gen, opened);
+      return opened;
     },
 
     async createNote(input: CreateNoteInput): Promise<NoteMetadata> {
@@ -357,20 +487,37 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     // `previous_snapshot_id` outright, which is the conservative behaviour.
     async patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot> {
       const { snapshotId, ciphertext, sealKey } = sealSnapshot(noteId, input.body);
-      const snap = await api.notes.patch(noteId, {
-        snapshot: {
-          snapshot_id: snapshotId,
-          payload: ciphertext,
-          nonce: "",
-          associated_data: "",
-          op_count: input.opCount,
-          seal_key: sealKey,
-        },
-        ops: [],
-        previous_snapshot_id: input.previousSnapshotId,
-      });
+      const gen = generation;
+      let snap: NoteSnapshot;
+      try {
+        snap = await api.notes.patch(noteId, {
+          snapshot: {
+            snapshot_id: snapshotId,
+            payload: ciphertext,
+            nonce: "",
+            associated_data: "",
+            op_count: input.opCount,
+            seal_key: sealKey,
+          },
+          ops: [],
+          previous_snapshot_id: input.previousSnapshotId,
+        });
+      } catch (err) {
+        // Refused as stale: whatever this tab holds for it is not the head.
+        bodies.delete(noteId);
+        throw err;
+      }
       // We hold the plaintext we just sealed — no need to re-decrypt.
-      return { noteId, snapshotId: snap.snapshot_id, opCount: snap.op_count, body: input.body };
+      const saved = {
+        noteId,
+        snapshotId: snap.snapshot_id,
+        opCount: snap.op_count,
+        body: input.body,
+      };
+      // The server does not echo this tab's own write, so move the head here.
+      vault.setHead(noteId, snap.snapshot_id);
+      keep(noteId, snap.snapshot_id, gen, saved);
+      return saved;
     },
   } satisfies Transport["notes"];
 
@@ -430,6 +577,11 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     dismiss: api.proposals.dismiss,
     undo: async (proposalId: string) => {
       await api.proposals.undo(proposalId);
+      // The head went back to an earlier snapshot this tab has no id for.
+      const target = acceptedTargets.get(proposalId);
+      acceptedTargets.delete(proposalId);
+      if (target) vault.setHead(target, null);
+      else bodies.clear();
     },
 
     async readBody(proposal: Proposal): Promise<ProposalBodyResult> {
@@ -472,29 +624,51 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
           contentKey,
           adForOpUnderProposal(proposal.proposal_id),
         );
-        // Sealed under the key the target's head is under now.
-        const head = await api.notes.get(targetId);
-        assertSameNote(head, targetId);
-        const { snapshotId, ciphertext, sealKey } = sealSnapshot(
-          targetId,
-          body,
-          head.seal_key ?? 0,
-        );
-        await api.proposals.accept(proposal.proposal_id, {
-          edited_ops: [
-            {
-              kind: "replace_body",
-              payload_ciphertext: opCiphertext,
-              nonce: "",
-              associated_data: "",
+        const acceptUnder = async (underKey: number) => {
+          const { snapshotId, ciphertext, sealKey } = sealSnapshot(targetId, body, underKey);
+          await api.proposals.accept(proposal.proposal_id, {
+            edited_ops: [
+              {
+                kind: "replace_body",
+                payload_ciphertext: opCiphertext,
+                nonce: "",
+                associated_data: "",
+              },
+            ],
+            materialized_snapshot: {
+              snapshot_id: snapshotId,
+              payload: ciphertext,
+              seal_key: sealKey,
             },
-          ],
-          materialized_snapshot: {
-            snapshot_id: snapshotId,
-            payload: ciphertext,
-            seal_key: sealKey,
-          },
-        });
+          });
+          return { snapshotId, sealKey };
+        };
+        // Sealed under the key the review read the target under, with no
+        // extra round trip to ask. If the note was re-sealed since, the
+        // server refuses and names the key it is under now; seal again once.
+        let head: { snapshotId: string; sealKey: number };
+        try {
+          head = await acceptUnder(bodyKeys.get(targetId) ?? vault.sealKeyOf(targetId));
+        } catch (err) {
+          const now = resealedTo(err);
+          if (now === null) throw err;
+          // The key comes from the server: only the one the note's sharing
+          // rules give it, never a shared key for a private note or an old
+          // key a revoked bridge still holds.
+          if (!(await vault.allowsSealKey(targetId, now))) {
+            throw new Error(
+              "The server asked for this note to be sealed under a key its sharing rules do not give it. Nothing was accepted.",
+            );
+          }
+          head = await acceptUnder(now);
+        }
+        // This tab wrote the new head. Its body is read fresh next time (the
+        // editor needs the server's op count with it); naming the head here
+        // keeps a read that started before the accept from passing as current.
+        vault.setHead(targetId, head.snapshotId);
+        bodyKeys.set(targetId, head.sealKey);
+        bodies.delete(targetId);
+        acceptedTargets.set(proposal.proposal_id, targetId);
         // The reviewer's frontmatter, when the rail was shown, lands on the
         // target note; the path of an edit belongs to the note.
         // The accept has committed by now, so a failure here must not read as
@@ -563,7 +737,10 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     if (key) key.fill(0);
     key = null;
     vault.clear();
-    searchBodies.clear();
+    bodies.clear();
+    acceptedTargets.clear();
+    generation++;
+    warming = null;
     bodyKeys.clear();
     keyAccountId = null;
     setUnlocked(false);
@@ -742,7 +919,10 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       key = newKey;
       keyAccountId = accountId;
       vault.clear();
-      searchBodies.clear();
+      bodies.clear();
+      acceptedTargets.clear();
+      generation++;
+      warming = null;
       // Metadata an older build left readable is sealed now, once. A failure
       // leaves it for the next unlock rather than blocking this one.
       await vault.upgradeLegacy().catch((err: unknown) => {

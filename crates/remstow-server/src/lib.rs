@@ -66,6 +66,7 @@ pub fn build_router(state: AppState) -> Router {
             // per note, which passes axum's 2 MB default on a large folder.
             post(routes::sealed::batch).layer(DefaultBodyLimit::max(BATCH_BODY_LIMIT)),
         )
+        .route("/api/v1/notes/heads", post(routes::notes::get_snapshots))
         .route(
             "/api/v1/notes/:id",
             get(routes::notes::get_snapshot).patch(routes::notes::patch),

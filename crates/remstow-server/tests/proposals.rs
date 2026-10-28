@@ -1661,3 +1661,106 @@ async fn add_door(app: &axum::Router, token: &str) {
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
 }
+
+/// Accepting an edit and undoing it both move the note's head, so both tell
+/// other tabs with `note.updated`, and the notes list names the head they
+/// moved it to: a client that cached the old body must not keep showing it.
+#[tokio::test]
+async fn accept_and_undo_announce_the_moved_head() {
+    let app = TestApp::new().await;
+    let (account_id, token) = app.signup().await;
+    let note = app.create_note(&token).await;
+    let note_id = note["note_id"].as_str().unwrap().to_string();
+    app.insert_pairing("pair_hd", &account_id).await;
+    app.insert_proposal(
+        "prop_hd",
+        &account_id,
+        "pair_hd",
+        Some(&note_id),
+        ProposalStatus::Pending,
+        None,
+    )
+    .await;
+    // Proposed after the note was written, so the accept is not stale.
+    sqlx::query("UPDATE proposals SET created_at = ? WHERE proposal_id = 'prop_hd'")
+        .bind(note["updated_at"].as_str().unwrap())
+        .execute(&app.pool)
+        .await
+        .unwrap();
+
+    let head = |router: axum::Router, token: String, note_id: String| async move {
+        let res = router
+            .oneshot(authed(
+                req_empty(Method::GET, "/api/v1/account/notes"),
+                &token,
+            ))
+            .await
+            .unwrap();
+        let notes = read_json(res.into_body()).await;
+        notes
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["note_id"] == json!(note_id))
+            .unwrap()["head_snapshot_id"]
+            .clone()
+    };
+    let before = head(app.router.clone(), token.clone(), note_id.clone()).await;
+    assert!(before.as_str().unwrap().starts_with("snap_"));
+
+    let res = app
+        .router
+        .clone()
+        .oneshot(authed(
+            req_json(
+                Method::POST,
+                "/api/v1/proposals/prop_hd/accept",
+                json!({
+                    "materialized_snapshot": {
+                        "snapshot_id": "snap_accepted",
+                        "payload": "bmV3",
+                        "seal_key": 0
+                    }
+                }),
+            ),
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        head(app.router.clone(), token.clone(), note_id.clone()).await,
+        json!("snap_accepted")
+    );
+
+    let res = app
+        .router
+        .clone()
+        .oneshot(authed(
+            req_empty(Method::POST, "/api/v1/proposals/prop_hd/undo"),
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        head(app.router.clone(), token.clone(), note_id.clone()).await,
+        before
+    );
+
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT payload FROM events WHERE account_id = ? AND event_type = 'note.updated' \
+         ORDER BY event_id",
+    )
+    .bind(&account_id)
+    .fetch_all(&app.pool)
+    .await
+    .unwrap();
+    let heads: Vec<Value> = rows
+        .iter()
+        .map(|(p,)| serde_json::from_str::<Value>(p).unwrap())
+        .filter(|v| v["note_id"] == json!(note_id))
+        .map(|v| v["snapshot_id"].clone())
+        .collect();
+    assert_eq!(heads, vec![json!("snap_accepted"), before]);
+}

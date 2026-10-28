@@ -164,6 +164,9 @@ export function createApiClient(config: ApiClientConfig) {
           `/account/notes${opts?.include_deleted ? "?include_deleted=1" : ""}`,
         ),
       get: (noteId: string) => request<NoteSnapshot>("GET", `/notes/${noteId}`),
+      /** Several notes' heads at once; ones the server does not have are left out. */
+      heads: (noteIds: ReadonlyArray<string>) =>
+        request<ReadonlyArray<NoteSnapshot>>("POST", "/notes/heads", { note_ids: noteIds }),
       create: (body: NoteCreateRequest) => request<NoteRecord>("POST", "/notes", body),
       patch: (noteId: string, body: NotePatchRequest) =>
         request<NoteSnapshot>("PATCH", `/notes/${noteId}`, body),
