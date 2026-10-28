@@ -1,6 +1,5 @@
 import { createResource, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
-import { Card } from "@/components/primitives/Card";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/primitives/Modal";
 import { UsageMeter } from "@/components/primitives/UsageMeter";
 import {
@@ -13,6 +12,7 @@ import {
 } from "@/lib/billing/plans";
 import { shortDate } from "@/lib/format/datetime";
 import { transport } from "@/lib/transport";
+import { SettingMessage, SettingsCard } from "./SettingsCard";
 
 /** How many orders the account had, remembered across the trip to the
  *  payment page, so the return page can tell when the new one has arrived. */
@@ -29,35 +29,37 @@ export function PlanCard() {
     summary.state === "ready" || summary.state === "refreshing" ? summary.latest : undefined;
 
   return (
-    <Card elevation="flat">
+    <>
       <Show when={summary.state === "errored"}>
-        <p class="font-sans text-caption text-danger m-0">Couldn't load your plan.</p>
+        <SettingsCard title="Plan">
+          <SettingMessage tone="error">Couldn't load your plan.</SettingMessage>
+        </SettingsCard>
       </Show>
       <Show when={loaded()}>
         {(s) => (
-          <div class="flex flex-col gap-5" id="plan" data-testid="plan-card">
-            <div class="flex items-baseline justify-between gap-4 flex-wrap">
-              <div class="flex flex-col gap-1">
-                <span class="font-sans text-h3 text-fg">
-                  {s().enabled ? PLANS[s().plan].name : "No plan limits"}
-                </span>
-                <span class="font-sans text-caption text-fg-tertiary">
-                  {!s().enabled
-                    ? "This server does not take payments, and limits nothing."
-                    : s().plan === "paid" && s().paid_through_at
-                      ? `Paid until ${shortDate(s().paid_through_at as string)}. It does not renew by itself.`
-                      : PLANS.free.blurb}
-                </span>
-              </div>
-              <Show when={s().enabled}>
+          <SettingsCard
+            id="plan"
+            data-testid="plan-card"
+            title={s().enabled ? PLANS[s().plan].name : "No plan limits"}
+            description={
+              !s().enabled
+                ? "This server does not take payments, and limits nothing."
+                : s().plan === "paid" && s().paid_through_at
+                  ? `Paid until ${shortDate(s().paid_through_at as string)}. It does not renew by itself.`
+                  : PLANS.free.blurb
+            }
+            actions={
+              s().enabled ? (
                 <Button
                   variant={s().plan === "paid" ? "secondary" : "primary"}
+                  size="sm"
                   onClick={() => setOpen(true)}
                 >
                   Add time
                 </Button>
-              </Show>
-            </div>
+              ) : undefined
+            }
+          >
             <UsageMeter
               label="Storage"
               used={s().storage_used}
@@ -93,10 +95,10 @@ export function PlanCard() {
               ordersSoFar={s().payments.length}
               onClose={() => setOpen(false)}
             />
-          </div>
+          </SettingsCard>
         )}
       </Show>
-    </Card>
+    </>
   );
 }
 

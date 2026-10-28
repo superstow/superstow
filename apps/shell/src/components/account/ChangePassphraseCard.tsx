@@ -1,7 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import { PassphraseStrengthMeter } from "@/components/auth/PassphraseStrengthMeter";
 import { Button } from "@/components/primitives/Button";
-import { Card } from "@/components/primitives/Card";
 import { Input } from "@/components/primitives/Input";
 import {
   clearsNewPassphraseBar,
@@ -11,6 +10,7 @@ import {
 } from "@/lib/auth/passphrase-strength";
 import { unlockErrorCode } from "@/lib/auth/unlock-error";
 import { transport } from "@/lib/transport";
+import { SettingField, SettingMessage, SettingsCard } from "./SettingsCard";
 
 /** Error copy by code. A wrong current passphrase is named plainly here: the
  *  user is signed in, so there is no account to protect from enumeration. */
@@ -105,25 +105,23 @@ export function ChangePassphraseCard(props: Props) {
     }
   }
 
-  const label = "font-sans text-caption text-fg-secondary";
-
   return (
-    <Card elevation="flat" header={<span class="eyebrow-label">Passphrase</span>}>
-      <p class="font-sans text-caption text-fg-tertiary mb-5 max-w-prose">
-        Changing your passphrase keeps every note as it is and signs out your other devices. There
-        is no recovery: if you lose the new passphrase, your notes cannot be opened by anyone,
-        including us.
-      </p>
-
+    <SettingsCard
+      title="Passphrase"
+      description={
+        <>
+          Changing your passphrase keeps every note as it is and signs out your other devices. There
+          is no recovery: if you lose the new passphrase, your notes cannot be opened by anyone,
+          including us.
+        </>
+      }
+    >
       <form
         class="flex flex-col gap-4 max-w-sm"
         onSubmit={onSubmit}
         data-testid="change-passphrase"
       >
-        <div class="flex flex-col gap-2">
-          <label for="pp-current" class={label}>
-            Current passphrase
-          </label>
+        <SettingField for="pp-current" label="Current passphrase">
           <Input
             id="pp-current"
             type="password"
@@ -132,12 +130,9 @@ export function ChangePassphraseCard(props: Props) {
             autocomplete="current-password"
             spellcheck={false}
           />
-        </div>
+        </SettingField>
 
-        <div class="flex flex-col gap-2">
-          <label for="pp-new" class={label}>
-            New passphrase
-          </label>
+        <SettingField for="pp-new" label="New passphrase">
           <Input
             id="pp-new"
             type="password"
@@ -154,12 +149,9 @@ export function ChangePassphraseCard(props: Props) {
               The new passphrase is the same as the current one.
             </span>
           </Show>
-        </div>
+        </SettingField>
 
-        <div class="flex flex-col gap-2">
-          <label for="pp-confirm" class={label}>
-            Confirm new passphrase
-          </label>
+        <SettingField for="pp-confirm" label="Confirm new passphrase">
           <Input
             id="pp-confirm"
             type="password"
@@ -176,22 +168,10 @@ export function ChangePassphraseCard(props: Props) {
               Passphrases don't match.
             </span>
           </Show>
-        </div>
+        </SettingField>
 
-        <Show when={error()}>
-          {(msg) => (
-            <p class="font-sans text-caption text-danger" role="alert">
-              {msg()}
-            </p>
-          )}
-        </Show>
-        <Show when={done()}>
-          {(msg) => (
-            <p class="font-sans text-caption text-fg-secondary" role="status">
-              {msg()}
-            </p>
-          )}
-        </Show>
+        <Show when={error()}>{(msg) => <SettingMessage tone="error">{msg()}</SettingMessage>}</Show>
+        <Show when={done()}>{(msg) => <SettingMessage tone="status">{msg()}</SettingMessage>}</Show>
 
         <div>
           <Button type="submit" variant="secondary" size="sm" disabled={!canSubmit()}>
@@ -199,6 +179,6 @@ export function ChangePassphraseCard(props: Props) {
           </Button>
         </div>
       </form>
-    </Card>
+    </SettingsCard>
   );
 }

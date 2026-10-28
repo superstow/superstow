@@ -1,9 +1,9 @@
 import { createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
-import { Card } from "@/components/primitives/Card";
 import { type ExportNote, zipExport } from "@/lib/notes/markdown-export";
 import { createNotesStore } from "@/lib/notes/store";
 import { transport } from "@/lib/transport";
+import { SettingMessage, SettingsCard } from "./SettingsCard";
 
 /**
  * Settings → Export. Builds a markdown-per-note zip (YAML frontmatter + body)
@@ -54,24 +54,24 @@ export function ExportCard() {
   }
 
   return (
-    <Card elevation="flat" header={<span class="eyebrow-label">Export</span>}>
-      <p class="font-sans text-caption text-fg-tertiary mb-5 max-w-prose">
-        Download every note as a markdown file with its YAML frontmatter, zipped with an{" "}
-        <span class="text-fg-secondary">id and path manifest</span>. Built entirely on your device:
-        notes are decrypted here, never on the server. The export re-opens in any markdown editor
-        and re-imports here without duplicating notes.
-      </p>
-      <Button variant="secondary" size="sm" disabled={busy()} onClick={() => void exportAll()}>
-        {busy() ? "Preparing…" : "Download my notes"}
-      </Button>
-      <Show when={result()}>
-        {(msg) => (
-          <p role="status" class="font-sans text-caption text-fg-secondary pt-3">
-            {msg()}
-          </p>
-        )}
-      </Show>
-    </Card>
+    <SettingsCard
+      title="Export"
+      description={
+        <>
+          Download every note as a markdown file with its YAML frontmatter, zipped with an id and
+          path manifest. Built entirely on your device: notes are decrypted here, never on the
+          server. The export re-opens in any markdown editor and re-imports here without duplicating
+          notes.
+        </>
+      }
+    >
+      <div>
+        <Button variant="secondary" size="sm" disabled={busy()} onClick={() => void exportAll()}>
+          {busy() ? "Preparing…" : "Download my notes"}
+        </Button>
+      </div>
+      <Show when={result()}>{(msg) => <SettingMessage tone="status">{msg()}</SettingMessage>}</Show>
+    </SettingsCard>
   );
 }
 

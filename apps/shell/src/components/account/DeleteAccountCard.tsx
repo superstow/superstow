@@ -1,12 +1,12 @@
 import { useNavigate } from "@solidjs/router";
 import { createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
-import { Card } from "@/components/primitives/Card";
 import { Input } from "@/components/primitives/Input";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { SITE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
+import { SettingField, SettingMessage, SettingsCard } from "./SettingsCard";
 
 /** What the person types to confirm, so a slip cannot erase an account. */
 const CONFIRM_WORD = "delete";
@@ -49,17 +49,18 @@ export function DeleteAccountCard() {
   }
 
   return (
-    <Card elevation="flat" header={<span class="eyebrow-label">Delete account</span>}>
-      <form class="flex flex-col gap-4 max-w-md" onSubmit={erase}>
-        <p class="font-sans text-caption text-fg-secondary m-0">
+    <SettingsCard
+      title="Delete account"
+      description={
+        <>
           This erases your account and everything in it: notes, folders, history, bridges and
           payment records. It happens at once and cannot be undone. Export your notes first if you
           want to keep them. Paid time left is not refunded automatically.
-        </p>
-        <div class="flex flex-col gap-1.5">
-          <label for="delete-passphrase" class="font-sans text-caption text-fg-tertiary">
-            Your passphrase
-          </label>
+        </>
+      }
+    >
+      <form class="flex flex-col gap-4 max-w-sm" onSubmit={erase}>
+        <SettingField for="delete-passphrase" label="Your passphrase">
           <Input
             id="delete-passphrase"
             type="password"
@@ -67,31 +68,29 @@ export function DeleteAccountCard() {
             value={passphrase()}
             onInput={(e) => setPassphrase(e.currentTarget.value)}
           />
-        </div>
-        <div class="flex flex-col gap-1.5">
-          <label for="delete-confirm" class="font-sans text-caption text-fg-tertiary">
-            Type <span class="font-mono text-fg-secondary">{CONFIRM_WORD}</span> to confirm
-          </label>
+        </SettingField>
+        <SettingField
+          for="delete-confirm"
+          label={
+            <>
+              Type <span class="font-mono text-fg">{CONFIRM_WORD}</span> to confirm
+            </>
+          }
+        >
           <Input
             id="delete-confirm"
             value={typed()}
             onInput={(e) => setTyped(e.currentTarget.value)}
             autocomplete="off"
           />
-        </div>
-        <Show when={error()}>
-          {(m) => (
-            <p role="alert" class="font-sans text-caption text-danger m-0">
-              {m()}
-            </p>
-          )}
-        </Show>
+        </SettingField>
+        <Show when={error()}>{(m) => <SettingMessage tone="error">{m()}</SettingMessage>}</Show>
         <div>
-          <Button type="submit" variant="danger" disabled={!ready() || busy()}>
+          <Button type="submit" variant="danger" size="sm" disabled={!ready() || busy()}>
             {busy() ? "Deleting…" : "Delete account"}
           </Button>
         </div>
       </form>
-    </Card>
+    </SettingsCard>
   );
 }

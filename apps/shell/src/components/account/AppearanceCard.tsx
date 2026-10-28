@@ -1,5 +1,4 @@
-import { createSignal, type JSX, onMount } from "solid-js";
-import { Card } from "@/components/primitives/Card";
+import { createSignal, onMount } from "solid-js";
 import { SegmentedControl } from "@/components/primitives/SegmentedControl";
 import {
   applyBodyTypeface,
@@ -10,6 +9,7 @@ import {
   type ThemePreference,
   type UiPrefs,
 } from "@/lib/theme";
+import { SettingRow, SettingsCard } from "./SettingsCard";
 
 export function AppearanceCard() {
   const [prefs, setPrefs] = createSignal<UiPrefs>({});
@@ -39,12 +39,12 @@ export function AppearanceCard() {
   }
 
   return (
-    <Card elevation="flat" header={<span class="eyebrow-label">Appearance</span>}>
-      <div class="flex flex-col gap-6">
+    <SettingsCard title="Appearance">
+      <div class="flex flex-col">
         {/* The light theme shipped as a real ramp built from the brand slate,
             not an inversion, so it is worth offering. System follows the OS and
             flips live. */}
-        <Row label="Theme">
+        <SettingRow label="Theme">
           <SegmentedControl
             ariaLabel="Theme"
             value={prefs().theme ?? "system"}
@@ -55,9 +55,9 @@ export function AppearanceCard() {
               { value: "remstow-dark", label: "Dark" },
             ]}
           />
-        </Row>
+        </SettingRow>
 
-        <Row label="Motion">
+        <SettingRow label="Motion">
           <SegmentedControl
             ariaLabel="Motion"
             value={prefs().reduceMotion ?? "system"}
@@ -67,9 +67,9 @@ export function AppearanceCard() {
               { value: "always", label: "Reduce" },
             ]}
           />
-        </Row>
+        </SettingRow>
 
-        <Row label="Font size">
+        <SettingRow label="Font size">
           <SegmentedControl
             ariaLabel="Font size"
             value={String(prefs().fontScale ?? 100)}
@@ -80,9 +80,9 @@ export function AppearanceCard() {
               { value: "110", label: "110%" },
             ]}
           />
-        </Row>
+        </SettingRow>
 
-        <Row label="Reading typeface">
+        <SettingRow label="Reading typeface">
           <SegmentedControl
             ariaLabel="Reading typeface"
             value={prefs().bodyTypeface ?? "serif"}
@@ -92,17 +92,8 @@ export function AppearanceCard() {
               { value: "sans", label: "Sans" },
             ]}
           />
-        </Row>
+        </SettingRow>
       </div>
-    </Card>
-  );
-}
-
-function Row(props: { label: string; children: JSX.Element }) {
-  return (
-    <div class="flex items-center justify-between gap-4">
-      <span class="font-sans text-ui text-fg-secondary">{props.label}</span>
-      {props.children}
-    </div>
+    </SettingsCard>
   );
 }

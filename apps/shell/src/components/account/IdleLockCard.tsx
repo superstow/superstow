@@ -1,7 +1,7 @@
 import { createSignal, Show } from "solid-js";
-import { Card } from "@/components/primitives/Card";
 import { Select } from "@/components/primitives/Select";
 import { applyIdleLockMinutes, getIdleLockMinutes } from "@/lib/theme";
+import { SettingRow, SettingsCard } from "./SettingsCard";
 
 /**
  * Settings → Locking.
@@ -32,35 +32,35 @@ export function IdleLockCard() {
   }
 
   return (
-    <Card elevation="flat" header={<span class="eyebrow-label">Locking</span>}>
-      <p class="font-sans text-caption text-fg-tertiary mb-5 max-w-prose">
-        Your vault locks itself after a period without interaction, and asks for your passphrase to
-        open again. Locking clears the key from memory; your notes stay on the server, encrypted,
-        either way. This is a setting for this browser, not for your vault.
-      </p>
-
+    <SettingsCard
+      title="Locking"
+      description={
+        <>
+          Your vault locks itself after a period without interaction, and asks for your passphrase
+          to open again. Locking clears the key from memory; your notes stay on the server,
+          encrypted, either way. This is a setting for this browser, not for your vault.
+        </>
+      }
+    >
       {/* Not a <label>: Select is a portalled listbox rather than a native
           control, so there is nothing for a label to bind to. It carries its
           own aria-label, and this text is the visible restatement. */}
-      <div class="flex items-center gap-3">
-        <span class="font-sans text-ui text-fg-secondary" aria-hidden="true">
-          Lock the vault
-        </span>
+      <SettingRow label={<span aria-hidden="true">Lock the vault</span>}>
         <Select
           data-testid="idle-lock-period"
           value={toValue(minutes())}
           onChange={choose}
           aria-label="Lock the vault after"
-          class="font-mono text-ui"
+          class="font-mono text-ui min-w-44"
           options={CHOICES.map((c) => ({ value: toValue(c.minutes), label: c.label }))}
         />
-      </div>
+      </SettingRow>
 
       <Show when={minutes() === null}>
-        <p class="font-sans text-caption text-fg-tertiary mt-4 max-w-prose">
+        <p class="m-0 font-sans text-caption text-fg-tertiary max-w-prose">
           The vault stays open until you lock it yourself or close or reload the tab.
         </p>
       </Show>
-    </Card>
+    </SettingsCard>
   );
 }

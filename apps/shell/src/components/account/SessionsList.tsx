@@ -1,11 +1,11 @@
 import { createResource, For, Show } from "solid-js";
 import { Badge } from "@/components/primitives/Badge";
 import { Button } from "@/components/primitives/Button";
-import { Card } from "@/components/primitives/Card";
 import type { Session } from "@/lib/api/types";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
 import { transport } from "@/lib/transport";
 import { createArmedAction } from "@/lib/ui/armed-action";
+import { SettingMessage, SettingsCard } from "./SettingsCard";
 
 type Props = {
   /** Bumped by a sibling that changed the session set (a passphrase change
@@ -26,19 +26,19 @@ export function SessionsList(props: Props) {
   const onRevokeClick = (session: Session) => revoke.click(session.session_id);
 
   return (
-    <Card elevation="flat" header={<span class="eyebrow-label">Sessions</span>}>
+    <SettingsCard title="Sessions">
       <Show
         when={!sessions.loading}
-        fallback={<p class="font-sans text-caption text-fg-tertiary">Loading…</p>}
+        fallback={<p class="m-0 font-sans text-caption text-fg-tertiary">Loading…</p>}
       >
         <Show
           when={sessions()}
-          fallback={<p class="font-sans text-caption text-danger">Couldn't load sessions.</p>}
+          fallback={<SettingMessage tone="error">Couldn't load sessions.</SettingMessage>}
         >
-          <ul class="flex flex-col list-none pl-0">
+          <ul class="flex flex-col list-none pl-0 m-0">
             <For each={sessions()}>
               {(session) => (
-                <li class="flex items-center justify-between gap-4 py-3 border-b border-hairline-3 last:border-b-0">
+                <li class="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0 border-b border-hairline-3 last:border-b-0">
                   <div class="flex flex-col gap-1 min-w-0">
                     <span class="flex items-center gap-2 min-w-0">
                       <span class="font-sans text-ui text-fg truncate">
@@ -80,11 +80,7 @@ export function SessionsList(props: Props) {
         </Show>
       </Show>
 
-      <Show when={error()}>
-        <p class="font-sans text-caption text-danger pt-3" role="alert">
-          {error()}
-        </p>
-      </Show>
-    </Card>
+      <Show when={error()}>{(msg) => <SettingMessage tone="error">{msg()}</SettingMessage>}</Show>
+    </SettingsCard>
   );
 }

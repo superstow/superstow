@@ -1,7 +1,6 @@
 import { A } from "@solidjs/router";
 import { createResource, For, onMount, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
-import { Card } from "@/components/primitives/Card";
 import type { Bridge } from "@/lib/api/types";
 import {
   createFolderSettingsStore,
@@ -11,6 +10,7 @@ import { relativeTime } from "@/lib/format/datetime";
 import { transport } from "@/lib/transport";
 import { createArmedAction } from "@/lib/ui/armed-action";
 import { ConnectAgentGuide } from "./ConnectAgentGuide";
+import { SettingMessage, SettingsCard } from "./SettingsCard";
 
 /**
  * Settings → Agents → Bridges: how to connect one, and the ones connected.
@@ -39,17 +39,14 @@ export function BridgesCard() {
       : undefined;
 
   return (
-    <Card
-      elevation="flat"
-      header={
-        <div class="flex items-center justify-between gap-3">
-          <span class="eyebrow-label">Bridges</span>
-          <A href="/connect" class="no-underline">
-            <Button variant="ghost" size="sm">
-              Approve by code
-            </Button>
-          </A>
-        </div>
+    <SettingsCard
+      title="Bridges"
+      actions={
+        <A href="/connect" class="no-underline">
+          <Button variant="secondary" size="sm">
+            Approve by code
+          </Button>
+        </A>
       }
     >
       <ConnectAgentGuide nothingShared={nothingShared()} />
@@ -58,12 +55,12 @@ export function BridgesCard() {
         <Show
           when={active().length > 0}
           fallback={
-            <p class="font-sans text-caption text-fg-tertiary mt-5" data-testid="bridges-empty">
+            <p class="m-0 font-sans text-ui text-fg-secondary" data-testid="bridges-empty">
               No bridges connected yet.
             </p>
           }
         >
-          <ul class="flex flex-col list-none pl-0 m-0 mt-5" data-testid="bridges-list">
+          <ul class="flex flex-col list-none pl-0 m-0" data-testid="bridges-list">
             <For each={active()}>
               {(bridge) => <BridgeRow bridge={bridge} action={disconnect} />}
             </For>
@@ -71,16 +68,12 @@ export function BridgesCard() {
         </Show>
       </Show>
       <Show when={bridges.state === "errored"}>
-        <p class="font-sans text-caption text-danger mt-3">Couldn't load bridges.</p>
+        <SettingMessage tone="error">Couldn't load bridges.</SettingMessage>
       </Show>
       <Show when={disconnect.error()}>
-        {(msg) => (
-          <p role="alert" class="font-sans text-caption text-danger mt-3">
-            {msg()}
-          </p>
-        )}
+        {(msg) => <SettingMessage tone="error">{msg()}</SettingMessage>}
       </Show>
-    </Card>
+    </SettingsCard>
   );
 }
 
@@ -90,7 +83,7 @@ function BridgeRow(props: {
 }) {
   const id = () => props.bridge.bridge_id;
   return (
-    <li class="flex items-center justify-between gap-4 py-3 border-b border-hairline-3 last:border-b-0">
+    <li class="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0 border-b border-hairline-3 last:border-b-0">
       <div class="flex flex-col gap-1 min-w-0">
         <span class="font-sans text-ui text-fg truncate">{props.bridge.label}</span>
         <span class="font-mono text-caption text-fg-tertiary">

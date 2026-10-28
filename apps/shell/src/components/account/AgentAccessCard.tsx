@@ -2,7 +2,6 @@ import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import { ShareFolderDialog } from "@/components/chrome/ShareFolderDialog";
 import { AccessIcon, iconKind } from "@/components/primitives/AccessIcon";
 import { Button } from "@/components/primitives/Button";
-import { Card } from "@/components/primitives/Card";
 import { Select } from "@/components/primitives/Select";
 import type { Access, RuleKind } from "@/lib/api/types";
 import { ACCESS_LEVELS } from "@/lib/folders/access-levels";
@@ -23,6 +22,7 @@ import { isUnderPath } from "@/lib/notes/paths";
 import { createNotesStore } from "@/lib/notes/store";
 import { folderPaths } from "@/lib/notes/tree";
 import { ApiErrorResponse, transport } from "@/lib/transport";
+import { SettingMessage, SettingsCard } from "./SettingsCard";
 
 const LEVEL_OPTIONS = ACCESS_LEVELS.map((l) => ({ value: l.access, label: l.label }));
 
@@ -121,7 +121,7 @@ export function AgentAccessCard() {
   }
 
   const row = (rule: AccessRule) => (
-    <li class="flex items-center justify-between gap-3 py-2 border-b border-hairline-3 last:border-b-0">
+    <li class="flex items-center justify-between gap-3 py-2.5 first:pt-0 border-b border-hairline-3 last:border-b-0">
       <span class="flex items-center gap-2.5 font-mono text-ui text-fg-secondary truncate min-w-0">
         <AccessIcon kind={iconKind(rule.kind)} level={rule.access} class="icon-sm" />
         {rule.folderPath}
@@ -159,12 +159,20 @@ export function AgentAccessCard() {
   );
 
   return (
-    <Card elevation="flat" header={<span class="eyebrow-label">Agent access</span>}>
-      <ul class="flex flex-col gap-1 list-none pl-0 m-0 mb-5 max-w-prose">
+    <SettingsCard
+      title="Agent access"
+      description={
+        <>
+          Everything is private until you choose otherwise. A folder's level covers what is inside
+          it, unless something inside has its own.
+        </>
+      }
+    >
+      <ul class="flex flex-col gap-1.5 list-none pl-0 m-0 max-w-prose">
         <For each={ACCESS_LEVELS}>
           {(level) => (
             <li class="flex items-baseline gap-2.5 font-sans text-caption text-fg-tertiary">
-              <span class="relative top-[-1px]">
+              <span class="relative top-[-1px] shrink-0">
                 <AccessIcon kind="folder" level={level.access} class="icon-sm" />
               </span>
               <span>
@@ -174,21 +182,20 @@ export function AgentAccessCard() {
           )}
         </For>
       </ul>
-      <p class="font-sans text-caption text-fg-tertiary mb-4 max-w-prose">
-        Everything is private until you choose otherwise. A folder's level covers what is inside it,
-        unless something inside has its own.
-      </p>
 
       <Show
         when={folderRules().length + noteRules().length > 0}
         fallback={
-          <p class="font-sans text-caption text-fg-tertiary mb-4" data-testid="agent-access-empty">
+          <p
+            class="m-0 font-sans text-ui text-fg-secondary max-w-prose"
+            data-testid="agent-access-empty"
+          >
             Nothing is shared. Agents can still write to you, and a proposal lands in your review
             queue, but they cannot read any of your notes.
           </p>
         }
       >
-        <ul class="flex flex-col gap-1 list-none pl-0 m-0 mb-4" data-testid="agent-access-list">
+        <ul class="flex flex-col list-none pl-0 m-0" data-testid="agent-access-list">
           <For each={folderRules()}>{row}</For>
           <For each={noteRules()}>{row}</For>
         </ul>
@@ -227,19 +234,13 @@ export function AgentAccessCard() {
         </div>
       </Show>
 
-      <p class="font-sans text-caption text-fg-tertiary mt-5 max-w-prose">
+      <p class="m-0 font-sans text-caption text-fg-tertiary max-w-prose">
         Making something private takes it back out of what agents can read. It cannot undo what an
         agent has already read. Single notes get their own level from the explorer: right-click a
         note and choose <span class="text-fg-secondary">Agent access</span>.
       </p>
 
-      <Show when={error()}>
-        {(msg) => (
-          <p role="alert" class="font-sans text-caption text-danger pt-3">
-            {msg()}
-          </p>
-        )}
-      </Show>
+      <Show when={error()}>{(msg) => <SettingMessage tone="error">{msg()}</SettingMessage>}</Show>
 
       <Show when={confirm()}>
         {(c) => (
@@ -257,6 +258,6 @@ export function AgentAccessCard() {
           />
         )}
       </Show>
-    </Card>
+    </SettingsCard>
   );
 }

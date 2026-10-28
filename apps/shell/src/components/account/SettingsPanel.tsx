@@ -30,15 +30,11 @@ export function SettingsPanel() {
   );
 
   return (
-    <div class="mx-auto w-full max-w-3xl px-6 sm:px-8 py-12 flex flex-col gap-10">
-      <PageHeader
-        eyebrow="Settings"
-        title="Settings"
-        description="Appearance, agents, and your account."
-      />
+    <div class="mx-auto w-full max-w-3xl px-4 sm:px-8 py-12 flex flex-col gap-12">
+      <PageHeader title="Settings" description="Appearance, agents, and your account." />
 
       <SettingsSection id="preferences" label="Preferences">
-        <div class="flex flex-col gap-6">
+        <div class="flex flex-col gap-4">
           <AppearanceCard />
           <IdleLockCard />
         </div>
@@ -47,14 +43,14 @@ export function SettingsPanel() {
       {/* Agents: what they may do (one level per folder or note), and how
           they connect. */}
       <SettingsSection id="agents" label="Agents">
-        <div class="flex flex-col gap-6">
+        <div class="flex flex-col gap-4">
           <AgentAccessCard />
           <BridgesCard />
         </div>
       </SettingsSection>
 
       <SettingsSection id="notes" label="Your notes">
-        <div class="flex flex-col gap-6">
+        <div class="flex flex-col gap-4">
           <ImportCard />
           <ExportCard />
         </div>
@@ -71,7 +67,8 @@ export function SettingsPanel() {
   );
 }
 
-/** One titled group on the Settings page. The id is the anchor other pages
+/** One titled group on the Settings page: a quiet label over its cards, so
+ *  the cards' own titles carry the weight. The id is the anchor other pages
  *  link to (e.g. /settings#agents). */
 function SettingsSection(props: {
   readonly id: string;
@@ -82,7 +79,7 @@ function SettingsSection(props: {
     <section
       id={props.id}
       aria-labelledby={`${props.id}-label`}
-      class="flex flex-col gap-4 scroll-mt-6"
+      class="flex flex-col gap-3 scroll-mt-6"
     >
       <h2 id={`${props.id}-label`} class="eyebrow-label m-0 font-normal">
         {props.label}

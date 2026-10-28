@@ -1,6 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
-import { Card } from "@/components/primitives/Card";
 import { type ExportManifest, manifestToImportMap } from "@/lib/notes/markdown-export";
 import { buildImportPlan, type ImportPlan } from "@/lib/notes/markdown-import";
 import {
@@ -16,6 +15,7 @@ import {
 } from "@/lib/notes/markdown-import-files";
 import { refetchNotes } from "@/lib/notes/store";
 import { transport } from "@/lib/transport";
+import { SettingMessage, SettingsCard } from "./SettingsCard";
 
 const MAX_ROWS = 80;
 
@@ -148,7 +148,15 @@ export function ImportCard() {
   }
 
   return (
-    <Card elevation="flat" header={<span class="eyebrow-label">Import</span>}>
+    <SettingsCard
+      title="Import"
+      description={
+        <>
+          Bring a folder or <span class="font-mono">.zip</span> of markdown notes, from any tool
+          that exports markdown. Frontmatter, links and folder structure come across as they are.
+        </>
+      }
+    >
       <Show when={stage().kind === "resting"}>
         <RestingState
           onPickFolder={() => folderInput?.click()}
@@ -180,8 +188,8 @@ export function ImportCard() {
 
       <Show when={stage().kind === "error" ? (stage() as Extract<Stage, { kind: "error" }>) : null}>
         {(s) => (
-          <div class="flex flex-col gap-3">
-            <p class="font-sans text-caption text-danger">{s().message}</p>
+          <div class="flex flex-col items-start gap-3">
+            <SettingMessage tone="error">{s().message}</SettingMessage>
             <Button variant="secondary" size="sm" onClick={() => setStage({ kind: "resting" })}>
               Back
             </Button>
@@ -206,24 +214,19 @@ export function ImportCard() {
         class="hidden"
         onChange={(e) => void onZipChange(e)}
       />
-    </Card>
+    </SettingsCard>
   );
 }
 
 function RestingState(props: { onPickFolder: () => void; onPickZip: () => void }) {
   return (
-    <div class="flex flex-col">
-      <p class="font-sans text-caption text-fg-secondary mb-2 max-w-prose">
-        Bring a folder or <span class="font-mono text-[12.5px]">.zip</span> of markdown notes, from
-        any tool that exports markdown. Frontmatter, links and folder structure come across as they
-        are.
-      </p>
-      <p class="font-sans text-[12.5px] text-fg-tertiary mb-4 max-w-prose">
+    <div class="flex flex-col gap-4">
+      <p class="m-0 font-sans text-caption text-fg-tertiary max-w-prose">
         Vaults from rich-markdown apps get the deepest treatment: wikilink refs, callouts and plugin
         frontmatter are kept intact.
       </p>
       <div class="border border-dashed border-hairline-1 rounded-md bg-surface-2 px-5 py-7 text-center">
-        <div class="font-sans text-[13px] text-fg mb-3">Choose a folder or .zip of markdown</div>
+        <div class="font-sans text-ui text-fg mb-3">Choose a folder or .zip of markdown</div>
         <div class="flex gap-2 justify-center">
           <Button variant="secondary" size="sm" onClick={props.onPickFolder}>
             Choose folder
@@ -233,7 +236,7 @@ function RestingState(props: { onPickFolder: () => void; onPickZip: () => void }
           </Button>
         </div>
       </div>
-      <p class="font-sans text-caption text-fg-tertiary mt-3">
+      <p class="m-0 font-sans text-caption text-fg-tertiary">
         Notes, titles, folder names and frontmatter are encrypted in your browser before upload.
       </p>
     </div>
@@ -243,9 +246,9 @@ function RestingState(props: { onPickFolder: () => void; onPickZip: () => void }
 function Metric(props: { label: string; value: number; warn?: boolean }) {
   return (
     <div class="bg-surface-2 rounded-md px-3 py-2.5">
-      <div class="font-sans text-[11px] text-fg-tertiary">{props.label}</div>
+      <div class="font-sans text-caption text-fg-tertiary">{props.label}</div>
       <div
-        class="font-sans text-[20px] font-medium mt-0.5"
+        class="font-sans text-h3 font-medium mt-0.5 tabular-nums"
         classList={{ "text-warning": props.warn }}
       >
         {props.value}
@@ -284,12 +287,12 @@ function PreviewState(props: {
   return (
     <div class="flex flex-col gap-4">
       <div class="flex items-center gap-2">
-        <span class="font-serif text-[16px]">Preview import</span>
+        <span class="font-sans text-ui font-medium text-fg">Preview import</span>
         <span class="flex-1" />
-        <span class="font-mono text-[11.5px] text-fg-tertiary truncate">{props.sourceName}</span>
+        <span class="font-mono text-caption text-fg-tertiary truncate">{props.sourceName}</span>
       </div>
 
-      <div class="grid grid-cols-4 gap-2">
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
         <Metric label="Notes" value={props.plan.stats.total} />
         <Metric label="Folders to paths" value={folders()} />
         <Metric label="Refs resolved" value={props.plan.stats.refsResolvable} />
@@ -297,14 +300,12 @@ function PreviewState(props: {
       </div>
 
       <div>
-        <p class="font-mono text-[11px] uppercase tracking-wider text-fg-tertiary mb-1.5">
-          Notes to create
-        </p>
+        <p class="eyebrow-label m-0 mb-2">Notes to create</p>
         <div class="border border-hairline-3 rounded-md overflow-hidden max-h-[280px] overflow-y-auto">
           <For each={rows()}>
             {(note) => (
               <div class="flex items-center gap-2.5 px-3 py-2 border-b border-hairline-3 last:border-b-0">
-                <span class="font-mono text-[12px] text-fg flex-1 min-w-0 truncate">
+                <span class="font-mono text-caption text-fg flex-1 min-w-0 truncate">
                   {note.path}
                 </span>
                 <Show when={refTargets(note).length > 0}>
@@ -322,24 +323,27 @@ function PreviewState(props: {
       </div>
 
       <div class="border border-warning/20 bg-warning-soft rounded-md px-4 py-3 flex flex-col gap-2">
-        <p class="font-sans text-[12.5px] text-fg-secondary">
+        <p class="m-0 font-sans text-caption text-fg-secondary">
           <span class="text-fg font-medium">Advisory. Nothing is rejected.</span> Everything
           imports; these are worth a glance afterwards.
         </p>
         <Show when={props.hiddenSkipped > 0}>
-          <p class="font-sans text-[12.5px] text-fg-secondary" data-testid="import-hidden-skipped">
+          <p
+            class="m-0 font-sans text-caption text-fg-secondary"
+            data-testid="import-hidden-skipped"
+          >
             {skippedHidden(props.hiddenSkipped)}, as other markdown editors hide them (app settings,
             trash and the like).
           </p>
         </Show>
         <Show when={needsLook() > 0}>
-          <p class="font-sans text-[12.5px] text-fg-secondary">
+          <p class="m-0 font-sans text-caption text-fg-secondary">
             {needsLook()} frontmatter link{needsLook() === 1 ? "" : "s"} did not resolve, kept as
-            written and flagged <span class="font-mono text-[11.5px]">unknown_ref</span>.
+            written and flagged <span class="font-mono">unknown_ref</span>.
           </p>
         </Show>
         <Show when={props.plan.stats.complexValues > 0}>
-          <p class="font-sans text-[12.5px] text-fg-secondary">
+          <p class="m-0 font-sans text-caption text-fg-secondary">
             {props.plan.stats.complexValues} note
             {props.plan.stats.complexValues === 1 ? "" : "s"} carry unmodeled frontmatter, preserved
             verbatim and round-tripped on export.
@@ -392,10 +396,10 @@ function ResultState(props: { result: ImportResult; onDone: () => void }) {
   return (
     <div class="flex flex-col gap-4">
       <div>
-        <p class="font-serif text-[20px] mb-1">
+        <p class="m-0 mb-1 font-sans text-body font-medium text-fg">
           {props.result.stopped ? "Import stopped" : "Import complete"}
         </p>
-        <p class="font-sans text-caption text-fg-secondary">
+        <p class="m-0 font-sans text-caption text-fg-secondary">
           {props.result.created} note{props.result.created === 1 ? "" : "s"} imported
           <Show when={props.result.skipped > 0}>, {props.result.skipped} already present</Show>
           <Show when={props.result.failed > 0}>
@@ -403,13 +407,13 @@ function ResultState(props: { result: ImportResult; onDone: () => void }) {
           </Show>
         </p>
         <Show when={props.result.stopped}>
-          <p class="font-sans text-caption text-fg-tertiary mt-1" data-testid="import-stopped">
+          <p class="m-0 mt-1 font-sans text-caption text-fg-tertiary" data-testid="import-stopped">
             The notes imported before you stopped stay in your vault. Importing the same folder
             again would add them a second time.
           </p>
         </Show>
       </div>
-      <div class="grid grid-cols-4 gap-2">
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
         <Metric label="Created" value={props.result.created} />
         <Metric label="Failed" value={props.result.failed} warn={props.result.failed > 0} />
         <Metric label="Refs resolved" value={props.result.refsResolved} />
@@ -426,7 +430,7 @@ function ResultState(props: { result: ImportResult; onDone: () => void }) {
           </For>
         </ul>
       </Show>
-      <p class="font-sans text-caption text-fg-tertiary">
+      <p class="m-0 font-sans text-caption text-fg-tertiary">
         Re-importing the same export will not create duplicates: note ids are matched from the
         manifest.
       </p>

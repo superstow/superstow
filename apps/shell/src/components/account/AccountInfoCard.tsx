@@ -1,8 +1,8 @@
 import { createSignal, Show } from "solid-js";
 import { Badge, type BadgeTone } from "@/components/primitives/Badge";
-import { Card } from "@/components/primitives/Card";
 import type { Account } from "@/lib/api/types";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
+import { SettingRow, SettingsCard } from "./SettingsCard";
 
 type Props = {
   account: Account;
@@ -36,41 +36,43 @@ export function AccountInfoCard(props: Props) {
   }
 
   return (
-    <Card elevation="flat" header={<span class="eyebrow-label">Account</span>}>
-      <div class="grid grid-cols-[max-content_1fr] gap-x-8 gap-y-4 items-center">
-        <span class="font-sans text-caption text-fg-tertiary">Number</span>
-        <div class="flex items-center gap-3 min-w-0">
+    <SettingsCard title="Details">
+      <div class="flex flex-col">
+        <SettingRow label="Account number">
           <code class="font-mono text-ui text-fg select-all truncate">
             {props.account.account_id}
           </code>
           <button
             type="button"
-            class="font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer underline decoration-hairline-1 underline-offset-2 shrink-0"
+            class="font-sans text-caption text-fg-tertiary hover:text-fg cursor-pointer underline decoration-hairline-1 underline-offset-2 shrink-0 bg-transparent border-none p-0"
             onClick={onCopy}
           >
             {copied() ? "copied ✓" : "copy"}
           </button>
-        </div>
+        </SettingRow>
 
-        <span class="font-sans text-caption text-fg-tertiary">Status</span>
-        <Badge tone={STATUS_TONE[props.account.status]} class="justify-self-start">
-          {STATUS_LABEL[props.account.status]}
-        </Badge>
+        <SettingRow label="Status">
+          <Badge tone={STATUS_TONE[props.account.status]}>
+            {STATUS_LABEL[props.account.status]}
+          </Badge>
+        </SettingRow>
 
         <Show when={props.account.paid_through_at}>
-          <span class="font-sans text-caption text-fg-tertiary">Active until</span>
-          <span class="font-sans text-ui text-fg">
-            {shortDate(props.account.paid_through_at as string)}
-          </span>
+          <SettingRow label="Active until">
+            <span class="font-sans text-ui text-fg">
+              {shortDate(props.account.paid_through_at as string)}
+            </span>
+          </SettingRow>
         </Show>
 
         <Show when={props.account.last_login_at}>
-          <span class="font-sans text-caption text-fg-tertiary">Last login</span>
-          <span class="font-sans text-ui text-fg-secondary">
-            {relativeTime(props.account.last_login_at as string)}
-          </span>
+          <SettingRow label="Last login">
+            <span class="font-sans text-ui text-fg">
+              {relativeTime(props.account.last_login_at as string)}
+            </span>
+          </SettingRow>
         </Show>
       </div>
-    </Card>
+    </SettingsCard>
   );
 }

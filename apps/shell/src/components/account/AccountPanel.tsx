@@ -18,7 +18,7 @@ export function AccountPanel() {
   const [sessionsVersion, setSessionsVersion] = createSignal(0);
 
   return (
-    <div class="flex flex-col gap-6">
+    <div class="flex flex-col gap-4">
       <Show
         when={account()}
         fallback={<p class="font-sans text-caption text-fg-tertiary">Loading account…</p>}
