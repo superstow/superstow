@@ -258,6 +258,10 @@ mod migration_immutability {
                 "031_payments.sql",
                 "db1190acb5b18cb18f75662cbf811f8d276462947f33d93468eaab80f114718b",
             ),
+            (
+                "032_hash_session_ids.sql",
+                "e5dec7e0be672f6da8201bd9199ec9a591f8a43e4b4c884ad0fd5091bea0af81",
+            ),
         ])
     }
 

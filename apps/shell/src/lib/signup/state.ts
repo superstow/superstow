@@ -44,6 +44,8 @@ export type SignupState = {
   /** Step 3 input + attempt counter (3 strikes shows the back-nudge). */
   verifyInput: string;
   verifyAttempts: number;
+  /** The server's sign-up invite code, from an invite link or typed in. */
+  inviteCode: string;
   /** Step 4 checkboxes. */
   ackSaved: boolean;
   ackRemember: boolean;
@@ -60,13 +62,28 @@ const initialState: SignupState = {
   downloaded: false,
   verifyInput: "ACRN-",
   verifyAttempts: 0,
+  inviteCode: "",
   ackSaved: false,
   ackRemember: false,
   ackUnderstand: false,
 };
 
-export function createSignupState() {
-  const [state, setState] = createStore<SignupState>({ ...initialState });
+/** The `invite` parameter of an invite link (`/signup?invite=<code>`), if any.
+ *  Taken out of the address bar once read, so the code is not left in the
+ *  browser's history. */
+export function inviteFromLocation(): string {
+  if (typeof window === "undefined") return "";
+  const url = new URL(window.location.href);
+  const code = url.searchParams.get("invite")?.trim() ?? "";
+  if (url.searchParams.has("invite")) {
+    url.searchParams.delete("invite");
+    window.history.replaceState(window.history.state, "", url);
+  }
+  return code;
+}
+
+export function createSignupState(inviteCode = inviteFromLocation()) {
+  const [state, setState] = createStore<SignupState>({ ...initialState, inviteCode });
 
   /* ─────────── Step 1 — passphrase ─────────── */
 
@@ -115,7 +132,8 @@ export function createSignupState() {
   }
 
   function reset(): void {
-    setState({ ...initialState });
+    // The invite came with the link, not with this attempt: keep it.
+    setState({ ...initialState, inviteCode: state.inviteCode });
   }
 
   return {

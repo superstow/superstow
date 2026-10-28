@@ -11,6 +11,7 @@ use axum::{
     http::{header, Method, Request, StatusCode},
 };
 use http_body_util::BodyExt;
+use remstow_core::session_id_for;
 use remstow_db::{pool::test_pool, AccountStatus};
 use remstow_server::{build_router, AppState};
 use serde_json::{json, Value};
@@ -28,21 +29,22 @@ async fn build_app() -> axum::Router {
     build_router(AppState::for_tests(db))
 }
 
+fn signup_json(hash: &str) -> Value {
+    json!({
+        "passphrase_hash": hash,
+        "kdf_params": {
+            "algorithm": "argon2id",
+            "v": 19,
+            "t": 2,
+            "m": 19456,
+            "p": 1,
+            "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
+        }
+    })
+}
+
 fn signup_body(hash: &str) -> Body {
-    Body::from(
-        json!({
-            "passphrase_hash": hash,
-            "kdf_params": {
-                "algorithm": "argon2id",
-                "v": 19,
-                "t": 2,
-                "m": 19456,
-                "p": 1,
-                "salt": "AAAAAAAAAAAAAAAAAAAAAA=="
-            }
-        })
-        .to_string(),
-    )
+    Body::from(signup_json(hash).to_string())
 }
 
 fn req_with_addr(method: Method, uri: &str, body: Body) -> Request<Body> {
@@ -99,8 +101,89 @@ async fn signup_happy_path() {
     assert_eq!(body["account"]["status"], "active");
     assert_eq!(body["session"]["is_current"], true);
     assert!(body["bearer_token"].as_str().unwrap().starts_with("sess_"));
-    // The bearer token equals the session_id.
-    assert_eq!(body["bearer_token"], body["session"]["session_id"]);
+    // The session is named by the token's hash, never by the token itself.
+    let token = body["bearer_token"].as_str().unwrap();
+    assert_ne!(body["session"]["session_id"], token);
+    assert_eq!(body["session"]["session_id"], session_id_for(token));
+}
+
+fn signup_body_with_invite(hash: &str, invite: Option<&str>) -> Body {
+    let mut body = signup_json(hash);
+    if let Some(code) = invite {
+        body["invite_code"] = json!(code);
+    }
+    Body::from(body.to_string())
+}
+
+async fn invite_only_app(code: &str) -> axum::Router {
+    let mut state = AppState::for_tests(test_pool().await);
+    state.signup_invite_code = Some(code.into());
+    build_router(state)
+}
+
+#[tokio::test]
+async fn an_invite_only_server_refuses_a_signup_without_the_code() {
+    let app = invite_only_app("let-me-in").await;
+    for invite in [None, Some(""), Some("let-me-i"), Some("let-me-in-please")] {
+        let response = app
+            .clone()
+            .oneshot(req_with_addr(
+                Method::POST,
+                "/api/v1/auth/signup",
+                signup_body_with_invite(FAKE_HASH, invite),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{invite:?}");
+        assert_eq!(
+            read_json(response.into_body()).await["code"],
+            "invite_required"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_invite_only_server_accepts_the_code() {
+    let app = invite_only_app("let-me-in").await;
+    let response = app
+        .oneshot(req_with_addr(
+            Method::POST,
+            "/api/v1/auth/signup",
+            // Stray whitespace from a pasted code is forgiven.
+            signup_body_with_invite(FAKE_HASH, Some(" let-me-in ")),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_open_server_ignores_an_invite_code() {
+    let app = build_app().await;
+    let response = app
+        .oneshot(req_with_addr(
+            Method::POST,
+            "/api/v1/auth/signup",
+            signup_body_with_invite(FAKE_HASH, Some("anything")),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn signups_are_capped_per_client() {
+    let mut state = AppState::for_tests(test_pool().await);
+    state.signup_limiter = std::sync::Arc::new(remstow_server::rate_limit::IpRateLimiter::new(
+        1,
+        std::time::Duration::from_secs(3600),
+    ));
+    let app = build_router(state);
+    let signup = || req_with_addr(Method::POST, "/api/v1/auth/signup", signup_body(FAKE_HASH));
+    let first = app.clone().oneshot(signup()).await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let second = app.clone().oneshot(signup()).await.unwrap();
+    assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[tokio::test]
@@ -306,6 +389,39 @@ async fn five_failed_logins_trigger_rate_limit() {
     assert_eq!(read_json(r.into_body()).await["code"], "rate_limited");
 }
 
+/// Behind the proxy every connection is from loopback, so the per-IP limits
+/// must key on the address the proxy forwards, or one person's flood would
+/// lock out everyone.
+#[tokio::test]
+async fn per_ip_limits_key_on_the_forwarded_client_behind_the_proxy() {
+    let mut state = AppState::for_tests(test_pool().await);
+    state.login_params_limiter = std::sync::Arc::new(
+        remstow_server::rate_limit::IpRateLimiter::new(2, std::time::Duration::from_secs(60)),
+    );
+    let app = build_router(state);
+    let from = |client: &str| {
+        let mut req = req_with_addr(
+            Method::GET,
+            "/api/v1/auth/login-params?account_id=ACRN-NONE-NONE-NONE-NONE",
+            Body::empty(),
+        );
+        req.headers_mut()
+            .insert("x-forwarded-for", client.parse().unwrap());
+        req
+    };
+
+    for _ in 0..2 {
+        let r = app.clone().oneshot(from("203.0.113.7")).await.unwrap();
+        assert_ne!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+    let r = app.clone().oneshot(from("203.0.113.7")).await.unwrap();
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // Another client behind the same proxy has its own budget.
+    let r = app.clone().oneshot(from("198.51.100.4")).await.unwrap();
+    assert_ne!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
 /* ─────────────────────── account (authed) ─────────────────────── */
 
 fn authed(method: Method, uri: &str, token: &str, body: Body) -> Request<Body> {
@@ -405,7 +521,8 @@ async fn list_sessions_marks_current() {
     let body = read_json(response.into_body()).await;
     let arr = body.as_array().unwrap();
     assert_eq!(arr.len(), 1);
-    assert_eq!(arr[0]["session_id"], token);
+    // The list names sessions by hash, so it never hands out a token.
+    assert_eq!(arr[0]["session_id"], session_id_for(&token));
     assert_eq!(arr[0]["is_current"], true);
 }
 
@@ -417,7 +534,7 @@ async fn delete_own_session_returns_204() {
     let response = app
         .oneshot(authed(
             Method::DELETE,
-            &format!("/api/v1/sessions/{token}"),
+            &format!("/api/v1/sessions/{}", session_id_for(&token)),
             &token,
             Body::empty(),
         ))
@@ -462,7 +579,7 @@ async fn delete_other_accounts_session_returns_404() {
     let response = app
         .oneshot(authed(
             Method::DELETE,
-            &format!("/api/v1/sessions/{token_b}"),
+            &format!("/api/v1/sessions/{}", session_id_for(&token_b)),
             &token_a,
             Body::empty(),
         ))

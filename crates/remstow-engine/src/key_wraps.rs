@@ -262,7 +262,7 @@ mod tests {
     #[tokio::test]
     async fn changing_the_passphrase_replaces_hash_params_and_door_and_signs_out_others() {
         let engine = Engine::without_sink(test_pool().await);
-        let (account, first) = engine.signup(signup_input(), None).await.unwrap();
+        let (account, first, _) = engine.signup(signup_input(), None).await.unwrap();
         let account = account.account_id;
         engine
             .create_first_passphrase_wrap(&account, wrap_input(WRAP_A))
@@ -270,7 +270,7 @@ mod tests {
             .unwrap();
         // A second device.
         let current = "1".repeat(64);
-        let (_, other) = engine
+        let (_, other, _) = engine
             .login(
                 crate::input::LoginInput {
                     account_id: account.clone(),
@@ -315,7 +315,7 @@ mod tests {
     #[tokio::test]
     async fn a_wrong_current_passphrase_changes_nothing_and_counts_as_a_failure() {
         let engine = Engine::without_sink(test_pool().await);
-        let (account, first) = engine.signup(signup_input(), None).await.unwrap();
+        let (account, first, _) = engine.signup(signup_input(), None).await.unwrap();
         let account = account.account_id;
         engine
             .create_first_passphrase_wrap(&account, wrap_input(WRAP_A))

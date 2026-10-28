@@ -218,7 +218,7 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
     remstow_db::sessions::insert(
         &db,
         &SessionRow {
-            session_id: "sess-dev-001".to_string(),
+            session_id: remstow_core::session_id_for("sess-dev-001"),
             account_id: account_id.to_string(),
             created_at: now.clone(),
             last_seen_at: now.clone(),
@@ -236,7 +236,7 @@ async fn cmd_seed(database_url: &str) -> Result<(), Box<dyn std::error::Error>> 
     remstow_db::sessions::insert(
         &db,
         &SessionRow {
-            session_id: "sess-dev-002".to_string(),
+            session_id: remstow_core::session_id_for("sess-dev-002"),
             account_id: account_id.to_string(),
             created_at: three_days_ago,
             last_seen_at: two_hours_ago,

@@ -102,5 +102,46 @@ test:
 migrate *args:
     cargo run -p remstow-cli -- migrate {{ args }}
 
+# Build a deployable release into `out`: the server as a static x86_64 musl
+# binary (it runs on NixOS unpatched) and the public site's web app, laid out
+# as the production box expects: `remstow-server` and `web/`.
+#
+# The binary is cross-built with zig (`cargo zigbuild`), which supplies the
+# musl C toolchain the bundled SQLite and the TLS library need. With zig and
+# cargo-zigbuild on PATH it uses those; otherwise it fetches both through nix.
+# The build commit is baked in and reported by /api/v1/health, so a deploy can
+# check the new build is the one answering. A release is named by its commit,
+# so a dirty tree is refused unless `allow_dirty=true` (local testing only).
+[doc("Build the static server binary and the public web app into release/")]
+release-build out="release" allow_dirty="false":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "{{allow_dirty}}" != "true" ] && [ -n "$(git status --porcelain)" ]; then
+        echo "The tree has uncommitted changes; a release is named by its commit." >&2
+        exit 1
+    fi
+    # Always rebuilt: it is not tracked, so the clean-tree check cannot vouch
+    # for it, and a stale copy would ship old browser crypto under this commit.
+    just build-crypto-wasm
+    if command -v cargo-zigbuild >/dev/null && command -v zig >/dev/null; then
+        zigbuild=(cargo zigbuild)
+    elif command -v nix >/dev/null; then
+        zigbuild=(nix shell nixpkgs#zig nixpkgs#cargo-zigbuild -c cargo zigbuild)
+    else
+        echo "Needs zig and cargo-zigbuild on PATH, or nix to fetch them." >&2
+        exit 1
+    fi
+    target=x86_64-unknown-linux-musl
+    rustup target list --installed | grep -qx "$target" || rustup target add "$target"
+    commit=$(git rev-parse HEAD)
+    REMSTOW_BUILD_COMMIT="$commit" "${zigbuild[@]}" \
+        --release --locked --target "$target" -p remstow-server
+    (cd apps/shell && REMSTOW_PUBLIC_SITE=1 bun run build)
+    rm -rf "{{out}}"
+    mkdir -p "{{out}}/web"
+    cp "target/$target/release/remstow-server" "{{out}}/remstow-server"
+    cp -R apps/shell/.output/public/. "{{out}}/web/"
+    echo "Release $commit in {{out}}/"
+
 release version:
     @echo "TBC release {{ version }}: cargo build --release; cosign sign; cargo cyclonedx; git tag; git push --tags"

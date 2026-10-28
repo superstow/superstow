@@ -2,6 +2,7 @@ import { createSignal, Show } from "solid-js";
 import { AuthPassphraseField } from "@/components/auth/AuthPassphraseField";
 import { AuthSubmit } from "@/components/auth/AuthSubmit";
 import { PassphraseStrengthMeter } from "@/components/auth/PassphraseStrengthMeter";
+import { Input } from "@/components/primitives/Input";
 import type { KdfParams } from "@/lib/api/types";
 import { ratePassphrase, STRENGTH_CHECK_FAILED } from "@/lib/auth/passphrase-strength";
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
@@ -30,6 +31,9 @@ export function StepPassphrase(props: Props) {
   // again (which would orphan it), and the passphrase is locked: the account's
   // login hash was made from it, so its key must be wrapped under the same one.
   const [pending, setPending] = createSignal<PendingAccount | null>(null);
+  // Shown once the server says sign-ups need an invite: someone who arrived
+  // without the invite link can still type its code.
+  const [askInvite, setAskInvite] = createSignal(false);
 
   async function onPassphraseInput(value: string) {
     setState("passphrase", value);
@@ -73,7 +77,12 @@ export function StepPassphrase(props: Props) {
       if (account === null) {
         const params = defaultKdfParams();
         const hash = await computePassphraseHash(state.passphrase, params);
-        const response = await transport.auth.signup({ passphrase_hash: hash, kdf_params: params });
+        const inviteCode = state.inviteCode.trim();
+        const response = await transport.auth.signup({
+          passphrase_hash: hash,
+          kdf_params: params,
+          ...(inviteCode ? { invite_code: inviteCode } : {}),
+        });
         sessionStore.signIn(response.bearer_token, response.account.account_id);
         account = { accountId: response.account.account_id, kdfParams: params };
         setPending(account);
@@ -85,6 +94,7 @@ export function StepPassphrase(props: Props) {
           "Your account was created, but its key could not be saved. Check your connection and press Continue to try again.",
         );
       } else if (err instanceof ApiErrorResponse) {
+        if (err.code === "invite_required") setAskInvite(true);
         setError(err.message);
       } else {
         setError("Couldn't create your account. Check your connection and try again.");
@@ -134,6 +144,22 @@ export function StepPassphrase(props: Props) {
         />
         <Show when={mismatch()}>
           <span class="px-0.5 font-sans text-caption text-danger">Passphrases don't match.</span>
+        </Show>
+        <Show when={askInvite()}>
+          <Input
+            filled
+            mono
+            id="signup-invite"
+            type="text"
+            aria-label="Invite code"
+            placeholder="Invite code"
+            class="text-[13px]"
+            value={state.inviteCode}
+            onInput={(e) => setState("inviteCode", (e.currentTarget as HTMLInputElement).value)}
+            autocapitalize="off"
+            autocomplete="off"
+            spellcheck={false}
+          />
         </Show>
       </div>
 

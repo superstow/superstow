@@ -9,6 +9,7 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StepPassphrase } from "@/components/signup/StepPassphrase";
+import { ApiErrorResponse } from "@/lib/api/errors";
 import type { AuthSignupResponse } from "@/lib/api/types";
 import { sessionStore } from "@/lib/session";
 import { createSignupState } from "@/lib/signup/state";
@@ -75,5 +76,44 @@ describe("StepPassphrase", () => {
     for (const call of unlock.mock.calls) {
       expect(call[0]).toMatchObject({ passphrase: STRONG, accountId: ACCOUNT });
     }
+  });
+
+  it("sends the invite code that came with the link", async () => {
+    vi.spyOn(transport, "unlock").mockResolvedValue(undefined);
+    const controller = createSignupState("let-me-in");
+    render(() => <StepPassphrase controller={controller} />);
+
+    await fillAndContinue();
+    await waitFor(() => expect(controller.state.accountNumber).toBe(ACCOUNT));
+    expect(signup.mock.calls[0]?.[0]).toMatchObject({ invite_code: "let-me-in" });
+  });
+
+  it("sends no invite code when there is none", async () => {
+    vi.spyOn(transport, "unlock").mockResolvedValue(undefined);
+    const controller = createSignupState("");
+    render(() => <StepPassphrase controller={controller} />);
+
+    await fillAndContinue();
+    await waitFor(() => expect(controller.state.accountNumber).toBe(ACCOUNT));
+    expect(signup.mock.calls[0]?.[0]).not.toHaveProperty("invite_code");
+  });
+
+  it("asks for the invite code when the server needs one, then sends it", async () => {
+    vi.spyOn(transport, "unlock").mockResolvedValue(undefined);
+    signup.mockRejectedValueOnce(
+      new ApiErrorResponse(403, { code: "invite_required", message: "Sign-ups need an invite." }),
+    );
+    const controller = createSignupState("");
+    render(() => <StepPassphrase controller={controller} />);
+    expect(screen.queryByLabelText("Invite code")).toBeNull();
+
+    await fillAndContinue();
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/need an invite/));
+    fireEvent.input(screen.getByLabelText("Invite code"), { target: { value: " let-me-in " } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => expect(controller.state.accountNumber).toBe(ACCOUNT));
+    expect(signup).toHaveBeenCalledTimes(2);
+    expect(signup.mock.calls[1]?.[0]).toMatchObject({ invite_code: "let-me-in" });
   });
 });

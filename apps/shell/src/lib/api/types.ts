@@ -58,6 +58,8 @@ export type AuthSignupRequest = {
   readonly passphrase_hash: string;
   /** The KDF parameters used; the server stores these to verify future logins. */
   readonly kdf_params: KdfParams;
+  /** Needed only when the server is invite-only; ignored otherwise. */
+  readonly invite_code?: string;
 };
 
 export type AuthSignupResponse = {

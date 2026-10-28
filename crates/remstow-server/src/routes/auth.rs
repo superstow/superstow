@@ -7,22 +7,22 @@
 //! passphrase compare, per-account brute-force counting, the vague-error policy,
 //! and session-duration/minting — live in `engine::auth`.
 
-use std::net::SocketAddr;
-
 use axum::{
-    extract::{ConnectInfo, Query, State},
+    extract::{Query, State},
     http::HeaderMap,
     response::{IntoResponse, Response},
     Json,
 };
 use remstow_db::{accounts::AccountRow, sessions::SessionRow};
-use remstow_engine::{LoginInput, SignupInput};
+use remstow_engine::LoginInput;
+use subtle::ConstantTimeEq;
 
+use crate::client_ip::ClientIp;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::wire::{
-    Account, AuthLoginParamsQuery, AuthLoginParamsResponse, AuthLoginResponse, AuthSignupResponse,
-    Session,
+    Account, AuthLoginParamsQuery, AuthLoginParamsResponse, AuthLoginResponse, AuthSignupRequest,
+    AuthSignupResponse, Session,
 };
 
 /// Build the Set-Cookie value for the session cookie.
@@ -63,14 +63,32 @@ fn session_from_row(row: &SessionRow, is_current: bool) -> Session {
     }
 }
 
+/// Whether `given` is the server's invite code. Constant-time over the bytes,
+/// so the response time doesn't reveal how much of a guess was right.
+fn invite_matches(expected: &str, given: Option<&str>) -> bool {
+    let given = given.unwrap_or("").trim();
+    expected.as_bytes().ct_eq(given.as_bytes()).into()
+}
+
 pub async fn signup(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     headers: HeaderMap,
-    Json(input): Json<SignupInput>,
+    Json(request): Json<AuthSignupRequest>,
 ) -> ApiResult<Response> {
-    let (account_row, session_row) = state.engine.signup(input, user_agent(&headers)).await?;
-    // The session id IS the bearer token (see the sessions module).
-    let bearer_token = session_row.session_id.clone();
+    // Per-IP cap: every signup creates an account, and with an invite code set
+    // this is also what bounds guessing it.
+    if !state.signup_limiter.check(client_ip) {
+        return Err(ApiError::rate_limited("too many sign-ups"));
+    }
+    if let Some(expected) = state.signup_invite_code.as_deref() {
+        if !invite_matches(expected, request.invite_code.as_deref()) {
+            return Err(ApiError::invite_required());
+        }
+    }
+    let input = request.input;
+    let (account_row, session_row, bearer_token) =
+        state.engine.signup(input, user_agent(&headers)).await?;
     Ok((
         [(http::header::SET_COOKIE, session_cookie(&bearer_token))],
         Json(AuthSignupResponse {
@@ -84,11 +102,11 @@ pub async fn signup(
 
 pub async fn login_params(
     State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ClientIp(client_ip): ClientIp,
     Query(query): Query<AuthLoginParamsQuery>,
 ) -> ApiResult<Json<AuthLoginParamsResponse>> {
     // Per-IP cap (transport): bounds account-number enumeration from one source.
-    if !state.login_params_limiter.check(addr.ip()) {
+    if !state.login_params_limiter.check(client_ip) {
         return Err(ApiError::rate_limited("too many login-params requests"));
     }
 
@@ -98,19 +116,19 @@ pub async fn login_params(
 
 pub async fn login(
     State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ClientIp(client_ip): ClientIp,
     headers: HeaderMap,
     Json(input): Json<LoginInput>,
 ) -> ApiResult<Response> {
     // Per-IP brute-force cap (transport): regardless of which account_id the
     // attacker targets, they can't spam logins from a single source. Runs
     // before the engine so a flood never reaches the per-account counter.
-    if !state.login_limiter.check(addr.ip()) {
+    if !state.login_limiter.check(client_ip) {
         return Err(ApiError::rate_limited("too many login attempts"));
     }
 
-    let (account_row, session_row) = state.engine.login(input, user_agent(&headers)).await?;
-    let bearer_token = session_row.session_id.clone();
+    let (account_row, session_row, bearer_token) =
+        state.engine.login(input, user_agent(&headers)).await?;
     Ok((
         [(http::header::SET_COOKIE, session_cookie(&bearer_token))],
         Json(AuthLoginResponse {

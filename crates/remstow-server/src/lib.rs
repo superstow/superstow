@@ -9,6 +9,7 @@
 
 pub mod auth;
 pub mod billing;
+pub mod client_ip;
 pub mod error;
 pub mod event_bus;
 pub mod rate_limit;

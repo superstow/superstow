@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use crate::auth::AuthContext;
 use crate::billing::{create_checkout, now_secs, verify_webhook};
+use crate::client_ip::ClientIp;
 use crate::error::{ApiError, ApiErrorCode, ApiResult};
 use crate::state::AppState;
 
@@ -188,11 +189,11 @@ pub struct DeleteAccountRequest {
 /// proving the passphrase. Rate-limited like a login.
 pub async fn delete_account(
     State(state): State<AppState>,
-    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    ClientIp(client_ip): ClientIp,
     Extension(ctx): Extension<AuthContext>,
     Json(req): Json<DeleteAccountRequest>,
 ) -> ApiResult<StatusCode> {
-    if !state.login_limiter.check(addr.ip()) {
+    if !state.login_limiter.check(client_ip) {
         return Err(ApiError::rate_limited("too many attempts"));
     }
     state

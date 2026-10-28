@@ -12,7 +12,7 @@
 //! need the socket address; only the account-level rules live here.
 
 use remstow_core::{
-    new_account_id, new_session_id, stored_passphrase_hash, verify_passphrase_hash,
+    new_account_id, new_session_id, session_id_for, stored_passphrase_hash, verify_passphrase_hash,
 };
 use remstow_db::{
     accounts::{self, AccountRow},
@@ -102,18 +102,18 @@ pub(crate) fn validate_kdf_params(kdf: &KdfParams) -> EngineResult<()> {
 }
 
 impl Engine {
-    /// Create an account plus its first session. Returns the persisted rows; the
-    /// transport adapter maps them to the wire response and echoes the session
-    /// id as the bearer token.
+    /// Create an account plus its first session. Returns the persisted rows and
+    /// the session's bearer token, which exists only in this return value: the
+    /// row holds its hash.
     pub async fn signup(
         &self,
         input: SignupInput,
         user_agent: Option<String>,
-    ) -> EngineResult<(AccountRow, SessionRow)> {
+    ) -> EngineResult<(AccountRow, SessionRow, String)> {
         validate_signup(&input)?;
 
         let account_id = new_account_id();
-        let session_id = new_session_id();
+        let bearer = new_session_id();
         let now_dt = OffsetDateTime::now_utc();
         let now = now_dt
             .format(&Rfc3339)
@@ -137,7 +137,7 @@ impl Engine {
                 .expect("Rfc3339 formatting is infallible for OffsetDateTime"),
         );
         let session_row = SessionRow {
-            session_id,
+            session_id: session_id_for(&bearer),
             account_id,
             created_at: now.clone(),
             last_seen_at: now,
@@ -146,7 +146,7 @@ impl Engine {
         };
         sessions::insert(&self.db, &session_row).await?;
 
-        Ok((account_row, session_row))
+        Ok((account_row, session_row, bearer))
     }
 
     /// Return the KDF params for an account so the client can derive the same key
@@ -170,11 +170,13 @@ impl Engine {
     /// (`auth_failures` insert + count) runs for a wrong passphrase and an
     /// unknown account alike, so response timing and side-effects don't reveal
     /// whether the account exists. `remember` selects the session lifetime.
+    /// Like signup, the bearer token is returned alongside the row that stores
+    /// only its hash.
     pub async fn login(
         &self,
         input: LoginInput,
         user_agent: Option<String>,
-    ) -> EngineResult<(AccountRow, SessionRow)> {
+    ) -> EngineResult<(AccountRow, SessionRow, String)> {
         let LoginInput {
             account_id,
             passphrase_hash,
@@ -224,7 +226,7 @@ impl Engine {
             ..row.clone()
         };
 
-        let session_id = new_session_id();
+        let bearer = new_session_id();
         // "Stay signed in" maps to session lifetime; the content key is unaffected.
         let session_days = if remember {
             self.auth.session_duration_days
@@ -237,7 +239,7 @@ impl Engine {
                 .expect("Rfc3339 formatting is infallible for OffsetDateTime"),
         );
         let session_row = SessionRow {
-            session_id,
+            session_id: session_id_for(&bearer),
             account_id: row.account_id.clone(),
             created_at: now_string.clone(),
             last_seen_at: now_string,
@@ -246,7 +248,7 @@ impl Engine {
         };
         sessions::insert(&self.db, &session_row).await?;
 
-        Ok((refreshed_account, session_row))
+        Ok((refreshed_account, session_row, bearer))
     }
 
     /// Count a failed passphrase proof against `account_id` and return the
@@ -293,7 +295,7 @@ impl Engine {
     /// Callers must treat the returned `account_id` as the authenticated
     /// identity for everything that follows.
     pub async fn resolve_session(&self, bearer: &str) -> EngineResult<Option<SessionRow>> {
-        Ok(sessions::get_by_bearer(&self.db, bearer).await?)
+        Ok(sessions::get_live(&self.db, &session_id_for(bearer)).await?)
     }
 
     /// Revoke one session. Returns `true` if a matching row was removed.
@@ -340,10 +342,10 @@ mod tests {
     #[tokio::test]
     async fn signup_then_login_succeeds() {
         let e = engine().await;
-        let (acct, sess) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let (acct, sess, bearer) = e.signup(signup_input(HASH_A), None).await.unwrap();
         assert!(acct.account_id.starts_with("ACRN-"));
-        assert!(sess.session_id.starts_with("sess_"));
-        let (refreshed, login_sess) = e
+        assert!(bearer.starts_with("sess_"));
+        let (refreshed, login_sess, _) = e
             .login(login_input(&acct.account_id, HASH_A, true), None)
             .await
             .unwrap();
@@ -354,12 +356,25 @@ mod tests {
         );
     }
 
+    /// The session table holds the token's hash, not the token: the stored id
+    /// does not resolve, the token does, and they differ.
+    #[tokio::test]
+    async fn a_stored_session_id_is_not_a_bearer() {
+        let e = engine().await;
+        let (_, sess, bearer) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        assert_ne!(sess.session_id, bearer);
+        assert_eq!(sess.session_id, session_id_for(&bearer));
+        let resolved = e.resolve_session(&bearer).await.unwrap().unwrap();
+        assert_eq!(resolved.session_id, sess.session_id);
+        assert!(e.resolve_session(&sess.session_id).await.unwrap().is_none());
+    }
+
     /// A copy of the database is not a login: the stored value is a hash of
     /// what the client sends, so sending the stored value fails.
     #[tokio::test]
     async fn the_stored_hash_cannot_be_replayed_at_login() {
         let e = engine().await;
-        let (acct, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
         let stored = e
             .get_account(&acct.account_id)
             .await
@@ -393,12 +408,12 @@ mod tests {
     #[tokio::test]
     async fn remember_false_yields_shorter_session() {
         let e = engine().await;
-        let (acct, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
-        let (_, long) = e
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let (_, long, _) = e
             .login(login_input(&acct.account_id, HASH_A, true), None)
             .await
             .unwrap();
-        let (_, short) = e
+        let (_, short, _) = e
             .login(login_input(&acct.account_id, HASH_A, false), None)
             .await
             .unwrap();
@@ -413,7 +428,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_account_and_wrong_hash_both_fail_and_count() {
         let e = engine().await;
-        let (acct, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
 
         // Known account, wrong hash.
         let err = e
@@ -448,7 +463,7 @@ mod tests {
     #[tokio::test]
     async fn sixth_failure_trips_rate_limit() {
         let e = engine().await;
-        let (acct, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
         // Threshold is 5 (default policy); `recent > threshold` blocks the 6th.
         for _ in 0..5 {
             let err = e

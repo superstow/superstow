@@ -27,6 +27,15 @@ fn auth_policy() -> AuthPolicy {
     }
 }
 
+/// The signup invite code, if this server requires one. Surrounding
+/// whitespace is dropped (an env file's stray space must not lock everyone
+/// out), and a blank value means no code.
+fn invite_code_from_env() -> Option<Arc<str>> {
+    let code = std::env::var("SIGNUP_INVITE_CODE").ok()?;
+    let code = code.trim();
+    (!code.is_empty()).then(|| Arc::from(code))
+}
+
 /// Build an [`Engine`] whose live event fan-out is bound to `event_bus`, so a
 /// write committed through the engine reaches the same subscribers the WS layer
 /// serves. `EventBus::publish` and `EventSink::emit` share the
@@ -50,6 +59,11 @@ pub struct AppState {
     /// targeted. Prevents account-id enumeration via the response oracle
     /// and bounds brute force from a single source.
     pub login_limiter: Arc<IpRateLimiter>,
+    /// Signups per source IP: each one creates an account.
+    pub signup_limiter: Arc<IpRateLimiter>,
+    /// The code a signup must carry, from `SIGNUP_INVITE_CODE`. `None` (unset
+    /// or blank) leaves signups open, for self-hosters and development.
+    pub signup_invite_code: Option<Arc<str>>,
     /// Bridge approval requests per source IP: unauthenticated, so bounded.
     pub bridge_request_limiter: Arc<IpRateLimiter>,
     /// Polls of a pending request per source IP: a bridge polls every few
@@ -81,6 +95,8 @@ impl AppState {
             engine,
             login_params_limiter: Arc::new(IpRateLimiter::new(20, Duration::from_secs(60))),
             login_limiter: Arc::new(IpRateLimiter::new(20, Duration::from_secs(60))),
+            signup_limiter: Arc::new(IpRateLimiter::new(10, Duration::from_secs(3600))),
+            signup_invite_code: invite_code_from_env(),
             bridge_request_limiter: Arc::new(IpRateLimiter::new(10, Duration::from_secs(600))),
             bridge_limiter: Arc::new(RateLimiter::new(240, Duration::from_secs(60))),
             bridge_poll_limiter: Arc::new(IpRateLimiter::new(60, Duration::from_secs(60))),
@@ -104,6 +120,8 @@ impl AppState {
             engine,
             login_params_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
             login_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
+            signup_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
+            signup_invite_code: None,
             bridge_request_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
             bridge_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
             bridge_poll_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),

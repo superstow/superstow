@@ -31,6 +31,9 @@ pub enum ApiErrorCode {
     NoKeyWrap,
     /// The plan's storage or bridge limit would be passed.
     QuotaExceeded,
+    /// Signups on this server need an invite code, and none (or a wrong one)
+    /// came with the request.
+    InviteRequired,
     ServerError,
 }
 
@@ -110,6 +113,14 @@ impl ApiError {
 
     pub fn conflict(message: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, ApiErrorCode::Conflict, message)
+    }
+
+    pub fn invite_required() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            ApiErrorCode::InviteRequired,
+            "Sign-ups need an invite right now. Open the invite link you were given, or enter its code.",
+        )
     }
 
     pub fn no_key_wrap() -> Self {

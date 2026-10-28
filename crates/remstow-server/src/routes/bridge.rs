@@ -14,10 +14,8 @@
 //! A bridge token is not a session: the session middleware accepts only
 //! `Bearer` and the session cookie, and this one only `Bridge`.
 
-use std::net::SocketAddr;
-
 use axum::{
-    extract::{ConnectInfo, Path, Query, Request, State},
+    extract::{Path, Query, Request, State},
     http::StatusCode,
     middleware::Next,
     response::Response,
@@ -28,6 +26,7 @@ use remstow_engine::bridges::{BridgeProposalInput, PollOutcome};
 use serde::Deserialize;
 
 use crate::auth::AuthContext;
+use crate::client_ip::ClientIp;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::wire::{
@@ -85,10 +84,10 @@ fn view(bridge: BridgeRow) -> Bridge {
 /// `POST /api/v1/bridge/requests`
 pub async fn create_request(
     State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ClientIp(client_ip): ClientIp,
     Json(req): Json<BridgeCreateRequest>,
 ) -> ApiResult<(StatusCode, Json<BridgeCreated>)> {
-    if !state.bridge_request_limiter.check(addr.ip()) {
+    if !state.bridge_request_limiter.check(client_ip) {
         return Err(ApiError::rate_limited("too many bridge requests"));
     }
     let created = state
@@ -109,12 +108,12 @@ pub async fn create_request(
 /// `POST /api/v1/bridge/requests/:id/poll`
 pub async fn poll_request(
     State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ClientIp(client_ip): ClientIp,
     Path(request_id): Path<String>,
     Json(req): Json<BridgePollRequest>,
 ) -> ApiResult<Json<BridgePoll>> {
     // A poll is cheap, but a wrong secret is a guess: bounded per source.
-    if !state.bridge_poll_limiter.check(addr.ip()) {
+    if !state.bridge_poll_limiter.check(client_ip) {
         return Err(ApiError::rate_limited("too many polls"));
     }
     let outcome = state

@@ -1,13 +1,8 @@
-use std::net::SocketAddr;
-
-use axum::{
-    extract::{ConnectInfo, State},
-    http::StatusCode,
-    Extension, Json,
-};
+use axum::{extract::State, http::StatusCode, Extension, Json};
 use remstow_engine::{ChangePassphraseInput, KeyWrapInput};
 
 use crate::auth::AuthContext;
+use crate::client_ip::ClientIp;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::wire::{Account, ChangePassphraseResponse, KeyWrap};
@@ -74,11 +69,11 @@ pub async fn create_passphrase_wrap(
 /// current passphrase counts against the account's login failure budget.
 pub async fn change_passphrase(
     State(state): State<AppState>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ClientIp(client_ip): ClientIp,
     Extension(auth): Extension<AuthContext>,
     Json(input): Json<ChangePassphraseInput>,
 ) -> ApiResult<Json<ChangePassphraseResponse>> {
-    if !state.login_limiter.check(addr.ip()) {
+    if !state.login_limiter.check(client_ip) {
         return Err(ApiError::rate_limited("too many attempts"));
     }
     let revoked_sessions = state

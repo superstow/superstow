@@ -1,7 +1,8 @@
 //! Bearer-token auth middleware.
 //!
-//! The session_id IS the bearer token (see `remstow-db::sessions`). We
-//! accept it either via `Authorization: Bearer <token>` or the
+//! The bearer token resolves to a session through its hash (see
+//! `remstow-db::sessions`); `AuthContext::session_id` is that hash. We
+//! accept the token either via `Authorization: Bearer <token>` or the
 //! `remstow_session` HttpOnly cookie. The resolved session is injected
 //! as an Axum extension so handlers can pull it via [`AuthContext`].
 

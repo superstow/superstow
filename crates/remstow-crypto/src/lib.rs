@@ -37,4 +37,4 @@ pub use kdf::{
     compute_passphrase_hash, derive_kek, stored_passphrase_hash, verify_passphrase_hash,
 };
 pub use shared_key::{derive_shared_key, derive_shared_key_version, SHARED_KEY_LABEL_V1};
-pub use token::{generate_pairing_bearer, random_secret, verify_pairing_bearer};
+pub use token::{generate_pairing_bearer, random_secret, session_id_for, verify_pairing_bearer};

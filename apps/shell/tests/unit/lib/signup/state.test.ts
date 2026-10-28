@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSignupState } from "@/lib/signup/state";
+import { createSignupState, inviteFromLocation } from "@/lib/signup/state";
 
 describe("signup state machine", () => {
   it("starts in passphrase step with empty fields", () => {
@@ -83,5 +83,26 @@ describe("signup state machine", () => {
     expect(c.state.step).toBe("passphrase");
     expect(c.state.accountNumber).toBeNull();
     expect(c.state.copied).toBe(false);
+  });
+});
+
+describe("inviteFromLocation", () => {
+  it("reads the invite code and takes it out of the address bar", () => {
+    window.history.replaceState(null, "", "/signup?invite=%20let-me-in%20&ref=x");
+    expect(inviteFromLocation()).toBe("let-me-in");
+    expect(window.location.pathname).toBe("/signup");
+    expect(window.location.search).toBe("?ref=x");
+  });
+
+  it("is empty without one, and leaves the address alone", () => {
+    window.history.replaceState(null, "", "/signup");
+    expect(inviteFromLocation()).toBe("");
+    expect(window.location.href).toMatch(/\/signup$/);
+  });
+
+  it("survives a reset of the flow", () => {
+    const c = createSignupState("let-me-in");
+    c.reset();
+    expect(c.state.inviteCode).toBe("let-me-in");
   });
 });

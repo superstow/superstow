@@ -39,9 +39,16 @@ pub struct Session {
     pub expires_at: Option<String>,
 }
 
-// The signup request shape is `remstow_engine::SignupInput` (the handler
-// deserialises into it directly); it is field-identical to the former
-// `AuthSignupRequest` and shares the re-exported `KdfParams` above.
+/// The signup request: the engine's [`remstow_engine::SignupInput`] plus the
+/// invite code, which is the server's concern alone (the engine never sees
+/// it). Optional: a server with no `SIGNUP_INVITE_CODE` ignores it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AuthSignupRequest {
+    #[serde(flatten)]
+    pub input: remstow_engine::SignupInput,
+    #[serde(default)]
+    pub invite_code: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthSignupResponse {
@@ -510,5 +517,7 @@ pub struct ConflictDetails {
 pub struct HealthResponse {
     pub status: &'static str,
     pub version: &'static str,
+    /// The git commit of the build, when the build set one.
+    pub commit: Option<&'static str>,
     pub db: &'static str,
 }

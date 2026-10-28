@@ -27,6 +27,17 @@ pub fn generate_pairing_bearer(pairing_id: &str) -> (String, String) {
     (token, hash)
 }
 
+/// The id a session is stored under: the hex SHA-256 of its bearer token.
+///
+/// The server keeps only this, so a copy of the database (or its backup)
+/// holds no working session. Plain SHA-256 is enough for the same reason as
+/// pairing tokens: the token is random with 100 bits of entropy, so there is
+/// nothing to guess. Being a hash, it is also safe to show as a handle, so the
+/// session list can name other devices without handing out their tokens.
+pub fn session_id_for(bearer: &str) -> String {
+    hex::encode(Sha256::digest(bearer.as_bytes()))
+}
+
 /// Verify a pairing bearer token against the stored hash.
 ///
 /// Parses the token, checks the embedded pairing ID, then constant-time-
@@ -67,6 +78,16 @@ pub fn verify_pairing_bearer(token: &str, stored_hash: &str, pairing_id: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_id_is_a_stable_hash_not_the_token() {
+        let token = "sess_ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCD";
+        let id = session_id_for(token);
+        assert_eq!(id, session_id_for(token));
+        assert_eq!(id.len(), 64);
+        assert!(!id.contains(token));
+        assert_ne!(id, session_id_for("sess_other"));
+    }
 
     #[test]
     fn generate_and_verify_round_trip() {

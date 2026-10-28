@@ -19,6 +19,7 @@ export type ApiErrorCode =
   | "decryption_failed"
   | "no_key_wrap"
   | "quota_exceeded"
+  | "invite_required"
   | "server_error";
 
 export type ApiError = {

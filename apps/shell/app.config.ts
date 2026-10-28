@@ -2,6 +2,7 @@ import { defineConfig } from "@solidjs/start/config";
 import unocss from "unocss/vite";
 import topLevelAwait from "vite-plugin-top-level-await";
 import wasm from "vite-plugin-wasm";
+import { writePagePolicy } from "./build/csp";
 import { stampServiceWorker } from "./build/service-worker";
 import { missingSiteSettings, productionEnv } from "./build/site-settings";
 
@@ -43,12 +44,17 @@ app.hooks.hook("app:build:start", () => {
   }
 });
 
-// Once the static output is complete, give the service worker this build's
-// id, so a deploy reaches browsers that already have the app installed.
+// Once the static output is complete, write the page's Content-Security-Policy
+// (it hashes the page's inline scripts), then give the service worker this
+// build's id, so a deploy reaches browsers that already have the app
+// installed. In that order: the id hashes the finished page.
 app.hooks.hook(
   "app:build:nitro:prerender:end",
   async ({ nitro }: { nitro: { options: { output: { publicDir: string } } } }) => {
-    await stampServiceWorker(nitro.options.output.publicDir);
+    const publicDir = nitro.options.output.publicDir;
+    const env = productionEnv(process.cwd(), process.env);
+    await writePagePolicy(publicDir, env.VITE_REMSTOW_WS_ORIGIN);
+    await stampServiceWorker(publicDir);
   },
 );
 
