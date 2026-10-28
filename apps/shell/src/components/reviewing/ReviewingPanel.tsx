@@ -25,7 +25,6 @@ import { EmptyQueue } from "./EmptyQueue";
 import { DEFAULT_FILTER_STATE, FilterBar, type FilterState } from "./FilterBar";
 import { ProposalCard } from "./ProposalCard";
 import { applyFilters, projectProposals } from "./proposal-data";
-import { QuickView } from "./QuickView";
 import { ShortcutsPanel } from "./ShortcutsPanel";
 
 /**
@@ -62,7 +61,7 @@ type Props = {
   onUnauthorized?: () => void;
   /**
    * Open a proposal in the editor review-mode route. Supplied by the route
-   * (which owns navigation). When provided, "Edit first" navigates there; when
+   * (which owns navigation). When provided, "Open" navigates there; when
    * omitted, it falls back to the inline edit panel. The inline path is
    * retained until the queue refactor removes it.
    */
@@ -123,8 +122,6 @@ export function ReviewingPanel(props: Props) {
   const [filterBarOpen, setFilterBarOpen] = createSignal(false);
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
   const [focusedIndex, setFocusedIndex] = createSignal(0);
-  // The proposal currently open in the read-only quick-view peek (null = none).
-  const [peekingId, setPeekingId] = createSignal<string | null>(null);
   // Single-active conflict dialog. v1 funnels conflicts one-at-a-time
   // through this dialog; bulk-conflict surfaces are out of scope.
   const [conflict, setConflict] = createSignal<{
@@ -283,36 +280,18 @@ export function ReviewingPanel(props: Props) {
     void runActionWithUndo(proposalId, "Discarded.", () => transport.proposals.dismiss(proposalId));
   }
 
-  // Edit first opens the proposal in the editor review-mode route, where an
-  // encrypted working copy persists the edits. The route owns navigation and
-  // supplies the handler.
-  function onEditFirst(proposalId: string) {
+  // Open takes the proposal to the review editor, where it can be read and
+  // changed before accepting; an encrypted working copy persists the edits.
+  // The route owns navigation and supplies the handler.
+  function onOpen(proposalId: string) {
     props.onEditProposal?.(proposalId);
-  }
-
-  // Quick view: a read-only peek over the queue. Accept/discard/edit from the
-  // peek close it first (returning the user to the queue), then act.
-  function onView(proposalId: string) {
-    setPeekingId(proposalId);
-  }
-  function onPeekAccept(proposalId: string) {
-    setPeekingId(null);
-    onAccept(proposalId);
-  }
-  function onPeekDiscard(proposalId: string) {
-    setPeekingId(null);
-    onDiscard(proposalId);
-  }
-  function onPeekEditFirst(proposalId: string) {
-    setPeekingId(null);
-    onEditFirst(proposalId);
   }
 
   function onConflictEditFirst() {
     const current = conflict();
     if (!current) return;
     setConflict(null);
-    onEditFirst(current.proposalId);
+    onOpen(current.proposalId);
   }
 
   function onConflictDiscard() {
@@ -329,26 +308,6 @@ export function ReviewingPanel(props: Props) {
   const visibleItems = createMemo(() => {
     const unhidden = (resource() ?? []).filter((item) => !hidden[item.proposal.proposal_id]);
     return applyFilters(unhidden, filter());
-  });
-
-  // The peeked proposal resolved against the live visible queue, with its
-  // position + neighbours for the peek's prev/next. Returns null once the
-  // peeked proposal leaves the queue (e.g. accepted in another tab), which
-  // unmounts the overlay.
-  const peeked = createMemo(() => {
-    const id = peekingId();
-    if (id === null) return null;
-    const items = visibleItems();
-    const index = items.findIndex((p) => p.proposal.proposal_id === id);
-    const item = index === -1 ? undefined : items[index];
-    if (!item) return null;
-    return {
-      item,
-      index,
-      total: items.length,
-      prevId: items[index - 1]?.proposal.proposal_id ?? null,
-      nextId: items[index + 1]?.proposal.proposal_id ?? null,
-    };
   });
 
   // Sources for the filter bar: dedupe by pairing_id across the
@@ -511,23 +470,13 @@ export function ReviewingPanel(props: Props) {
       },
     },
     {
-      keys: "v",
-      description: "Quick view focused proposal",
-      group: "Actions",
-      handler: () => {
-        if (isHistory()) return;
-        const item = focusedItem();
-        if (item) onView(item.proposal.proposal_id);
-      },
-    },
-    {
       keys: "e",
-      description: "Edit first on focused proposal",
+      description: "Open focused proposal",
       group: "Actions",
       handler: () => {
         if (isHistory()) return;
         const item = focusedItem();
-        if (item) onEditFirst(item.proposal.proposal_id);
+        if (item && item.body !== null) onOpen(item.proposal.proposal_id);
       },
     },
     {
@@ -668,8 +617,7 @@ export function ReviewingPanel(props: Props) {
                         mode={isHistory() ? "readonly" : "actionable"}
                         onAccept={isHistory() ? undefined : onAccept}
                         onDiscard={isHistory() ? undefined : onDiscard}
-                        onView={isHistory() ? undefined : onView}
-                        onEditFirst={isHistory() ? undefined : onEditFirst}
+                        onOpen={isHistory() ? undefined : onOpen}
                         onUndo={isHistory() ? (id) => void undoAction(id) : undefined}
                         onShiftSelect={isHistory() ? undefined : toggleSelected}
                         selected={selected[item.proposal.proposal_id]}
@@ -693,29 +641,6 @@ export function ReviewingPanel(props: Props) {
         onDiscard={onConflictDiscard}
         onCancel={onConflictCancel}
       />
-
-      <Show when={peeked()} keyed>
-        {(peek) => (
-          <QuickView
-            item={peek.item}
-            index={peek.index}
-            total={peek.total}
-            hasPrev={peek.prevId !== null}
-            hasNext={peek.nextId !== null}
-            busy={busy[peek.item.proposal.proposal_id]}
-            onClose={() => setPeekingId(null)}
-            onPrev={() => peek.prevId && setPeekingId(peek.prevId)}
-            onNext={() => peek.nextId && setPeekingId(peek.nextId)}
-            onAccept={() => onPeekAccept(peek.item.proposal.proposal_id)}
-            onDiscard={() => onPeekDiscard(peek.item.proposal.proposal_id)}
-            onEditFirst={
-              peek.item.body !== null && peek.item.badge !== "delete"
-                ? () => onPeekEditFirst(peek.item.proposal.proposal_id)
-                : undefined
-            }
-          />
-        )}
-      </Show>
 
       <Show when={!isHistory()}>
         <BulkActionBar

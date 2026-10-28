@@ -164,31 +164,31 @@ describe("ReviewEditorPanel — accepting an edit", () => {
 });
 
 describe("ReviewEditorPanel — suggestion marks", () => {
-  it("an edit proposal defaults to Changes with suggestion marks and toggles to Result", async () => {
+  it("an edit proposal opens in the editor and toggles to Changes with suggestion marks", async () => {
     await unlockForTest();
     // prop-001 is an edit targeting note-002 (decryptable under the seed key).
     renderAt("prop-001");
-    await waitFor(() => expect(screen.getByTestId("suggestion-view")).toBeInTheDocument(), {
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeVisible(), {
       timeout: 5000,
     });
-    expect(screen.getByRole("button", { name: /^Changes$/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^Result$/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Result$/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.queryByTestId("suggestion-view")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Changes$/ }));
     // The proposed body differs from the target, so at least one mark renders.
     expect(screen.getByTestId("suggestion-view").querySelector("[data-diff]")).not.toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: /^Result$/ }));
-    expect(screen.queryByTestId("suggestion-view")).not.toBeInTheDocument();
-    expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument();
   });
 
   it("reflects an edit made in Result when flipping back to Changes", async () => {
     await unlockForTest();
     renderAt("prop-001");
-    await waitFor(() => expect(screen.getByTestId("suggestion-view")).toBeInTheDocument(), {
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
       timeout: 5000,
     });
-    // Edit in Result, then return to Changes and confirm the new text is marked.
-    fireEvent.click(screen.getByRole("button", { name: /^Result$/ }));
+    // Edit in Result, then switch to Changes and confirm the new text is marked.
     const editable = screen
       .getByTestId("review-editor-surface")
       .querySelector<HTMLElement>("[contenteditable]");
@@ -248,9 +248,6 @@ describe("ReviewEditorPanel — resolve", () => {
     await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
       timeout: 5000,
     });
-    // prop-001 defaults to the Changes view (read-only); switch to Result so the
-    // editor is the live surface before typing.
-    fireEvent.click(screen.getByRole("button", { name: /^Result$/ }));
 
     // Arm the debounced draft save without letting it fire, then discard
     // inside the debounce window. The cleared timer + resolving guard must keep

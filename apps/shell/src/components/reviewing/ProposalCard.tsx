@@ -10,18 +10,16 @@ import type { DecryptedProposal } from "./proposal-data";
 type Props = {
   item: DecryptedProposal;
   /**
-   * "actionable" renders the full action row (Accept, Edit first,
-   * Discard); "readonly" suppresses the row entirely (history view).
+   * "actionable" renders the full action row (Discard, Open, Accept);
+   * "readonly" suppresses the row entirely (history view).
    */
   mode?: "actionable" | "readonly";
   /** True when this card is part of the bulk-select. */
   selected?: boolean;
   onAccept?: (id: string) => void;
   onDiscard?: (id: string) => void;
-  /** Open the read-only quick-view peek for this proposal. */
-  onView?: (id: string) => void;
-  /** Open this proposal in the editor review-mode route. */
-  onEditFirst?: (id: string) => void;
+  /** Open this proposal in the review editor, to read or change it there. */
+  onOpen?: (id: string) => void;
   /** Fires on shift+click anywhere on the card body (not on inner buttons). */
   onShiftSelect?: (id: string) => void;
   /**
@@ -45,7 +43,7 @@ export function ProposalCard(props: Props) {
     if (!event.shiftKey) return;
     if (!props.onShiftSelect) return;
     // Don't toggle selection when the click landed on an interactive
-    // element inside the card — Accept / View / Edit first / Discard
+    // element inside the card — Accept / Open / Discard
     // already own their own clicks.
     const target = event.target;
     if (target instanceof HTMLElement && target.closest("button, input, textarea, a")) {
@@ -161,24 +159,14 @@ export function ProposalCard(props: Props) {
               Discard
             </Button>
           </Show>
-          <Show when={props.onView}>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={props.busy}
-              onClick={() => props.onView?.(props.item.proposal.proposal_id)}
-            >
-              View
-            </Button>
-          </Show>
-          <Show when={props.onEditFirst}>
+          <Show when={props.onOpen}>
             <Button
               variant="secondary"
               size="sm"
               disabled={props.busy || props.item.body === null}
-              onClick={() => props.onEditFirst?.(props.item.proposal.proposal_id)}
+              onClick={() => props.onOpen?.(props.item.proposal.proposal_id)}
             >
-              Edit first
+              Open
             </Button>
           </Show>
           <Show when={props.onAccept}>

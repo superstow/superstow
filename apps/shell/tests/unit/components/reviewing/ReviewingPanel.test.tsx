@@ -386,8 +386,8 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
   // which was removed when Edit first moved to the editor route.
 });
 
-describe("ReviewingPanel — edit-first navigation", () => {
-  it("invokes onEditProposal (and skips the inline panel) when a handler is supplied", async () => {
+describe("ReviewingPanel — open navigation", () => {
+  it("Open invokes onEditProposal (and skips the inline panel)", async () => {
     await unlockForTest();
     const onEditProposal = vi.fn();
     render(() => <ReviewingPanel onEditProposal={onEditProposal} />);
@@ -396,89 +396,24 @@ describe("ReviewingPanel — edit-first navigation", () => {
       () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
       { timeout: 5000 },
     );
-    fireEvent.click(within(card).getByRole("button", { name: /^Edit first$/ }));
+    fireEvent.click(within(card).getByRole("button", { name: /^Open$/ }));
 
     expect(onEditProposal).toHaveBeenCalledOnce();
     expect(onEditProposal.mock.calls[0]?.[0]).toMatch(/^prop-/);
     // Navigation path is taken, so the inline panel must not mount.
     expect(within(card).queryByTestId("edit-first-panel")).not.toBeInTheDocument();
   });
-});
 
-describe("ReviewingPanel — quick view", () => {
-  it("View opens the read-only peek; Back to queue closes it", async () => {
+  it("offers one Open action per card, with no separate View", async () => {
     await unlockForTest();
-    render(() => <ReviewingPanel />);
+    render(() => <ReviewingPanel onEditProposal={vi.fn()} />);
     const card = await waitFor(
       () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
       { timeout: 5000 },
     );
-    fireEvent.click(within(card).getByRole("button", { name: /^View$/ }));
-
-    expect(await screen.findByTestId("quick-view-body")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Back to queue/ }));
-    await waitFor(() => expect(screen.queryByTestId("quick-view-body")).not.toBeInTheDocument());
-  });
-
-  it("Accept from the peek closes it and shows the Accepted toast", async () => {
-    await unlockForTest();
-    render(() => <ReviewingPanel />);
-    const card = await waitFor(
-      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
-      { timeout: 5000 },
-    );
-    fireEvent.click(within(card).getByRole("button", { name: /^View$/ }));
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: /^Accept$/ }));
-
-    await waitFor(() => expect(screen.queryByTestId("quick-view-body")).not.toBeInTheDocument());
-    expect(await screen.findByTestId("toast")).toHaveTextContent("Accepted.");
-  });
-
-  it("Escape closes the peek", async () => {
-    await unlockForTest();
-    render(() => <ReviewingPanel />);
-    const card = await waitFor(
-      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
-      { timeout: 5000 },
-    );
-    fireEvent.click(within(card).getByRole("button", { name: /^View$/ }));
-    expect(await screen.findByTestId("quick-view-body")).toBeInTheDocument();
-    fireEvent.keyDown(document, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByTestId("quick-view-body")).not.toBeInTheDocument());
-  });
-
-  it("prev/next walks the queue from within the peek", async () => {
-    await unlockForTest();
-    render(() => <ReviewingPanel />);
-    const card = await waitFor(
-      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
-      { timeout: 5000 },
-    );
-    fireEvent.click(within(card).getByRole("button", { name: /^View$/ }));
-    const dialog = await screen.findByRole("dialog");
-    // First proposal: Previous disabled, Next enabled. (Position text is split
-    // across nodes, so assert on textContent.)
-    expect(within(dialog).getByRole("button", { name: /Previous proposal/ })).toBeDisabled();
-    expect(dialog.textContent).toContain("1 of 3");
-    fireEvent.click(within(dialog).getByRole("button", { name: /Next proposal/ }));
-    // Next remounts the peek (keyed) onto the neighbour — re-query and confirm.
-    await waitFor(() => expect(screen.getByRole("dialog").textContent).toContain("2 of 3"));
-  });
-
-  it("Discard from the peek closes it and shows the Discarded toast", async () => {
-    await unlockForTest();
-    render(() => <ReviewingPanel />);
-    const card = await waitFor(
-      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
-      { timeout: 5000 },
-    );
-    fireEvent.click(within(card).getByRole("button", { name: /^View$/ }));
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: /^Discard$/ }));
-
-    await waitFor(() => expect(screen.queryByTestId("quick-view-body")).not.toBeInTheDocument());
-    expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded.");
+    expect(within(card).getByRole("button", { name: /^Open$/ })).toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: /^View$/ })).not.toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: /^Edit first$/ })).not.toBeInTheDocument();
   });
 });
 

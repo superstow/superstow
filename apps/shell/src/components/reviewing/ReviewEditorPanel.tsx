@@ -209,10 +209,10 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   onCleanup(() => ui?.setHasFrontmatter(false));
 
   // Suggestion-mark diff is only available for edit proposals (a new note has
-  // nothing to diff against). Changes view is the default for edits so the user
-  // sees what the proposal changes first; new notes open straight in the editor.
+  // nothing to diff against). Every proposal opens in the editor, so it can be
+  // changed straight away; Changes is one click away for an edit.
   const canDiff = props.loaded.targetBody !== null;
-  const [view, setView] = createSignal<"changes" | "result">(canDiff ? "changes" : "result");
+  const [view, setView] = createSignal<"changes" | "result">("result");
   // Only diff while the Changes view is actually showing. The memo depends on
   // body() (every keystroke); gating on view() keeps typing in Result free and
   // recomputes the moment the user flips to Changes (with the latest body).
