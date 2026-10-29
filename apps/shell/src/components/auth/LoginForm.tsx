@@ -9,7 +9,7 @@ import { saveRememberChoice } from "@/lib/auth/remember";
 import { NO_KEY_WRAP_COPY, unlockErrorCode } from "@/lib/auth/unlock-error";
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
 import { createLoginState } from "@/lib/login/state";
-import { sessionStore } from "@/lib/session";
+import { beginSession } from "@/lib/session";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 
 type Props = {
@@ -87,7 +87,7 @@ export function LoginForm(props: Props) {
         passphrase_hash: hash,
         remember: remember(),
       });
-      sessionStore.signIn(response.bearer_token, accountId);
+      beginSession(response.bearer_token, accountId);
       saveRememberChoice(remember());
       // The transport opens + holds the content key; no key bytes here.
       await transport.unlock({ passphrase: state.passphrase, accountId, kdfParams });

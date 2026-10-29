@@ -6,7 +6,7 @@ import { Input } from "@/components/primitives/Input";
 import type { KdfParams } from "@/lib/api/types";
 import { ratePassphrase, STRENGTH_CHECK_FAILED } from "@/lib/auth/passphrase-strength";
 import { computePassphraseHash, defaultKdfParams } from "@/lib/crypto";
-import { sessionStore } from "@/lib/session";
+import { beginSession } from "@/lib/session";
 import type { SignupController } from "@/lib/signup/state";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { StepHeader } from "./StepHeader";
@@ -83,7 +83,7 @@ export function StepPassphrase(props: Props) {
           kdf_params: params,
           ...(inviteCode ? { invite_code: inviteCode } : {}),
         });
-        sessionStore.signIn(response.bearer_token, response.account.account_id);
+        beginSession(response.bearer_token, response.account.account_id);
         account = { accountId: response.account.account_id, kdfParams: params };
         setPending(account);
       }

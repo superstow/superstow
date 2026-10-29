@@ -15,8 +15,10 @@ import { ApiErrorResponse } from "@/lib/api/errors";
 import type { KdfParams, Proposal } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
 import {
+  adForOpUnderProposal,
   adForProposal,
   adForProposalMeta,
+  decryptEnvelope,
   deriveKek,
   encryptEnvelope,
   sharedKeyFor,
@@ -375,6 +377,30 @@ describe("HttpTransport", () => {
     // Sealed under the key the target's head is under, and says so.
     expect(materialized.seal_key).toBe(0);
     expect(JSON.stringify(accept?.body)).not.toContain("edited body");
+    key.fill(0);
+  });
+
+  /// The review editor exists so the reviewer can fix a proposal before
+  /// accepting it: the op and the new head both carry what they accepted.
+  it("seals the reviewer's body, not the proposal's, into the op and the head", async () => {
+    const key = await contentKeyFromServer();
+    const target = await transport.notes.createNote({ body: "before" });
+    server.acceptsFor(target.note_id);
+    const p = proposal({ target_note_id: target.note_id }, "agent body", key);
+
+    await transport.proposals.accept({ proposal: p, body: "agent body" } as never, {
+      body: "reviewed body",
+    });
+
+    expect((await transport.notes.readBody(target.note_id)).body).toBe("reviewed body");
+    const accept = server.calls.find((c) => c.path === "/proposals/prop_1/accept");
+    const op = (accept?.body?.edited_ops as Array<{ payload_ciphertext: string }>)[0];
+    const opened = decryptEnvelope(
+      op?.payload_ciphertext ?? "",
+      key,
+      adForOpUnderProposal("prop_1"),
+    );
+    expect(new TextDecoder().decode(opened)).toBe("reviewed body");
     key.fill(0);
   });
 

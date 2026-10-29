@@ -141,6 +141,8 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     const notes = await transport.notes.list();
     const created = notes.find((n) => !["note-001", "note-002", "note-003"].includes(n.note_id));
     expect(created?.frontmatter).toEqual({ source: "https://example.test" });
+    // And the reviewer's body, not the proposal's ("Proposed new note: ...").
+    expect((await transport.notes.readBody(created?.note_id ?? "")).body).toBe("draft body");
   });
 });
 
@@ -159,7 +161,8 @@ describe("ReviewEditorPanel — accepting an edit", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
     await waitFor(() => expect(acceptSpy).toHaveBeenCalled());
-    expect(acceptSpy.mock.calls[0]?.[1]).toEqual({});
+    // The body on screen, and nothing else.
+    expect(acceptSpy.mock.calls[0]?.[1]).toEqual({ body: "Proposed addition: latency simulator" });
   });
 });
 
@@ -288,6 +291,31 @@ describe("ReviewEditorPanel — resolve", () => {
     const pending = await transport.proposals.list("pending");
     expect(pending.some((p) => p.proposal_id === "prop-001")).toBe(false);
     expect(await transport.drafts.load("prop-001")).toBeNull();
+    // The note holds what the reviewer accepted, not what the agent proposed.
+    expect((await transport.notes.readBody("note-002")).body).toBe(
+      "# Reviewed\n\nedited before accept",
+    );
+  });
+
+  it("accept commits text typed into the editor, not the proposal's", async () => {
+    await unlockForTest();
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    const editable = screen
+      .getByTestId("review-editor-surface")
+      .querySelector<HTMLElement>("[contenteditable]");
+    if (!editable) throw new Error("editor contenteditable not found");
+    editable.focus();
+    editable.textContent = `${editable.textContent ?? ""} TYPED-MARKER`;
+    fireEvent.input(editable, { bubbles: true });
+    await waitFor(() => expect(editable.textContent).toContain("TYPED-MARKER"));
+
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+    expect((await transport.notes.readBody("note-002")).body).toContain("TYPED-MARKER");
   });
 });
 

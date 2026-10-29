@@ -205,7 +205,7 @@ function listProposals(status?: string): Proposal[] {
 
 function acceptProposal(
   item: DecryptedProposal,
-  opts?: { frontmatter?: Record<string, unknown>; path?: string },
+  opts?: { frontmatter?: Record<string, unknown>; path?: string; body?: string },
 ): string {
   if (item.body === null) {
     throw new Error("Proposal body could not be decrypted — cannot accept.");
@@ -218,7 +218,7 @@ function acceptProposal(
   if (proposal.force_conflict_on_accept) {
     conflict("the note changed since the proposal was written", { base: "" });
   }
-  const body = item.body;
+  const body = opts?.body ?? item.body;
   // The reviewer's frontmatter, when a rail-bearing surface sent it; new notes
   // fall back to the proposal's own. Absent, the note's frontmatter is left.
   const reviewerFm =

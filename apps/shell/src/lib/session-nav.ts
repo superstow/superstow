@@ -1,6 +1,12 @@
 import { useLocation, useNavigate } from "@solidjs/router";
 import { unlockUrlReturningTo } from "./auth/return-to";
+import { flushOpenEditors } from "./notes/unsaved-edits";
 import { endSession } from "./session";
+
+/// How long Lock vault waits for open editors to save before locking anyway.
+/// Locking must not hang on a slow link; a save that fails after this is kept
+/// by the editor and offered back on unlock.
+const LOCK_SAVE_WAIT_MS = 5000;
 
 /**
  * Where a user goes when the vault closes.
@@ -26,10 +32,28 @@ export function useSessionNav() {
      * alone, so re-opening asks for the passphrase only. `endSession` only
      * touches memory — the route owns navigation, which is why this lives
      * behind a hook rather than in session.ts.
+     *
+     * Typing not yet saved needs the key to be sealed, so open editors save
+     * first. With nothing pending the lock is immediate.
      */
     lockVault() {
-      endSession();
-      toUnlock();
+      const lock = () => {
+        endSession();
+        toUnlock();
+      };
+      const saving = flushOpenEditors();
+      if (!saving) {
+        lock();
+        return;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const capped = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, LOCK_SAVE_WAIT_MS);
+      });
+      void Promise.race([saving, capped]).then(() => {
+        clearTimeout(timer);
+        lock();
+      });
     },
     /** A surface discovered the key was already gone. Same destination. */
     onUnauthorized() {

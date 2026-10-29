@@ -4,8 +4,8 @@
  * one cross-cutting teardown (`endSession`) that also resets the content key,
  * notes store, and client id.
  *
- * Sign-in/out go through `sessionStore.signIn` / `sessionStore.signOut`
- * directly. Nothing here is persisted in JavaScript — a page reload loses the
+ * Sign-in goes through `beginSession` and sign-out through `forgetAccount`
+ * (or `signOutOfServer` on the web). Nothing here is persisted in JavaScript — a page reload loses the
  * bearer and the key. On the web the server's HttpOnly session cookie does
  * survive a reload, which is what lets the unlock screen ask for the
  * passphrase alone; `signOutOfServer` is how that cookie stops working.
@@ -14,6 +14,7 @@
 import { clientIdStore } from "./client-id";
 import { resetFolderSettingsStore } from "./folders/settings-store";
 import { resetNotesStore } from "./notes/store";
+import { claimUnsavedEdits, forgetUnsavedEdits } from "./notes/unsaved-edits";
 import {
   createTestSessionStore,
   type SessionStatus,
@@ -40,6 +41,25 @@ export function endSession(): void {
 }
 
 /**
+ * Sign `accountId` in. Every sign-in goes through here rather than
+ * `sessionStore.signIn`, so edits kept for a different account are dropped
+ * before this one can see them.
+ */
+export function beginSession(bearer: string, accountId: string): void {
+  claimUnsavedEdits(accountId);
+  sessionStore.signIn(bearer, accountId);
+}
+
+/**
+ * Sign-out: what a lock drops, plus the unsaved edits a lock keeps for the
+ * same account to come back to.
+ */
+export function forgetAccount(): void {
+  endSession();
+  forgetUnsavedEdits();
+}
+
+/**
  * End the server session behind this tab, then drop local state.
  *
  * Web only. The session cookie is HttpOnly, so JavaScript cannot clear it, and
@@ -58,6 +78,6 @@ export async function signOutOfServer(): Promise<void> {
   } catch {
     // Unreachable server or an already-dead session: nothing left to revoke.
   } finally {
-    endSession();
+    forgetAccount();
   }
 }

@@ -4,7 +4,7 @@ import { EncryptionCue } from "@/components/auth/EncryptionCue";
 import { loadRememberChoice } from "@/lib/auth/remember";
 import { NO_KEY_WRAP_COPY, unlockErrorCode } from "@/lib/auth/unlock-error";
 import { computePassphraseHash } from "@/lib/crypto";
-import { sessionStore } from "@/lib/session";
+import { beginSession } from "@/lib/session";
 import { transport } from "@/lib/transport";
 
 type Props = {
@@ -89,7 +89,7 @@ export function UnlockForm(props: Props) {
         passphrase_hash: hash,
         remember: loadRememberChoice(),
       });
-      sessionStore.signIn(response.bearer_token, current.account_id);
+      beginSession(response.bearer_token, current.account_id);
       if (previous) void transport.sessions.revoke(previous).catch(() => undefined);
       // The transport opens + holds the content key; no key bytes here.
       await transport.unlock({

@@ -6,11 +6,14 @@
  * seam test; here we only assert the editor hands over the right plaintext.)
  */
 
+import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { createSignal } from "solid-js";
+import { createSignal, type JSX, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NoteEditor } from "@/components/notes/NoteEditor";
+import { NoteEditor, SAVE_STALL_MS } from "@/components/notes/NoteEditor";
 import { ApiErrorResponse } from "@/lib/api/errors";
+import { forgetUnsavedEdits, unsavedEdit } from "@/lib/notes/unsaved-edits";
+import { useSessionNav } from "@/lib/session-nav";
 import { type DecryptedSnapshot, type PatchBodyInput, transport } from "@/lib/transport";
 
 const NOTE_ID = "note-test";
@@ -18,6 +21,53 @@ const INITIAL_SNAPSHOT_ID = "snap-initial";
 
 function makeSnapshot(body = ""): DecryptedSnapshot {
   return { noteId: NOTE_ID, snapshotId: INITIAL_SNAPSHOT_ID, opCount: 0, body };
+}
+
+/// Let promise chains run out without moving the clock.
+async function settle() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+/// A save that waits for the test to answer it.
+type Held = { input: PatchBodyInput; resolve: () => void };
+
+function holdSaves(spy: { mockImplementation: (fn: unknown) => unknown }): Held[] {
+  const held: Held[] = [];
+  spy.mockImplementation(
+    (_id: string, input: PatchBodyInput): Promise<DecryptedSnapshot> =>
+      new Promise((resolve) => {
+        held.push({
+          input,
+          resolve: () =>
+            resolve({
+              noteId: NOTE_ID,
+              snapshotId: `snap-${held.length}`,
+              opCount: input.opCount,
+              body: input.body,
+            }),
+        });
+      }),
+  );
+  return held;
+}
+
+/** Render `children` under a router and hand back the session nav. */
+function renderWithNav(children: () => JSX.Element) {
+  const history = createMemoryHistory();
+  history.set({ value: "/notes/note-test" });
+  let nav!: ReturnType<typeof useSessionNav>;
+  render(() => (
+    <MemoryRouter history={history}>
+      <Route
+        path="*"
+        component={() => {
+          nav = useSessionNav();
+          return children();
+        }}
+      />
+    </MemoryRouter>
+  ));
+  return nav;
 }
 
 describe("NoteEditor", () => {
@@ -29,9 +79,13 @@ describe("NoteEditor", () => {
     patchSpy = vi.spyOn(transport.notes, "patchBody");
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // A save left unanswered keeps its closed editor registered for Lock vault
+    // until the stall gives up on it; run that out so no test inherits one.
+    await vi.advanceTimersByTimeAsync(SAVE_STALL_MS);
     vi.useRealTimers();
     vi.restoreAllMocks();
+    forgetUnsavedEdits();
   });
 
   function typeInEditor(text: string) {
@@ -208,6 +262,316 @@ describe("NoteEditor", () => {
 
     expect(patchSpy).toHaveBeenCalledTimes(1);
     expect((patchSpy.mock.calls[0]?.[1] as PatchBodyInput).body).toContain("world");
+  });
+
+  /// A second save sent while the first is on the wire would carry the same
+  /// base and be refused by the server as a conflict with this editor's own
+  /// save. Saves queue instead, and the follow-up builds on the first's result.
+  it("waits for a save in flight and sends the next against its snapshot", async () => {
+    let head = INITIAL_SNAPSHOT_ID;
+    let n = 0;
+    const releases: Array<() => void> = [];
+    patchSpy.mockImplementation(
+      (_id: string, input: PatchBodyInput): Promise<DecryptedSnapshot> =>
+        new Promise((resolve, reject) => {
+          if (input.previousSnapshotId !== head) {
+            reject(new ApiErrorResponse(409, { code: "conflict", message: "stale" }));
+            return;
+          }
+          n += 1;
+          head = `snap-${n}`;
+          const snap = {
+            noteId: NOTE_ID,
+            snapshotId: head,
+            opCount: input.opCount,
+            body: input.body,
+          };
+          releases.push(() => resolve(snap));
+        }),
+    );
+
+    const allSaved = vi.fn();
+    render(() => (
+      <NoteEditor
+        initialSnapshot={makeSnapshot("Hello")}
+        structure={null}
+        onSavedStateChange={allSaved}
+      />
+    ));
+
+    typeInEditor(" FIRST");
+    allSaved.mockClear();
+    await vi.advanceTimersByTimeAsync(1500);
+    typeInEditor(" SECOND");
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+
+    releases[0]?.();
+    await vi.advanceTimersByTimeAsync(0);
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(2));
+    const second = patchSpy.mock.calls[1]?.[1] as PatchBodyInput;
+    expect(second.previousSnapshotId).toBe("snap-1");
+    expect(second.opCount).toBe(2);
+    expect(second.body).toContain("SECOND");
+    // The first save landing is not "saved": the second is still out.
+    expect(allSaved).not.toHaveBeenCalledWith(true);
+
+    releases[1]?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.queryByText(/changed somewhere else/i)).toBeNull();
+    expect(allSaved).toHaveBeenLastCalledWith(true);
+  });
+
+  /// The save sent on the way out has no editor left to show its failure in.
+  /// The text is kept, and returning to the note says so and offers it back.
+  it("keeps an edit whose save failed after leaving, and offers it back on return", async () => {
+    patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "moved" }));
+
+    const first = render(() => (
+      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
+    ));
+    typeInEditor(" lost words");
+    await vi.advanceTimersByTimeAsync(200);
+    first.unmount();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    expect(screen.getByTestId("editor-unsaved-on-leave")).toHaveTextContent(/not saved/i);
+    const surface = screen.getByTestId("note-editor-surface");
+    expect(surface.textContent).not.toContain("lost words");
+
+    fireEvent.click(screen.getByRole("button", { name: /put it back/i }));
+    expect(surface.textContent).toContain("lost words");
+    expect(screen.queryByTestId("editor-unsaved-on-leave")).toBeNull();
+  });
+
+  /// Locking drops the key, after which nothing typed can be sealed. Typing
+  /// still in the debounce goes out first.
+  it("sends a pending save before Lock vault drops the key", async () => {
+    patchSpy.mockImplementation(
+      async (_id: string, input: PatchBodyInput): Promise<DecryptedSnapshot> => ({
+        noteId: NOTE_ID,
+        snapshotId: "snap-next",
+        opCount: input.opCount,
+        body: input.body,
+      }),
+    );
+    const lockSpy = vi.spyOn(transport, "lock");
+    const history = createMemoryHistory();
+    history.set({ value: "/notes/note-test" });
+    let nav!: ReturnType<typeof useSessionNav>;
+    render(() => (
+      <MemoryRouter history={history}>
+        <Route
+          path="*"
+          component={() => {
+            nav = useSessionNav();
+            return <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />;
+          }}
+        />
+      </MemoryRouter>
+    ));
+
+    typeInEditor(" before lock");
+    await vi.advanceTimersByTimeAsync(200);
+    nav.lockVault();
+    await settle();
+
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+    expect((patchSpy.mock.calls[0]?.[1] as PatchBodyInput).body).toContain("before lock");
+    expect(lockSpy).toHaveBeenCalled();
+    expect(patchSpy.mock.invocationCallOrder[0]).toBeLessThan(
+      lockSpy.mock.invocationCallOrder[0] ?? 0,
+    );
+  });
+
+  /// Locking waits for the save, not just for it to be sent: the key it is
+  /// sealed under must outlive the request.
+  it("holds Lock vault until the save in flight returns", async () => {
+    const held = holdSaves(patchSpy);
+    const lockSpy = vi.spyOn(transport, "lock");
+    const nav = renderWithNav(() => (
+      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
+    ));
+
+    typeInEditor(" held");
+    await vi.advanceTimersByTimeAsync(200);
+    nav.lockVault();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(held).toHaveLength(1);
+    expect(lockSpy).not.toHaveBeenCalled();
+
+    held[0]?.resolve();
+    await settle();
+    expect(lockSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("locks anyway once a save has gone 5 seconds unanswered", async () => {
+    patchSpy.mockImplementation(() => new Promise<DecryptedSnapshot>(() => {}));
+    const lockSpy = vi.spyOn(transport, "lock");
+    const nav = renderWithNav(() => (
+      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
+    ));
+
+    typeInEditor(" stuck");
+    await vi.advanceTimersByTimeAsync(200);
+    nav.lockVault();
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(lockSpy).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(lockSpy).toHaveBeenCalledTimes(1);
+  });
+
+  /// Leaving a note while its save is out queues the last typing behind it in
+  /// an editor that is gone. Lock still has to wait for that one.
+  it("holds Lock vault for a save queued in an editor already closed", async () => {
+    const held = holdSaves(patchSpy);
+    const lockSpy = vi.spyOn(transport, "lock");
+    const [open, setOpen] = createSignal(true);
+    const nav = renderWithNav(() => (
+      <Show when={open()}>
+        <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
+      </Show>
+    ));
+
+    typeInEditor(" first");
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(held).toHaveLength(1);
+    typeInEditor(" second");
+    await settle(); // the editor reads typing from the DOM a tick later
+    setOpen(false);
+    nav.lockVault();
+    await settle();
+    expect(lockSpy).not.toHaveBeenCalled();
+
+    held[0]?.resolve();
+    await settle();
+    expect(held).toHaveLength(2);
+    expect(held[1]?.input.body).toContain("second");
+    expect(held[1]?.input.previousSnapshotId).toBe("snap-1");
+    expect(lockSpy).not.toHaveBeenCalled();
+
+    held[1]?.resolve();
+    await settle();
+    expect(lockSpy).toHaveBeenCalledTimes(1);
+  });
+
+  /// A save that never answers must not hold the text hostage: once it is
+  /// given up on, the closed editor keeps the text like any other failure.
+  it("keeps the text when the save sent on leaving never answers", async () => {
+    patchSpy.mockImplementation(() => new Promise<DecryptedSnapshot>(() => {}));
+    const first = render(() => (
+      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
+    ));
+    typeInEditor(" on a dead link");
+    await vi.advanceTimersByTimeAsync(200);
+    first.unmount();
+    await vi.advanceTimersByTimeAsync(SAVE_STALL_MS - 1);
+    expect(unsavedEdit(NOTE_ID)).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(unsavedEdit(NOTE_ID)?.markdown).toContain("on a dead link");
+  });
+
+  /// An open editor does not give up on a slow save: sending the next one
+  /// beside it would carry the same base and conflict with its own save.
+  it("keeps waiting on a slow save while open, then builds on it", async () => {
+    const held = holdSaves(patchSpy);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+
+    typeInEditor(" slow");
+    await vi.advanceTimersByTimeAsync(1500);
+    await vi.advanceTimersByTimeAsync(SAVE_STALL_MS + 10_000);
+    typeInEditor(" next");
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(held).toHaveLength(1);
+
+    held[0]?.resolve();
+    await settle();
+    expect(held).toHaveLength(2);
+    expect(held[1]?.input.previousSnapshotId).toBe("snap-1");
+    expect(screen.queryByText(/changed somewhere else/i)).toBeNull();
+  });
+
+  /// Closing the editor on a save already stalled keeps the text at once.
+  it("keeps the text at once when closed on a save already stalled", async () => {
+    patchSpy.mockImplementation(() => new Promise<DecryptedSnapshot>(() => {}));
+    const first = render(() => (
+      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
+    ));
+    typeInEditor(" stalled");
+    await vi.advanceTimersByTimeAsync(1500);
+    await vi.advanceTimersByTimeAsync(SAVE_STALL_MS);
+    expect(unsavedEdit(NOTE_ID)).toBeUndefined();
+    first.unmount();
+    await settle();
+    expect(unsavedEdit(NOTE_ID)?.markdown).toContain("stalled");
+  });
+
+  /// "Discard mine" means the typing is thrown away, including any queued
+  /// behind the save that conflicted. The reload that follows closes the
+  /// editor, which must not send it or keep it.
+  it("sends nothing and keeps nothing after Discard mine", async () => {
+    let rejectFirst!: (err: unknown) => void;
+    patchSpy.mockImplementationOnce(
+      () =>
+        new Promise<DecryptedSnapshot>((_, reject) => {
+          rejectFirst = reject;
+        }),
+    );
+    patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "moved" }));
+    const [open, setOpen] = createSignal(true);
+    render(() => (
+      <Show when={open()}>
+        <NoteEditor
+          initialSnapshot={makeSnapshot("Hello")}
+          structure={null}
+          onConflictReload={() => setOpen(false)}
+        />
+      </Show>
+    ));
+
+    typeInEditor(" mine");
+    await vi.advanceTimersByTimeAsync(1500);
+    typeInEditor(" queued");
+    await vi.advanceTimersByTimeAsync(1500);
+    rejectFirst(new ApiErrorResponse(409, { code: "conflict", message: "moved" }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /discard mine/i }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+    expect(unsavedEdit(NOTE_ID)).toBeUndefined();
+  });
+
+  /// Putting kept text back saves it over the current head. When the note was
+  /// saved since, the card says that is what it will do.
+  it("warns that putting kept text back replaces a newer version", async () => {
+    patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "moved" }));
+    const first = render(() => (
+      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
+    ));
+    typeInEditor(" lost words");
+    await vi.advanceTimersByTimeAsync(200);
+    first.unmount();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(unsavedEdit(NOTE_ID)?.baseSnapshotId).toBe(INITIAL_SNAPSHOT_ID);
+
+    const same = render(() => (
+      <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
+    ));
+    expect(screen.getByTestId("editor-unsaved-on-leave")).not.toHaveTextContent(/saved since/i);
+    same.unmount();
+
+    render(() => (
+      <NoteEditor
+        initialSnapshot={{ ...makeSnapshot("Theirs"), snapshotId: "snap-theirs" }}
+        structure={null}
+      />
+    ));
+    expect(screen.getByTestId("editor-unsaved-on-leave")).toHaveTextContent(
+      /saved since, so putting yours back replaces the newer version/i,
+    );
   });
 
   it("does not replace unsaved typing with a version from elsewhere", async () => {

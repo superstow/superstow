@@ -144,12 +144,17 @@ export interface ProposalsGateway {
    *
    *  `opts.path` carries a retarget: the agent proposed a folder and the
    *  reviewer moved it before accepting. Omitted, the proposal's own path
-   *  stands. Also ignored for an edit. */
+   *  stands. Also ignored for an edit.
+   *
+   *  `opts.body` is the text the reviewer accepted, sent from the review
+   *  editor. Omitted (an accept from the queue or the note), the proposal's
+   *  own body is committed. */
   accept(
     item: DecryptedProposal,
     opts?: {
       frontmatter?: Record<string, unknown>;
       path?: string;
+      body?: string;
     },
   ): Promise<string>;
 }

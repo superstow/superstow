@@ -605,13 +605,13 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
 
     async accept(
       item: DecryptedProposal,
-      opts?: { frontmatter?: Record<string, unknown>; path?: string },
+      opts?: { frontmatter?: Record<string, unknown>; path?: string; body?: string },
     ): Promise<string> {
       if (item.body === null) {
         throw new Error("Proposal body could not be decrypted — cannot accept.");
       }
       const { proposal } = item;
-      const body = item.body;
+      const body = opts?.body ?? item.body;
       const contentKey = requireKey();
 
       if (proposal.target_note_id !== null) {

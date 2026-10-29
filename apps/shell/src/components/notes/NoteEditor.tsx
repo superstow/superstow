@@ -11,6 +11,12 @@ import type { NoteStructure } from "@/lib/api/types";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
 import { createEditor, type EditorHandle } from "@/lib/editor/view";
 import { mergeStructure } from "@/lib/notes/sections";
+import {
+  clearUnsavedEdit,
+  registerEditorFlush,
+  unsavedEdit,
+  unsavedEditKeeper,
+} from "@/lib/notes/unsaved-edits";
 import { ApiErrorResponse, type DecryptedSnapshot, transport } from "@/lib/transport";
 import { EnvelopeError, type EnvelopeErrorCode } from "@/lib/transport/errors";
 import { DocumentSurface } from "./DocumentSurface";
@@ -20,6 +26,15 @@ import { NOTE_META_LINE } from "./note-typography";
 import { PaperSheet } from "./PaperSheet";
 
 const SAVE_DEBOUNCE_MS = 1500;
+/// How long a closed editor waits on an unanswered save before giving up on
+/// it and keeping the text. An open editor keeps waiting: the request is not
+/// cancelled and may still land, and a second save sent beside it would be
+/// refused as a conflict with this editor's own. A closed one has no screen to
+/// wait on, and the copy it keeps must not hang on a dead connection.
+export const SAVE_STALL_MS = 30_000;
+
+/** A save a closed editor gave up waiting on. */
+class SaveAbandonedError extends Error {}
 
 type Props = {
   /** Plaintext head snapshot: coordinates (`noteId`/`snapshotId`/`opCount`) + `body`. */
@@ -74,10 +89,25 @@ export function NoteEditor(props: Props) {
   let forceNextSave = false;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let unmounted = false;
+  /// Set by "Discard mine": closing the editor then must not send the typing.
+  let discarding = false;
   /// True while the page is being replaced by a version from elsewhere, which
   /// the editor reports as a change but is not typing.
   let replacing = false;
   let currentSnapshotId = props.initialSnapshot.snapshotId;
+  let currentOpCount = props.initialSnapshot.opCount;
+  /// One body save on the wire at a time: a second one would carry the same
+  /// base and be refused as a conflict with this editor's own save. A save
+  /// asked for meanwhile waits here and goes out when the first returns.
+  let inFlight: Promise<void> | null = null;
+  let saveAgain = false;
+  let unregisterFlush: (() => void) | undefined;
+  /// Gives up on the save on the wire. Set while one is.
+  let abandonSave: (() => void) | null = null;
+  /// The save on the wire has gone SAVE_STALL_MS unanswered.
+  let saveStalled = false;
+  /// Taken while the note is open, so a save failing after sign-out keeps nothing.
+  const keepUnsavedEdit = unsavedEditKeeper();
   // A save here wins; until then, when the note was last written (which may
   // arrive after the editor mounts).
   const [savedHere, setSavedAt] = createSignal<Date | null>(null);
@@ -93,14 +123,40 @@ export function NoteEditor(props: Props) {
     }
   }
 
-  async function flushSave() {
+  /// Settles when this save, and any queued behind it, have.
+  function flushSave(): Promise<void> {
     clearDebounce();
+    if (inFlight) {
+      saveAgain = true;
+      return inFlight;
+    }
+    inFlight = (async () => {
+      try {
+        let ok = true;
+        do {
+          saveAgain = false;
+          ok = await saveOnce();
+        } while (ok && saveAgain && pendingDoc);
+      } finally {
+        inFlight = null;
+        // A closed editor stays registered until its last save settles, so a
+        // lock still waits for it.
+        if (unmounted) unregisterFlush?.();
+      }
+    })();
+    return inFlight;
+  }
+
+  /// Send what is pending. False when the save failed, so nothing queued
+  /// behind it should follow.
+  async function saveOnce(): Promise<boolean> {
     const doc = pendingDoc;
-    if (!doc) return;
+    if (!doc) return true;
     pendingDoc = null;
 
     const markdown = docToMarkdown(doc);
     const noteId = props.initialSnapshot.noteId;
+    const baseSnapshotId = currentSnapshotId;
 
     setState("saving");
     let updated: DecryptedSnapshot;
@@ -109,29 +165,36 @@ export function NoteEditor(props: Props) {
       // still owns the op-count increment (patchBody posts op_count verbatim).
       const force = forceNextSave;
       forceNextSave = false;
-      updated = await transport.notes.patchBody(noteId, {
-        body: markdown,
-        previousSnapshotId: currentSnapshotId,
-        opCount: props.initialSnapshot.opCount + 1,
-        ...(force ? { force: true } : {}),
-      });
+      updated = await untilAbandoned(
+        transport.notes.patchBody(noteId, {
+          body: markdown,
+          previousSnapshotId: baseSnapshotId,
+          opCount: currentOpCount + 1,
+          ...(force ? { force: true } : {}),
+        }),
+      );
     } catch (err) {
-      if (unmounted) return;
+      if (unmounted) {
+        // No editor is left to show this failure. Keep the newest text so
+        // reopening the note can offer it back.
+        keepUnsavedEdit(noteId, { markdown: docToMarkdown(lastDoc ?? doc), baseSnapshotId });
+        return false;
+      }
       if (err instanceof EnvelopeError) {
         props.onEncryptError?.(err.code);
         setState("dirty");
-        return;
+        return false;
       }
       if (err instanceof ApiErrorResponse && err.code === "conflict") {
         setState("conflict");
-        return;
+        return false;
       }
       if (err instanceof ApiErrorResponse && err.code === "not_found") {
         // Trashed or deleted elsewhere: no retry can succeed. Keep the edit in
         // the editor so it can still be copied out.
         pendingDoc = pendingDoc ?? doc;
         setState("gone");
-        return;
+        return false;
       }
       if (err instanceof ApiErrorResponse && err.code === "quota_exceeded") {
         // Keep the edit queued: the editor still holds it, and the next change
@@ -139,13 +202,16 @@ export function NoteEditor(props: Props) {
         pendingDoc = pendingDoc ?? doc;
         setFullMessage(err.message);
         setState("full");
-        return;
+        return false;
       }
       setState("error");
-      return;
+      return false;
     }
-    if (unmounted) return;
+    // The base moves even after unmount: a save queued behind this one
+    // still has to build on it.
     currentSnapshotId = updated.snapshotId;
+    currentOpCount = updated.opCount;
+    if (unmounted) return true;
     // Typing during the save queued another one: still unsaved, not "saved".
     if (pendingDoc) setState("dirty");
     else {
@@ -158,6 +224,27 @@ export function NoteEditor(props: Props) {
     // renames and paragraph reorders (see lib/notes/sections).
     const nextStructure = mergeStructure(props.structure, markdown);
     void props.onStructureChange?.(nextStructure);
+    return true;
+  }
+
+  /// Settles as `save` does, unless the editor is closed and the save has gone
+  /// SAVE_STALL_MS unanswered: then it rejects, whichever happened last.
+  async function untilAbandoned<T>(save: Promise<T>): Promise<T> {
+    saveStalled = false;
+    const abandoned = new Promise<never>((_, reject) => {
+      abandonSave = () => reject(new SaveAbandonedError());
+    });
+    const timer = setTimeout(() => {
+      if (unmounted) abandonSave?.();
+      else saveStalled = true;
+    }, SAVE_STALL_MS);
+    try {
+      return await Promise.race([save, abandoned]);
+    } finally {
+      clearTimeout(timer);
+      abandonSave = null;
+      saveStalled = false;
+    }
   }
 
   /// Write what is in the editor, over whatever the file says.
@@ -172,6 +259,16 @@ export function NoteEditor(props: Props) {
     await flushSave();
   }
 
+  /// Drop the typing and load the other version. Nothing still queued may go
+  /// out, now or when the reload closes this editor.
+  function discardMine() {
+    clearDebounce();
+    pendingDoc = null;
+    lastDoc = null;
+    discarding = true;
+    props.onConflictReload?.();
+  }
+
   function scheduleSave() {
     clearDebounce();
     debounceTimer = setTimeout(() => {
@@ -181,6 +278,7 @@ export function NoteEditor(props: Props) {
 
   function handleDocChange(doc: Node) {
     if (replacing) return;
+    discarding = false;
     pendingDoc = doc;
     lastDoc = doc;
     setState("dirty");
@@ -203,16 +301,38 @@ export function NoteEditor(props: Props) {
       onSaveShortcut: handleSaveShortcut,
     });
     toolbar.attach(editor);
+    unregisterFlush = registerEditorFlush(() =>
+      pendingDoc !== null || inFlight !== null ? flushSave() : undefined,
+    );
   });
+
+  const keptEdit = () => unsavedEdit(props.initialSnapshot.noteId);
+  /// The note was saved since the kept text was typed, here or elsewhere.
+  const keptEditIsBehind = () => {
+    const edit = keptEdit();
+    return edit !== undefined && edit.baseSnapshotId !== props.initialSnapshot.snapshotId;
+  };
+
+  /// Load the kept text as typing, so it saves like any other edit.
+  function putKeptEditBack() {
+    const edit = keptEdit();
+    if (edit === undefined) return;
+    clearUnsavedEdit(props.initialSnapshot.noteId);
+    editor?.replaceDoc(markdownToDoc(edit.markdown));
+  }
 
   onCleanup(() => {
     // Leaving the note (a tab switch, a sidebar click) inside the debounce
     // would otherwise drop the last edit: send it now. `unmounted` keeps the
     // save from touching this component's state when it lands.
-    const unsaved = pendingDoc !== null;
+    const unsaved = pendingDoc !== null && !discarding;
     unmounted = true;
     if (unsaved) void flushSave();
     else clearDebounce();
+    // A save still going unregisters when it settles (see flushSave).
+    if (inFlight === null) unregisterFlush?.();
+    // Closed with a save already stalled: nothing left to wait on it for.
+    if (saveStalled) abandonSave?.();
     editor?.destroy();
     toolbar.attach(null);
   });
@@ -248,6 +368,7 @@ export function NoteEditor(props: Props) {
           replacing = false;
         }
         currentSnapshotId = snapshotId;
+        currentOpCount = props.initialSnapshot.opCount;
         // A new head from outside also ends any conflict, gone or full
         // state: the page now matches it.
         setState("idle");
@@ -300,11 +421,7 @@ export function NoteEditor(props: Props) {
                     version is still here, unsaved.
                   </p>
                   <div class="flex items-center gap-2 self-start">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => props.onConflictReload?.()}
-                    >
+                    <Button variant="secondary" size="sm" onClick={discardMine}>
                       Discard mine, load theirs
                     </Button>
                     <Show when={props.onConflictKeepMine}>
@@ -348,6 +465,38 @@ export function NoteEditor(props: Props) {
                 This note was deleted or moved to the trash, so your last changes can't be saved.
                 They stay here while this note is open: copy anything you want to keep.
               </p>
+            </Card>
+          </Show>
+
+          <Show when={keptEdit() !== undefined}>
+            <Card
+              elevation="flat"
+              tone="warning"
+              padding="sm"
+              class="mb-6"
+              data-testid="editor-unsaved-on-leave"
+            >
+              <div class="flex flex-col gap-2">
+                <p class="font-sans text-body text-fg m-0">
+                  Your last edit to this note was not saved before you left it.
+                  <Show when={keptEditIsBehind()}>
+                    {" "}
+                    The note has been saved since, so putting yours back replaces the newer version.
+                  </Show>
+                </p>
+                <div class="flex items-center gap-2 self-start">
+                  <Button variant="secondary" size="sm" onClick={putKeptEditBack}>
+                    Put it back
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => clearUnsavedEdit(props.initialSnapshot.noteId)}
+                  >
+                    Discard it
+                  </Button>
+                </div>
+              </div>
             </Card>
           </Show>
 

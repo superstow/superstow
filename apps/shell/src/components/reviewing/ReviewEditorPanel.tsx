@@ -329,6 +329,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
         props.loaded.item,
         isNewNote
           ? {
+              body: body(),
               frontmatter: frontmatter(),
               // Sent only when the reviewer actually retargeted, so an
               // untouched accept still files it exactly where the proposal said.
@@ -336,7 +337,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
                 ? { path: notePath().trim() }
                 : {}),
             }
-          : {},
+          : { body: body() },
       );
     };
     void resolveWith(action).catch((err) => {
