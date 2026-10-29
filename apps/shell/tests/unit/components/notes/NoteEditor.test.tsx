@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteEditor, SAVE_STALL_MS } from "@/components/notes/NoteEditor";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { forgetUnsavedEdits, unsavedEdit } from "@/lib/notes/unsaved-edits";
+import { beginSession, sessionStore } from "@/lib/session";
 import { useSessionNav } from "@/lib/session-nav";
 import { type DecryptedSnapshot, type PatchBodyInput, transport } from "@/lib/transport";
 
@@ -506,6 +507,33 @@ describe("NoteEditor", () => {
     first.unmount();
     await settle();
     expect(unsavedEdit(NOTE_ID)?.markdown).toContain("stalled");
+  });
+
+  /// Kept text is plaintext. Locking drops it with the key, so unlocking
+  /// again, even as the same account, offers nothing back.
+  it("offers no kept text after Lock vault and unlock", async () => {
+    beginSession("bearer-a", "account-a");
+    patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "moved" }));
+    const [open, setOpen] = createSignal(true);
+    const nav = renderWithNav(() => (
+      <Show when={open()}>
+        <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />
+      </Show>
+    ));
+    typeInEditor(" kept words");
+    await settle();
+    setOpen(false);
+    await settle();
+    setOpen(true);
+    expect(screen.getByTestId("editor-unsaved-on-leave")).toBeInTheDocument();
+
+    setOpen(false);
+    nav.lockVault();
+    await settle();
+    beginSession("bearer-a2", "account-a");
+    setOpen(true);
+    expect(screen.queryByTestId("editor-unsaved-on-leave")).toBeNull();
+    sessionStore.signOut();
   });
 
   /// "Discard mine" means the typing is thrown away, including any queued

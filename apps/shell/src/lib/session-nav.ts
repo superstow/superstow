@@ -4,8 +4,8 @@ import { flushOpenEditors } from "./notes/unsaved-edits";
 import { endSession } from "./session";
 
 /// How long Lock vault waits for open editors to save before locking anyway.
-/// Locking must not hang on a slow link; a save that fails after this is kept
-/// by the editor and offered back on unlock.
+/// Locking must not hang on a slow link; a save that fails after this is lost,
+/// since locking drops kept unsaved text with the key.
 const LOCK_SAVE_WAIT_MS = 5000;
 
 /**

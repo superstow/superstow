@@ -7,9 +7,9 @@
  * the note opens. In memory only: a reload drops it, and nothing is written to
  * disk unsealed.
  *
- * The text belongs to the account that typed it. A lock keeps it, so the same
- * account can have it back after unlocking; signing out, or a different account
- * signing in, forgets it. A save that fails after that cannot put it back.
+ * The text belongs to the account that typed it, and lasts only until the vault
+ * closes: a lock or sign-out forgets it, and so does a different account
+ * signing in. A save that fails after that cannot put it back.
  *
  * Open editors also register here, so locking the vault can wait for their
  * pending saves before it drops the key they need.

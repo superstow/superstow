@@ -4,7 +4,7 @@
  * one cross-cutting teardown (`endSession`) that also resets the content key,
  * notes store, and client id.
  *
- * Sign-in goes through `beginSession` and sign-out through `forgetAccount`
+ * Sign-in goes through `beginSession` and sign-out through `endSession`
  * (or `signOutOfServer` on the web). Nothing here is persisted in JavaScript — a page reload loses the
  * bearer and the key. On the web the server's HttpOnly session cookie does
  * survive a reload, which is what lets the unlock screen ask for the
@@ -27,16 +27,18 @@ export type { SessionStatus, SessionStore };
 export { createTestSessionStore, sessionStore };
 
 /**
- * Drop all session-scoped state. Used by the explicit lock and any other path
- * that returns the app to a closed vault (e.g. a rejected request).
- * The route is responsible for navigation; this function only touches
- * memory.
+ * Drop all session-scoped state. Used by the explicit lock, sign-out and any
+ * other path that returns the app to a closed vault (e.g. a rejected request).
+ * Unsaved edits kept from closed editors go too: they are plaintext, and the
+ * key that could seal them is going. The route is responsible for navigation;
+ * this function only touches memory.
  */
 export function endSession(): void {
   sessionStore.signOut();
   transport.lock();
   resetNotesStore();
   resetFolderSettingsStore();
+  forgetUnsavedEdits();
   clientIdStore.reset();
 }
 
@@ -48,15 +50,6 @@ export function endSession(): void {
 export function beginSession(bearer: string, accountId: string): void {
   claimUnsavedEdits(accountId);
   sessionStore.signIn(bearer, accountId);
-}
-
-/**
- * Sign-out: what a lock drops, plus the unsaved edits a lock keeps for the
- * same account to come back to.
- */
-export function forgetAccount(): void {
-  endSession();
-  forgetUnsavedEdits();
 }
 
 /**
@@ -78,6 +71,6 @@ export async function signOutOfServer(): Promise<void> {
   } catch {
     // Unreachable server or an already-dead session: nothing left to revoke.
   } finally {
-    forgetAccount();
+    endSession();
   }
 }

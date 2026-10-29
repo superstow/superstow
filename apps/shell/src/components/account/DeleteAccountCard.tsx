@@ -4,7 +4,7 @@ import { Button } from "@/components/primitives/Button";
 import { Input } from "@/components/primitives/Input";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { SITE_HOME } from "@/lib/routes";
-import { forgetAccount } from "@/lib/session";
+import { endSession } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { SettingField, SettingMessage, SettingsCard } from "./SettingsCard";
 
@@ -31,7 +31,7 @@ export function DeleteAccountCard() {
     setError(null);
     try {
       await transport.deleteAccount(passphrase());
-      forgetAccount();
+      endSession();
       navigate(SITE_HOME, { replace: true });
     } catch (err) {
       setError(
