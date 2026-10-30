@@ -8,6 +8,13 @@ import { Fragment, type Node as PMNode } from "prosemirror-model";
 import { TableMap } from "prosemirror-tables";
 import { schema } from "./schema";
 
+/// A formula or comment can span a soft break in a paragraph, and keeps it when
+/// the paragraph becomes a heading. A heading is one line, so there the break
+/// is written as a space; otherwise the next load would split the heading.
+function oneLineInHeading(parent: PMNode, source: string): string {
+  return parent.type.name === "heading" ? source.replace(/\s*\n\s*/g, " ") : source;
+}
+
 /**
  * Markdown round-trip extensions for the notes editor. Project decision: rather
  * than add a markdown-parsing dependency, we extend prosemirror-markdown's
@@ -857,8 +864,8 @@ export const markdownSerializer = new MarkdownSerializer(
       if (checked !== null) state.write(checked ? "[x] " : "[ ] ");
       state.renderContent(node);
     },
-    math_inline(state, node) {
-      state.write(`$${node.attrs.tex}$`);
+    math_inline(state, node, parent) {
+      state.write(`$${oneLineInHeading(parent, node.attrs.tex as string)}$`);
     },
     math_block(state, node) {
       state.write("$$\n");
@@ -913,10 +920,10 @@ export const markdownSerializer = new MarkdownSerializer(
       state.text(node.attrs.raw as string, false);
       state.closeBlock(node);
     },
-    comment_inline(state, node) {
+    comment_inline(state, node, parent) {
       // `text` (unescaped), not `write`: a comment can span a soft break, and
       // each continuation line needs its container's prefix (`> `, indent).
-      state.text(node.attrs.raw as string, false);
+      state.text(oneLineInHeading(parent, node.attrs.raw as string), false);
     },
     callout(state, node) {
       const fold = (node.attrs.fold as string | null) ?? "";

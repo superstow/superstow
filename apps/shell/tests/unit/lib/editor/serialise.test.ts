@@ -509,3 +509,45 @@ describe("editor serialise - entities", () => {
     expect(docToMarkdown(PMDOMParser.fromSchema(schema).parse(host))).toBe("![a \\*b\\*](u.png)");
   });
 });
+
+describe("editor serialise: headings holding inline atoms", () => {
+  const HEADINGS = ["# See [[x]]", "## Cost $x$", "# A [^1]", "# E ![[e]]", "# C %%c%%"];
+
+  it("keeps a heading that holds a wikilink, formula, footnote ref, embed or comment", () => {
+    for (const md of HEADINGS) {
+      expect(markdownToDoc(md).firstChild?.type.name).toBe("heading");
+      expect(docToMarkdown(markdownToDoc(md))).toBe(md);
+    }
+  });
+
+  it("leaves those headings unchanged when another paragraph is edited", () => {
+    for (const heading of HEADINGS) {
+      const doc = markdownToDoc(`${heading}\n\nPara`);
+      let at = -1;
+      doc.descendants((node, pos) => {
+        if (node.type.name === "paragraph") at = pos + 1;
+      });
+      const state = EditorState.create({ doc });
+      const edited = state.apply(state.tr.insertText("New ", at)).doc;
+      expect(docToMarkdown(edited)).toBe(`${heading}\n\nNew Para`);
+    }
+  });
+
+  it("keeps one heading when a paragraph whose formula or comment spans lines becomes one", () => {
+    for (const md of ["a %%x\ny%% b", "a $x\ny$ b"]) {
+      const state = EditorState.create({ doc: markdownToDoc(md) });
+      let next = state;
+      setBlockType(schema.nodes.heading, { level: 1 })(
+        state.apply(state.tr.setSelection(TextSelection.create(state.doc, 1))),
+        (tr) => {
+          next = state.apply(tr);
+        },
+      );
+      expect(next.doc.firstChild?.type.name).toBe("heading");
+      const saved = docToMarkdown(next.doc);
+      expect(saved).not.toContain("\n");
+      expect(markdownToDoc(saved).childCount).toBe(1);
+      expect(markdownToDoc(saved).firstChild?.type.name).toBe("heading");
+    }
+  });
+});

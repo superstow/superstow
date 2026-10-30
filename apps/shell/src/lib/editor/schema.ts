@@ -89,11 +89,17 @@ const gfmTable = tableNodes({
 });
 
 const nodes = baseNodes
-  // Headings and code blocks hold entity atoms too. Without that, loading a
-  // heading with `&amp;` in it fails and drops the heading, and turning a block
-  // into code (toolbar, ``` rule, Backspace into one) deletes the character.
-  // A code block is written from its text, so there the character is saved.
-  .update("heading", { ...baseNodes.get("heading"), content: "(text | image | entity)*" })
+  // Headings hold every inline node but a hard break, which a one-line heading
+  // cannot write: content a heading rejects makes loading drop the whole
+  // heading, and the next save removes it from the file. Code blocks hold
+  // entity atoms too, or turning a block into code (toolbar, ``` rule,
+  // Backspace into one) deletes the character. A code block is written from
+  // its text, so there the character is saved.
+  .update("heading", {
+    ...baseNodes.get("heading"),
+    content:
+      "(text | image | entity | math_inline | footnote_ref | wikilink | embed | comment_inline)*",
+  })
   .update("code_block", { ...baseNodes.get("code_block"), content: "(text | entity)*" })
   // `source` is the alt text as written in the file (entities, marks and all),
   // so a save writes it back unchanged; `alt` is what it reads as. Not read
