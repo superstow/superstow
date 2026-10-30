@@ -1,6 +1,6 @@
-//! Failed-auth tracking for the rate limiter. Append-only. The login
-//! handler queries `count_recent` and returns 429 once the threshold is
-//! exceeded.
+//! Failed-auth tracking for the per-account lockout. Every passphrase
+//! attempt reserves a row first (`reserve_attempt`), which is refused once
+//! the account is at its limit; a right passphrase deletes its row again.
 
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
@@ -34,6 +34,47 @@ pub async fn insert(
     .bind(failed_at)
     .execute(pool)
     .await?;
+    Ok(())
+}
+
+/// Count one passphrase attempt against `account_id`, unless it already has
+/// `limit` failures with `failed_at >= since`. The count and the insert are
+/// one statement, so concurrent attempts cannot all read the same count before
+/// any of them is written. Returns the new row's id, or `None` when the
+/// account is at its limit (nothing is written then).
+pub async fn reserve_attempt(
+    pool: &DbPool,
+    account_id: &str,
+    failed_at: &str,
+    since: &str,
+    limit: i64,
+) -> Result<Option<i64>, DbError> {
+    let id = sqlx::query_scalar(
+        "INSERT INTO auth_failures (account_id, pairing_id, ip_hash, failed_at) \
+         SELECT ?1, NULL, NULL, ?2 \
+         WHERE (SELECT COUNT(*) FROM auth_failures \
+                WHERE account_id = ?1 AND failed_at >= ?3) < ?4 \
+         RETURNING id",
+    )
+    .bind(account_id)
+    .bind(failed_at)
+    .bind(since)
+    .bind(limit)
+    .fetch_optional(pool)
+    .await?;
+    Ok(id)
+}
+
+/// Remove one row by id: an attempt reserved by `reserve_attempt` whose
+/// passphrase turned out to be right, so it is not a failure.
+pub async fn delete(
+    executor: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
+    id: i64,
+) -> Result<(), DbError> {
+    sqlx::query("DELETE FROM auth_failures WHERE id = ?")
+        .bind(id)
+        .execute(executor)
+        .await?;
     Ok(())
 }
 

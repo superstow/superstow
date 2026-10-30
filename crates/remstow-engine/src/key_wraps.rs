@@ -7,10 +7,10 @@
 
 use remstow_core::{stored_passphrase_hash, verify_passphrase_hash};
 use remstow_db::key_wraps::{self, KeyWrapRow, WrapMethod};
-use remstow_db::{accounts, sessions, AccountStatus, DbError};
+use remstow_db::{accounts, auth_failures, sessions, AccountStatus, DbError};
 use time::OffsetDateTime;
 
-use crate::auth::{validate_client_hash, validate_kdf_params};
+use crate::auth::{validate_client_hash, validate_kdf_params, LOGIN_FAILED_MESSAGE};
 use crate::error::{EngineError, EngineResult};
 use crate::input::{ChangePassphraseInput, KeyWrapInput};
 use crate::{now_iso, Engine};
@@ -111,6 +111,9 @@ impl Engine {
         let now_dt = OffsetDateTime::now_utc();
         let now = now_iso();
 
+        // Spend the guess before the write lock is taken and before comparing.
+        let attempt = self.reserve_auth_attempt(account_id, now_dt).await?;
+
         let mut tx = self.begin().await?;
         let account = accounts::get_by_id(&mut *tx, account_id)
             .await?
@@ -122,10 +125,10 @@ impl Engine {
             &stored_passphrase_hash(&input.current_passphrase_hash),
             &account.passphrase_hash,
         ) {
-            // Release the write lock before recording the failure on the pool.
-            tx.rollback().await.map_err(DbError::from)?;
-            return Err(self.record_auth_failure(account_id, now_dt).await?);
+            // The reserved attempt stays as the failure.
+            return Err(EngineError::not_authenticated(LOGIN_FAILED_MESSAGE));
         }
+        auth_failures::delete(&mut *tx, attempt).await?;
 
         accounts::set_passphrase(
             &mut *tx,

@@ -58,10 +58,21 @@ pub const DEFAULT_SESSION_DURATION_DAYS: i64 = 90;
 /// passed per-call) so one place owns brute-force + session-lifetime tuning.
 /// Built by the composition root ([`Default`] plus any deployment overrides) —
 /// the engine reads no configuration itself.
+///
+/// Lockout policy: a short lock that lifts on its own. Each passphrase guess
+/// (login, change passphrase, delete account) reserves a failure row before the
+/// hash is compared; once an account has `login_failure_threshold` failures in
+/// the last `login_failure_window`, further guesses are refused unchecked, from
+/// any address, so a right guess gets the same answer as a wrong one. Refused
+/// guesses are not recorded, so the lock lifts as the failures age out of the
+/// window. The cost: someone who knows an account number can keep it locked by
+/// sending that many wrong guesses each window. The owner then waits out the
+/// window; sessions that are already signed in keep working throughout.
 #[derive(Debug, Clone)]
 pub struct AuthPolicy {
-    /// Failed logins for an account within `login_failure_window` that trip the
-    /// per-account lockout. The `(threshold + 1)`th failure is blocked.
+    /// Failed passphrase guesses for an account within `login_failure_window`
+    /// that lock it. While locked, the next guess is refused without being
+    /// checked.
     pub login_failure_threshold: u32,
     /// Rolling window for counting per-account login failures.
     pub login_failure_window: std::time::Duration,

@@ -36,7 +36,7 @@ const DUMMY_HASH: &str = "000000000000000000000000000000000000000000000000000000
 
 /// The uniform failure message for login. Deliberately identical for a wrong
 /// account and a wrong passphrase so it can't distinguish the two.
-const LOGIN_FAILED_MESSAGE: &str = "Account number or passphrase didn't match.";
+pub(crate) const LOGIN_FAILED_MESSAGE: &str = "Account number or passphrase didn't match.";
 
 // OWASP lower bounds for Argon2id (the client's own floor, t=2); upper bounds
 // stop a malicious/buggy client from setting parameters that would lock the
@@ -196,6 +196,11 @@ impl Engine {
             .format(&Rfc3339)
             .expect("Rfc3339 formatting infallible");
 
+        // Spend one guess from the account's budget BEFORE comparing, so a
+        // locked account gives the same answer to a right and a wrong guess.
+        // Keyed on the submitted id, real or not: same path either way.
+        let attempt = self.reserve_auth_attempt(&account_id, now_dt).await?;
+
         // Look up the account, then compare in constant time regardless of
         // whether it exists (against DUMMY_HASH when it doesn't).
         let account = accounts::get_by_id(&self.db, &account_id).await?;
@@ -210,10 +215,12 @@ impl Engine {
         if !hash_ok || account.is_none() {
             // Identical DB work on every failure path so an attacker can't tell
             // "known account, wrong hash" from "unknown account" by timing. The
-            // failure is counted against the *submitted* account_id (real or
-            // not) — a non-existent account has no legitimate user to lock out.
-            return Err(self.record_auth_failure(&account_id, now_dt).await?);
+            // reserved attempt stays as the failure, counted against the
+            // *submitted* account_id (real or not) — a non-existent account has
+            // no legitimate user to lock out.
+            return Err(EngineError::not_authenticated(LOGIN_FAILED_MESSAGE));
         }
+        auth_failures::delete(&self.db, attempt).await?;
 
         let row = account.expect("checked above");
         if row.status == AccountStatus::Closed {
@@ -251,29 +258,32 @@ impl Engine {
         Ok((refreshed_account, session_row, bearer))
     }
 
-    /// Count a failed passphrase proof against `account_id` and return the
-    /// error to surface: `RateLimited` once the window's threshold is passed,
-    /// otherwise the uniform `NotAuthenticated`. Shared by login and
-    /// change-passphrase, so a guess costs the same budget through either.
-    pub(crate) async fn record_auth_failure(
+    /// Reserve one passphrase guess against `account_id` before the hash is
+    /// compared, and return the reserved row's id. The row stands as a failure
+    /// unless the caller deletes it after a right guess. `RateLimited` when the
+    /// account is already at its limit: then nothing is compared or written.
+    /// Shared by login, change-passphrase and delete-account, so a guess costs
+    /// the same budget through any of them.
+    pub(crate) async fn reserve_auth_attempt(
         &self,
         account_id: &str,
         now_dt: OffsetDateTime,
-    ) -> EngineResult<EngineError> {
+    ) -> EngineResult<i64> {
         let now_string = now_dt
             .format(&Rfc3339)
             .expect("Rfc3339 formatting infallible");
-        auth_failures::insert(&self.db, Some(account_id), None, None, &now_string).await?;
         let window_start = (now_dt - self.auth.login_failure_window)
             .format(&Rfc3339)
             .expect("Rfc3339 formatting infallible");
-        let recent =
-            auth_failures::count_recent_for_account(&self.db, account_id, &window_start).await?;
-        // Strict `>`: the Nth failure still fails auth; the (N+1)th is blocked.
-        if recent > self.auth.login_failure_threshold as i64 {
-            return Ok(EngineError::rate_limited("too many failed logins"));
-        }
-        Ok(EngineError::not_authenticated(LOGIN_FAILED_MESSAGE))
+        auth_failures::reserve_attempt(
+            &self.db,
+            account_id,
+            &now_string,
+            &window_start,
+            i64::from(self.auth.login_failure_threshold),
+        )
+        .await?
+        .ok_or_else(|| EngineError::rate_limited("too many failed logins"))
     }
 
     /* ───────────────────────────── reads ───────────────────────────── */
@@ -477,6 +487,49 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::RateLimited(_)));
+    }
+
+    async fn session_count(e: &Engine) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+            .fetch_one(&e.db)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn correct_hash_refused_while_over_threshold() {
+        let e = engine().await;
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        for _ in 0..6 {
+            let _ = e
+                .login(login_input(&acct.account_id, HASH_B, true), None)
+                .await;
+        }
+        let before = session_count(&e).await;
+        let err = e
+            .login(login_input(&acct.account_id, HASH_A, true), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::RateLimited(_)), "got {err:?}");
+        assert_eq!(session_count(&e).await, before, "no session minted");
+    }
+
+    #[tokio::test]
+    async fn correct_hash_accepted_once_failures_leave_the_window() {
+        let e = engine().await;
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let old =
+            (OffsetDateTime::now_utc() - e.auth.login_failure_window - time::Duration::minutes(1))
+                .format(&Rfc3339)
+                .unwrap();
+        for _ in 0..6 {
+            auth_failures::insert(&e.db, Some(&acct.account_id), None, None, &old)
+                .await
+                .unwrap();
+        }
+        e.login(login_input(&acct.account_id, HASH_A, true), None)
+            .await
+            .expect("lock has expired");
     }
 
     #[tokio::test]

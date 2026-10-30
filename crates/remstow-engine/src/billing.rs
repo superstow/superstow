@@ -315,6 +315,10 @@ impl Engine {
         passphrase_hash: &str,
     ) -> EngineResult<()> {
         crate::auth::validate_client_hash(passphrase_hash)?;
+        // Spend the guess before comparing. A right guess needs no give-back:
+        // erasing the account removes its failure rows too.
+        self.reserve_auth_attempt(account_id, OffsetDateTime::now_utc())
+            .await?;
         let mut tx = self.begin().await?;
         let account = accounts::get_by_id(&mut *tx, account_id)
             .await?
@@ -323,10 +327,9 @@ impl Engine {
             &stored_passphrase_hash(passphrase_hash),
             &account.passphrase_hash,
         ) {
-            tx.rollback().await.map_err(DbError::from)?;
-            return Err(self
-                .record_auth_failure(account_id, OffsetDateTime::now_utc())
-                .await?);
+            return Err(EngineError::not_authenticated(
+                crate::auth::LOGIN_FAILED_MESSAGE,
+            ));
         }
         billing::delete_account(&mut tx, account_id).await?;
         tx.commit().await.map_err(DbError::from)?;
