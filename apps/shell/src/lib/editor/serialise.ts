@@ -1,5 +1,5 @@
 import { defaultMarkdownParser, MarkdownParser } from "prosemirror-markdown";
-import { Fragment, type Node, Slice } from "prosemirror-model";
+import { Fragment, type Node, type NodeType, Slice } from "prosemirror-model";
 // Importing markdown-extensions extends the shared markdown-it instance in place
 // (strikethrough/highlight rules) and gives us the matching token map + serializer.
 import { markdownSerializer, markdownTokens, stampTableSources } from "./markdown-extensions";
@@ -10,6 +10,16 @@ import { schema } from "./schema";
 // the default schema and mismatch the editor view. Reuse the (now extended)
 // tokenizer; use our extended token map so `~~`/`==` map to their marks.
 const parser = new MarkdownParser(schema, defaultMarkdownParser.tokenizer, markdownTokens);
+
+// A soft line break stays a "\n" in the text, so a note written one sentence
+// per line keeps its lines on save (the default handler makes it a space). The
+// serializer writes each line with its container's prefix. A heading is one
+// line, so one there (a multi-line setext heading) is still a space.
+type SoftBreakState = { top(): { type: NodeType }; addText(text: string): void };
+(
+  parser as unknown as { tokenHandlers: Record<string, (state: SoftBreakState) => void> }
+).tokenHandlers.softbreak = (state) =>
+  state.addText(state.top().type === schema.nodes.heading ? " " : "\n");
 
 export function docToMarkdown(doc: Node): string {
   return markdownSerializer.serialize(codeEntitiesAsText(doc));

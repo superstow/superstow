@@ -10,7 +10,15 @@ import {
   wrappingInputRule,
 } from "prosemirror-inputrules";
 import { keymap } from "prosemirror-keymap";
-import { Fragment, type MarkType, type Node, type NodeType, Slice } from "prosemirror-model";
+import {
+  DOMParser,
+  Fragment,
+  type MarkType,
+  type Node,
+  type NodeType,
+  type ParseOptions,
+  Slice,
+} from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
 import {
   type Command,
@@ -496,6 +504,23 @@ export const insertRule: Command = (state, dispatch) => {
   return true;
 };
 
+/**
+ * Reads typing back from the editor's own DOM with its newlines kept. The view
+ * reads a changed text node with newlines turned into spaces, which would drop
+ * every soft line break kept in that paragraph on the next keystroke. Its own
+ * text nodes hold exactly the doc's text, so nothing needs normalising. Paste
+ * keeps the default parser (`clipboardParser`), so pasted HTML is unchanged.
+ */
+class OwnDomParser extends DOMParser {
+  override parse(dom: globalThis.Node, options: ParseOptions = {}): Node {
+    const keep = options.preserveWhitespace === true ? "full" : options.preserveWhitespace;
+    return super.parse(dom, { ...options, preserveWhitespace: keep });
+  }
+}
+
+const ownDomParser = new OwnDomParser(schema, DOMParser.fromSchema(schema).rules);
+const clipboardParser = DOMParser.fromSchema(schema);
+
 export function createEditor(opts: CreateEditorOptions): EditorHandle {
   const state = EditorState.create({
     doc: opts.initialDoc,
@@ -512,6 +537,8 @@ export function createEditor(opts: CreateEditorOptions): EditorHandle {
       "aria-label": "Note text",
     },
     editable: () => !opts.readOnly,
+    domParser: ownDomParser,
+    clipboardParser,
     dispatchTransaction(tr: Transaction) {
       const newState = view.state.apply(tr);
       view.updateState(newState);

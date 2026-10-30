@@ -4,6 +4,7 @@ import { type Command, EditorState, NodeSelection, TextSelection } from "prosemi
 import { describe, expect, it } from "vitest";
 import { schema } from "@/lib/editor/schema";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
+import { createEditor } from "@/lib/editor/view";
 
 const FIXTURES = [
   "Just one paragraph of text.",
@@ -548,6 +549,92 @@ describe("editor serialise: headings holding inline atoms", () => {
       expect(saved).not.toContain("\n");
       expect(markdownToDoc(saved).childCount).toBe(1);
       expect(markdownToDoc(saved).firstChild?.type.name).toBe("heading");
+    }
+  });
+});
+
+describe("editor serialise: soft line breaks", () => {
+  const SOFT_BREAKS: ReadonlyArray<[string, string, string]> = [
+    // [name, markdown, the same markdown with "X" typed at the start of the block]
+    [
+      "paragraph",
+      "One sentence per line.\nSecond sentence here.\nThird.",
+      "XOne sentence per line.\nSecond sentence here.\nThird.",
+    ],
+    [
+      "list item",
+      "- item line one\n  continues here\n- next",
+      "- Xitem line one\n  continues here\n- next",
+    ],
+    ["quote", "> quote\n> continues", "> Xquote\n> continues"],
+    ["callout", "> [!note] Title\n> body\n> more", "> [!note] Title\n> Xbody\n> more"],
+    ["escaped hash and dash", "\\# not heading\n\\- not list", "X# not heading\n\\- not list"],
+  ];
+
+  /** Type "X" at the start of the first textblock that holds a line break. */
+  function typeAtSoftBreakBlock(md: string) {
+    const doc = markdownToDoc(md);
+    let at = -1;
+    doc.descendants((node, pos) => {
+      if (at < 0 && node.isTextblock && node.textContent.includes("\n")) at = pos + 1;
+      return at < 0;
+    });
+    expect(at).toBeGreaterThan(0);
+    const state = EditorState.create({ doc });
+    return state.apply(state.tr.insertText("X", at)).doc;
+  }
+
+  for (const [name, md, edited] of SOFT_BREAKS) {
+    it(`keeps the line breaks in a ${name}, as loaded and when that block is edited`, () => {
+      expect(docToMarkdown(markdownToDoc(md))).toBe(md);
+      expect(docToMarkdown(typeAtSoftBreakBlock(md))).toBe(edited);
+    });
+  }
+
+  it("keeps a multi-line setext heading on one line", () => {
+    const doc = markdownToDoc("Line one\nline two\n===");
+    expect(doc.firstChild?.type.name).toBe("heading");
+    expect(doc.firstChild?.textContent).toBe("Line one line two");
+  });
+
+  it("keeps one heading when a paragraph with a line break becomes one", () => {
+    const state = EditorState.create({ doc: markdownToDoc("a\nb") });
+    let next = state;
+    setBlockType(schema.nodes.heading, { level: 1 })(
+      state.apply(state.tr.setSelection(TextSelection.create(state.doc, 1))),
+      (tr) => {
+        next = state.apply(tr);
+      },
+    );
+    const saved = docToMarkdown(next.doc);
+    expect(saved).toBe("# a b");
+    expect(markdownToDoc(saved).childCount).toBe(1);
+  });
+
+  it("keeps a line break when the text around it is typed into in the editor", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    let latest = markdownToDoc("One line.\nTwo.");
+    const editor = createEditor({
+      container,
+      initialDoc: latest,
+      onChange: (doc) => {
+        latest = doc;
+      },
+      onSaveShortcut: () => true,
+    });
+    try {
+      const para = container.querySelector("p");
+      const text = para?.firstChild;
+      if (!(text instanceof Text)) throw new Error("paragraph text not found");
+      // What the browser does on a keystroke: change the DOM, then let the view read it.
+      text.data = `${text.data}X`;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(latest.textContent).toBe("One line.\nTwo.X");
+      expect(docToMarkdown(latest)).toBe("One line.\nTwo.X");
+    } finally {
+      editor.destroy();
+      container.remove();
     }
   });
 });

@@ -859,6 +859,14 @@ export const markdownTokens: { [token: string]: ParseSpec } = {
 export const markdownSerializer = new MarkdownSerializer(
   {
     ...defaultMarkdownSerializer.nodes,
+    text(state, node, parent, index) {
+      // A soft line break is kept as "\n" in the text, and a heading is one
+      // line: a paragraph made into a heading writes it as a space.
+      const text = node.text ?? "";
+      const own = oneLineInHeading(parent, text);
+      const written = own === text ? node : parent.type.schema.text(own, node.marks);
+      defaultMarkdownSerializer.nodes.text?.(state, written, parent, index);
+    },
     list_item(state, node) {
       const checked = node.attrs.checked as boolean | null;
       if (checked !== null) state.write(checked ? "[x] " : "[ ] ");
