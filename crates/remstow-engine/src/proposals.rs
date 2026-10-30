@@ -34,6 +34,37 @@ use crate::{now_iso, Engine};
 const MAX_SNAPSHOT_CIPHERTEXT_BYTES: usize = 1536 * 1024;
 
 /// The proposal row as it stands after a status transition, built in-memory from
+/// `proposals::update_status` from the status the caller read, inside its
+/// transaction. No row changed means another write resolved the proposal
+/// first: a conflict, and the caller's transaction is dropped unwritten.
+async fn set_status_from(
+    tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+    proposal_id: &str,
+    account_id: &str,
+    from: ProposalStatus,
+    to: ProposalStatus,
+    resolved_at: Option<&str>,
+    reason_ciphertext: Option<&str>,
+) -> EngineResult<()> {
+    let changed = proposals::update_status(
+        &mut **tx,
+        proposal_id,
+        account_id,
+        from,
+        to,
+        resolved_at,
+        reason_ciphertext,
+    )
+    .await?;
+    if !changed {
+        return Err(EngineError::conflict(
+            "proposal was resolved by another request",
+            serde_json::json!({ "proposal_id": proposal_id }),
+        ));
+    }
+    Ok(())
+}
+
 /// `base` with exactly the columns `proposals::update_status` writes. Matches a
 /// post-write re-read (nothing else on the row changes during a resolve).
 fn resolved_row(
@@ -278,10 +309,11 @@ impl Engine {
                 notes::touch_updated_at(&mut *tx, note_id, account_id, &now).await?;
             }
         }
-        proposals::update_status(
-            &mut *tx,
+        set_status_from(
+            &mut tx,
             proposal_id,
             account_id,
+            ProposalStatus::Pending,
             ProposalStatus::Accepted,
             Some(&now),
             None,
@@ -371,7 +403,10 @@ impl Engine {
     where
         F: FnOnce(&ProposalRow) -> Value,
     {
-        let proposal = proposals::get_by_id(&self.db, proposal_id, account_id)
+        // Read under the write lock, so an accept cannot land between the
+        // status check and the update.
+        let mut tx = self.begin().await?;
+        let proposal = proposals::get_by_id(&mut *tx, proposal_id, account_id)
             .await?
             .ok_or_else(|| EngineError::not_found("proposal not found"))?;
         if proposal.status != ProposalStatus::Pending {
@@ -380,11 +415,11 @@ impl Engine {
 
         let now = now_iso();
 
-        let mut tx = self.begin().await?;
-        proposals::update_status(
-            &mut *tx,
+        set_status_from(
+            &mut tx,
             proposal_id,
             account_id,
+            ProposalStatus::Pending,
             status,
             Some(&now),
             reason_ciphertext,
@@ -421,7 +456,10 @@ impl Engine {
     where
         F: FnOnce(&ProposalRow) -> Value,
     {
-        let proposal = proposals::get_by_id(&self.db, proposal_id, account_id)
+        // Read under the write lock, so the status undo reverses is the one
+        // it then guards on.
+        let mut tx = self.begin().await?;
+        let proposal = proposals::get_by_id(&mut *tx, proposal_id, account_id)
             .await?
             .ok_or_else(|| EngineError::not_found("proposal not found"))?;
 
@@ -459,7 +497,6 @@ impl Engine {
 
         let now = now_iso();
 
-        let mut tx = self.begin().await?;
         let mut restored = None;
         // Reverse the accept's ops + materialised snapshot (both stamped with
         // `resolved_at`) so reads revert together, then restore `updated_at` to
@@ -486,10 +523,11 @@ impl Engine {
                     Some(note_updated(&mut tx, account_id, note_id, head.as_deref(), &now).await?);
             }
         }
-        proposals::update_status(
-            &mut *tx,
+        set_status_from(
+            &mut tx,
             proposal_id,
             account_id,
+            proposal.status,
             ProposalStatus::Pending,
             None,
             None,
@@ -749,6 +787,40 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn reject_after_accept_is_refused_and_keeps_accepted() {
+        let engine = queue_fixture().await;
+        insert_note(&engine, "note-r", EARLY).await;
+        let id = insert_proposal(&engine, Some("note-r"), ProposalStatus::Pending, LATE).await;
+        let input: ProposalAcceptInput = serde_json::from_value(serde_json::json!({})).unwrap();
+        engine
+            .accept_proposal(ACCOUNT, &id, input, |_| Value::Null)
+            .await
+            .unwrap();
+        let accepted = proposals::get_by_id(&engine.db, &id, ACCOUNT)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let err = engine
+            .reject_proposal(ACCOUNT, &id, None, |_| Value::Null)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                EngineError::InvalidInput(_) | EngineError::Conflict { .. }
+            ),
+            "{err:?}"
+        );
+        let got = proposals::get_by_id(&engine.db, &id, ACCOUNT)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.status, ProposalStatus::Accepted);
+        assert_eq!(got.resolved_at, accepted.resolved_at);
     }
 
     #[tokio::test]

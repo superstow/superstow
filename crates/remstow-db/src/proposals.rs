@@ -191,13 +191,15 @@ pub async fn list_for_account(
     Ok(rows)
 }
 
-/// Transition a proposal to a new status, gated by `account_id` so a
-/// caller can't resolve someone else's proposal. Returns `true` if the
-/// row was modified.
+/// Transition a proposal from `from` to a new status, gated by `account_id`
+/// so a caller can't resolve someone else's proposal, and by `from` so a
+/// resolve cannot overwrite a status another write set first. Returns `true`
+/// if the row was modified.
 pub async fn update_status(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
     proposal_id: &str,
     account_id: &str,
+    from: ProposalStatus,
     status: ProposalStatus,
     resolved_at: Option<&str>,
     resolution_reason_ciphertext: Option<&str>,
@@ -205,13 +207,14 @@ pub async fn update_status(
     let result = sqlx::query(
         "UPDATE proposals \
          SET status = ?, resolved_at = ?, resolution_reason_ciphertext = ? \
-         WHERE proposal_id = ? AND account_id = ?",
+         WHERE proposal_id = ? AND account_id = ? AND status = ?",
     )
     .bind(status)
     .bind(resolved_at)
     .bind(resolution_reason_ciphertext)
     .bind(proposal_id)
     .bind(account_id)
+    .bind(from)
     .execute(executor)
     .await?;
     Ok(result.rows_affected() > 0)
@@ -368,6 +371,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn update_status_refuses_a_row_no_longer_in_the_expected_status() {
+        let pool = setup_with_pairing().await;
+        let mut row = proposal_sample("prop_g", "ACRN-PROP", "pair_p", ProposalStatus::Accepted);
+        row.resolved_at = Some("2026-05-24T00:00:00Z".into());
+        insert(&pool, &row).await.unwrap();
+
+        // A reject that read `pending` before the accept landed.
+        assert!(!update_status(
+            &pool,
+            "prop_g",
+            "ACRN-PROP",
+            ProposalStatus::Pending,
+            ProposalStatus::Rejected,
+            Some("2026-05-24T00:00:05Z"),
+            None,
+        )
+        .await
+        .unwrap());
+
+        let got = get_by_id(&pool, "prop_g", "ACRN-PROP")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.status, ProposalStatus::Accepted);
+        assert_eq!(got.resolved_at.as_deref(), Some("2026-05-24T00:00:00Z"));
+    }
+
+    #[tokio::test]
     async fn update_status_requires_owning_account() {
         let pool = setup_with_pairing().await;
         // Second account so we can attempt cross-account update.
@@ -387,6 +418,7 @@ mod tests {
             &pool,
             "prop_u",
             "ACRN-OTHR",
+            ProposalStatus::Pending,
             ProposalStatus::Rejected,
             Some("2026-05-24T00:00:00Z"),
             Some("reason"),
@@ -399,6 +431,7 @@ mod tests {
             &pool,
             "prop_u",
             "ACRN-PROP",
+            ProposalStatus::Pending,
             ProposalStatus::Rejected,
             Some("2026-05-24T00:00:00Z"),
             Some("reason_enc"),
