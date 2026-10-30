@@ -1,4 +1,6 @@
+import { joinBackward, setBlockType } from "prosemirror-commands";
 import { DOMSerializer, Fragment, DOMParser as PMDOMParser, Slice } from "prosemirror-model";
+import { type Command, EditorState, NodeSelection, TextSelection } from "prosemirror-state";
 import { describe, expect, it } from "vitest";
 import { schema } from "@/lib/editor/schema";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
@@ -308,5 +310,202 @@ describe("editor serialise - syntax the editor doesn't edit survives", () => {
 
   it("treats an unclosed %% as ordinary text", () => {
     expect(markdownToDoc("%% open\nmore").firstChild?.type.name).toBe("paragraph");
+  });
+});
+
+// An entity is saved as it was written. Decoding it on save turned escaped HTML
+// (`&lt;img ...&gt;`) into a live tag in the stored file, which any tool that
+// renders the export then runs.
+describe("editor serialise - entities", () => {
+  const ESCAPED_IMG = "&lt;img src=x onerror=alert(1)&gt;";
+
+  /** Type `text` at the end of the doc's first paragraph, as the editor would. */
+  function typeAtEndOfFirstParagraph(md: string, text: string): string {
+    const doc = markdownToDoc(md);
+    const para = doc.firstChild;
+    if (!para) throw new Error("no paragraph");
+    const at = para.nodeSize - 1;
+    return docToMarkdown(doc.replace(at, at, new Slice(Fragment.from(schema.text(text)), 0, 0)));
+  }
+
+  it("round-trips escaped HTML byte for byte, twice", () => {
+    const once = docToMarkdown(markdownToDoc(ESCAPED_IMG));
+    expect(once).toBe(ESCAPED_IMG);
+    expect(docToMarkdown(markdownToDoc(once))).toBe(ESCAPED_IMG);
+  });
+
+  it("never turns escaped HTML into an HTML block, as loaded or as saved", () => {
+    const types: string[] = [];
+    const loaded = markdownToDoc(ESCAPED_IMG);
+    const reloaded = markdownToDoc(docToMarkdown(loaded));
+    for (const doc of [loaded, reloaded])
+      doc.descendants((node) => {
+        types.push(node.type.name);
+      });
+    expect(types).not.toContain("raw_block");
+  });
+
+  it("keeps the entity spelling when the same paragraph is edited", () => {
+    const saved = typeAtEndOfFirstParagraph(ESCAPED_IMG, " More");
+    expect(saved).toBe(`${ESCAPED_IMG} More`);
+    expect(docToMarkdown(markdownToDoc(saved))).toBe(saved);
+  });
+
+  it("keeps named, numeric and hex entities as written", () => {
+    for (const md of ["&copy; 2026", "a &#60; b", "a &#x3C; b", "Tom &amp; Jerry &quot;x&quot;"]) {
+      expect(docToMarkdown(markdownToDoc(md))).toBe(md);
+      expect(typeAtEndOfFirstParagraph(md, "!")).toBe(`${md}!`);
+    }
+  });
+
+  it("shows the decoded character to text and search", () => {
+    const doc = markdownToDoc("&copy; and &#60;b&#62;");
+    expect(doc.textContent).toBe("© and <b>");
+    expect(doc.textBetween(0, doc.content.size, "\n")).toBe("© and <b>");
+    const host = document.createElement("div");
+    host.append(DOMSerializer.fromSchema(schema).serializeFragment(doc.content));
+    expect(host.textContent).toBe("© and <b>");
+    expect(host.querySelector("b")).toBeNull();
+  });
+
+  it("keeps an entity when it is copied and pasted inside the editor", () => {
+    const host = document.createElement("div");
+    host.append(
+      DOMSerializer.fromSchema(schema).serializeFragment(markdownToDoc(ESCAPED_IMG).content),
+    );
+    expect(docToMarkdown(PMDOMParser.fromSchema(schema).parse(host))).toBe(ESCAPED_IMG);
+  });
+
+  it("writes a pasted entity span as the text it shows, not the spelling it claims", () => {
+    // A page can put anything in data-raw; only a real spelling of the shown
+    // character survives, so a paste cannot claim any other spelling. (Pasted
+    // text that is itself HTML is written as typed HTML is, out of scope here.)
+    for (const [html, saved] of [
+      ['<span class="mv-entity" data-raw="<img src=x onerror=alert(1)>">x</span>', "x"],
+      ['<span class="mv-entity" data-raw="&amp;lt;">x</span>', "x"],
+      ['<span class="mv-entity" data-raw="&amp;copy;">&copy;</span>', "&copy;"],
+    ] as const) {
+      const host = document.createElement("div");
+      host.innerHTML = `<p>${html}</p>`;
+      expect(docToMarkdown(PMDOMParser.fromSchema(schema).parse(host))).toBe(saved);
+    }
+  });
+
+  /** Run `command` on `md` with the cursor at `pos` (or the whole doc selected). */
+  function run(md: string, command: Command, pos?: number): string {
+    const doc = markdownToDoc(md);
+    let state = EditorState.create({
+      doc,
+      selection:
+        pos === undefined
+          ? TextSelection.create(doc, 1, doc.content.size - 1)
+          : TextSelection.create(doc, pos),
+    });
+    command(state, (tr) => {
+      state = state.apply(tr);
+    });
+    return docToMarkdown(state.doc);
+  }
+
+  it("keeps a heading that holds an entity", () => {
+    for (const md of ["# Q &amp; A", "## a &lt;b&gt;\n\npara"]) {
+      expect(docToMarkdown(markdownToDoc(md))).toBe(md);
+    }
+    expect(docToMarkdown(markdownToDoc("Setext &amp; h\n==="))).toBe("# Setext &amp; h");
+  });
+
+  it("keeps the character when a block holding an entity becomes a heading or code", () => {
+    expect(run("Q &amp; A", setBlockType(schema.nodes.heading, { level: 1 }), 1)).toBe(
+      "# Q &amp; A",
+    );
+    // Code shows its text literally, so the character itself is what is saved.
+    expect(run("a &lt; b", setBlockType(schema.nodes.code_block), 1)).toBe("```\na < b\n```");
+    // Backspace at the start of a paragraph joins it into the code block above.
+    const md = "```\ncode\n```\n\na &lt; b";
+    const paraStart = markdownToDoc(md).child(0).nodeSize + 1;
+    expect(run(md, joinBackward, paraStart)).toBe("```\ncodea < b\n```");
+  });
+
+  it("saves an entity under the inline-code mark as a character in one code span", () => {
+    const addCode: Command = (state, dispatch) => {
+      const { from, to } = state.selection;
+      dispatch?.(state.tr.addMark(from, to, schema.marks.code.create()));
+      return true;
+    };
+    const saved = run("a &lt; b", addCode);
+    expect(saved).toBe("`a < b`");
+    expect(markdownToDoc(saved).textContent).toBe("a < b");
+  });
+
+  it("moves the cursor over an entity rather than selecting it", () => {
+    const entity = markdownToDoc("a&lt;b").firstChild?.child(1);
+    expect(entity?.type.name).toBe("entity");
+    expect(entity && NodeSelection.isSelectable(entity)).toBe(false);
+  });
+
+  it("keeps an image's alt text as written, save after save", () => {
+    for (const md of [
+      "![a &amp; b](u.png)",
+      "![Q &lt;x&gt; end](u.png)",
+      "![a *b* c](u.png)",
+      "![a \\[b\\] `c` \\* d](u.png)",
+      "![](u.png)",
+      "> ![a\n> b](u.png)",
+    ]) {
+      const once = docToMarkdown(markdownToDoc(md));
+      expect(once).toBe(md);
+      expect(docToMarkdown(markdownToDoc(once))).toBe(md);
+    }
+  });
+
+  it("shows an image's alt text decoded, as plain text", () => {
+    const image = markdownToDoc("![a &amp; *b*](u.png)").firstChild?.firstChild;
+    expect(image?.attrs.alt).toBe("a & b");
+  });
+
+  it("renders an image with only its src, alt and title", () => {
+    const host = document.createElement("div");
+    host.append(
+      DOMSerializer.fromSchema(schema).serializeFragment(
+        markdownToDoc('![a *b*](u.png "t")').content,
+      ),
+    );
+    const img = host.querySelector("img");
+    expect(img?.getAttributeNames().sort()).toEqual(["alt", "src", "title"]);
+  });
+
+  it("keeps escaped HTML in an image's alt escaped when the image is copied or pasted", () => {
+    const host = document.createElement("div");
+    host.append(
+      DOMSerializer.fromSchema(schema).serializeFragment(
+        markdownToDoc("![&lt;img src=x onerror=alert(1)&gt;](u.png)").content,
+      ),
+    );
+    const copied = docToMarkdown(PMDOMParser.fromSchema(schema).parse(host));
+    // The copy carries only the plain alt, so `<` is re-escaped (a lone `>`
+    // cannot open a tag): same text, different spelling, never live.
+    expect(copied).toBe("![&lt;img src=x onerror=alert(1)>](u.png)");
+    expect(markdownToDoc(copied).firstChild?.firstChild?.attrs.alt).toBe(
+      "<img src=x onerror=alert(1)>",
+    );
+
+    host.innerHTML = '<p><img src="u.png" alt="&lt;b&gt;x&lt;/b&gt; &amp; y"></p>';
+    const pasted = docToMarkdown(PMDOMParser.fromSchema(schema).parse(host));
+    expect(pasted).toBe("![&lt;b>x&lt;/b> &amp; y](u.png)");
+    expect(markdownToDoc(pasted).firstChild?.firstChild?.attrs.alt).toBe("<b>x</b> & y");
+  });
+
+  it("keeps a pasted image whose alt text holds a blank line", () => {
+    const host = document.createElement("div");
+    host.innerHTML = '<p><img src="u.png" alt="l1\n\n  l2"></p>';
+    const saved = docToMarkdown(PMDOMParser.fromSchema(schema).parse(host));
+    expect(saved).toBe("![l1 l2](u.png)");
+    expect(markdownToDoc(saved).firstChild?.firstChild?.type.name).toBe("image");
+  });
+
+  it("writes a pasted image's alt text escaped", () => {
+    const host = document.createElement("div");
+    host.innerHTML = '<p><img src="u.png" alt="a *b*"></p>';
+    expect(docToMarkdown(PMDOMParser.fromSchema(schema).parse(host))).toBe("![a \\*b\\*](u.png)");
   });
 });

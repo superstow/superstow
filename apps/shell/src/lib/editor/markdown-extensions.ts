@@ -63,6 +63,7 @@ interface MdToken {
   content: string;
   hidden: boolean;
   markup: string;
+  info: string;
   children: MdToken[] | null;
   meta: unknown;
   attrSet(name: string, value: string): void;
@@ -74,6 +75,7 @@ interface CoreState {
 type CoreRule = (state: CoreState) => void;
 interface CoreRuler {
   after(afterName: string, ruleName: string, fn: CoreRule): void;
+  before(beforeName: string, ruleName: string, fn: CoreRule): void;
 }
 interface BlockToken {
   type: string;
@@ -622,6 +624,18 @@ if (!md.__mvExtended) {
   };
   md.inline.ruler.after("escape", "mv_comment_inline", commentInline);
 
+  // Entities: markdown-it reads `&lt;` as a `text_special` token holding `<`,
+  // and its last core rule (`text_join`) folds that into plain text. Catch it
+  // first, so it becomes an entity node that keeps its spelling. Code spans and
+  // fences never produce these tokens, so their text stays literal.
+  md.core.ruler.before("text_join", "mv_entities", (state) => {
+    for (const tok of state.tokens) {
+      for (const child of tok.children ?? []) {
+        if (child.type === "text_special" && child.info === "entity") child.type = "entity";
+      }
+    }
+  });
+
   md.__mvExtended = true;
 }
 
@@ -634,6 +648,15 @@ function parseFootnoteDef(raw: string): { id: string; raw: string } {
     // fall through
   }
   return { id: "", raw: "" };
+}
+
+/** Inline tokens as the plain text they read as (markdown-it's alt rendering). */
+function inlineText(tokens: MdToken[]): string {
+  return tokens
+    .map((t) =>
+      t.type === "image" ? inlineText(t.children ?? []) : t.type === "softbreak" ? "\n" : t.content,
+    )
+    .join("");
 }
 
 /** A th/td token's alignment, from the style markdown-it gives it. */
@@ -743,6 +766,21 @@ function parseChecked(raw: string | null): boolean | null {
  *  attr, and the preserved bullet marker. */
 export const markdownTokens: { [token: string]: ParseSpec } = {
   ...defaultMarkdownParser.tokens,
+  // The default read alt from the first child token only, which cut it at the
+  // first entity or mark (`a &amp; b` saved as `a `). Keep the source as
+  // written, and read `alt` from every child.
+  image: {
+    node: "image",
+    getAttrs: (tok) => {
+      const t = tok as MdToken;
+      return {
+        src: t.attrGet("src"),
+        title: t.attrGet("title") || null,
+        alt: inlineText(t.children ?? []) || null,
+        source: t.content,
+      };
+    },
+  },
   s: { mark: "strikethrough" },
   mark: { mark: "highlight" },
   math_inline: { node: "math_inline", getAttrs: (tok) => ({ tex: (tok as MdToken).content }) },
@@ -754,6 +792,10 @@ export const markdownTokens: { [token: string]: ParseSpec } = {
   },
   wikilink: { node: "wikilink", getAttrs: (tok) => ({ inner: (tok as MdToken).content }) },
   embed: { node: "embed", getAttrs: (tok) => ({ inner: (tok as MdToken).content }) },
+  entity: {
+    node: "entity",
+    getAttrs: (tok) => ({ raw: (tok as MdToken).markup, char: (tok as MdToken).content }),
+  },
   table: {
     block: "table",
     getAttrs: (tok) => {
@@ -837,6 +879,30 @@ export const markdownSerializer = new MarkdownSerializer(
     },
     embed(state, node) {
       state.write(`![[${node.attrs.inner}]]`);
+    },
+    entity(state, node) {
+      state.write(node.attrs.raw as string);
+    },
+    image(state, node) {
+      // As written, unescaped: escaping it again on every save grew it each
+      // time. A pasted image has no source, only plain alt text: escape `&`
+      // and `<` too, so escaped HTML in it is not written out as tags, and fold
+      // a blank line into a space, since one would end the paragraph.
+      const alt = (node.attrs.alt as string | null) ?? "";
+      const source =
+        (node.attrs.source as string | null) ??
+        state.esc(
+          alt
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/\s*\n\s*\n\s*/g, " "),
+        );
+      // `text` keeps a container's prefix on a line break inside the alt.
+      state.write("![");
+      state.text(source, false);
+      const title = node.attrs.title as string | null;
+      const src = (node.attrs.src as string).replace(/[()]/g, "\\$&");
+      state.write(`](${src}${title ? ` "${title.replace(/"/g, '\\"')}"` : ""})`);
     },
     table(state, node) {
       const untouched = node.attrs.raw && node.attrs.source === tableSource(node);

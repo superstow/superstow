@@ -1,4 +1,4 @@
-import { schema as baseSchema } from "prosemirror-markdown";
+import { schema as baseSchema, defaultMarkdownParser } from "prosemirror-markdown";
 import { type MarkSpec, type NodeSpec, Schema } from "prosemirror-model";
 import { tableNodes } from "prosemirror-tables";
 import { calloutGroup, calloutTitle } from "./callout-types";
@@ -44,6 +44,19 @@ const highlight: MarkSpec = {
 
 // ── List nodes: preserve the bullet marker, and model task-list checkboxes ──
 const baseNodes = baseSchema.spec.nodes;
+
+/** One HTML entity, in the shapes markdown-it reads. */
+const ENTITY = /^&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});$/;
+
+/// The character an entity spelling stands for, or null when `raw` is not one
+/// entity. Read through the markdown parser itself, so a spelling is only
+/// trusted if loading the note would have produced it.
+function entityChar(raw: string): string | null {
+  if (!ENTITY.test(raw)) return null;
+  const children = defaultMarkdownParser.tokenizer.parseInline(raw, {})[0]?.children ?? [];
+  const only = children.length === 1 ? children[0] : undefined;
+  return only && only.content !== raw ? only.content : null;
+}
 const bulletListSpec = baseNodes.get("bullet_list") as NodeSpec;
 const listItemSpec = baseNodes.get("list_item") as NodeSpec;
 
@@ -76,6 +89,23 @@ const gfmTable = tableNodes({
 });
 
 const nodes = baseNodes
+  // Headings and code blocks hold entity atoms too. Without that, loading a
+  // heading with `&amp;` in it fails and drops the heading, and turning a block
+  // into code (toolbar, ``` rule, Backspace into one) deletes the character.
+  // A code block is written from its text, so there the character is saved.
+  .update("heading", { ...baseNodes.get("heading"), content: "(text | image | entity)*" })
+  .update("code_block", { ...baseNodes.get("code_block"), content: "(text | entity)*" })
+  // `source` is the alt text as written in the file (entities, marks and all),
+  // so a save writes it back unchanged; `alt` is what it reads as. Not read
+  // from the DOM: a pasted image is written from its `alt`.
+  .update("image", {
+    ...baseNodes.get("image"),
+    attrs: { ...baseNodes.get("image")?.attrs, source: { default: null } },
+    toDOM(node) {
+      const { src, alt, title } = node.attrs;
+      return ["img", { src, alt, title }];
+    },
+  })
   // Track the original bullet marker (-, *, +) so export matches the source
   // ("formats must match"), instead of normalising every bullet to `*`.
   .update("bullet_list", {
@@ -210,6 +240,35 @@ const nodes = baseNodes
       },
     ],
   })
+  // An HTML entity (`&lt;`, `&copy;`, `&#60;`). An inline atom that shows the
+  // character and keeps the spelling, so a save writes `&lt;` back rather than
+  // `<`: decoding escaped HTML on save would make it live markup in the file.
+  // `leafText` gives text, search and copy the character.
+  .addToEnd("entity", {
+    group: "inline",
+    inline: true,
+    atom: true,
+    // The cursor steps over it like one character, rather than selecting it.
+    selectable: false,
+    attrs: { raw: { default: "" }, char: { default: "" } },
+    leafText: (node) => node.attrs.char as string,
+    toDOM(node) {
+      return ["span", { class: "mv-entity", "data-raw": node.attrs.raw }, node.attrs.char];
+    },
+    parseDOM: [
+      {
+        tag: "span.mv-entity",
+        // A paste can put anything in `data-raw`. Keep it only when it is one
+        // entity spelling for the character shown; otherwise the span is read
+        // as its text.
+        getAttrs: (dom) => {
+          const raw = (dom as HTMLElement).getAttribute("data-raw") ?? "";
+          const char = entityChar(raw);
+          return char !== null && char === dom.textContent ? { raw, char } : false;
+        },
+      },
+    ],
+  })
   // GFM tables. `raw` is the table's source and `source` the cells it parsed
   // to; while the cells still match, a save writes `raw` back unchanged (see
   // the serializer). Neither comes from the DOM: a pasted table, whatever its
@@ -337,6 +396,7 @@ export const schema = new Schema({
   | "footnote_def"
   | "wikilink"
   | "embed"
+  | "entity"
   | "table"
   | "table_row"
   | "table_cell"
