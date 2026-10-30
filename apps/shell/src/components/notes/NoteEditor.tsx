@@ -8,7 +8,7 @@ import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { type SaveState, SaveStatus } from "@/components/primitives/SaveStatus";
 import type { NoteStructure } from "@/lib/api/types";
-import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
+import { loadMarkdown, type SourceMap, spliceMarkdown } from "@/lib/editor/splice";
 import { createEditor, type EditorHandle } from "@/lib/editor/view";
 import { mergeStructure } from "@/lib/notes/sections";
 import {
@@ -101,6 +101,9 @@ export function NoteEditor(props: Props) {
   /// asked for meanwhile waits here and goes out when the first returns.
   let inFlight: Promise<void> | null = null;
   let saveAgain = false;
+  /// What the next save splices against: the text last loaded or written,
+  /// with each top-level block's range in it. Set on mount.
+  let sourceMap: SourceMap = loadMarkdown("").map;
   let unregisterFlush: (() => void) | undefined;
   /// Gives up on the save on the wire. Set while one is.
   let abandonSave: (() => void) | null = null;
@@ -154,7 +157,11 @@ export function NoteEditor(props: Props) {
     if (!doc) return true;
     pendingDoc = null;
 
-    const markdown = docToMarkdown(doc);
+    // The map moves to the text just written, so the next save splices
+    // against it without parsing the doc again.
+    const spliced = spliceMarkdown(doc, sourceMap);
+    sourceMap = spliced.map;
+    const markdown = spliced.markdown;
     const noteId = props.initialSnapshot.noteId;
     const baseSnapshotId = currentSnapshotId;
 
@@ -177,7 +184,10 @@ export function NoteEditor(props: Props) {
       if (unmounted) {
         // No editor is left to show this failure. Keep the newest text so
         // reopening the note can offer it back.
-        keepUnsavedEdit(noteId, { markdown: docToMarkdown(lastDoc ?? doc), baseSnapshotId });
+        keepUnsavedEdit(noteId, {
+          markdown: spliceMarkdown(lastDoc ?? doc, sourceMap).markdown,
+          baseSnapshotId,
+        });
         return false;
       }
       if (err instanceof EnvelopeError) {
@@ -293,9 +303,11 @@ export function NoteEditor(props: Props) {
 
   onMount(() => {
     if (!containerRef) return;
+    const loaded = loadMarkdown(props.initialSnapshot.body);
+    sourceMap = loaded.map;
     editor = createEditor({
       container: containerRef,
-      initialDoc: markdownToDoc(props.initialSnapshot.body),
+      initialDoc: loaded.doc,
       onChange: handleDocChange,
       onStateChange: toolbar.onStateChange,
       onSaveShortcut: handleSaveShortcut,
@@ -305,6 +317,13 @@ export function NoteEditor(props: Props) {
       pendingDoc !== null || inFlight !== null ? flushSave() : undefined,
     );
   });
+
+  /// Load markdown into the page; the next save splices against it.
+  function replaceDoc(markdown: string) {
+    const loaded = loadMarkdown(markdown);
+    sourceMap = loaded.map;
+    editor?.replaceDoc(loaded.doc);
+  }
 
   const keptEdit = () => unsavedEdit(props.initialSnapshot.noteId);
   /// The note was saved since the kept text was typed, here or elsewhere.
@@ -318,7 +337,7 @@ export function NoteEditor(props: Props) {
     const edit = keptEdit();
     if (edit === undefined) return;
     clearUnsavedEdit(props.initialSnapshot.noteId);
-    editor?.replaceDoc(markdownToDoc(edit.markdown));
+    replaceDoc(edit.markdown);
   }
 
   onCleanup(() => {
@@ -363,7 +382,7 @@ export function NoteEditor(props: Props) {
         }
         replacing = true;
         try {
-          editor?.replaceDoc(markdownToDoc(props.initialSnapshot.body));
+          replaceDoc(props.initialSnapshot.body);
         } finally {
           replacing = false;
         }

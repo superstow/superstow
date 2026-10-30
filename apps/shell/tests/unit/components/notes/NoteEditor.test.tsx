@@ -125,6 +125,32 @@ describe("NoteEditor", () => {
     expect(input.body).toContain("world");
   });
 
+  it("changes only the paragraph typed into, keeping the rest of the note as written", async () => {
+    patchSpy.mockImplementation(
+      async (_id: string, input: PatchBodyInput): Promise<DecryptedSnapshot> => ({
+        noteId: NOTE_ID,
+        snapshotId: "snap-new",
+        opCount: input.opCount,
+        body: input.body,
+      }),
+    );
+    const body =
+      "Setext title\n============\n\n_em_ and __strong__\n\n1) one\n2) two\n\nType here.\n\nSee [x][ref].\n\n[ref]: https://example.com\n";
+    render(() => <NoteEditor initialSnapshot={makeSnapshot(body)} structure={null} />);
+
+    const surface = screen.getByTestId("note-editor-surface");
+    const para = [...surface.querySelectorAll("p")].find((p) => p.textContent === "Type here.");
+    const text = para?.firstChild;
+    if (!(text instanceof Text)) throw new Error("paragraph text not found");
+    // A keystroke: the browser changes the DOM, and the view reads it back.
+    text.data = "Type here now.";
+    await vi.advanceTimersByTimeAsync(1500);
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+
+    const saved = (patchSpy.mock.calls[0][1] as PatchBodyInput).body;
+    expect(saved).toBe(body.replace("Type here.", "Type here now."));
+  });
+
   it("collapses rapid keystrokes into a single PATCH", async () => {
     patchSpy.mockResolvedValue({
       noteId: NOTE_ID,

@@ -1,9 +1,11 @@
 import { joinBackward, setBlockType } from "prosemirror-commands";
+import { history, undo } from "prosemirror-history";
 import { DOMSerializer, Fragment, DOMParser as PMDOMParser, Slice } from "prosemirror-model";
 import { type Command, EditorState, NodeSelection, TextSelection } from "prosemirror-state";
 import { describe, expect, it } from "vitest";
 import { schema } from "@/lib/editor/schema";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
+import { loadMarkdown, spliceMarkdown } from "@/lib/editor/splice";
 import { createEditor } from "@/lib/editor/view";
 
 const FIXTURES = [
@@ -636,5 +638,171 @@ describe("editor serialise: soft line breaks", () => {
       editor.destroy();
       container.remove();
     }
+  });
+});
+
+describe("editor splice: untouched blocks are written back as they were", () => {
+  const SAMPLES: ReadonlyArray<[string, string]> = [
+    ["soft breaks in a paragraph", "One sentence per line.\nSecond sentence here.\nThird."],
+    ["soft break in a list item", "- item line one\n  continues here\n- next"],
+    ["soft break in a quote", "> quote\n> continues"],
+    ["hard break, two spaces", "Line one  \nline two"],
+    ["hard break, backslash", "Line one\\\nline two"],
+    ["underscore emphasis", "_underscore em_ and __strong__"],
+    ["setext h1", "Setext\n=====\n\nbody"],
+    ["setext h2", "Setext two\n---\n\nbody"],
+    ["star bullets", "* a\n* b"],
+    ["plus bullets", "+ a\n+ b"],
+    ["dash bullets", "- a\n- b"],
+    ["nested list", "- a\n  - b\n    - c\n- d"],
+    ["nested list 4-space", "- a\n    - b"],
+    ["ordered paren", "1) paren list\n2) two"],
+    ["ordered start 3", "3. three\n4. four"],
+    ["escaped hash and dash", "\\# not heading\n\\- not list"],
+    ["escaped star", "a\\*b\\*c"],
+    ["literal star mid-word", "a*b"],
+    ["single tilde", "~single~"],
+    ["entities", "&lt;b&gt; and &copy; and &amp;"],
+    ["escaped html as entities", "&lt;img src=x onerror=alert(1)&gt;"],
+    ["html block", "<div>\nhello\n</div>"],
+    ["inline html", "a <kbd>Ctrl</kbd> b"],
+    ["indented code", "    indented code"],
+    ["fenced tildes", "~~~\ncode\n~~~"],
+    ["fenced with info", "```ts\nconst a = 1;\n```"],
+    ["thematic breaks", "***\n\n---\n\n___"],
+    ["autolink", "Email me at <me@example.com>"],
+    ["bare url", "see https://example.com now"],
+    ["reference link", "[x][ref]\n\n[ref]: https://example.com"],
+    ["table", "| a | b |\n| - | - |\n| 1 | 2 |"],
+    ["atx closing hashes", "## Heading ##"],
+    ["trailing spaces in para", "text   "],
+    ["loose list", "- a\n\n- b"],
+    ["task list", "- [ ] todo\n- [x] done"],
+    ["wikilink", "see [[Some Note]] here"],
+    ["callout", "> [!note] Title\n> body"],
+    ["frontmatter-like hr pair", "a\n\n---\n\nb"],
+    ["emphasis star", "*em* and **strong**"],
+    ["image", "![alt](img.png)"],
+  ];
+
+  /** Insert "X" at the start of the first textblock, as a real transaction. */
+  function editFirst(state: EditorState): EditorState {
+    let at = -1;
+    state.doc.descendants((node, pos) => {
+      if (at < 0 && node.isTextblock) at = pos + 1;
+      return at < 0;
+    });
+    return state.apply(state.tr.insertText("X", at));
+  }
+
+  const stateOf = (md: string) => {
+    const { doc, map } = loadMarkdown(md);
+    return { state: EditorState.create({ doc, plugins: [history()] }), map };
+  };
+
+  it("writes every sample back byte for byte when nothing was edited", () => {
+    const changed = SAMPLES.filter(([, md]) => {
+      const { doc, map } = loadMarkdown(md);
+      return spliceMarkdown(doc, map).markdown !== md;
+    });
+    expect(changed.map(([name]) => name)).toEqual([]);
+  });
+
+  it("keeps every sample byte for byte when another paragraph is edited", () => {
+    const changed = SAMPLES.filter(([, md]) => {
+      const { state, map } = stateOf(`Intro.\n\n${md}\n\nOutro.\n`);
+      return spliceMarkdown(editFirst(state).doc, map).markdown !== `XIntro.\n\n${md}\n\nOutro.\n`;
+    });
+    expect(changed.map(([name]) => name)).toEqual([]);
+  });
+
+  it("writes the original bytes after an edit is undone", () => {
+    const src = "Setext\n===\n\nOne sentence per line.\nSecond.\n\n_em_\n";
+    const { state, map } = stateOf(src);
+    const edited = editFirst(state);
+    expect(spliceMarkdown(edited.doc, map).markdown).toBe(
+      "# XSetext\n\nOne sentence per line.\nSecond.\n\n_em_\n",
+    );
+    let undone = edited;
+    undo(edited, (tr) => {
+      undone = edited.apply(tr);
+    });
+    expect(spliceMarkdown(undone.doc, map).markdown).toBe(src);
+  });
+
+  it("carries the map forward from one save to the next", () => {
+    const { state, map } = stateOf("A.\n\n_keep me_\n\n* star\n");
+    const once = editFirst(state);
+    const first = spliceMarkdown(once.doc, map);
+    expect(first.markdown).toBe("XA.\n\n_keep me_\n\n* star\n");
+    expect(first.map.src).toBe(first.markdown);
+    const second = spliceMarkdown(editFirst(once).doc, first.map);
+    expect(second.markdown).toBe("XXA.\n\n_keep me_\n\n* star\n");
+  });
+
+  it("serialises the whole doc when the blocks and tokens disagree, then splices again", () => {
+    // An empty note parses to no tokens but one empty paragraph.
+    const { doc, map } = loadMarkdown("");
+    expect(map.fallback).toBe(true);
+    const state = EditorState.create({ doc });
+    const typed = state.apply(state.tr.insertText("_Hi_ there", 1));
+    const saved = spliceMarkdown(typed.doc, map);
+    expect(saved.markdown).toBe("\\_Hi\\_ there");
+    expect(saved.map.fallback).toBe(false);
+    expect(spliceMarkdown(typed.doc, saved.map).markdown).toBe(saved.markdown);
+  });
+
+  it("keeps a reference definition when the block beside it is deleted", () => {
+    const src = "[x][ref]\n\nDrop me.\n\n[ref]: https://example.com\n\nEnd.\n";
+    const { doc, map } = loadMarkdown(src);
+    const state = EditorState.create({ doc });
+    const drop = doc.child(1);
+    const at = doc.child(0).nodeSize;
+    const saved = spliceMarkdown(state.tr.delete(at, at + drop.nodeSize).doc, map).markdown;
+    expect(saved).toContain("[x][ref]");
+    expect(saved).toContain("[ref]: https://example.com");
+    expect(saved).not.toContain("Drop me.");
+    let href: unknown = null;
+    markdownToDoc(saved).descendants((node) => {
+      href ??= node.marks.find((m) => m.type.name === "link")?.attrs.href ?? null;
+    });
+    expect(href).toBe("https://example.com");
+  });
+
+  it("loses no item when a new list is written right after an old one", () => {
+    const { doc, map } = loadMarkdown("- a\n- b\n\nEnd.\n");
+    const item = (text: string) =>
+      schema.nodes.list_item.create(null, schema.nodes.paragraph.create(null, schema.text(text)));
+    const list = schema.nodes.bullet_list.create({ tight: true }, [item("c")]);
+    const state = EditorState.create({ doc });
+    const saved = spliceMarkdown(state.tr.insert(doc.child(0).nodeSize, list).doc, map).markdown;
+    expect(saved.startsWith("- a\n- b\n\n")).toBe(true);
+    expect(markdownToDoc(saved).textContent).toBe("abcEnd.");
+  });
+
+  it("saves a one-block edit to a 5,000-line note in under 5 ms, and loads it in under 20 ms more", () => {
+    const parts: string[] = [];
+    for (let lines = 0, i = 0; lines < 5000; i++) {
+      const md = (SAMPLES[i % SAMPLES.length] as [string, string])[1];
+      parts.push(md.replace(/\[ref\]/g, `[ref${i}]`));
+      lines += md.split("\n").length + 1;
+    }
+    const big = `${parts.join("\n\n")}\n`;
+    const median = (fn: () => unknown) => {
+      fn();
+      const runs: number[] = [];
+      for (let r = 0; r < 7; r++) {
+        const start = performance.now();
+        fn();
+        runs.push(performance.now() - start);
+      }
+      return runs.sort((a, b) => a - b)[3] as number;
+    };
+    const { state, map } = stateOf(big);
+    expect(map.fallback).toBe(false);
+    const edited = editFirst(state).doc;
+    expect(spliceMarkdown(edited, map).markdown).toBe(`X${big}`);
+    expect(median(() => spliceMarkdown(edited, map))).toBeLessThan(5);
+    expect(median(() => loadMarkdown(big)) - median(() => markdownToDoc(big))).toBeLessThan(20);
   });
 });

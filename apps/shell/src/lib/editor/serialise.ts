@@ -42,8 +42,9 @@ function codeEntitiesAsText(doc: Node): Node {
   }, doc);
 }
 
-export function markdownToDoc(markdown: string): Node {
-  const parsed = parser.parse(markdown);
+/// `env` is handed to markdown-it, so a core rule can report what it saw.
+export function markdownToDoc(markdown: string, env?: object): Node {
+  const parsed = parser.parse(markdown, env);
   if (!parsed) return schema.topNodeType.createAndFill()!;
   return stampTableSources(parsed);
 }

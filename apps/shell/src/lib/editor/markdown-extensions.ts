@@ -856,6 +856,16 @@ export const markdownTokens: { [token: string]: ParseSpec } = {
 // same file).
 /** Serializer: default node handlers, with list_item prefixing the task-list
  *  checkbox when present; default marks plus our two. */
+//
+// A save writes untouched blocks back as they were (see `splice.ts`); only an
+// edited or new block goes through this serializer. Accepted normalisations in
+// such a block: a two-space hard break becomes `\`; `_em_`/`__strong__` become
+// `*em*`/`**strong**`; setext headings (`===`, `---`) become ATX, and closing
+// `#`s are dropped; 4-space nested lists become 2-space; `1)` becomes `1.`;
+// indented code and `~~~` fences become backtick fences; `***`/`___` rules
+// become `---`; `<me@example.com>` becomes an inline link; a reference link is
+// written inline (its definition stays where it was); `a*b` and `~x~` gain
+// backslashes; trailing spaces at the end of a paragraph are trimmed.
 export const markdownSerializer = new MarkdownSerializer(
   {
     ...defaultMarkdownSerializer.nodes,
