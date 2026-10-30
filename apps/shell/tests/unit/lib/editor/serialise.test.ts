@@ -1,8 +1,16 @@
 import { joinBackward, setBlockType } from "prosemirror-commands";
 import { history, undo } from "prosemirror-history";
-import { DOMSerializer, Fragment, DOMParser as PMDOMParser, Slice } from "prosemirror-model";
+import { defaultMarkdownParser } from "prosemirror-markdown";
+import {
+  DOMSerializer,
+  Fragment,
+  DOMParser as PMDOMParser,
+  type Node as PMNode,
+  Slice,
+} from "prosemirror-model";
+import { liftListItem, wrapInList } from "prosemirror-schema-list";
 import { type Command, EditorState, NodeSelection, TextSelection } from "prosemirror-state";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { schema } from "@/lib/editor/schema";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
 import { loadMarkdown, spliceMarkdown } from "@/lib/editor/splice";
@@ -593,6 +601,263 @@ describe("editor serialise: soft line breaks", () => {
     });
   }
 
+  it("keeps an escaped marker escaped when it starts a later line of an edited block", () => {
+    // Each line after the first starts a line of the file, whatever comes
+    // before it in the paragraph (a mark, an atom), so it must not start a block.
+    const cases = [
+      "Some **bold** text\n\\# not heading",
+      "See [[note]] here\n\\- not list",
+      "a &amp; b\n\\+ not list",
+      "`c` d\n\\> not quote",
+      "a\n1\\) not list",
+      "a\n\\===",
+      "a\n\\<div>",
+      "a\n\\<!-- not a comment",
+      "a\n\\$$",
+      "a\n\\%%",
+    ];
+    const broken = cases.filter((md) => {
+      const doc = markdownToDoc(md);
+      expect(doc.childCount).toBe(1);
+      const state = EditorState.create({ doc });
+      const saved = docToMarkdown(state.apply(state.tr.insertText("X", 1)).doc);
+      const reloaded = markdownToDoc(saved);
+      return (
+        reloaded.childCount !== 1 ||
+        reloaded.firstChild?.type !== schema.nodes.paragraph ||
+        reloaded.textContent !== `X${doc.textContent}`
+      );
+    });
+    expect(broken).toEqual([]);
+  });
+
+  it("leaves inline HTML at the start of a later line unescaped", () => {
+    const doc = markdownToDoc("Press\n<kbd>Ctrl</kbd> then S.");
+    const state = EditorState.create({ doc });
+    const saved = docToMarkdown(state.apply(state.tr.insertText("Then ", 1)).doc);
+    expect(saved).toBe("Then Press\n<kbd>Ctrl</kbd> then S.");
+  });
+
+  it("escapes a marker after a space, and a table's delimiter row, on a later line", () => {
+    const broken = [
+      "Shopping\n\\- milk",
+      "x\n\\> y",
+      "x\n\\---",
+      "x\n\\| A \\| B \\|\n\\| :-- \\| -- \\|",
+      "x\nA \\| B\n:-- \\| --",
+    ].filter((md) => {
+      const doc = markdownToDoc(md);
+      const state = EditorState.create({ doc });
+      // A space typed at the start of every later line.
+      let tr = state.tr;
+      doc.descendants((node, pos) => {
+        if (!node.isText) return;
+        const text = node.text ?? "";
+        for (let k = text.length - 1; k >= 0; k--)
+          if (text[k] === "\n") tr = tr.insertText(" ", pos + k + 1);
+      });
+      const edited = state.apply(tr.insertText("X", 1)).doc;
+      const reloaded = markdownToDoc(docToMarkdown(edited));
+      return reloaded.childCount !== 1 || reloaded.firstChild?.type !== schema.nodes.paragraph;
+    });
+    expect(broken).toEqual([]);
+  });
+
+  it("escapes a later line that starts a new text node after a marked line break", () => {
+    for (const marker of ["\\# three", "\\- three", "1\\) three", "\\> three", "three"]) {
+      const src = `*one\ntwo*\n${marker}`;
+      const doc = markdownToDoc(src);
+      const state = EditorState.create({ doc });
+      // Delete "two" and, unless the next line is plain text, the break after it.
+      const from = 1 + "one\n".length;
+      const to = from + (marker === "three" ? "two".length : "two\n".length);
+      const edited = state.apply(state.tr.delete(from, to)).doc;
+      const reloaded = markdownToDoc(docToMarkdown(edited));
+      expect({ marker, blocks: reloaded.childCount }).toEqual({ marker, blocks: 1 });
+      expect(reloaded.textContent).toBe(edited.textContent.replace(/\n+/g, "\n"));
+    }
+  });
+
+  it("checks only lines that could start a block", () => {
+    const time = (lead: string) => {
+      const lines = Array.from({ length: 3000 }, (_, i) => `${lead}${i}) line`);
+      const doc = schema.nodes.doc.create(
+        null,
+        schema.nodes.paragraph.create(null, schema.text(lines.join("\n"))),
+      );
+      docToMarkdown(doc);
+      const runs: number[] = [];
+      for (let r = 0; r < 5; r++) {
+        const start = performance.now();
+        docToMarkdown(doc);
+        runs.push(performance.now() - start);
+      }
+      return runs.sort((a, b) => a - b)[2] as number;
+    };
+    expect(time("(")).toBeLessThan(time("n") * 2 + 5);
+  });
+
+  it("keeps every line of a bold or italic run that spans a line break", () => {
+    for (const src of [
+      "a\n*b\nc*",
+      "Intro\n**bold across\ntwo lines** end",
+      "x\n==mark\nmore== y",
+      "- item\n  *one\n  two* end",
+      "> quote\n> ~~gone\n> too~~",
+    ]) {
+      const doc = markdownToDoc(src);
+      const state = EditorState.create({ doc });
+      const at = doc.firstChild?.isTextblock ? 1 : 3;
+      const edited = state.apply(state.tr.insertText("!", at)).doc;
+      expect({ src, saved: markdownToDoc(docToMarkdown(edited)).textContent }).toEqual({
+        src,
+        saved: edited.textContent,
+      });
+    }
+    // A space typed before the break, and a blank line, inside the run.
+    const em = schema.marks.em.create();
+    for (const text of ["one \ntwo", "one\n\ntwo", "\none\ntwo", "one\ntwo "]) {
+      const doc = schema.nodes.doc.create(
+        null,
+        schema.nodes.paragraph.create(null, [schema.text("Intro "), schema.text(text, [em])]),
+      );
+      const saved = markdownToDoc(docToMarkdown(doc));
+      expect({ text, saved: saved.textContent.replace(/\s+/g, " ").trim() }).toEqual({
+        text,
+        saved: `Intro ${text}`.replace(/\s+/g, " ").trim(),
+      });
+      let emphasised = "";
+      saved.descendants((node) => {
+        if (node.isText && em.isInSet(node.marks)) emphasised += node.text;
+      });
+      expect({ text, emphasised: emphasised.replace(/\s+/g, " ") }).toEqual({
+        text,
+        emphasised: "one two",
+      });
+    }
+  });
+
+  it("leaves the line break before a link or autolink where it was", () => {
+    for (const [src, saved] of [
+      ["a\n[b](http://x)", "!a\n[b](http://x)"],
+      ["x\n<http://auto.example>", "!x\n<http://auto.example>"],
+    ] as const) {
+      const state = EditorState.create({ doc: markdownToDoc(src) });
+      expect(docToMarkdown(state.apply(state.tr.insertText("!", 1)).doc)).toBe(saved);
+    }
+  });
+
+  it("keeps a no-break or ideographic space at the start of a line before a marked run", () => {
+    for (const space of ["\u00a0", "\u3000"]) {
+      const state = EditorState.create({ doc: markdownToDoc(`foo\n${space}*bar*`) });
+      const saved = docToMarkdown(state.apply(state.tr.insertText("!", 1)).doc);
+      expect(saved).toBe(`!foo\n${space}*bar*`);
+    }
+  });
+
+  it("writes a line break as a space when the line after it, as written, would start a block", () => {
+    const { doc, map } = loadMarkdown("Some text\n[^1] is cited\n\n[^1]: the note");
+    const para = doc.child(0);
+    const text = para.textContent;
+    const from = 1 + text.indexOf(" is cited") + 1;
+    const state = EditorState.create({ doc });
+    const edited = state.apply(state.tr.insertText(": oops", from, from + " is cited".length)).doc;
+    const reloaded = markdownToDoc(spliceMarkdown(edited, map).markdown);
+    expect(reloaded.childCount).toBe(2);
+    expect(reloaded.child(0).type).toBe(schema.nodes.paragraph);
+    let refs = 0;
+    reloaded.child(0).descendants((node) => {
+      if (node.type.name === "footnote_ref") refs++;
+    });
+    expect(refs).toBe(1);
+
+    const setext = markdownToDoc("Title\n==\\====");
+    const typed = EditorState.create({ doc: setext });
+    const again = markdownToDoc(docToMarkdown(typed.apply(typed.tr.insertText("!", 1)).doc));
+    expect(again.firstChild?.type).toBe(schema.nodes.paragraph);
+  });
+
+  it("loses no block, text, mark or link when an edited block with line breaks is saved", () => {
+    /** Reload `doc`'s save: its top-level types, its text with runs of whitespace as one space, the
+     *  text under each mark, and its link targets. */
+    const loaded = (doc: PMNode) => {
+      const marked: Record<string, string> = {};
+      const links: unknown[] = [];
+      doc.descendants((node) => {
+        if (!node.isText) return;
+        for (const mark of node.marks) {
+          marked[mark.type.name] = `${marked[mark.type.name] ?? ""}${node.text}`;
+          if (mark.type.name === "link") links.push(mark.attrs.href);
+        }
+      });
+      const types: string[] = [];
+      doc.forEach((node) => {
+        types.push(node.type.name);
+      });
+      const squash = (t: string) => t.replace(/[ \t\n]+/g, " ").trim();
+      return {
+        types,
+        text: squash(doc.textContent),
+        marked: Object.fromEntries(Object.entries(marked).map(([k, v]) => [k, squash(v)])),
+        links,
+      };
+    };
+    const typeAt = (doc: PMNode, at: number) => {
+      const state = EditorState.create({ doc });
+      return state.apply(state.tr.insertText("!", at)).doc;
+    };
+    const atEnd = (doc: PMNode) => doc.content.size - 1;
+    const cases: Array<[string, PMNode]> = [];
+    const bold = markdownToDoc("**word \\\nline two\nline three**");
+    const two = bold.textContent.indexOf("line two");
+    cases.push([
+      "hard break in a bold run",
+      EditorState.create({ doc: bold }).tr.delete(1 + two, 1 + two + "line two\n".length).doc,
+    ]);
+    for (const md of ["Intro\n\\+\t*x*", "Intro\n\\+\t[link](http://x)", "> Intro\n> \\+\t**b**"]) {
+      cases.push([md, typeAt(markdownToDoc(md), md.startsWith(">") ? 2 : 1)]);
+    }
+    for (const md of ["\\+\nfoo", "1\\.\nfoo", "> \\+\n> foo"]) {
+      const doc = markdownToDoc(md);
+      cases.push([md, typeAt(doc, atEnd(doc) - (md.startsWith(">") ? 1 : 0))]);
+    }
+    for (const space of ["\u3000", "\u00a0", "\t"]) {
+      cases.push([`space ${space.charCodeAt(0)}`, typeAt(markdownToDoc(`x\n*a${space}\nb*`), 1)]);
+    }
+    cases.push(["whitespace link text", typeAt(markdownToDoc("a [\n](http://x) b"), 1)]);
+    const para = (text: string) => schema.nodes.paragraph.create(null, schema.text(text));
+    cases.push([
+      "tab in a quote",
+      schema.nodes.doc.create(null, schema.nodes.blockquote.create(null, para("a\n\t> b"))),
+    ]);
+    cases.push([
+      "tab in a list item",
+      schema.nodes.doc.create(
+        null,
+        schema.nodes.bullet_list.create(
+          null,
+          schema.nodes.list_item.create(null, para("a\n\t- b")),
+        ),
+      ),
+    ]);
+    for (const [name, doc] of cases) {
+      const kept = loaded(markdownToDoc(docToMarkdown(doc)));
+      expect({ name, ...kept }).toEqual({ name, ...loaded(doc) });
+    }
+  });
+
+  it("writes a line break in inline code as a space", () => {
+    const doc = markdownToDoc("Steps\n\\# keep\n\nEnd");
+    const state = EditorState.create({ doc });
+    const end = 1 + (doc.firstChild?.content.size ?? 0);
+    const coded = state.apply(state.tr.addMark(1, end, schema.marks.code.create())).doc;
+    const saved = docToMarkdown(coded);
+    expect(saved).toBe("`Steps # keep`\n\nEnd");
+    const reloaded = markdownToDoc(saved);
+    expect(reloaded.childCount).toBe(2);
+    expect(reloaded.firstChild?.textContent).toBe("Steps # keep");
+  });
+
   it("keeps a multi-line setext heading on one line", () => {
     const doc = markdownToDoc("Line one\nline two\n===");
     expect(doc.firstChild?.type.name).toBe("heading");
@@ -778,6 +1043,860 @@ describe("editor splice: untouched blocks are written back as they were", () => 
     const saved = spliceMarkdown(state.tr.insert(doc.child(0).nodeSize, list).doc, map).markdown;
     expect(saved.startsWith("- a\n- b\n\n")).toBe(true);
     expect(markdownToDoc(saved).textContent).toBe("abcEnd.");
+  });
+
+  /** Each top-level block as its type and text, to compare a doc with what its save loads back as. */
+  const shape = (doc: PMNode) => {
+    const out: string[] = [];
+    doc.forEach((node) => {
+      out.push(`${node.type.name}: ${node.textContent}`);
+    });
+    return out;
+  };
+
+  /** Runs `cmd` with the cursor in the first textblock of top-level block `index`. */
+  function runIn(state: EditorState, index: number, cmd: Command): EditorState {
+    let at = 0;
+    for (let i = 0; i < index; i++) at += state.doc.child(i).nodeSize;
+    const block = state.doc.child(index);
+    let inner = block.isTextblock ? 0 : -1;
+    block.descendants((node, pos) => {
+      if (inner < 0 && node.isTextblock) inner = pos + 1;
+      return inner < 0;
+    });
+    expect(inner).toBeGreaterThanOrEqual(0);
+    const placed = state.apply(
+      state.tr.setSelection(TextSelection.create(state.doc, at + 1 + inner)),
+    );
+    let next = placed;
+    expect(cmd(placed, (tr) => (next = placed.apply(tr)))).toBe(true);
+    return next;
+  }
+
+  const typing =
+    (text: string): Command =>
+    (state, dispatch) => {
+      dispatch?.(state.tr.insertText(text));
+      return true;
+    };
+  const toParagraph = setBlockType(schema.nodes.paragraph);
+
+  it("keeps each block apart when the block beside a single-newline seam is re-serialised", () => {
+    const cases: ReadonlyArray<[string, number, Command]> = [
+      ["# Tasks\n-\nMore text\n", 1, typing("buy milk")],
+      ["Quote:\n>\nAfter\n", 1, typing("said")],
+      ["# Title\nSome text\n", 0, toParagraph],
+      ["# Title\n---\n", 0, toParagraph],
+      ["Shopping:\n- milk\n", 1, liftListItem(schema.nodes.list_item)],
+      ["# Title\n[r]: http://u\n\nSee [x][r].\n", 0, toParagraph],
+    ];
+    for (const [src, index, cmd] of cases) {
+      const { state, map } = stateOf(src);
+      const next = runIn(state, index, cmd);
+      const saved = spliceMarkdown(next.doc, map).markdown;
+      expect({ src, shape: shape(markdownToDoc(saved)) }).toEqual({ src, shape: shape(next.doc) });
+    }
+  });
+
+  it("keeps the seam as it was when the edited block still stands apart", () => {
+    const { state, map } = stateOf("# Title\nSome text\n");
+    const next = runIn(state, 0, typing("My "));
+    expect(spliceMarkdown(next.doc, map).markdown).toBe("# My Title\nSome text\n");
+  });
+
+  it("keeps an untouched indented block out of a list made just before it", () => {
+    for (const src of ["Para\n\n    code\n", "Para\n\n  indented para\n"]) {
+      const { state, map } = stateOf(src);
+      const next = runIn(state, 0, wrapInList(schema.nodes.bullet_list));
+      const saved = spliceMarkdown(next.doc, map).markdown;
+      expect({ src, shape: shape(markdownToDoc(saved)) }).toEqual({ src, shape: shape(next.doc) });
+    }
+  });
+
+  it("closes an untouched code fence that has no closing line before writing after it", () => {
+    const { state, map } = stateOf("Intro\n\n```\ncode");
+    const para = schema.nodes.paragraph.create(null, schema.text("After"));
+    const next = state.apply(state.tr.insert(state.doc.content.size, para));
+    const saved = spliceMarkdown(next.doc, map).markdown;
+    expect(shape(markdownToDoc(saved))).toEqual(shape(next.doc));
+  });
+
+  it("keeps a moved reference definition out of an unclosed code fence", () => {
+    const src = "[x][r]\n\nDrop\n\n[r]: http://u\n\n```\ncode";
+    const { doc, map } = loadMarkdown(src);
+    const at = doc.child(0).nodeSize;
+    const state = EditorState.create({ doc });
+    const next = state.tr.delete(at, at + doc.child(1).nodeSize).doc;
+    const reloaded = markdownToDoc(spliceMarkdown(next, map).markdown);
+    expect(shape(reloaded)).toEqual(shape(next));
+    let href: unknown = null;
+    reloaded.descendants((node) => {
+      href ??= node.marks.find((m) => m.type.name === "link")?.attrs.href ?? null;
+    });
+    expect(href).toBe("http://u");
+  });
+
+  it("keeps untouched blocks apart when they become neighbours", () => {
+    const deleteBlock = (doc: PMNode, index: number) => {
+      let at = 0;
+      for (let i = 0; i < index; i++) at += doc.child(i).nodeSize;
+      return EditorState.create({ doc }).tr.delete(at, at + doc.child(index).nodeSize).doc;
+    };
+    for (const src of ["- a\n\nmiddle\n\n    code\n", "    code a\n\nSome text\n\n    code b\n"]) {
+      const { doc, map } = loadMarkdown(src);
+      const next = deleteBlock(doc, 1);
+      const saved = spliceMarkdown(next, map).markdown;
+      expect({ src, shape: shape(markdownToDoc(saved)) }).toEqual({ src, shape: shape(next) });
+    }
+    // A block moved (the same node, as a drag does) to after an unclosed fence.
+    const { doc, map } = loadMarkdown("Moved para\n\nIntro\n\n```\ncode");
+    const moved = EditorState.create({ doc })
+      .tr.delete(0, doc.child(0).nodeSize)
+      .insert(doc.content.size - doc.child(0).nodeSize, doc.child(0)).doc;
+    expect(shape(moved).map((s) => s.split(":")[0])).toEqual([
+      "paragraph",
+      "code_block",
+      "paragraph",
+    ]);
+    expect(shape(markdownToDoc(spliceMarkdown(moved, map).markdown))).toEqual(shape(moved));
+  });
+
+  it("keeps a new first paragraph out of the reference definition before it", () => {
+    const { doc, map } = loadMarkdown("[r]: http://u\nfirst\n\n(aside)\n\n[x][r]\n");
+    const dropped = EditorState.create({ doc }).tr.delete(0, doc.child(0).nodeSize).doc;
+    expect(shape(markdownToDoc(spliceMarkdown(dropped, map).markdown))).toEqual(shape(dropped));
+
+    const loaded = stateOf("[r]: http://u\nfoo\n\n[x][r]\n");
+    const first = loaded.state.doc.child(0);
+    const replaced = loaded.state.apply(
+      loaded.state.tr.insertText("(note)", 1, 1 + first.content.size),
+    ).doc;
+    const saved = spliceMarkdown(replaced, loaded.map).markdown;
+    expect(shape(markdownToDoc(saved))).toEqual(shape(replaced));
+    expect(saved).toContain("[r]: http://u");
+  });
+
+  it("keeps a moved reference definition out of an HTML block that runs to the end", () => {
+    for (const end of ["<!-- open comment", "<pre>\nraw"]) {
+      const src = `[x][r]\n\nDrop\n\n[r]: http://u\n\n${end}`;
+      const { doc, map } = loadMarkdown(src);
+      const at = doc.child(0).nodeSize;
+      const next = EditorState.create({ doc }).tr.delete(at, at + doc.child(1).nodeSize).doc;
+      const saved = spliceMarkdown(next, map).markdown;
+      const reloaded = markdownToDoc(saved);
+      expect({ end, shape: shape(reloaded) }).toEqual({ end, shape: shape(next) });
+      let href: unknown = null;
+      reloaded.descendants((node) => {
+        href ??= node.marks.find((m) => m.type.name === "link")?.attrs.href ?? null;
+      });
+      expect({ end, href }).toEqual({ end, href: "http://u" });
+      expect(saved.endsWith(end)).toBe(true);
+    }
+  });
+
+  /** The href of every link in `doc`, in order. */
+  const hrefs = (doc: PMNode) => {
+    const out: unknown[] = [];
+    doc.descendants((node) => {
+      const link = node.marks.find((m) => m.type.name === "link");
+      if (link && node.isText) out.push(link.attrs.href);
+    });
+    return out;
+  };
+  const without = (doc: PMNode, index: number) => {
+    let at = 0;
+    for (let i = 0; i < index; i++) at += doc.child(i).nodeSize;
+    return EditorState.create({ doc }).tr.delete(at, at + doc.child(index).nodeSize).doc;
+  };
+
+  it("keeps each link's target when a later definition of the same label would move first", () => {
+    const end = loadMarkdown("Intro\n\n[r]: http://one\n\nMiddle\n\n[r]: http://two\n\n[x][r]\n");
+    const first = without(end.doc, 0);
+    expect(hrefs(markdownToDoc(spliceMarkdown(first, end.map).markdown))).toEqual(["http://one"]);
+
+    const start = loadMarkdown(
+      "A\n\n[r]: http://one\n\nB\n\n[r]: http://two\n\nC\n\n[x][r]\n\n<!-- open",
+    );
+    const noC = without(start.doc, 2);
+    expect(hrefs(markdownToDoc(spliceMarkdown(noC, start.map).markdown))).toEqual(["http://one"]);
+  });
+
+  it("keeps a link whose definition sat inside a block that is edited or deleted", () => {
+    for (const src of [
+      "> [r]: http://u\n> quote text\n\nSee [x][r].\n",
+      "- item\n\n  [r]: http://u\n\nSee [x][r].\n",
+    ]) {
+      const { state, map } = stateOf(src);
+      const typed = runIn(state, 0, typing("Z")).doc;
+      expect({ src, hrefs: hrefs(markdownToDoc(spliceMarkdown(typed, map).markdown)) }).toEqual({
+        src,
+        hrefs: ["http://u"],
+      });
+      const gone = without(state.doc, 0);
+      expect({ src, hrefs: hrefs(markdownToDoc(spliceMarkdown(gone, map).markdown)) }).toEqual({
+        src,
+        hrefs: ["http://u"],
+      });
+    }
+  });
+
+  it("does not trust a whole-doc save's ranges when its text loads back as other blocks", () => {
+    const { doc, map } = loadMarkdown("");
+    const list = (text: string) =>
+      schema.nodes.bullet_list.create({ tight: true }, [
+        schema.nodes.list_item.create(null, schema.nodes.paragraph.create(null, schema.text(text))),
+      ]);
+    const para = (text: string) => schema.nodes.paragraph.create(null, schema.text(text));
+    const blocks = [list("a"), list("b"), para("c"), para("d\n\ne")];
+    const typed = EditorState.create({ doc }).tr.replaceWith(0, doc.content.size, blocks).doc;
+    const once = spliceMarkdown(typed, map);
+    const edited = runIn(EditorState.create({ doc: typed }), 2, typing("Q")).doc;
+    const saved = spliceMarkdown(edited, once.map).markdown;
+    const text = markdownToDoc(saved).textContent;
+    expect(text).toContain("Qc");
+    expect(text).toContain("d");
+    expect(text.match(/c/g)?.length).toBe(1);
+  });
+
+  it("keeps the line breaks round a hard break, and one paragraph when a line is emptied", () => {
+    const { state, map } = stateOf("Intro\n\nLine one\nline two\n\nEnd\n");
+    const para = state.doc.child(1);
+    const at = state.doc.child(0).nodeSize + 1 + "Line one".length;
+    expect(para.textContent.slice(0, at - state.doc.child(0).nodeSize - 1)).toBe("Line one");
+    const broken = state.apply(state.tr.insert(at, schema.nodes.hard_break.create())).doc;
+    const saved = spliceMarkdown(broken, map).markdown;
+    expect(saved).toBe("Intro\n\nLine one\\\nline two\n\nEnd\n");
+    expect(markdownToDoc(saved).childCount).toBe(3);
+
+    const lines = stateOf("one\ntwo\nthree");
+    const from = 1 + "one\n".length;
+    const emptied = lines.state.apply(lines.state.tr.delete(from, from + "two".length)).doc;
+    expect(markdownToDoc(spliceMarkdown(emptied, lines.map).markdown).childCount).toBe(1);
+  });
+
+  it("keeps a list ending in an empty item apart from a list after it", () => {
+    const { doc, map } = loadMarkdown("-\n\npara\n\n- c\n");
+    const next = without(doc, 1);
+    expect(shape(markdownToDoc(spliceMarkdown(next, map).markdown))).toEqual(shape(next));
+  });
+
+  it("treats a second copy of a block as new, so saves after it change nothing else", () => {
+    const src = "[x][r]\n\nA\n\n[r]: http://one\n\nB\n\n[r]: http://two\n\nC\n";
+    const { doc, map } = loadMarkdown(src);
+    const copied = EditorState.create({ doc }).tr.insert(doc.content.size, doc.child(1)).doc;
+    const once = spliceMarkdown(copied, map);
+    expect(once.markdown.startsWith(src.trimEnd())).toBe(true);
+    expect(shape(markdownToDoc(once.markdown))).toEqual(shape(copied));
+    expect(spliceMarkdown(copied, once.map).markdown).toBe(once.markdown);
+    const typed = runIn(EditorState.create({ doc: copied }), 2, typing("Z")).doc;
+    const saved = spliceMarkdown(typed, once.map).markdown;
+    expect(hrefs(markdownToDoc(saved))).toEqual(["http://one"]);
+    expect(saved).toBe(once.markdown.replace("\n\nB\n", "\n\nZB\n"));
+  });
+
+  it("keeps each link's target when a block holding a definition is moved", () => {
+    const { doc, map } = loadMarkdown(
+      "> [r]: http://q\n> quote\n\n- item\n\n  [r]: http://li\n\n[x][r]\n",
+    );
+    const quote = doc.child(0);
+    const tr = EditorState.create({ doc }).tr.delete(0, quote.nodeSize);
+    const moved = tr.insert(doc.child(1).nodeSize, quote).doc;
+    expect(moved.child(1)).toBe(quote);
+    expect(hrefs(markdownToDoc(spliceMarkdown(moved, map).markdown))).toEqual(["http://q"]);
+  });
+
+  it("keeps an untouched unclosed fence from pairing with a new code block after it", () => {
+    const { state, map } = stateOf("Intro\n\n```\nunclosed code");
+    const added = [
+      schema.nodes.code_block.create(),
+      schema.nodes.paragraph.create(null, schema.text("After")),
+    ];
+    const next = state.apply(state.tr.insert(state.doc.content.size, added)).doc;
+    expect(shape(markdownToDoc(spliceMarkdown(next, map).markdown))).toEqual(shape(next));
+  });
+
+  it("parts two blocks with one blank line, not two, when one is enough", () => {
+    const { state, map } = stateOf("# Title\nSome text\n");
+    const next = runIn(state, 0, toParagraph);
+    expect(spliceMarkdown(next.doc, map).markdown).toBe("Title\n\nSome text\n");
+  });
+
+  it("does not reparse the note when its last block is edited above definitions at the end", () => {
+    const paras = Array.from({ length: 2400 }, (_, i) => `Para [doc][r${i % 100}] ${i}.`);
+    const defs = Array.from({ length: 100 }, (_, i) => `[r${i}]: https://example.com/${i}`);
+    const src = `${paras.join("\n\n")}\n\n${defs.join("\n")}\n`;
+    const { state, map } = stateOf(src);
+    const edited = runIn(state, state.doc.childCount - 1, typing("Z")).doc;
+    const parse = vi.spyOn(defaultMarkdownParser.tokenizer, "parse");
+    try {
+      spliceMarkdown(edited, map);
+      // Each parse the save makes is of a block or two, never the whole note.
+      const longest = Math.max(0, ...parse.mock.calls.map(([text]) => String(text).length));
+      expect(longest).toBeLessThan(src.length / 2);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("keeps blocks apart when a kept line break would close a %% comment opened elsewhere", () => {
+    const cases: Array<[string, (state: EditorState) => PMNode]> = [
+      ["Intro\n\nLater %%hidden%%\nline two\n", (st) => st.apply(st.tr.insertText("%% ", 1)).doc],
+      [
+        "Intro\n\nmiddle\n\nLater %%hidden%%\nline two\n",
+        (st) => st.apply(st.tr.insertText("%% ", 1)).doc,
+      ],
+      [
+        "%% draft\n\nBeta %%x%% gamma\ndelta\n",
+        (st) => {
+          const para = st.doc.child(1);
+          const at = st.doc.child(0).nodeSize + 1 + para.textContent.indexOf(" gamma");
+          return st.apply(st.tr.delete(at, at + " gamma".length)).doc;
+        },
+      ],
+      [
+        "Later %%hidden%%\nline two\n\n%% draft\n",
+        (st) => {
+          const first = st.doc.child(0);
+          const tr = st.tr.delete(0, first.nodeSize);
+          return st.apply(tr.insert(tr.doc.content.size, first)).doc;
+        },
+      ],
+    ];
+    for (const [src, edit] of cases) {
+      const { state, map } = stateOf(src);
+      const next = edit(state);
+      const saved = markdownToDoc(spliceMarkdown(next, map).markdown);
+      const types = (doc: PMNode) => shape(doc).map((s) => s.split(":")[0]);
+      expect({ src, types: types(saved) }).toEqual({ src, types: types(next) });
+    }
+  });
+
+  it("keeps a wikilink before a bracketed label the note defines", () => {
+    const { state, map } = stateOf("See [[Page]] [docs] here.\n\n[docs]: http://d\n");
+    // The space right after the wikilink atom (which has no text of its own).
+    let at = -1;
+    state.doc.child(0).forEach((node, offset) => {
+      if (node.type.name === "wikilink") at = 1 + offset + node.nodeSize;
+    });
+    expect(state.doc.textBetween(at, at + 1)).toBe(" ");
+    const next = state.apply(state.tr.delete(at, at + 1)).doc;
+    let wikilinks = 0;
+    markdownToDoc(spliceMarkdown(next, map).markdown).descendants((node) => {
+      if (node.type.name === "wikilink") wikilinks++;
+    });
+    expect(wikilinks).toBe(1);
+  });
+
+  it("checks only the blocks that changed when the same doc is written again", () => {
+    const md = Array.from({ length: 1250 }, (_, i) => `Line ${i} one\nline two\nline three`).join(
+      "\n\n",
+    );
+    const flat = md.replace(/\n(?!\n)/g, " ").replace(/ \n/g, "\n");
+    const time = (doc: PMNode) => {
+      const runs: number[] = [];
+      for (let r = 0; r < 7; r++) {
+        // A one-block edit, as each keystroke in the review editor makes.
+        const state = EditorState.create({ doc });
+        const edited = state.apply(state.tr.insertText(String(r), 1)).doc;
+        const start = performance.now();
+        docToMarkdown(edited);
+        runs.push(performance.now() - start);
+      }
+      return runs.sort((a, b) => a - b)[3] as number;
+    };
+    const withBreaks = markdownToDoc(md);
+    docToMarkdown(withBreaks);
+    const without = markdownToDoc(flat);
+    docToMarkdown(without);
+    expect(time(withBreaks)).toBeLessThan(time(without) * 2 + 5);
+  });
+
+  it("keeps a ticked task's marker out of a link the note defines", () => {
+    const { state, map } = stateOf("- [ ] buy milk\n\n[x]: http://x\n");
+    let at = -1;
+    state.doc.descendants((node, pos) => {
+      if (at < 0 && node.type.name === "list_item") at = pos;
+    });
+    const ticked = state.apply(state.tr.setNodeAttribute(at, "checked", true)).doc;
+    const reloaded = markdownToDoc(spliceMarkdown(ticked, map).markdown);
+    expect(reloaded.textContent).toBe("buy milk");
+    expect(hrefs(reloaded)).toEqual([]);
+  });
+
+  it("keeps the splice for a table holding a reference link inside an edited block", () => {
+    const src =
+      "> | a | b |\n> | - | - |\n> | [x][r] | 2 |\n>\n> quote\n\nOne\nTwo\n\n_em_ text\n\n[r]: http://r\n";
+    const { state, map } = stateOf(src);
+    let at = -1;
+    state.doc.child(0).descendants((node, pos) => {
+      if (node.isTextblock && node.textContent === "quote") at = 1 + pos + 1;
+    });
+    const typed = state.apply(state.tr.insertText("Z", at)).doc;
+    const saved = spliceMarkdown(typed, map).markdown;
+    expect(saved).toContain("_em_ text");
+    expect(saved).toContain("[r]: http://r");
+    expect(hrefs(markdownToDoc(saved))).toEqual(["http://r"]);
+  });
+
+  it("splices a 5,000-line note holding a %% comment block without checking it whole", () => {
+    const body = Array.from({ length: 1250 }, (_, i) => `Line ${i} one\nline two\nline three`);
+    const time = (src: string) => {
+      const { state, map } = stateOf(src);
+      const edited = runIn(state, state.doc.childCount - 1, typing("Z")).doc;
+      const runs: number[] = [];
+      for (let r = 0; r < 7; r++) {
+        const start = performance.now();
+        spliceMarkdown(edited, map);
+        runs.push(performance.now() - start);
+      }
+      return runs.sort((a, b) => a - b)[3] as number;
+    };
+    const plain = time(`Note\n\n${body.join("\n\n")}\n`);
+    expect(time(`%%\nnote\n%%\n\n${body.join("\n\n")}\n`)).toBeLessThan(plain * 2 + 2);
+  });
+
+  it("keeps the blocks either side of an emptied paragraph apart", () => {
+    for (const src of ["- item\n\nmiddle\n\n    code\n", "    one\n\nmiddle\n\n    two\n"]) {
+      const { state, map } = stateOf(src);
+      const at = state.doc.child(0).nodeSize + 1;
+      const emptied = state.apply(state.tr.delete(at, at + "middle".length)).doc;
+      const reloaded = markdownToDoc(spliceMarkdown(emptied, map).markdown);
+      const types = (doc: PMNode) =>
+        shape(doc)
+          .map((s) => s.split(":")[0])
+          .filter((t) => t !== "paragraph");
+      expect({ src, types: types(reloaded) }).toEqual({ src, types: types(emptied) });
+      expect(reloaded.textContent).toBe(emptied.textContent);
+    }
+  });
+
+  it("keeps each block in place when an edit closes a %% comment opened in another block", () => {
+    const { state, map } = stateOf("p\n%%\nq\n\n<div>\nx\n</div>\n\ny\nmore\n");
+    const at = state.doc.child(0).nodeSize + state.doc.child(1).nodeSize + 1 + 1;
+    const next = state.apply(state.tr.insertText(" %%c%%", at)).doc;
+    const reloaded = markdownToDoc(spliceMarkdown(next, map).markdown);
+    expect(reloaded.textContent).toContain("q");
+    expect(shape(reloaded)[0]).toBe(shape(next)[0]);
+    expect(reloaded.childCount).toBe(next.childCount);
+  });
+
+  it("keeps a moved definition ending in %% from closing a comment", () => {
+    const { doc, map } = loadMarkdown("[s]: /a\n\nW\n\n[s]: /v%%\n\nX\n\np\n%%\nq\n");
+    const next = without(doc, 0);
+    const reloaded = markdownToDoc(spliceMarkdown(next, map).markdown);
+    expect(shape(reloaded)).toEqual(shape(next));
+  });
+
+  it("keeps the splice when a space is typed in a quote holding a table's reference link", () => {
+    const src =
+      "> Some words\n>\n> | a | b |\n> | - | - |\n> | [x][r] | 2 |\n\nOther para\n\n[r]: /u\n";
+    const { state, map } = stateOf(src);
+    const at = 2 + "Some words".length;
+    const next = state.apply(state.tr.insertText(" ", at)).doc;
+    const saved = spliceMarkdown(next, map).markdown;
+    expect(saved).toContain("[r]: /u");
+    expect(hrefs(markdownToDoc(saved))).toEqual(["/u"]);
+  });
+
+  it("does not parse an edited block twice more for a note's definitions it cannot use", () => {
+    const list = Array.from({ length: 1000 }, (_, i) => `- item ${i}`).join("\n");
+    const time = (src: string) => {
+      const { state, map } = stateOf(src);
+      const edited = runIn(state, 0, typing("Z")).doc;
+      const runs: number[] = [];
+      for (let r = 0; r < 7; r++) {
+        const start = performance.now();
+        spliceMarkdown(edited, map);
+        runs.push(performance.now() - start);
+      }
+      return runs.sort((a, b) => a - b)[3] as number;
+    };
+    const plain = time(`${list}\n\nEnd.\n`);
+    expect(time(`${list}\n\nEnd.\n\n[r]: /u\n`)).toBeLessThan(plain * 1.5 + 2);
+  });
+
+  it("keeps definitions out of a block typed open behind an emptied last paragraph", () => {
+    const { state, map } = stateOf("See [x][r].\n\nlast\n\n[r]: /u\n");
+    const at = state.doc.child(0).nodeSize + 1;
+    const emptied = state.apply(state.tr.delete(at, at + "last".length));
+    const first = spliceMarkdown(emptied.doc, map);
+    const end = emptied.doc.child(0).nodeSize - 1;
+    const split = emptied.apply(emptied.tr.split(end));
+    const typed = split.apply(split.tr.insertText("<!-- todo", end + 2)).doc;
+    const saved = spliceMarkdown(typed, first.map).markdown;
+    expect(hrefs(markdownToDoc(saved))).toEqual(["/u"]);
+  });
+
+  it("closes an unclosed fence before an empty paragraph added after it", () => {
+    for (const src of ["```\ncode\n", "```\ncode"]) {
+      const { state, map } = stateOf(src);
+      const next = state.apply(
+        state.tr.insert(state.doc.content.size, schema.nodes.paragraph.create()),
+      ).doc;
+      const reloaded = markdownToDoc(spliceMarkdown(next, map).markdown);
+      expect({ src, code: reloaded.firstChild?.textContent }).toEqual({ src, code: "code" });
+    }
+  });
+
+  it("does not check a 5,000-line note whole for an edit near a closed %% comment block", () => {
+    const body = Array.from({ length: 1250 }, (_, i) => `Para ${i} one\nline two\nline three`);
+    const time = (src: string) => {
+      const { state, map } = stateOf(src);
+      let at = 0;
+      for (let i = 0; i <= 600; i++) at += state.doc.child(i).nodeSize;
+      const edited = state.apply(state.tr.insertText(" %%c%%", at - 1)).doc;
+      const runs: number[] = [];
+      for (let r = 0; r < 7; r++) {
+        const start = performance.now();
+        spliceMarkdown(edited, map);
+        runs.push(performance.now() - start);
+      }
+      return runs.sort((a, b) => a - b)[3] as number;
+    };
+    const plain = time(`Note\n\n${body.join("\n\n")}\n`);
+    expect(time(`%%\nnote\n%%\n\n${body.join("\n\n")}\n`)).toBeLessThan(plain * 2 + 2);
+  });
+
+  it("keeps a first line of $$ from closing display math opened in another block", () => {
+    const { state, map } = stateOf("$$ open\n\nmiddle\n\nfoo\nbar\n");
+    const at = state.doc.child(0).nodeSize + state.doc.child(1).nodeSize + 1;
+    const next = state.apply(state.tr.insertText("$$", at, at + "foo".length)).doc;
+    for (const saved of [spliceMarkdown(next, map).markdown, docToMarkdown(next)]) {
+      const reloaded = markdownToDoc(saved);
+      expect({ saved, types: shape(reloaded).map((s) => s.split(":")[0]) }).toEqual({
+        saved,
+        types: ["paragraph", "paragraph", "paragraph"],
+      });
+      expect(reloaded.textContent.replace(/\s+/g, " ")).toBe("$$ openmiddle$$ bar");
+    }
+  });
+
+  it("keeps an open %% in an untouched heading or quote from being closed blocks later", () => {
+    for (const src of [
+      "%% x\n===\n\nmid\n\nfoo\n",
+      "foo\n%% x\n===\n\nmid\n\nbar\n",
+      "> a\n%% open\n\nmid\n\nfoo\n",
+    ]) {
+      const { state, map } = stateOf(src);
+      const last = state.doc.childCount - 1;
+      let at = 0;
+      for (let i = 0; i <= last; i++) at += state.doc.child(i).nodeSize;
+      const next = state.apply(state.tr.insertText(" %%", at - 1)).doc;
+      const types = (doc: PMNode) => shape(doc).map((s) => s.split(":")[0]);
+      const saved = markdownToDoc(spliceMarkdown(next, map).markdown);
+      expect({ src, types: types(saved) }).toEqual({ src, types: types(next) });
+    }
+  });
+
+  it("keeps a $$ line kept in an untouched block from closing new display math blocks away", () => {
+    const types = (doc: PMNode) => shape(doc).map((s) => s.split(":")[0]);
+    for (const src of ["bar\n\nmid\n\nfoo\n    $$\n", "bar\n\nmid\n\n$$\nfoo\n"]) {
+      const { state, map } = stateOf(src);
+      const next = state.apply(state.tr.insertText("$$ x", 1, 1 + "bar".length)).doc;
+      const saved = markdownToDoc(spliceMarkdown(next, map).markdown);
+      expect({ src, types: types(saved) }).toEqual({ src, types: types(next) });
+    }
+    const { state, map } = stateOf("$$ x\n===\n\nmid\n\nfoo\n");
+    const last = state.doc.child(2);
+    const at = state.doc.content.size - last.nodeSize;
+    const formula = schema.nodes.math_block.create({ tex: "y" });
+    const next = state.apply(state.tr.replaceWith(at, at + last.nodeSize, formula)).doc;
+    const saved = markdownToDoc(spliceMarkdown(next, map).markdown);
+    expect(types(saved)).toEqual(types(next));
+  });
+
+  it("escapes a first line of $$ written from more than one text node", () => {
+    const strong = schema.marks.strong.create();
+    const para = (...kids: PMNode[]) => schema.nodes.paragraph.create(null, kids);
+    const doc = schema.nodes.doc.create(null, [
+      para(schema.text("$$ open")),
+      para(schema.text("mid")),
+      para(schema.text("$$"), schema.text(" ", [strong]), schema.text("\nfoo")),
+    ]);
+    const reloaded = markdownToDoc(docToMarkdown(doc));
+    expect(shape(reloaded).map((s) => s.split(":")[0])).toEqual([
+      "paragraph",
+      "paragraph",
+      "paragraph",
+    ]);
+  });
+
+  it("checks display math and comments across blocks in the remaining corners", () => {
+    const types = (doc: PMNode) => shape(doc).map((s) => s.split(":")[0]);
+    const check = (src: string, edit: (doc: PMNode) => PMNode) => {
+      const { doc, map } = loadMarkdown(src);
+      const next = edit(doc);
+      const saved = markdownToDoc(spliceMarkdown(next, map).markdown);
+      const squash = (t: string) => t.replace(/\s+/g, " ").trim();
+      expect({ src, types: types(saved), text: squash(saved.textContent) }).toEqual({
+        src,
+        types: types(next),
+        text: squash(next.textContent),
+      });
+    };
+    const tr = (doc: PMNode) => EditorState.create({ doc }).tr;
+    // A `$$` opener after a list marker.
+    check("- a\n\nb\n\n- item\n  $$\n  y\n", (doc) => tr(doc).insertText("$$", 3, 4).doc);
+    check("1. a\n\nb\n\n$$\ny\n", (doc) => tr(doc).insertText("$$", 4, 5).doc);
+    // A copy equal to an untouched block, put in that block's slot.
+    check("para\n\n- item\n  $$\n  y\n", (doc) => {
+      const list = schema.nodeFromJSON(doc.child(1).toJSON());
+      const added = [list, schema.nodes.paragraph.create(null, schema.text("new"))];
+      return tr(doc).insert(doc.child(0).nodeSize, added).doc;
+    });
+    // A closer typed with a no-break or ideographic space after it.
+    for (const space of ["\u00a0", "\u3000"]) {
+      check(
+        "$$E=mc^2$$ derivation\n===\n\nbody\n",
+        (doc) =>
+          tr(doc).insert(
+            doc.content.size,
+            schema.nodes.paragraph.create(null, schema.text(`$$${space}`)),
+          ).doc,
+      );
+      check(
+        "%% Title\n===\n\nbody\n",
+        (doc) =>
+          tr(doc).insert(
+            doc.content.size,
+            schema.nodes.paragraph.create(null, schema.text(`end %%${space}`)),
+          ).doc,
+      );
+    }
+    // A moved definition holding a `$$` line.
+    check("[r]: u\n\nx\n\n[r]:\n$$\n\n$$\nb\n", (doc) => without(doc, 1));
+    // A `$$` line after a hard break.
+    check("$$ open\n\nmid\n\na\\\n\\$$\nb\n", (doc) => {
+      const at = doc.content.size - doc.lastChild!.nodeSize + 1;
+      return tr(doc).insertText("Z", at).doc;
+    });
+  });
+
+  it("keeps a block marker escaped after marked whitespace at the start of a paragraph", () => {
+    for (const [mark, text] of [
+      [schema.marks.strong, "> quoted"],
+      [schema.marks.em, "- not a list"],
+    ] as const) {
+      const doc = schema.nodes.doc.create(
+        null,
+        schema.nodes.paragraph.create(null, [schema.text(" ", [mark.create()]), schema.text(text)]),
+      );
+      const reloaded = markdownToDoc(docToMarkdown(doc));
+      expect({ text, type: reloaded.firstChild?.type.name }).toEqual({ text, type: "paragraph" });
+    }
+  });
+
+  /** Median time of `spliceMarkdown` over 7 runs. */
+  const spliceTime = (doc: PMNode, map: ReturnType<typeof loadMarkdown>["map"]) => {
+    const runs: number[] = [];
+    for (let r = 0; r < 7; r++) {
+      const start = performance.now();
+      spliceMarkdown(doc, map);
+      runs.push(performance.now() - start);
+    }
+    return runs.sort((a, b) => a - b)[3] as number;
+  };
+  const longNote = (block: (i: number) => string) =>
+    Array.from({ length: 1250 }, (_, i) => block(i)).join("\n\n");
+
+  it("keeps a strikethrough or highlight run whole across marked words inside it", () => {
+    for (const src of ["~~old *plan* **was** here~~", "==a *b* **c** d=="]) {
+      const { state, map } = stateOf(src);
+      const next = state.apply(state.tr.insertText("X", state.doc.content.size - 1)).doc;
+      const saved = spliceMarkdown(next, map).markdown;
+      const reloaded = markdownToDoc(saved);
+      expect({ src, text: reloaded.textContent }).toEqual({ src, text: next.textContent });
+      const mark = src.startsWith("~~") ? "strikethrough" : "highlight";
+      let marked = "";
+      reloaded.descendants((node) => {
+        if (node.isText && node.marks.some((m) => m.type.name === mark)) marked += node.text;
+      });
+      expect({ src, marked }).toEqual({ src, marked: next.textContent });
+    }
+  });
+
+  it("does not write a delimiter before a space when marks change across it", () => {
+    const { state, map } = stateOf("Intro\n\nb c\n");
+    const marked = state.apply(
+      state.tr
+        .addMark(8, 11, schema.marks.strong.create())
+        .addMark(8, 10, schema.marks.strikethrough.create())
+        .addMark(8, 9, schema.marks.em.create()),
+    ).doc;
+    const reloaded = markdownToDoc(spliceMarkdown(marked, map).markdown);
+    expect(reloaded.textContent).toBe("Introb c");
+    let bold = "";
+    reloaded.descendants((node) => {
+      if (node.isText && schema.marks.strong.isInSet(node.marks)) bold += node.text;
+    });
+    // Both words stay bold (the space between may sit outside the mark).
+    expect(bold.replace(/\s/g, "")).toBe("bc");
+
+    const [em, strike, hl] = [
+      schema.marks.em,
+      schema.marks.strikethrough,
+      schema.marks.highlight,
+    ].map((m) => m.create()) as [
+      ReturnType<typeof schema.marks.em.create>,
+      ReturnType<typeof schema.marks.em.create>,
+      ReturnType<typeof schema.marks.em.create>,
+    ];
+    const doc = schema.nodes.doc.create(
+      null,
+      schema.nodes.paragraph.create(null, [
+        schema.text("b", [em, strike, hl]),
+        schema.text(" ", [strike, hl]),
+        schema.text("c", [strike]),
+      ]),
+    );
+    // As the serializer wrote it before: no `~~` opened before the space.
+    expect(docToMarkdown(doc)).toBe("*~~==b==~~* ~~c~~");
+  });
+
+  it("writes no stray delimiter for a space beside a link or after a hard break", () => {
+    const [em, strong, hl] = [schema.marks.em, schema.marks.strong, schema.marks.highlight].map(
+      (m) => m.create(),
+    ) as Array<ReturnType<typeof schema.marks.em.create>>;
+    const link = schema.marks.link.create({ href: "v" });
+    const para = (...kids: PMNode[]) =>
+      schema.nodes.doc.create(null, schema.nodes.paragraph.create(null, kids));
+    const cases: Array<[string, PMNode, string]> = [
+      [
+        "space with other marks inside a linked highlight",
+        para(
+          schema.text("see "),
+          schema.text("two", [link, hl as never]),
+          schema.text(" ", [strong as never]),
+          schema.text("words", [link, hl as never]),
+          schema.text(" here"),
+        ),
+        "see [==two words==](v) here",
+      ],
+      [
+        "marked space after a marked hard break",
+        para(
+          schema.text("x"),
+          schema.nodes.hard_break.create(null, null, [em as never]),
+          schema.text(" ", [strong as never]),
+          schema.text("y", [em as never]),
+        ),
+        "x\\\n *y*",
+      ],
+    ];
+    for (const [name, doc, written] of cases) {
+      expect({ name, saved: docToMarkdown(doc) }).toEqual({ name, saved: written });
+    }
+  });
+
+  it("keeps a space after inline code out of the code span", () => {
+    const { state, map } = stateOf("Intro\n\nrun ` ls` [docs](u) now\n");
+    const para = state.doc.child(1);
+    let at = -1;
+    para.forEach((node, offset) => {
+      if (node.isText && schema.marks.code.isInSet(node.marks))
+        at = state.doc.child(0).nodeSize + 1 + offset + node.nodeSize;
+    });
+    const next = state.apply(state.tr.addMark(at, at + 5, schema.marks.em.create())).doc;
+    const reloaded = markdownToDoc(spliceMarkdown(next, map).markdown);
+    expect(reloaded.child(1).textContent).toBe(next.child(1).textContent);
+    let code = "";
+    reloaded.descendants((node) => {
+      if (node.isText && schema.marks.code.isInSet(node.marks)) code += node.text;
+    });
+    expect(code).toBe(" ls");
+  });
+
+  it("escapes a $$ line after marked whitespace at the start of a paragraph", () => {
+    const { state, map } = stateOf("$$ open\n\nmid\n\nx$$\nfoo\n\ntail\n");
+    const p3 = state.doc.child(0).nodeSize + state.doc.child(1).nodeSize + 1;
+    const next = state.apply(
+      state.tr.insertText(" ", p3, p3 + 1).addMark(p3, p3 + 1, schema.marks.strong.create()),
+    ).doc;
+    for (const saved of [spliceMarkdown(next, map).markdown, docToMarkdown(next)]) {
+      const types = shape(markdownToDoc(saved)).map((s) => s.split(":")[0]);
+      expect({ saved, types }).toEqual({
+        saved,
+        types: ["paragraph", "paragraph", "paragraph", "paragraph"],
+      });
+    }
+  });
+
+  it("finds a $$ closer led by a no-break or ideographic space", () => {
+    for (const space of ["\u00a0", "\u3000"]) {
+      const src = `p\n\nmiddle\n\ntext\n${space}$$\nafter`;
+      const { state, map } = stateOf(src);
+      const next = state.apply(state.tr.insertText("$$ x", 1, 2)).doc;
+      const reloaded = markdownToDoc(spliceMarkdown(next, map).markdown);
+      const types = (doc: PMNode) => shape(doc).map((s) => s.split(":")[0]);
+      expect({ space, types: types(reloaded) }).toEqual({ space, types: types(next) });
+    }
+  });
+
+  it("does not check the note whole for an edit to a paragraph with inline $$ math", () => {
+    const block = (i: number) =>
+      i % 5 === 0 ? "$$\nx^2 + y^2\n$$" : `Para ${i} $$E = mc^2$$ inline\nnext line`;
+    const plain = (i: number) => (i % 5 === 0 ? "$$\nx^2 + y^2\n$$" : `Para ${i} plain\nnext line`);
+    const time = (make: (i: number) => string) => {
+      const { state, map } = stateOf(`${longNote(make)}\n`);
+      return spliceTime(runIn(state, 601, typing("Z")).doc, map);
+    };
+    expect(time(block)).toBeLessThan(time(plain) * 2 + 2);
+  });
+
+  it("saves a pasted run of empty paragraphs in time linear in its length", () => {
+    const { state, map } = stateOf(`${longNote((i) => `Para ${i} one\nline two\nline three`)}\n`);
+    const empties = Array.from({ length: 1000 }, () => schema.nodes.paragraph.create());
+    const next = state.apply(state.tr.insert(state.doc.content.size, empties)).doc;
+    expect(spliceTime(next, map)).toBeLessThan(100);
+  });
+
+  it("does not check the note whole for %% lines inside untouched fences or quotes", () => {
+    const block = (i: number) =>
+      i % 4 === 0 ? "```matlab\n%% Section\nx = 1;\n```" : `Para ${i} one\nline two %%c%%`;
+    const plain = (i: number) => (i % 4 === 0 ? "```matlab\nx = 1;\n```" : block(i));
+    const time = (make: (i: number) => string) => {
+      const { state, map } = stateOf(`${longNote(make)}\n`);
+      return spliceTime(runIn(state, 601, typing("Z")).doc, map);
+    };
+    expect(time(block)).toBeLessThan(time(plain) * 2 + 2);
+  });
+
+  it("does not reparse for definitions when a paragraph is added after the last block", () => {
+    const body = longNote((i) => `Para ${i} [x][r] one`);
+    const time = (src: string) => {
+      const { state, map } = stateOf(src);
+      const added = schema.nodes.paragraph.create();
+      const at = state.doc.content.size;
+      return spliceTime(state.apply(state.tr.insert(at, added)).doc, map);
+    };
+    const plain = time(`${body}\n`);
+    expect(time(`${body}\n\n[r]: https://u\n`)).toBeLessThan(plain * 2 + 2);
+  });
+
+  it("finds each block in a note with a lone carriage return line ending", () => {
+    for (const [src, saved] of [
+      ["a\rb\n\nc", "a\rb\n\nXc"],
+      ["p1\rcont\n\np2\n\np3", "p1\rcont\n\np2\n\nXp3"],
+    ] as const) {
+      const { state, map } = stateOf(src);
+      expect(map.fallback).toBe(false);
+      const next = runIn(state, state.doc.childCount - 1, typing("X"));
+      expect(spliceMarkdown(next.doc, map).markdown).toBe(saved);
+    }
+  });
+
+  it("points the map at the editor's own blocks after a whole-doc save", () => {
+    const { doc, map } = loadMarkdown("");
+    expect(map.fallback).toBe(true);
+    const state = EditorState.create({ doc });
+    const typed = state.apply(
+      state.tr.replaceWith(0, doc.content.size, markdownToDoc("One\n\nTwo\n\nThree").content),
+    ).doc;
+    const saved = spliceMarkdown(typed, map);
+    expect(saved.map.fallback).toBe(false);
+    typed.forEach((node, _, i) => {
+      expect(saved.map.byNode.get(node)).toBe(i);
+    });
   });
 
   it("saves a one-block edit to a 5,000-line note in under 5 ms, and loads it in under 20 ms more", () => {

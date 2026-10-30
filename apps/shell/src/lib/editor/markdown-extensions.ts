@@ -16,6 +16,45 @@ function oneLineInHeading(parent: PMNode, source: string): string {
 }
 
 /**
+ * Escapes what would start a block on a line inside a paragraph, beyond the
+ * serializer's own start-of-line escapes (`#`, `-`, `+`, `*`, `>`, `1.`): an
+ * ordered `1)` marker, a setext underline (`===`, or `---` after a space), display math, a `%%` comment and
+ * a table's delimiter row. Then any line that would still start a block (an
+ * HTML block, a marker after a space) has its first character escaped. Inline
+ * HTML (`<kbd>`) cannot end a paragraph, so it is left as it is: escaping it
+ * would show it as text in tools that render HTML. `line` has already been
+ * through `esc`.
+ */
+function escapeLineStart(line: string): string {
+  let escaped = line
+    .replace(/^(\s*\d+)\)/, "$1\\)")
+    .replace(/^(\s*)(=+\s*|-+\s*)$/, "$1\\$2")
+    .replace(/^(\s*)(\$\$|%%)/, "$1\\$2");
+  if (/^\s*[|:-][\s|:-]*$/.test(escaped) && escaped.includes("|")) {
+    escaped = escaped.replace(/^(\s*)/, "$1\\");
+  }
+  return /^\s*[<|:\-+*>=#`~$%[_]/.test(escaped) && startsBlock(escaped)
+    ? escaped.replace(/^(\s*)/, "$1\\")
+    : escaped;
+}
+
+type TopToken = { block: boolean; level: number; nesting: number; type: string };
+
+/**
+ * Whether `line`, written after a paragraph's first line, starts a block of its
+ * own or makes the paragraph a setext heading.
+ */
+function startsBlock(line: string): boolean {
+  const tokenizer = defaultMarkdownParser.tokenizer as unknown as {
+    parse(src: string, env: object): TopToken[];
+  };
+  const top = tokenizer
+    .parse(`x\n${line}`, {})
+    .filter((t) => t.block && t.level === 0 && t.nesting !== -1);
+  return top.length > 1 || top[0]?.type !== "paragraph_open";
+}
+
+/**
  * Markdown round-trip extensions for the notes editor. Project decision: rather
  * than add a markdown-parsing dependency, we extend prosemirror-markdown's
  * existing markdown-it instance in place. CommonMark drops `~~strike~~` and has
@@ -871,11 +910,39 @@ export const markdownSerializer = new MarkdownSerializer(
     ...defaultMarkdownSerializer.nodes,
     text(state, node, parent, index) {
       // A soft line break is kept as "\n" in the text, and a heading is one
-      // line: a paragraph made into a heading writes it as a space.
-      const text = node.text ?? "";
-      const own = oneLineInHeading(parent, text);
-      const written = own === text ? node : parent.type.schema.text(own, node.marks);
-      defaultMarkdownSerializer.nodes.text?.(state, written, parent, index);
+      // line: a paragraph made into a heading writes it as a space. A blank
+      // line would end the paragraph, and a line break beside a hard break or
+      // at the edge of the block would make one: one "\n" per run, none there.
+      const escaped = !(state as unknown as { inAutolink?: boolean }).inAutolink;
+      const before = index > 0 ? parent.child(index - 1) : null;
+      const after = index + 1 < parent.childCount ? parent.child(index + 1) : null;
+      let text = oneLineInHeading(parent, node.text ?? "").replace(/\n[ \t]*(?=\n)/g, "");
+      if (!before || before.type === schema.nodes.hard_break) text = text.replace(/^[ \t]*\n/, "");
+      if (!after || after.type === schema.nodes.hard_break) text = text.replace(/\n[ \t]*$/, "");
+      const [first = "", ...rest] = text.split("\n");
+      // A first line (or one after a hard break) of only `$$` with a line after
+      // it would close display math opened earlier: escape it, as a later
+      // line's is.
+      // At a line start: only whitespace text before it on its line (back to
+      // the block start, a hard break or a line break).
+      let lineStart = true;
+      for (let k = index - 1; k >= 0; k--) {
+        const sibling = parent.child(k);
+        if (sibling.type === schema.nodes.hard_break) break;
+        if (sibling.isText && /\n[ \t]*$/.test(sibling.text ?? "")) break;
+        if (!sibling.isText || /\S/.test(sibling.text ?? "")) {
+          lineStart = false;
+          break;
+        }
+      }
+      if (escaped && lineStart && rest.length > 0 && /^\s*\$\$\s*$/.test(first)) {
+        state.text(state.esc(first, true).replace(/^(\s*)/, "$1\\"), false);
+      } else state.text(first, escaped);
+      // Each later line starts a line of the file, whatever came before it in
+      // the paragraph, so it is escaped as one (the serializer only does that
+      // at the start of a block).
+      for (const line of rest)
+        state.text(`\n${escaped ? escapeLineStart(state.esc(line, true)) : line}`, false);
     },
     list_item(state, node) {
       const checked = node.attrs.checked as boolean | null;

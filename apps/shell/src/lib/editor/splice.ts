@@ -1,6 +1,6 @@
 import { defaultMarkdownParser } from "prosemirror-markdown";
 import type { Node } from "prosemirror-model";
-import { docToMarkdown, markdownToDoc } from "./serialise";
+import { COMMENT_OPENER, docToMarkdown, markdownToDoc } from "./serialise";
 
 /**
  * Source-preserving save. The serializer cannot write back the syntax a note
@@ -15,25 +15,46 @@ import { docToMarkdown, markdownToDoc } from "./serialise";
  * A block counts as untouched when it is the same node object as one loaded
  * (ProseMirror shares untouched nodes between transactions), or equal to the
  * loaded block in the slot it sits in (what an undo makes).
+ *
+ * Original text was only known to stand apart beside its original neighbours.
+ * Each seam beside a serialised block is checked by parsing it with its two
+ * blocks; one that joins them (a single newline before a new list, an indented
+ * block after one, an unclosed code fence) gets a blank line, or failing that
+ * the untouched neighbour is serialised too.
  */
 
-type Block = { node: Node; from: number; to: number };
+/** `type` is the block's top-level token type, when known, so a check need not parse it. */
+type Block = { node: Node; from: number; to: number; type?: string };
 
 export type SourceMap = {
   /** The markdown the blocks' ranges point into. */
   src: string;
   blocks: Block[];
   byNode: Map<Node, number>;
+  /** The reference definitions in `src`, by label (see `refsOf`). */
+  refs: string;
   /** The ranges could not be trusted: the whole doc is serialised. */
   fallback: boolean;
 };
 
-type BlockToken = { block: boolean; level: number; nesting: number; map: [number, number] | null };
-type CoreState = { tokens: BlockToken[]; env: { blockMaps?: Array<[number, number]> } | undefined };
+type BlockToken = {
+  block: boolean;
+  level: number;
+  nesting: number;
+  type: string;
+  map: [number, number] | null;
+};
+type Sink = {
+  blockMaps?: Array<[number, number]>;
+  blockTypes?: string[];
+  /** Filled by markdown-it: each reference definition, by normalised label. */
+  references?: Record<string, unknown>;
+};
+type CoreState = { tokens: BlockToken[]; env: Sink | undefined };
 type Core = { core: { ruler: { push(name: string, rule: (state: CoreState) => void): void } } };
 
-// Report each top-level block's line range to the caller that asked for it, so
-// a load does not tokenize the note a second time. Pushed last, after the rules
+// Report each top-level block's line range (or type) to the caller that asked
+// for it, so a load does not tokenize the note a second time. Pushed last, after the rules
 // that rewrite tokens (callouts), which keep their ranges.
 const tokenizer = defaultMarkdownParser.tokenizer as unknown as Core & {
   __mvBlockMaps?: boolean;
@@ -41,40 +62,90 @@ const tokenizer = defaultMarkdownParser.tokenizer as unknown as Core & {
 };
 if (!tokenizer.__mvBlockMaps) {
   tokenizer.core.ruler.push("mv_block_maps", (state) => {
-    const sink = state.env?.blockMaps;
-    if (!sink) return;
+    const env = state.env;
+    if (!env?.blockMaps && !env?.blockTypes) return;
     for (const tok of state.tokens) {
-      if (tok.block && tok.level === 0 && tok.nesting !== -1 && tok.map) sink.push(tok.map);
+      if (!tok.block || tok.level !== 0 || tok.nesting === -1 || !tok.map) continue;
+      env.blockMaps?.push(tok.map);
+      env.blockTypes?.push(tok.type);
     }
   });
   tokenizer.__mvBlockMaps = true;
 }
 
+/** Where each line starts, ending lines as markdown-it does: at `\n`, `\r\n` or a lone `\r`. */
 function lineStarts(src: string): number[] {
   const starts = [0];
-  for (let i = 0; i < src.length; i++) if (src.charCodeAt(i) === 10) starts.push(i + 1);
+  for (let i = 0; i < src.length; i++) {
+    const c = src.charCodeAt(i);
+    if (c === 10 || (c === 13 && src.charCodeAt(i + 1) !== 10)) starts.push(i + 1);
+  }
   return starts;
 }
 
-function sourceMap(src: string, doc: Node, lines: Array<[number, number]>): SourceMap {
+/** A note's reference definitions, in a form two notes can be compared by. */
+function refsOf(env: Sink): string {
+  const refs = Object.entries(env.references ?? {});
+  return JSON.stringify(refs.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+/** Each block's index by node. A node placed twice (a copy-drag) keeps its first. */
+function indexByNode(blocks: Block[]): Map<Node, number> {
+  const byNode = new Map<Node, number>();
+  blocks.forEach((b, i) => {
+    if (!byNode.has(b.node)) byNode.set(b.node, i);
+  });
+  return byNode;
+}
+
+function sourceMap(src: string, doc: Node, env: Required<Sink>): SourceMap {
+  const refs = refsOf(env);
+  const lines = env.blockMaps;
   // One top-level token per top-level node, or the ranges cannot be trusted.
   if (lines.length !== doc.childCount)
-    return { src, blocks: [], byNode: new Map(), fallback: true };
+    return { src, blocks: [], byNode: new Map(), refs, fallback: true };
   const starts = lineStarts(src);
   const blocks = lines.map(([first, end], i): Block => {
     const from = starts[first] ?? src.length;
     let to = end < starts.length ? (starts[end] ?? src.length) - 1 : src.length;
-    while (to > from && src[to - 1] === "\n") to--;
-    return { node: doc.child(i), from, to };
+    while (to > from && (src[to - 1] === "\n" || src[to - 1] === "\r")) to--;
+    return { node: doc.child(i), from, to, type: env.blockTypes[i] };
   });
-  return { src, blocks, byNode: new Map(blocks.map((b, i) => [b.node, i])), fallback: false };
+  return { src, blocks, byNode: indexByNode(blocks), refs, fallback: false };
 }
 
 /** Parse a note, keeping the map its next save splices against. */
 export function loadMarkdown(src: string): { doc: Node; map: SourceMap } {
-  const env = { blockMaps: [] as Array<[number, number]> };
+  const env: Required<Sink> = { blockMaps: [], blockTypes: [], references: {} };
   const doc = markdownToDoc(src, env);
-  return { doc, map: sourceMap(src, doc, env.blockMaps) };
+  return { doc, map: sourceMap(src, doc, env) };
+}
+
+/** The whole doc through the serializer, as before the splice. */
+function wholeDoc(doc: Node): { markdown: string; map: SourceMap } {
+  const markdown = docToMarkdown(doc);
+  const reloaded = loadMarkdown(markdown);
+  // The text is indexed so the next save can splice against it, but only when
+  // it loads back as the same blocks: otherwise a range could stand for its
+  // neighbour's node, and an untouched block be written as another's text.
+  let same = !reloaded.map.fallback && reloaded.doc.childCount === doc.childCount;
+  for (let i = 0; same && i < doc.childCount; i++) same = reloaded.doc.child(i).eq(doc.child(i));
+  if (!same) return { markdown, map: { ...reloaded.map, fallback: true } };
+  const blocks = reloaded.map.blocks.map((b, i) => ({ ...b, node: doc.child(i) }));
+  return { markdown, map: { ...reloaded.map, blocks, byNode: indexByNode(blocks) } };
+}
+
+/** The top-level block types `md` parses to, and the line each starts on. */
+function blocksOf(md: string): { types: string[]; starts: number[] } {
+  const env: Required<Pick<Sink, "blockTypes" | "blockMaps">> = { blockTypes: [], blockMaps: [] };
+  tokenizer.parse(md, env);
+  return { types: env.blockTypes, starts: env.blockMaps.map(([first]) => first) };
+}
+
+/** A seam with blank lines round what it holds (reference definitions). */
+function apart(seam: string): string {
+  const held = seam.trim();
+  return held ? `\n\n${held}\n\n` : "\n\n";
 }
 
 /** A single top-level node as markdown, with no trailing newline. */
@@ -90,11 +161,17 @@ function blockMarkdown(node: Node): string {
 function slots(doc: Node, map: SourceMap): Array<number | null> {
   const { blocks, byNode } = map;
   const out: Array<number | null> = [];
+  const claimed = new Set<number>();
   let expect = 0;
   for (let i = 0; i < doc.childCount; i++) {
     const node = doc.child(i);
+    // A second copy of a node (a copy-drag) is new: the first keeps its slot.
     let j = byNode.get(node) ?? null;
-    if (j === null && expect < blocks.length && node.eq((blocks[expect] as Block).node)) j = expect;
+    if (j !== null && claimed.has(j)) j = null;
+    if (j === null && expect < blocks.length && !claimed.has(expect)) {
+      if (node.eq((blocks[expect] as Block).node)) j = expect;
+    }
+    if (j !== null) claimed.add(j);
     out.push(j);
     expect = j !== null ? j + 1 : expect + 1;
   }
@@ -119,17 +196,7 @@ function slots(doc: Node, map: SourceMap): Array<number | null> {
  * block is serialised; everything else is copied from `map.src`.
  */
 export function spliceMarkdown(doc: Node, map: SourceMap): { markdown: string; map: SourceMap } {
-  if (map.fallback) {
-    // Serialised whole, as before the splice; the text written is indexed so
-    // the next save can splice against it.
-    const markdown = docToMarkdown(doc);
-    const reloaded = loadMarkdown(markdown).map;
-    const usable = !reloaded.fallback && reloaded.blocks.length === doc.childCount;
-    return {
-      markdown,
-      map: usable ? { ...reloaded, ...remap(reloaded, doc) } : { ...reloaded, fallback: true },
-    };
-  }
+  if (map.fallback) return wholeDoc(doc);
   const { src, blocks } = map;
   const slot = slots(doc, map);
   const gap = (k: number) =>
@@ -137,25 +204,32 @@ export function spliceMarkdown(doc: Node, map: SourceMap): { markdown: string; m
       k === 0 ? 0 : (blocks[k - 1] as Block).to,
       k === blocks.length ? src.length : (blocks[k] as Block).from,
     );
-  const kept = new Set<number>([0, blocks.length]);
-  let out = blocks.length > 0 ? gap(0) : "";
-  const next: Block[] = [];
-  for (let i = 0; i < doc.childCount; i++) {
+  const n = doc.childCount;
+  const own: boolean[] = [];
+  const pieces: string[] = [];
+  for (let i = 0; i < n; i++) {
     const node = doc.child(i);
     const j = slot[i] ?? null;
-    if (i > 0) {
-      const prev = slot[i - 1] ?? null;
-      if (prev !== null && j === prev + 1) {
-        out += gap(j);
-        kept.add(j);
-      } else out += "\n\n";
-    }
-    const own = j !== null && (map.byNode.get(node) === j || node.eq((blocks[j] as Block).node));
-    const piece = own
-      ? src.slice((blocks[j] as Block).from, (blocks[j] as Block).to)
+    own[i] = j !== null && (map.byNode.get(node) === j || node.eq((blocks[j] as Block).node));
+    pieces[i] = own[i]
+      ? src.slice((blocks[j as number] as Block).from, (blocks[j as number] as Block).to)
       : blockMarkdown(node);
-    next.push({ node, from: out.length, to: out.length + piece.length });
-    out += piece;
+  }
+  // seams[i] goes before pieces[i]. The original text between two loaded
+  // blocks that are still neighbours is kept; reference definitions in it get
+  // blank lines when a block beside them is serialised, which could take them in.
+  const kept = new Set<number>([0, blocks.length]);
+  const seams: string[] = [""];
+  const keptSeam: boolean[] = [true];
+  for (let i = 1; i < n; i++) {
+    const prev = slot[i - 1] ?? null;
+    const j = slot[i] ?? null;
+    keptSeam[i] = prev !== null && j === prev + 1;
+    if (keptSeam[i]) {
+      kept.add(j as number);
+      const seam = gap(j as number);
+      seams[i] = own[i - 1] && own[i] ? seam : seam.trim() ? apart(seam) : seam;
+    } else seams[i] = "\n\n";
   }
   // A seam that was not kept may have held reference definitions an untouched
   // block still links through: move them to the end rather than drop them.
@@ -163,21 +237,279 @@ export function spliceMarkdown(doc: Node, map: SourceMap): { markdown: string; m
   for (let k = 1; k < blocks.length; k++) {
     if (!kept.has(k) && gap(k).trim()) orphans.push(gap(k).trim());
   }
-  if (orphans.length > 0) out += `\n\n${orphans.join("\n\n")}`;
-  out += blocks.length > 0 ? gap(blocks.length) : "";
+  const lastInPlace = slot[n - 1] === blocks.length - 1;
+  // What follows the last block when it is no longer what followed it.
+  const followed = orphans.length > 0 || (!lastInPlace && gap(blocks.length).trim() !== "");
+
+  const shapes = new Map<number, string[]>();
+  const shape = (i: number) => {
+    const cached = shapes.get(i);
+    if (cached) return cached;
+    const known = own[i] ? (blocks[slot[i] as number] as Block).type : undefined;
+    if (known) return [known];
+    const found = blocksOf(pieces[i] as string).types;
+    shapes.set(i, found);
+    return found;
+  };
+  // Junction i is the seam before block i: checked beside a serialised block,
+  // and between untouched blocks that were not neighbours (a list then indented
+  // code, once the paragraph between them is gone). Junction n is the end of
+  // the note, checked with a stand-in paragraph for what follows the last block.
+  // The second block must also start where it was written: an unclosed fence
+  // then a new code block parse as two fences, paired the wrong way. A block
+  // that writes nothing (an emptied paragraph) is see-through: the blocks
+  // either side of it are checked against each other.
+  // Every junction in a run of empty blocks has the same two ends, so ends and
+  // results are kept until a seam or piece changes (a pasted run of empties
+  // would otherwise cost the square of its length).
+  const reach = new Map<number, number>();
+  const checks = new Map<string, boolean>();
+  const changed = () => {
+    reach.clear();
+    checks.clear();
+  };
+  const toward = (from: number, step: 1 | -1, stop: number) => {
+    let at = from;
+    const passed: number[] = [];
+    while (at !== stop && shape(at).length === 0) {
+      const known = reach.get(at * 2 + (step > 0 ? 1 : 0));
+      if (known !== undefined) {
+        at = known;
+        break;
+      }
+      passed.push(at);
+      at += step;
+    }
+    for (const p of passed) reach.set(p * 2 + (step > 0 ? 1 : 0), at);
+    return at;
+  };
+  const ends = (i: number) => ({ l: toward(i - 1, -1, 0), r: toward(i, 1, n) });
+  const fits = (i: number) => {
+    // A run of empty blocks that reaches the end is checked like the end.
+    const { l, r } = ends(i);
+    const key = `${l}:${r}`;
+    const known = checks.get(key);
+    if (known !== undefined) return known;
+    const result = fitsBetween(l, r);
+    checks.set(key, result);
+    return result;
+  };
+  const fitsBetween = (l: number, r: number) => {
+    let lead = pieces[l] as string;
+    for (let k = l + 1; k < r; k++) lead += `${seams[k]}${pieces[k]}`;
+    lead += r < n ? seams[r] : "\n\n";
+    const before = shape(l);
+    const after = r < n ? shape(r) : ["paragraph_open"];
+    const got = blocksOf(`${lead}${r < n ? pieces[r] : "x"}`);
+    const want = [...before, ...after];
+    if (got.types.length !== want.length || got.types.some((t, k) => t !== want[k])) return false;
+    return got.starts[before.length] === lineStarts(lead).length - 1;
+  };
+  const todo: number[] = [];
+  for (let i = 1; i < n; i++) if (!own[i - 1] || !own[i] || !keptSeam[i]) todo.push(i);
+  if (followed && own[n - 1]) todo.push(n);
+  const widened = new Set<number>();
+  let stuck = false;
+  let openEnd = false;
+  for (let i = todo.pop(); i !== undefined; i = todo.pop()) {
+    if (fits(i)) continue;
+    // A blank line first; then two, which end a list whose last item is empty.
+    if (i < n && !widened.has(i)) {
+      widened.add(i);
+      const seam = apart(seams[i] as string);
+      seams[i] = seam;
+      changed();
+      if (fits(i)) continue;
+      seams[i] = `${seam}\n`;
+      changed();
+      if (fits(i)) continue;
+      seams[i] = seam;
+      changed();
+    }
+    // Serialise an untouched neighbour if that makes the two stand apart.
+    let fixed = false;
+    const { l, r } = ends(i);
+    for (const k of r < n ? [l, r] : [l]) {
+      if (!own[k]) continue;
+      const original = pieces[k] as string;
+      own[k] = false;
+      pieces[k] = blockMarkdown(doc.child(k));
+      shapes.delete(k);
+      changed();
+      if (fits(i)) {
+        fixed = true;
+        if (k === l && k > 0) todo.push(k);
+        if (k === r && r + 1 < n) todo.push(r + 1);
+        if (k === n - 1 && i !== n && followed) todo.push(n);
+        break;
+      }
+      own[k] = true;
+      pieces[k] = original;
+      shapes.delete(k);
+      changed();
+    }
+    if (!fixed) {
+      stuck = true;
+      if (ends(i).r === n) openEnd = true;
+    }
+  }
+
+  // The text after the last block stays as it was only beside the block it
+  // followed, untouched; otherwise what it holds (reference definitions) moves
+  // with the orphans and only its line endings stay.
+  let tail = blocks.length > 0 ? gap(blocks.length) : "";
+  const held = !(lastInPlace && own[n - 1]) && tail.trim() ? [tail.trim()] : [];
+  if (held.length > 0) tail = tail.match(/[\r\n]*$/)?.[0] ?? "";
+  const moved = [...orphans, ...held];
+  // The text before the first block likewise (a definition there could take a
+  // new first paragraph written as `(...)` in as its title).
+  let head = blocks.length > 0 ? gap(0) : "";
+  if (head.trim() && !(slot[0] === 0 && own[0])) head = `${head.trimEnd()}\n\n`;
+  // Moved definitions go at the end, unless the last block runs on to the end
+  // of the note (an unclosed HTML block) and would take them in: then the start.
+  const endOpen = moved.length > 0 && !fits(n);
+  // A block left running to the end (an unclosed `<!--`) behind empty blocks
+  // would take in the definitions after it: save the whole doc instead.
+  if (openEnd && tail.trim()) return wholeDoc(doc);
+  if (endOpen) head = `${head}${moved.join("\n\n")}\n\n`;
+
+  let out = head;
+  const next: Block[] = [];
+  for (let i = 0; i < n; i++) {
+    out += seams[i];
+    const piece = pieces[i] as string;
+    next.push({ node: doc.child(i), from: out.length, to: out.length + piece.length });
+    out += piece;
+  }
+  if (moved.length > 0 && !endOpen) out += `\n\n${moved.join("\n\n")}`;
+  out += tail;
+  // A link in an untouched block is written as it was, `[x][r]`, so it needs
+  // its definition. Moving definitions (or the blocks holding them) can put a
+  // later one of the same label first, and a block written anew or dropped
+  // takes those inside it (in a quote, a list item) with it. Then check the links still resolve as they
+  // did, and if not save the whole doc, which writes every link inline.
+  // Definitions at the end that stay after the last block keep their order.
+  // So do they when blocks were only added after the original last block.
+  const lastOld = slot.lastIndexOf(blocks.length - 1);
+  const appended =
+    lastOld >= 0 && own[lastOld] === true && slot.slice(lastOld + 1).every((j) => j === null);
+  const outOfPlace = orphans.length > 0 || (held.length > 0 && !lastInPlace && !appended);
+  // An untouched block moved (or copied) ahead of another reorders the
+  // definitions inside them.
+  let reordered = false;
+  for (let i = 0, last = -1; i < n; i++) {
+    if (!own[i]) continue;
+    if ((slot[i] as number) <= last) reordered = true;
+    last = slot[i] as number;
+  }
+  const ownSlots = new Set(slot.filter((j, i): j is number => j !== null && own[i] === true));
+  const dropped = blocks.some((b, j) => !ownSlots.has(j) && src.slice(b.from, b.to).includes("]:"));
+  if (outOfPlace || dropped || (reordered && map.refs !== "[]")) {
+    const env: Sink = { references: {} };
+    tokenizer.parse(out, env);
+    if (refsOf(env) !== map.refs) return wholeDoc(doc);
+  }
+  // A seam that could not be fixed, or a `%%` comment (which runs to the next
+  // line ending `%%`, across blocks), can join blocks the checks above only
+  // see in pairs: then the note is checked whole, and saved whole if its
+  // blocks are not the ones written.
+  const marker = /^[ \t>]*%%|%%[^\S\r\n]*$/m;
+  const comments =
+    reordered ||
+    pieces.some((piece, i) => !own[i] && marker.test(piece)) ||
+    moved.some((text) => marker.test(text));
+  // An untouched block that is sealed (a fence, a comment or HTML block,
+  // display math) cannot hold an opener left open; any other can, at the start
+  // of a line (a setext heading's text, a quote's lazy line). A `> %%` line
+  // inside a quote cannot open one at the top level.
+  const opener = pieces.some((piece, i) => {
+    if (!own[i] || shape(i)[0] === "paragraph_open") return COMMENT_OPENER.test(piece);
+    return !SEALED.has(shape(i)[0] as string) && /^[ \t]*%%(?!.*%%)/m.test(piece);
+  });
+  // Display math likewise runs from a `$$` line to the next line of only
+  // `$$`, wherever that is: an untouched block's text keeps such a line now.
+  // (after a quote or list marker too, which display math runs past).
+  const opensMath = (text: string) => MATH_OPENER.test(text);
+  const math =
+    (reordered ||
+      pieces.some((piece, i) => !own[i] && opensMath(piece)) ||
+      moved.some(opensMath)) &&
+    MATH_CLOSER.test(out);
+  if (stuck || (comments && opener) || math) {
+    // Each block must be there, of its type, starting on the line it was written at.
+    const got = blocksOf(out);
+    const lines = lineStarts(out);
+    let line = 0;
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      const types = shape(i);
+      const from = (next[i] as Block).from;
+      while (line + 1 < lines.length && (lines[line + 1] as number) <= from) line++;
+      if (types.some((t, j) => got.types[k + j] !== t)) return wholeDoc(doc);
+      if (types.length > 0 && got.starts[k] !== line) return wholeDoc(doc);
+      k += types.length;
+    }
+    if (k !== got.types.length) return wholeDoc(doc);
+  }
+  // A block written anew is checked on its own, without the note's
+  // definitions: with them, `[[w]]` then `[label]`, or a task's `[x]`, can load
+  // as a link. Where they change its links, they must be the editor's own (a
+  // table kept as written already holds the link). Text brackets are written
+  // escaped, so only a block with a bare `]` not opening an inline link's
+  // target can be affected.
+  if (map.refs !== "[]") {
+    const refs = Object.fromEntries(JSON.parse(map.refs) as Array<[string, unknown]>);
+    for (let i = 0; i < n; i++) {
+      const piece = pieces[i] as string;
+      if (own[i] || !/(?<!\\)\](?!\()/.test(piece)) continue;
+      const withRefs = linksOf(markdownToDoc(piece, { references: { ...refs } }));
+      if (withRefs === linksOf(markdownToDoc(piece))) continue;
+      if (withRefs !== linksOf(doc.child(i))) return wholeDoc(doc);
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    const found = shapes.get(i);
+    (next[i] as Block).type = own[i]
+      ? (blocks[slot[i] as number] as Block).type
+      : found?.length === 1
+        ? found[0]
+        : undefined;
+  }
   return {
     markdown: out,
-    map: {
-      src: out,
-      blocks: next,
-      byNode: new Map(next.map((b, k) => [b.node, k])),
-      fallback: false,
-    },
+    map: { src: out, blocks: next, byNode: indexByNode(next), refs: map.refs, fallback: false },
   };
 }
 
-/** Point a fresh map's blocks at the editor's own nodes, which are equal to its parse. */
-function remap(map: SourceMap, doc: Node): Pick<SourceMap, "blocks" | "byNode"> {
-  const blocks = map.blocks.map((b, i) => ({ ...b, node: doc.child(i) }));
-  return { blocks, byNode: new Map(blocks.map((b, i) => [b.node, i])) };
+/** A line starting `$$`, after any quote or list markers and any whitespace. */
+const MATH_OPENER = /^[^\S\r\n]*(?:>[^\S\r\n]*)*(?:(?:[-+*]|\d+[.)])[^\S\r\n]+)*\$\$/m;
+/** A line of only `$$`, as display math closes on (it trims the line). */
+const MATH_CLOSER = /^[^\S\r\n]*(?:>[^\S\r\n]*)*\$\$[^\S\r\n]*$/m;
+
+/** Top-level block types whose source cannot run on into what follows. */
+const SEALED = new Set(["fence", "code_block", "math_block", "raw_block", "html_block"]);
+
+/** The links (target and text) and inline atoms in `node`, in order. */
+function linksOf(node: Node): string {
+  const out: string[] = [];
+  let open: { href: unknown; text: string } | null = null;
+  const flush = () => {
+    if (open) out.push(`link ${String(open.href)} ${open.text.replace(/\s+/g, " ").trim()}`);
+    open = null;
+  };
+  node.descendants((child) => {
+    if (child.isText) {
+      const link = child.marks.find((m) => m.type.name === "link");
+      if (link && open && open.href === link.attrs.href) open.text += child.text ?? "";
+      else {
+        flush();
+        if (link) open = { href: link.attrs.href, text: child.text ?? "" };
+      }
+    } else {
+      flush();
+      if (child.isInline) out.push(child.type.name);
+    }
+  });
+  flush();
+  return out.join("|");
 }
