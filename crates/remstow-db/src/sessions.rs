@@ -38,11 +38,15 @@ pub async fn insert(pool: &DbPool, row: &SessionRow) -> Result<(), DbError> {
 /// A live session by its id (the hash of its bearer). No account_id gate here:
 /// the caller is validating a credential, so doesn't know the account_id yet.
 /// The session row is what tells them.
+///
+/// `expires_at` is RFC 3339 text (`...T..Z`) and `datetime('now')` is not
+/// (`... ..`), so the expiry is compared as a time via `julianday`, never as
+/// text. Unparseable expiry gives NULL, which reads as expired.
 pub async fn get_live(pool: &DbPool, session_id: &str) -> Result<Option<SessionRow>, DbError> {
     let row = sqlx::query_as::<_, SessionRow>(
         "SELECT * FROM sessions \
          WHERE session_id = ? \
-           AND (expires_at IS NULL OR expires_at > datetime('now'))",
+           AND (expires_at IS NULL OR julianday(expires_at) > julianday('now'))",
     )
     .bind(session_id)
     .fetch_optional(pool)
@@ -54,7 +58,7 @@ pub async fn list_for_account(pool: &DbPool, account_id: &str) -> Result<Vec<Ses
     let rows = sqlx::query_as::<_, SessionRow>(
         "SELECT * FROM sessions \
          WHERE account_id = ? \
-           AND (expires_at IS NULL OR expires_at > datetime('now')) \
+           AND (expires_at IS NULL OR julianday(expires_at) > julianday('now')) \
          ORDER BY created_at DESC",
     )
     .bind(account_id)
@@ -180,6 +184,39 @@ mod tests {
         row.expires_at = Some("2000-01-01T00:00:00Z".into()); // expired
         insert(&pool, &row).await.unwrap();
         assert!(get_live(&pool, "sess_exp").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn session_expired_earlier_today_is_not_live() {
+        use time::format_description::well_known::Rfc3339;
+        use time::{Duration, OffsetDateTime};
+
+        let pool = pool_with_accounts().await;
+        let now = OffsetDateTime::now_utc();
+        // Stay on today's UTC date: a date change hides the text-compare bug.
+        let back = if now.time().hour() == 0 && now.time().minute() == 0 {
+            Duration::seconds(1)
+        } else {
+            Duration::minutes(1)
+        };
+
+        let mut expired = session_sample("sess_today", "ACRN-SESS-A");
+        expired.expires_at = Some((now - back).format(&Rfc3339).unwrap());
+        insert(&pool, &expired).await.unwrap();
+
+        let mut live = session_sample("sess_soon", "ACRN-SESS-A");
+        live.expires_at = Some((now + Duration::minutes(1)).format(&Rfc3339).unwrap());
+        insert(&pool, &live).await.unwrap();
+
+        assert!(get_live(&pool, "sess_today").await.unwrap().is_none());
+        assert!(get_live(&pool, "sess_soon").await.unwrap().is_some());
+        let ids: Vec<String> = list_for_account(&pool, "ACRN-SESS-A")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.session_id)
+            .collect();
+        assert_eq!(ids, vec!["sess_soon".to_string()]);
     }
 
     #[tokio::test]
