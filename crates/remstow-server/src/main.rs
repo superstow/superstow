@@ -37,6 +37,13 @@ async fn sweep_task(engine: remstow_engine::Engine, retention_days: u64) {
             Ok(_) => {}
             Err(err) => eprintln!("history prune failed: {err}"),
         }
+        match engine.sweep_auth_records().await {
+            Ok((failures, sessions)) if failures + sessions > 0 => println!(
+                "auth sweep: {failures} old failed logins, {sessions} expired sessions dropped"
+            ),
+            Ok(_) => {}
+            Err(err) => eprintln!("auth sweep failed: {err}"),
+        }
         match engine.sweep_trash(&cutoff).await {
             Ok(result) => {
                 println!(

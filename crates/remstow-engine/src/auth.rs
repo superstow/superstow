@@ -52,6 +52,24 @@ const MAX_ARGON2_P: u32 = 16;
 const MIN_SALT_B64_LEN: usize = 22;
 const MAX_SALT_B64_LEN: usize = 24;
 
+/// An account number as `new_account_id` makes it: `ACRN-` and four groups
+/// of four upper-case Crockford characters, 24 in all. Checked before any
+/// database work, so a malformed id is never looked up or stored.
+fn is_account_id(id: &str) -> bool {
+    const CROCKFORD: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    if id.len() != 24 {
+        return false;
+    }
+    let Some(rest) = id.strip_prefix("ACRN-") else {
+        return false;
+    };
+    let groups: Vec<&str> = rest.split('-').collect();
+    groups.len() == 4
+        && groups
+            .iter()
+            .all(|g| g.len() == 4 && g.bytes().all(|b| CROCKFORD.contains(&b)))
+}
+
 /// Validate signup input: passphrase-hash shape + KDF parameter bounds.
 fn validate_signup(input: &SignupInput) -> EngineResult<()> {
     validate_client_hash(&input.passphrase_hash)?;
@@ -155,6 +173,9 @@ impl Engine {
     /// account numbers exist. A corrupt stored value surfaces as a `Json` error
     /// (redacted to 500) — the storage format stays the engine's concern.
     pub async fn login_params(&self, account_id: &str) -> EngineResult<KdfParams> {
+        if !is_account_id(account_id) {
+            return Err(EngineError::not_found("no such account"));
+        }
         let account = accounts::get_by_id(&self.db, account_id).await?;
         match account {
             Some(row) if row.status != AccountStatus::Closed => {
@@ -183,10 +204,12 @@ impl Engine {
             remember,
         } = input;
 
-        // Validate the inbound hash shape BEFORE the DB lookup so a malformed
-        // hash takes the same path as a wrong account: uniform failure.
+        // Validate the inbound hash and account-number shapes BEFORE any DB
+        // work so a malformed request takes the same answer as a wrong account
+        // and writes nothing.
         if passphrase_hash.len() != PASSPHRASE_HASH_LENGTH
             || !passphrase_hash.chars().all(|c| c.is_ascii_hexdigit())
+            || !is_account_id(&account_id)
         {
             return Err(EngineError::not_authenticated(LOGIN_FAILED_MESSAGE));
         }
@@ -286,6 +309,18 @@ impl Engine {
         .ok_or_else(|| EngineError::rate_limited("too many failed logins"))
     }
 
+    /// Maintenance: drop failure rows that have left the lockout window (the
+    /// lockout never reads them again) and sessions past their expiry.
+    /// Returns `(failures, sessions)` removed.
+    pub async fn sweep_auth_records(&self) -> EngineResult<(u64, u64)> {
+        let cutoff = (OffsetDateTime::now_utc() - self.auth.login_failure_window)
+            .format(&Rfc3339)
+            .expect("Rfc3339 formatting infallible");
+        let failures = auth_failures::prune_older_than(&self.db, &cutoff).await?;
+        let sessions = sessions::delete_expired(&self.db).await?;
+        Ok((failures, sessions))
+    }
+
     /* ───────────────────────────── reads ───────────────────────────── */
 
     /// The account row, or `None` if no such account.
@@ -348,6 +383,8 @@ mod tests {
 
     const HASH_A: &str = "1111111111111111111111111111111111111111111111111111111111111111";
     const HASH_B: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+    /// Account-number shaped, but no such account.
+    const UNKNOWN_ID: &str = "ACRN-0000-0000-0000-0000";
 
     #[tokio::test]
     async fn signup_then_login_succeeds() {
@@ -449,7 +486,7 @@ mod tests {
 
         // Unknown account entirely.
         let err = e
-            .login(login_input("ACRN-NONE-NONE-NONE-NONE", HASH_A, true), None)
+            .login(login_input(UNKNOWN_ID, HASH_A, true), None)
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::NotAuthenticated(_)));
@@ -463,7 +500,7 @@ mod tests {
             1
         );
         assert_eq!(
-            auth_failures::count_recent_for_account(&e.db, "ACRN-NONE-NONE-NONE-NONE", since)
+            auth_failures::count_recent_for_account(&e.db, UNKNOWN_ID, since)
                 .await
                 .unwrap(),
             1
@@ -530,6 +567,65 @@ mod tests {
         e.login(login_input(&acct.account_id, HASH_A, true), None)
             .await
             .expect("lock has expired");
+    }
+
+    #[tokio::test]
+    async fn malformed_account_id_writes_nothing() {
+        let e = engine().await;
+        for bad in ["ACRN-X", "ACRN-0000-0000-0000-000I", &"A".repeat(100_000)] {
+            let err = e
+                .login(login_input(bad, HASH_A, true), None)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, EngineError::NotAuthenticated(_)), "{err:?}");
+            let err = e.login_params(bad).await.unwrap_err();
+            assert!(matches!(err, EngineError::NotFound(_)), "{err:?}");
+        }
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_failures")
+            .fetch_one(&e.db)
+            .await
+            .unwrap();
+        assert_eq!(stored, 0);
+    }
+
+    #[tokio::test]
+    async fn sweep_drops_old_failures_and_expired_sessions() {
+        let e = engine().await;
+        let (acct, live, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let now = OffsetDateTime::now_utc();
+        let old = (now - e.auth.login_failure_window - time::Duration::minutes(1))
+            .format(&Rfc3339)
+            .unwrap();
+        let recent = now.format(&Rfc3339).unwrap();
+        auth_failures::insert(&e.db, Some(&acct.account_id), None, None, &old)
+            .await
+            .unwrap();
+        auth_failures::insert(&e.db, Some(&acct.account_id), None, None, &recent)
+            .await
+            .unwrap();
+        sessions::insert(
+            &e.db,
+            &SessionRow {
+                session_id: "sess_expired".into(),
+                expires_at: Some(old.clone()),
+                ..live.clone()
+            },
+        )
+        .await
+        .unwrap();
+
+        e.sweep_auth_records().await.unwrap();
+
+        let failures: Vec<String> = sqlx::query_scalar("SELECT failed_at FROM auth_failures")
+            .fetch_all(&e.db)
+            .await
+            .unwrap();
+        assert_eq!(failures, vec![recent]);
+        let ids: Vec<String> = sqlx::query_scalar("SELECT session_id FROM sessions")
+            .fetch_all(&e.db)
+            .await
+            .unwrap();
+        assert_eq!(ids, vec![live.session_id]);
     }
 
     #[tokio::test]

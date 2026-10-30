@@ -30,6 +30,9 @@ pub use state::AppState;
 /// The largest batch body accepted: the engine's own per-record caps bound
 /// what is inside it.
 const BATCH_BODY_LIMIT: usize = 32 * 1024 * 1024;
+/// A login body is an account number, a 64 character hash and a flag; a few
+/// KB is plenty, and a bigger body is refused before it is read.
+const LOGIN_BODY_LIMIT: usize = 4 * 1024;
 
 /// Build the API router. The integration tests use this directly via
 /// `tower::ServiceExt::oneshot`, and production uses the same one: this server
@@ -121,7 +124,10 @@ pub fn build_router(state: AppState) -> Router {
     let public = Router::new()
         .route("/api/v1/auth/signup", post(routes::auth::signup))
         .route("/api/v1/auth/login-params", get(routes::auth::login_params))
-        .route("/api/v1/auth/login", post(routes::auth::login))
+        .route(
+            "/api/v1/auth/login",
+            post(routes::auth::login).layer(DefaultBodyLimit::max(LOGIN_BODY_LIMIT)),
+        )
         .route("/api/v1/health", get(routes::health::get))
         .route(
             "/api/v1/billing/polar-webhook",

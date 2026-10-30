@@ -95,6 +95,18 @@ pub async fn delete_all_except(
     Ok(result.rows_affected())
 }
 
+/// Delete every session past its expiry, across all accounts. Returns how
+/// many went. Compares as times, like `get_live`.
+pub async fn delete_expired(pool: &DbPool) -> Result<u64, DbError> {
+    let result = sqlx::query(
+        "DELETE FROM sessions \
+         WHERE expires_at IS NOT NULL AND julianday(expires_at) <= julianday('now')",
+    )
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 pub async fn touch_last_seen(
     pool: &DbPool,
     session_id: &str,

@@ -266,6 +266,32 @@ async fn login_params_404_for_unknown_account() {
 /* ─────────────────────── login ─────────────────────── */
 
 #[tokio::test]
+async fn oversized_account_id_is_refused_and_not_stored() {
+    let db = test_pool().await;
+    let app = build_router(AppState::for_tests(db.clone()));
+    let body = Body::from(
+        json!({"account_id": "A".repeat(100_000), "passphrase_hash": FAKE_HASH}).to_string(),
+    );
+    let response = app
+        .oneshot(req_with_addr(Method::POST, "/api/v1/auth/login", body))
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            response.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::PAYLOAD_TOO_LARGE
+        ),
+        "got {}",
+        response.status()
+    );
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_failures")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+}
+
+#[tokio::test]
 async fn login_with_correct_hash_mints_new_session() {
     let app = build_app().await;
     let (account_id, signup_token) = signup_and_get_token(&app).await;
