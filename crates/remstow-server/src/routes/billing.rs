@@ -198,7 +198,7 @@ pub async fn delete_account(
     }
     state
         .engine
-        .delete_account(&ctx.account_id, &req.passphrase_hash)
+        .delete_account(&ctx.account_id, &ctx.session_id, &req.passphrase_hash)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

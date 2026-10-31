@@ -291,6 +291,33 @@ async fn oversized_account_id_is_refused_and_not_stored() {
     assert_eq!(stored, 0);
 }
 
+/// The login route's own body limit, apart from the account-number check: a
+/// well-formed login padded with an unknown field is refused for its size
+/// alone, before it is parsed.
+#[tokio::test]
+async fn a_well_formed_login_over_the_body_limit_is_refused() {
+    let db = test_pool().await;
+    let app = build_router(AppState::for_tests(db.clone()));
+    let body = Body::from(
+        json!({
+            "account_id": "ACRN-0000-0000-0000-0000",
+            "passphrase_hash": FAKE_HASH,
+            "padding": "x".repeat(5 * 1024),
+        })
+        .to_string(),
+    );
+    let response = app
+        .oneshot(req_with_addr(Method::POST, "/api/v1/auth/login", body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_failures")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+}
+
 #[tokio::test]
 async fn login_with_correct_hash_mints_new_session() {
     let app = build_app().await;
@@ -413,6 +440,51 @@ async fn five_failed_logins_trigger_rate_limit() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(read_json(r.into_body()).await["code"], "rate_limited");
+}
+
+/// Unlocking a signed-in device logs in again with the session cookie. While
+/// outsiders keep the account locked, that login still goes through: the
+/// route hands the cookie's session to the engine, which gives it its own
+/// guess budget.
+#[tokio::test]
+async fn a_signed_in_device_unlocks_while_the_account_is_locked() {
+    let app = build_app().await;
+    let (account_id, token) = signup_and_get_token(&app).await;
+    let login = |hash: &str| {
+        Body::from(json!({"account_id": account_id, "passphrase_hash": hash}).to_string())
+    };
+    for _ in 0..6 {
+        app.clone()
+            .oneshot(req_with_addr(
+                Method::POST,
+                "/api/v1/auth/login",
+                login(FAKE_HASH_ALT),
+            ))
+            .await
+            .unwrap();
+    }
+    let r = app
+        .clone()
+        .oneshot(req_with_addr(
+            Method::POST,
+            "/api/v1/auth/login",
+            login(FAKE_HASH),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        r.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "the account is locked"
+    );
+
+    let mut unlock = req_with_addr(Method::POST, "/api/v1/auth/login", login(FAKE_HASH));
+    unlock.headers_mut().insert(
+        header::COOKIE,
+        format!("remstow_session={token}").parse().unwrap(),
+    );
+    let r = app.clone().oneshot(unlock).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
 }
 
 /// Behind the proxy every connection is from loopback, so the per-IP limits

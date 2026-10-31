@@ -262,6 +262,10 @@ mod migration_immutability {
                 "032_hash_session_ids.sql",
                 "e5dec7e0be672f6da8201bd9199ec9a591f8a43e4b4c884ad0fd5091bea0af81",
             ),
+            (
+                "033_auth_failure_sessions.sql",
+                "0815580afe6b610fe64d32b9254dc220337472dbcc97653ac86ed1e8d20e3420",
+            ),
         ])
     }
 

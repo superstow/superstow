@@ -191,12 +191,16 @@ impl Engine {
     /// (`auth_failures` insert + count) runs for a wrong passphrase and an
     /// unknown account alike, so response timing and side-effects don't reveal
     /// whether the account exists. `remember` selects the session lifetime.
-    /// Like signup, the bearer token is returned alongside the row that stores
-    /// only its hash.
+    /// `current_bearer` is the session the request already carries, if any:
+    /// when it is live and belongs to the submitted account (an unlock on a
+    /// signed-in device), the guess spends that session's budget instead of
+    /// the account's. Like signup, the bearer token is returned alongside the
+    /// row that stores only its hash.
     pub async fn login(
         &self,
         input: LoginInput,
         user_agent: Option<String>,
+        current_bearer: Option<&str>,
     ) -> EngineResult<(AccountRow, SessionRow, String)> {
         let LoginInput {
             account_id,
@@ -222,7 +226,19 @@ impl Engine {
         // Spend one guess from the account's budget BEFORE comparing, so a
         // locked account gives the same answer to a right and a wrong guess.
         // Keyed on the submitted id, real or not: same path either way.
-        let attempt = self.reserve_auth_attempt(&account_id, now_dt).await?;
+        // A live session for that same account proves possession, so its
+        // guesses spend its own budget and outsiders cannot exhaust it.
+        let session = match current_bearer {
+            Some(bearer) => sessions::get_live(&self.db, &session_id_for(bearer)).await?,
+            None => None,
+        };
+        let session_id = session
+            .as_ref()
+            .filter(|s| s.account_id == account_id)
+            .map(|s| s.session_id.as_str());
+        let attempt = self
+            .reserve_auth_attempt(&account_id, session_id, now_dt)
+            .await?;
 
         // Look up the account, then compare in constant time regardless of
         // whether it exists (against DUMMY_HASH when it doesn't).
@@ -281,15 +297,18 @@ impl Engine {
         Ok((refreshed_account, session_row, bearer))
     }
 
-    /// Reserve one passphrase guess against `account_id` before the hash is
-    /// compared, and return the reserved row's id. The row stands as a failure
-    /// unless the caller deletes it after a right guess. `RateLimited` when the
-    /// account is already at its limit: then nothing is compared or written.
+    /// Reserve one passphrase guess against `account_id` (or, with
+    /// `session_id`, against that signed-in session's own budget on the
+    /// account) before the hash is compared, and return the reserved row's id.
+    /// The row stands as a failure unless the caller deletes it after a right
+    /// guess. `RateLimited` when the budget is already spent: then nothing is
+    /// compared or written.
     /// Shared by login, change-passphrase and delete-account, so a guess costs
     /// the same budget through any of them.
     pub(crate) async fn reserve_auth_attempt(
         &self,
         account_id: &str,
+        session_id: Option<&str>,
         now_dt: OffsetDateTime,
     ) -> EngineResult<i64> {
         let now_string = now_dt
@@ -301,6 +320,7 @@ impl Engine {
         auth_failures::reserve_attempt(
             &self.db,
             account_id,
+            session_id,
             &now_string,
             &window_start,
             i64::from(self.auth.login_failure_threshold),
@@ -393,7 +413,7 @@ mod tests {
         assert!(acct.account_id.starts_with("ACRN-"));
         assert!(bearer.starts_with("sess_"));
         let (refreshed, login_sess, _) = e
-            .login(login_input(&acct.account_id, HASH_A, true), None)
+            .login(login_input(&acct.account_id, HASH_A, true), None, None)
             .await
             .unwrap();
         assert_eq!(refreshed.account_id, acct.account_id);
@@ -431,12 +451,12 @@ mod tests {
         assert_ne!(stored, HASH_A, "the client hash is never stored verbatim");
 
         let err = e
-            .login(login_input(&acct.account_id, &stored, true), None)
+            .login(login_input(&acct.account_id, &stored, true), None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::NotAuthenticated(_)));
         assert!(e
-            .login(login_input(&acct.account_id, HASH_A, true), None)
+            .login(login_input(&acct.account_id, HASH_A, true), None, None)
             .await
             .is_ok());
     }
@@ -457,11 +477,11 @@ mod tests {
         let e = engine().await;
         let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
         let (_, long, _) = e
-            .login(login_input(&acct.account_id, HASH_A, true), None)
+            .login(login_input(&acct.account_id, HASH_A, true), None, None)
             .await
             .unwrap();
         let (_, short, _) = e
-            .login(login_input(&acct.account_id, HASH_A, false), None)
+            .login(login_input(&acct.account_id, HASH_A, false), None, None)
             .await
             .unwrap();
         assert!(short.expires_at < long.expires_at, "short < long expiry");
@@ -479,14 +499,14 @@ mod tests {
 
         // Known account, wrong hash.
         let err = e
-            .login(login_input(&acct.account_id, HASH_B, true), None)
+            .login(login_input(&acct.account_id, HASH_B, true), None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::NotAuthenticated(_)));
 
         // Unknown account entirely.
         let err = e
-            .login(login_input(UNKNOWN_ID, HASH_A, true), None)
+            .login(login_input(UNKNOWN_ID, HASH_A, true), None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::NotAuthenticated(_)));
@@ -514,13 +534,13 @@ mod tests {
         // Threshold is 5 (default policy); `recent > threshold` blocks the 6th.
         for _ in 0..5 {
             let err = e
-                .login(login_input(&acct.account_id, HASH_B, true), None)
+                .login(login_input(&acct.account_id, HASH_B, true), None, None)
                 .await
                 .unwrap_err();
             assert!(matches!(err, EngineError::NotAuthenticated(_)));
         }
         let err = e
-            .login(login_input(&acct.account_id, HASH_B, true), None)
+            .login(login_input(&acct.account_id, HASH_B, true), None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::RateLimited(_)));
@@ -539,16 +559,107 @@ mod tests {
         let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
         for _ in 0..6 {
             let _ = e
-                .login(login_input(&acct.account_id, HASH_B, true), None)
+                .login(login_input(&acct.account_id, HASH_B, true), None, None)
                 .await;
         }
         let before = session_count(&e).await;
         let err = e
-            .login(login_input(&acct.account_id, HASH_A, true), None)
+            .login(login_input(&acct.account_id, HASH_A, true), None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::RateLimited(_)), "got {err:?}");
         assert_eq!(session_count(&e).await, before, "no session minted");
+    }
+
+    /// Lock the account the way an outsider can: wrong guesses with no session.
+    async fn lock_out(e: &Engine, account_id: &str) {
+        for _ in 0..6 {
+            let _ = e
+                .login(login_input(account_id, HASH_B, true), None, None)
+                .await;
+        }
+        let err = e
+            .login(login_input(account_id, HASH_A, true), None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::RateLimited(_)), "got {err:?}");
+    }
+
+    /// Unlocking a signed-in device logs in again. Someone who only knows the
+    /// account number must not be able to stop that by keeping the account
+    /// locked: the live session proves possession and has its own budget.
+    #[tokio::test]
+    async fn a_signed_in_owner_can_log_in_while_outsiders_keep_the_account_locked() {
+        let e = engine().await;
+        let (acct, _, bearer) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        lock_out(&e, &acct.account_id).await;
+        e.login(
+            login_input(&acct.account_id, HASH_A, true),
+            None,
+            Some(&bearer),
+        )
+        .await
+        .expect("the owner's signed-in device unlocks");
+    }
+
+    /// The session's own budget still limits guesses made through it, and
+    /// spending it does not lock the account for anyone else.
+    #[tokio::test]
+    async fn guesses_from_a_session_are_limited_by_that_session() {
+        let e = engine().await;
+        let (acct, _, bearer) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        lock_out(&e, &acct.account_id).await;
+        for _ in 0..5 {
+            let err = e
+                .login(
+                    login_input(&acct.account_id, HASH_B, true),
+                    None,
+                    Some(&bearer),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, EngineError::NotAuthenticated(_)),
+                "got {err:?}"
+            );
+        }
+        let err = e
+            .login(
+                login_input(&acct.account_id, HASH_A, true),
+                None,
+                Some(&bearer),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::RateLimited(_)), "got {err:?}");
+    }
+
+    /// A session for some other account (say, one the attacker signed up
+    /// for) buys no budget on the target account.
+    #[tokio::test]
+    async fn a_session_for_another_account_does_not_bypass_the_lock() {
+        let e = engine().await;
+        let (target, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let (_, _, other_bearer) = e.signup(signup_input(HASH_B), None).await.unwrap();
+        lock_out(&e, &target.account_id).await;
+        let err = e
+            .login(
+                login_input(&target.account_id, HASH_A, true),
+                None,
+                Some(&other_bearer),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::RateLimited(_)), "got {err:?}");
+        let err = e
+            .login(
+                login_input(&target.account_id, HASH_A, true),
+                None,
+                Some("sess_not_a_session"),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::RateLimited(_)), "got {err:?}");
     }
 
     #[tokio::test]
@@ -564,7 +675,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        e.login(login_input(&acct.account_id, HASH_A, true), None)
+        e.login(login_input(&acct.account_id, HASH_A, true), None, None)
             .await
             .expect("lock has expired");
     }
@@ -574,7 +685,7 @@ mod tests {
         let e = engine().await;
         for bad in ["ACRN-X", "ACRN-0000-0000-0000-000I", &"A".repeat(100_000)] {
             let err = e
-                .login(login_input(bad, HASH_A, true), None)
+                .login(login_input(bad, HASH_A, true), None, None)
                 .await
                 .unwrap_err();
             assert!(matches!(err, EngineError::NotAuthenticated(_)), "{err:?}");
@@ -637,7 +748,7 @@ mod tests {
             "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
         ] {
             let err = e
-                .login(login_input("ACRN-X", bad, true), None)
+                .login(login_input("ACRN-X", bad, true), None, None)
                 .await
                 .unwrap_err();
             assert!(matches!(err, EngineError::NotAuthenticated(_)));

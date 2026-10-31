@@ -308,16 +308,17 @@ impl Engine {
 
     /// Close and erase the account: every note, key, session, bridge and
     /// payment record it owns, at once. Proves the passphrase first, and a
-    /// wrong one counts against the account's failure budget like a login.
+    /// wrong one counts against the calling session's failure budget.
     pub async fn delete_account(
         &self,
         account_id: &str,
+        session_id: &str,
         passphrase_hash: &str,
     ) -> EngineResult<()> {
         crate::auth::validate_client_hash(passphrase_hash)?;
         // Spend the guess before comparing. A right guess needs no give-back:
         // erasing the account removes its failure rows too.
-        self.reserve_auth_attempt(account_id, OffsetDateTime::now_utc())
+        self.reserve_auth_attempt(account_id, Some(session_id), OffsetDateTime::now_utc())
             .await?;
         let mut tx = self.begin().await?;
         let account = accounts::get_by_id(&mut *tx, account_id)
@@ -341,6 +342,49 @@ impl Engine {
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    /// Outsiders keeping the account locked must not stop the signed-in owner
+    /// deleting it: the session's guesses have their own budget.
+    #[tokio::test]
+    async fn a_signed_in_owner_can_delete_the_account_while_it_is_locked() {
+        let engine = Engine::without_sink(remstow_db::pool::test_pool().await);
+        let hash = "1".repeat(64);
+        let (account, session, _) = engine
+            .signup(
+                crate::input::SignupInput {
+                    passphrase_hash: hash.clone(),
+                    kdf_params: crate::input::KdfParams {
+                        algorithm: "argon2id".into(),
+                        v: 19,
+                        t: 2,
+                        m: 19_456,
+                        p: 1,
+                        salt: "AAAAAAAAAAAAAAAAAAAAAA==".into(),
+                    },
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let wrong = crate::input::LoginInput {
+            account_id: account.account_id.clone(),
+            passphrase_hash: "9".repeat(64),
+            remember: true,
+        };
+        for _ in 0..6 {
+            let _ = engine.login(wrong.clone(), None, None).await;
+        }
+
+        engine
+            .delete_account(&account.account_id, &session.session_id, &hash)
+            .await
+            .expect("the owner's session deletes the account");
+        assert!(engine
+            .get_account(&account.account_id)
+            .await
+            .unwrap()
+            .is_none());
+    }
 
     #[test]
     fn months_add_by_the_calendar_and_clamp_the_day() {

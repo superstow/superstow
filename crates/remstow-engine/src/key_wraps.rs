@@ -111,8 +111,11 @@ impl Engine {
         let now_dt = OffsetDateTime::now_utc();
         let now = now_iso();
 
-        // Spend the guess before the write lock is taken and before comparing.
-        let attempt = self.reserve_auth_attempt(account_id, now_dt).await?;
+        // Spend the guess before the write lock is taken and before comparing,
+        // from this session's budget so outsiders cannot exhaust it.
+        let attempt = self
+            .reserve_auth_attempt(account_id, Some(keep_session_id), now_dt)
+            .await?;
 
         let mut tx = self.begin().await?;
         let account = accounts::get_by_id(&mut *tx, account_id)
@@ -281,6 +284,7 @@ mod tests {
                     remember: true,
                 },
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -311,8 +315,8 @@ mod tests {
             passphrase_hash: hash.into(),
             remember: true,
         };
-        assert!(engine.login(login(&current), None).await.is_err());
-        assert!(engine.login(login(NEW_HASH), None).await.is_ok());
+        assert!(engine.login(login(&current), None, None).await.is_err());
+        assert!(engine.login(login(NEW_HASH), None, None).await.is_ok());
     }
 
     #[tokio::test]
@@ -347,6 +351,32 @@ mod tests {
             .unwrap(),
             1
         );
+    }
+
+    /// Outsiders keeping the account locked must not stop the signed-in owner
+    /// changing the passphrase: the session's guesses have their own budget.
+    #[tokio::test]
+    async fn a_signed_in_owner_can_change_the_passphrase_while_the_account_is_locked() {
+        let engine = Engine::without_sink(test_pool().await);
+        let (account, first, _) = engine.signup(signup_input(), None).await.unwrap();
+        let account = account.account_id;
+        engine
+            .create_first_passphrase_wrap(&account, wrap_input(WRAP_A))
+            .await
+            .unwrap();
+        let wrong = crate::input::LoginInput {
+            account_id: account.clone(),
+            passphrase_hash: "9".repeat(64),
+            remember: true,
+        };
+        for _ in 0..6 {
+            let _ = engine.login(wrong.clone(), None, None).await;
+        }
+
+        engine
+            .change_passphrase(&account, &first.session_id, change_input(&"1".repeat(64)))
+            .await
+            .expect("the owner's session changes the passphrase");
     }
 
     /* ── parity with the web client ── */

@@ -61,13 +61,20 @@ pub const DEFAULT_SESSION_DURATION_DAYS: i64 = 90;
 ///
 /// Lockout policy: a short lock that lifts on its own. Each passphrase guess
 /// (login, change passphrase, delete account) reserves a failure row before the
-/// hash is compared; once an account has `login_failure_threshold` failures in
+/// hash is compared; once a budget has `login_failure_threshold` failures in
 /// the last `login_failure_window`, further guesses are refused unchecked, from
 /// any address, so a right guess gets the same answer as a wrong one. Refused
 /// guesses are not recorded, so the lock lifts as the failures age out of the
-/// window. The cost: someone who knows an account number can keep it locked by
-/// sending that many wrong guesses each window. The owner then waits out the
-/// window; sessions that are already signed in keep working throughout.
+/// window.
+///
+/// There are two kinds of budget. A guess that comes with a live session for
+/// the same account (unlocking a signed-in device, changing the passphrase,
+/// deleting the account) spends that session's own budget; any other guess
+/// spends the account's. So someone who knows an account number can keep the
+/// account's budget spent, and with it block a fresh sign-in on a new device,
+/// but cannot stop a device that is already signed in from unlocking or from
+/// managing the account. A stolen session gets one budget of guesses per
+/// window and cannot mint more sessions without the passphrase.
 #[derive(Debug, Clone)]
 pub struct AuthPolicy {
     /// Failed passphrase guesses for an account within `login_failure_window`

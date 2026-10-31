@@ -28,7 +28,13 @@ pub struct AuthContext {
 /// Extract the bearer token from headers. Prefers `Authorization: Bearer`;
 /// falls back to the `remstow_session` cookie if no header is present.
 fn extract_bearer(req: &Request) -> Option<String> {
-    if let Some(auth) = req.headers().get(http::header::AUTHORIZATION) {
+    bearer_from_headers(req.headers())
+}
+
+/// [`extract_bearer`] for a handler that sees the headers but runs outside
+/// the auth middleware (login, which may come from a signed-in device).
+pub(crate) fn bearer_from_headers(headers: &http::HeaderMap) -> Option<String> {
+    if let Some(auth) = headers.get(http::header::AUTHORIZATION) {
         if let Ok(s) = auth.to_str() {
             if let Some(rest) = s.strip_prefix("Bearer ") {
                 let trimmed = rest.trim();
@@ -38,7 +44,7 @@ fn extract_bearer(req: &Request) -> Option<String> {
             }
         }
     }
-    let cookie_header = req.headers().get(http::header::COOKIE)?.to_str().ok()?;
+    let cookie_header = headers.get(http::header::COOKIE)?.to_str().ok()?;
     cookie_value(cookie_header, COOKIE_NAME)
 }
 

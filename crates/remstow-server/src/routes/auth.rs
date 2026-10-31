@@ -127,8 +127,13 @@ pub async fn login(
         return Err(ApiError::rate_limited("too many login attempts"));
     }
 
-    let (account_row, session_row, bearer_token) =
-        state.engine.login(input, user_agent(&headers)).await?;
+    // A signed-in device unlocking sends its session too; the engine gives
+    // that session its own guess budget.
+    let current = crate::auth::bearer_from_headers(&headers);
+    let (account_row, session_row, bearer_token) = state
+        .engine
+        .login(input, user_agent(&headers), current.as_deref())
+        .await?;
     Ok((
         [(http::header::SET_COOKIE, session_cookie(&bearer_token))],
         Json(AuthLoginResponse {

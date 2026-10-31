@@ -7,6 +7,11 @@ use time::{format_description::well_known::Rfc3339, Duration as TimeDuration, Of
 
 const DEFAULT_TRASH_RETENTION_DAYS: u64 = 30;
 const DEFAULT_SWEEP_INTERVAL_HOURS: u64 = 24;
+/// How often failed-login rows past the lockout window, and expired sessions,
+/// are dropped. Short next to the one-hour window, so the failure table only
+/// ever holds about one window's worth of rows, however many distinct account
+/// numbers a flood sends.
+const DEFAULT_AUTH_SWEEP_INTERVAL_MINUTES: u64 = 10;
 /// How long the free plan keeps earlier versions of a note.
 const FREE_HISTORY_DAYS: i64 = 30;
 
@@ -37,13 +42,6 @@ async fn sweep_task(engine: remstow_engine::Engine, retention_days: u64) {
             Ok(_) => {}
             Err(err) => eprintln!("history prune failed: {err}"),
         }
-        match engine.sweep_auth_records().await {
-            Ok((failures, sessions)) if failures + sessions > 0 => println!(
-                "auth sweep: {failures} old failed logins, {sessions} expired sessions dropped"
-            ),
-            Ok(_) => {}
-            Err(err) => eprintln!("auth sweep failed: {err}"),
-        }
         match engine.sweep_trash(&cutoff).await {
             Ok(result) => {
                 println!(
@@ -56,6 +54,29 @@ async fn sweep_task(engine: remstow_engine::Engine, retention_days: u64) {
             }
         }
         interval.tick().await;
+    }
+}
+
+fn auth_sweep_interval() -> Duration {
+    let minutes = parse_env_u64(
+        "AUTH_SWEEP_INTERVAL_MINUTES",
+        DEFAULT_AUTH_SWEEP_INTERVAL_MINUTES,
+    );
+    Duration::from_secs(minutes * 60)
+}
+
+async fn auth_sweep_task(engine: remstow_engine::Engine) {
+    let mut interval = tokio::time::interval(auth_sweep_interval());
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        match engine.sweep_auth_records().await {
+            Ok((failures, sessions)) if failures + sessions > 0 => println!(
+                "auth sweep: {failures} old failed logins, {sessions} expired sessions dropped"
+            ),
+            Ok(_) => {}
+            Err(err) => eprintln!("auth sweep failed: {err}"),
+        }
     }
 }
 
@@ -85,6 +106,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(err) => eprintln!("initial trash sweep failed: {err}"),
     }
     tokio::task::spawn(sweep_task(state.engine.clone(), retention_days));
+    tokio::task::spawn(auth_sweep_task(state.engine.clone()));
 
     // API only: the web app is served separately, never from this binary.
     let app = build_router(state);
@@ -97,4 +119,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rows only matter inside the lockout window; sweeping much less often
+    /// than that lets a flood of distinct account numbers pile up between
+    /// sweeps.
+    #[test]
+    fn auth_records_are_swept_well_within_the_lockout_window() {
+        let window = remstow_engine::AuthPolicy::default().login_failure_window;
+        assert!(auth_sweep_interval() * 4 <= window);
+    }
 }

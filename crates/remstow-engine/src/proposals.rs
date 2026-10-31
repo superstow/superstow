@@ -33,10 +33,10 @@ use crate::{now_iso, Engine};
 /// a tighter, semantic bound (clean 400 + reason) rather than a raw 413.
 const MAX_SNAPSHOT_CIPHERTEXT_BYTES: usize = 1536 * 1024;
 
-/// The proposal row as it stands after a status transition, built in-memory from
-/// `proposals::update_status` from the status the caller read, inside its
-/// transaction. No row changed means another write resolved the proposal
-/// first: a conflict, and the caller's transaction is dropped unwritten.
+/// Move a proposal to `to` with `proposals::update_status`, guarded on `from`,
+/// the status the caller read inside its transaction. No row changed means
+/// another write resolved the proposal first: a conflict, and the caller's
+/// transaction is dropped unwritten.
 async fn set_status_from(
     tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
     proposal_id: &str,
@@ -65,6 +65,7 @@ async fn set_status_from(
     Ok(())
 }
 
+/// The proposal row as it stands after a status transition, built in-memory from
 /// `base` with exactly the columns `proposals::update_status` writes. Matches a
 /// post-write re-read (nothing else on the row changes during a resolve).
 fn resolved_row(
@@ -662,7 +663,11 @@ mod tests {
     const LATE: &str = "2026-07-21T12:00:00Z";
 
     async fn queue_fixture() -> Engine {
-        let engine = Engine::without_sink(test_pool().await);
+        queue_fixture_on(test_pool().await).await
+    }
+
+    async fn queue_fixture_on(db: remstow_db::DbPool) -> Engine {
+        let engine = Engine::without_sink(db);
         accounts::insert(
             &engine.db,
             &AccountRow {
@@ -789,6 +794,8 @@ mod tests {
         .unwrap();
     }
 
+    /// One after the other: the reject reads `accepted` and is refused. The
+    /// race the guard exists for is in the next test.
     #[tokio::test]
     async fn reject_after_accept_is_refused_and_keeps_accepted() {
         let engine = queue_fixture().await;
@@ -821,6 +828,65 @@ mod tests {
             .unwrap();
         assert_eq!(got.status, ProposalStatus::Accepted);
         assert_eq!(got.resolved_at, accepted.resolved_at);
+    }
+
+    /// A reject that started before an accept committed must not overwrite it.
+    /// File-backed pool with several connections (WAL), as the server runs:
+    /// one connection holds the write lock while the reject starts, then
+    /// accepts the proposal and commits; only then can the reject write.
+    #[tokio::test]
+    async fn a_reject_waiting_behind_an_accept_does_not_overwrite_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("race.db");
+        let db = remstow_db::connect(&format!("sqlite://{}", path.display()))
+            .await
+            .unwrap();
+        remstow_db::run_migrations(&db).await.unwrap();
+        let engine = queue_fixture_on(db.clone()).await;
+        insert_note(&engine, "note-w", EARLY).await;
+        let id = insert_proposal(&engine, Some("note-w"), ProposalStatus::Pending, LATE).await;
+
+        let mut accept = db.acquire().await.unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *accept)
+            .await
+            .unwrap();
+        let reject = {
+            let (engine, id) = (engine.clone(), id.clone());
+            tokio::spawn(async move {
+                engine
+                    .reject_proposal(ACCOUNT, &id, None, |_| Value::Null)
+                    .await
+            })
+        };
+        // Let the reject get as far as the write lock. If it is slower than
+        // this it reads `accepted` anyway: the test can only get weaker.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        sqlx::query("UPDATE proposals SET status = ?, resolved_at = ? WHERE proposal_id = ?")
+            .bind(ProposalStatus::Accepted)
+            .bind(LATE)
+            .bind(&id)
+            .execute(&mut *accept)
+            .await
+            .unwrap();
+        sqlx::query("COMMIT").execute(&mut *accept).await.unwrap();
+        drop(accept);
+
+        let result = reject.await.unwrap();
+        let got = proposals::get_by_id(&db, &id, ACCOUNT)
+            .await
+            .unwrap()
+            .unwrap();
+        db.close().await;
+        assert!(
+            matches!(
+                result,
+                Err(EngineError::InvalidInput(_) | EngineError::Conflict { .. })
+            ),
+            "the reject must be refused as not pending or as a conflict, got {result:?}"
+        );
+        assert_eq!(got.status, ProposalStatus::Accepted);
+        assert_eq!(got.resolved_at.as_deref(), Some(LATE));
     }
 
     #[tokio::test]

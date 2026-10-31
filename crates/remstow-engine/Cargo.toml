@@ -23,4 +23,5 @@ base64 = "0.22"
 [dev-dependencies]
 time = { version = "0.3", features = ["macros"] }
 remstow-db = { version = "0.0.0", path = "../remstow-db", features = ["test-support"] }
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+tempfile = "3"
