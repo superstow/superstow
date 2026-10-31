@@ -71,6 +71,8 @@ pub struct AppState {
     pub bridge_poll_limiter: Arc<IpRateLimiter>,
     /// Lookups of a pending request by code, per signed-in account.
     pub bridge_find_limiter: Arc<RateLimiter<String>>,
+    /// Bridge approvals per signed-in account.
+    pub bridge_approve_limiter: Arc<RateLimiter<String>>,
     /// Calls per bridge (keyed by its pairing id), whatever its source.
     pub bridge_limiter: Arc<RateLimiter<String>>,
     /// Polar, when this server takes payments (see `billing.rs`).
@@ -101,6 +103,7 @@ impl AppState {
             bridge_limiter: Arc::new(RateLimiter::new(240, Duration::from_secs(60))),
             bridge_poll_limiter: Arc::new(IpRateLimiter::new(60, Duration::from_secs(60))),
             bridge_find_limiter: Arc::new(RateLimiter::new(30, Duration::from_secs(60))),
+            bridge_approve_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(3600))),
             polar,
             http: reqwest::Client::new(),
             checkout_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(3600))),
@@ -126,6 +129,7 @@ impl AppState {
             bridge_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
             bridge_poll_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
             bridge_find_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
+            bridge_approve_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),
             polar: None,
             http: reqwest::Client::new(),
             checkout_limiter: Arc::new(RateLimiter::new(10_000, Duration::from_secs(60))),

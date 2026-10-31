@@ -30,6 +30,11 @@ pub enum VaultError {
     Api(#[from] ApiError),
     #[error("the shared key could not be opened; connect this bridge again")]
     KeyUnopenable,
+    #[error(
+        "this bridge was approved for account {bound}, but the server now offers account \
+         {offered}. Not connecting. To switch accounts, run `remstow-bridge forget` and connect again."
+    )]
+    OtherAccount { bound: String, offered: String },
     #[error("no shared note matches {0}")]
     NoSuchNote(String),
     #[error("{0}")]
@@ -74,13 +79,31 @@ pub struct Vault {
     key: Zeroizing<[u8; 32]>,
     notes: Vec<Note>,
     listed_at: Option<Instant>,
+    rules: Vec<Rule>,
+    rules_at: Option<Instant>,
     bodies: HashMap<String, (String, String)>,
 }
 
 impl Vault {
     /// Fetch this bridge's session and open its wrapped shared key.
-    pub fn open(client: Client, pair: &BridgeKeyPair) -> Result<Self, VaultError> {
+    pub fn open(
+        client: Client,
+        pair: &BridgeKeyPair,
+        bound_account: Option<&str>,
+    ) -> Result<Self, VaultError> {
         let session = client.session()?;
+        // The first account to approve a bridge is the one it serves. A
+        // stranger who learned the code and approved it first is shown to
+        // the user on the first tool result, and can never replace the
+        // account the bridge was bound to.
+        if let Some(bound) = bound_account {
+            if bound != session.account_id {
+                return Err(VaultError::OtherAccount {
+                    bound: account_hint(bound),
+                    offered: account_hint(&session.account_id),
+                });
+            }
+        }
         let opened = open_sealed(
             pair,
             &session.wrapped_shared_key,
@@ -99,6 +122,8 @@ impl Vault {
             key: Zeroizing::new(key),
             notes: Vec::new(),
             listed_at: None,
+            rules: Vec::new(),
+            rules_at: None,
             bodies: HashMap::new(),
         })
     }
@@ -106,8 +131,12 @@ impl Vault {
     /// The account's last four characters, to say which one this bridge
     /// serves (an account number is a credential half; never print it whole).
     pub fn account_hint(&self) -> String {
-        let tail: String = self.account_id.chars().rev().take(4).collect();
-        format!("…{}", tail.chars().rev().collect::<String>())
+        account_hint(&self.account_id)
+    }
+
+    /// The account this vault belongs to, to bind the bridge to.
+    pub fn account_id(&self) -> &str {
+        &self.account_id
     }
 
     /// The shared notes, refreshed when the last listing is older than a few
@@ -194,17 +223,33 @@ impl Vault {
         })
     }
 
-    /// The level the browser's rules give `path`, from the sealed copy of the
-    /// rules on shared folders. With no covering rule, private.
-    pub fn level_at(&self, path: &str) -> Result<String, VaultError> {
-        let Some(doc) = self.client.shared_rules()? else {
-            return Ok("private".into());
-        };
-        let plain = decrypt_envelope(&doc.payload, &self.key, &ad_for_vault_doc("shared_rules"))
-            .map_err(|_| VaultError::KeyUnopenable)?;
-        let parsed: Value = serde_json::from_slice(&plain).unwrap_or(Value::Null);
-        let rules: Vec<Rule> = serde_json::from_value(parsed["rules"].clone()).unwrap_or_default();
-        Ok(resolve(path, &rules))
+    /// The sealed copy of the browser's rules on shared folders, refreshed
+    /// on the same schedule as the listing.
+    fn rules(&mut self) -> Result<&[Rule], VaultError> {
+        let stale = self.rules_at.is_none_or(|t| t.elapsed() > LIST_TTL);
+        if stale {
+            self.rules = match self.client.shared_rules()? {
+                None => Vec::new(),
+                Some(doc) => {
+                    let plain = decrypt_envelope(
+                        &doc.payload,
+                        &self.key,
+                        &ad_for_vault_doc("shared_rules"),
+                    )
+                    .map_err(|_| VaultError::KeyUnopenable)?;
+                    let parsed: Value = serde_json::from_slice(&plain).unwrap_or(Value::Null);
+                    serde_json::from_value(parsed["rules"].clone()).unwrap_or_default()
+                }
+            };
+            self.rules_at = Some(Instant::now());
+        }
+        Ok(&self.rules)
+    }
+
+    /// The level the browser's rules give `path`. With no covering rule,
+    /// private.
+    pub fn level_at(&mut self, path: &str) -> Result<String, VaultError> {
+        Ok(resolve(path, self.rules()?))
     }
 
     /// Propose a new note. Lands at once (as a trusted note) when the rules put
@@ -271,7 +316,19 @@ impl Vault {
             summary,
             provenance,
         )?;
-        if note.access == "trusted" {
+        let rules = self.rules()?;
+        let direct = lands_directly(&note.access, note.path.as_deref(), rules);
+        let ruled = note
+            .path
+            .as_deref()
+            .map_or_else(|| "private".to_string(), |p| resolve(p, rules));
+        if (note.access == "trusted") != (ruled == "trusted") {
+            eprintln!(
+                "remstow-bridge: the server lists {} as {} but the sealed rules say {}; sending the edit for review",
+                note.note_id, note.access, ruled
+            );
+        }
+        if direct {
             let snapshot_id = uuid::Uuid::new_v4().to_string();
             request["apply"] = json!({
                 "snapshot_id": snapshot_id,
@@ -322,6 +379,13 @@ impl Vault {
     }
 }
 
+/// An account's last four characters (an account number is a credential
+/// half; never print it whole).
+fn account_hint(account_id: &str) -> String {
+    let tail: String = account_id.chars().rev().take(4).collect();
+    format!("…{}", tail.chars().rev().collect::<String>())
+}
+
 /// Who is writing, as the agent reports it. Recorded with the proposal.
 #[derive(Debug, Clone, Default)]
 pub struct Provenance {
@@ -343,6 +407,14 @@ fn resolve(path: &str, rules: &[Rule]) -> String {
         })
         .max_by_key(|r| r.folder_path.len())
         .map_or_else(|| "private".to_string(), |r| r.access.clone())
+}
+
+/// Whether an agent's edit may land without review: only when the server's
+/// listing and this bridge's own sealed rules both say trusted. The server's
+/// level is plain text it could change; the rules are sealed. An unfiled
+/// note has no path for a rule to cover, so it is never trusted.
+fn lands_directly(server_access: &str, path: Option<&str>, rules: &[Rule]) -> bool {
+    server_access == "trusted" && path.is_some_and(|p| resolve(p, rules) == "trusted")
 }
 
 /// The path rules the server used to enforce and the browser now does.
@@ -432,6 +504,54 @@ mod tests {
                 .map_or_else(|| "private".to_string(), |p| resolve(p, &rules));
             assert_eq!(got, case.expect, "{}", case.name);
         }
+    }
+
+    /// The server's plain-text level is not enough on its own: the sealed
+    /// rules must agree before an edit lands without review.
+    #[test]
+    fn an_edit_lands_directly_only_when_server_and_rules_agree() {
+        let shared_work = [rule("work", "shared", "folder")];
+        let trusted_inbox = [rule("inbox", "trusted", "folder")];
+        assert!(!lands_directly("trusted", Some("work/plan"), &shared_work));
+        assert!(lands_directly("trusted", Some("inbox/x"), &trusted_inbox));
+        assert!(!lands_directly("shared", Some("inbox/x"), &trusted_inbox));
+        assert!(!lands_directly("trusted", None, &trusted_inbox));
+    }
+
+    /// A bridge bound to one account refuses a session for another, so a
+    /// stranger who approved it first cannot keep it.
+    #[test]
+    fn a_session_for_another_account_is_refused() {
+        let pair = BridgeKeyPair::generate();
+        let wrap = remstow_crypto::bridge_wrap::seal_to(
+            &pair.public,
+            &[7; 32],
+            &ad_for_bridge_wrap("acct_theirs", 1),
+        )
+        .expect("seals");
+        let server = crate::api::fake::serve(vec![(
+            "GET",
+            "/bridge/session".into(),
+            json!({ "bridge_id": "pair_1", "account_id": "acct_theirs",
+                    "shared_key_version": 1, "wrapped_shared_key": wrap })
+            .to_string(),
+        )]);
+        let open = |bound| {
+            Vault::open(
+                Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+                &pair,
+                bound,
+            )
+        };
+        assert!(
+            open(None).is_ok(),
+            "an unbound bridge binds on its first open"
+        );
+        assert!(open(Some("acct_theirs")).is_ok());
+        assert!(matches!(
+            open(Some("acct_mine")),
+            Err(VaultError::OtherAccount { .. })
+        ));
     }
 
     #[test]

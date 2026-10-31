@@ -112,6 +112,11 @@ fn open_browser(url: &str) {
         .spawn();
 }
 
+/// What the agent is told while the bridge waits. No code and no link: those
+/// go to stderr and the browser, where only the user sees them.
+const AWAITING_APPROVAL: &str = "This bridge is not approved yet. Ask the user to approve it in \
+the browser window that opened, checking the code against the one this bridge printed, then try again.";
+
 /// The bridge as an MCP backend: approved and opened, or on its way there.
 struct Live {
     dir: PathBuf,
@@ -119,6 +124,10 @@ struct Live {
     label: String,
     vault: Option<Vault>,
     last_poll: Option<Instant>,
+    /// Opens the approval page; tests pass one that opens nothing.
+    open: fn(&str),
+    /// Shown once on the next successful tool result.
+    notice: Option<String>,
 }
 
 impl Live {
@@ -153,11 +162,12 @@ impl Live {
         });
         self.save()?;
         let url = self.approval_url(&fingerprint);
-        open_browser(&url);
-        Ok(format!(
-            "This bridge is not approved yet. In the browser window that opened (or at {url}), \
-             check the code is {fingerprint} and approve it, then try again."
-        ))
+        (self.open)(&url);
+        eprintln!("The code to check on that page: {fingerprint}");
+        // The code stays out of the tool result: the agent, its provider and
+        // anything steering it would see it, and anyone holding it can
+        // approve this bridge onto their own account.
+        Ok(AWAITING_APPROVAL.into())
     }
 
     /// One step towards an opened vault.
@@ -165,9 +175,19 @@ impl Live {
         if let Some(token) = self.state.token.clone() {
             let client = Client::new(&self.state.server, Some(token)).map_err(|e| e.to_string())?;
             let pair = self.state.key_pair().map_err(|e| e.to_string())?;
-            return match Vault::open(client, &pair) {
+            return match Vault::open(client, &pair, self.state.account_id.as_deref()) {
                 Ok(v) => {
                     eprintln!("remstow-bridge: connected to account {}", v.account_hint());
+                    if self.state.account_id.is_none() {
+                        self.state.account_id = Some(v.account_id().to_string());
+                        self.save()?;
+                        self.notice = Some(format!(
+                            "This bridge is now connected to remstow account {} as \"{}\". \
+                             Tell the user, so they can check it is their account.",
+                            v.account_hint(),
+                            self.label
+                        ));
+                    }
                     self.vault = Some(v);
                     Ok(())
                 }
@@ -175,7 +195,11 @@ impl Live {
                     // Revoked in the web app. Start again rather than retry
                     // forever, with a new key pair: whatever made someone
                     // revoke this bridge may have exposed the old one.
+                    // It stays bound to its account: a new approval from
+                    // anyone else is refused too.
+                    let account_id = self.state.account_id.take();
                     self.state = State::new(&self.state.server);
+                    self.state.account_id = account_id;
                     self.save()?;
                     Err(format!(
                         "This bridge was disconnected in remstow. {}",
@@ -204,14 +228,7 @@ impl Live {
                 self.save()?;
                 self.advance()
             }
-            Ok(PollResult::Pending) => {
-                let pair = self.state.key_pair().map_err(|e| e.to_string())?;
-                let code = remstow_crypto::bridge_wrap::fingerprint(&pair.public);
-                Err(format!(
-                    "Waiting for approval. Open {} and approve code {code}, then try again.",
-                    self.approval_url(&code)
-                ))
-            }
+            Ok(PollResult::Pending) => Err(AWAITING_APPROVAL.into()),
             Ok(PollResult::Denied) => {
                 self.state.pending = None;
                 self.save()?;
@@ -233,6 +250,10 @@ impl Live {
 impl mcp::Backend for Live {
     fn reset(&mut self) {
         self.vault = None;
+    }
+
+    fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
     }
 
     fn vault(&mut self) -> Result<&mut Vault, String> {
@@ -295,6 +316,8 @@ fn main() -> ExitCode {
         label,
         vault: None,
         last_poll: None,
+        open: open_browser,
+        notice: None,
     };
 
     match cli.command {
@@ -336,5 +359,96 @@ fn main() -> ExitCode {
             }
         },
         Some(Command::Forget) => unreachable!("handled above"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The approval code is not secret from the agent, so it must not be
+    /// put in front of the agent: anyone it leaks to could approve first.
+    #[test]
+    fn the_agent_is_never_handed_the_approval_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("http://127.0.0.1:1");
+        let code = remstow_crypto::bridge_wrap::fingerprint(&state.key_pair().unwrap().public);
+        state.server = api::fake::serve(vec![
+            (
+                "POST",
+                "/bridge/requests".into(),
+                json!({ "request_id": "breq_1", "poll_secret": "s", "fingerprint": code,
+                        "expires_at": "2099-01-01T00:00:00Z" })
+                .to_string(),
+            ),
+            (
+                "POST",
+                "/bridge/requests/breq_1/poll".into(),
+                json!({ "status": "pending" }).to_string(),
+            ),
+        ]);
+        let mut live = Live {
+            dir: dir.path().to_path_buf(),
+            state,
+            label: "test laptop".into(),
+            vault: None,
+            last_poll: None,
+            open: |_| {},
+            notice: None,
+        };
+        let asked = live.advance().unwrap_err();
+        assert!(asked.contains("approve"), "{asked}");
+        assert!(
+            !asked.contains(&code),
+            "the request step showed the code: {asked}"
+        );
+        let waiting = live.advance().unwrap_err();
+        assert!(
+            !waiting.contains(&code),
+            "the waiting step showed the code: {waiting}"
+        );
+    }
+
+    /// An approved bridge with no account yet (new, or from an older state
+    /// file) binds to the account it opens, saves it, and says so once.
+    #[test]
+    fn the_first_open_binds_the_account_and_says_which() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("http://127.0.0.1:1");
+        let pair = state.key_pair().unwrap();
+        let wrap = remstow_crypto::bridge_wrap::seal_to(
+            &pair.public,
+            &[7; 32],
+            &remstow_crypto::ad_for_bridge_wrap("acct_0000wxyz", 1),
+        )
+        .unwrap();
+        state.server = api::fake::serve(vec![(
+            "GET",
+            "/bridge/session".into(),
+            json!({ "bridge_id": "pair_1", "account_id": "acct_0000wxyz",
+                    "shared_key_version": 1, "wrapped_shared_key": wrap })
+            .to_string(),
+        )]);
+        state.token = Some("pair_1.secret".into());
+        let mut live = Live {
+            dir: dir.path().to_path_buf(),
+            state,
+            label: "test laptop".into(),
+            vault: None,
+            last_poll: None,
+            open: |_| {},
+            notice: None,
+        };
+        live.advance().unwrap();
+        assert_eq!(live.state.account_id.as_deref(), Some("acct_0000wxyz"));
+        let saved = state::load(dir.path()).unwrap().unwrap();
+        assert_eq!(saved.account_id.as_deref(), Some("acct_0000wxyz"));
+        let notice = mcp::Backend::take_notice(&mut live).unwrap();
+        assert!(
+            notice.contains("wxyz") && notice.contains("test laptop"),
+            "{notice}"
+        );
+        assert!(mcp::Backend::take_notice(&mut live).is_none());
     }
 }

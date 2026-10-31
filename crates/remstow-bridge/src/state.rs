@@ -44,6 +44,10 @@ pub struct State {
     /// `bridge_id.secret`, once approved.
     #[serde(default)]
     pub token: Option<String>,
+    /// The account this bridge serves, bound on its first successful open.
+    /// A file written before this field existed has none, and binds then.
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 impl State {
@@ -54,6 +58,7 @@ impl State {
             secret_key: URL_SAFE_NO_PAD.encode(*pair.secret),
             pending: None,
             token: None,
+            account_id: None,
         }
     }
 
@@ -191,6 +196,20 @@ mod tests {
         );
         remove(dir.path()).unwrap();
         assert!(load(dir.path()).unwrap().is_none());
+    }
+
+    /// A file from before bridges were bound to an account still loads; it
+    /// binds on its next successful open.
+    #[test]
+    fn an_older_file_without_an_account_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::new("https://example.test");
+        let mut old = serde_json::to_value(&state).unwrap();
+        old.as_object_mut().unwrap().remove("account_id");
+        fs::write(state_path(dir.path()), old.to_string()).unwrap();
+        let back = load(dir.path()).unwrap().unwrap();
+        assert_eq!(back.account_id, None);
+        assert_eq!(back.token, state.token);
     }
 
     #[cfg(unix)]

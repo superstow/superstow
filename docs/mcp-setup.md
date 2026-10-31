@@ -4,6 +4,11 @@ remstow speaks the Model Context Protocol (MCP), so Claude Code, Codex,
 OpenCode, Cursor or any other MCP client can read notes you have shared and propose changes for you to
 review. This page says what works today and what is coming.
 
+The folder check for a new note happens in the bridge and in your browser,
+not on the server: the server cannot read paths, so it files the note at the
+level the bridge claims. Until your browser has confirmed that level, any
+further agent edit to the note waits for review.
+
 ## The web app: remstow-bridge
 
 Agents reach the web app through `remstow-bridge`, a small program that runs on

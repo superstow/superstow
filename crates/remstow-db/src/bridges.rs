@@ -22,13 +22,15 @@ pub struct BridgeRequestRow {
     pub pairing_id: Option<String>,
     pub created_at: String,
     pub expires_at: String,
+    /// Where the request came from, while it is pending; `None` after.
+    pub source_ip: Option<String>,
 }
 
 pub async fn insert_request(pool: &DbPool, row: &BridgeRequestRow) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO bridge_requests (request_id, public_key, fingerprint, label, \
-         poll_secret_hash, status, account_id, pairing_id, created_at, expires_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         poll_secret_hash, status, account_id, pairing_id, created_at, expires_at, source_ip) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.request_id)
     .bind(&row.public_key)
@@ -40,6 +42,7 @@ pub async fn insert_request(pool: &DbPool, row: &BridgeRequestRow) -> Result<(),
     .bind(&row.pairing_id)
     .bind(&row.created_at)
     .bind(&row.expires_at)
+    .bind(&row.source_ip)
     .execute(pool)
     .await?;
     Ok(())
@@ -76,7 +79,8 @@ pub async fn pending_by_fingerprint(
 }
 
 /// Move a request from `from` to `to`, and record whose it became. Only an
-/// unexpired request moves, and only from the state the caller expects.
+/// unexpired request moves, and only from the state the caller expects. A
+/// request that leaves `pending` no longer needs its source IP, so it goes.
 pub async fn transition_request(
     executor: impl Executor<'_, Database = Sqlite>,
     request_id: &str,
@@ -87,7 +91,7 @@ pub async fn transition_request(
     now: &str,
 ) -> Result<bool, DbError> {
     let result = sqlx::query(
-        "UPDATE bridge_requests SET status = ?, \
+        "UPDATE bridge_requests SET status = ?, source_ip = NULL, \
            account_id = COALESCE(?, account_id), pairing_id = COALESCE(?, pairing_id) \
          WHERE request_id = ? AND status = ? AND expires_at > ?",
     )

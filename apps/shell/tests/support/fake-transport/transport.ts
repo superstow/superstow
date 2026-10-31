@@ -385,6 +385,11 @@ export function createFakeTransport(): Transport {
         if (!store.notes.delete(noteId)) notFound("note not found");
         publish({ type: "note.updated", note_id: noteId });
       },
+      // Notes here are never filed by a bridge, so none is ever held.
+      async keep(noteId) {
+        requireUnlocked();
+        if (!store.notes.has(noteId)) notFound("note not found");
+      },
       opsSince: methodNotModelled("op history"),
       async readBody(noteId) {
         requireUnlocked();

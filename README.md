@@ -10,7 +10,7 @@ Pre-release. The web app runs from source (see Development below and [`docs/deve
 
 ## Connecting agents
 
-Agents connect through `remstow-bridge`, a small program on your own computer that your agent's MCP client starts. Approve it once in the web app by comparing a short code; it can then read only the notes you have shared, and what it writes arrives as a proposal for you to accept, or lands at once in a place you marked trusted. The server never holds a key that can read your notes, and never calls a model.
+Agents connect through `remstow-bridge`, a small program on your own computer that your agent's MCP client starts. Approve it once in the web app by comparing a short code; it can then read only the notes you have shared, and what it writes arrives as a proposal for you to accept, or lands at once in a place you marked trusted. For a new note, the check that its place is trusted happens in the bridge and in your browser, not on the server, which cannot read paths; until your browser has confirmed such a note's level, further agent edits to it wait for review. The server never holds a key that can read your notes, and never calls a model.
 
 See [`docs/mcp-setup.md`](./docs/mcp-setup.md) for set-up and the tools.
 

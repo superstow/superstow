@@ -274,3 +274,92 @@ describe("sealed metadata", () => {
     expect(batches(server).length).toBe(writes);
   });
 });
+
+describe("notes a bridge filed", () => {
+  let server: FakeServer;
+  let transport: Transport;
+
+  beforeEach(async () => {
+    server = installFakeServer(KDF);
+    transport = await unlocked();
+  });
+
+  afterEach(() => {
+    transport.lock();
+    vi.restoreAllMocks();
+  });
+
+  /** A note as a bridge's auto-accepted `apply` leaves it: listed trusted,
+   *  under the shared key, with its origin, and not yet confirmed. The server
+   *  marks a note unconfirmed only on that path, so the flag is the trace of
+   *  the auto-accepted proposal that created it. `folder` is trusted only
+   *  while they are written, then the rules go back behind the browser's
+   *  back: the bridge's word is all the server had. */
+  async function bridgeNotes(folder: string, paths: ReadonlyArray<string>): Promise<string[]> {
+    const before = { ...(server.docs.get("access_rules") as { payload: string; version: number }) };
+    await transport.folders.settings.set(folder, "trusted");
+    const ids: string[] = [];
+    for (const path of paths) {
+      ids.push((await transport.notes.createNote({ body: "agent text", path })).note_id);
+    }
+    const now = server.docs.get("access_rules") as { payload: string; version: number };
+    server.docs.set("access_rules", { payload: before.payload, version: now.version + 1 });
+    for (const id of ids) {
+      server.markBridgeCreated(id);
+      expect(server.notes.get(id)).toMatchObject({ access: "trusted", seal_key: 1 });
+    }
+    transport.lock();
+    transport = await unlocked();
+    return ids;
+  }
+
+  it("demotes a note that landed outside a trusted folder and holds it for the user", async () => {
+    await transport.folders.settings.set("inbox", "trusted");
+    await transport.folders.settings.set("journal", "private");
+    const [kept, removed] = (await bridgeNotes("journal", [
+      "journal/2026-10-29",
+      "journal/2026-10-30",
+    ])) as [string, string];
+
+    const listed = await transport.notes.list();
+    expect(listed.find((n) => n.note_id === kept)?.landed_outside_trusted).toBe(true);
+    await vi.waitFor(() => expect(server.notes.get(kept)?.access).toBe("private"));
+    await vi.waitFor(() => expect(server.notes.get(removed)?.access).toBe("private"));
+    expect(server.notes.get(kept)).toMatchObject({
+      seal_key: 0,
+      deleted_at: null,
+      level_confirmed: false,
+    });
+    // Still flagged on the next list: demoting it did not settle it.
+    const again = await transport.notes.list();
+    expect(
+      again
+        .filter((n) => n.landed_outside_trusted)
+        .map((n) => n.note_id)
+        .sort(),
+    ).toEqual([kept, removed].sort());
+
+    // Keep: where it is, at the level its folder gives it, and settled.
+    await transport.notes.keep(kept);
+    expect(server.notes.get(kept)).toMatchObject({
+      access: "private",
+      deleted_at: null,
+      level_confirmed: true,
+    });
+    // Remove: to the trash, not deleted for good.
+    await transport.notes.delete(removed);
+    expect(server.notes.get(removed)?.deleted_at).not.toBeNull();
+    const after = await transport.notes.list({ include_deleted: true });
+    expect(after.some((n) => n.landed_outside_trusted)).toBe(false);
+  });
+
+  it("confirms a note that really is in a trusted folder, though its level agrees", async () => {
+    await transport.folders.settings.set("inbox", "trusted");
+    const [id] = (await bridgeNotes("inbox", ["inbox/from the agent"])) as [string];
+
+    const listed = await transport.notes.list();
+    expect(listed.find((n) => n.note_id === id)?.landed_outside_trusted).toBeUndefined();
+    await vi.waitFor(() => expect(server.notes.get(id)?.level_confirmed).toBe(true));
+    expect(server.notes.get(id)).toMatchObject({ access: "trusted", seal_key: 1 });
+  });
+});

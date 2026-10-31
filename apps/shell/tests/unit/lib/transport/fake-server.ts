@@ -29,6 +29,10 @@ type FakeNote = {
   snapshot: { snapshot_id: string; payload: string; op_count: number; seal_key: number };
   /** Plaintext from before sealing, for the legacy upgrade. */
   legacy?: { path: string | null; frontmatter: Record<string, unknown> };
+  /** Set on a note a bridge created. */
+  origin?: { pairing_id: string };
+  /** False for a note a bridge filed until the browser writes its level. */
+  level_confirmed?: boolean;
 };
 
 type FakeDoc = { payload: string; version: number };
@@ -89,6 +93,8 @@ export function installFakeServer(initialKdf: KdfParams) {
     updated_at: n.updated_at,
     deleted_at: n.deleted_at,
     head_snapshot_id: n.snapshot.payload === "" ? null : n.snapshot.snapshot_id,
+    ...(n.origin ? { origin: n.origin } : {}),
+    level_confirmed: n.level_confirmed ?? true,
   });
 
   const snapshotOf = (noteId: string) => {
@@ -179,7 +185,10 @@ export function installFakeServer(initialKdf: KdfParams) {
         n.meta = c.meta;
         delete n.legacy;
       }
-      if (typeof c.access === "string") n.access = c.access as Access;
+      if (typeof c.access === "string") {
+        n.access = c.access as Access;
+        n.level_confirmed = (c.level_confirmed as boolean | undefined) ?? true;
+      }
       if (typeof c.seal_key === "number") {
         n.seal_key = c.seal_key;
         const snap = c.snapshot as Record<string, string> | undefined;
@@ -456,6 +465,15 @@ export function installFakeServer(initialKdf: KdfParams) {
     seedLegacyDocs(folders: typeof legacyFolders, rules: typeof legacyRules) {
       legacyFolders = folders;
       legacyRules = rules;
+    },
+    /** Make a note look like one a bridge created through an auto-accepted
+     *  proposal: the server files those unconfirmed, with their origin. */
+    markBridgeCreated(noteId: string) {
+      const n = notes.get(noteId);
+      if (n) {
+        n.origin = { pairing_id: "pair_bridge" };
+        n.level_confirmed = false;
+      }
     },
     /** Another device changes a note: its version moves on. */
     bumpVersion(noteId: string) {

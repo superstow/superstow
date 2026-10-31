@@ -266,6 +266,14 @@ mod migration_immutability {
                 "033_auth_failure_sessions.sql",
                 "0815580afe6b610fe64d32b9254dc220337472dbcc97653ac86ed1e8d20e3420",
             ),
+            (
+                "034_bridge_request_source_ip.sql",
+                "dee33ea0ce3d0febbf6c4742b3d1451d9cdd48c1cf3bd4bfaed1eaa7a7d3cd93",
+            ),
+            (
+                "035_note_level_confirmed.sql",
+                "fddbdd6f61917512154a89747df1ebd8e35b34a453c51c7fc5bbe9a427d5a3f8",
+            ),
         ])
     }
 

@@ -182,6 +182,11 @@ export type NoteMetadata = {
   readonly deleted_at: string | null;
   /** Present only when the note was created by an accepted agent proposal. */
   readonly origin?: AgentProvenance;
+  /**
+   * A bridge filed this note without review, and its folder is not trusted:
+   * it waits in the review queue until the person keeps or removes it.
+   */
+  readonly landed_outside_trusted?: true;
 };
 
 /**
@@ -206,6 +211,9 @@ export type NoteRecord = {
   /** The newest snapshot, or null for a placeholder with no body yet. */
   readonly head_snapshot_id: string | null;
   readonly origin?: AgentProvenance;
+  /** False for a note a bridge filed until this browser has written its
+   *  level; edits to it wait for review until then. Absent means confirmed. */
+  readonly level_confirmed?: boolean;
 };
 
 export type NoteSnapshot = {
@@ -274,6 +282,9 @@ export type NoteChange = {
   readonly access?: Access;
   /** `true` trashes, `false` restores. */
   readonly trashed?: boolean;
+  /** With `access`: `false` keeps a bridge-filed note held for the person
+   *  rather than confirming its level. Absent confirms it. */
+  readonly level_confirmed?: boolean;
   /** Delete for good. Cannot be combined with another change. */
   readonly purge?: boolean;
   /** Re-seal under this key (0 content, n shared vn); `meta` comes with it. */
@@ -367,6 +378,10 @@ export type BridgeRequest = {
   readonly label: string;
   readonly created_at: string;
   readonly expires_at: string;
+  /** Where the request came from, as the server saw it; null once it stops pending. */
+  readonly source_ip: string | null;
+  /** Whether the request came from the address this browser is using. */
+  readonly from_this_address: boolean;
 };
 
 export type BatchResponse = {

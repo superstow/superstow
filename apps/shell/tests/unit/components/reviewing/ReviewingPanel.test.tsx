@@ -77,6 +77,65 @@ describe("ReviewingPanel — pending", () => {
   });
 });
 
+describe("ReviewingPanel — notes that landed outside a trusted folder", () => {
+  const landed = {
+    note_id: "note_landed01",
+    path: "journal/2026-10-29",
+    frontmatter: {},
+    structure: null,
+    created_at: nowIso(),
+    updated_at: nowIso(),
+    deleted_at: null,
+    origin: { pairing_id: "pair_bridge" },
+    landed_outside_trusted: true as const,
+  };
+
+  it("lists one with Keep and Remove, and Remove moves it to the trash", async () => {
+    await unlockForTest();
+    const list = transport.notes.list.bind(transport.notes);
+    vi.spyOn(transport.notes, "list").mockImplementation(async (opts) => [
+      ...(await list(opts)),
+      landed,
+    ]);
+    const keep = vi.spyOn(transport.notes, "keep").mockResolvedValue();
+    const trash = vi.spyOn(transport.notes, "delete").mockResolvedValue();
+    const purge = vi.spyOn(transport.notes, "purge");
+    render(() => <ReviewingPanel />);
+    const card = await screen.findByTestId("landed-outside-card", undefined, { timeout: 5000 });
+    expect(within(card).getByText("landed outside a trusted folder")).toBeInTheDocument();
+    expect(within(card).getByTestId("landed-outside-path").textContent).toBe("journal/2026-10-29");
+
+    fireEvent.click(within(card).getByRole("button", { name: "Keep" }));
+    await waitFor(() => expect(keep).toHaveBeenCalledWith("note_landed01"));
+    // The list is read again after Keep, so the card is a new element.
+    const remove = await waitFor(() => {
+      const button = within(screen.getByTestId("landed-outside-card")).getByRole("button", {
+        name: "Remove",
+      });
+      expect(button).not.toBeDisabled();
+      return button;
+    });
+    fireEvent.click(remove);
+    await waitFor(() => expect(trash).toHaveBeenCalledWith("note_landed01"));
+    expect(purge).not.toHaveBeenCalled();
+  });
+
+  it("does not say the queue is empty while one waits", async () => {
+    await unlockForTest();
+    resolveInStore("prop-001", "accepted");
+    resolveInStore("prop-002", "dismissed");
+    resolveInStore("prop-003", "dismissed");
+    const list = transport.notes.list.bind(transport.notes);
+    vi.spyOn(transport.notes, "list").mockImplementation(async (opts) => [
+      ...(await list(opts)),
+      landed,
+    ]);
+    render(() => <ReviewingPanel />);
+    await screen.findByTestId("landed-outside-card", undefined, { timeout: 5000 });
+    expect(screen.queryByTestId("empty-queue")).toBeNull();
+  });
+});
+
 describe("ReviewingPanel — history", () => {
   it("lists resolved proposals and not pending ones", async () => {
     await unlockForTest();

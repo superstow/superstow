@@ -1,10 +1,11 @@
 import { A, useSearchParams } from "@solidjs/router";
-import { createSignal, Match, onMount, Switch } from "solid-js";
+import { createSignal, Match, Show, Switch } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { Input } from "@/components/primitives/Input";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import type { Bridge, BridgeRequest } from "@/lib/api/types";
+import { relativeTime } from "@/lib/format/datetime";
 import { transport } from "@/lib/transport";
 
 type Stage =
@@ -25,14 +26,28 @@ type Stage =
  * that the bridge's public key really has that code, and only then seals the
  * shared key to it. A server that swapped in its own key would fail the check,
  * and nothing would be shared.
+ *
+ * A code in the address is only a pre-fill. Anyone can send a link, so the
+ * page looks nothing up until the person types the code's last five
+ * characters from their own bridge.
  */
 export function ApproveBridge() {
   const [params] = useSearchParams();
   const initial = typeof params.code === "string" ? params.code : "";
   const [code, setCode] = createSignal(initial);
+  const [confirmation, setConfirmation] = createSignal("");
   const [stage, setStage] = createSignal<Stage>({ kind: "enter" });
+  // Still the code the link supplied, so the person has not typed it.
+  const fromLink = () => initial !== "" && plain(code()) === plain(initial);
 
   async function look() {
+    if (fromLink() && plain(confirmation()) !== plain(code()).slice(-5)) {
+      setStage({
+        kind: "failed",
+        message: "Type the last five characters of the code your bridge printed to confirm it.",
+      });
+      return;
+    }
     setStage({ kind: "looking" });
     try {
       const request = await transport.bridges.find(code());
@@ -60,10 +75,6 @@ export function ApproveBridge() {
       setStage({ kind: "failed", message: err instanceof Error ? err.message : String(err) });
     }
   }
-
-  onMount(() => {
-    if (initial) void look();
-  });
 
   const failure = (): string | null => {
     const s = stage();
@@ -106,10 +117,34 @@ export function ApproveBridge() {
               data-testid="bridge-code"
             />
           </div>
+          <Show when={fromLink()}>
+            <div class="flex flex-col gap-2 w-28">
+              <label for="bridge-code-confirm" class="font-sans text-caption text-fg-tertiary">
+                Its last five
+              </label>
+              <Input
+                value={confirmation()}
+                onInput={(e) => setConfirmation(e.currentTarget.value)}
+                placeholder="XXXXX"
+                autocomplete="off"
+                spellcheck={false}
+                mono
+                class="tracking-widest uppercase"
+                id="bridge-code-confirm"
+                data-testid="bridge-code-confirm"
+              />
+            </div>
+          </Show>
           <Button type="submit" variant="secondary" disabled={stage().kind === "looking"}>
             Find
           </Button>
         </form>
+        <Show when={fromLink()}>
+          <p class="font-sans text-caption text-fg-tertiary mt-3 mb-0 max-w-prose">
+            This code came from a link. Type the last five characters of the code your own bridge
+            printed. If you did not start a bridge, close this page.
+          </p>
+        </Show>
 
         <div class="mt-6" aria-live="polite">
           <Switch>
@@ -126,11 +161,30 @@ export function ApproveBridge() {
               {(request) => (
                 <div class="flex flex-col gap-4" data-testid="bridge-found">
                   <div class="flex flex-col gap-1">
-                    <span class="font-sans text-ui text-fg">{request().label}</span>
+                    <span class="font-sans text-ui text-fg">
+                      The bridge calls itself "{request().label}"
+                    </span>
                     <span class="font-mono text-[20px] tracking-widest text-fg">
                       {request().fingerprint}
                     </span>
+                    <span
+                      class="font-sans text-caption text-fg-tertiary"
+                      data-testid="bridge-source"
+                    >
+                      Requested {relativeTime(request().created_at)} from{" "}
+                      {request().source_ip ?? "an unknown address"}
+                    </span>
                   </div>
+                  <Show when={!request().from_this_address}>
+                    <p
+                      class="font-sans text-caption text-warning m-0 max-w-prose"
+                      data-testid="bridge-source-warning"
+                    >
+                      This request came from a different address than this browser. That is expected
+                      if the bridge runs on another computer. If you did not start it yourself, deny
+                      it.
+                    </p>
+                  </Show>
                   <p class="font-sans text-caption text-fg-secondary m-0 max-w-prose">
                     Approve only if this code matches the one your bridge shows. It will be able to
                     read the notes and folders you share with agents, and propose changes. Your
@@ -181,4 +235,9 @@ export function ApproveBridge() {
       </Card>
     </div>
   );
+}
+
+/** A code as typed or linked: case and separators do not matter. */
+function plain(code: string): string {
+  return code.toUpperCase().replace(/[^0-9A-Z]/g, "");
 }

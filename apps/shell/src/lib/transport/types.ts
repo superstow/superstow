@@ -108,6 +108,9 @@ export interface NotesGateway {
   updateMetadata(noteId: string, patch: Record<string, unknown>): Promise<NoteMetadata>;
   restore(noteId: string): Promise<NoteMetadata>;
   delete(noteId: string): Promise<void>;
+  /** Keep a note a bridge filed outside a trusted folder where it is, at the
+   *  level its folder gives it, and stop flagging it. */
+  keep(noteId: string): Promise<void>;
   purge(noteId: string): Promise<void>;
   /** Op history. */
   opsSince(noteId: string, since: string): Promise<ReadonlyArray<Op>>;

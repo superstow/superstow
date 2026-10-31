@@ -120,6 +120,8 @@ describe("bridges in the web transport", () => {
         label: "x",
         created_at: "",
         expires_at: "",
+        source_ip: null,
+        from_this_address: false,
       }),
     ).rejects.toThrow(/does not match/);
   });

@@ -21,6 +21,11 @@ pub trait Backend {
     /// Forget the opened vault, so the next call opens it again (after the
     /// shared key rotated, say).
     fn reset(&mut self) {}
+    /// A line to show once, ahead of the next successful tool result (which
+    /// account a newly approved bridge joined).
+    fn take_notice(&mut self) -> Option<String> {
+        None
+    }
 }
 
 const INSTRUCTIONS: &str = "remstow is the user's notes. You can read only the notes they shared \
@@ -116,7 +121,13 @@ fn call_tool(backend: &mut dyn Backend, name: &str, args: &Map<String, Value>) -
             Err(message) => return text_result(message, true),
         };
         match run_tool(vault, name, args) {
-            Ok(text) => return text_result(text, false),
+            Ok(text) => {
+                let text = match backend.take_notice() {
+                    Some(notice) => format!("{notice}\n\n{text}"),
+                    None => text,
+                };
+                return text_result(text, false);
+            }
             // The shared key moved on (a bridge was disconnected and the key
             // rotated): open the vault again with the new wrap and retry once.
             Err(e) if attempt == 0 && key_changed(&e) => backend.reset(),

@@ -23,6 +23,7 @@
         "access": "trusted",
         "trashed": false,
         "seal_key": 2,
+        "level_confirmed": true,
         "snapshot": {
           "snapshot_id": "5f2b9c1e-0000-4000-8000-000000000002",
           "payload": "AQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUF",

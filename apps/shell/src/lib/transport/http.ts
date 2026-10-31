@@ -443,6 +443,16 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       });
     },
 
+    async keep(noteId: string): Promise<void> {
+      await vault.mutate((s) => {
+        const note = s.notes.get(noteId);
+        if (!note) throw new PlanError("not_found", "note not found");
+        // Already settled (another tab kept it): nothing to write.
+        if (note.record.level_confirmed !== false) return {};
+        return { notes: [{ noteId, keep: true }] };
+      });
+    },
+
     async purge(noteId: string): Promise<void> {
       await vault.mutate((s) => {
         if (!s.notes.has(noteId)) throw new PlanError("not_found", "note not found");

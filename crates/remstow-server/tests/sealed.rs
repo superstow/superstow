@@ -460,6 +460,7 @@ fn the_client_request_fixtures_deserialise() {
     assert_eq!(batch.doc_checks.len(), 1);
     assert_eq!(batch.notes[0].seal_key, Some(2));
     assert!(batch.notes[0].snapshot.is_some());
+    assert_eq!(batch.notes[0].level_confirmed, Some(true));
     assert_eq!(batch.rotation.map(|r| r.wraps.len()), Some(1));
     let create: remstow_engine::NoteCreateInput =
         serde_json::from_value(fixtures["note_create_request"].clone()).unwrap();

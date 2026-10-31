@@ -137,6 +137,9 @@ pub struct NoteRecord {
     /// agent proposal (auto-accept path). Immutable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<AgentProvenance>,
+    /// False for a note a bridge filed until the browser has checked its level
+    /// against its sealed path; edits to it wait for review until then.
+    pub level_confirmed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -347,6 +350,12 @@ pub struct BridgeRequestView {
     pub label: String,
     pub created_at: String,
     pub expires_at: String,
+    /// Where the request came from, as the server saw it. Shown as is; no
+    /// location is looked up.
+    pub source_ip: Option<String>,
+    /// Whether that is the address this lookup came from. A browser cannot
+    /// see its own public address, so the server compares the two.
+    pub from_this_address: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

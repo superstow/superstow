@@ -55,6 +55,7 @@ fn note_record_from_row(row: SealedNoteRow) -> NoteRecord {
             prompt_hint: row.origin_prompt_hint,
             session_id: row.origin_session_id,
         }),
+        level_confirmed: row.level_confirmed,
     }
 }
 

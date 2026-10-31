@@ -36,6 +36,9 @@ pub struct SealedNoteRow {
     /// The note's head snapshot (the newest), or none for a placeholder with
     /// no body. A client holding a body knows it is current while this holds.
     pub head_snapshot_id: Option<String>,
+    /// Whether the browser has confirmed the note's level against its sealed
+    /// path (see migration `035_note_level_confirmed.sql`).
+    pub level_confirmed: bool,
 }
 
 /// The notes a bridge may see: live, readable by agents, sealed under a shared
@@ -68,7 +71,7 @@ const SEALED_COLUMNS: &str =
     "note_id, meta, meta_version, access, seal_key, created_at, updated_at, \
      deleted_at, origin_pairing_id, origin_model, origin_prompt_hint, origin_session_id, \
      (SELECT s.snapshot_id FROM snapshots s WHERE s.note_id = notes.note_id \
-      ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1) AS head_snapshot_id";
+      ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1) AS head_snapshot_id, level_confirmed";
 
 pub async fn list_notes(
     pool: &DbPool,
@@ -100,6 +103,39 @@ pub async fn get_note(
         .bind(note_id)
         .fetch_optional(executor)
         .await?)
+}
+
+/// Mark whether the browser has confirmed a note's level (see migration
+/// `035_note_level_confirmed.sql`).
+pub async fn set_level_confirmed(
+    executor: impl Executor<'_, Database = Sqlite>,
+    account_id: &str,
+    note_id: &str,
+    confirmed: bool,
+) -> Result<(), DbError> {
+    sqlx::query("UPDATE notes SET level_confirmed = ? WHERE account_id = ? AND note_id = ?")
+        .bind(i64::from(confirmed))
+        .bind(account_id)
+        .bind(note_id)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
+/// Whether the browser has confirmed this note's level. A missing note is
+/// not confirmed.
+pub async fn level_confirmed(
+    executor: impl Executor<'_, Database = Sqlite>,
+    account_id: &str,
+    note_id: &str,
+) -> Result<bool, DbError> {
+    let row: Option<(i64,)> =
+        sqlx::query_as("SELECT level_confirmed FROM notes WHERE account_id = ? AND note_id = ?")
+            .bind(account_id)
+            .bind(note_id)
+            .fetch_optional(executor)
+            .await?;
+    Ok(row.is_some_and(|(c,)| c != 0))
 }
 
 /// What one versioned write to a note changes. Absent fields are left alone.

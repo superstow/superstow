@@ -86,6 +86,9 @@ export type NoteEdit = {
   readonly meta?: NoteMeta;
   readonly trashed?: boolean;
   readonly purge?: boolean;
+  /** The person keeps a note a bridge filed outside a trusted folder: write
+   *  its level and stop holding it. */
+  readonly keep?: boolean;
 };
 
 /** What a plan asks for. Absent documents are left as they are. */
@@ -99,6 +102,15 @@ export type Mutation = {
   /** Rewrite the pinned bridge keys (the sealed `bridges` document). */
   readonly bridges?: BridgesDoc;
 };
+
+/** A live note a bridge filed whose level this browser has not yet written.
+ *  The server files a note that way only when a bridge's auto-accepted
+ *  proposal creates it, on the bridge's word for where it lives. */
+function awaitsConfirm(record: NoteRecord): boolean {
+  return (
+    record.origin !== undefined && record.level_confirmed === false && record.deleted_at === null
+  );
+}
 
 /** How many times a refused batch is re-planned before giving up. Each retry
  *  means another writer landed in between; three in a row is not contention
@@ -293,6 +305,9 @@ export function createSealedVault({
       updated_at: record.updated_at,
       deleted_at: record.deleted_at,
       ...(record.origin ? { origin: record.origin } : {}),
+      ...(awaitsConfirm(record) && resolveAccess(meta.path, rulesFrom(rules.value)) !== "trusted"
+        ? { landed_outside_trusted: true as const }
+        : {}),
     };
   }
 
@@ -359,6 +374,23 @@ export function createSealedVault({
       }));
     const levels = new Map(accessChanges(projected, nextRules));
 
+    // A note a bridge filed waits for this browser to confirm its level. One
+    // the rules make trusted is confirmed by writing its level, even when it
+    // already agrees. One they do not stays held for the person, who sees it
+    // in the review queue, until they keep it: moving it off trusted says so
+    // rather than settling it.
+    const held = new Set<string>();
+    for (const { record } of notes.values()) {
+      const edit = edits.get(record.note_id);
+      if (!awaitsConfirm(record) || edit?.purge) continue;
+      const level = levels.get(record.note_id) ?? record.access;
+      if (level !== "trusted" && !edit?.keep) {
+        if (levels.has(record.note_id)) held.add(record.note_id);
+      } else if (!edit?.trashed) {
+        levels.set(record.note_id, level);
+      }
+    }
+
     // Live notes (after this change) whose key does not fit their level, with
     // their heads re-sealed. A head that will not open keeps its note where it
     // is, at its current level: failing to share it is safe, sharing a note
@@ -413,7 +445,9 @@ export function createSealedVault({
         note_id: id,
         expected_version,
         ...(meta ? { meta: sealMeta(id, meta, sealKey) } : {}),
-        ...(levels.has(id) ? { access: levels.get(id) } : {}),
+        ...(levels.has(id)
+          ? { access: levels.get(id), ...(held.has(id) ? { level_confirmed: false } : {}) }
+          : {}),
         ...(edit?.trashed !== undefined ? { trashed: edit.trashed } : {}),
         ...(newKey !== undefined ? { seal_key: newKey, snapshot: resealed.get(id) } : {}),
       });
@@ -474,7 +508,7 @@ export function createSealedVault({
       doc_checks,
       ...(rotation ? { rotation } : {}),
     });
-    applyLocally(m, levels, reseal, res);
+    applyLocally(m, levels, held, reseal, res);
     if (m.rotation) sharedVersion = targetVersion;
     return res;
   }
@@ -513,6 +547,7 @@ export function createSealedVault({
   function applyLocally(
     m: Mutation,
     levels: ReadonlyMap<string, Access>,
+    held: ReadonlySet<string>,
     reseal: ReadonlyMap<string, number>,
     res: BatchResponse,
   ): void {
@@ -538,6 +573,9 @@ export function createSealedVault({
           ...current.record,
           meta_version,
           access: levels.get(note_id) ?? current.record.access,
+          level_confirmed: levels.has(note_id)
+            ? !held.has(note_id)
+            : current.record.level_confirmed,
           seal_key: reseal.get(note_id) ?? current.record.seal_key,
           // A re-seal wrote a new head this tab has no id for.
           head_snapshot_id: reseal.has(note_id) ? null : current.record.head_snapshot_id,
@@ -621,13 +659,19 @@ export function createSealedVault({
       access: record.access,
     }));
     const levels = accessChanges(projected, rules.value);
+    // A bridge-filed note the rules make trusted is confirmed by writing its
+    // level, though it agrees (see `commit`).
+    const confirmOwed = [...notes.values()].some(
+      ({ record }) =>
+        awaitsConfirm(record) && (levels.get(record.note_id) ?? record.access) === "trusted",
+    );
     const keysOff = [...notes.values()].some(
       ({ record }) =>
         record.deleted_at === null &&
         (record.seal_key ?? 0) !==
           sealFor(levels.get(record.note_id) ?? record.access, sharedVersion),
     );
-    if (levels.size === 0 && !keysOff) return;
+    if (levels.size === 0 && !keysOff && !confirmOwed) return;
     await mutate(() => ({}));
   }
 

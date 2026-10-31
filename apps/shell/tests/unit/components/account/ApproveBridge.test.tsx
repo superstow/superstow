@@ -1,6 +1,7 @@
 /**
- * The approval page: it finds the waiting bridge by the code in the address,
- * shows the code to compare, and approves or denies it. The key checks live in
+ * The approval page: it finds the waiting bridge by a code the person
+ * confirms (a code in the address is only a pre-fill), shows when and where
+ * the request came from, and approves or denies it. The key checks live in
  * the transport (covered there); this is the screen around them.
  */
 
@@ -14,8 +15,10 @@ const request: BridgeRequest = {
   public_key: "pk",
   fingerprint: "KG48S-00QZX",
   label: "bridge on laptop",
-  created_at: "2026-10-10T00:00:00Z",
-  expires_at: "2026-10-10T00:10:00Z",
+  created_at: new Date(Date.now() - 3 * 60_000).toISOString(),
+  expires_at: new Date(Date.now() + 7 * 60_000).toISOString(),
+  source_ip: "203.0.113.7",
+  from_this_address: false,
 };
 
 const bridges = {
@@ -56,9 +59,47 @@ beforeEach(() => {
   for (const f of Object.values(bridges)) f.mockClear();
 });
 
+/** Confirm a code from the address by typing its last five characters. */
+function confirmCode(lastFive: string) {
+  fireEvent.input(screen.getByTestId("bridge-code-confirm"), { target: { value: lastFive } });
+  fireEvent.click(screen.getByRole("button", { name: "Find" }));
+}
+
 describe("ApproveBridge", () => {
-  it("looks up the code from the address and approves on request", async () => {
+  it("does not look up a code from a link until the person confirms it", async () => {
+    renderAt("/connect?code=ABCDE-FGHJK");
+    expect(screen.getByTestId("bridge-code")).toHaveValue("ABCDE-FGHJK");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(bridges.find).not.toHaveBeenCalled();
+
+    // A wrong confirmation still does not look anything up.
+    confirmCode("ZZZZZ");
+    expect(bridges.find).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/last five/);
+
+    confirmCode("fghjk");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+    expect(bridges.find).toHaveBeenCalledWith("ABCDE-FGHJK");
+
+    // Age and source sit next to the label, which is the bridge's own claim.
+    const found = screen.getByTestId("bridge-found");
+    expect(found).toHaveTextContent(/The bridge calls itself .bridge on laptop./);
+    expect(screen.getByTestId("bridge-source")).toHaveTextContent(/3 minutes ago/);
+    expect(screen.getByTestId("bridge-source")).toHaveTextContent("203.0.113.7");
+    expect(screen.getByTestId("bridge-source-warning")).toHaveTextContent(/different address/);
+  });
+
+  it("says nothing about the address when the request came from this one", async () => {
+    bridges.find.mockResolvedValueOnce({ ...request, from_this_address: true });
     renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("00QZX");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+    expect(screen.queryByTestId("bridge-source-warning")).toBeNull();
+  });
+
+  it("finds a confirmed code and approves on request", async () => {
+    renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("00QZX");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
     expect(bridges.find).toHaveBeenCalledWith("KG48S-00QZX");
     expect(screen.getByText("KG48S-00QZX")).toBeInTheDocument();

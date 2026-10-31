@@ -92,7 +92,7 @@ pub async fn create_request(
     }
     let created = state
         .engine
-        .create_bridge_request(&req.public_key, &req.label)
+        .create_bridge_request(&req.public_key, &req.label, Some(&client_ip.to_string()))
         .await?;
     Ok((
         StatusCode::CREATED,
@@ -239,6 +239,7 @@ pub struct FingerprintQuery {
 /// `GET /api/v1/bridges/requests?fingerprint=XXXXX-XXXXX`
 pub async fn find_requests(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     Extension(ctx): Extension<AuthContext>,
     Query(q): Query<FingerprintQuery>,
 ) -> ApiResult<Json<Vec<BridgeRequestView>>> {
@@ -250,15 +251,18 @@ pub async fn find_requests(
         return Err(ApiError::invalid_input("fingerprint is too long"));
     }
     let rows = state.engine.find_bridge_requests(&fingerprint).await?;
+    let here = client_ip.to_string();
     Ok(Json(
         rows.into_iter()
             .map(|r| BridgeRequestView {
+                from_this_address: r.source_ip.as_deref() == Some(here.as_str()),
                 request_id: r.request_id,
                 public_key: r.public_key,
                 fingerprint: r.fingerprint,
                 label: r.label,
                 created_at: r.created_at,
                 expires_at: r.expires_at,
+                source_ip: r.source_ip,
             })
             .collect(),
     ))
@@ -271,6 +275,11 @@ pub async fn approve(
     Path(request_id): Path<String>,
     Json(req): Json<BridgeApproveRequest>,
 ) -> ApiResult<Json<Bridge>> {
+    // Each approval hands a bridge the shared key; a run of them is a sign
+    // of someone clicking through links, not of a person at their bridge.
+    if !state.bridge_approve_limiter.check(ctx.account_id.clone()) {
+        return Err(ApiError::rate_limited("too many approvals"));
+    }
     let bridge = state
         .engine
         .approve_bridge_request(
@@ -283,12 +292,17 @@ pub async fn approve(
     Ok(Json(view(bridge)))
 }
 
-/// `POST /api/v1/bridges/requests/:id/deny`
+/// `POST /api/v1/bridges/requests/:id/deny`. Only a pending, unexpired
+/// request moves, the same ones approve accepts, and denies share find's
+/// budget: a request id is found only with its code, so a deny is a lookup.
 pub async fn deny(
     State(state): State<AppState>,
-    Extension(_ctx): Extension<AuthContext>,
+    Extension(ctx): Extension<AuthContext>,
     Path(request_id): Path<String>,
 ) -> ApiResult<StatusCode> {
+    if !state.bridge_find_limiter.check(ctx.account_id.clone()) {
+        return Err(ApiError::rate_limited("too many lookups"));
+    }
     state.engine.deny_bridge_request(&request_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

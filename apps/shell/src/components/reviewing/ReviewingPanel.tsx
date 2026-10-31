@@ -14,7 +14,7 @@ import { createStore } from "solid-js/store";
 import { Card } from "@/components/primitives/Card";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
-import type { ConflictDetails, ProposalStatus } from "@/lib/api/types";
+import type { ConflictDetails, NoteMetadata, ProposalStatus } from "@/lib/api/types";
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { refetchNotes } from "@/lib/notes/store";
 import { realtime } from "@/lib/realtime";
@@ -23,6 +23,7 @@ import { BulkActionBar } from "./BulkActionBar";
 import { ConflictDialog } from "./ConflictDialog";
 import { EmptyQueue } from "./EmptyQueue";
 import { DEFAULT_FILTER_STATE, FilterBar, type FilterState } from "./FilterBar";
+import { LandedOutsideCard } from "./LandedOutsideCard";
 import { ProposalCard } from "./ProposalCard";
 import { applyFilters, projectProposals } from "./proposal-data";
 import { ShortcutsPanel } from "./ShortcutsPanel";
@@ -91,6 +92,23 @@ async function loadProposals(args: {
   }
 }
 
+/** Notes a bridge filed without review outside a trusted folder, with the
+ *  label of the bridge that filed each. Listing notes is also what demotes
+ *  them (see the transport's level reconcile). */
+async function loadLanded(): Promise<
+  ReadonlyArray<{ readonly note: NoteMetadata; readonly pairingLabel: string }>
+> {
+  const notes = (await transport.notes.list()).filter((n) => n.landed_outside_trusted);
+  if (notes.length === 0) return [];
+  const labels = new Map(
+    (await transport.pairings.list()).map((p) => [p.pairing_id, p.label] as const),
+  );
+  return notes.map((note) => ({
+    note,
+    pairingLabel: labels.get(note.origin?.pairing_id ?? "") ?? "Unknown client",
+  }));
+}
+
 export function ReviewingPanel(props: Props) {
   const view = createMemo(() => props.view ?? "pending");
   const isHistory = createMemo(() => view() === "history");
@@ -109,6 +127,10 @@ export function ReviewingPanel(props: Props) {
     if (!transport.isUnlocked()) return null;
     return { status: isHistory() ? "resolved" : "pending" } as const;
   }, loadProposals);
+  const [landed, { refetch: refetchLanded }] = createResource(
+    () => (!isHistory() && transport.isUnlocked() ? true : null),
+    loadLanded,
+  );
 
   // Per-proposal optimistic + busy flags. `createStore` gives O(1)
   // fine-grained reactivity — toggling one id doesn't invalidate other cards'
@@ -144,6 +166,7 @@ export function ReviewingPanel(props: Props) {
         // Events were missed while disconnected: the queue may be stale.
         case "resync":
         case "proposal.created":
+          void refetchLanded();
           // A new pending proposal appeared (real backend on agent
           // submission, mock via undo or the dev affordance). Refetch
           // is honest, cheap, and survives whatever normalisation the
@@ -151,6 +174,8 @@ export function ReviewingPanel(props: Props) {
           void refetch();
           break;
         case "proposal.resolved": {
+          // A bridge's auto-accepted new note arrives as a resolved proposal.
+          void refetchLanded();
           // Skip refetch for proposals we're already optimistically
           // hiding — our own action loop is the source of truth and a
           // refetch would race the undo toast. Other tabs / other
@@ -238,6 +263,36 @@ export function ReviewingPanel(props: Props) {
       setBusy(proposalId, false);
     }
   }
+
+  /** Keep or remove a note a bridge filed outside a trusted folder. */
+  async function settleLanded(
+    noteId: string,
+    act: () => Promise<void>,
+    done: string,
+  ): Promise<void> {
+    setBusy(noteId, true);
+    try {
+      await act();
+      toasts.push({ message: done, tone: "info", durationMs: 4_000 });
+      refetchNotes();
+      await refetchLanded();
+    } catch (err) {
+      const msg =
+        err instanceof ApiErrorResponse
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : "Action failed.";
+      toasts.push({ message: msg, tone: "danger", durationMs: 4_000 });
+    } finally {
+      setBusy(noteId, false);
+    }
+  }
+  const onKeepLanded = (noteId: string) =>
+    void settleLanded(noteId, () => transport.notes.keep(noteId), "Kept where it is.");
+  // To the trash, so it can still be restored from there.
+  const onRemoveLanded = (noteId: string) =>
+    void settleLanded(noteId, () => transport.notes.delete(noteId), "Moved to the trash.");
 
   async function undoAction(proposalId: string): Promise<void> {
     setBusy(proposalId, true);
@@ -578,6 +633,24 @@ export function ReviewingPanel(props: Props) {
         />
       </Show>
 
+      <Show when={!isHistory() && (landed.latest?.length ?? 0) > 0}>
+        <ul class="flex flex-col gap-4 list-none pl-0" data-testid="landed-outside-queue">
+          <For each={landed.latest}>
+            {(item) => (
+              <li class="list-none">
+                <LandedOutsideCard
+                  note={item.note}
+                  pairingLabel={item.pairingLabel}
+                  busy={busy[item.note.note_id]}
+                  onKeep={onKeepLanded}
+                  onRemove={onRemoveLanded}
+                />
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+
       <Switch>
         <Match when={resource.loading}>
           <p class="font-sans text-caption text-fg-tertiary">Loading…</p>
@@ -593,7 +666,15 @@ export function ReviewingPanel(props: Props) {
         </Match>
 
         <Match when={resource() !== undefined}>
-          <Show when={visibleItems().length > 0} fallback={<EmptyQueue variant={view()} />}>
+          <Show
+            when={visibleItems().length > 0}
+            fallback={
+              // Not "nothing to review" while a landed note above waits.
+              <Show when={isHistory() || (landed.latest?.length ?? 0) === 0}>
+                <EmptyQueue variant={view()} />
+              </Show>
+            }
+          >
             <ul class="flex flex-col gap-4 list-none pl-0" data-testid="proposal-queue">
               <For each={visibleItems()}>
                 {(item, index) => {

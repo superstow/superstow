@@ -602,3 +602,218 @@ async fn the_free_plan_connects_one_bridge() {
     assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
     assert_eq!(body["code"], json!("quota_exceeded"));
 }
+
+/// A request id is found only with the code, but deny used to need nothing
+/// else: any signed-in account could deny requests in bulk. It now shares
+/// find's budget. The source IP shown on the approve page is personal data,
+/// held only while the request waits.
+#[tokio::test]
+async fn deny_is_rate_limited_and_the_source_ip_lives_only_while_pending() {
+    use std::{sync::Arc, time::Duration};
+
+    let db = test_pool().await;
+    let mut state = AppState::for_tests(db.clone());
+    state.bridge_find_limiter = Arc::new(remstow_server::rate_limit::RateLimiter::new(
+        2,
+        Duration::from_secs(60),
+    ));
+    let app = build_router(state);
+    let (session_a, account_a) = signup(&app).await;
+    let (session_b, _) = signup(&app).await;
+
+    let pair = BridgeKeyPair::generate();
+    let (_, created) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/requests",
+        Auth::None,
+        Some(json!({ "public_key": URL_SAFE_NO_PAD.encode(pair.public), "label": "a laptop" })),
+    )
+    .await;
+    let request_id = created["request_id"].as_str().unwrap().to_string();
+    let (_, found) = send(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/bridges/requests?fingerprint={}",
+            fingerprint(&pair.public)
+        ),
+        Auth::Session(&session_a),
+        None,
+    )
+    .await;
+    assert_eq!(found[0]["source_ip"], json!("127.0.0.1"), "{found}");
+    assert!(found[0]["created_at"].is_string());
+
+    // Account B spends its budget on denies, and is then refused.
+    let deny = |session: String| {
+        let app = app.clone();
+        let uri = format!("/api/v1/bridges/requests/{request_id}/deny");
+        async move {
+            send(&app, Method::POST, &uri, Auth::Session(&session), None)
+                .await
+                .0
+        }
+    };
+    assert_eq!(deny(session_b.clone()).await, StatusCode::NO_CONTENT);
+    assert_eq!(deny(session_b.clone()).await, StatusCode::NOT_FOUND);
+    assert_eq!(deny(session_b.clone()).await, StatusCode::TOO_MANY_REQUESTS);
+
+    // Denied: the IP is gone. Approved and collected: gone too.
+    approved_bridge(&app, &session_a, &account_a).await;
+    let ips: Vec<Option<String>> = sqlx::query_scalar("SELECT source_ip FROM bridge_requests")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(ips, vec![None, None]);
+}
+
+/// Each approval hands a bridge the shared key, so approvals are bounded per
+/// account; and the find result says whether a request came from the
+/// address the lookup came from (the browser cannot see its own).
+#[tokio::test]
+async fn approvals_are_rate_limited_and_the_source_is_compared() {
+    use std::{sync::Arc, time::Duration};
+
+    let mut state = AppState::for_tests(test_pool().await);
+    state.bridge_approve_limiter = Arc::new(remstow_server::rate_limit::RateLimiter::new(
+        1,
+        Duration::from_secs(3600),
+    ));
+    let app = build_router(state);
+    let (session, account) = signup(&app).await;
+
+    let pair = BridgeKeyPair::generate();
+    send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/requests",
+        Auth::None,
+        Some(json!({ "public_key": URL_SAFE_NO_PAD.encode(pair.public), "label": "a laptop" })),
+    )
+    .await;
+    let (_, found) = send(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/bridges/requests?fingerprint={}",
+            fingerprint(&pair.public)
+        ),
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(found[0]["from_this_address"], json!(true), "{found}");
+
+    approved_bridge(&app, &session, &account).await;
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!(
+            "/api/v1/bridges/requests/{}/approve",
+            found[0]["request_id"].as_str().unwrap()
+        ),
+        Auth::Session(&session),
+        Some(json!({ "wrapped_shared_key": "d3JhcA", "shared_key_version": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// The server cannot see where a bridge put a new note, so it takes the
+/// bridge's word only once: the note lands, but it is not trusted for edits
+/// until the browser has confirmed its level. An edit before then queues.
+#[tokio::test]
+async fn an_edit_to_a_bridge_note_the_browser_has_not_confirmed_waits() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let propose = |body: Value| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                "/api/v1/bridge/proposals",
+                Auth::Bridge(&token),
+                Some(body),
+            )
+            .await
+        }
+    };
+    let (_, created) = propose(json!({
+        "proposal_id": "prop_c1", "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+        "apply": { "snapshot_id": "snap_c1", "payload": "bmV3", "note_id": "note_brdg01", "note_meta": "bWV0YQ" }
+    }))
+    .await;
+    assert_eq!(created["status"], json!("applied"), "{created}");
+
+    let (_, edited) = propose(json!({
+        "proposal_id": "prop_c2", "target_note_id": "note_brdg01", "base_snapshot_id": "snap_c1",
+        "body": "ZWRpdA", "meta": "bWV0YQ", "seal_key": 1,
+        "apply": { "snapshot_id": "snap_c2", "payload": "ZWRpdA" }
+    }))
+    .await;
+    assert_eq!(edited["status"], json!("pending"), "{edited}");
+}
+
+#[tokio::test]
+async fn the_note_list_says_whether_the_browser_has_confirmed_a_level() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let (_, created) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&token),
+        Some(json!({
+            "proposal_id": "prop_l1", "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+            "apply": { "snapshot_id": "snap_l1", "payload": "bmV3", "note_id": "note_brdg02", "note_meta": "bWV0YQ" }
+        })),
+    )
+    .await;
+    assert_eq!(created["status"], json!("applied"), "{created}");
+    let listed = |app: axum::Router, session: String| async move {
+        let (_, list) = send(
+            &app,
+            Method::GET,
+            "/api/v1/account/notes",
+            Auth::Session(&session),
+            None,
+        )
+        .await;
+        list.as_array()
+            .and_then(|l| {
+                l.iter()
+                    .find(|n| n["note_id"] == json!("note_brdg02"))
+                    .cloned()
+            })
+            .unwrap_or_else(|| panic!("the bridge note is not listed: {list}"))
+    };
+    let note = listed(app.clone(), session.clone()).await;
+    assert_eq!(note["level_confirmed"], json!(false), "{note}");
+
+    // A level written with `level_confirmed: false` keeps the note held; one
+    // written without it confirms the note.
+    for (flag, want) in [(Some(false), false), (None, true)] {
+        let version = listed(app.clone(), session.clone()).await["meta_version"].clone();
+        let mut change =
+            json!({ "note_id": "note_brdg02", "expected_version": version, "access": "trusted" });
+        if let Some(flag) = flag {
+            change["level_confirmed"] = json!(flag);
+        }
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            "/api/v1/notes/batch",
+            Auth::Session(&session),
+            Some(json!({ "notes": [change] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let note = listed(app.clone(), session.clone()).await;
+        assert_eq!(note["level_confirmed"], json!(want), "{note}");
+    }
+}

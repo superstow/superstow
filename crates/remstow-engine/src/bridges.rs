@@ -91,10 +91,12 @@ fn expiry_from_now() -> String {
 
 impl Engine {
     /// A bridge asks to be approved. Unauthenticated: the caller rate-limits.
+    /// `source_ip` is shown on the approve page while the request waits.
     pub async fn create_bridge_request(
         &self,
         public_key: &str,
         label: &str,
+        source_ip: Option<&str>,
     ) -> EngineResult<NewRequest> {
         let key = decode_public_key(public_key)?;
         validate_label(label)?;
@@ -114,6 +116,7 @@ impl Engine {
             pairing_id: None,
             created_at: now,
             expires_at: expiry_from_now(),
+            source_ip: source_ip.map(str::to_string),
         };
         bridges::insert_request(&self.db, &row).await?;
         Ok(NewRequest { row, poll_secret })
@@ -253,6 +256,12 @@ impl Engine {
         bridges::get_bridge(&self.db, &pairing_id)
             .await?
             .ok_or_else(|| EngineError::not_found("bridge not found"))
+    }
+
+    /// Drop expired requests (and the source IPs they held), on the
+    /// server's maintenance schedule as well as at each new request.
+    pub async fn sweep_bridge_requests(&self) -> EngineResult<u64> {
+        Ok(bridges::purge_expired_requests(&self.db, &now_iso()).await?)
     }
 
     pub async fn deny_bridge_request(&self, request_id: &str) -> EngineResult<()> {
@@ -489,11 +498,18 @@ impl Engine {
             None => None,
         };
 
+        // A note a bridge created is trusted for edits only once the browser
+        // has confirmed its level: until then the bridge's word is all the
+        // server has for where it lives.
+        let confirmed = match &target {
+            Some(note) => sealed::level_confirmed(&mut *tx, account_id, &note.note_id).await?,
+            None => false,
+        };
         let mut applied = false;
         let mut created_note = None;
         if let (Some(apply), true) = (&input.apply, under_cap) {
             match &target {
-                Some(note) if note.access == "trusted" => {
+                Some(note) if note.access == "trusted" && confirmed => {
                     let head =
                         snapshots::get_latest_for_note(&mut *tx, &note.note_id, account_id).await?;
                     let fresh = head.as_ref().map(|h| h.snapshot_id.as_str())
@@ -519,7 +535,8 @@ impl Engine {
                 None => {
                     // A new note the bridge places in a trusted folder. The
                     // server cannot see folders; the bridge checked its sealed
-                    // copy of the rules. Bounded by the cap above.
+                    // copy of the rules. Bounded by the cap above, and filed
+                    // unconfirmed until the browser checks the level.
                     let note_id = apply.note_id.clone().unwrap_or_default();
                     if notes::get_by_id(&mut *tx, &note_id, account_id)
                         .await?
@@ -562,6 +579,7 @@ impl Engine {
                         &now,
                     )
                     .await?;
+                    sealed::set_level_confirmed(&mut *tx, account_id, &note_id, false).await?;
                     snapshots::insert(
                         &mut *tx,
                         &SnapshotRow {

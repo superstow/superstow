@@ -77,6 +77,9 @@ async fn auth_sweep_task(engine: remstow_engine::Engine) {
             Ok(_) => {}
             Err(err) => eprintln!("auth sweep failed: {err}"),
         }
+        if let Err(err) = engine.sweep_bridge_requests().await {
+            eprintln!("bridge request sweep failed: {err}");
+        }
     }
 }
 

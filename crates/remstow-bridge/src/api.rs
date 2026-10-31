@@ -203,6 +203,59 @@ impl Client {
     }
 }
 
+/// A loopback server answering each request by method and exact path, for
+/// driving the bridge in tests without a real server.
+#[cfg(test)]
+pub mod fake {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    /// Serve `routes` (method, path under `/api/v1`, JSON body) until the
+    /// test ends; anything else is a 404. Returns the server's address.
+    pub fn serve(routes: Vec<(&'static str, String, String)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
+        let port = listener.local_addr().expect("has an address").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().expect("clones"));
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    continue;
+                }
+                let mut parts = line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("").to_string();
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                let (status, text) = routes
+                    .iter()
+                    .find(|(m, p, _)| *m == method && path == format!("/api/v1{p}"))
+                    .map_or(("404 Not Found", "{}".to_string()), |(_, _, b)| {
+                        ("200 OK", b.clone())
+                    });
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

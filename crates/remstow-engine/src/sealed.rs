@@ -58,6 +58,12 @@ pub struct NoteChangeInput {
     /// The note's current body, re-sealed: becomes the new head.
     #[serde(default)]
     pub snapshot: Option<ResealSnapshotInput>,
+    /// With `access`: whether this write confirms the level. Absent means it
+    /// does. `false` keeps a bridge-created note held for the user while its
+    /// level is corrected: the browser moved it out of a trusted level and
+    /// the user has yet to keep or remove it.
+    #[serde(default)]
+    pub level_confirmed: Option<bool>,
 }
 
 /// A note's head body sealed again, under the key `seal_key` names.
@@ -343,6 +349,14 @@ impl Engine {
                 &now,
             )
             .await?;
+            // The browser setting a level is the browser confirming it: it
+            // resolved the level from the sealed path and the rules. Unless it
+            // says the note is still held for the user.
+            if applied.is_some() && change.access.is_some() {
+                let confirmed = change.level_confirmed.unwrap_or(true);
+                sealed::set_level_confirmed(&mut *tx, account_id, &change.note_id, confirmed)
+                    .await?;
+            }
             match applied {
                 Some(v) => result.notes.push((change.note_id.clone(), Some(v))),
                 None => {
@@ -691,6 +705,7 @@ mod tests {
             purge: false,
             seal_key: None,
             snapshot: None,
+            level_confirmed: None,
         }
     }
 
