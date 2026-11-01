@@ -63,8 +63,8 @@ export function Landing() {
 
       <Section
         eyebrow="Simple by design"
-        title="A writing app first."
-        lead="It works as a notes app even if you never connect an agent. Few features, each one earning its place."
+        title="Memory you can read and correct."
+        lead="The notes and the editor are how you see what your agents know, and fix it when it's wrong. Few features, each one earning its place."
       >
         <PointGrid items={SIMPLE} columns={2} />
       </Section>

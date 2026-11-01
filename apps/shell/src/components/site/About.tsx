@@ -49,8 +49,9 @@ export function About() {
             )}
           </Show>
           <li>
-            Your privacy doesn't rest on trusting me. Notes are encrypted in your browser, so I
-            can't read them. The <A href="/security">security page</A> lists exactly what I can see.
+            Your privacy doesn't rest on trusting me. Notes are end-to-end encrypted, sealed in your
+            browser before they reach the server. The <A href="/security">security page</A> lists
+            exactly what the server can see.
           </li>
           <li>
             You're never stuck with me. Remstow is open source under the AGPL, you can export every
