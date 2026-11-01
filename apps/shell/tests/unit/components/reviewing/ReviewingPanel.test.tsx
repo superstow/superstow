@@ -120,6 +120,23 @@ describe("ReviewingPanel — notes that landed outside a trusted folder", () => 
     expect(purge).not.toHaveBeenCalled();
   });
 
+  it("marks one whose body cannot be opened as unreadable, with Remove only", async () => {
+    await unlockForTest();
+    const list = transport.notes.list.bind(transport.notes);
+    vi.spyOn(transport.notes, "list").mockImplementation(async (opts) => [
+      ...(await list(opts)),
+      { ...landed, unreadable: true as const },
+    ]);
+    const trash = vi.spyOn(transport.notes, "delete").mockResolvedValue();
+    render(() => <ReviewingPanel />);
+    const card = await screen.findByTestId("landed-outside-card", undefined, { timeout: 5000 });
+    expect(within(card).getByText("unreadable")).toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: "Keep" })).toBeNull();
+
+    fireEvent.click(within(card).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(trash).toHaveBeenCalledWith("note_landed01"));
+  });
+
   it("does not say the queue is empty while one waits", async () => {
     await unlockForTest();
     resolveInStore("prop-001", "accepted");

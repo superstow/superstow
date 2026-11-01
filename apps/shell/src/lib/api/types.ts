@@ -187,6 +187,9 @@ export type NoteMetadata = {
    * it waits in the review queue until the person keeps or removes it.
    */
   readonly landed_outside_trusted?: true;
+  /** Its body could not be opened to take it back from agents, so it stays
+   *  at its level until the person removes it. */
+  readonly unreadable?: true;
 };
 
 /**

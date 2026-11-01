@@ -474,6 +474,50 @@ describe("notes a bridge filed", () => {
     return ids;
   }
 
+  /** A bridge note under a private folder whose head will not open: the
+   *  server only checks a bridge payload's length. */
+  async function unopenableBridgeNote(): Promise<string> {
+    await transport.folders.settings.set("journal", "private");
+    const [id] = (await bridgeNotes("journal", ["journal/x"])) as [string];
+    const row = server.notes.get(id);
+    if (!row) throw new Error("note missing");
+    row.snapshot = { ...row.snapshot, payload: "bm90IGFuIGVudmVsb3Bl" };
+    return id;
+  }
+
+  it("lets other changes land when a bridge note's head cannot be opened", async () => {
+    const mine = await transport.notes.createNote({ body: "my plan", path: "work/plan" });
+    const bad = await unopenableBridgeNote();
+
+    await transport.folders.settings.set("work", "shared");
+
+    expect(server.notes.get(mine.note_id)).toMatchObject({ access: "shared", seal_key: 1 });
+    // Left where it was, at its level and key, until the person removes it.
+    expect(server.notes.get(bad)).toMatchObject({
+      access: "trusted",
+      seal_key: 1,
+      deleted_at: null,
+      level_confirmed: false,
+    });
+    const listed = (await transport.notes.list()).find((n) => n.note_id === bad);
+    expect(listed).toMatchObject({ landed_outside_trusted: true, unreadable: true });
+    // Keep cannot settle it without opening it; only that note is refused.
+    await expect(transport.notes.keep(bad)).rejects.toThrow(/could not be opened/);
+    await transport.notes.updateMetadata(mine.note_id, { path: "work/plan b" });
+    expect(server.notes.get(bad)).toMatchObject({ access: "trusted", seal_key: 1 });
+  });
+
+  it("removes a bridge note whose head cannot be opened", async () => {
+    const bad = await unopenableBridgeNote();
+    await transport.folders.settings.set("work", "shared");
+
+    await transport.notes.delete(bad);
+
+    expect(server.notes.get(bad)?.deleted_at).not.toBeNull();
+    const after = await transport.notes.list();
+    expect(after.some((n) => n.landed_outside_trusted)).toBe(false);
+  });
+
   it("demotes a note that landed outside a trusted folder and holds it for the user", async () => {
     await transport.folders.settings.set("inbox", "trusted");
     await transport.folders.settings.set("journal", "private");

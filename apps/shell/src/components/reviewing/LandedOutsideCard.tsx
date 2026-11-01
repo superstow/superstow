@@ -24,7 +24,12 @@ export function LandedOutsideCard(props: Props) {
   return (
     <Card elevation="flat" padding="md" class="gap-3" data-testid="landed-outside-card">
       <div class="flex items-center justify-between gap-3">
-        <Badge data-badge="landed-outside">landed outside a trusted folder</Badge>
+        <div class="flex items-center gap-2">
+          <Badge data-badge="landed-outside">landed outside a trusted folder</Badge>
+          <Show when={props.note.unreadable}>
+            <Badge data-badge="unreadable">unreadable</Badge>
+          </Show>
+        </div>
         <span
           class="font-sans text-caption text-fg-tertiary tabular-nums"
           title={shortDate(props.note.created_at)}
@@ -33,10 +38,20 @@ export function LandedOutsideCard(props: Props) {
         </span>
       </div>
 
-      <p class="font-sans text-body text-fg-secondary">
-        An agent added this note without review, but its folder is not trusted. It is now only as
-        visible to agents as its folder allows.
-      </p>
+      <Show
+        when={props.note.unreadable}
+        fallback={
+          <p class="font-sans text-body text-fg-secondary">
+            An agent added this note without review, but its folder is not trusted. It is now only
+            as visible to agents as its folder allows.
+          </p>
+        }
+      >
+        <p class="font-sans text-body text-fg-secondary">
+          An agent added this note without review, but its folder is not trusted, and it cannot be
+          opened to take it back from agents. It stays visible to them until you remove it.
+        </p>
+      </Show>
 
       <div class="flex items-center gap-2 flex-wrap font-mono text-caption text-fg-tertiary">
         <span class="i-iconoir-arrow-up-right icon-xs" aria-hidden="true" />
@@ -66,14 +81,16 @@ export function LandedOutsideCard(props: Props) {
         >
           Remove
         </Button>
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={props.busy}
-          onClick={() => props.onKeep(props.note.note_id)}
-        >
-          Keep
-        </Button>
+        <Show when={!props.note.unreadable}>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={props.busy}
+            onClick={() => props.onKeep(props.note.note_id)}
+          >
+            Keep
+          </Button>
+        </Show>
       </div>
     </Card>
   );

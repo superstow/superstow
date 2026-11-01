@@ -186,6 +186,10 @@ export function createSealedVault({
   // under a shared key until it does, whether or not the server says a
   // rotation is owed. Kept across a lock, for this page only.
   let rotationOwedFor: string | null = null;
+  // Notes whose head this tab could not open to take back from agents. Each
+  // stays at its level and key, out of every batch's level and key changes,
+  // until the person removes it; the review queue shows it as unreadable.
+  const unopenable = new Set<string>();
 
   /* ─────────────────────────── keys ─────────────────────────── */
 
@@ -347,6 +351,7 @@ export function createSealedVault({
       ...(awaitsConfirm(record) && resolveAccess(meta.path, rulesFrom(rules.value)) !== "trusted"
         ? { landed_outside_trusted: true as const }
         : {}),
+      ...(unopenable.has(record.note_id) ? { unreadable: true as const } : {}),
     };
   }
 
@@ -479,20 +484,31 @@ export function createSealedVault({
     await eachLimited([...reseal], RESEAL_CONCURRENCY, async ([id, want]) => {
       const snap = await resealHead(id, want);
       if (snap !== null) {
+        unopenable.delete(id);
         resealed.set(id, snap);
         return;
       }
-      // Failing to share a note is safe; failing to un-share one is not: it
-      // would stay readable to bridges while showing as private. Say so.
+      const path = notes.get(id)?.meta.path ?? id;
       // A rotation must move every shared note, or the old key keeps working.
-      if (want === 0 || m.rotation) {
-        const path = notes.get(id)?.meta.path ?? id;
+      if (m.rotation) {
         throw new PlanError(
           "invalid",
-          want === 0
-            ? `"${path}" could not be opened to take it back from agents. Nothing was changed.`
-            : `"${path}" could not be opened to move it to the new key. Delete it or try again.`,
+          `"${path}" could not be opened to move it to the new key. Delete it or try again.`,
         );
+      }
+      // Failing to share a note is safe. Failing to un-share one leaves it at
+      // its level and key, shown as unreadable in the review queue, rather
+      // than blocking every other change: the server refuses a private note
+      // under a shared key. Keeping it would settle it unread, so that alone
+      // is refused.
+      if (want === 0) {
+        unopenable.add(id);
+        if (edits.get(id)?.keep) {
+          throw new PlanError(
+            "invalid",
+            `"${path}" could not be opened, so it cannot be kept where it is. Remove it instead.`,
+          );
+        }
       }
       reseal.delete(id);
       levels.delete(id);
@@ -988,6 +1004,7 @@ export function createSealedVault({
     clear(): void {
       for (const key of sharedKeys.values()) key.fill(0);
       sharedKeys.clear();
+      unopenable.clear();
       sharedVersion = 1;
       sharedRulesVersion = 0;
       bridgesDoc = { version: 0, value: EMPTY_BRIDGES };
