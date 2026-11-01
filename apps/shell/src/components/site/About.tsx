@@ -49,12 +49,12 @@ export function About() {
             )}
           </Show>
           <li>
-            Your privacy doesn't rest on trusting me. Notes are end-to-end encrypted, sealed in your
-            browser before they reach the server. The <A href="/security">security page</A> lists
-            exactly what the server can see.
+            Notes are end-to-end encrypted, sealed in your browser before they reach the server. The{" "}
+            <A href="/security">security page</A> lists exactly what the server can see, and the
+            limits.
           </li>
           <li>
-            You're never stuck with me. Remstow is open source under the AGPL, you can export every
+            You're not stuck with Remstow. It's open source under the AGPL, you can export every
             note as markdown at any time, and anyone can run their own server.
           </li>
         </ul>

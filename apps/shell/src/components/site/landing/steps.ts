@@ -23,7 +23,7 @@ export const LANDING_STEPS: ReadonlyArray<LandingStep> = [
     num: "01",
     short: "Private",
     label: "Private by default",
-    copy: "A new note is yours alone. Text, titles and folder names are sealed in your browser before they leave it. Our server stores bytes it cannot read, and an agent cannot even tell a private note exists.",
+    copy: "A new note is yours alone. Text, titles and folder names are sealed in your browser before they leave it. The server stores bytes it cannot read, and an agent cannot even tell a private note exists.",
   },
   {
     scene: "shared",

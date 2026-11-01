@@ -179,7 +179,7 @@ function StepCopy(props: { readonly step: LandingStep; readonly last: boolean })
         <div class="flex flex-wrap items-center gap-x-6 gap-y-3 mt-10">
           <StartFree />
           <A href="/security" class="font-sans text-ui text-fg-secondary">
-            What we can and cannot see
+            What the server can and cannot see
           </A>
         </div>
       </Show>

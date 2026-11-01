@@ -73,7 +73,7 @@ describe("public pages", () => {
 
   it("the landing says plainly that we cannot read what notes say", () => {
     renderPage(Landing);
-    expect(screen.getByText(/we cannot read what is in them/)).toBeInTheDocument();
+    expect(screen.getByText(/it cannot read what is in them/)).toBeInTheDocument();
   });
 
   it("pricing lists every duration from the shared table", () => {
@@ -118,7 +118,7 @@ describe("public pages", () => {
       name: "Why AI chat in a web browser can't connect",
     });
     expect(heading).toHaveAttribute("id", "web-browser");
-    expect(screen.getByText(/keeps our server unable to read your notes/)).toBeInTheDocument();
+    expect(screen.getByText(/keeps the server unable to read your notes/)).toBeInTheDocument();
   });
 
   it("the landing's plans include self-hosting", () => {
@@ -128,7 +128,7 @@ describe("public pages", () => {
 
   it("security, privacy and terms render their headings", () => {
     renderPage(Security);
-    expect(screen.getByRole("heading", { name: /What we protect/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /What Remstow protects/ })).toBeInTheDocument();
     expect(screen.getByText(/There is no passphrase reset/)).toBeInTheDocument();
     renderPage(Privacy);
     expect(screen.getByRole("heading", { name: "Privacy policy" })).toBeInTheDocument();

@@ -11,27 +11,31 @@ import { Prose, Section } from "./Section";
  */
 export function Security() {
   return (
-    <Section eyebrow="Security" title="What we protect, and what we can still see." width="prose">
+    <Section
+      eyebrow="Security"
+      title="What Remstow protects, and what the server can still see."
+      width="prose"
+    >
       <Prose>
         <p>
           Your notes, their titles, folder names and frontmatter are encrypted in your browser
-          before they are uploaded, under a key our servers never hold. We store sealed bytes we
+          before they are uploaded, under a key the server never holds. It stores sealed bytes it
           cannot read. This page says exactly how, and where the limits are.
         </p>
 
         <h2>Your keys</h2>
         <p>
           Your notes are sealed with a <strong>content key</strong>: 32 random bytes made in your
-          browser when you sign up. We store it only wrapped (encrypted) under a key derived from
-          your passphrase with Argon2id (19 MiB of memory, 2 passes), so a copy of our database does
-          not open it. Your browser unwraps it when you unlock, keeps it in the tab's memory, and
-          forgets it when you lock, close the tab or stay idle for the time you chose.
+          browser when you sign up. The server stores it only wrapped (encrypted) under a key
+          derived from your passphrase with Argon2id (19 MiB of memory, 2 passes), so a copy of the
+          database does not open it. Your browser unwraps it when you unlock, keeps it in the tab's
+          memory, and forgets it when you lock, close the tab or stay idle for the time you chose.
         </p>
         <p>
-          Signing in sends a hash of your passphrase, made with a separate derivation, and we store
-          a hash of that hash. It proves you know the passphrase; it cannot unwrap your key.{" "}
-          <strong>There is no passphrase reset.</strong> If you forget it, your notes cannot be
-          recovered, by you or by us.
+          Signing in sends a hash of your passphrase, made with a separate derivation, and the
+          server stores a hash of that hash. It proves you know the passphrase; it cannot unwrap
+          your key. <strong>There is no passphrase reset.</strong> If you forget it, your notes
+          cannot be recovered, by you or by whoever runs the server.
         </p>
 
         <h2>What is encrypted</h2>
@@ -44,10 +48,10 @@ export function Security() {
         <p>
           Each sealed record is bound to its place (the note it belongs to, or the document it is),
           so the server cannot move one note's title onto another and have it open. Search runs in
-          your browser over decrypted notes, so your queries never reach us.
+          your browser over decrypted notes, so your queries never reach the server.
         </p>
 
-        <h2>What our servers can see</h2>
+        <h2>What the server can see</h2>
         <ul>
           <li>That your account exists, its number, and when you sign in.</li>
           <li>How many notes you have, how big each sealed record is, and when they change.</li>
@@ -62,8 +66,8 @@ export function Security() {
           <li>Your plan, the date your paid time ends, and what each order cost.</li>
         </ul>
         <p>
-          Because every record is sealed with your key, we can't change your notes or make up new
-          ones: your browser would refuse to open them. What we could do is show you an older
+          Because every record is sealed with your key, the server can't change your notes or make
+          up new ones: your browser would refuse to open them. What it could do is show you an older
           version you really saved (an old title, say), or fail to store a change. Encryption keeps
           your notes secret and tamper-proof; it can't force a server to keep them, or to always
           give you the newest copy.
@@ -79,28 +83,28 @@ export function Security() {
         <ul>
           <li>
             The bridge shows a short code made from its own public key. Your browser recomputes the
-            code from the key we pass along, and refuses if they differ. That is what stops us
-            slipping in a key of our own.
+            code from the key the server passes along, and refuses if they differ. That is what
+            stops the server slipping in a key of its own.
           </li>
           <li>
-            Your browser seals the shared key to the bridge. We relay it and cannot open it. Your
-            private notes stay under the content key, which no bridge ever holds.
+            Your browser seals the shared key to the bridge. The server relays it and cannot open
+            it. Your private notes stay under the content key, which no bridge ever holds.
           </li>
           <li>
             Disconnecting a bridge moves every shared note to a new shared key, given only to the
             bridges you still have. A disconnected bridge cannot read anything written after.
           </li>
           <li>
-            The bridge decrypts on your computer. Our servers never decrypt for an agent, and never
-            call a model.
+            The bridge decrypts on your computer. The server never decrypts for an agent, and never
+            calls a model.
           </li>
         </ul>
         <p>
           In a note or folder you mark Trusted, an agent's edit lands without review on a paid plan
           or a self-hosted server, recorded and undoable; on the free plan it comes to you for
-          review like any other. That trust is enforced by our server for edits; for a new note
-          placed in a trusted folder it rests on the bridge, because we cannot see your folders. A
-          bridge can never delete.
+          review like any other. That trust is enforced by the server for edits; for a new note
+          placed in a trusted folder it rests on the bridge, because the server cannot see your
+          folders. A bridge can never delete.
         </p>
 
         <h2 id="web-browser" class="scroll-mt-20">
@@ -113,17 +117,17 @@ export function Security() {
           the web, has no way to reach it.
         </p>
         <p>
-          Making it work would mean something online unlocking your shared notes for it. Either our
-          server does that, which would mean trusting us with them, or your own computer does, kept
-          on and reachable from the internet. We'd like to support it, but only in a way that keeps
-          our server unable to read your notes, and we haven't built that yet.
+          Making it work would mean something online unlocking your shared notes for it. Either the
+          server does that, which would mean trusting it with them, or your own computer does, kept
+          on and reachable from the internet. The aim is to support it, but only in a way that keeps
+          the server unable to read your notes, and that isn't built yet.
         </p>
 
         <h2>What encryption does not protect</h2>
         <ul>
           <li>
             <strong>The code you run.</strong> Remstow is a web app, so your browser runs the code
-            our server sends. A compromised or compelled server could send code that leaks your key.
+            the server sends. A compromised or compelled server could send code that leaks your key.
             Every end-to-end encrypted web app shares this limit. The code is open source; if it is
             outside what you can accept, run your own server.
           </li>
@@ -144,9 +148,9 @@ export function Security() {
 
         <h2>Payments</h2>
         <p>
-          Polar, our merchant of record, takes payments. They hold your email and payment details
-          under their own privacy policy. Their notice to us that an order was paid includes the
-          buyer's email; we keep only the order's length, amount and date, never the email.
+          Polar, the merchant of record, takes payments. They hold your email and payment details
+          under their own privacy policy. Their notice that an order was paid includes the buyer's
+          email; the server keeps only the order's length, amount and date, never the email.
         </p>
 
         <h2>Hosting and source</h2>

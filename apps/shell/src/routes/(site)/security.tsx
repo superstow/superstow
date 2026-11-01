@@ -6,7 +6,7 @@ export default function SecurityRoute() {
     <>
       <PageMeta
         title="Security: Remstow"
-        description="What Remstow encrypts, how, what our servers can still see, and the limits of a web app's encryption."
+        description="What Remstow encrypts, how, what the server can still see, and the limits of a web app's encryption."
       />
       <Security />
     </>

@@ -21,7 +21,7 @@ export function WorksWith() {
     <div class="mt-12" data-testid="works-with">
       <h3 class="eyebrow-label m-0 mb-2">What works today</h3>
       <p class="font-sans text-ui text-fg-secondary leading-relaxed m-0 mb-8 max-w-prose">
-        Agent apps connect in different ways, and we only list the ones we have tested ourselves.
+        Agent apps connect in different ways, and only the ones tested so far are listed.
       </p>
       <PointGrid
         items={[
@@ -41,8 +41,8 @@ export function WorksWith() {
                 <A href="/security#web-browser" class="text-fg">
                   why not
                 </A>
-                ). Other desktop apps that can start a local MCP server may well work, but we
-                haven't tested them, so we don't list them.
+                ). Other desktop apps that can start a local MCP server may well work, but they
+                haven't been tested, so they aren't listed.
               </>
             ),
           },

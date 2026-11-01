@@ -97,7 +97,7 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
   {
     q: "Who handles the payment?",
     a: () =>
-      "Polar, our merchant of record. They take the payment, send the receipt and handle sales tax and VAT. They ask for an email for the receipt; we do not keep it, and never see your card.",
+      "Polar, the merchant of record. They take the payment, send the receipt and handle sales tax and VAT. They ask for an email for the receipt; Remstow does not keep it, and never sees your card.",
   },
   {
     q: "Do I need to pay to use agents?",
@@ -125,7 +125,7 @@ export function Pricing() {
       <Section
         eyebrow="Pricing"
         title="Free to use. Pay for room and for trusted agents, never for privacy."
-        lead="Self-hosting is free and has every feature, with no limits. On our server, both plans are the same app with the same encryption; paid time buys more room, every agent you use, and trusted folders."
+        lead="Self-hosting is free and has every feature, with no limits. On the hosted service, both plans are the same app with the same encryption; paid time buys more room, every agent you use, and trusted folders."
       >
         <div class="overflow-x-auto">
           <table class="w-full border-collapse font-sans text-ui">
