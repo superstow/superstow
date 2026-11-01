@@ -213,6 +213,16 @@ pub mod fake {
     /// Serve `routes` (method, path under `/api/v1`, JSON body) until the
     /// test ends; anything else is a 404. Returns the server's address.
     pub fn serve(routes: Vec<(&'static str, String, String)>) -> String {
+        serve_status(
+            routes
+                .into_iter()
+                .map(|(m, p, b)| (m, p, "200 OK", b))
+                .collect(),
+        )
+    }
+
+    /// As `serve`, with each route's status line given.
+    pub fn serve_status(routes: Vec<(&'static str, String, &'static str, String)>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
         let port = listener.local_addr().expect("has an address").port();
         std::thread::spawn(move || {
@@ -240,9 +250,9 @@ pub mod fake {
                 let _ = reader.read_exact(&mut body);
                 let (status, text) = routes
                     .iter()
-                    .find(|(m, p, _)| *m == method && path == format!("/api/v1{p}"))
-                    .map_or(("404 Not Found", "{}".to_string()), |(_, _, b)| {
-                        ("200 OK", b.clone())
+                    .find(|(m, p, _, _)| *m == method && path == format!("/api/v1{p}"))
+                    .map_or(("404 Not Found", "{}".to_string()), |(_, _, s, b)| {
+                        (*s, b.clone())
                     });
                 let _ = write!(
                     stream,

@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiClient } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
-import type { KdfParams } from "@/lib/api/types";
+import type { Access, KdfParams } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
 import { createTestSessionStore } from "@/lib/session/store";
 import { createHttpTransport } from "@/lib/transport/http";
@@ -187,6 +187,195 @@ describe("sealed metadata", () => {
     expect(sent[0]?.body?.doc_checks).toEqual([{ name: "access_rules", expected_version: 1 }]);
     expect(sent[1]?.body?.doc_checks).toEqual([{ name: "access_rules", expected_version: 2 }]);
     expect(server.notes.get(note.note_id)?.access).toBe("private");
+  });
+
+  /** Make `folder` `from`, then `to`, then serve the rules from before `to`
+   *  again: a server that restored an older `access_rules` document. */
+  async function replayRules(folder: string, from: "shared" | "trusted", to: Access | null) {
+    await transport.folders.settings.set(folder, from);
+    const before = server.docs.get("access_rules");
+    if (!before) throw new Error("no rules document");
+    await transport.folders.settings.set(folder, to);
+    server.docs.set("access_rules", { ...before });
+  }
+  /** Long enough for the access check a list starts in the background. */
+  const settle = () => new Promise((r) => setTimeout(r, 200));
+
+  it("a replayed rules document does not re-share a note", async () => {
+    const note = await transport.notes.createNote({ body: "was shared once", path: "work/a" });
+    await replayRules("work", "shared", null);
+
+    await transport.notes.list();
+    await settle();
+    await transport.notes.list();
+    await settle();
+
+    expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+  });
+
+  it("an unrelated edit under replayed rules does not re-share either", async () => {
+    const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+    const other = await transport.notes.createNote({ body: "y", path: "misc/b" });
+    await replayRules("work", "shared", null);
+    transport.lock();
+    transport = await unlocked();
+
+    await transport.notes.list();
+    await transport.folders.dirs.create("elsewhere");
+    // An edit to the note itself that leaves it where it is.
+    await transport.notes.updateMetadata(note.note_id, { frontmatter: { tags: ["kept"] } });
+    await settle();
+
+    expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+    expect(server.notes.get(other.note_id)?.seal_key).toBe(0);
+  });
+
+  it("a replayed rules document does not raise a shared note to trusted", async () => {
+    const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+    await replayRules("work", "trusted", "shared");
+    expect(server.notes.get(note.note_id)?.access).toBe("shared");
+
+    await transport.notes.list();
+    await settle();
+    await transport.notes.updateMetadata(note.note_id, { frontmatter: { tags: ["kept"] } });
+    await settle();
+
+    expect(server.notes.get(note.note_id)?.access).toBe("shared");
+  });
+
+  it("still shares a note the person moves into a shared folder", async () => {
+    await transport.folders.settings.set("work", "shared");
+    const note = await transport.notes.createNote({ body: "x", path: "home/a" });
+    expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+
+    await transport.notes.updateMetadata(note.note_id, { path: "work/a" });
+
+    expect(server.notes.get(note.note_id)).toMatchObject({ access: "shared", seal_key: 1 });
+  });
+
+  it("under replayed rules, moving an unrelated folder does not re-share a note", async () => {
+    const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.notes.createNote({ body: "y", path: "misc/b" });
+    await replayRules("work", "shared", null);
+    transport.lock();
+    transport = await unlocked();
+    await transport.notes.list();
+    await settle();
+
+    await transport.folders.dirs.move("misc", "misc2");
+
+    expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+  });
+
+  it("under replayed rules, sharing another folder does not re-share a note", async () => {
+    const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+    await replayRules("work", "shared", null);
+    transport.lock();
+    transport = await unlocked();
+    await transport.notes.list();
+    await settle();
+
+    await transport.folders.settings.set("other", "shared");
+
+    expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+  });
+
+  it("a note the server lists as shared stays on the content key", async () => {
+    const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+    await replayRules("work", "shared", null);
+    const row = server.notes.get(note.note_id);
+    if (!row) throw new Error("no row");
+    row.access = "shared";
+    transport.lock();
+    transport = await unlocked();
+    await transport.notes.list();
+    await settle();
+
+    await transport.folders.dirs.create("elsewhere");
+    await settle();
+
+    expect(server.notes.get(note.note_id)?.seal_key).toBe(0);
+  });
+
+  it("sharing a folder again shares a note left private in it", async () => {
+    await transport.folders.settings.set("work", "shared");
+    const shared = server.docs.get("access_rules");
+    if (!shared) throw new Error("no rules document");
+    await transport.folders.settings.set("work", null);
+    const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+    // Rules that call `work` shared while the note stays private, as a
+    // second tab's race leaves them.
+    const version = server.docs.get("access_rules")?.version ?? 1;
+    server.docs.set("access_rules", { ...shared, version });
+    await transport.notes.list();
+    await settle();
+
+    await transport.folders.settings.set("work", "shared");
+
+    expect(server.notes.get(note.note_id)).toMatchObject({ access: "shared", seal_key: 1 });
+  });
+
+  it("renaming a note in place under replayed rules does not re-share it", async () => {
+    const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+    await replayRules("work", "shared", null);
+    transport.lock();
+    transport = await unlocked();
+    await transport.notes.list();
+    await settle();
+
+    await transport.notes.updateMetadata(note.note_id, { path: "work/a-renamed" });
+
+    expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+  });
+
+  it("making a parent private does not apply a replayed rule inside it", async () => {
+    const note = await transport.notes.createNote({ body: "x", path: "work/sub/x" });
+    await replayRules("work/sub", "shared", null);
+    transport.lock();
+    transport = await unlocked();
+    await transport.notes.list();
+    await settle();
+
+    await transport.folders.settings.set("work", null);
+
+    expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+  });
+
+  it("sharing a parent does not apply a replayed trusted rule inside it", async () => {
+    const note = await transport.notes.createNote({ body: "x", path: "work/sub/x" });
+    await replayRules("work/sub", "trusted", null);
+    transport.lock();
+    transport = await unlocked();
+    await transport.notes.list();
+    await settle();
+
+    await transport.folders.settings.set("work", "shared");
+
+    expect(server.notes.get(note.note_id)?.access).not.toBe("trusted");
+  });
+
+  it("restores a note trashed before its folder was shared", async () => {
+    const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.notes.delete(note.note_id);
+    await transport.folders.settings.set("work", "shared");
+
+    await transport.notes.restore(note.note_id);
+
+    expect(server.notes.get(note.note_id)).toMatchObject({
+      access: "shared",
+      seal_key: 1,
+      deleted_at: null,
+    });
+  });
+
+  it("restores a folder trashed before it was shared", async () => {
+    const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.dirs.delete("work");
+    await transport.folders.settings.set("work", "shared");
+
+    await transport.folders.dirs.restore("work");
+
+    expect(server.notes.get(note.note_id)).toMatchObject({ access: "shared", seal_key: 1 });
   });
 
   it("trashes and restores a folder with its notes", async () => {

@@ -173,12 +173,25 @@ impl Live {
         if let Some(token) = self.state.token.clone() {
             let client = Client::new(&self.state.server, Some(token)).map_err(|e| e.to_string())?;
             let pair = self.state.key_pair().map_err(|e| e.to_string())?;
-            return match Vault::open(client, &pair, self.state.account_id.as_deref()) {
+            return match Vault::open(
+                client,
+                &pair,
+                self.state.account_id.as_deref(),
+                self.state.highest_key_version,
+            ) {
                 Ok(v) => {
                     eprintln!("remstow-bridge: connected to account {}", v.account_hint());
+                    let mut changed = false;
                     if self.state.account_id.is_none() {
                         self.state.account_id = Some(v.account_id().to_string());
                         self.state.notice_owed = true;
+                        changed = true;
+                    }
+                    if v.key_version() > self.state.highest_key_version {
+                        self.state.highest_key_version = v.key_version();
+                        changed = true;
+                    }
+                    if changed {
                         self.save()?;
                     }
                     self.vault = Some(v);
@@ -189,10 +202,13 @@ impl Live {
                     // forever, with a new key pair: whatever made someone
                     // revoke this bridge may have exposed the old one.
                     // It stays bound to its account: a new approval from
-                    // anyone else is refused too.
+                    // anyone else is refused too. It keeps the highest key it
+                    // opened: that account's versions only go up.
                     let account_id = self.state.account_id.take();
+                    let highest = self.state.highest_key_version;
                     self.state = State::new(&self.state.server);
                     self.state.account_id = account_id;
+                    self.state.highest_key_version = highest;
                     self.save()?;
                     Err(format!(
                         "This bridge was disconnected in remstow. {}",
@@ -421,17 +437,26 @@ mod tests {
         pair: &remstow_crypto::bridge_wrap::BridgeKeyPair,
         account_id: &str,
     ) -> String {
+        serve_session_at(pair, account_id, 1)
+    }
+
+    /// As `serve_session`, at shared key `version`.
+    fn serve_session_at(
+        pair: &remstow_crypto::bridge_wrap::BridgeKeyPair,
+        account_id: &str,
+        version: u32,
+    ) -> String {
         let wrap = remstow_crypto::bridge_wrap::seal_to(
             &pair.public,
             &[7; 32],
-            &remstow_crypto::ad_for_bridge_wrap(account_id, 1),
+            &remstow_crypto::ad_for_bridge_wrap(account_id, version),
         )
         .unwrap();
         api::fake::serve(vec![(
             "GET",
             "/bridge/session".into(),
             json!({ "bridge_id": "pair_1", "account_id": account_id,
-                    "shared_key_version": 1, "wrapped_shared_key": wrap })
+                    "shared_key_version": version, "wrapped_shared_key": wrap })
             .to_string(),
         )])
     }
@@ -487,6 +512,47 @@ mod tests {
         let mut third = live(dir.path(), state::load(dir.path()).unwrap().unwrap());
         third.advance().unwrap();
         assert!(mcp::Backend::take_notice(&mut third).is_none());
+    }
+
+    /// The highest key a bridge has opened survives a restart, so a server
+    /// that goes back to an older wrap after a rotation is refused then too.
+    #[test]
+    fn a_bridge_refuses_an_older_key_than_it_has_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("http://127.0.0.1:1");
+        let pair = state.key_pair().unwrap();
+        state.server = serve_session_at(&pair, "acct_0000wxyz", 2);
+        state.token = Some("pair_1.secret".into());
+        live(dir.path(), state).advance().unwrap();
+        let mut saved = state::load(dir.path()).unwrap().unwrap();
+        assert_eq!(saved.highest_key_version, 2);
+
+        saved.server = serve_session_at(&pair, "acct_0000wxyz", 1);
+        let mut again = live(dir.path(), saved);
+        let refused = again.advance().unwrap_err();
+        assert!(refused.contains("older shared key"), "{refused}");
+        assert!(again.vault.is_none());
+    }
+
+    /// A revoke starts the bridge again with a new key pair, but not below
+    /// the key it had opened: the account's versions only go up.
+    #[test]
+    fn a_revoked_bridge_keeps_the_highest_key_it_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("http://127.0.0.1:1");
+        state.server = api::fake::serve_status(vec![(
+            "GET",
+            "/bridge/session".into(),
+            "401 Unauthorized",
+            json!({ "code": "unauthorised", "message": "revoked" }).to_string(),
+        )]);
+        state.token = Some("pair_1.secret".into());
+        state.account_id = Some("acct_0000wxyz".into());
+        state.highest_key_version = 3;
+        live(dir.path(), state).advance().unwrap_err();
+        let saved = state::load(dir.path()).unwrap().unwrap();
+        assert_eq!(saved.token, None, "the revoke reset ran");
+        assert_eq!(saved.highest_key_version, 3);
     }
 
     /// A bridge bound to one account refuses a session for another, so a

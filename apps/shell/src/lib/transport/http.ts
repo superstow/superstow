@@ -801,13 +801,23 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     deny: (requestId: string) => api.bridges.deny(requestId),
 
     async revoke(bridgeId: string): Promise<void> {
+      // The key is read before the revoke and unpinned here, rather than
+      // trusting the server to stop listing the bridge.
+      const target = (await api.bridges.list()).find((b) => b.bridge_id === bridgeId);
+      // Without its key there is nothing to unpin, and the key could come back
+      // under another id and be wrapped for at the rotation.
+      if (!target) throw new Error("That bridge is not listed. Nothing was changed.");
       await api.bridges.revoke(bridgeId);
+      await vault.unpinBridgeKey(target.public_key);
       // The revoked bridge holds the current key. Move every shared note to
       // the next one, wrapped for the bridges that remain. If that fails the
       // server refuses anything new under the old key until it is done, and
       // the next write that needs it retries the rotation.
       const remaining = (await api.bridges.list())
-        .filter((b) => b.revoked_at === null)
+        .filter(
+          (b) =>
+            b.revoked_at === null && b.bridge_id !== bridgeId && b.public_key !== target.public_key,
+        )
         .map((b) => ({ bridge_id: b.bridge_id, public_key: b.public_key }));
       try {
         await vault.rotate(remaining);
@@ -881,9 +891,15 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     settings: {
       list: () => vault.listRules(),
       async set(key, access, kind = "folder"): Promise<FolderSetting | null> {
-        await vault.mutate((s) => ({ rules: setRule(s.rules, key, kind, access) }), {
-          fresh: true,
-        });
+        await vault.mutate(
+          (s) => ({
+            rules: setRule(s.rules, key, kind, access),
+            ...(access !== null ? { shares: { key, kind } } : {}),
+          }),
+          {
+            fresh: true,
+          },
+        );
         return access === null ? null : { folder_path: key, access, kind };
       },
       async delete(key: string): Promise<void> {

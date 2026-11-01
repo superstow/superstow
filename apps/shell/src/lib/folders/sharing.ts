@@ -36,7 +36,7 @@ function ruleCovers(rule: AccessRule, path: string): boolean {
 }
 
 /** The covering rule with the longest key, or null when none covers `path`. */
-function nearestRule(path: string, rules: ReadonlyArray<AccessRule>): AccessRule | null {
+export function nearestRule(path: string, rules: ReadonlyArray<AccessRule>): AccessRule | null {
   let best: AccessRule | null = null;
   for (const rule of rules) {
     if (!ruleCovers(rule, path)) continue;

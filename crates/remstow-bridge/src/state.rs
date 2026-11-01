@@ -52,6 +52,12 @@ pub struct State {
     /// disk so a bridge that stops before its first tool result still says.
     #[serde(default)]
     pub notice_owed: bool,
+    /// The highest shared key version this bridge has opened. A session
+    /// below it is refused: the server is handing back a key a revoked
+    /// bridge may still hold. A file written before this field existed has
+    /// 0, and records the first key it opens.
+    #[serde(default)]
+    pub highest_key_version: u32,
 }
 
 impl State {
@@ -64,6 +70,7 @@ impl State {
             token: None,
             account_id: None,
             notice_owed: false,
+            highest_key_version: 0,
         }
     }
 
@@ -201,6 +208,31 @@ mod tests {
         );
         remove(dir.path()).unwrap();
         assert!(load(dir.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_highest_key_version_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("https://example.test");
+        state.highest_key_version = 3;
+        save(dir.path(), &state).unwrap();
+        assert_eq!(load(dir.path()).unwrap().unwrap().highest_key_version, 3);
+    }
+
+    /// A file from before accounts were bound and key versions recorded
+    /// still loads, with neither.
+    #[test]
+    fn a_state_file_without_the_newer_fields_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            state_path(dir.path()),
+            br#"{ "server": "https://example.test", "secret_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "pending": null, "token": "pair_1.secret" }"#,
+        )
+        .unwrap();
+        let old = load(dir.path()).unwrap().unwrap();
+        assert_eq!(old.account_id, None);
+        assert_eq!(old.highest_key_version, 0);
+        assert!(old.key_pair().is_ok());
     }
 
     #[cfg(unix)]

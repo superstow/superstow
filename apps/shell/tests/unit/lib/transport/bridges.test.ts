@@ -3,7 +3,7 @@
  * approving a bridge by its code, and rotating the shared key on revoke.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { createApiClient } from "@/lib/api/client";
 import type { KdfParams } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
@@ -176,6 +176,34 @@ describe("bridges in the web transport", () => {
     expect(server.bridges.find((b) => b.bridge_id === "pair_injected")?.wrapped).toBe("");
   });
 
+  it("revoke never wraps the next key for the bridge it revoked", async () => {
+    await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    const kept = await approve(0x61, "breq_a");
+    const victim = await approve(0x62, "breq_b");
+    // The server answers the revoke but keeps listing the bridge as active.
+    const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
+    const inner = spy.getMockImplementation();
+    if (!inner) throw new Error("fake server not installed");
+    spy.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if ((init?.method ?? "GET") === "DELETE" && url.pathname.endsWith(`/${victim.bridge_id}`)) {
+        return new Response(null, { status: 204 });
+      }
+      return inner(input, init);
+    });
+    const before = server.bridges.find((b) => b.bridge_id === victim.bridge_id);
+    const [wrapped, version] = [before?.wrapped, before?.shared_key_version];
+
+    await transport.bridges.revoke(victim.bridge_id);
+
+    const after = server.bridges.find((b) => b.bridge_id === victim.bridge_id);
+    expect(server.sharedKeyVersion()).toBe(2);
+    expect(after?.wrapped).toBe(wrapped);
+    expect(after?.shared_key_version).toBe(version);
+    expect(server.bridges.find((b) => b.bridge_id === kept.bridge_id)?.shared_key_version).toBe(2);
+  });
+
   it("refuses a server that rolls the shared key back", async () => {
     await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
@@ -186,6 +214,313 @@ describe("bridges in the web transport", () => {
     await expect(transport.folders.settings.set("work/b", "shared")).rejects.toThrow(
       /older shared key/,
     );
+  });
+
+  /** Approve two bridges, revoke one, then restore the `bridges` document from
+   *  before the revoke and report shared key version 1 again. */
+  async function rollBackBridges(): Promise<void> {
+    await transport.notes.createNote({ body: "old", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    await approve(0x51, "breq_a");
+    const revoked = await approve(0x52, "breq_b");
+    const captured = server.docs.get("bridges");
+    if (!captured) throw new Error("no bridges document");
+    await transport.bridges.revoke(revoked.bridge_id);
+    server.docs.set("bridges", { ...captured });
+    server.setSharedKeyVersion(1);
+    const b = server.bridges.find((x) => x.bridge_id === revoked.bridge_id);
+    if (b) b.revoked_at = null;
+  }
+  const sealedUnderOne = () => [...server.notes.values()].filter((n) => n.seal_key === 1);
+
+  it("refuses a rolled-back bridges document", async () => {
+    await rollBackBridges();
+    await transport.notes.createNote({ body: "after", path: "later/b" }).catch(() => undefined);
+    await expect(transport.folders.settings.set("later", "shared")).rejects.toThrow(
+      /older shared key/,
+    );
+    expect(sealedUnderOne()).toEqual([]);
+  });
+
+  it("refuses it after a reload too, while a note row still names the newer key", async () => {
+    await rollBackBridges();
+    transport.lock();
+    transport = await unlocked();
+    await transport.notes.list();
+    await transport.notes.createNote({ body: "after", path: "later/b" }).catch(() => undefined);
+    await expect(transport.folders.settings.set("later", "shared")).rejects.toThrow(
+      /older shared key/,
+    );
+    expect(sealedUnderOne()).toEqual([]);
+  });
+
+  it("refuses an older key than this session holds, though no note names it", async () => {
+    await approve(0x91, "breq_a");
+    const revoked = await approve(0x92, "breq_b");
+    const captured = server.docs.get("bridges");
+    if (!captured) throw new Error("no bridges document");
+    await transport.bridges.revoke(revoked.bridge_id);
+    server.docs.set("bridges", { ...captured });
+    server.setSharedKeyVersion(1);
+    await expect(transport.folders.settings.set("later", "shared")).rejects.toThrow(
+      /older shared key/,
+    );
+  });
+
+  it("refuses an older key than this session read, with no bridges document", async () => {
+    server.setSharedKeyVersion(2);
+    await transport.folders.settings.set("a", "shared");
+    server.setSharedKeyVersion(1);
+    await expect(transport.folders.settings.set("b", "shared")).rejects.toThrow(/older shared key/);
+  });
+
+  it("refuses an older bridges document while the server's key version is current", async () => {
+    await approve(0xa1, "breq_a");
+    const revoked = await approve(0xa2, "breq_b");
+    const captured = server.docs.get("bridges");
+    if (!captured) throw new Error("no bridges document");
+    await transport.bridges.revoke(revoked.bridge_id);
+    expect(server.sharedKeyVersion()).toBe(2);
+    server.docs.set("bridges", { ...captured, version: server.docs.get("bridges")?.version ?? 1 });
+    await expect(transport.folders.settings.set("later", "shared")).rejects.toThrow(
+      /older shared key/,
+    );
+  });
+
+  it("refuses it after a reload before anything is listed", async () => {
+    await rollBackBridges();
+    transport.lock();
+    transport = await unlocked();
+    const created = await transport.notes
+      .createNote({ body: "new secret", path: "work/new" })
+      .catch(() => null);
+    expect(created && server.notes.get(created.note_id)?.seal_key).not.toBe(1);
+    expect(sealedUnderOne()).toEqual([]);
+  });
+
+  /** Route requests through `answer` first; `null` falls through to the fake
+   *  server. */
+  function intercept(answer: (method: string, path: string, body: unknown) => Response | null) {
+    const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
+    const inner = spy.getMockImplementation();
+    if (!inner) throw new Error("fake server not installed");
+    spy.mockImplementation(async (input, init) => {
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      return answer(method, new URL(String(input)).pathname, body) ?? inner(input, init);
+    });
+  }
+  const json = (status: number, body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  const rotationOwed = () =>
+    json(409, { code: "conflict", message: "rotate first", details: { rotation_owed: true } });
+
+  it("a failed rotation then a replayed bridges document does not re-pin the revoked key", async () => {
+    await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    await approve(0x61, "breq_a");
+    const victim = await approve(0x62, "breq_b");
+    const beforeUnpin = server.docs.get("bridges");
+    if (!beforeUnpin) throw new Error("no bridges document");
+    let failRotation = true;
+    let oweRotation = false;
+    intercept((method, path, body) => {
+      if (method === "DELETE" && path.endsWith(`/${victim.bridge_id}`)) {
+        return new Response(null, { status: 204 });
+      }
+      if (method !== "POST" || !path.endsWith("/notes/batch")) return null;
+      const rotating = (body as { rotation?: unknown }).rotation !== undefined;
+      if (rotating && failRotation) {
+        failRotation = false;
+        return json(500, { code: "internal", message: "down" });
+      }
+      if (!rotating && oweRotation) {
+        oweRotation = false;
+        return rotationOwed();
+      }
+      return null;
+    });
+    const wrapped = server.bridges.find((b) => b.bridge_id === victim.bridge_id)?.wrapped;
+
+    await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(/did not finish/);
+    // The pins from before the unpin, at the same key version, served again.
+    const current = server.docs.get("bridges");
+    server.docs.set("bridges", { ...beforeUnpin, version: current?.version ?? 1 });
+    oweRotation = true;
+    await transport.folders.settings.set("later", "shared").catch(() => undefined);
+
+    expect(server.bridges.find((b) => b.bridge_id === victim.bridge_id)?.wrapped).toBe(wrapped);
+  });
+
+  it("a revoked bridge's key stays unpinned after a lock, though the rotation failed", async () => {
+    await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    await approve(0x71, "breq_a");
+    const victim = await approve(0x72, "breq_b");
+    let failRotation = true;
+    let oweRotation = false;
+    intercept((method, path, body) => {
+      if (method === "DELETE" && path.endsWith(`/${victim.bridge_id}`)) {
+        return new Response(null, { status: 204 });
+      }
+      if (method !== "POST" || !path.endsWith("/notes/batch")) return null;
+      const rotating = (body as { rotation?: unknown }).rotation !== undefined;
+      if (rotating && failRotation) {
+        failRotation = false;
+        return json(500, { code: "internal", message: "down" });
+      }
+      if (!rotating && oweRotation) {
+        oweRotation = false;
+        return rotationOwed();
+      }
+      return null;
+    });
+    // The rotation would rewrite the pins itself; only the unpin is left.
+    await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(/did not finish/);
+    const wrapped = server.bridges.find((b) => b.bridge_id === victim.bridge_id)?.wrapped;
+    transport.lock();
+    transport = await unlocked();
+    await transport.notes.list();
+
+    oweRotation = true;
+    await transport.folders.settings.set("later", "shared").catch(() => undefined);
+
+    expect(server.bridges.find((b) => b.bridge_id === victim.bridge_id)?.wrapped).toBe(wrapped);
+  });
+
+  it("refuses to revoke a bridge the server leaves out of its list", async () => {
+    await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    await approve(0x61, "breq_a");
+    const victim = await approve(0x62, "breq_b");
+    let listed = 0;
+    const wrappedFor: string[] = [];
+    intercept((method, path, body) => {
+      if (method === "GET" && path.endsWith("/bridges")) {
+        listed++;
+        const all = server.bridges.map((b) => ({ ...b, created_at: "", last_used_at: null }));
+        // Left out before the revoke; its key under another id after.
+        if (listed === 1)
+          return json(
+            200,
+            all.filter((b) => b.bridge_id !== victim.bridge_id),
+          );
+        return json(
+          200,
+          all.map((b) =>
+            b.bridge_id === victim.bridge_id
+              ? { ...b, bridge_id: "pair_evil", revoked_at: null }
+              : b,
+          ),
+        );
+      }
+      if (method === "POST" && path.endsWith("/notes/batch")) {
+        const r = (body as { rotation?: { wraps: Array<{ pairing_id: string }> } }).rotation;
+        for (const w of r?.wraps ?? []) wrappedFor.push(w.pairing_id);
+      }
+      return null;
+    });
+
+    await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(/not listed/);
+
+    expect(wrappedFor).not.toContain("pair_evil");
+  });
+
+  /** Revoke `victim` with the DELETE answered but the rotation failing once,
+   *  then serve the pins from before the unpin again, at the same version. */
+  async function revokeThenReplayPins(victim: string): Promise<{ oweRotation: () => void }> {
+    const beforeUnpin = server.docs.get("bridges");
+    if (!beforeUnpin) throw new Error("no bridges document");
+    let failRotation = true;
+    let owe = false;
+    intercept((method, path, body) => {
+      if (method === "DELETE" && path.endsWith(`/${victim}`)) {
+        return new Response(null, { status: 204 });
+      }
+      if (method !== "POST" || !path.endsWith("/notes/batch")) return null;
+      const rotating = (body as { rotation?: unknown }).rotation !== undefined;
+      if (rotating && failRotation) {
+        failRotation = false;
+        return json(500, { code: "internal", message: "down" });
+      }
+      if (!rotating && owe) {
+        owe = false;
+        return rotationOwed();
+      }
+      return null;
+    });
+    await expect(transport.bridges.revoke(victim)).rejects.toThrow(/did not finish/);
+    const current = server.docs.get("bridges");
+    server.docs.set("bridges", { ...beforeUnpin, version: current?.version ?? 1 });
+    return { oweRotation: () => (owe = true) };
+  }
+
+  it("an approve does not write back a revoked key the server served again", async () => {
+    await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    await approve(0x61, "breq_a");
+    const victim = await approve(0x62, "breq_b");
+    const wrapped = server.bridges.find((b) => b.bridge_id === victim.bridge_id)?.wrapped;
+    const replay = await revokeThenReplayPins(victim.bridge_id);
+
+    await approve(0x63, "breq_c");
+    transport.lock();
+    transport = await unlocked();
+    replay.oweRotation();
+    await transport.folders.settings.set("later", "shared").catch(() => undefined);
+
+    expect(server.bridges.find((b) => b.bridge_id === victim.bridge_id)?.wrapped).toBe(wrapped);
+  });
+
+  it("remembers a revoke across a lock in the same page", async () => {
+    await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    await approve(0x61, "breq_a");
+    const victim = await approve(0x62, "breq_b");
+    const wrapped = server.bridges.find((b) => b.bridge_id === victim.bridge_id)?.wrapped;
+    const replay = await revokeThenReplayPins(victim.bridge_id);
+
+    transport.lock();
+    await transport.unlock({
+      passphrase: "correct horse battery staple",
+      accountId: "ACRN-TEST-0001",
+      kdfParams: KDF,
+    });
+    replay.oweRotation();
+    await transport.folders.settings.set("later", "shared").catch(() => undefined);
+
+    expect(server.bridges.find((b) => b.bridge_id === victim.bridge_id)?.wrapped).toBe(wrapped);
+  });
+
+  it("re-approves a bridge after a revoke", async () => {
+    await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    const first = await approve(0xb1, "breq_a");
+    await transport.bridges.revoke(first.bridge_id);
+    const second = await approve(0xb2, "breq_b");
+    expect(server.bridges.find((b) => b.bridge_id === second.bridge_id)?.shared_key_version).toBe(
+      2,
+    );
+    const note = await transport.notes.createNote({ body: "y", path: "more/b" });
+    await transport.folders.settings.set("more", "shared");
+    expect(server.notes.get(note.note_id)).toMatchObject({ access: "shared", seal_key: 2 });
+  });
+
+  it("a bridge re-approved with the key it had before gets later rotations", async () => {
+    await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    const other = await approve(0x61, "breq_a");
+    const first = await approve(0x62, "breq_k");
+    await transport.bridges.revoke(first.bridge_id);
+    const again = await approve(0x62, "breq_k2");
+
+    await transport.bridges.revoke(other.bridge_id);
+
+    expect(server.sharedKeyVersion()).toBe(3);
+    expect(server.bridges.find((b) => b.bridge_id === again.bridge_id)?.shared_key_version).toBe(3);
   });
 
   it("finishes an owed rotation before sharing anything new", async () => {

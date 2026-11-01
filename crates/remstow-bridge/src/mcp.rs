@@ -141,6 +141,7 @@ fn key_changed(e: &VaultError) -> bool {
     matches!(
         e,
         VaultError::KeyUnopenable
+            | VaultError::OlderKey
             | VaultError::Api(crate::api::ApiError::Server { status: 409, .. })
     )
 }
@@ -348,6 +349,118 @@ mod tests {
         fn vault(&mut self) -> Result<&mut Vault, String> {
             Err("Approve this bridge in your browser first.".into())
         }
+    }
+
+    /// Opens the vault from each server in turn, the next one after every
+    /// reset, carrying the highest key opened as the bridge does.
+    struct Reopens {
+        pair: remstow_crypto::bridge_wrap::BridgeKeyPair,
+        servers: Vec<String>,
+        opened: usize,
+        highest: u32,
+        vault: Option<Vault>,
+    }
+    impl Backend for Reopens {
+        fn vault(&mut self) -> Result<&mut Vault, String> {
+            if self.vault.is_none() {
+                let server = self.servers.get(self.opened).ok_or("no server left")?;
+                self.opened += 1;
+                let client = crate::api::Client::new(server, Some("pair_1.secret".into()))
+                    .map_err(|e| e.to_string())?;
+                let v = Vault::open(client, &self.pair, None, self.highest)
+                    .map_err(|e| e.to_string())?;
+                self.highest = self.highest.max(v.key_version());
+                self.vault = Some(v);
+            }
+            self.vault.as_mut().ok_or_else(|| "not opened".into())
+        }
+        fn reset(&mut self) {
+            self.vault = None;
+        }
+    }
+
+    /// A server at shared key `version` whose one listed note is sealed
+    /// under `row_key`, and which takes proposals.
+    fn at(pair: &remstow_crypto::bridge_wrap::BridgeKeyPair, version: u32, row_key: u32) -> String {
+        crate::vault::tests::serve_at(
+            pair,
+            version,
+            vec![
+                (
+                    "GET",
+                    "/bridge/notes".into(),
+                    json!([{ "note_id": "n_1", "meta": null, "access": "shared",
+                             "seal_key": row_key }])
+                    .to_string(),
+                ),
+                ("GET", "/bridge/rules".into(), "null".into()),
+                ("POST", "/bridge/proposals".into(), "{}".into()),
+            ],
+        )
+    }
+
+    fn propose(backend: &mut Reopens) -> Value {
+        let args = json!({ "path": "inbox/x", "body": "agent text" });
+        call_tool(backend, "propose_note", args.as_object().unwrap())
+    }
+
+    fn reopens(pair: remstow_crypto::bridge_wrap::BridgeKeyPair, servers: Vec<String>) -> Reopens {
+        Reopens {
+            pair,
+            servers,
+            opened: 0,
+            highest: 0,
+            vault: None,
+        }
+    }
+
+    /// After a rotation the open session is on the old key while the notes
+    /// name the new one: the bridge opens again once, with the new wrap.
+    #[test]
+    fn a_proposal_after_a_rotation_reopens_with_the_new_key() {
+        let pair = remstow_crypto::bridge_wrap::BridgeKeyPair::generate();
+        let servers = vec![at(&pair, 1, 2), at(&pair, 2, 2)];
+        let mut b = reopens(pair, servers);
+        let res = propose(&mut b);
+        assert_eq!(res["isError"], false, "{res}");
+        assert_eq!(b.opened, 2);
+    }
+
+    /// A server that keeps handing out the old wrap is refused after the one
+    /// reopen, not retried until it gives in.
+    #[test]
+    fn a_server_still_on_the_old_key_is_refused_after_one_reopen() {
+        let pair = remstow_crypto::bridge_wrap::BridgeKeyPair::generate();
+        let servers = vec![at(&pair, 1, 2), at(&pair, 1, 2), at(&pair, 2, 2)];
+        let mut b = reopens(pair, servers);
+        let res = propose(&mut b);
+        assert_eq!(res["isError"], true, "{res}");
+        assert!(
+            res["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("older shared key"),
+            "{res}"
+        );
+        assert_eq!(b.opened, 2);
+    }
+
+    /// The reopen cannot go below the key already opened.
+    #[test]
+    fn the_reopen_refuses_an_older_key_than_the_one_it_replaced() {
+        let pair = remstow_crypto::bridge_wrap::BridgeKeyPair::generate();
+        let servers = vec![at(&pair, 2, 3), at(&pair, 1, 1)];
+        let mut b = reopens(pair, servers);
+        let res = propose(&mut b);
+        assert_eq!(res["isError"], true, "{res}");
+        assert!(
+            res["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("older shared key"),
+            "{res}"
+        );
+        assert_eq!(b.opened, 2);
     }
 
     #[test]

@@ -42,7 +42,7 @@ import {
   sharedKeyFor,
 } from "@/lib/crypto";
 import { accessChanges, PlanError, pruneExpiredFolders, rulesForBridges } from "@/lib/folders/plan";
-import { resolveAccess, rulesFrom } from "@/lib/folders/sharing";
+import { nearestRule, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
 import {
   type BridgesDoc,
   decodeBridges,
@@ -101,6 +101,9 @@ export type Mutation = {
   readonly rotation?: { readonly bridges: ReadonlyArray<RemainingBridge> };
   /** Rewrite the pinned bridge keys (the sealed `bridges` document). */
   readonly bridges?: BridgesDoc;
+  /** The rule the person just set to shared or trusted: notes it decides
+   *  take its level, even where the rules already said so. */
+  readonly shares?: { readonly key: string; readonly kind: FolderSetting["kind"] };
 };
 
 /** A live note a bridge filed whose level this browser has not yet written.
@@ -111,6 +114,11 @@ function awaitsConfirm(record: NoteRecord): boolean {
     record.origin !== undefined && record.level_confirmed === false && record.deleted_at === null
   );
 }
+
+const RANK: Readonly<Record<Access, number>> = { private: 0, shared: 1, trusted: 2 };
+
+/** Whether `to` opens a note to agents more than `from` (unknown: private). */
+const raises = (from: Access | undefined, to: Access) => RANK[to] > RANK[from ?? "private"];
 
 /** How many times a refused batch is re-planned before giving up. Each retry
  *  means another writer landed in between; three in a row is not contention
@@ -171,6 +179,10 @@ export function createSealedVault({
   // Derived shared keys, by version. Derivation is cheap, but a list opens
   // every shared note, so they are kept until lock.
   const sharedKeys = new Map<number, Uint8Array>();
+  // Keys of bridges revoked since the page loaded. Never wrapped for again,
+  // whatever the server lists or the pinned list it serves back. Kept across
+  // a lock: a public key is not a secret, and a revoke is not undone by one.
+  const revokedKeys = new Set<string>();
 
   /* ─────────────────────────── keys ─────────────────────────── */
 
@@ -240,7 +252,13 @@ export function createSealedVault({
   }
 
   async function refreshDocs(): Promise<void> {
-    const [docs, account] = await Promise.all([api.vaultDocs.list(), api.account.get()]);
+    // The notes too, the first time: the check below reads the keys they
+    // name, and after an unlock nothing may have been listed yet.
+    const [docs, account] = await Promise.all([
+      api.vaultDocs.list(),
+      api.account.get(),
+      notesLoaded ? undefined : readNotes(),
+    ]);
     let nextFolders: Doc<ReadonlyArray<Folder>> = { version: 0, value: [] };
     let nextRules: Doc<ReadonlyArray<FolderSetting>> = { version: 0, value: [] };
     let nextShared = 0;
@@ -268,8 +286,22 @@ export function createSealedVault({
     const reported = account.shared_key_version ?? 1;
     // The server says which shared key is current; this account's own sealed
     // record says the highest it has used. Lower means a rollback: sealing
-    // under it would hand new notes to a bridge that was revoked.
-    if (reported < nextBridges.value.sharedKeyVersion) {
+    // under it would hand new notes to a bridge that was revoked. Nor below
+    // what this session already held (1 after a lock), the bridges document
+    // it read before, or a key a listed note is sealed under: a server that
+    // restores the documents rarely restores every note row with them.
+    let named = 0;
+    for (const { record } of notes.values()) named = Math.max(named, record.seal_key ?? 0);
+    const floor = Math.max(
+      nextBridges.value.sharedKeyVersion,
+      sharedVersion,
+      bridgesDoc.value.sharedKeyVersion,
+      named,
+    );
+    if (
+      reported < floor ||
+      nextBridges.value.sharedKeyVersion < bridgesDoc.value.sharedKeyVersion
+    ) {
       throw new VaultDocError(
         "The server reported an older shared key than this account has used. Nothing was changed.",
       );
@@ -374,6 +406,33 @@ export function createSealedVault({
       }));
     const levels = new Map(accessChanges(projected, nextRules));
 
+    // Only a change the person made to this note's place moves it toward
+    // agents: a move to where the rules give another level, rules that give
+    // it another level, setting the rule that decides it, or bringing it back
+    // from the trash. Anything else (a list's access check, an unrelated
+    // edit, a rename, a rule on another folder) only ever moves notes toward
+    // private, so rules the server served from an older copy cannot share a
+    // note on their own.
+    const rulesBefore = rulesFrom(rules.value);
+    const rulesAfter = m.rules ? rulesFrom(m.rules) : undefined;
+    const mayShare = (id: string) => {
+      const note = notes.get(id);
+      if (!note) return false;
+      const edit = edits.get(id);
+      const from = note.meta.path;
+      const to = edit?.meta?.path ?? from;
+      if (edit?.trashed === false && note.record.deleted_at !== null) return true;
+      if (resolveAccess(to, rulesAfter ?? rulesBefore) !== resolveAccess(from, rulesBefore)) {
+        return true;
+      }
+      if (rulesAfter === undefined || m.shares === undefined || to === null) return false;
+      const decides = nearestRule(to, rulesAfter);
+      return decides?.folderPath === m.shares.key && decides.kind === m.shares.kind;
+    };
+    for (const [id, level] of [...levels]) {
+      if (raises(notes.get(id)?.record.access, level) && !mayShare(id)) levels.delete(id);
+    }
+
     // A note a bridge filed waits for this browser to confirm its level. One
     // the rules make trusted is confirmed by writing its level, even when it
     // already agrees. One they do not stays held for the person, who sees it
@@ -404,7 +463,11 @@ export function createSealedVault({
       const live = edit?.trashed === undefined ? record.deleted_at === null : !edit.trashed;
       if (!live) continue;
       const want = sealFor(levels.get(record.note_id) ?? record.access, targetVersion);
-      if ((record.seal_key ?? 0) !== want) reseal.set(record.note_id, want);
+      const have = record.seal_key ?? 0;
+      // Never from the content key to a shared one unasked, whatever level
+      // the server lists the note at.
+      if (have === 0 && want !== 0 && !mayShare(record.note_id)) continue;
+      if (have !== want) reseal.set(record.note_id, want);
     }
     await eachLimited([...reseal], RESEAL_CONCURRENCY, async ([id, want]) => {
       const snap = await resealHead(id, want);
@@ -469,11 +532,9 @@ export function createSealedVault({
         expected_version: rules.version,
       });
     }
-    const nextBridges = m.rotation
-      ? {
-          sharedKeyVersion: targetVersion,
-          keys: m.rotation.bridges.map((b) => b.public_key),
-        }
+    const remaining = m.rotation?.bridges.filter((b) => !revokedKeys.has(b.public_key));
+    const nextBridges = remaining
+      ? { sharedKeyVersion: targetVersion, keys: remaining.map((b) => b.public_key) }
       : m.bridges;
     if (nextBridges) {
       docs.push({
@@ -501,17 +562,21 @@ export function createSealedVault({
       levels.size > 0 && !m.rules
         ? [{ name: "access_rules" as const, expected_version: rules.version }]
         : [];
-    const rotation = m.rotation ? sealRotation(m.rotation.bridges, targetVersion) : undefined;
+    const rotation = remaining ? sealRotation(remaining, targetVersion) : undefined;
     const res = await api.notes.batch({
       notes: changes,
       docs,
       doc_checks,
       ...(rotation ? { rotation } : {}),
     });
-    applyLocally(m, levels, held, reseal, res);
+    applyLocally(m, nextBridges, levels, held, reseal, res);
     if (m.rotation) sharedVersion = targetVersion;
     return res;
   }
+
+  /** The pinned keys to write back: never one revoked since the page loaded,
+   *  though the server served it again. */
+  const pinnedKeys = () => bridgesDoc.value.keys.filter((k) => !revokedKeys.has(k));
 
   /** The next shared key, sealed to each bridge that remains. */
   function sealRotation(bridges: ReadonlyArray<RemainingBridge>, version: number) {
@@ -546,6 +611,7 @@ export function createSealedVault({
    *  own view anyway. */
   function applyLocally(
     m: Mutation,
+    nextBridges: BridgesDoc | undefined,
     levels: ReadonlyMap<string, Access>,
     held: ReadonlySet<string>,
     reseal: ReadonlyMap<string, number>,
@@ -593,15 +659,7 @@ export function createSealedVault({
       }
       if (name === "access_rules" && m.rules) rules = { version, value: m.rules };
       if (name === "shared_rules") sharedRulesVersion = version;
-      if (name === "bridges") {
-        const value = m.rotation
-          ? {
-              sharedKeyVersion: sharedVersion + 1,
-              keys: m.rotation.bridges.map((b) => b.public_key),
-            }
-          : (m.bridges ?? bridgesDoc.value);
-        bridgesDoc = { version, value };
-      }
+      if (name === "bridges") bridgesDoc = { version, value: nextBridges ?? bridgesDoc.value };
     }
   }
 
@@ -644,9 +702,12 @@ export function createSealedVault({
     await commit({ rotation: { bridges: remaining } });
   }
 
-  /** Re-send any note whose stored level disagrees with the rules. A note
-   *  created in one tab while another changed the rules can carry a stale
-   *  level; this is what makes that window close by itself. */
+  /** Re-send any note whose stored level is above what the rules give it,
+   *  or whose key does not fit its level. A note created in one tab while
+   *  another changed the rules can carry a stale level; this closes that
+   *  window when the stale level is the more open one. A level below the
+   *  rules waits for the person: raising it unasked would let rules the
+   *  server served from an older copy share a note. */
   async function reconcileAccess(): Promise<void> {
     if (!notesLoaded) return;
     // Against the rules as they are now, never a copy that may be stale. A
@@ -658,19 +719,24 @@ export function createSealedVault({
       deleted_at: record.deleted_at,
       access: record.access,
     }));
-    const levels = accessChanges(projected, rules.value);
+    // Only what `commit` would write unasked: moves toward private.
+    const levels = new Map(
+      [...accessChanges(projected, rules.value)].filter(
+        ([id, level]) => !raises(notes.get(id)?.record.access, level),
+      ),
+    );
     // A bridge-filed note the rules make trusted is confirmed by writing its
     // level, though it agrees (see `commit`).
     const confirmOwed = [...notes.values()].some(
       ({ record }) =>
         awaitsConfirm(record) && (levels.get(record.note_id) ?? record.access) === "trusted",
     );
-    const keysOff = [...notes.values()].some(
-      ({ record }) =>
-        record.deleted_at === null &&
-        (record.seal_key ?? 0) !==
-          sealFor(levels.get(record.note_id) ?? record.access, sharedVersion),
-    );
+    const keysOff = [...notes.values()].some(({ record }) => {
+      if (record.deleted_at !== null) return false;
+      const want = sealFor(levels.get(record.note_id) ?? record.access, sharedVersion);
+      const have = record.seal_key ?? 0;
+      return have !== want && !(have === 0 && want !== 0);
+    });
     if (levels.size === 0 && !keysOff && !confirmOwed) return;
     await mutate(() => ({}));
   }
@@ -827,11 +893,27 @@ export function createSealedVault({
     /** Record a bridge's public key as approved, before the shared key is
      *  sealed to it: only pinned keys are ever wrapped for at rotation. */
     async pinBridgeKey(publicKey: string): Promise<void> {
+      revokedKeys.delete(publicKey);
       await mutate(
         () => ({
           bridges: {
             sharedKeyVersion: Math.max(sharedVersion, bridgesDoc.value.sharedKeyVersion),
-            keys: [...bridgesDoc.value.keys, publicKey],
+            keys: [...pinnedKeys(), publicKey],
+          },
+        }),
+        { fresh: true },
+      );
+    },
+
+    /** Drop a revoked bridge's key from the pinned list, so no later rotation
+     *  wraps for it, whatever the server goes on listing. */
+    async unpinBridgeKey(publicKey: string): Promise<void> {
+      revokedKeys.add(publicKey);
+      await mutate(
+        () => ({
+          bridges: {
+            sharedKeyVersion: Math.max(sharedVersion, bridgesDoc.value.sharedKeyVersion),
+            keys: pinnedKeys(),
           },
         }),
         { fresh: true },

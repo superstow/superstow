@@ -35,6 +35,11 @@ pub enum VaultError {
          {offered}. Not connecting. To switch accounts, run `remstow-bridge forget` and connect again."
     )]
     OtherAccount { bound: String, offered: String },
+    #[error(
+        "this server sent an older shared key than this bridge has used. Not sending anything: \
+         a bridge that was disconnected may still hold that key."
+    )]
+    OlderKey,
     #[error("no shared note matches {0}")]
     NoSuchNote(String),
     #[error("{0}")]
@@ -78,6 +83,8 @@ pub struct Vault {
     version: u32,
     key: Zeroizing<[u8; 32]>,
     notes: Vec<Note>,
+    /// The highest key any listed row is sealed under, opened or not.
+    newest_listed: u32,
     listed_at: Option<Instant>,
     rules: Vec<Rule>,
     rules_at: Option<Instant>,
@@ -90,6 +97,7 @@ impl Vault {
         client: Client,
         pair: &BridgeKeyPair,
         bound_account: Option<&str>,
+        highest_seen: u32,
     ) -> Result<Self, VaultError> {
         let session = client.session()?;
         // The first account to approve a bridge is the one it serves. A
@@ -103,6 +111,12 @@ impl Vault {
                     offered: account_hint(&session.account_id),
                 });
             }
+        }
+        // Shared key versions only go up. A lower one than this bridge has
+        // opened is an old wrap served again: a bridge that was disconnected
+        // since may hold that key.
+        if session.shared_key_version < highest_seen {
+            return Err(VaultError::OlderKey);
         }
         let opened = open_sealed(
             pair,
@@ -121,6 +135,7 @@ impl Vault {
             version: session.shared_key_version,
             key: Zeroizing::new(key),
             notes: Vec::new(),
+            newest_listed: 0,
             listed_at: None,
             rules: Vec::new(),
             rules_at: None,
@@ -132,6 +147,11 @@ impl Vault {
     /// serves (an account number is a credential half; never print it whole).
     pub fn account_hint(&self) -> String {
         account_hint(&self.account_id)
+    }
+
+    /// The shared key version this vault opened, to record as the highest.
+    pub fn key_version(&self) -> u32 {
+        self.version
     }
 
     /// The account this vault belongs to, to bind the bridge to.
@@ -146,6 +166,7 @@ impl Vault {
         let stale = self.listed_at.is_none_or(|t| t.elapsed() > LIST_TTL);
         if stale {
             let rows = self.client.notes()?;
+            self.newest_listed = rows.iter().map(|r| r.seal_key).max().unwrap_or(0);
             let mut notes = Vec::with_capacity(rows.len());
             for row in rows {
                 if row.seal_key != self.version {
@@ -176,6 +197,17 @@ impl Vault {
             self.listed_at = Some(Instant::now());
         }
         Ok(&self.notes)
+    }
+
+    /// Refuse to seal anything while a listed note names a newer key than
+    /// this session's: the key moved on, and the server is still handing
+    /// this bridge the old one.
+    fn check_key_current(&mut self) -> Result<(), VaultError> {
+        self.notes()?;
+        if self.newest_listed > self.version {
+            return Err(VaultError::OlderKey);
+        }
+        Ok(())
     }
 
     /// Find a note by id or by exact path.
@@ -266,6 +298,7 @@ impl Vault {
         provenance: &Provenance,
     ) -> Result<Value, VaultError> {
         check_path(path)?;
+        self.check_key_current()?;
         let proposal_id = new_proposal_id();
         let mut request = self.proposal(
             &proposal_id,
@@ -307,6 +340,7 @@ impl Vault {
         summary: Option<&str>,
         provenance: &Provenance,
     ) -> Result<Value, VaultError> {
+        self.check_key_current()?;
         let proposal_id = new_proposal_id();
         let path = note.path.clone().unwrap_or_default();
         let mut request = self.proposal(
@@ -442,7 +476,7 @@ pub fn check_path(path: &str) -> Result<(), VaultError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn rule(path: &str, access: &str, kind: &str) -> Rule {
@@ -544,6 +578,7 @@ mod tests {
                 Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
                 &pair,
                 bound,
+                0,
             )
         };
         assert!(
@@ -583,12 +618,94 @@ mod tests {
             Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
             &pair,
             None,
+            0,
         )
         .expect("opens");
         // Cached a moment ago, before the person took inbox off trusted.
         vault.rules = vec![rule("inbox", "trusted", "folder")];
         vault.rules_at = Some(Instant::now());
         assert_eq!(vault.level_at("inbox/y").unwrap(), "private");
+    }
+
+    /// A fake server whose session hands `pair` shared key `version`, with
+    /// `routes` besides.
+    pub(crate) fn serve_at(
+        pair: &BridgeKeyPair,
+        version: u32,
+        routes: Vec<(&'static str, String, String)>,
+    ) -> String {
+        let wrap = remstow_crypto::bridge_wrap::seal_to(
+            &pair.public,
+            &[7; 32],
+            &ad_for_bridge_wrap("acct_mine", version),
+        )
+        .expect("seals");
+        let mut all = vec![(
+            "GET",
+            "/bridge/session".into(),
+            json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
+                    "shared_key_version": version, "wrapped_shared_key": wrap })
+            .to_string(),
+        )];
+        all.extend(routes);
+        crate::api::fake::serve(all)
+    }
+
+    /// After a rotation the server can keep handing out the old wrap. A
+    /// bridge that has opened a newer key refuses it, rather than seal new
+    /// proposals where a disconnected bridge could read them.
+    #[test]
+    fn a_session_below_the_highest_key_used_is_refused() {
+        let pair = BridgeKeyPair::generate();
+        let server = serve_at(&pair, 1, vec![]);
+        let open = |highest| {
+            Vault::open(
+                Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+                &pair,
+                None,
+                highest,
+            )
+        };
+        assert!(matches!(open(2), Err(VaultError::OlderKey)));
+        assert_eq!(open(1).expect("the same key opens").key_version(), 1);
+        assert!(open(0).is_ok(), "a bridge that has opened nothing yet");
+    }
+
+    /// A listed note sealed under a newer key than this session's means the
+    /// key moved on: nothing is proposed under the old one.
+    #[test]
+    fn a_proposal_is_refused_while_a_row_names_a_newer_key() {
+        let pair = BridgeKeyPair::generate();
+        let server = serve_at(
+            &pair,
+            1,
+            vec![
+                (
+                    "GET",
+                    "/bridge/notes".into(),
+                    json!([{ "note_id": "n_1", "meta": null, "access": "shared",
+                             "seal_key": 2 }])
+                    .to_string(),
+                ),
+                ("GET", "/bridge/rules".into(), "null".into()),
+                ("POST", "/bridge/proposals".into(), "{}".into()),
+            ],
+        );
+        let mut vault = Vault::open(
+            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+            &pair,
+            None,
+            0,
+        )
+        .expect("opens");
+        let sent = vault.propose_note(
+            "inbox/x",
+            "agent text",
+            Map::new(),
+            None,
+            &Provenance::default(),
+        );
+        assert!(matches!(sent, Err(VaultError::OlderKey)), "{sent:?}");
     }
 
     #[test]
