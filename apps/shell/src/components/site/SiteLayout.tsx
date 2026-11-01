@@ -54,7 +54,7 @@ export function SiteLayout(props: { readonly children: JSX.Element }) {
       when={!unlocked()}
       fallback={
         <LinkButton href={WORKSPACE_HOME} size="sm">
-          Open your notes
+          Open your vault
         </LinkButton>
       }
     >

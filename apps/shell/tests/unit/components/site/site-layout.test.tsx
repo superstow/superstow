@@ -38,13 +38,13 @@ describe("SiteLayout", () => {
   it("offers sign-in and sign-up while the vault is closed", () => {
     renderFrame();
     expect(screen.getAllByRole("link", { name: "Sign in" })[0]).toHaveAttribute("href", "/signin");
-    expect(screen.queryByRole("link", { name: "Open your notes" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open your vault" })).toBeNull();
   });
 
   it("offers the way back once the vault is open in this tab", () => {
     renderFrame();
     setUnlocked(true);
-    expect(screen.getAllByRole("link", { name: "Open your notes" }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("link", { name: "Open your vault" }).length).toBeGreaterThan(0);
     expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
   });
 });

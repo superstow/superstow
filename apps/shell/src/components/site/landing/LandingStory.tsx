@@ -134,8 +134,8 @@ function Hero() {
         and <HeroDrum />
       </h1>
       <p class="font-sans text-h3 md:text-[1.3125rem] leading-[1.45] text-fg-secondary mt-6 md:mt-8 mb-0 max-w-[34rem]">
-        Simple, end to end encrypted notes. Your agents read only what you share, and ask before
-        they write.
+        One memory for all your AI tools. Your agents read only what you share, and ask before they
+        write.
       </p>
       <div class="flex flex-wrap items-center gap-x-6 gap-y-3 mt-8 md:mt-10">
         <StartFree />

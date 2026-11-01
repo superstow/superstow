@@ -4,7 +4,7 @@ import type { Transport } from "./types";
 /**
  * Whether the vault is open in this tab, readable without importing the
  * transport. The public pages only need this to choose between "Sign in" and
- * "Open your notes", and the transport would bring its crypto with it.
+ * "Open your vault", and the transport would bring its crypto with it.
  */
 const [open, setOpen] = createSignal(false);
 
