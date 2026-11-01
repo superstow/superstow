@@ -23,7 +23,6 @@ import type {
   BatchResponse,
   Folder,
   FolderSetting,
-  Frontmatter,
   NoteChange,
   NoteMetadata,
   NoteRecord,
@@ -183,6 +182,10 @@ export function createSealedVault({
   // whatever the server lists or the pinned list it serves back. Kept across
   // a lock: a public key is not a secret, and a revoke is not undone by one.
   const revokedKeys = new Set<string>();
+  // The account whose revoke rotation did not finish, so nothing is sealed
+  // under a shared key until it does, whether or not the server says a
+  // rotation is owed. Kept across a lock, for this page only.
+  let rotationOwedFor: string | null = null;
 
   /* ─────────────────────────── keys ─────────────────────────── */
 
@@ -298,8 +301,12 @@ export function createSealedVault({
       bridgesDoc.value.sharedKeyVersion,
       named,
     );
+    // Every write that moves the key writes the document with it, in the same
+    // batch, so a document behind the reported key is a replay: its pins may
+    // name a bridge revoked since, and the next rotation would wrap for it.
     if (
       reported < floor ||
+      nextBridges.value.sharedKeyVersion < reported ||
       nextBridges.value.sharedKeyVersion < bridgesDoc.value.sharedKeyVersion
     ) {
       throw new VaultDocError(
@@ -570,13 +577,29 @@ export function createSealedVault({
       ...(rotation ? { rotation } : {}),
     });
     applyLocally(m, nextBridges, levels, held, reseal, res);
-    if (m.rotation) sharedVersion = targetVersion;
+    if (m.rotation) {
+      sharedVersion = targetVersion;
+      rotationOwedFor = null;
+    }
     return res;
   }
 
   /** The pinned keys to write back: never one revoked since the page loaded,
    *  though the server served it again. */
   const pinnedKeys = () => bridgesDoc.value.keys.filter((k) => !revokedKeys.has(k));
+
+  /** Keys the server lists only on revoked bridges, so an unpin that failed
+   *  after a revoke is made by the next write of the pinned list. Trusting
+   *  the server here is safe: it can only take a key off, never put one on. */
+  async function revokedOnServer(): Promise<ReadonlySet<string>> {
+    const listed = await api.bridges.list();
+    const active = new Set(listed.filter((b) => b.revoked_at === null).map((b) => b.public_key));
+    return new Set(
+      listed
+        .filter((b) => b.revoked_at !== null && !active.has(b.public_key))
+        .map((b) => b.public_key),
+    );
+  }
 
   /** The next shared key, sealed to each bridge that remains. */
   function sealRotation(bridges: ReadonlyArray<RemainingBridge>, version: number) {
@@ -672,9 +695,11 @@ export function createSealedVault({
    */
   async function mutate(
     plan: (s: VaultState) => Mutation,
-    opts: { fresh?: boolean } = {},
+    opts: { fresh?: boolean; rotation?: boolean } = {},
   ): Promise<void> {
     try {
+      // A plan that is itself the rotation owes none first.
+      if (!opts.rotation) await settleOwedRotation();
       await ensureLoaded(opts.fresh ?? false);
       for (let attempt = 1; ; attempt++) {
         try {
@@ -691,6 +716,12 @@ export function createSealedVault({
     } catch (err) {
       throw asApiError(err);
     }
+  }
+
+  /** Finish a rotation this page owes before anything is sealed under a
+   *  shared key. */
+  async function settleOwedRotation(): Promise<void> {
+    if (rotationOwedFor !== null && rotationOwedFor === getAccountId()) await rotateNow();
   }
 
   /** Rotate to the next shared key for the bridges that remain. */
@@ -783,6 +814,7 @@ export function createSealedVault({
     ): Promise<{ meta: string; access: Access; rules_version: number; seal_key: number }> {
       try {
         checkMeta(meta);
+        await settleOwedRotation();
         await refreshDocs();
         const access = resolveAccess(meta.path, rulesFrom(rules.value));
         const seal_key = sealFor(access, sharedVersion);
@@ -832,6 +864,17 @@ export function createSealedVault({
       if (!note) return false;
       const level = resolveAccess(note.meta.path, rulesFrom(rules.value));
       return sealKey === sealFor(level, sharedVersion);
+    },
+
+    /**
+     * Whether a body last under `fromKey` may be sealed under `sealKey`, by
+     * what this session already holds, with no request in between: never a
+     * shared key older than the one in use, and never from the content key to
+     * a shared one. Only a sharing change moves a note onto a shared key, and
+     * that goes through `commit`, not a body save or an accept.
+     */
+    mayBodySealUnder(sealKey: number, fromKey: number): boolean {
+      return sealKey === 0 || (fromKey !== 0 && sealKey >= sharedVersion);
     },
 
     /** The key a note's body must be sealed under now (0 when unknown). */
@@ -887,18 +930,33 @@ export function createSealedVault({
      * revoked bridge holds opens nothing written after.
      */
     async rotate(remaining: ReadonlyArray<RemainingBridge>): Promise<void> {
-      await mutate(() => ({ rotation: { bridges: remaining } }), { fresh: true });
+      try {
+        await mutate(() => ({ rotation: { bridges: remaining } }), {
+          fresh: true,
+          rotation: true,
+        });
+      } catch (err) {
+        rotationOwedFor = getAccountId();
+        throw err;
+      }
     },
+
+    /** Finish a rotation a failed revoke left owed, before a body is sealed. */
+    settleRotation: () =>
+      settleOwedRotation().catch((err: unknown) => {
+        throw asApiError(err);
+      }),
 
     /** Record a bridge's public key as approved, before the shared key is
      *  sealed to it: only pinned keys are ever wrapped for at rotation. */
     async pinBridgeKey(publicKey: string): Promise<void> {
       revokedKeys.delete(publicKey);
+      const gone = await revokedOnServer();
       await mutate(
         () => ({
           bridges: {
             sharedKeyVersion: Math.max(sharedVersion, bridgesDoc.value.sharedKeyVersion),
-            keys: [...pinnedKeys(), publicKey],
+            keys: [...pinnedKeys().filter((k) => !gone.has(k)), publicKey],
           },
         }),
         { fresh: true },
@@ -909,11 +967,12 @@ export function createSealedVault({
      *  wraps for it, whatever the server goes on listing. */
     async unpinBridgeKey(publicKey: string): Promise<void> {
       revokedKeys.add(publicKey);
+      const gone = await revokedOnServer();
       await mutate(
         () => ({
           bridges: {
             sharedKeyVersion: Math.max(sharedVersion, bridgesDoc.value.sharedKeyVersion),
-            keys: pinnedKeys(),
+            keys: pinnedKeys().filter((k) => !gone.has(k)),
           },
         }),
         { fresh: true },
@@ -923,48 +982,6 @@ export function createSealedVault({
     /** A just-created note, so the next plan can see it before a re-list. */
     remember(record: NoteRecord, meta: NoteMeta): void {
       notes = new Map(notes).set(record.note_id, { record, meta });
-    },
-
-    /**
-     * Seal metadata written before sealing existed, once. Reads what the server
-     * still holds in the clear, seals it into the notes and documents, and
-     * asks the server to drop the rest. Safe to run on every unlock: a sealed
-     * account has nothing to upgrade.
-     */
-    async upgradeLegacy(): Promise<{ readonly sealed: number; readonly repaired: number }> {
-      const legacy = await api.account.legacyMetadata();
-      const total = legacy.notes.length + legacy.folders.length + legacy.rules.length;
-      if (total === 0) return { sealed: 0, repaired: 0 };
-      let repaired = 0;
-      await mutate(
-        (s) => {
-          repaired = 0;
-          // Only notes still unsealed: a retry must not put back a path the
-          // person changed after the first attempt.
-          const notesToSeal = legacy.notes
-            .filter((n) => s.notes.get(n.note_id)?.record.meta === null)
-            .map((n) => {
-              const { meta, changed } = repairMeta({
-                path: n.path,
-                frontmatter: n.frontmatter,
-                structure: n.structure,
-              });
-              if (changed) repaired++;
-              return { noteId: n.note_id, meta };
-            });
-          // Legacy folders and rules merge only into documents that do not
-          // exist yet. Once sealed ones exist they are the truth: merging again
-          // would bring back a rule the person has since removed.
-          return {
-            notes: notesToSeal,
-            ...(folders.version === 0 ? { folders: [...s.folders, ...legacy.folders] } : {}),
-            ...(rules.version === 0 ? { rules: dedupeRules([...s.rules, ...legacy.rules]) } : {}),
-          };
-        },
-        { fresh: true },
-      );
-      await api.account.clearLegacyMetadata();
-      return { sealed: total, repaired };
     },
 
     /** Forget everything opened. Called on lock. */
@@ -984,44 +1001,3 @@ export function createSealedVault({
 }
 
 export type SealedVault = ReturnType<typeof createSealedVault>;
-
-/**
- * Make legacy metadata sealable. Older builds stored paths and frontmatter the
- * current rules refuse (types, nested values); one such note must not stop the
- * whole vault from being sealed. A bad path becomes unfiled, and a bad
- * frontmatter key or value is dropped, keeping everything else.
- */
-export function repairMeta(meta: NoteMeta): { meta: NoteMeta; changed: boolean } {
-  try {
-    checkMeta(meta);
-    return { meta, changed: false };
-  } catch {
-    // Repaired below.
-  }
-  let path = meta.path;
-  try {
-    checkMeta({ ...EMPTY_META, path });
-  } catch {
-    path = null;
-  }
-  const frontmatter: Record<string, Frontmatter[string]> = {};
-  for (const [key, value] of Object.entries(meta.frontmatter)) {
-    try {
-      checkMeta({ ...EMPTY_META, frontmatter: { [key]: value } });
-      frontmatter[key] = value;
-    } catch {
-      // Dropped.
-    }
-  }
-  return { meta: { path, frontmatter, structure: meta.structure }, changed: true };
-}
-
-/** One rule per key: the first wins, as the server's primary key did. */
-function dedupeRules(rules: ReadonlyArray<FolderSetting>): ReadonlyArray<FolderSetting> {
-  const seen = new Set<string>();
-  return rules.filter((r) => {
-    if (seen.has(r.folder_path)) return false;
-    seen.add(r.folder_path);
-    return true;
-  });
-}

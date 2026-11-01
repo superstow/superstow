@@ -206,12 +206,21 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
   }
 
   // Sealed under the key the note is under now. If it is re-sealed before the
-  // write lands, the head moved and the write is refused as stale.
+  // write lands, the head moved and the write is refused as stale. The key
+  // comes from the server, so it is checked against what this session holds
+  // first; a refused body is dropped, so the next open reads it again.
   function sealSnapshot(
     noteId: string,
     body: string,
     sealKey = bodyKeys.get(noteId) ?? vault.sealKeyOf(noteId),
+    fromKey = sealKey,
   ): { snapshotId: string; ciphertext: string; sealKey: number } {
+    if (!vault.mayBodySealUnder(sealKey, fromKey)) {
+      bodies.delete(noteId);
+      throw new Error(
+        "The server named an older shared key, or a shared key for a private note. Nothing was saved.",
+      );
+    }
     return { ...vault.sealBody(noteId, body, sealKey), sealKey };
   }
 
@@ -496,6 +505,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     // `force` has no server counterpart yet: the server refuses a stale
     // `previous_snapshot_id` outright, which is the conservative behaviour.
     async patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot> {
+      await vault.settleRotation();
       const { snapshotId, ciphertext, sealKey } = sealSnapshot(noteId, input.body);
       const gen = generation;
       let snap: NoteSnapshot;
@@ -634,8 +644,13 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
           contentKey,
           adForOpUnderProposal(proposal.proposal_id),
         );
-        const acceptUnder = async (underKey: number) => {
-          const { snapshotId, ciphertext, sealKey } = sealSnapshot(targetId, body, underKey);
+        const acceptUnder = async (underKey: number, fromKey: number) => {
+          const { snapshotId, ciphertext, sealKey } = sealSnapshot(
+            targetId,
+            body,
+            underKey,
+            fromKey,
+          );
           await api.proposals.accept(proposal.proposal_id, {
             edited_ops: [
               {
@@ -656,9 +671,11 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
         // Sealed under the key the review read the target under, with no
         // extra round trip to ask. If the note was re-sealed since, the
         // server refuses and names the key it is under now; seal again once.
+        await vault.settleRotation();
         let head: { snapshotId: string; sealKey: number };
+        const readUnder = bodyKeys.get(targetId) ?? vault.sealKeyOf(targetId);
         try {
-          head = await acceptUnder(bodyKeys.get(targetId) ?? vault.sealKeyOf(targetId));
+          head = await acceptUnder(readUnder, readUnder);
         } catch (err) {
           const now = resealedTo(err);
           if (now === null) throw err;
@@ -670,7 +687,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
               "The server asked for this note to be sealed under a key its sharing rules do not give it. Nothing was accepted.",
             );
           }
-          head = await acceptUnder(now);
+          head = await acceptUnder(now, readUnder);
         }
         // This tab wrote the new head. Its body is read fresh next time (the
         // editor needs the server's op count with it); naming the head here
@@ -949,11 +966,6 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       acceptedTargets.clear();
       generation++;
       warming = null;
-      // Metadata an older build left readable is sealed now, once. A failure
-      // leaves it for the next unlock rather than blocking this one.
-      await vault.upgradeLegacy().catch((err: unknown) => {
-        console.warn("Sealing metadata from an older version failed; retrying next unlock.", err);
-      });
       setUnlocked(true);
     },
     async changePassphrase({ current, next }) {

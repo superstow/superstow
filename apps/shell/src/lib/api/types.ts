@@ -389,18 +389,6 @@ export type BatchResponse = {
   readonly docs: ReadonlyArray<{ readonly name: VaultDocName; readonly version: number }>;
 };
 
-/** Readable metadata left from before sealing, for the one-shot upgrade. */
-export type LegacyMetadata = {
-  readonly notes: ReadonlyArray<{
-    readonly note_id: string;
-    readonly path: string | null;
-    readonly frontmatter: Frontmatter;
-    readonly structure: NoteStructure | null;
-  }>;
-  readonly folders: ReadonlyArray<Folder>;
-  readonly rules: ReadonlyArray<FolderSetting>;
-};
-
 export type NotePatchRequest = {
   /**
    * Client-supplied. The AD bound into the ciphertext envelope is built

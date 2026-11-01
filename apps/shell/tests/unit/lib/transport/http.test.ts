@@ -418,7 +418,7 @@ describe("HttpTransport", () => {
     key.fill(0);
   });
 
-  it("seals an accept again under the key the server names when the note was re-sealed", async () => {
+  it("does not move a note it read as private onto a shared key in an accept", async () => {
     const key = await contentKeyFromServer();
     const target = await transport.notes.createNote({ body: "before", path: "work/plan" });
     await transport.notes.readBody(target.note_id);
@@ -431,13 +431,17 @@ describe("HttpTransport", () => {
     server.acceptsFor(target.note_id);
     const p = proposal({ target_note_id: target.note_id }, "edited body", key);
 
-    await transport.proposals.accept({ proposal: p, body: "edited body" } as never);
+    // Only a sharing change in this tab moves a note onto a shared key; an
+    // accept refuses rather than trust the key the server names.
+    await expect(
+      transport.proposals.accept({ proposal: p, body: "edited body" } as never),
+    ).rejects.toThrow(/Nothing was saved/);
 
     const accepts = server.calls.filter((c) => c.path === "/proposals/prop_1/accept");
     const keys = accepts.map(
       (c) => (c.body?.materialized_snapshot as { seal_key: number }).seal_key,
     );
-    expect(keys).toEqual([0, 1]);
+    expect(keys).toEqual([0]);
     key.fill(0);
   });
 
@@ -475,6 +479,34 @@ describe("HttpTransport", () => {
       transport.proposals.accept({ proposal: p, body: "shared edit" } as never),
     ).rejects.toThrow(/sharing rules do not give it/);
     expect(server.calls.filter((c) => c.path === "/proposals/prop_1/accept")).toHaveLength(1);
+    key.fill(0);
+  });
+
+  it("will not move a private note onto a shared key on a replayed sharing rule", async () => {
+    const key = await contentKeyFromServer();
+    const target = await transport.notes.createNote({ body: "before", path: "work/plan" });
+    await transport.folders.settings.set("work", "shared");
+    const sharedRules = server.docs.get("access_rules");
+    if (!sharedRules) throw new Error("no access_rules document");
+    await transport.folders.settings.set("work", "private");
+    await transport.notes.readBody(target.note_id);
+    expect(server.notes.get(target.note_id)?.seal_key).toBe(0);
+    // The server serves the rules from before the un-share and names key 1.
+    server.docs.set("access_rules", { ...sharedRules });
+    const row = server.notes.get(target.note_id);
+    if (!row) throw new Error("note missing");
+    row.seal_key = 1;
+    server.acceptsFor(target.note_id);
+    const p = proposal({ target_note_id: target.note_id }, "private edit", key);
+
+    await transport.proposals
+      .accept({ proposal: p, body: "private edit" } as never)
+      .catch(() => {});
+
+    const keys = server.calls
+      .filter((c) => c.path === "/proposals/prop_1/accept")
+      .map((c) => (c.body?.materialized_snapshot as { seal_key: number }).seal_key);
+    expect(keys).toEqual([0]);
     key.fill(0);
   });
 

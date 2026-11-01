@@ -27,7 +27,6 @@ import type {
   ChangePassphraseResponse,
   CreateKeyWrapRequest,
   KeyWrap,
-  LegacyMetadata,
   NoteCreateRequest,
   NotePatchRequest,
   NoteRecord,
@@ -145,11 +144,9 @@ export function createApiClient(config: ApiClientConfig) {
         request<void>("PUT", "/account/key-wraps/passphrase", body),
       changePassphrase: (body: ChangePassphraseRequest) =>
         request<ChangePassphraseResponse>("POST", "/account/passphrase", body),
-      legacyMetadata: () => request<LegacyMetadata>("GET", "/account/legacy-metadata"),
       /** Erase the account and everything it owns; proves the passphrase. */
       delete: (passphraseHash: string) =>
         request<void>("DELETE", "/account", { passphrase_hash: passphraseHash }),
-      clearLegacyMetadata: () => request<void>("DELETE", "/account/legacy-metadata"),
     },
 
     sessions: {

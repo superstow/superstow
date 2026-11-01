@@ -420,47 +420,19 @@ describe("sealed metadata", () => {
     expect(JSON.stringify(server.calls)).not.toContain("zebra");
   });
 
-  it("seals what an older build left readable, once, at unlock", async () => {
+  it("never shares a note on the server's word that it was shared before sealing", async () => {
+    // A private note whose sealed details the server withholds, with legacy
+    // data and a legacy rule calling its folder shared.
     transport.lock();
-    server.seedLegacyNote("note_legacy01", {
-      path: "journal/the divorce",
-      frontmatter: { mood: "low" },
-    });
+    server.seedLegacyNote("note_x_a0001", { path: "x/a", frontmatter: {} });
     server.seedLegacyDocs(
-      [{ folder_path: "journal", deleted_at: null }],
-      [{ folder_path: "journal", access: "shared", kind: "folder" }],
+      [{ folder_path: "x", deleted_at: null }],
+      [{ folder_path: "x", access: "shared", kind: "folder" }],
     );
 
     transport = await unlocked();
-    const [note] = await transport.notes.list();
-    expect(note?.path).toBe("journal/the divorce");
-    expect(note?.frontmatter).toEqual({ mood: "low" });
-    expect(await transport.folders.settings.list()).toEqual([
-      { folder_path: "journal", access: "shared", kind: "folder" },
-    ]);
-    expect(server.notes.get("note_legacy01")?.access).toBe("shared");
-    expect(server.stored()).not.toContain("divorce");
-    expect(
-      server.calls.some((c) => c.method === "DELETE" && c.path === "/account/legacy-metadata"),
-    ).toBe(true);
-
-    // A note an older build stored with frontmatter the rules now refuse is
-    // still sealed, with the bad value dropped, rather than blocking the rest.
-    transport.lock();
-    server.seedLegacyNote("note_legacy02", {
-      path: "old/types",
-      frontmatter: { kept: "yes", nested: { not: "allowed" } },
-    });
-    transport = await unlocked();
-    const repaired = (await transport.notes.list()).find((n) => n.note_id === "note_legacy02");
-    expect(repaired?.path).toBe("old/types");
-    expect(repaired?.frontmatter).toEqual({ kept: "yes" });
-
-    // A second unlock finds nothing left to upgrade.
-    const writes = batches(server).length;
-    transport.lock();
-    transport = await unlocked();
-    expect(batches(server).length).toBe(writes);
+    expect(server.notes.get("note_x_a0001")?.access).toBe("private");
+    expect(server.notes.get("note_x_a0001")?.seal_key).toBe(0);
   });
 });
 
