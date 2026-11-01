@@ -206,7 +206,8 @@ pub async fn rules(
 
 /// `POST /api/v1/bridge/proposals`: an agent's write. Lands at once for a
 /// trusted target the agent read the head of (or a new note the bridge places
-/// in a trusted folder), within the bridge's hourly cap; otherwise queued.
+/// in a trusted folder), within the bridge's hourly cap and with paid time or
+/// no plans on this server; otherwise queued.
 pub async fn propose(
     State(state): State<AppState>,
     Extension(ctx): Extension<BridgeContext>,

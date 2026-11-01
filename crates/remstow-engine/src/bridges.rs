@@ -415,8 +415,9 @@ fn bounded(field: &str, value: &Option<String>) -> EngineResult<()> {
 impl Engine {
     /// Take a bridge's proposal. An edit to a trusted note whose head the agent
     /// read, or a new note the bridge places in a trusted folder, lands at once
-    /// (within the bridge's hourly cap), recorded as an auto-accepted proposal
-    /// that can be undone. Everything else waits in the review queue.
+    /// (within the bridge's hourly cap, and with paid time or on a server
+    /// without plans), recorded as an auto-accepted proposal that can be
+    /// undone. Everything else waits in the review queue.
     pub async fn submit_bridge_proposal(
         &self,
         bridge: &BridgeRow,
@@ -465,8 +466,9 @@ impl Engine {
         let hour_ago = (OffsetDateTime::now_utc() - Duration::hours(1))
             .format(&Rfc3339)
             .expect("Rfc3339 formatting is infallible");
-        let under_cap =
-            proposals::count_auto_accepted_since(&self.db, &bridge.pairing_id, &hour_ago).await?
+        let may_land = self.plan(account_id).await?.direct_writes
+            && proposals::count_auto_accepted_since(&self.db, &bridge.pairing_id, &hour_ago)
+                .await?
                 < cap;
 
         let now = now_iso();
@@ -507,7 +509,7 @@ impl Engine {
         };
         let mut applied = false;
         let mut created_note = None;
-        if let (Some(apply), true) = (&input.apply, under_cap) {
+        if let (Some(apply), true) = (&input.apply, may_land) {
             match &target {
                 Some(note) if note.access == "trusted" && confirmed => {
                     let head =

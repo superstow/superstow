@@ -571,6 +571,134 @@ async fn a_body_under_the_wrong_key_and_sharing_before_a_rotation_are_refused() 
     assert_eq!(body["details"]["rotation_owed"], json!(true));
 }
 
+/// Direct writes need paid time. Without it a trusted write waits for review
+/// like a shared one, and nothing about the note or its level changes. A
+/// server without plans has them for everyone: see the test above that runs
+/// with limits off.
+#[tokio::test]
+async fn trusted_writes_land_only_with_paid_time() {
+    let db = test_pool().await;
+    let mut state = AppState::for_tests(db.clone());
+    state.engine = state.engine.clone().with_plan_limits(true);
+    let app = build_router(state);
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_trusted04", "trusted").await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let head = || {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            let (_, h) = send(
+                &app,
+                Method::GET,
+                "/api/v1/bridge/notes/note_trusted04",
+                Auth::Bridge(&token),
+                None,
+            )
+            .await;
+            h["snapshot_id"].as_str().unwrap().to_string()
+        }
+    };
+    let propose = |body: Value| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            let (status, res) = send(
+                &app,
+                Method::POST,
+                "/api/v1/bridge/proposals",
+                Auth::Bridge(&token),
+                Some(body),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{res}");
+            res["status"].as_str().unwrap().to_string()
+        }
+    };
+    let edit = |pid: &str, base: &str| {
+        json!({
+            "proposal_id": pid, "target_note_id": "note_trusted04", "base_snapshot_id": base,
+            "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+            "apply": { "snapshot_id": format!("snap_{pid}"), "payload": "bmV3" }
+        })
+    };
+    let new_note = |pid: &str, note_id: &str| {
+        json!({
+            "proposal_id": pid, "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+            "apply": {
+                "snapshot_id": format!("snap_{pid}"), "payload": "bmV3",
+                "note_id": note_id, "note_meta": "bWV0YQ"
+            }
+        })
+    };
+    let listed = |note_id: &'static str| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            let (_, notes) = send(
+                &app,
+                Method::GET,
+                "/api/v1/bridge/notes",
+                Auth::Bridge(&token),
+                None,
+            )
+            .await;
+            notes.to_string().contains(note_id)
+        }
+    };
+
+    // Free: both wait, and the vault has not changed.
+    let base = head().await;
+    assert_eq!(propose(edit("prop_free1", &base)).await, "pending");
+    assert_eq!(head().await, base);
+    assert_eq!(
+        propose(new_note("prop_free2", "note_free01")).await,
+        "pending"
+    );
+    assert!(!listed("note_free01").await);
+
+    // Paid: both land.
+    paid_until_2099(&db, &account).await;
+    assert_eq!(propose(edit("prop_paid1", &base)).await, "applied");
+    let base = head().await;
+    assert_eq!(base, "snap_prop_paid1");
+    assert_eq!(
+        propose(new_note("prop_paid2", "note_paid01")).await,
+        "applied"
+    );
+    assert!(listed("note_paid01").await);
+
+    // Paid time ran out: back to review, and the note keeps its level.
+    sqlx::query(
+        "UPDATE accounts SET paid_through_at = '2020-01-01T00:00:00Z' WHERE account_id = ?",
+    )
+    .bind(&account)
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(propose(edit("prop_lapsed1", &base)).await, "pending");
+    assert_eq!(head().await, base);
+    assert_eq!(
+        propose(new_note("prop_lapsed2", "note_lapsed1")).await,
+        "pending"
+    );
+    let (_, notes) = send(
+        &app,
+        Method::GET,
+        "/api/v1/bridge/notes",
+        Auth::Bridge(&token),
+        None,
+    )
+    .await;
+    let kept = notes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["note_id"] == "note_trusted04")
+        .unwrap();
+    assert_eq!(kept["access"], json!("trusted"));
+}
+
 #[tokio::test]
 async fn the_free_plan_connects_one_bridge() {
     let mut state = AppState::for_tests(test_pool().await);

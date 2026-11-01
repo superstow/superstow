@@ -1,7 +1,8 @@
 //! Plans, limits and paid time.
 //!
-//! Free and paid differ by hosted capacity, never by privacy: the same app,
-//! with more room and more bridges when paid. Time is prepaid and never
+//! Free and paid differ by hosted capacity and trusted writes, never by
+//! privacy: the same app, with more room, more bridges, and agent writes to
+//! trusted notes that land without review when paid. Time is prepaid and never
 //! renews by itself; when it runs out the account falls back to the free
 //! limits, and nothing is locked or deleted. Over the storage limit, writes
 //! that add data are refused until there is room again.
@@ -36,6 +37,9 @@ pub struct Plan {
     pub storage_limit: Option<i64>,
     /// `None`: no limit.
     pub bridge_limit: Option<i64>,
+    /// An agent's write to a trusted note lands at once; otherwise it goes to
+    /// review. Not the same as `paid`: a server without plans has this too.
+    pub direct_writes: bool,
 }
 
 /// What an account uses against its plan.
@@ -103,6 +107,7 @@ impl Plan {
                 FREE_STORAGE_BYTES
             }),
             bridge_limit: if paid { None } else { Some(FREE_BRIDGES) },
+            direct_writes: paid,
         }
     }
 
@@ -113,6 +118,7 @@ impl Plan {
             paid_through: None,
             storage_limit: None,
             bridge_limit: None,
+            direct_writes: true,
         }
     }
 }
@@ -439,11 +445,21 @@ mod tests {
         let free = Plan::for_paid_through(None, now);
         assert!(!free.paid);
         assert_eq!(free.bridge_limit, Some(FREE_BRIDGES));
+        assert!(!free.direct_writes);
         let lapsed = Plan::for_paid_through(Some("2026-10-01T00:00:00Z".into()), now);
         assert!(!lapsed.paid);
+        assert!(!lapsed.direct_writes);
         let paid = Plan::for_paid_through(Some("2026-11-01T00:00:00Z".into()), now);
         assert!(paid.paid);
         assert_eq!(paid.storage_limit, Some(PAID_STORAGE_BYTES));
         assert_eq!(paid.bridge_limit, None);
+        assert!(paid.direct_writes);
+    }
+
+    #[test]
+    fn a_server_without_plans_keeps_direct_writes_without_being_paid() {
+        let plan = Plan::unlimited();
+        assert!(!plan.paid);
+        assert!(plan.direct_writes);
     }
 }

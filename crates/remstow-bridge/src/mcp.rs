@@ -29,15 +29,15 @@ pub trait Backend {
 }
 
 const INSTRUCTIONS: &str = "remstow is the user's notes. You can read only the notes they shared \
-with agents, and what you write is a proposal: on a note or folder they marked trusted it lands at \
-once, otherwise it waits for them to review it. Read a note before proposing an edit to it, and pass \
-the snapshot_id you read as base_snapshot_id.";
+with agents, and what you write is a proposal: on a note or folder they marked trusted it can land \
+at once, depending on their plan, otherwise it waits for them to review it. Read a note before \
+proposing an edit to it, and pass the snapshot_id you read as base_snapshot_id.";
 
 fn tools() -> Value {
     json!([
         {
             "name": "list_notes",
-            "description": "List the notes shared with you: path, id, and whether your edits land at once (trusted) or are reviewed (shared).",
+            "description": "List the notes shared with you: path, id, and level: trusted (your edits can land at once) or shared (they are reviewed).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -69,7 +69,7 @@ fn tools() -> Value {
         },
         {
             "name": "propose_note",
-            "description": "Propose a new note. In a trusted folder it is created at once; otherwise it waits for review.",
+            "description": "Propose a new note. In a trusted folder it can be created at once, depending on the user's plan; otherwise it waits for review.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -84,7 +84,7 @@ fn tools() -> Value {
         },
         {
             "name": "propose_edit",
-            "description": "Propose a replacement body for a shared note. On a trusted note it lands at once if nobody changed it since you read it; otherwise it waits for review.",
+            "description": "Propose a replacement body for a shared note. On a trusted note it can land at once, depending on the user's plan, if nobody changed it since you read it; otherwise it waits for review.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
