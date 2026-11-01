@@ -14,6 +14,8 @@
 //! A bridge token is not a session: the session middleware accepts only
 //! `Bearer` and the session cookie, and this one only `Bridge`.
 
+use std::net::{IpAddr, Ipv6Addr};
+
 use axum::{
     extract::{Path, Query, Request, State},
     http::StatusCode,
@@ -262,10 +264,28 @@ pub async fn find_requests(
                 label: r.label,
                 created_at: r.created_at,
                 expires_at: r.expires_at,
-                source_ip: r.source_ip,
+                source_ip: r.source_ip.as_deref().and_then(network_of),
             })
             .collect(),
     ))
+}
+
+/// The network a request came from, not its address. Anyone signed in who
+/// knows a code can look it up, so the full address would hand a bridge
+/// user's home IP to whoever saw their code; the network is still enough to
+/// see that a request is not from here. The exact comparison is
+/// `from_this_address`, made server-side.
+fn network_of(ip: &str) -> Option<String> {
+    Some(match ip.parse::<IpAddr>().ok()?.to_canonical() {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            format!("{a}.{b}.{c}.0/24")
+        }
+        IpAddr::V6(v6) => {
+            let prefix = u128::from(v6) & !((1u128 << 80) - 1);
+            format!("{}/48", Ipv6Addr::from(prefix))
+        }
+    })
 }
 
 /// `POST /api/v1/bridges/requests/:id/approve`
@@ -327,4 +347,19 @@ pub async fn revoke(
         .revoke_bridge(&ctx.account_id, &bridge_id)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::network_of;
+
+    #[test]
+    fn a_source_is_shown_only_as_its_network() {
+        assert_eq!(network_of("203.0.113.7").as_deref(), Some("203.0.113.0/24"));
+        assert_eq!(
+            network_of("2001:db8:1:2::").as_deref(),
+            Some("2001:db8:1::/48")
+        );
+        assert_eq!(network_of("not an address"), None);
+    }
 }

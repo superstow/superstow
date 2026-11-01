@@ -274,6 +274,10 @@ mod migration_immutability {
                 "035_note_level_confirmed.sql",
                 "fddbdd6f61917512154a89747df1ebd8e35b34a453c51c7fc5bbe9a427d5a3f8",
             ),
+            (
+                "036_bridge_notes_unconfirmed.sql",
+                "fef78082e2c0375457a3fc7e98a20bfc196c3ae64abb82d3d1a31526f78c2a34",
+            ),
         ])
     }
 

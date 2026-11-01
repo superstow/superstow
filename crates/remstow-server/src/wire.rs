@@ -350,8 +350,8 @@ pub struct BridgeRequestView {
     pub label: String,
     pub created_at: String,
     pub expires_at: String,
-    /// Where the request came from, as the server saw it. Shown as is; no
-    /// location is looked up.
+    /// The network the request came from (IPv4 /24, IPv6 /48), never the
+    /// full address. No location is looked up.
     pub source_ip: Option<String>,
     /// Whether that is the address this lookup came from. A browser cannot
     /// see its own public address, so the server compares the two.

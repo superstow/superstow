@@ -246,9 +246,12 @@ impl Vault {
         Ok(&self.rules)
     }
 
-    /// The level the browser's rules give `path`. With no covering rule,
-    /// private.
+    /// The level the browser's rules give `path`, read fresh: it decides
+    /// whether a new note lands unreviewed, and a cached copy could still
+    /// trust a folder the person has just taken off trusted. With no covering
+    /// rule, private.
     pub fn level_at(&mut self, path: &str) -> Result<String, VaultError> {
+        self.rules_at = None;
         Ok(resolve(path, self.rules()?))
     }
 
@@ -552,6 +555,40 @@ mod tests {
             open(Some("acct_mine")),
             Err(VaultError::OtherAccount { .. })
         ));
+    }
+
+    /// Whether a new note lands without review is decided on the rules as
+    /// they are now, not as they were cached: a folder the person has just
+    /// taken off trusted must not take one more note unreviewed.
+    #[test]
+    fn a_new_note_is_judged_on_fresh_rules() {
+        let pair = BridgeKeyPair::generate();
+        let wrap = remstow_crypto::bridge_wrap::seal_to(
+            &pair.public,
+            &[7; 32],
+            &ad_for_bridge_wrap("acct_mine", 1),
+        )
+        .expect("seals");
+        let server = crate::api::fake::serve(vec![
+            (
+                "GET",
+                "/bridge/session".into(),
+                json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
+                        "shared_key_version": 1, "wrapped_shared_key": wrap })
+                .to_string(),
+            ),
+            ("GET", "/bridge/rules".into(), "null".into()),
+        ]);
+        let mut vault = Vault::open(
+            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+            &pair,
+            None,
+        )
+        .expect("opens");
+        // Cached a moment ago, before the person took inbox off trusted.
+        vault.rules = vec![rule("inbox", "trusted", "folder")];
+        vault.rules_at = Some(Instant::now());
+        assert_eq!(vault.level_at("inbox/y").unwrap(), "private");
     }
 
     #[test]

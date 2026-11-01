@@ -172,7 +172,9 @@ export function ApproveBridge() {
                       data-testid="bridge-source"
                     >
                       Requested {relativeTime(request().created_at)} from{" "}
-                      {request().source_ip ?? "an unknown address"}
+                      {request().source_ip
+                        ? `the network ${request().source_ip}`
+                        : "an unknown address"}
                     </span>
                   </div>
                   <Show when={!request().from_this_address}>

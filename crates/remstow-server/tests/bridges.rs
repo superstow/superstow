@@ -642,7 +642,9 @@ async fn deny_is_rate_limited_and_the_source_ip_lives_only_while_pending() {
         None,
     )
     .await;
-    assert_eq!(found[0]["source_ip"], json!("127.0.0.1"), "{found}");
+    // Anyone who knows the code can look it up, so the address is shown only
+    // as its network: enough to spot a stranger's, not to find a home.
+    assert_eq!(found[0]["source_ip"], json!("127.0.0.0/24"), "{found}");
     assert!(found[0]["created_at"].is_string());
 
     // Account B spends its budget on denies, and is then refused.
@@ -704,6 +706,33 @@ async fn approvals_are_rate_limited_and_the_source_is_compared() {
     )
     .await;
     assert_eq!(found[0]["from_this_address"], json!(true), "{found}");
+
+    // The same lookup from a browser elsewhere (the proxy names it) is told
+    // the request came from another address.
+    let mut elsewhere = Request::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/api/v1/bridges/requests?fingerprint={}",
+            fingerprint(&pair.public)
+        ))
+        .header(header::AUTHORIZATION, format!("Bearer {session}"))
+        .header("x-forwarded-for", "198.51.100.7")
+        .body(Body::empty())
+        .unwrap();
+    elsewhere
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            9,
+        )));
+    let res = app.clone().oneshot(elsewhere).await.unwrap();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let found_elsewhere: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        found_elsewhere[0]["from_this_address"],
+        json!(false),
+        "{found_elsewhere}"
+    );
 
     approved_bridge(&app, &session, &account).await;
     let (status, _) = send(

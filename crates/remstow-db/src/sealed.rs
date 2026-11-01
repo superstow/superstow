@@ -497,4 +497,54 @@ mod tests {
         assert_eq!(DocName::parse("access_rules"), Some(DocName::AccessRules));
         assert_eq!(DocName::parse("anything_else"), None);
     }
+
+    /// Migration 036, run against the notes table as 035 left it: a note a
+    /// bridge filed before 035 and still listed trusted was marked confirmed
+    /// by it, and is held again. One the browser wrote stays confirmed, and so
+    /// does a bridge note already off trusted (moved, or its folder lowered):
+    /// flagging that would claim a bypass that never happened.
+    #[tokio::test]
+    async fn notes_a_bridge_filed_before_035_go_back_to_unconfirmed() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE notes (
+                 note_id TEXT PRIMARY KEY,
+                 origin_pairing_id TEXT,
+                 access TEXT NOT NULL DEFAULT 'private',
+                 level_confirmed INTEGER NOT NULL DEFAULT 1
+             );
+             INSERT INTO notes (note_id, origin_pairing_id, access) VALUES
+                 ('from_browser', NULL, 'trusted'),
+                 ('from_bridge', 'pair_1', 'trusted'),
+                 ('from_bridge_since_moved', 'pair_1', 'private');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../migrations/036_bridge_notes_unconfirmed.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let rows: Vec<(String, i64)> =
+            sqlx::query_as("SELECT note_id, level_confirmed FROM notes ORDER BY note_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            rows,
+            [
+                ("from_bridge".to_string(), 0),
+                ("from_bridge_since_moved".to_string(), 1),
+                ("from_browser".to_string(), 1)
+            ]
+        );
+    }
 }

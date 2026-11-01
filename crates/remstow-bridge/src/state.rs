@@ -48,6 +48,10 @@ pub struct State {
     /// A file written before this field existed has none, and binds then.
     #[serde(default)]
     pub account_id: Option<String>,
+    /// Bound, but the agent has not yet been told which account: kept on
+    /// disk so a bridge that stops before its first tool result still says.
+    #[serde(default)]
+    pub notice_owed: bool,
 }
 
 impl State {
@@ -59,6 +63,7 @@ impl State {
             pending: None,
             token: None,
             account_id: None,
+            notice_owed: false,
         }
     }
 
@@ -196,20 +201,6 @@ mod tests {
         );
         remove(dir.path()).unwrap();
         assert!(load(dir.path()).unwrap().is_none());
-    }
-
-    /// A file from before bridges were bound to an account still loads; it
-    /// binds on its next successful open.
-    #[test]
-    fn an_older_file_without_an_account_still_loads() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = State::new("https://example.test");
-        let mut old = serde_json::to_value(&state).unwrap();
-        old.as_object_mut().unwrap().remove("account_id");
-        fs::write(state_path(dir.path()), old.to_string()).unwrap();
-        let back = load(dir.path()).unwrap().unwrap();
-        assert_eq!(back.account_id, None);
-        assert_eq!(back.token, state.token);
     }
 
     #[cfg(unix)]

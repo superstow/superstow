@@ -17,7 +17,7 @@ const request: BridgeRequest = {
   label: "bridge on laptop",
   created_at: new Date(Date.now() - 3 * 60_000).toISOString(),
   expires_at: new Date(Date.now() + 7 * 60_000).toISOString(),
-  source_ip: "203.0.113.7",
+  source_ip: "203.0.113.0/24",
   from_this_address: false,
 };
 
@@ -85,7 +85,7 @@ describe("ApproveBridge", () => {
     const found = screen.getByTestId("bridge-found");
     expect(found).toHaveTextContent(/The bridge calls itself .bridge on laptop./);
     expect(screen.getByTestId("bridge-source")).toHaveTextContent(/3 minutes ago/);
-    expect(screen.getByTestId("bridge-source")).toHaveTextContent("203.0.113.7");
+    expect(screen.getByTestId("bridge-source")).toHaveTextContent("the network 203.0.113.0/24");
     expect(screen.getByTestId("bridge-source-warning")).toHaveTextContent(/different address/);
   });
 

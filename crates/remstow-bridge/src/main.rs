@@ -126,8 +126,6 @@ struct Live {
     last_poll: Option<Instant>,
     /// Opens the approval page; tests pass one that opens nothing.
     open: fn(&str),
-    /// Shown once on the next successful tool result.
-    notice: Option<String>,
 }
 
 impl Live {
@@ -180,13 +178,8 @@ impl Live {
                     eprintln!("remstow-bridge: connected to account {}", v.account_hint());
                     if self.state.account_id.is_none() {
                         self.state.account_id = Some(v.account_id().to_string());
+                        self.state.notice_owed = true;
                         self.save()?;
-                        self.notice = Some(format!(
-                            "This bridge is now connected to remstow account {} as \"{}\". \
-                             Tell the user, so they can check it is their account.",
-                            v.account_hint(),
-                            self.label
-                        ));
                     }
                     self.vault = Some(v);
                     Ok(())
@@ -252,8 +245,22 @@ impl mcp::Backend for Live {
         self.vault = None;
     }
 
+    /// Which account a newly bound bridge joined, once, ahead of the next
+    /// successful tool result.
     fn take_notice(&mut self) -> Option<String> {
-        self.notice.take()
+        if !self.state.notice_owed {
+            return None;
+        }
+        let notice = format!(
+            "This bridge is now connected to remstow account {} as \"{}\". \
+             Tell the user, so they can check it is their account.",
+            self.vault.as_ref()?.account_hint(),
+            self.label
+        );
+        self.state.notice_owed = false;
+        // A failed save only means the notice is shown again next run.
+        let _ = self.save();
+        Some(notice)
     }
 
     fn vault(&mut self) -> Result<&mut Vault, String> {
@@ -317,7 +324,6 @@ fn main() -> ExitCode {
         vault: None,
         last_poll: None,
         open: open_browser,
-        notice: None,
     };
 
     match cli.command {
@@ -395,7 +401,6 @@ mod tests {
             vault: None,
             last_poll: None,
             open: |_| {},
-            notice: None,
         };
         let asked = live.advance().unwrap_err();
         assert!(asked.contains("approve"), "{asked}");
@@ -410,36 +415,47 @@ mod tests {
         );
     }
 
+    /// A fake server whose `/bridge/session` hands `pair` the shared key for
+    /// `account_id`.
+    fn serve_session(
+        pair: &remstow_crypto::bridge_wrap::BridgeKeyPair,
+        account_id: &str,
+    ) -> String {
+        let wrap = remstow_crypto::bridge_wrap::seal_to(
+            &pair.public,
+            &[7; 32],
+            &remstow_crypto::ad_for_bridge_wrap(account_id, 1),
+        )
+        .unwrap();
+        api::fake::serve(vec![(
+            "GET",
+            "/bridge/session".into(),
+            json!({ "bridge_id": "pair_1", "account_id": account_id,
+                    "shared_key_version": 1, "wrapped_shared_key": wrap })
+            .to_string(),
+        )])
+    }
+
+    fn live(dir: &std::path::Path, state: State) -> Live {
+        Live {
+            dir: dir.to_path_buf(),
+            state,
+            label: "test laptop".into(),
+            vault: None,
+            last_poll: None,
+            open: |_| {},
+        }
+    }
+
     /// An approved bridge with no account yet (new, or from an older state
     /// file) binds to the account it opens, saves it, and says so once.
     #[test]
     fn the_first_open_binds_the_account_and_says_which() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = State::new("http://127.0.0.1:1");
-        let pair = state.key_pair().unwrap();
-        let wrap = remstow_crypto::bridge_wrap::seal_to(
-            &pair.public,
-            &[7; 32],
-            &remstow_crypto::ad_for_bridge_wrap("acct_0000wxyz", 1),
-        )
-        .unwrap();
-        state.server = api::fake::serve(vec![(
-            "GET",
-            "/bridge/session".into(),
-            json!({ "bridge_id": "pair_1", "account_id": "acct_0000wxyz",
-                    "shared_key_version": 1, "wrapped_shared_key": wrap })
-            .to_string(),
-        )]);
+        state.server = serve_session(&state.key_pair().unwrap(), "acct_0000wxyz");
         state.token = Some("pair_1.secret".into());
-        let mut live = Live {
-            dir: dir.path().to_path_buf(),
-            state,
-            label: "test laptop".into(),
-            vault: None,
-            last_poll: None,
-            open: |_| {},
-            notice: None,
-        };
+        let mut live = live(dir.path(), state);
         live.advance().unwrap();
         assert_eq!(live.state.account_id.as_deref(), Some("acct_0000wxyz"));
         let saved = state::load(dir.path()).unwrap().unwrap();
@@ -450,5 +466,70 @@ mod tests {
             "{notice}"
         );
         assert!(mcp::Backend::take_notice(&mut live).is_none());
+    }
+
+    /// The notice is the person's one chance to see which account a bridge
+    /// joined, so a bridge that binds and then stops before any tool result
+    /// has shown it still owes it on its next run.
+    #[test]
+    fn the_account_notice_survives_a_restart_until_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("http://127.0.0.1:1");
+        state.server = serve_session(&state.key_pair().unwrap(), "acct_0000wxyz");
+        state.token = Some("pair_1.secret".into());
+        live(dir.path(), state).advance().unwrap();
+
+        let mut again = live(dir.path(), state::load(dir.path()).unwrap().unwrap());
+        again.advance().unwrap();
+        let notice = mcp::Backend::take_notice(&mut again).expect("still owed");
+        assert!(notice.contains("wxyz"), "{notice}");
+
+        let mut third = live(dir.path(), state::load(dir.path()).unwrap().unwrap());
+        third.advance().unwrap();
+        assert!(mcp::Backend::take_notice(&mut third).is_none());
+    }
+
+    /// A bridge bound to one account refuses a session for another, so a
+    /// re-approval from someone else's browser cannot take it over.
+    #[test]
+    fn a_bound_bridge_refuses_a_session_for_another_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("http://127.0.0.1:1");
+        state.server = serve_session(&state.key_pair().unwrap(), "acct_0000them");
+        state.token = Some("pair_1.secret".into());
+        state.account_id = Some("acct_00000mine".into());
+        let mut live = live(dir.path(), state);
+        let refused = live.advance().unwrap_err();
+        assert!(refused.contains("forget"), "{refused}");
+        assert!(live.vault.is_none());
+        assert_eq!(live.state.account_id.as_deref(), Some("acct_00000mine"));
+    }
+
+    /// A state file written by an approved bridge before accounts were bound
+    /// (a token, no `account_id`) still opens, and binds on that open.
+    #[test]
+    fn an_approved_state_file_from_before_binding_opens_and_binds() {
+        use zeroize::Zeroizing;
+
+        let dir = tempfile::tempdir().unwrap();
+        let secret = [9u8; 32];
+        let pair = remstow_crypto::bridge_wrap::BridgeKeyPair::from_secret(Zeroizing::new(secret));
+        let server = serve_session(&pair, "acct_0000wxyz");
+        std::fs::write(
+            dir.path().join("state.json"),
+            json!({ "server": server, "secret_key": URL_SAFE_NO_PAD.encode(secret),
+                    "pending": null, "token": "pair_1.secret" })
+            .to_string(),
+        )
+        .unwrap();
+        let old = state::load(dir.path()).unwrap().unwrap();
+        assert_eq!(old.token.as_deref(), Some("pair_1.secret"));
+        assert_eq!(old.account_id, None);
+        let mut live = live(dir.path(), old);
+        live.advance().unwrap();
+        assert!(live.vault.is_some());
+        let saved = state::load(dir.path()).unwrap().unwrap();
+        assert_eq!(saved.account_id.as_deref(), Some("acct_0000wxyz"));
+        assert_eq!(saved.token.as_deref(), Some("pair_1.secret"));
     }
 }

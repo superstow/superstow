@@ -378,7 +378,7 @@ export type BridgeRequest = {
   readonly label: string;
   readonly created_at: string;
   readonly expires_at: string;
-  /** Where the request came from, as the server saw it; null once it stops pending. */
+  /** The network the request came from (IPv4 /24, IPv6 /48), never the full address; null once it stops pending. */
   readonly source_ip: string | null;
   /** Whether the request came from the address this browser is using. */
   readonly from_this_address: boolean;
