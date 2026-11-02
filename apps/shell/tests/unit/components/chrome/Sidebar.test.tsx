@@ -14,7 +14,7 @@ import { Sidebar } from "@/components/chrome/Sidebar";
 import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { takeNewNote } from "@/lib/notes/new-note";
-import { _resetNotesStoreForTests } from "@/lib/notes/store";
+import { _resetNotesStoreForTests, refetchNotes } from "@/lib/notes/store";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
 import { applyBookmarks, applyExpandedFolders, getExpandedFolders } from "@/lib/theme";
@@ -635,11 +635,138 @@ describe("Sidebar", () => {
     expect(rowButton("Inbox")).toHaveAttribute("aria-expanded", "true");
   });
 
-  it("only Unfiled can be renamed from a folder's menu", async () => {
+  const renameFolder = async (row: string, value: string) => {
+    fireEvent.contextMenu(rowButton(row));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const input = (await screen.findByTestId("rename-input")) as HTMLInputElement;
+    expect(input.value).toBe(row);
+    fireEvent.input(input, { target: { value } });
+    fireEvent.keyDown(input, { key: "Enter" });
+  };
+
+  it("renames a folder, taking its notes, open state and level with it", async () => {
+    await transport.folders.settings.set("decisions", "shared");
+    applyExpandedFolders(new Set(["decisions"]));
     renderAt("/welcome", () => <Sidebar />);
-    fireEvent.contextMenu(await waitFor(() => rowButton("captures"), { timeout: 3000 }));
-    await screen.findByRole("menu");
-    expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    await renameFolder("decisions", "choices");
+
+    await waitFor(async () => {
+      const n = (await transport.notes.list()).find((x) => x.note_id === "note-002");
+      expect(n?.path).toBe("choices/mock-layer");
+    });
+    expect(rowButton("choices")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByText("decisions")).toBeNull();
+    expect(await transport.folders.settings.list()).toEqual([
+      { folder_path: "choices", access: "shared", kind: "folder" },
+    ]);
+  });
+
+  it("renames a nested folder within its parent", async () => {
+    await transport.folders.dirs.create("decisions/old");
+    applyExpandedFolders(new Set(["decisions"]));
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("old")).toBeInTheDocument(), { timeout: 3000 });
+
+    await renameFolder("old", "new");
+
+    await waitFor(async () => {
+      const paths = (await transport.folders.dirs.list()).map((f) => f.folder_path);
+      expect(paths).toContain("decisions/new");
+      expect(paths).not.toContain("decisions/old");
+    });
+  });
+
+  it("keeps a folder's bookmark pointing at it through a rename", async () => {
+    applyBookmarks([{ kind: "folder", folderPath: "decisions" }]);
+    renderAt("/welcome", () => <Sidebar />);
+    const row = await waitFor(() => screen.getByTestId("bookmark-folder:decisions"), {
+      timeout: 3000,
+    });
+    expect(row).toBeInTheDocument();
+    const tree = within(screen.getByTestId("sidebar"));
+    const folderRow = tree
+      .getAllByText("decisions")
+      .map((el) => el.closest("button") as HTMLButtonElement)
+      .find((b) => b.hasAttribute("aria-expanded")) as HTMLButtonElement;
+    fireEvent.contextMenu(folderRow);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const input = await screen.findByTestId("rename-input");
+    fireEvent.input(input, { target: { value: "choices" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(screen.getByTestId("bookmark-folder:choices")).toBeInTheDocument());
+    applyBookmarks([]);
+  });
+
+  it("says why a folder can't take the name of one that exists", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    await renameFolder("captures", "decisions");
+
+    expect(await screen.findByText(/already exists/i)).toBeInTheDocument();
+    expect(rowButton("captures")).toBeInTheDocument();
+  });
+
+  it("does not let a folder take the name Unfiled", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    await renameFolder("captures", "Unfiled");
+
+    expect(await screen.findByText(/used for notes with no folder/)).toBeInTheDocument();
+  });
+
+  it("says so when a restore keeps a note private", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    await transport.notes.delete("note-002");
+    await transport.folders.settings.set("decisions", "shared");
+    // The real transport adds this rule; the fake one restores plainly.
+    const restore = transport.notes.restore;
+    vi.spyOn(transport.notes, "restore").mockImplementation(async (id) => {
+      const restored = await restore(id);
+      await transport.folders.settings.set("decisions/mock-layer", "private", "file");
+      return restored;
+    });
+    refetchNotes();
+
+    fireEvent.click(await screen.findByTestId("trash-toggle"));
+    fireEvent.click(await screen.findByRole("button", { name: /Restore mock-layer/i }));
+
+    expect(await screen.findByTestId("toast")).toHaveTextContent(
+      /"mock-layer" stayed private\. It's now in "decisions", which agents can read\./,
+    );
+    vi.restoreAllMocks();
+  });
+
+  it("says nothing when a restore has nothing to hold", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    await transport.notes.delete("note-002");
+    refetchNotes();
+
+    fireEvent.click(await screen.findByTestId("trash-toggle"));
+    fireEvent.click(await screen.findByRole("button", { name: /Restore mock-layer/i }));
+
+    await waitFor(async () => {
+      const n = (await transport.notes.list()).find((x) => x.note_id === "note-002");
+      expect(n?.deleted_at ?? null).toBeNull();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByTestId("toast")).toBeNull();
   });
 
   it("offers no agent access on Unfiled, which no rule can cover", async () => {

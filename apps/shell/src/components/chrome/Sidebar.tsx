@@ -20,7 +20,7 @@ import { FolderGroup } from "@/components/primitives/FolderGroup";
 import { NoteRow } from "@/components/primitives/NoteRow";
 import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
-import type { Access, NoteMetadata, RuleKind } from "@/lib/api/types";
+import type { Access, FolderSetting, NoteMetadata, RuleKind } from "@/lib/api/types";
 import { mayMarkTrusted } from "@/lib/billing/plans";
 import { useBillingSummary } from "@/lib/billing/use-billing-summary";
 import { useStorageReadout } from "@/lib/billing/use-storage-readout";
@@ -115,6 +115,8 @@ type NewFolder = { parentPath: string | null };
 
 /** Active drag-over drop target. `folder` null = root (unfile/move-to-root). */
 type DropTarget = { folder: string | null };
+
+const UNFILED_IS_TAKEN = `"${UNFILED}" is used for notes with no folder. Pick another name.`;
 
 /**
  * Sidebar navigation — folders-first; the folder tree is the only spatial view. Live
@@ -297,6 +299,18 @@ export function Sidebar(props: Props) {
     const next = bookmarkKeys().has(key)
       ? bookmarks().filter((x) => bookmarkKey(x) !== key)
       : [...bookmarks(), b];
+    setBookmarks(next);
+    applyBookmarks(next);
+  }
+
+  /** A folder moved: bookmarks at or under it keep pointing at it. */
+  function moveFolderBookmarks(from: string, to: string) {
+    if (!bookmarks().some((b) => b.kind === "folder" && isUnderPath(b.folderPath, from))) return;
+    const next = bookmarks().map((b) =>
+      b.kind === "folder" && isUnderPath(b.folderPath, from)
+        ? { ...b, folderPath: rewriteDescendantPath(b.folderPath, from, to) ?? to }
+        : b,
+    );
     setBookmarks(next);
     applyBookmarks(next);
   }
@@ -534,7 +548,10 @@ export function Sidebar(props: Props) {
 
   // Unfiled is not a folder, so naming it makes one: its notes are filed there.
   async function nameUnfiled(name: string) {
-    if (name === UNFILED) return;
+    if (name === UNFILED) {
+      setMutationError(UNFILED_IS_TAKEN);
+      return;
+    }
     const issue = validatePath(name)[0];
     if (issue) {
       setMutationError(issue.reason);
@@ -567,7 +584,16 @@ export function Sidebar(props: Props) {
         return;
       }
       if (target.kind === "folder") {
-        await nameUnfiled(leaf);
+        if (target.folderPath === UNFILED) {
+          await nameUnfiled(leaf);
+          return;
+        }
+        const next = withLeaf(target.folderPath, leaf);
+        if (next === UNFILED) {
+          setMutationError(UNFILED_IS_TAKEN);
+          return;
+        }
+        await relocateFolder(target.folderPath, next, parentFolder(next));
         return;
       }
       const path = withLeaf(target.currentPath, leaf);
@@ -659,6 +685,15 @@ export function Sidebar(props: Props) {
     }
     const newFolderPath =
       targetFolder === null ? leafName(srcPath) : `${targetFolder}/${leafName(srcPath)}`;
+    await relocateFolder(srcPath, newFolderPath, targetFolder);
+  }
+
+  /** Move or rename a folder: its notes, open state and bookmark go with it. */
+  async function relocateFolder(
+    srcPath: string,
+    newFolderPath: string,
+    targetFolder: string | null,
+  ) {
     if (newFolderPath === srcPath) return; // no-op
     const errors = validatePath(newFolderPath);
     if (errors.length > 0) {
@@ -682,6 +717,7 @@ export function Sidebar(props: Props) {
     // like the folder vanished.
     moveOpenFolders(srcPath, newFolderPath);
     revealFolder(targetFolder);
+    moveFolderBookmarks(srcPath, newFolderPath);
     try {
       // Atomic on the server: one transaction moves the marker AND rewrites
       // every descendant note path — no partial-move window. The optimistic
@@ -694,6 +730,7 @@ export function Sidebar(props: Props) {
     } catch (err) {
       for (const m of moves) clearNoteOverlay(m.noteId);
       moveOpenFolders(newFolderPath, srcPath);
+      moveFolderBookmarks(newFolderPath, srcPath);
       void refetchFolders();
       setMutationError(messageFor(err, "Move failed."));
     }
@@ -882,6 +919,36 @@ export function Sidebar(props: Props) {
     return false;
   }
 
+  // A restore can hold notes private where the rules would now open them. Those
+  // holds are the private note rules it added in a place agents can read.
+  async function announceRestore(before: ReadonlyArray<FolderSetting>, scope: string) {
+    refreshFolderSettings();
+    const after = await transport.folders.settings.list();
+    const resolved = rulesFrom(after);
+    const had = new Set(before.map((r) => r.folder_path));
+    const held = after.filter(
+      (r) =>
+        r.kind === "file" &&
+        r.access === "private" &&
+        !had.has(r.folder_path) &&
+        isUnderPath(r.folder_path, scope) &&
+        mayRead(resolveAccess(parentFolder(r.folder_path), resolved)),
+    );
+    const [only] = held;
+    if (!only) return;
+    moveToasts.push({
+      message:
+        held.length === 1
+          ? moveNotice(
+              "stayed-private",
+              displayNameFromPath(only.folder_path) ?? only.folder_path,
+              displayNameFromPath(parentFolder(only.folder_path)),
+            )
+          : `${held.length} notes in "${displayNameFromPath(scope) ?? scope}" stayed private, though agents can read where they are.`,
+      durationMs: 8000,
+    });
+  }
+
   async function restoreTrashNote(noteId: string) {
     setMutationError(null);
     try {
@@ -891,11 +958,14 @@ export function Sidebar(props: Props) {
       // still live) restores into that folder unchanged.
       const note = store.allNotes().find((n) => n.note_id === noteId);
       const unfile = note?.path != null && ancestorFolderTrashed(note.path);
+      const rulesBefore = await transport.folders.settings.list();
       await transport.notes.restore(noteId);
-      if (unfile && note?.path) {
-        await transport.notes.updateMetadata(noteId, { path: leafName(note.path) });
+      const finalPath = unfile && note?.path ? leafName(note.path) : (note?.path ?? null);
+      if (unfile && finalPath) {
+        await transport.notes.updateMetadata(noteId, { path: finalPath });
       }
       refetchNotes();
+      if (finalPath) await announceRestore(rulesBefore, finalPath);
     } catch (err) {
       setMutationError(messageFor(err, "Restore failed."));
     }
@@ -914,9 +984,11 @@ export function Sidebar(props: Props) {
   async function restoreTrashFolder(folderPath: string) {
     setMutationError(null);
     try {
+      const rulesBefore = await transport.folders.settings.list();
       await transport.folders.dirs.restore(folderPath);
       refetchNotes();
       void refetchFolders();
+      await announceRestore(rulesBefore, folderPath);
     } catch (err) {
       setMutationError(messageFor(err, "Restore failed."));
     }
@@ -958,15 +1030,11 @@ export function Sidebar(props: Props) {
       // then the destructive action — matches the right-click-create spec.
       const items: ContextMenuItem[] = [
         ...createMenuItems(folderPath),
-        ...(folderPath === UNFILED
-          ? [
-              {
-                label: "Rename",
-                icon: "i-iconoir-edit-pencil",
-                onSelect: () => setEditing(target),
-              },
-            ]
-          : []),
+        {
+          label: "Rename",
+          icon: "i-iconoir-edit-pencil",
+          onSelect: () => setEditing(target),
+        },
         {
           label: "Move to…",
           icon: "i-iconoir-drag-hand-gesture",
@@ -1557,7 +1625,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
             fallback={
               <RenameInput
                 depth={props.depth}
-                initial=""
+                initial={f().path === UNFILED ? "" : f().name}
                 onCommit={(v) => props.onCommitRename({ kind: "folder", folderPath: f().path }, v)}
                 onCancel={props.onCancelRename}
               />
