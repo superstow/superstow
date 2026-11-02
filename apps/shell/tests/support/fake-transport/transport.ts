@@ -530,6 +530,17 @@ export function createFakeTransport(): Transport {
           requireUnlocked();
           return moveFolder(from, to);
         },
+        async fileUnfiled(folderPath) {
+          requireUnlocked();
+          for (const note of store.notes.values()) {
+            if (note.deleted_at === null && !note.path) {
+              note.path = `${folderPath}/Note ${note.note_id.slice(-4)}`;
+            }
+          }
+          const folder = { folder_path: folderPath, deleted_at: null };
+          store.folders.set(folderPath, folder);
+          return folder;
+        },
         async purge(folderPath) {
           requireUnlocked();
           // Only a trashed marker can be purged, and only the marker goes.

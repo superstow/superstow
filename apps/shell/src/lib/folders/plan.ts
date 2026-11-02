@@ -11,9 +11,10 @@
  */
 
 import type { Access, Folder, FolderSetting, RuleKind } from "@/lib/api/types";
-import { isUnderPath, rewriteDescendantPath } from "@/lib/notes/paths";
+import { noteDisplayName } from "@/lib/notes/display-name";
+import { isUnderPath, parentFolder, rewriteDescendantPath } from "@/lib/notes/paths";
 import { validatePath } from "@/lib/notes/validate";
-import { resolveAccess, rulesFrom } from "./sharing";
+import { mayRead, resolveAccess, rulesFrom } from "./sharing";
 
 /** What the planner needs to know about a note. */
 export type PlanNote = {
@@ -113,19 +114,74 @@ export function planFolderMove(
   );
   const nextFolders = declareFolder([...kept, ...moved], to);
 
-  return { notePaths, folders: nextFolders, rules: moveRules(rules, from, to) };
+  return {
+    notePaths,
+    folders: nextFolders,
+    rules: holdNotesPrivate(
+      rules,
+      planMoveRules(rules, from, to, "folder").rules,
+      notes,
+      (n) => notePaths.get(n.note_id) ?? n.path,
+    ),
+  };
+}
+
+/**
+ * File every live note with no folder into a folder, which is made if need be.
+ * Each keeps the name it shows under now. Those notes are private, because no
+ * rule can cover a note without a path, so filing them into a folder agents
+ * can read holds each one private with a rule of its own.
+ */
+export function planFileUnfiled(
+  notes: ReadonlyArray<PlanNote>,
+  folders: ReadonlyArray<Folder>,
+  rules: ReadonlyArray<FolderSetting>,
+  folder: string,
+): {
+  readonly notePaths: ReadonlyMap<string, string>;
+  readonly folders: ReadonlyArray<Folder>;
+  readonly rules: ReadonlyArray<FolderSetting>;
+} {
+  requireFolderPath(folder, "folder");
+  const notePaths = new Map<string, string>();
+  for (const n of notes) {
+    if (live(n) && !n.path) notePaths.set(n.note_id, `${folder}/${noteDisplayName(n)}`);
+  }
+  const opens = mayRead(resolveAccess(folder, rulesFrom(rules)));
+  return {
+    notePaths,
+    folders: declareFolder(folders, folder),
+    rules: opens
+      ? [...notePaths.values()].reduce<ReadonlyArray<FolderSetting>>(
+          (held, path) => holdLevel(held, path, "file", "private"),
+          rules,
+        )
+      : rules,
+  };
 }
 
 /**
  * Trash a folder: its marker (created if the folder was only implied by note
  * paths), every live marker beneath it, and every live note at or under it.
+ *
+ * Every rule at or under it leaves the rules, so nothing made at those paths
+ * later can pick up a level meant for what was here. Folder rules go on the
+ * trashed marker and notes' own rules go on the notes, so a restore can put
+ * them back and a permanent delete takes them with it.
  */
 export function planFolderTrash(
   notes: ReadonlyArray<PlanNote>,
   folders: ReadonlyArray<Folder>,
+  rules: ReadonlyArray<FolderSetting>,
   path: string,
   now: string,
-): { readonly trashNotes: ReadonlyArray<string>; readonly folders: ReadonlyArray<Folder> } {
+): {
+  readonly trashNotes: ReadonlyArray<string>;
+  readonly folders: ReadonlyArray<Folder>;
+  readonly rules: ReadonlyArray<FolderSetting>;
+  /** The level to keep on each trashed note that has its own. */
+  readonly noteLevels: ReadonlyMap<string, Access>;
+} {
   requireFolderPath(path, "folder");
   const trashNotes = notes
     .filter((n) => live(n) && isUnderPath(n.path, path))
@@ -133,23 +189,61 @@ export function planFolderTrash(
   const next = folders.map((f) =>
     live(f) && isUnderPath(f.folder_path, path) ? { ...f, deleted_at: now } : f,
   );
+  const parked = rules.filter((r) => isUnderPath(r.folder_path, path));
+  const folderRules = parked.filter((r) => r.kind === "folder");
+  // A subfolder's marker keeps its own rule, so restoring it alone brings the
+  // rule back. Anything without a marker of its own stays with the top one.
+  const marked = new Set(
+    folders.filter((f) => live(f) && isUnderPath(f.folder_path, path)).map((f) => f.folder_path),
+  );
+  const rulesFor = (folderPath: string) =>
+    folderRules.filter((r) =>
+      folderPath === path
+        ? r.folder_path === path || !marked.has(r.folder_path)
+        : r.folder_path === folderPath,
+    );
+  const noteLevels = new Map<string, Access>();
+  for (const n of notes) {
+    const own = parked.find((r) => r.kind === "file" && r.folder_path === n.path);
+    if (own && live(n)) noteLevels.set(n.note_id, own.access);
+  }
+  const withRules = (f: Folder): Folder => {
+    if (f.folder_path !== path && (f.deleted_at !== now || !isUnderPath(f.folder_path, path))) {
+      return f;
+    }
+    const fresh = rulesFor(f.folder_path);
+    const kept = [
+      ...(f.trashed_rules ?? []).filter((old) =>
+        fresh.every((r) => r.folder_path !== old.folder_path),
+      ),
+      ...fresh,
+    ];
+    return kept.length > 0 ? { ...f, trashed_rules: kept } : f;
+  };
   const hasOwn = next.some((f) => f.folder_path === path);
   return {
     trashNotes,
-    folders: hasOwn ? next : [...next, { folder_path: path, deleted_at: now }],
+    folders: (hasOwn ? next : [...next, { folder_path: path, deleted_at: now }]).map(withRules),
+    rules: parked.length > 0 ? rules.filter((r) => !parked.includes(r)) : rules,
+    noteLevels,
   };
 }
 
 /**
- * Restore a trashed folder: its marker, the trashed markers beneath it, and
- * every trashed note at or under it. A folder that is not in the trash is not
- * found.
+ * Restore a trashed folder: its marker, the trashed markers beneath it, every
+ * trashed note at or under it, and the folder levels kept on those markers. A
+ * folder that is not in the trash is not found.
  */
 export function planFolderRestore(
   notes: ReadonlyArray<PlanNote>,
   folders: ReadonlyArray<Folder>,
+  rules: ReadonlyArray<FolderSetting>,
   path: string,
-): { readonly restoreNotes: ReadonlyArray<string>; readonly folders: ReadonlyArray<Folder> } {
+): {
+  readonly restoreNotes: ReadonlyArray<string>;
+  readonly folders: ReadonlyArray<Folder>;
+  readonly rules: ReadonlyArray<FolderSetting>;
+} {
   requireFolderPath(path, "folder");
   if (!folders.some((f) => f.folder_path === path && f.deleted_at !== null)) {
     throw new PlanError("not_found", "folder not found");
@@ -157,12 +251,58 @@ export function planFolderRestore(
   const restoreNotes = notes
     .filter((n) => n.deleted_at !== null && isUnderPath(n.path, path))
     .map((n) => n.note_id);
+  const restoring = folders.filter(
+    (f) => f.deleted_at !== null && isUnderPath(f.folder_path, path),
+  );
+  // Notes made here since the trash were never under these rules: bringing
+  // the rules back must not open a private one.
   return {
     restoreNotes,
     folders: folders.map((f) =>
-      f.deleted_at !== null && isUnderPath(f.folder_path, path) ? { ...f, deleted_at: null } : f,
+      restoring.includes(f) ? { folder_path: f.folder_path, deleted_at: null } : f,
+    ),
+    rules: holdNotesPrivate(
+      rules,
+      restoreRules(
+        rules,
+        restoring.flatMap((f) => f.trashed_rules ?? []),
+      ),
+      notes,
     ),
   };
+}
+
+/**
+ * The rules for bringing notes back from the trash, together: rules can only be
+ * judged once all of them are in place. A note gets its own rule back only if
+ * no other note is at its path, since a rule keyed on a path cannot tell two
+ * notes apart. A note that was private when trashed stays private.
+ */
+export function planNotesRestore(
+  rules: ReadonlyArray<FolderSetting>,
+  notes: ReadonlyArray<PlanNote>,
+  restoring: ReadonlyArray<{
+    readonly note_id: string;
+    readonly path: string | null;
+    /** Its level when it went into the trash. */
+    readonly before: Access;
+    /** The note's own level, kept on it while trashed. */
+    readonly own?: Access;
+  }>,
+): ReadonlyArray<FolderSetting> {
+  const coming = new Set(restoring.map((n) => n.note_id));
+  const atPath = (id: string, path: string) =>
+    notes.some((n) => n.note_id !== id && n.path === path && (live(n) || coming.has(n.note_id)));
+  let next = rules;
+  for (const { note_id, path, own } of restoring) {
+    if (own && path !== null && !atPath(note_id, path)) {
+      next = restoreRules(next, [{ folder_path: path, kind: "file", access: own }]);
+    }
+  }
+  for (const { path, before } of restoring) {
+    if (path !== null) next = holdPrivate(next, path, "file", before);
+  }
+  return holdNotesPrivate(rules, next, notes);
 }
 
 /** Remove a trashed folder for good, with the trashed markers beneath it.
@@ -210,6 +350,142 @@ export function moveRules(
     .map((r) => ({ ...r, folder_path: rewriteDescendantPath(r.folder_path, from, to) ?? to }))
     .filter((r) => !taken.has(r.folder_path));
   return [...staying, ...moving];
+}
+
+/**
+ * Give a key a level of its own, replacing any rule of the same kind there. A
+ * rule of the other kind on the key is a conflict: replacing it would change
+ * what a different folder or note may do.
+ */
+function holdLevel(
+  rules: ReadonlyArray<FolderSetting>,
+  key: string,
+  kind: RuleKind,
+  access: Access,
+): ReadonlyArray<FolderSetting> {
+  const existing = rules.find((r) => r.folder_path === key);
+  if (existing && existing.kind !== kind) {
+    throw new PlanError(
+      "conflict",
+      `"${key}" already has a ${existing.kind === "file" ? "note" : "folder"} level. Rename one of them first.`,
+    );
+  }
+  return [...rules.filter((r) => r !== existing), { folder_path: key, kind, access }];
+}
+
+/**
+ * The one rule behind every move and restore: what was private before does not
+ * become readable because of where it ended up.
+ */
+function holdPrivate(
+  rules: ReadonlyArray<FolderSetting>,
+  key: string,
+  kind: RuleKind,
+  before: Access,
+): ReadonlyArray<FolderSetting> {
+  return before === "private" && mayRead(resolveAccess(key, rulesFrom(rules)))
+    ? holdLevel(rules, key, kind, "private")
+    : rules;
+}
+
+/**
+ * The same, checked note by note against the rules as they were. A folder's
+ * level says nothing certain about every note in it, so this is what a change
+ * to the rules finishes with. `newPath` gives where a note will be.
+ */
+export function holdNotesPrivate(
+  before: ReadonlyArray<FolderSetting>,
+  next: ReadonlyArray<FolderSetting>,
+  notes: ReadonlyArray<PlanNote>,
+  newPath: (note: PlanNote) => string | null = (n) => n.path,
+): ReadonlyArray<FolderSetting> {
+  const resolved = rulesFrom(before);
+  let held = next;
+  for (const n of notes) {
+    const to = newPath(n);
+    if (!live(n) || to === null) continue;
+    held = holdPrivate(held, to, "file", resolveAccess(n.path, resolved));
+  }
+  return held;
+}
+
+/**
+ * Put back rules that were kept while their item was in the trash. Where the
+ * path has a rule again, **that rule wins**: it was set about what is there
+ * now.
+ */
+export function restoreRules(
+  rules: ReadonlyArray<FolderSetting>,
+  kept: ReadonlyArray<FolderSetting>,
+): ReadonlyArray<FolderSetting> {
+  const taken = new Set(rules.map((r) => r.folder_path));
+  const back = kept.filter((r) => !taken.has(r.folder_path));
+  return back.length > 0 ? [...rules, ...back] : rules;
+}
+
+/** What a move did to an item's level, for telling the person. Null when it
+ *  did nothing they need to hear about. */
+export type MoveEffect = "stayed-private" | "now-private" | "inside-now-private" | "now-trusted";
+
+/**
+ * The rules after moving a folder or note, which respect Private so that a
+ * move cannot leak:
+ *
+ * - A private item moved into something agents can read stays private, with a
+ *   rule of its own.
+ * - Anything moved into a private folder becomes private, along with what is
+ *   inside it: rules on shared or trusted items in there are dropped.
+ * - Otherwise an item's own rule follows it, and without one it takes its new
+ *   parent's level.
+ *
+ * Beyond keeping private, only a change of parent counts: a rename leaves
+ * levels as they were, and so does a move to the top level, which has no level
+ * of its own to respect.
+ */
+export function planMoveRules(
+  rules: ReadonlyArray<FolderSetting>,
+  from: string | null,
+  to: string | null,
+  kind: RuleKind,
+): { readonly rules: ReadonlyArray<FolderSetting>; readonly effect: MoveEffect | null } {
+  const moved =
+    kind === "folder" && from !== null
+      ? moveRules(rules, from, to ?? from)
+      : followNoteRename(rules, from, to);
+  if (to === null) return { rules: moved, effect: null };
+
+  // Any path change, a rename or a move to the top level included: the new key
+  // can have an open rule of its own.
+  // Only its own kind: a note's rule on a folder's name says nothing of the folder.
+  const before = resolveAccess(
+    from,
+    rulesFrom(rules.filter((r) => r.folder_path !== from || r.kind === kind)),
+  );
+  const held = holdPrivate(moved, to, kind, before);
+  if (held !== moved) return { rules: held, effect: "stayed-private" };
+
+  const fromParent = parentFolder(from);
+  const toParent = parentFolder(to);
+  if (fromParent === toParent) return { rules: moved, effect: null };
+  const parent = toParent === null ? null : resolveAccess(toParent, rulesFrom(moved));
+
+  // Private by its own rule, which came with it: worth saying all the same.
+  if (before === "private" && parent !== null && mayRead(parent)) {
+    return { rules: moved, effect: "stayed-private" };
+  }
+
+  // Into something private: nothing in there stays open.
+  if (parent === "private") {
+    const open = moved.filter((r) => isUnderPath(r.folder_path, to) && r.access !== "private");
+    const next = open.length > 0 ? moved.filter((r) => !open.includes(r)) : moved;
+    if (mayRead(before)) return { rules: next, effect: "now-private" };
+    return { rules: next, effect: open.length > 0 ? "inside-now-private" : null };
+  }
+
+  const after = resolveAccess(to, rulesFrom(moved));
+  if (after === "private" && mayRead(before)) return { rules: moved, effect: "now-private" };
+  if (after === "trusted" && before !== "trusted") return { rules: moved, effect: "now-trusted" };
+  return { rules: moved, effect: null };
 }
 
 /**

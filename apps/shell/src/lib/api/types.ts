@@ -527,6 +527,8 @@ export type ConflictDetails = {
 export type Folder = {
   readonly folder_path: string;
   readonly deleted_at: string | null;
+  /** While trashed: the folder levels at or under it, put back on restore. */
+  readonly trashed_rules?: ReadonlyArray<FolderSetting>;
 };
 
 /* ─────────────────────── Folder settings ─────────────────────── */

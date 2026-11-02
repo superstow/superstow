@@ -8,7 +8,7 @@
  * way back in (a bug, or a record from a newer client), rather than half-read.
  */
 
-import type { Frontmatter, NoteStructure } from "@/lib/api/types";
+import type { Access, Frontmatter, NoteStructure } from "@/lib/api/types";
 import { frontmatterError } from "./frontmatter-yaml";
 import { validatePath } from "./validate";
 
@@ -16,6 +16,9 @@ export type NoteMeta = {
   readonly path: string | null;
   readonly frontmatter: Frontmatter;
   readonly structure: NoteStructure | null;
+  /** While trashed: the note's own level, put back on restore. Its rule leaves
+   *  the rules meanwhile, so nothing new at this path can pick it up. */
+  readonly trashed_access?: Access;
 };
 
 /** The record format. A new field that older clients may ignore keeps this
@@ -47,6 +50,7 @@ export function encodeMeta(meta: NoteMeta): Uint8Array {
       path: meta.path,
       frontmatter: meta.frontmatter,
       structure: meta.structure,
+      ...(meta.trashed_access ? { trashed_access: meta.trashed_access } : {}),
     }),
   );
 }
@@ -64,13 +68,22 @@ export function decodeMeta(bytes: Uint8Array): NoteMeta {
   if (!isRecord(raw) || raw.v !== META_VERSION) {
     throw new MetaError("note metadata is in a format this app does not read");
   }
-  const { path, frontmatter, structure } = raw;
+  const { path, frontmatter, structure, trashed_access } = raw;
   if (path !== null && typeof path !== "string") throw new MetaError("bad path");
   if (!isRecord(frontmatter)) throw new MetaError("bad frontmatter");
   if (structure !== null && !isRecord(structure)) throw new MetaError("bad structure");
+  if (
+    trashed_access !== undefined &&
+    trashed_access !== "private" &&
+    trashed_access !== "shared" &&
+    trashed_access !== "trusted"
+  ) {
+    throw new MetaError("bad trashed level");
+  }
   return {
     path,
     frontmatter: frontmatter as Frontmatter,
     structure: structure as NoteStructure | null,
+    ...(trashed_access ? { trashed_access } : {}),
   };
 }

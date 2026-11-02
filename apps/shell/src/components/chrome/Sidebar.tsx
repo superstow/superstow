@@ -18,12 +18,19 @@ import { AccessIcon, AccessLabel, iconKind } from "@/components/primitives/Acces
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
 import { FolderGroup } from "@/components/primitives/FolderGroup";
 import { NoteRow } from "@/components/primitives/NoteRow";
+import { createToastStack, ToastStack } from "@/components/primitives/Toast";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
 import type { Access, NoteMetadata, RuleKind } from "@/lib/api/types";
 import { mayMarkTrusted } from "@/lib/billing/plans";
 import { useBillingSummary } from "@/lib/billing/use-billing-summary";
 import { useStorageReadout } from "@/lib/billing/use-storage-readout";
-import { type AccessMarkSpec, accessMarkFor, levelInfo } from "@/lib/folders/access-levels";
+import {
+  type AccessMarkSpec,
+  accessMarkFor,
+  levelInfo,
+  moveNotice,
+} from "@/lib/folders/access-levels";
+import { type MoveEffect, planMoveRules } from "@/lib/folders/plan";
 import {
   createFolderSettingsStore,
   enableFolderSettingsOnClient,
@@ -34,6 +41,7 @@ import {
   mayRead,
   needsShareConfirmation,
   parentLevelOf,
+  resolveAccess,
   rulesFrom,
 } from "@/lib/folders/sharing";
 import { useShortcutScope } from "@/lib/keyboard/registry";
@@ -130,6 +138,7 @@ export function Sidebar(props: Props) {
   const storage = useStorageReadout(billing);
 
   const ui = useWorkspaceUi();
+  const moveToasts = createToastStack();
 
   const activeNoteId = createMemo(() => {
     const m = location.pathname.match(/^\/notes\/([^/]+)/);
@@ -171,7 +180,8 @@ export function Sidebar(props: Props) {
    * shows lives in `accessMarkFor`.
    */
   const rowMark = (key: string | null, kind: RuleKind): AccessMarkSpec | null => {
-    if (key === null) return null;
+    // Unfiled is not a place a rule can cover, so it never carries a mark.
+    if (key === null || key === UNFILED) return null;
     const rules = accessRules();
     return accessMarkFor(
       accessStateOf(key, rules, kind),
@@ -522,10 +532,31 @@ export function Sidebar(props: Props) {
 
   /* ─── Mutations ─── */
 
+  // Unfiled is not a folder, so naming it makes one: its notes are filed there.
+  async function nameUnfiled(name: string) {
+    if (name === UNFILED) return;
+    const issue = validatePath(name)[0];
+    if (issue) {
+      setMutationError(issue.reason);
+      return;
+    }
+    const held = mayRead(resolveAccess(name, accessRules()));
+    await transport.folders.dirs.fileUnfiled(name);
+    openFolder(name);
+    refetchNotes();
+    void refetchFolders();
+    refreshFolderSettings();
+    if (held) {
+      moveToasts.push({
+        message: `These notes stayed private. They're now in "${name}", which agents can read.`,
+        durationMs: 8000,
+      });
+    }
+  }
+
   // Rename edits the name only; the note stays in its folder (Move moves it).
   // An emptied name reverts rather than unfiling the note.
   async function commitRename(target: MenuTarget, raw: string) {
-    if (target.kind === "folder") return;
     const leaf = raw.trim();
     setEditing(null);
     setMutationError(null);
@@ -533,6 +564,10 @@ export function Sidebar(props: Props) {
       if (leaf.length === 0) return;
       if (leaf.includes("/")) {
         setMutationError(NAME_HAS_SEPARATOR);
+        return;
+      }
+      if (target.kind === "folder") {
+        await nameUnfiled(leaf);
         return;
       }
       const path = withLeaf(target.currentPath, leaf);
@@ -559,6 +594,8 @@ export function Sidebar(props: Props) {
     if (!note) return;
     const next = moveNotePath(note.path, targetFolder);
     if (next === note.path) return; // already there
+    const effect = moveEffect(note.path, next, "file");
+    if (effect === undefined) return;
     const errors = validatePath(next);
     if (errors.length > 0) {
       setMutationError(errors[0]?.reason ?? null);
@@ -570,11 +607,44 @@ export function Sidebar(props: Props) {
       await transport.notes.updateMetadata(noteId, { path: next });
       // No refetchNotes on success — the overlay is authoritative and the
       // realtime reconcile handles other tabs. Keeps the move flash-free.
+      if (next === null) refreshFolderSettings();
+      else announceMove(effect, next, targetFolder);
     } catch (err) {
       clearNoteOverlay(noteId);
       refetchNotes();
       setMutationError(messageFor(err, "Move failed."));
     }
+  }
+
+  // What a move would do to the item's level, or undefined when it cannot be
+  // done (a folder and a note cannot hold a level on the same path).
+  function moveEffect(
+    from: string | null,
+    to: string | null,
+    kind: RuleKind,
+  ): MoveEffect | null | undefined {
+    try {
+      return planMoveRules(folderSettings.latest ?? [], from, to, kind).effect;
+    } catch (err) {
+      setMutationError(messageFor(err, "Move failed."));
+      return undefined;
+    }
+  }
+
+  // A move can change what agents may do with the item, so refresh the marks
+  // and say so. Trusted is not news when paid time has lapsed: changes still
+  // wait for review.
+  function announceMove(effect: MoveEffect | null, path: string, dest: string | null) {
+    refreshFolderSettings();
+    if (effect === null || (effect === "now-trusted" && !mayMarkTrusted(billing()))) return;
+    moveToasts.push({
+      message: moveNotice(
+        effect,
+        displayNameFromPath(path) ?? path,
+        dest === null ? null : (displayNameFromPath(dest) ?? dest),
+      ),
+      durationMs: 8000,
+    });
   }
 
   // Move a folder and all its descendant notes onto a target folder (null =
@@ -595,6 +665,8 @@ export function Sidebar(props: Props) {
       setMutationError(errors[0]?.reason ?? null);
       return;
     }
+    const effect = moveEffect(srcPath, newFolderPath, "folder");
+    if (effect === undefined) return;
     // Capture descendant moves BEFORE applying the overlay (liveNotes merges
     // the overlay, so reading after would see the new paths).
     const moves = liveNotes()
@@ -618,6 +690,7 @@ export function Sidebar(props: Props) {
       // declaredFolders.latest).
       await transport.folders.dirs.move(srcPath, newFolderPath);
       void refetchFolders();
+      announceMove(effect, newFolderPath, targetFolder);
     } catch (err) {
       for (const m of moves) clearNoteOverlay(m.noteId);
       moveOpenFolders(newFolderPath, srcPath);
@@ -885,6 +958,15 @@ export function Sidebar(props: Props) {
       // then the destructive action — matches the right-click-create spec.
       const items: ContextMenuItem[] = [
         ...createMenuItems(folderPath),
+        ...(folderPath === UNFILED
+          ? [
+              {
+                label: "Rename",
+                icon: "i-iconoir-edit-pencil",
+                onSelect: () => setEditing(target),
+              },
+            ]
+          : []),
         {
           label: "Move to…",
           icon: "i-iconoir-drag-hand-gesture",
@@ -914,7 +996,11 @@ export function Sidebar(props: Props) {
           onSelect: () => void copyText(folderPath, "path"),
         },
       ];
-      items.push(accessMenuItem(folderPath, "folder", noteCount, anchor));
+      // Unfiled collects notes with no folder; it is not a path a rule can
+      // cover, so a level set on it would do nothing.
+      if (folderPath !== UNFILED) {
+        items.push(accessMenuItem(folderPath, "folder", noteCount, anchor));
+      }
       items.push({
         label: "Move to trash",
         icon: "i-iconoir-trash",
@@ -1122,6 +1208,7 @@ export function Sidebar(props: Props) {
 
   return (
     <aside class="w-full h-full flex flex-col" aria-label="Note explorer" data-testid="sidebar">
+      <ToastStack toasts={moveToasts.toasts()} onDismiss={moveToasts.dismiss} />
       {/* ── Vault label, with the create menu (new note, new folder) ── */}
       <div class="flex items-center justify-between pl-4 pr-2 pt-2.5 pb-1.5">
         <span class="eyebrow-label">Vault</span>
@@ -1462,33 +1549,47 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
       {(f) => {
         const isDropActive = () => props.dropTarget?.folder === f().path;
         const showNewFolderRow = () => props.newFolder?.parentPath === f().path;
+        const renaming = () =>
+          props.editing?.kind === "folder" && props.editing.folderPath === f().path;
         return (
-          <FolderGroup
-            name={f().name}
-            depth={props.depth}
-            open={props.openFolders.has(f().path)}
-            onToggle={() => props.onToggleFolder(f().path)}
-            onAdd={(e) => props.onCreate(e, f().path)}
-            onContextMenu={(e) => props.onOpenMenu(e, { kind: "folder", folderPath: f().path })}
-            draggable
-            onDragStart={(e) => props.onFolderDragStart(e, f().path)}
-            onDragOver={(e) => props.onFolderDragOver(e, f().path)}
-            onDragLeave={() => props.onFolderDragLeave(f().path)}
-            onDrop={(e) => props.onFolderDrop(e, f().path)}
-            dropActive={isDropActive()}
-            mark={props.rowMark(f().path, "folder")}
-          >
-            <Show when={showNewFolderRow()}>
-              <NewFolderRow
-                depth={props.depth + 1}
-                onCommit={props.onCommitNewFolder}
-                onCancel={props.onCancelNewFolder}
+          <Show
+            when={!renaming()}
+            fallback={
+              <RenameInput
+                depth={props.depth}
+                initial=""
+                onCommit={(v) => props.onCommitRename({ kind: "folder", folderPath: f().path }, v)}
+                onCancel={props.onCancelRename}
               />
-            </Show>
-            <Key each={f().children} by={treeNodeKey}>
-              {(child) => <ProjectTreeNode {...props} node={child()} depth={props.depth + 1} />}
-            </Key>
-          </FolderGroup>
+            }
+          >
+            <FolderGroup
+              name={f().name}
+              depth={props.depth}
+              open={props.openFolders.has(f().path)}
+              onToggle={() => props.onToggleFolder(f().path)}
+              onAdd={(e) => props.onCreate(e, f().path)}
+              onContextMenu={(e) => props.onOpenMenu(e, { kind: "folder", folderPath: f().path })}
+              draggable
+              onDragStart={(e) => props.onFolderDragStart(e, f().path)}
+              onDragOver={(e) => props.onFolderDragOver(e, f().path)}
+              onDragLeave={() => props.onFolderDragLeave(f().path)}
+              onDrop={(e) => props.onFolderDrop(e, f().path)}
+              dropActive={isDropActive()}
+              mark={props.rowMark(f().path, "folder")}
+            >
+              <Show when={showNewFolderRow()}>
+                <NewFolderRow
+                  depth={props.depth + 1}
+                  onCommit={props.onCommitNewFolder}
+                  onCancel={props.onCancelNewFolder}
+                />
+              </Show>
+              <Key each={f().children} by={treeNodeKey}>
+                {(child) => <ProjectTreeNode {...props} node={child()} depth={props.depth + 1} />}
+              </Key>
+            </FolderGroup>
+          </Show>
         );
       }}
     </Show>

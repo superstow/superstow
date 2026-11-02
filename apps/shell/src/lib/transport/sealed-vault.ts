@@ -889,9 +889,15 @@ export function createSealedVault({
       return !answer.ok && answer.refusal.code === "would_share";
     };
     // Where each note will be once this lands. Not one whose place this page
-    // cannot read: it stays where it is (rule Q).
+    // cannot read: it stays where it is (rule Q). Not one in the trash either: it
+    // keeps the level and key it went in with, since its rules have left and say
+    // nothing about it. A restore starts from them.
     const projected = [...known.values()]
-      .filter(({ record, undecodable }) => !undecodable && !edits.get(record.note_id)?.purge)
+      .filter(({ record, undecodable }) => {
+        const edit = edits.get(record.note_id);
+        if (undecodable || edit?.purge) return false;
+        return edit?.trashed === undefined ? record.deleted_at === null : !edit.trashed;
+      })
       .map(({ record, meta }) => ({
         note_id: record.note_id,
         path: edits.get(record.note_id)?.meta?.path ?? meta.path,
@@ -1001,7 +1007,16 @@ export function createSealedVault({
     const held = new Set<string>();
     for (const { record, undecodable } of planned.values()) {
       const edit = edits.get(record.note_id);
-      if (!awaitsConfirm(record) || edit?.purge) continue;
+      if (edit?.purge || edit?.trashed === true) continue;
+      // One coming back from the trash is waiting again.
+      if (
+        !awaitsConfirm({
+          ...record,
+          deleted_at: edit?.trashed === false ? null : record.deleted_at,
+        })
+      ) {
+        continue;
+      }
       // Keeping it would settle it unread.
       if (undecodable) {
         if (edit?.keep) {
@@ -1015,7 +1030,7 @@ export function createSealedVault({
       const level = levels.get(record.note_id) ?? record.access;
       if (level !== "trusted" && !edit?.keep) {
         if (levels.has(record.note_id)) held.add(record.note_id);
-      } else if (!edit?.trashed) {
+      } else {
         levels.set(record.note_id, level);
       }
     }

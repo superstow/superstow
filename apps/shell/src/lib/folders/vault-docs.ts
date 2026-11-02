@@ -43,7 +43,11 @@ export function encodeFolders(folders: ReadonlyArray<Folder>): Uint8Array {
   return encoder.encode(
     JSON.stringify({
       v: DOC_VERSION,
-      folders: folders.map((f) => ({ folder_path: f.folder_path, deleted_at: f.deleted_at })),
+      folders: folders.map((f) => ({
+        folder_path: f.folder_path,
+        deleted_at: f.deleted_at,
+        ...(f.trashed_rules?.length ? { trashed_rules: f.trashed_rules } : {}),
+      })),
     }),
   );
 }
@@ -57,7 +61,15 @@ export function decodeFolders(bytes: Uint8Array): ReadonlyArray<Folder> {
     ) {
       throw new VaultDocError("a folder entry is malformed");
     }
-    return { folder_path: f.folder_path, deleted_at: f.deleted_at };
+    const trashed =
+      f.trashed_rules === undefined
+        ? {}
+        : {
+            trashed_rules: (Array.isArray(f.trashed_rules) ? f.trashed_rules : [null]).map(
+              readRule,
+            ),
+          };
+    return { folder_path: f.folder_path, deleted_at: f.deleted_at, ...trashed };
   });
 }
 
@@ -70,20 +82,22 @@ export function encodeRules(rules: ReadonlyArray<FolderSetting>): Uint8Array {
   );
 }
 
+function readRule(r: unknown): FolderSetting {
+  if (
+    !isRecord(r) ||
+    typeof r.folder_path !== "string" ||
+    typeof r.access !== "string" ||
+    !ACCESS.has(r.access) ||
+    typeof r.kind !== "string" ||
+    !KINDS.has(r.kind)
+  ) {
+    throw new VaultDocError("an access rule is malformed");
+  }
+  return { folder_path: r.folder_path, access: r.access as Access, kind: r.kind as RuleKind };
+}
+
 export function decodeRules(bytes: Uint8Array): ReadonlyArray<FolderSetting> {
-  return readDoc(bytes, "rules").map((r) => {
-    if (
-      !isRecord(r) ||
-      typeof r.folder_path !== "string" ||
-      typeof r.access !== "string" ||
-      !ACCESS.has(r.access) ||
-      typeof r.kind !== "string" ||
-      !KINDS.has(r.kind)
-    ) {
-      throw new VaultDocError("an access rule is malformed");
-    }
-    return { folder_path: r.folder_path, access: r.access as Access, kind: r.kind as RuleKind };
-  });
+  return readDoc(bytes, "rules").map(readRule);
 }
 
 /** One bridge this account approved: its id, the key this page approved, and the

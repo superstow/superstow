@@ -6,10 +6,12 @@ import {
   followNoteRename,
   moveRules,
   PlanError,
+  planFileUnfiled,
   planFolderMove,
   planFolderPurge,
   planFolderRestore,
   planFolderTrash,
+  planMoveRules,
   pruneExpiredFolders,
   setRule,
 } from "@/lib/folders/plan";
@@ -51,7 +53,12 @@ describe("planFolderMove", () => {
     const plan = planFolderMove(
       notes,
       folders,
-      [rule("work", "shared"), rule("work/plan", "private", "file"), rule("workshop", "trusted")],
+      [
+        rule("archive", "shared"),
+        rule("work", "shared"),
+        rule("work/plan", "private", "file"),
+        rule("workshop", "trusted"),
+      ],
       "work",
       "archive/work",
     );
@@ -71,7 +78,7 @@ describe("planFolderMove", () => {
         rule("workshop", "trusted"),
       ]),
     );
-    expect(plan.rules).toHaveLength(3);
+    expect(plan.rules).toHaveLength(4);
   });
 
   it("refuses an occupied destination, its own subtree, and a no-op", () => {
@@ -104,6 +111,7 @@ describe("planFolderTrash and planFolderRestore", () => {
     const plan = planFolderTrash(
       [note("a", "work/x"), note("b", "work/sub/y"), note("c", "other/z")],
       [folder("work/sub"), folder("other")],
+      [],
       "work",
       now,
     );
@@ -117,14 +125,64 @@ describe("planFolderTrash and planFolderRestore", () => {
     const plan = planFolderRestore(
       [note("a", "work/x", now), note("b", "elsewhere", now)],
       [folder("work", now), folder("work/sub", now)],
+      [],
       "work",
     );
     expect(plan.restoreNotes).toEqual(["a"]);
     expect(plan.folders).toEqual([folder("work"), folder("work/sub")]);
   });
 
+  it("clears the rules at or under a trashed folder and keeps them for a restore", () => {
+    const rules = [
+      rule("work", "shared"),
+      rule("work/sub", "trusted"),
+      rule("work/x", "private", "file"),
+      rule("workshop", "shared"),
+    ];
+    const trashed = planFolderTrash(
+      [note("a", "work/x"), note("b", "work/y")],
+      [],
+      rules,
+      "work",
+      now,
+    );
+    expect(trashed.rules).toEqual([rule("workshop", "shared")]);
+    expect(trashed.noteLevels).toEqual(new Map([["a", "private"]]));
+    expect(trashed.folders).toEqual([
+      {
+        folder_path: "work",
+        deleted_at: now,
+        trashed_rules: [rule("work", "shared"), rule("work/sub", "trusted")],
+      },
+    ]);
+
+    const restored = planFolderRestore(
+      [note("a", "work/x", now)],
+      trashed.folders,
+      trashed.rules,
+      "work",
+    );
+    expect(restored.rules).toEqual([
+      rule("workshop", "shared"),
+      rule("work", "shared"),
+      rule("work/sub", "trusted"),
+    ]);
+    // Nothing kept on the marker once it is back.
+    expect(restored.folders).toEqual([folder("work")]);
+  });
+
+  it("a rule set at the path since the trash wins over the kept one", () => {
+    const restored = planFolderRestore(
+      [],
+      [{ folder_path: "work", deleted_at: now, trashed_rules: [rule("work", "trusted")] }],
+      [rule("work", "private")],
+      "work",
+    );
+    expect(restored.rules).toEqual([rule("work", "private")]);
+  });
+
   it("does not find a folder that is not in the trash", () => {
-    expect(code(() => planFolderRestore([], [folder("work")], "work"))).toBe("not_found");
+    expect(code(() => planFolderRestore([], [folder("work")], [], "work"))).toBe("not_found");
     expect(code(() => planFolderPurge([folder("work")], "work"))).toBe("not_found");
   });
 
@@ -152,6 +210,124 @@ describe("declareFolder and pruneExpiredFolders", () => {
       folder("live"),
     ];
     expect(pruneExpiredFolders(folders, now).map((f) => f.folder_path)).toEqual(["recent", "live"]);
+  });
+});
+
+describe("planFileUnfiled", () => {
+  const unfiled = [note("note_aaaa1111", null), note("b", "x/y"), note("note_cccc", null, "t")];
+
+  it("files live notes with no folder under the name each shows, and makes the folder", () => {
+    const plan = planFileUnfiled(unfiled, [], [], "Inbox");
+    expect(Object.fromEntries(plan.notePaths)).toEqual({ note_aaaa1111: "Inbox/Note 1111" });
+    expect(plan.folders).toEqual([folder("Inbox")]);
+    expect(plan.rules).toEqual([]);
+  });
+
+  it("holds them private when the folder is one agents can read", () => {
+    const rules = [rule("Open", "shared")];
+    const plan = planFileUnfiled(unfiled, [folder("Open")], rules, "Open");
+    expect(plan.rules).toEqual([rule("Open", "shared"), rule("Open/Note 1111", "private", "file")]);
+  });
+
+  it("refuses a bad name", () => {
+    expect(code(() => planFileUnfiled([], [], [], "../escape"))).toBe("invalid");
+  });
+});
+
+describe("planMoveRules", () => {
+  const moving = (
+    rules: ReadonlyArray<ReturnType<typeof rule>>,
+    from: string,
+    to: string,
+    kind: "folder" | "file" = "folder",
+  ) => planMoveRules(rules, from, to, kind);
+
+  it("an item with its own level keeps it, moved anywhere readable", () => {
+    const rules = [rule("a", "trusted"), rule("open", "shared")];
+    expect(moving(rules, "a", "open/a")).toEqual({
+      rules: [rule("open", "shared"), rule("open/a", "trusted")],
+      effect: null,
+    });
+  });
+
+  it("an item with its own level keeps it, moved to the top level", () => {
+    const rules = [rule("box", "shared"), rule("box/a", "trusted")];
+    expect(moving(rules, "box/a", "a").effect).toBeNull();
+    expect(moving(rules, "box/a", "a").rules).toContainEqual(rule("a", "trusted"));
+  });
+
+  it("an item with its own level becomes private inside something private", () => {
+    const rules = [rule("a", "shared"), rule("a/in", "trusted"), rule("a/no", "private")];
+    const plan = moving(rules, "a", "diary/a");
+    expect(plan.effect).toBe("now-private");
+    // Nothing inside stays open either; a private exception is harmless.
+    expect(plan.rules).toEqual([rule("diary/a/no", "private")]);
+  });
+
+  it("an explicitly private parent counts the same as one nobody shared", () => {
+    const rules = [rule("box", "shared"), rule("box/closed", "private"), rule("a", "shared")];
+    const plan = moving(rules, "a", "box/closed/a");
+    expect(plan.effect).toBe("now-private");
+    expect(plan.rules).not.toContainEqual(rule("box/closed/a", "shared"));
+  });
+
+  it("a private item stays private moved into something agents can read", () => {
+    for (const level of ["shared", "trusted"] as const) {
+      const plan = moving([rule("open", level)], "diary", "open/diary");
+      expect(plan.effect).toBe("stayed-private");
+      expect(plan.rules).toEqual([rule("open", level), rule("open/diary", "private")]);
+    }
+  });
+
+  it("holds a note the same way, with a note rule", () => {
+    const plan = moving([rule("open", "shared")], "diary/n", "open/n", "file");
+    expect(plan.effect).toBe("stayed-private");
+    expect(plan.rules).toContainEqual(rule("open/n", "private", "file"));
+  });
+
+  it("a private item with its own rule stays private, and says so", () => {
+    const rules = [rule("open", "shared"), rule("n", "private", "file")];
+    const plan = moving(rules, "n", "open/n", "file");
+    expect(plan.effect).toBe("stayed-private");
+    expect(plan.rules).toEqual([rule("open", "shared"), rule("open/n", "private", "file")]);
+  });
+
+  it("a private folder moved in keeps what is shared inside it", () => {
+    const plan = moving([rule("open", "shared"), rule("d/in", "shared")], "d", "open/d");
+    expect(plan.rules).toEqual(
+      expect.arrayContaining([rule("open/d", "private"), rule("open/d/in", "shared")]),
+    );
+  });
+
+  it("an inheriting item takes its new parent's level", () => {
+    const rules = [rule("s", "shared"), rule("s2", "shared"), rule("t", "trusted")];
+    expect(moving(rules, "s/n", "s2/n", "file")).toEqual({ rules, effect: null });
+    expect(moving(rules, "t/n", "s/n", "file")).toEqual({ rules, effect: null });
+    expect(moving(rules, "s/n", "t/n", "file")).toEqual({ rules, effect: "now-trusted" });
+    expect(moving(rules, "s/n", "diary/n", "file")).toEqual({ rules, effect: "now-private" });
+    expect(moving(rules, "s/n", "n", "file")).toEqual({ rules, effect: "now-private" });
+  });
+
+  it("a private folder moved within private drops what was shared inside, and says so", () => {
+    const plan = moving([rule("d/in", "shared", "file")], "d", "archive/d");
+    expect(plan.effect).toBe("inside-now-private");
+    expect(plan.rules).toEqual([]);
+  });
+
+  it("nothing to say for a private item moved within private", () => {
+    expect(moving([], "d", "archive/d")).toEqual({ rules: [], effect: null });
+  });
+
+  it("a rename changes nothing, even in a private folder", () => {
+    const rules = [rule("d/n", "shared", "file")];
+    expect(moving(rules, "d/n", "d/m", "file")).toEqual({
+      rules: [rule("d/m", "shared", "file")],
+      effect: null,
+    });
+    expect(moving([rule("a", "shared")], "a", "b")).toEqual({
+      rules: [rule("b", "shared")],
+      effect: null,
+    });
   });
 });
 

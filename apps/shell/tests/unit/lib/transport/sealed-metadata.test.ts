@@ -113,6 +113,7 @@ describe("sealed metadata", () => {
     const b = await transport.notes.createNote({ body: "b", path: "work/sub/deep" });
     const c = await transport.notes.createNote({ body: "c", path: "workshop/tools" });
     await transport.folders.dirs.create("work/empty");
+    await transport.folders.settings.set("archive", "shared");
     await transport.folders.settings.set("work", "shared");
 
     const before = batches(server).length;
@@ -131,6 +132,7 @@ describe("sealed metadata", () => {
     expect(folders).toEqual(expect.arrayContaining(["archive/work", "archive/work/empty"]));
     expect(folders).not.toContain("work/empty");
     expect(await transport.folders.settings.list()).toEqual([
+      { folder_path: "archive", access: "shared", kind: "folder" },
       { folder_path: "archive/work", access: "shared", kind: "folder" },
     ]);
     for (const secret of ["archive", "workshop", "plan"]) {
@@ -267,12 +269,13 @@ describe("sealed metadata", () => {
     expect(server.notes.get(note.note_id)?.access).toBe("shared");
   });
 
-  it("still shares a note the person moves into a shared folder", async () => {
+  it("shares a note when the person clears the private level holding it back", async () => {
     await transport.folders.settings.set("work", "shared");
-    const note = await transport.notes.createNote({ body: "x", path: "home/a" });
+    const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work/a", "private", "file");
     expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 });
 
-    await transport.notes.updateMetadata(note.note_id, { path: "work/a" });
+    await transport.folders.settings.set("work/a", null, "file");
 
     expect(server.notes.get(note.note_id)).toMatchObject({ access: "shared", seal_key: 1 });
   });
@@ -381,7 +384,7 @@ describe("sealed metadata", () => {
     expect(server.notes.get(note.note_id)?.access).not.toBe("trusted");
   });
 
-  it("restores a note trashed before its folder was shared", async () => {
+  it("a note trashed before its folder was shared comes back private", async () => {
     const note = await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.notes.delete(note.note_id);
     await transport.folders.settings.set("work", "shared");
@@ -389,20 +392,20 @@ describe("sealed metadata", () => {
     await transport.notes.restore(note.note_id);
 
     expect(server.notes.get(note.note_id)).toMatchObject({
-      access: "shared",
-      seal_key: 1,
+      access: "private",
+      seal_key: 0,
       deleted_at: null,
     });
   });
 
-  it("restores a folder trashed before it was shared", async () => {
+  it("a folder trashed before it was shared brings its notes back private", async () => {
     const note = await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.dirs.delete("work");
     await transport.folders.settings.set("work", "shared");
 
     await transport.folders.dirs.restore("work");
 
-    expect(server.notes.get(note.note_id)).toMatchObject({ access: "shared", seal_key: 1 });
+    expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 });
   });
 
   it("trashes and restores a folder with its notes", async () => {

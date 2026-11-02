@@ -600,6 +600,61 @@ describe("Sidebar", () => {
     expect(screen.getByText("mock-layer")).toBeInTheDocument();
   });
 
+  it("says so when a move keeps a private folder private", async () => {
+    await transport.folders.settings.set("captures", "shared");
+    applyExpandedFolders(new Set(["decisions"]));
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.dragStart(rowButton("decisions"));
+    fireEvent.dragOver(rowButton("captures"));
+    fireEvent.drop(rowButton("captures"));
+
+    expect(await screen.findByTestId("toast")).toHaveTextContent(
+      /"decisions" stayed private\. It's now in "captures", which agents can read\./,
+    );
+  });
+
+  it("renaming Unfiled files its notes in a folder of that name", async () => {
+    const note = await transport.notes.createNote({ body: "x" });
+    renderAt("/welcome", () => <Sidebar />);
+    fireEvent.contextMenu(await waitFor(() => rowButton("Unfiled"), { timeout: 3000 }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+
+    const input = await screen.findByRole("textbox");
+    fireEvent.input(input, { target: { value: "Inbox" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(async () => {
+      const filed = (await transport.notes.list()).find((n) => n.note_id === note.note_id);
+      expect(filed?.path).toMatch(/^Inbox\//);
+    });
+    await waitFor(() => expect(screen.queryByText("Unfiled")).toBeNull());
+    expect(rowButton("Inbox")).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("only Unfiled can be renamed from a folder's menu", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    fireEvent.contextMenu(await waitFor(() => rowButton("captures"), { timeout: 3000 }));
+    await screen.findByRole("menu");
+    expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+  });
+
+  it("offers no agent access on Unfiled, which no rule can cover", async () => {
+    await transport.notes.createNote({ body: "x" });
+    renderAt("/welcome", () => <Sidebar />);
+    const row = await waitFor(() => rowButton("Unfiled"), { timeout: 3000 });
+    fireEvent.contextMenu(row);
+    await screen.findByRole("menu");
+    expect(screen.queryByRole("menuitem", { name: /Agent access/ })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    fireEvent.contextMenu(rowButton("captures"));
+    expect(await screen.findByRole("menuitem", { name: /Agent access/ })).toBeInTheDocument();
+  });
+
   it("puts a folder back, open as it was, when its move fails", async () => {
     applyExpandedFolders(new Set(["decisions"]));
     const move = vi

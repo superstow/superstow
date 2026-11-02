@@ -59,13 +59,16 @@ import {
 } from "@/lib/crypto";
 import {
   declareFolder,
-  followNoteRename,
+  holdNotesPrivate,
   PlanError,
   type PlanNote,
+  planFileUnfiled,
   planFolderMove,
   planFolderPurge,
   planFolderRestore,
   planFolderTrash,
+  planMoveRules,
+  planNotesRestore,
   setRule,
 } from "@/lib/folders/plan";
 import type { NoteMeta } from "@/lib/notes/sealed-meta";
@@ -82,6 +85,7 @@ import {
   createSealedVault,
   disconnectUnfinished,
   NO_RECORD_MESSAGE,
+  type NoteEdit,
   OLDER_KEY_MESSAGE,
   rotationFirst,
   UNOPENABLE_MESSAGE,
@@ -173,6 +177,37 @@ function planNotes(s: VaultState): ReadonlyArray<PlanNote> {
  * three sealed fields are accepted, each with the type it must have; anything
  * else is a caller bug, refused rather than sealed into the note.
  */
+/**
+ * Bring notes back from the trash. A note in the trash keeps the level it went
+ * in with, and a note under the content key was private then whatever level
+ * the server lists: its metadata would not open otherwise.
+ */
+function restoreNoteEdits(
+  s: VaultState,
+  noteIds: ReadonlyArray<string>,
+  rules: ReadonlyArray<FolderSetting>,
+): { readonly notes: ReadonlyArray<NoteEdit>; readonly rules: ReadonlyArray<FolderSetting> } {
+  const restoring = noteIds.flatMap((noteId) => {
+    const current = s.notes.get(noteId);
+    if (!current) return [];
+    return [
+      {
+        note_id: noteId,
+        path: current.meta.path,
+        before: (current.record.seal_key ?? 0) === 0 ? ("private" as const) : current.record.access,
+        own: current.meta.trashed_access,
+      },
+    ];
+  });
+  const notes = noteIds.map((noteId): NoteEdit => {
+    const current = s.notes.get(noteId);
+    if (!current?.meta.trashed_access) return { noteId, trashed: false };
+    const { trashed_access: _kept, ...meta } = current.meta;
+    return { noteId, trashed: false, meta };
+  });
+  return { notes, rules: planNotesRestore(rules, planNotes(s), restoring) };
+}
+
 function patchMeta(current: NoteMeta, patch: Record<string, unknown>): NoteMeta {
   let next = current;
   for (const [key, value] of Object.entries(patch)) {
@@ -424,7 +459,15 @@ export function createHttpTransport({
         throw new PlanError("not_found", "note not found");
       }
       const meta = patchMeta(current.meta, patch);
-      const rules = followNoteRename(s.rules, current.meta.path, meta.path);
+      const from = current.meta.path;
+      const rules =
+        from === meta.path
+          ? s.rules
+          : holdNotesPrivate(
+              s.rules,
+              planMoveRules(s.rules, from, meta.path, "file").rules,
+              planNotes(s).filter((n) => n.note_id !== noteId),
+            );
       return { notes: [{ noteId, meta }], ...(rules !== s.rules ? { rules } : {}) };
     });
     return written(noteId);
@@ -604,7 +647,8 @@ export function createHttpTransport({
         if (!s.notes.get(noteId)?.record.deleted_at) {
           throw new PlanError("not_found", "note not found");
         }
-        return { notes: [{ noteId, trashed: false }] };
+        const { notes, rules } = restoreNoteEdits(s, [noteId], s.rules);
+        return { notes, ...(rules !== s.rules ? { rules } : {}) };
       });
       return written(noteId);
     },
@@ -612,8 +656,23 @@ export function createHttpTransport({
     async delete(noteId: string): Promise<void> {
       await vault.mutate(
         (s) => {
-          if (!s.notes.has(noteId)) throw new PlanError("not_found", "note not found");
-          return { notes: [{ noteId, trashed: true }] };
+          const current = s.notes.get(noteId);
+          if (!current) throw new PlanError("not_found", "note not found");
+          // Its own rule leaves with it, so nothing made at this path later can
+          // pick up the level. Another live note at the same path keeps it.
+          const path = current.meta.path;
+          const own = s.rules.find((r) => r.kind === "file" && r.folder_path === path);
+          const shared = [...s.notes.values()].some(
+            (n) =>
+              n.record.note_id !== noteId && n.record.deleted_at === null && n.meta.path === path,
+          );
+          if (!own || shared || current.record.deleted_at !== null) {
+            return { notes: [{ noteId, trashed: true }] };
+          }
+          return {
+            notes: [{ noteId, trashed: true, meta: { ...current.meta, trashed_access: own.access } }],
+            rules: s.rules.filter((r) => r !== own),
+          };
         },
         { reduces: true },
       );
@@ -1196,10 +1255,17 @@ export function createHttpTransport({
       async delete(folderPath: string): Promise<void> {
         await vault.mutate(
           (s) => {
-            const plan = planFolderTrash(planNotes(s), s.folders, folderPath, nowIso());
+            const plan = planFolderTrash(planNotes(s), s.folders, s.rules, folderPath, nowIso());
             return {
-              notes: plan.trashNotes.map((noteId) => ({ noteId, trashed: true })),
+              notes: plan.trashNotes.map((noteId) => {
+                const level = plan.noteLevels.get(noteId);
+                const current = s.notes.get(noteId);
+                return level && current
+                  ? { noteId, trashed: true, meta: { ...current.meta, trashed_access: level } }
+                  : { noteId, trashed: true };
+              }),
               folders: plan.folders,
+              ...(plan.rules !== s.rules ? { rules: plan.rules } : {}),
             };
           },
           { fresh: true },
@@ -1208,10 +1274,12 @@ export function createHttpTransport({
       async restore(folderPath: string): Promise<Folder> {
         await vault.mutate(
           (s) => {
-            const plan = planFolderRestore(planNotes(s), s.folders, folderPath);
+            const plan = planFolderRestore(planNotes(s), s.folders, s.rules, folderPath);
+            const { notes, rules } = restoreNoteEdits(s, plan.restoreNotes, plan.rules);
             return {
-              notes: plan.restoreNotes.map((noteId) => ({ noteId, trashed: false })),
+              notes,
               folders: plan.folders,
+              ...(rules !== s.rules ? { rules } : {}),
             };
           },
           { fresh: true },
@@ -1234,6 +1302,23 @@ export function createHttpTransport({
           { fresh: true },
         );
         return { folder_path: to, deleted_at: null };
+      },
+      async fileUnfiled(folderPath: string): Promise<Folder> {
+        await vault.mutate(
+          (s) => {
+            const plan = planFileUnfiled(planNotes(s), s.folders, s.rules, folderPath);
+            return {
+              notes: [...plan.notePaths].map(([noteId, path]) => {
+                const current = s.notes.get(noteId) as NonNullable<ReturnType<typeof s.notes.get>>;
+                return { noteId, meta: { ...current.meta, path } };
+              }),
+              folders: plan.folders,
+              ...(plan.rules !== s.rules ? { rules: plan.rules } : {}),
+            };
+          },
+          { fresh: true },
+        );
+        return { folder_path: folderPath, deleted_at: null };
       },
       async purge(folderPath: string): Promise<void> {
         await vault.mutate((s) => ({ folders: planFolderPurge(s.folders, folderPath) }), {

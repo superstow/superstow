@@ -1,5 +1,6 @@
 import type { Access } from "@/lib/api/types";
 import { type AccessState, mayRead } from "@/lib/folders/sharing";
+import type { MoveEffect } from "./plan";
 
 /**
  * How each agent access level is named and explained, wherever a person picks
@@ -41,6 +42,24 @@ const BY_ACCESS = new Map(ACCESS_LEVELS.map((l) => [l.access, l]));
 export function levelInfo(access: Access): AccessLevelInfo {
   // The table covers every member of the union, so this cannot miss.
   return BY_ACCESS.get(access) as AccessLevelInfo;
+}
+
+/** What to tell the person after a move changed or held an item's level. */
+export function moveNotice(effect: MoveEffect, name: string, dest: string | null): string {
+  switch (effect) {
+    case "stayed-private":
+      return dest === null
+        ? `"${name}" stayed private.`
+        : `"${name}" stayed private. It's now in "${dest}", which agents can read.`;
+    case "now-private":
+      return dest === null
+        ? `"${name}" is now private. It was shared by the folder it left.`
+        : `"${name}" is now private, because "${dest}" is private.`;
+    case "inside-now-private":
+      return `Everything in "${name}" is now private, because "${dest}" is private.`;
+    case "now-trusted":
+      return `"${name}" is now trusted, like "${dest}". Agents' changes to it land without review.`;
+  }
 }
 
 /** What a row shows for its access: the mark's level, whether it is

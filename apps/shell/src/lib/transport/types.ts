@@ -268,6 +268,8 @@ export interface FolderDirsGateway {
   restore(folderPath: string): Promise<Folder>;
   /** The atomic cascading move; an occupied destination is a conflict. */
   move(from: string, to: string): Promise<Folder>;
+  /** File every live note with no folder into this folder, in one change. */
+  fileUnfiled(folderPath: string): Promise<Folder>;
   purge(folderPath: string): Promise<void>;
 }
 
