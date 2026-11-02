@@ -1,17 +1,16 @@
 /**
- * Settings → Agent access, by plan: Trusted is on offer with paid time or on a
+ * Settings -> Agent access, by plan: Trusted needs paid time, except on a
  * server without plans. A row already trusted keeps its level when paid time
  * runs out, and the card says why agents' changes now wait.
  */
 
-import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { render, screen } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BillingSummary } from "@/lib/api/types";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { seed } from "../../../support/fake-transport";
-import { openSelect, selectTrigger } from "../../../support/select";
 import { unlockForTest } from "../../../support/unlock";
 
 const base: BillingSummary = {
@@ -37,17 +36,6 @@ vi.mock("@/lib/transport", async (importOriginal) => {
 const { AgentAccessCard } = await import("@/components/account/AgentAccessCard");
 const { transport } = await import("@/lib/transport");
 
-/** The levels a select offers, by opening it. */
-async function offered(testId: string): Promise<string[]> {
-  const list = await openSelect(testId);
-  const options = within(list)
-    .getAllByRole("option")
-    .map((o) => o.textContent?.trim() ?? "");
-  fireEvent.click(selectTrigger(testId));
-  await waitFor(() => expect(screen.queryByTestId(`${testId}-list`)).toBeNull());
-  return options;
-}
-
 beforeEach(async () => {
   sessionStore.signOut();
   seed();
@@ -63,40 +51,37 @@ afterEach(() => {
 });
 
 describe("AgentAccessCard by plan", () => {
-  it("doesn't offer Trusted on the free plan, and says what it needs", async () => {
+  it("says Trusted needs paid time on the free plan", async () => {
     summary = base;
     render(() => <AgentAccessCard />);
     await screen.findByText(/Needs paid time\./);
-    await screen.findByTestId("agent-access-add-level");
-    await waitFor(async () =>
-      expect(await offered("agent-access-add-level")).toEqual(["Private", "Shared"]),
-    );
     expect(screen.queryByTestId("agent-access-lapsed")).toBeNull();
   });
 
-  it("offers Trusted with paid time", async () => {
+  it("says nothing about paying with paid time", async () => {
     summary = { ...base, plan: "paid", paid_through_at: "2099-01-01T00:00:00Z" };
     render(() => <AgentAccessCard />);
-    await screen.findByTestId("agent-access-add-level");
-    expect(await offered("agent-access-add-level")).toEqual(["Private", "Shared", "Trusted"]);
+    await screen.findByTestId("agent-access-empty");
+    await screen.findByText(/their changes land straight away/);
     expect(screen.queryByText(/Needs paid time\./)).toBeNull();
   });
 
-  it("offers Trusted on a server without plans", async () => {
+  it("says nothing about paying on a server without plans", async () => {
     summary = { ...base, enabled: false, storage_limit: null, bridge_limit: null };
     render(() => <AgentAccessCard />);
-    await screen.findByTestId("agent-access-add-level");
-    expect(await offered("agent-access-add-level")).toEqual(["Private", "Shared", "Trusted"]);
+    await screen.findByTestId("agent-access-empty");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByText(/Needs paid time\./)).toBeNull();
   });
 
   it("keeps a trusted row after paid time ends, and says why changes now wait", async () => {
     summary = { ...base, paid_through_at: "2020-01-01T00:00:00Z" };
     await transport.folders.settings.set("decisions", "trusted");
-    await transport.folders.settings.set("captures", "shared");
     render(() => <AgentAccessCard />);
     const notice = await screen.findByTestId("agent-access-lapsed");
     expect(notice).toHaveTextContent(/paid time has ended/);
-    expect(await offered("agent-access-level-decisions")).toEqual(["Private", "Shared", "Trusted"]);
-    expect(await offered("agent-access-level-captures")).toEqual(["Private", "Shared"]);
+    expect(await screen.findByRole("button", { name: /Show decisions/ })).toHaveTextContent(
+      "Trusted",
+    );
   });
 });

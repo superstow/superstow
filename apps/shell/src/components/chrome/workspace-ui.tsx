@@ -1,4 +1,5 @@
 import { type Accessor, createContext, type ParentProps, useContext } from "solid-js";
+import type { RuleKind } from "@/lib/api/types";
 
 /**
  * Shared chrome state for the workspace shell. The explorer is the left
@@ -8,7 +9,7 @@ import { type Accessor, createContext, type ParentProps, useContext } from "soli
  * save status into `statusMount`, and register `hasFrontmatter`) all share
  * the same signals. The provider lives in `WorkspaceShell`.
  */
-/** What the explorer can do on another surface's behalf (the palette). */
+/** What the explorer can do on another surface's behalf (the palette, Settings). */
 export type ExplorerActions = {
   /** Start an inline new folder in `parent`, or at the top level. */
   newFolder: (parent: string | null) => void;
@@ -16,6 +17,8 @@ export type ExplorerActions = {
   moveNote: (noteId: string) => void;
   /** Show the trash in the explorer. */
   showTrash: () => void;
+  /** Bring a folder's or note's row into view and point it out. */
+  reveal: (key: string, kind: RuleKind) => void;
 };
 
 export type WorkspaceUi = {

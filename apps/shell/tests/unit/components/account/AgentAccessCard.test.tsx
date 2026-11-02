@@ -4,14 +4,14 @@
  */
 
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentAccessCard } from "@/components/account/AgentAccessCard";
+import { type WorkspaceUi, WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { seed } from "../../../support/fake-transport";
-import { chooseOption, selectedLabel } from "../../../support/select";
 import { unlockForTest } from "../../../support/unlock";
 
 beforeEach(async () => {
@@ -47,27 +47,57 @@ describe("AgentAccessCard", () => {
     render(() => <AgentAccessCard />);
     const list = await waitFor(() => screen.getByTestId("agent-access-list"), { timeout: 3000 });
 
-    const rows = within(list).getAllByRole("listitem");
-    expect(rows.map((r) => r.querySelector("span")?.textContent)).toEqual([
-      "captures",
-      "decisions",
-      "decisions/mock-layer (one note)",
-    ]);
-    expect(selectedLabel("agent-access-level-decisions")).toBe("Trusted");
-    expect(selectedLabel("agent-access-level-decisions/mock-layer")).toBe("Private");
+    await waitFor(() =>
+      expect(
+        within(list)
+          .getAllByRole("listitem")
+          .map((r) => r.textContent),
+      ).toEqual(["capturesShared", "decisionsTrusted", "decisions/mock-layer(one note)Private"]),
+    );
   });
 
-  it("changes a level in place, keeping the rule", async () => {
-    await transport.folders.settings.set("captures", "trusted");
+  it("has nothing to set a level with: that happens in the explorer", async () => {
+    await transport.folders.settings.set("captures", "shared");
     render(() => <AgentAccessCard />);
-    await waitFor(
-      () => expect(screen.getByTestId("agent-access-level-captures")).toBeInTheDocument(),
-      {
-        timeout: 3000,
-      },
-    );
+    await screen.findByRole("button", { name: /Show captures in the explorer/ });
 
-    await chooseOption("agent-access-level-captures", "Shared");
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Inherit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
+    expect(screen.getByText(/find it in the explorer and right-click it/)).toBeInTheDocument();
+  });
+
+  it("a row opens the explorer and reveals its item", async () => {
+    await transport.folders.settings.set("decisions/mock-layer", "private", "file");
+    const toggleSidebar = vi.fn();
+    const reveal = vi.fn();
+    const ui = {
+      collapsed: () => true,
+      toggleSidebar,
+      explorerActions: () => ({ reveal }),
+    } as unknown as WorkspaceUi;
+    render(() => (
+      <WorkspaceUiProvider value={ui}>
+        <AgentAccessCard />
+      </WorkspaceUiProvider>
+    ));
+
+    fireEvent.click(await screen.findByRole("button", { name: /Show decisions\/mock-layer/ }));
+
+    expect(toggleSidebar).toHaveBeenCalledOnce();
+    expect(reveal).toHaveBeenCalledWith("decisions/mock-layer", "file");
+  });
+
+  it("a rule whose folder has gone says so, and can be removed", async () => {
+    await transport.folders.settings.set("moved-away", "shared");
+    await transport.folders.settings.set("captures", "shared");
+    render(() => <AgentAccessCard />);
+
+    const gone = await screen.findByTestId("agent-access-row-moved-away");
+    await within(gone).findByText("Covers nothing");
+    expect(screen.queryByRole("button", { name: /Remove the level on captures/ })).toBeNull();
+
+    fireEvent.click(within(gone).getByRole("button", { name: /Remove the level on moved-away/ }));
     await waitFor(async () =>
       expect(await transport.folders.settings.list()).toEqual([
         { folder_path: "captures", access: "shared", kind: "folder" },
@@ -75,31 +105,14 @@ describe("AgentAccessCard", () => {
     );
   });
 
-  it("Inherit drops the setting", async () => {
-    await transport.folders.settings.set("captures", "shared");
+  it("a level on an empty declared folder is not called dead", async () => {
+    await transport.folders.dirs.create("empty-folder");
+    await transport.folders.settings.set("empty-folder", "shared");
     render(() => <AgentAccessCard />);
-    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
 
-    fireEvent.click(screen.getByRole("button", { name: "Inherit" }));
-    await waitFor(async () => expect(await transport.folders.settings.list()).toEqual([]));
-  });
-
-  it("adds a folder at the chosen level", async () => {
-    render(() => <AgentAccessCard />);
-    await waitFor(() => expect(screen.getByTestId("agent-access-add")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-
-    await chooseOption("agent-access-add", "decisions");
-    await chooseOption("agent-access-add-level", "Trusted");
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
-
-    await waitFor(async () =>
-      expect(await transport.folders.settings.list()).toEqual([
-        { folder_path: "decisions", access: "trusted", kind: "folder" },
-      ]),
-    );
+    await screen.findByRole("button", { name: /Show empty-folder in the explorer/ });
+    // Past the point where both lists have loaded.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByText("Covers nothing")).toBeNull();
   });
 });
