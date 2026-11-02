@@ -190,13 +190,14 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
   const bodyKeys = new Map<string, number>();
 
   function openSnapshot(snap: NoteSnapshot): DecryptedSnapshot {
-    bodyKeys.set(snap.note_id, snap.seal_key ?? 0);
     const plain = vault.openBody(
       snap.note_id,
       snap.snapshot_id,
       snap.ciphertext,
       snap.seal_key ?? 0,
     );
+    // Only once the body opens: a key a read could not open names nothing.
+    bodyKeys.set(snap.note_id, snap.seal_key ?? 0);
     return {
       noteId: snap.note_id,
       snapshotId: snap.snapshot_id,
@@ -215,16 +216,30 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     sealKey = bodyKeys.get(noteId) ?? vault.sealKeyOf(noteId),
     fromKey = sealKey,
   ): { snapshotId: string; ciphertext: string; sealKey: number } {
-    if (!vault.mayBodySealUnder(sealKey, fromKey)) {
+    if (!vault.mayBodySealUnder(noteId, sealKey, fromKey)) {
+      // A conflict, as the server answers a write under a key the note left:
+      // the editor reads the note again, an accept re-checks the key it is
+      // under now. What this tab read it under no longer counts.
       bodies.delete(noteId);
-      throw new Error(
-        "The server named an older shared key, or a shared key for a private note. Nothing was saved.",
-      );
+      bodyKeys.delete(noteId);
+      throw new ApiErrorResponse(409, {
+        code: "conflict",
+        message:
+          "The server named an older shared key, or a shared key for a private note. Nothing was saved.",
+        details: { seal_key: vault.sealKeyOf(noteId) },
+      });
     }
     return { ...vault.sealBody(noteId, body, sealKey), sealKey };
   }
 
-  const vault = createSealedVault({ api, getKey: requireKey, getAccountId: () => keyAccountId });
+  const vault = createSealedVault({
+    api,
+    getKey: requireKey,
+    getAccountId: () => keyAccountId,
+    // This tab moved the note to another key itself: what it read the body
+    // under no longer names it, the vault's record does.
+    onResealed: (noteId) => bodyKeys.delete(noteId),
+  });
 
   // Opened bodies, for this session only: kept in memory, dropped on lock,
   // never written anywhere. Each is kept with the snapshot it was read from,
@@ -505,7 +520,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     // `force` has no server counterpart yet: the server refuses a stale
     // `previous_snapshot_id` outright, which is the conservative behaviour.
     async patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot> {
-      await vault.settleRotation();
+      await vault.settleRotation(bodyKeys.get(noteId) ?? vault.sealKeyOf(noteId));
       const { snapshotId, ciphertext, sealKey } = sealSnapshot(noteId, input.body);
       const gen = generation;
       let snap: NoteSnapshot;
@@ -671,7 +686,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
         // Sealed under the key the review read the target under, with no
         // extra round trip to ask. If the note was re-sealed since, the
         // server refuses and names the key it is under now; seal again once.
-        await vault.settleRotation();
+        await vault.settleRotation(bodyKeys.get(targetId) ?? vault.sealKeyOf(targetId));
         let head: { snapshotId: string; sealKey: number };
         const readUnder = bodyKeys.get(targetId) ?? vault.sealKeyOf(targetId);
         try {
@@ -818,18 +833,36 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     deny: (requestId: string) => api.bridges.deny(requestId),
 
     async revoke(bridgeId: string): Promise<void> {
-      // The key is read before the revoke and unpinned here, rather than
-      // trusting the server to stop listing the bridge.
+      // The key is read before the revoke and unpinned first, rather than
+      // trusting the server to stop listing the bridge: an unpin that fails
+      // leaves the bridge connected, never revoked with its key still pinned.
       const target = (await api.bridges.list()).find((b) => b.bridge_id === bridgeId);
       // Without its key there is nothing to unpin, and the key could come back
       // under another id and be wrapped for at the rotation.
       if (!target) throw new Error("That bridge is not listed. Nothing was changed.");
-      await api.bridges.revoke(bridgeId);
-      await vault.unpinBridgeKey(target.public_key);
+      const revokedBefore = await vault.unpinBridgeKey(target.public_key);
+      try {
+        await api.bridges.revoke(bridgeId);
+      } catch (err) {
+        // A revoke the server says failed may have landed. Only one it still
+        // lists as connected goes back on the pinned list, and never a key
+        // this page revoked before; otherwise it stays off, and the rotation
+        // it owes is made below or by the next write.
+        const listed = await api.bridges.list().catch(() => null);
+        const connected = listed?.some((b) => b.bridge_id === bridgeId && b.revoked_at === null);
+        if (connected && revokedBefore) throw err;
+        if (connected) {
+          await vault.pinBridgeKey(target.public_key).catch(() => undefined);
+          throw err;
+        }
+        vault.oweRotation();
+        if (listed === null) throw err;
+      }
       // The revoked bridge holds the current key. Move every shared note to
-      // the next one, wrapped for the bridges that remain. If that fails the
-      // server refuses anything new under the old key until it is done, and
-      // the next write that needs it retries the rotation.
+      // the next one, wrapped for the bridges that remain. Until that lands
+      // this page seals nothing under a shared key, and the next write that
+      // needs one retries the rotation first.
+      vault.oweRotation();
       const remaining = (await api.bridges.list())
         .filter(
           (b) =>

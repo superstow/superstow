@@ -445,6 +445,39 @@ describe("HttpTransport", () => {
     key.fill(0);
   });
 
+  it("after this tab un-shares a note, its saves and accepts are sealed under the content key", async () => {
+    const key = await contentKeyFromServer();
+    const target = await transport.notes.createNote({ body: "before", path: "work/plan" });
+    await transport.folders.settings.set("work", "shared");
+    const opened = await transport.notes.readBody(target.note_id);
+    await transport.folders.settings.set("work", null);
+    expect(server.notes.get(target.note_id)?.seal_key).toBe(0);
+
+    await transport.notes
+      .patchBody(target.note_id, {
+        body: "private now",
+        opCount: opened.opCount + 1,
+        previousSnapshotId: opened.snapshotId,
+      })
+      .catch(() => undefined);
+    server.acceptsFor(target.note_id);
+    const p = proposal({ target_note_id: target.note_id }, "private edit", key);
+    await transport.proposals.accept({ proposal: p, body: "private edit" } as never);
+
+    const keys = server.calls
+      .filter(
+        (c) =>
+          (c.method === "PATCH" && c.path === `/notes/${target.note_id}`) ||
+          c.path === "/proposals/prop_1/accept",
+      )
+      .map(
+        (c) =>
+          ((c.body?.snapshot ?? c.body?.materialized_snapshot) as { seal_key: number }).seal_key,
+      );
+    expect(keys).toEqual([0, 0]);
+    key.fill(0);
+  });
+
   it("will not seal a private note under a shared key because the server says so", async () => {
     const key = await contentKeyFromServer();
     const target = await transport.notes.createNote({ body: "before", path: "journal/day" });

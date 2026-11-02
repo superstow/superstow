@@ -11,6 +11,7 @@ import { createApiClient } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Access, KdfParams } from "@/lib/api/types";
 import { clientIdStore } from "@/lib/client-id";
+import { fingerprintOf } from "@/lib/crypto";
 import { createTestSessionStore } from "@/lib/session/store";
 import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
@@ -516,6 +517,98 @@ describe("notes a bridge filed", () => {
     expect(server.notes.get(bad)?.deleted_at).not.toBeNull();
     const after = await transport.notes.list();
     expect(after.some((n) => n.landed_outside_trusted)).toBe(false);
+  });
+
+  it("refuses an un-share it cannot finish for a note of the person's own", async () => {
+    const note = await transport.notes.createNote({ body: "secret plan", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    // The server serves this tab a head it cannot open, once, during the un-share.
+    const row = server.notes.get(note.note_id);
+    if (!row) throw new Error("note missing");
+    const good = row.snapshot;
+    row.snapshot = { ...good, payload: "bm90IGFuIGVudmVsb3Bl" };
+
+    await expect(transport.folders.settings.set("work", null)).rejects.toThrow(
+      /could not be opened to take it back/,
+    );
+    expect(server.notes.get(note.note_id)).toMatchObject({ access: "shared", seal_key: 1 });
+    expect(await transport.folders.settings.list()).toContainEqual(
+      expect.objectContaining({ folder_path: "work", access: "shared" }),
+    );
+
+    row.snapshot = good;
+    await transport.folders.settings.set("work", null);
+    expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+  });
+
+  it("a revoke names a bridge note it cannot move to the new key; Remove lets it finish", async () => {
+    await transport.notes.createNote({ body: "shared", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    const bad = await unopenableBridgeNote();
+    await transport.notes.list();
+    for (const [id, fill] of [
+      ["breq_1", 0x31],
+      ["breq_2", 0x32],
+    ] as const) {
+      const pk = new Uint8Array(32).fill(fill);
+      const b64 = btoa(String.fromCharCode(...pk))
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/, "");
+      server.addBridgeRequest({
+        request_id: id,
+        public_key: b64,
+        fingerprint: fingerprintOf(pk),
+        label: id,
+      });
+      const r = await transport.bridges.find(fingerprintOf(pk));
+      await transport.bridges.approve(r as NonNullable<typeof r>);
+    }
+
+    await expect(transport.bridges.revoke(server.bridges[1]?.bridge_id ?? "")).rejects.toThrow(
+      /"journal\/x" could not be opened to move it to the new key/,
+    );
+    expect(server.sharedKeyVersion()).toBe(1);
+    // Private work goes on while the rotation is owed.
+    await transport.notes.createNote({ body: "private", path: "home/p" });
+
+    await transport.notes.delete(bad);
+    expect(server.notes.get(bad)?.deleted_at).not.toBeNull();
+    const shared = await transport.notes.createNote({ body: "shared", path: "work/b" });
+    expect(server.sharedKeyVersion()).toBe(2);
+    expect(server.notes.get(shared.note_id)?.seal_key).toBe(2);
+  });
+
+  it("seals nothing new under a shared key for a note it could not take back", async () => {
+    const note = await transport.notes.createNote({ body: "secret plan", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    const opened = await transport.notes.readBody(note.note_id);
+    // The server marks the note as filed by a bridge and serves a head this
+    // tab cannot open, once, during the un-share.
+    server.markBridgeCreated(note.note_id);
+    await transport.notes.list();
+    const row = server.notes.get(note.note_id);
+    if (!row) throw new Error("note missing");
+    const good = row.snapshot;
+    row.snapshot = { ...good, payload: "bm90IGFuIGVudmVsb3Bl" };
+    await transport.folders.settings.set("work", null);
+    row.snapshot = good;
+    expect(server.notes.get(note.note_id)).toMatchObject({ access: "shared", seal_key: 1 });
+    const listed = (await transport.notes.list()).find((n) => n.note_id === note.note_id);
+    expect(listed).toMatchObject({ unreadable: true });
+
+    await transport.notes
+      .patchBody(note.note_id, {
+        body: "new private text",
+        opCount: opened.opCount + 1,
+        previousSnapshotId: opened.snapshotId,
+      })
+      .catch(() => undefined);
+
+    const saves = server.calls
+      .filter((c) => c.method === "PATCH" && c.path === `/notes/${note.note_id}`)
+      .map((c) => (c.body?.snapshot as { seal_key: number }).seal_key);
+    expect(saves).not.toContain(1);
   });
 
   it("demotes a note that landed outside a trusted folder and holds it for the user", async () => {

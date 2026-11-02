@@ -54,6 +54,9 @@ export function installFakeServer(initialKdf: KdfParams) {
   // The head each accepted proposal replaced, for its undo.
   const undone = new Map<string, FakeNote["snapshot"]>();
   let sharedKeyVersion = 1;
+  // Whether a rotation must wrap for exactly the active bridges, as on the
+  // real server. Off by default: some tests fake a revoke the fake never sees.
+  let exactBridges = false;
   const bridges: Array<{
     bridge_id: string;
     label: string;
@@ -167,6 +170,26 @@ export function installFakeServer(initialKdf: KdfParams) {
       changes.some((c) => typeof c.seal_key === "number" && c.seal_key > 0)
     ) {
       return conflict({ rotation_owed: true });
+    }
+    if (rotation) {
+      const active = bridges
+        .filter((b) => b.revoked_at === null)
+        .map((b) => b.bridge_id)
+        .sort();
+      const given = rotation.wraps.map((w) => w.pairing_id).sort();
+      if (exactBridges && JSON.stringify(given) !== JSON.stringify(active)) {
+        return conflict({ bridges: active });
+      }
+      // The real server refuses a rotation that leaves a live note under an
+      // older shared key.
+      const left = [...notes.values()].filter((n) => {
+        const c = changes.find((x) => x.note_id === n.note_id);
+        if (c?.purge) return false;
+        const trashed = c?.trashed === undefined ? n.deleted_at !== null : c.trashed === true;
+        const key = typeof c?.seal_key === "number" ? c.seal_key : n.seal_key;
+        return !trashed && key > 0 && key !== rotation.shared_key_version;
+      }).length;
+      if (left > 0) return invalid(`${left} shared notes were not re-sealed under the new key`);
     }
     if (staleNotes.length > 0 || staleDocs.length > 0) {
       return conflict({ notes: staleNotes, docs: staleDocs });
@@ -465,6 +488,10 @@ export function installFakeServer(initialKdf: KdfParams) {
     seedLegacyDocs(folders: typeof legacyFolders, rules: typeof legacyRules) {
       legacyFolders = folders;
       legacyRules = rules;
+    },
+    /** Refuse a rotation that does not wrap for exactly the active bridges. */
+    requireExactBridges() {
+      exactBridges = true;
     },
     /** Make a note look like one a bridge created through an auto-accepted
      *  proposal: the server files those unconfirmed, with their origin. */
