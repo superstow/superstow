@@ -50,11 +50,12 @@ describe("AccessIcon", () => {
     expect(new Set(ids).size).toBe(2);
   });
 
-  it("dashes the outline of a private exception", () => {
+  it("draws private as a plain outline with no fill, the same everywhere", () => {
     const { container } = render(() => <AccessIcon kind="note" level="private" />);
-    const svg = svgOf(container);
-    expect(fill(svg)).toHaveAttribute("fill-opacity", "0");
-    expect(outline(svg)).toHaveAttribute("stroke-dasharray");
+    const svg = container.querySelector("svg") as SVGSVGElement;
+    expect(svg).toHaveAttribute("data-access-mark", "private");
+    expect(outline(svg)).not.toHaveAttribute("stroke-dasharray");
+    expect(svg.querySelector("[fill-opacity]")).toHaveAttribute("fill-opacity", "0");
   });
 
   it("is bright when set here and dim when inherited", () => {

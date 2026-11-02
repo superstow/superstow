@@ -12,10 +12,10 @@ export function iconKind(kind: RuleKind): AccessIconKind {
 
 /**
  * Each glyph in two parts: the closed silhouette, which takes the fill and the
- * (maybe dashed) outline, and the inner details. Copied from iconoir's
- * `folder` and `page` (24px grid) rather than using the `i-iconoir-*` classes,
- * because a CSS mask icon cannot be filled or dashed. Keep them in step with
- * those classes if the icon set changes.
+ * outline, and the inner details. Copied from iconoir's `folder` and `page`
+ * (24px grid) rather than using the `i-iconoir-*` classes, because a CSS mask
+ * icon cannot be filled. Keep them in step with those classes if the icon set
+ * changes.
  */
 const GLYPHS: Readonly<Record<AccessIconKind, { shape: string; detail: string }>> = {
   folder: {
@@ -35,8 +35,7 @@ const FILL: Readonly<Record<Access, number>> = { private: 0, shared: 0.4, truste
 
 /**
  * A folder or note icon that carries the row's agent access: a soft fill is
- * shared, a solid fill is trusted, a dashed outline is private (drawn only
- * where private is an exception), and a plain outline means no mark at all.
+ * shared, a solid fill is trusted, and a plain outline is private.
  * Dimmed means the level is inherited rather than set here. No colour: the
  * level reads in the shape, so it shows however narrow the explorer is.
  *
@@ -97,12 +96,7 @@ export function AccessIcon(props: {
         stroke="none"
         mask={solid() ? `url(#${maskId})` : undefined}
       />
-      <path
-        d={glyph().shape}
-        // Butt caps: round ones would close up the gaps at this size.
-        stroke-dasharray={props.level === "private" ? "2.5 2" : undefined}
-        stroke-linecap={props.level === "private" ? "butt" : undefined}
-      />
+      <path d={glyph().shape} />
       {solid() ? null : <path d={glyph().detail} />}
     </svg>
   );
