@@ -618,7 +618,11 @@ export function Sidebar(props: Props) {
   async function moveNote(noteId: string, targetFolder: string | null) {
     const note = notesById().get(noteId);
     if (!note) return;
-    const next = moveNotePath(note.path, targetFolder);
+    // Unfiled means no path at all. Out of it, the note's name becomes its path.
+    const next =
+      targetFolder === UNFILED
+        ? null
+        : moveNotePath(note.path ?? noteDisplayName(note), targetFolder);
     if (next === note.path) return; // already there
     const effect = moveEffect(note.path, next, "file");
     if (effect === undefined) return;
@@ -627,14 +631,16 @@ export function Sidebar(props: Props) {
       setMutationError(errors[0]?.reason ?? null);
       return;
     }
-    applyNoteMetadata(noteId, { path: next });
+    applyNoteMetadata(noteId, {
+      path: next,
+      ...(next === null ? { unfiled_name: noteDisplayName(note) } : {}),
+    });
     revealFolder(targetFolder);
     try {
       await transport.notes.updateMetadata(noteId, { path: next });
       // No refetchNotes on success — the overlay is authoritative and the
       // realtime reconcile handles other tabs. Keeps the move flash-free.
-      if (next === null) refreshFolderSettings();
-      else announceMove(effect, next, targetFolder);
+      announceMove(effect, next ?? noteDisplayName(note), targetFolder);
     } catch (err) {
       clearNoteOverlay(noteId);
       refetchNotes();
@@ -679,6 +685,10 @@ export function Sidebar(props: Props) {
   // (trash-delete would soft-cascade to the notes — wrong for a move). Guards
   // against dropping into the folder's own subtree.
   async function moveFolder(srcPath: string, targetFolder: string | null) {
+    if (targetFolder === UNFILED) {
+      setMutationError(`Only notes can go in "${UNFILED}".`);
+      return;
+    }
     if (isInSubtree(srcPath, targetFolder)) {
       setMutationError("Can't move a folder into its own subtree.");
       return;
@@ -1736,7 +1746,7 @@ function NoteListItem(props: NoteListItemProps) {
     >
       <RenameInput
         depth={props.depth}
-        initial={displayNameFromPath(props.note.path) ?? ""}
+        initial={displayNameFromPath(props.note.path) ?? props.note.unfiled_name ?? ""}
         onCommit={(v) => props.onCommitRename(target(), v)}
         onCancel={props.onCancelRename}
       />

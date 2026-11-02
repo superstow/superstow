@@ -40,7 +40,7 @@ export function scoreNote(
   terms: ReadonlyArray<string>,
 ): number | null {
   if (terms.length === 0) return null;
-  const path = (note.path ?? "").toLocaleLowerCase();
+  const path = (note.path ?? note.unfiled_name ?? "").toLocaleLowerCase();
   const fm = frontmatterText(note);
   const text = (body ?? "").toLocaleLowerCase();
   let score = 0;

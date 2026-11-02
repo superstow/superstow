@@ -20,6 +20,7 @@ export type FakeNote = {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+  unfiled_name?: string;
   // Body state.
   body: string;
   snapshot_id: string;

@@ -21,6 +21,7 @@ export type PlanNote = {
   readonly note_id: string;
   readonly path: string | null;
   readonly deleted_at: string | null;
+  readonly unfiled_name?: string;
 };
 
 /** Why a plan was refused. `conflict` and `not_found` mirror the 409 and 404
@@ -452,7 +453,11 @@ export function planMoveRules(
     kind === "folder" && from !== null
       ? moveRules(rules, from, to ?? from)
       : followNoteRename(rules, from, to);
-  if (to === null) return { rules: moved, effect: null };
+  if (to === null) {
+    // No path, no rule: a note with no folder is private.
+    const open = from !== null && mayRead(resolveAccess(from, rulesFrom(rules)));
+    return { rules: moved, effect: open ? "now-private" : null };
+  }
 
   // Any path change, a rename or a move to the top level included: the new key
   // can have an open rule of its own.

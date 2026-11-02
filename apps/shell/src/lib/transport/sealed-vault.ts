@@ -774,6 +774,7 @@ export function createSealedVault({
       created_at: record.created_at,
       updated_at: record.updated_at,
       deleted_at: record.deleted_at,
+      ...(meta.path === null && meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
       ...(record.origin ? { origin: record.origin } : {}),
       ...(awaitsConfirm(record) &&
       (undecodable || resolveAccess(meta.path, rulesFrom(rules.value)) !== "trusted")

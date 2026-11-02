@@ -180,6 +180,8 @@ export type NoteMetadata = {
   readonly created_at: string;
   readonly updated_at: string;
   readonly deleted_at: string | null;
+  /** The name a note keeps when it has no path, which is where names live. */
+  readonly unfiled_name?: string;
   /** Present only when the note was created by an accepted agent proposal. */
   readonly origin?: AgentProvenance;
   /**

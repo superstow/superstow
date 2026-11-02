@@ -769,6 +769,70 @@ describe("Sidebar", () => {
     expect(screen.queryByTestId("toast")).toBeNull();
   });
 
+  it("dragging a note to Unfiled unfiles it and keeps its name, and it can come back", async () => {
+    await transport.notes.createNote({ body: "x" });
+    applyExpandedFolders(new Set(["decisions", "Unfiled"]));
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.dragStart(rowButton("mock-layer"));
+    fireEvent.dragOver(rowButton("Unfiled"));
+    fireEvent.drop(rowButton("Unfiled"));
+
+    await waitFor(async () => {
+      const n = (await transport.notes.list()).find((x) => x.note_id === "note-002");
+      expect(n?.path).toBeNull();
+    });
+    expect(screen.getByText("mock-layer")).toBeInTheDocument();
+    expect(await transport.folders.dirs.list()).not.toContainEqual(
+      expect.objectContaining({ folder_path: "Unfiled" }),
+    );
+
+    fireEvent.dragStart(rowButton("mock-layer"));
+    fireEvent.dragOver(rowButton("captures"));
+    fireEvent.drop(rowButton("captures"));
+
+    await waitFor(async () => {
+      const n = (await transport.notes.list()).find((x) => x.note_id === "note-002");
+      expect(n?.path).toBe("captures/mock-layer");
+    });
+  });
+
+  it("says so when unfiling takes a note back from agents", async () => {
+    await transport.notes.createNote({ body: "x" });
+    await transport.folders.settings.set("decisions", "shared");
+    applyExpandedFolders(new Set(["decisions"]));
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.dragStart(rowButton("mock-layer"));
+    fireEvent.dragOver(rowButton("Unfiled"));
+    fireEvent.drop(rowButton("Unfiled"));
+
+    expect(await screen.findByTestId("toast")).toHaveTextContent(
+      /"mock-layer" is now private, because "Unfiled" is private\./,
+    );
+  });
+
+  it("refuses a folder dropped on Unfiled", async () => {
+    await transport.notes.createNote({ body: "x" });
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    fireEvent.dragStart(rowButton("captures"));
+    fireEvent.dragOver(rowButton("Unfiled"));
+    fireEvent.drop(rowButton("Unfiled"));
+
+    expect(await screen.findByText(/Only notes can go in "Unfiled"/)).toBeInTheDocument();
+    expect(rowButton("captures")).toBeInTheDocument();
+  });
+
   it("offers no agent access on Unfiled, which no rule can cover", async () => {
     await transport.notes.createNote({ body: "x" });
     renderAt("/welcome", () => <Sidebar />);

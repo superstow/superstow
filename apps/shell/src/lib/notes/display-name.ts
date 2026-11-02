@@ -23,6 +23,8 @@ export function displayNameFromPath(path: string | null): string | null {
   return tail ?? null;
 }
 
-export function noteDisplayName(meta: Pick<NoteMetadata, "path" | "note_id">): string {
-  return displayNameFromPath(meta.path) ?? `Note ${meta.note_id.slice(-4)}`;
+export function noteDisplayName(
+  meta: Pick<NoteMetadata, "path" | "note_id" | "unfiled_name">,
+): string {
+  return displayNameFromPath(meta.path) ?? meta.unfiled_name ?? `Note ${meta.note_id.slice(-4)}`;
 }

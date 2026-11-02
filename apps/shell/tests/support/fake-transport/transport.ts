@@ -90,6 +90,7 @@ function noteWire(note: FakeNote): NoteMetadata {
     created_at: note.created_at,
     updated_at: note.updated_at,
     deleted_at: note.deleted_at,
+    ...(note.unfiled_name ? { unfiled_name: note.unfiled_name } : {}),
   } as NoteMetadata;
 }
 
@@ -358,6 +359,8 @@ export function createFakeTransport(): Transport {
         if ("path" in input) {
           const from = note.path;
           note.path = input.path ?? null;
+          if (note.path === null && from) note.unfiled_name = from.split("/").pop();
+          else if (note.path !== null) delete note.unfiled_name;
           // A note's own sharing rule is keyed on its path, so a path change
           // has to carry it. Left behind, a withheld note would be re-exposed.
           moveFileRule(from, input.path ?? null);

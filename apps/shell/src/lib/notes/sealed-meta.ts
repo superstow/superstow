@@ -19,6 +19,8 @@ export type NoteMeta = {
   /** While trashed: the note's own level, put back on restore. Its rule leaves
    *  the rules meanwhile, so nothing new at this path can pick it up. */
   readonly trashed_access?: Access;
+  /** With no path: the name it had, since a note's name lives in its path. */
+  readonly unfiled_name?: string;
 };
 
 /** The record format. A new field that older clients may ignore keeps this
@@ -51,6 +53,7 @@ export function encodeMeta(meta: NoteMeta): Uint8Array {
       frontmatter: meta.frontmatter,
       structure: meta.structure,
       ...(meta.trashed_access ? { trashed_access: meta.trashed_access } : {}),
+      ...(meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
     }),
   );
 }
@@ -68,7 +71,10 @@ export function decodeMeta(bytes: Uint8Array): NoteMeta {
   if (!isRecord(raw) || raw.v !== META_VERSION) {
     throw new MetaError("note metadata is in a format this app does not read");
   }
-  const { path, frontmatter, structure, trashed_access } = raw;
+  const { path, frontmatter, structure, trashed_access, unfiled_name } = raw;
+  if (unfiled_name !== undefined && typeof unfiled_name !== "string") {
+    throw new MetaError("bad name");
+  }
   if (path !== null && typeof path !== "string") throw new MetaError("bad path");
   if (!isRecord(frontmatter)) throw new MetaError("bad frontmatter");
   if (structure !== null && !isRecord(structure)) throw new MetaError("bad structure");
@@ -85,5 +91,6 @@ export function decodeMeta(bytes: Uint8Array): NoteMeta {
     frontmatter: frontmatter as Frontmatter,
     structure: structure as NoteStructure | null,
     ...(trashed_access ? { trashed_access } : {}),
+    ...(unfiled_name ? { unfiled_name } : {}),
   };
 }

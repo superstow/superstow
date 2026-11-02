@@ -383,6 +383,51 @@ describe("agent access through moves and the trash", () => {
     });
   });
 
+  describe("taking a note out of its folder", () => {
+    it("keeps its name, sealed, with no path", async () => {
+      const note = await transport.notes.createNote({ body: "x", path: "work/my plan" });
+
+      await transport.notes.updateMetadata(note.note_id, { path: null });
+
+      const [listed] = await transport.notes.list();
+      expect(listed).toMatchObject({ path: null, unfiled_name: "my plan" });
+      expect(server.stored()).not.toContain("my plan");
+    });
+
+    it("drops the kept name once it has a path again", async () => {
+      const note = await transport.notes.createNote({ body: "x", path: "work/my plan" });
+      await transport.notes.updateMetadata(note.note_id, { path: null });
+
+      await transport.notes.updateMetadata(note.note_id, { path: "home/my plan" });
+
+      const [listed] = await transport.notes.list();
+      expect(listed?.path).toBe("home/my plan");
+      expect(listed?.unfiled_name).toBeUndefined();
+    });
+
+    it("a shared note becomes private, and its rule goes", async () => {
+      const note = await transport.notes.createNote({ body: "x", path: "n" });
+      await transport.folders.settings.set("n", "shared", "file");
+      expect(server.notes.get(note.note_id)?.seal_key).toBe(1);
+
+      await transport.notes.updateMetadata(note.note_id, { path: null });
+
+      expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+      expect(await rulePaths()).toEqual([]);
+    });
+
+    it("filing Unfiled uses the names they kept", async () => {
+      const note = await transport.notes.createNote({ body: "x", path: "work/my plan" });
+      await transport.notes.updateMetadata(note.note_id, { path: null });
+
+      await transport.folders.dirs.fileUnfiled("Inbox");
+
+      const [listed] = await transport.notes.list();
+      expect(listed?.path).toBe("Inbox/my plan");
+      expect(listed?.unfiled_name).toBeUndefined();
+    });
+  });
+
   describe("filing unfiled notes", () => {
     it("files them in one batch, and they stay private", async () => {
       await transport.folders.settings.set("Open", "shared");

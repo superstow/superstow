@@ -310,7 +310,11 @@ export function NoteReadView(props: Props) {
                   lastSavedAt={lastWritten()}
                   title={(focusBody) => (
                     <NoteTitleField
-                      name={displayNameFromPath(metadata()?.path ?? null)}
+                      name={
+                        displayNameFromPath(metadata()?.path ?? null) ??
+                        metadata()?.unfiled_name ??
+                        null
+                      }
                       autofocus={props.isNew}
                       onCommit={(leaf) => void renameLeaf(leaf)}
                       onEnter={focusBody}

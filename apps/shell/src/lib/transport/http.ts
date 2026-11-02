@@ -71,6 +71,7 @@ import {
   planNotesRestore,
   setRule,
 } from "@/lib/folders/plan";
+import { displayNameFromPath } from "@/lib/notes/display-name";
 import type { NoteMeta } from "@/lib/notes/sealed-meta";
 import { eachLimited, rankNotes, searchTerms } from "@/lib/notes/search";
 import type { DeviceBackend } from "./device-record";
@@ -169,6 +170,7 @@ function planNotes(s: VaultState): ReadonlyArray<PlanNote> {
     note_id: record.note_id,
     path: meta.path,
     deleted_at: record.deleted_at,
+    ...(meta.unfiled_name ? { unfiled_name: meta.unfiled_name } : {}),
   }));
 }
 
@@ -212,7 +214,10 @@ function patchMeta(current: NoteMeta, patch: Record<string, unknown>): NoteMeta 
   let next = current;
   for (const [key, value] of Object.entries(patch)) {
     if (key === "path" && (value === null || typeof value === "string")) {
-      next = { ...next, path: value };
+      // A note's name lives in its path, so one losing its path keeps it here.
+      const { unfiled_name: _old, ...rest } = next;
+      const name = value === null ? displayNameFromPath(next.path) : null;
+      next = { ...rest, path: value, ...(name ? { unfiled_name: name } : {}) };
     } else if (key === "frontmatter" && typeof value === "object" && value !== null) {
       next = { ...next, frontmatter: value as Frontmatter };
     } else if (key === "structure" && (value === null || typeof value === "object")) {
@@ -1310,7 +1315,8 @@ export function createHttpTransport({
             return {
               notes: [...plan.notePaths].map(([noteId, path]) => {
                 const current = s.notes.get(noteId) as NonNullable<ReturnType<typeof s.notes.get>>;
-                return { noteId, meta: { ...current.meta, path } };
+                const { unfiled_name: _name, ...meta } = current.meta;
+                return { noteId, meta: { ...meta, path } };
               }),
               folders: plan.folders,
               ...(plan.rules !== s.rules ? { rules: plan.rules } : {}),
