@@ -100,11 +100,11 @@ export function Security() {
           </li>
         </ul>
         <p>
-          In a note or folder you mark Trusted, an agent's edit lands without review on a paid plan
-          or a self-hosted server, recorded and undoable; on the free plan it comes to you for
-          review like any other. That trust is enforced by the server for edits; for a new note
-          placed in a trusted folder it rests on the bridge, because the server cannot see your
-          folders. A bridge can never delete.
+          Marking a note or folder Trusted takes paid time or a self-hosted server. An agent's edit
+          there lands without review, recorded and undoable. If paid time runs out, the mark stays
+          and edits come to you for review like any other until you add more. That trust is enforced
+          by the server for edits; for a new note placed in a trusted folder it rests on the bridge,
+          because the server cannot see your folders. A bridge can never delete.
         </p>
 
         <h2 id="web-browser" class="scroll-mt-20">

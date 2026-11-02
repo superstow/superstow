@@ -46,7 +46,7 @@ const LEVEL_ROWS: ReadonlyArray<{
   {
     label: levelInfo("trusted").label,
     can: "Read it and write to it directly. Every write records the agent and model behind it, and can be undone.",
-    free: "Behaves as Shared",
+    free: "Needs paid time",
     paid: "Yes",
     self: "Yes",
   },
@@ -87,7 +87,7 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
   {
     q: "What happens when my time runs out?",
     a: () =>
-      "Your account goes back to the free limits. Nothing is locked or deleted. If you store more than the free plan holds, you can still read, move, share, shorten, export and delete; anything that adds text waits until there is room or you add time.",
+      "Your account goes back to the free limits. Nothing is locked or deleted. Agents' writes to folders you trusted wait for your review until you add time. If you store more than the free plan holds, you can still read, move, share, shorten, export and delete; anything that adds text waits until there is room or you add time.",
   },
   {
     q: "Is it a subscription?",
@@ -102,7 +102,7 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
   {
     q: "Do I need to pay to use agents?",
     a: () =>
-      "No. On the free plan an agent reads what you share and proposes changes for you to review, through one connected bridge. Paid time lets folders you trust take an agent's writes straight away, and connects every agent you use. A self-hosted copy does both, free.",
+      "No. On the free plan an agent reads what you share and proposes changes for you to review, through one connected bridge. Paid time lets you mark folders trusted, so an agent's writes land straight away, and connects every agent you use. A self-hosted copy does both, free.",
   },
   {
     q: "Can I run it myself instead?",
@@ -224,8 +224,8 @@ export function Pricing() {
           </table>
         </div>
         <p class="font-sans text-caption text-fg-tertiary mt-4 mb-0">
-          On Free you can still mark a folder trusted. Agents' writes to it wait for your review, as
-          they do in a shared folder.
+          If your paid time runs out, folders you trusted stay marked. Agents' writes to them wait
+          for your review until you add time.
         </p>
       </Section>
 

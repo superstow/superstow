@@ -37,7 +37,7 @@ describe("AgentAccessCard", () => {
     expect(empty.textContent).toMatch(/review queue/i);
     expect(screen.getByText(/Agents can't see it\./)).toBeInTheDocument();
     expect(screen.getByText(/Deletes still come to you\./)).toBeInTheDocument();
-    expect(screen.getByText(/On a paid plan their changes land straight away/)).toBeInTheDocument();
+    expect(screen.getByText(/their changes land straight away/)).toBeInTheDocument();
   });
 
   it("lists every explicit setting, folders before notes, with its level", async () => {

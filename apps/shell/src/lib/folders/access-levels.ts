@@ -28,8 +28,7 @@ export const ACCESS_LEVELS: ReadonlyArray<AccessLevelInfo> = [
   {
     access: "trusted",
     label: "Trusted",
-    description:
-      "Agents read it. On a paid plan their changes land straight away; on Free they come to you. Deletes still come to you.",
+    description: "Agents read it, and their changes land straight away. Deletes still come to you.",
   },
 ];
 

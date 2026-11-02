@@ -11,23 +11,34 @@ import { displayNameFromPath } from "@/lib/notes/display-name";
  * a choice does is the caller's: the explorer writes the rule (asking first
  * for a large folder), the landing page's demo changes its sample rules.
  *
- * `choose(null)` means inherit: drop this row's own rule.
+ * `choose(null)` means inherit: drop this row's own rule. Without
+ * `trustedAllowed` (no paid time) Trusted can't be picked, and a row already
+ * trusted from when there was paid time says why it now goes to review.
  */
 export function accessLevelItems(
   key: string,
   kind: RuleKind,
   rules: ReadonlyArray<AccessRule>,
   choose: (access: Access | null) => void,
+  trustedAllowed = true,
 ): ContextMenuItem[] {
   const state = accessStateOf(key, rules, kind);
-  const items: ContextMenuItem[] = ACCESS_LEVELS.map((level) => ({
-    label: level.label,
-    description: level.description,
-    // The icon beside each level is how the fills get learned.
-    trailing: <AccessIcon kind={iconKind(kind)} level={level.access} class="icon-sm" />,
-    checked: state.own && state.level === level.access,
-    onSelect: () => choose(level.access),
-  }));
+  const items: ContextMenuItem[] = ACCESS_LEVELS.map((level) => {
+    const checked = state.own && state.level === level.access;
+    const locked = level.access === "trusted" && !trustedAllowed;
+    const lockedWhy = checked
+      ? "Your paid time ended, so their changes come to you until you add time."
+      : "Needs paid time.";
+    return {
+      label: level.label,
+      description: locked ? lockedWhy : level.description,
+      // The icon beside each level is how the fills get learned.
+      trailing: <AccessIcon kind={iconKind(kind)} level={level.access} class="icon-sm" />,
+      checked,
+      disabled: locked,
+      onSelect: () => choose(level.access),
+    };
+  });
   if (state.own) {
     const parent = parentLevelOf(key, rules, kind);
     const from = accessStateOf(

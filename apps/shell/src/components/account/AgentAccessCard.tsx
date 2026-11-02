@@ -4,6 +4,8 @@ import { AccessIcon, iconKind } from "@/components/primitives/AccessIcon";
 import { Button } from "@/components/primitives/Button";
 import { Select } from "@/components/primitives/Select";
 import type { Access, RuleKind } from "@/lib/api/types";
+import { mayMarkTrusted } from "@/lib/billing/plans";
+import { useBillingSummary } from "@/lib/billing/use-billing-summary";
 import { ACCESS_LEVELS } from "@/lib/folders/access-levels";
 import {
   createFolderSettingsStore,
@@ -47,7 +49,15 @@ export function AgentAccessCard() {
   const [error, setError] = createSignal<string | null>(null);
   const [pending, setPending] = createSignal<string | null>(null);
   const [toAdd, setToAdd] = createSignal("");
-  const [addLevel, setAddLevel] = createSignal<Access>("shared");
+  const [chosenLevel, setChosenLevel] = createSignal<Access>("shared");
+  const billing = useBillingSummary();
+  const trustedAllowed = () => mayMarkTrusted(billing());
+  // Chosen before the plan loaded, Trusted may no longer be on offer.
+  const addLevel = () =>
+    chosenLevel() === "trusted" && !trustedAllowed() ? "shared" : chosenLevel();
+  /** Trusted is on offer with paid time, or to a row that already has it. */
+  const levelOptions = (current?: Access) =>
+    LEVEL_OPTIONS.filter((o) => o.value !== "trusted" || trustedAllowed() || current === "trusted");
   const [confirm, setConfirm] = createSignal<{
     folderPath: string;
     noteCount: number;
@@ -134,7 +144,7 @@ export function AgentAccessCard() {
           data-testid={`agent-access-level-${rule.folderPath}`}
           value={rule.access}
           aria-label={`Agent access for ${rule.folderPath}`}
-          options={LEVEL_OPTIONS}
+          options={levelOptions(rule.access)}
           onChange={(v) => {
             if (!isAccess(v) || v === rule.access) return;
             if (rule.kind === "folder") setFolder(rule.folderPath, v);
@@ -177,11 +187,25 @@ export function AgentAccessCard() {
               </span>
               <span>
                 <span class="text-fg-secondary">{level.label}:</span> {level.description}
+                <Show when={level.access === "trusted" && !trustedAllowed()}>
+                  {" "}
+                  Needs paid time.
+                </Show>
               </span>
             </li>
           )}
         </For>
       </ul>
+
+      <Show when={!trustedAllowed() && rules().some((r) => r.access === "trusted")}>
+        <p
+          class="m-0 font-sans text-ui text-fg-secondary max-w-prose"
+          data-testid="agent-access-lapsed"
+        >
+          Your paid time has ended, so agents' changes to what you marked trusted come to you for
+          review. Add time under Plan and they land straight away again.
+        </p>
+      </Show>
 
       <Show
         when={folderRules().length + noteRules().length > 0}
@@ -218,10 +242,10 @@ export function AgentAccessCard() {
             data-testid="agent-access-add-level"
             value={addLevel()}
             onChange={(v) => {
-              if (isAccess(v)) setAddLevel(v);
+              if (isAccess(v)) setChosenLevel(v);
             }}
             aria-label="Level for the new folder"
-            options={LEVEL_OPTIONS}
+            options={levelOptions()}
           />
           <Button
             variant="secondary"

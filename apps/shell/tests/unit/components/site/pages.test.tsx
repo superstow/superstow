@@ -89,7 +89,7 @@ describe("public pages", () => {
       expect(screen.getByRole("rowheader", { name })).toBeInTheDocument();
     }
     const trusted = screen.getByRole("rowheader", { name: "Trusted" }).closest("tr");
-    expect(trusted).toHaveTextContent(/Behaves as Shared/);
+    expect(trusted).toHaveTextContent(/Needs paid time/);
     expect(trusted).toHaveTextContent(/write to it directly/);
   });
 

@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import type { BillingSummary } from "@/lib/api/types";
 import {
   cheapestDuration,
   DURATIONS,
   formatBytes,
   isPolarCheckout,
+  mayMarkTrusted,
   PLANS,
   perMonth,
 } from "@/lib/billing/plans";
@@ -51,5 +53,32 @@ describe("isPolarCheckout", () => {
     ]) {
       expect(isPolarCheckout(bad), bad).toBe(false);
     }
+  });
+});
+
+describe("mayMarkTrusted", () => {
+  const summary: BillingSummary = {
+    enabled: true,
+    plan: "free",
+    paid_through_at: null,
+    storage_used: 0,
+    storage_limit: 100,
+    bridges_used: 0,
+    bridge_limit: 1,
+    payments: [],
+  };
+
+  it("needs paid time where plans apply", () => {
+    expect(mayMarkTrusted(summary)).toBe(false);
+    expect(mayMarkTrusted({ ...summary, paid_through_at: "2020-01-01T00:00:00Z" })).toBe(false);
+    expect(mayMarkTrusted({ ...summary, plan: "paid" })).toBe(true);
+  });
+
+  it("is open on a server without plans, even though it reports free", () => {
+    expect(mayMarkTrusted({ ...summary, enabled: false })).toBe(true);
+  });
+
+  it("doesn't lock anyone out while the plan is unknown", () => {
+    expect(mayMarkTrusted(undefined)).toBe(true);
   });
 });

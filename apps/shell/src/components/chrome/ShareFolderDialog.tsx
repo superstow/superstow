@@ -46,8 +46,8 @@ export function ShareFolderDialog(props: Props) {
         </p>
         {props.level === "trusted" ? (
           <p class="font-sans text-caption text-fg-secondary">
-            On a paid plan their changes here land straight away, with a record you can undo. On
-            Free they come to you for review. Deletes always do.
+            Their changes here land straight away, with a record you can undo. Deletes always come
+            to you for review.
           </p>
         ) : (
           <p class="font-sans text-caption text-fg-secondary">

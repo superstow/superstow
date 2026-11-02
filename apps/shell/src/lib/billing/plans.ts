@@ -6,6 +6,8 @@
  * both through the shared fixture so they cannot drift either.
  */
 
+import type { BillingSummary } from "@/lib/api/types";
+
 export type PlanId = "free" | "paid";
 
 export type Plan = {
@@ -106,4 +108,13 @@ export function isPolarCheckout(raw: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Whether this account can mark something trusted: paid time, or a server
+ * without plans. While the plan is unknown it can: the server decides what
+ * actually lands, so a failed read must not lock out someone who has paid.
+ */
+export function mayMarkTrusted(summary: BillingSummary | undefined): boolean {
+  return !summary || !summary.enabled || summary.plan === "paid";
 }

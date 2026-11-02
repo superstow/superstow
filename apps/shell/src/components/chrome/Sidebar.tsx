@@ -20,6 +20,8 @@ import { FolderGroup } from "@/components/primitives/FolderGroup";
 import { NoteRow } from "@/components/primitives/NoteRow";
 import { TreeIndent } from "@/components/primitives/TreeIndent";
 import type { Access, NoteMetadata, RuleKind } from "@/lib/api/types";
+import { mayMarkTrusted } from "@/lib/billing/plans";
+import { useBillingSummary } from "@/lib/billing/use-billing-summary";
 import { useStorageReadout } from "@/lib/billing/use-storage-readout";
 import { type AccessMarkSpec, accessMarkFor, levelInfo } from "@/lib/folders/access-levels";
 import {
@@ -124,7 +126,8 @@ export function Sidebar(props: Props) {
 
   const location = useLocation();
   const navigate = useNavigate();
-  const storage = useStorageReadout();
+  const billing = useBillingSummary();
+  const storage = useStorageReadout(billing);
 
   const ui = useWorkspaceUi();
 
@@ -1273,8 +1276,12 @@ export function Sidebar(props: Props) {
           <ContextMenu
             x={m().x}
             y={m().y}
-            items={accessLevelItems(m().key, m().kind, accessRules(), (access) =>
-              chooseAccess(m().key, m().kind, access, m().noteCount),
+            items={accessLevelItems(
+              m().key,
+              m().kind,
+              accessRules(),
+              (access) => chooseAccess(m().key, m().kind, access, m().noteCount),
+              mayMarkTrusted(billing()),
             )}
             onClose={() => setAccessMenu(null)}
           />
