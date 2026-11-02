@@ -1,7 +1,7 @@
 import { AccessIcon, iconKind } from "@/components/primitives/AccessIcon";
 import type { ContextMenuItem } from "@/components/primitives/ContextMenu";
 import type { Access, RuleKind } from "@/lib/api/types";
-import { ACCESS_LEVELS, levelInfo } from "@/lib/folders/access-levels";
+import { ACCESS_LEVELS, levelInfo, TRUSTED_LAPSED } from "@/lib/folders/access-levels";
 import { type AccessRule, accessStateOf, parentLevelOf } from "@/lib/folders/sharing";
 import { displayNameFromPath } from "@/lib/notes/display-name";
 
@@ -26,9 +26,7 @@ export function accessLevelItems(
   const items: ContextMenuItem[] = ACCESS_LEVELS.map((level) => {
     const checked = state.own && state.level === level.access;
     const locked = level.access === "trusted" && !trustedAllowed;
-    const lockedWhy = checked
-      ? "Your paid time ended, so their changes come to you until you add time."
-      : "Needs paid time.";
+    const lockedWhy = checked ? TRUSTED_LAPSED : "Needs paid time.";
     return {
       label: level.label,
       description: locked ? lockedWhy : level.description,

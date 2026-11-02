@@ -32,6 +32,10 @@ export const ACCESS_LEVELS: ReadonlyArray<AccessLevelInfo> = [
   },
 ];
 
+/** What Trusted means once paid time has ended: the mark stays, writes wait. */
+export const TRUSTED_LAPSED =
+  "Agents read it. Your paid time ended, so their changes come to you until you add time.";
+
 const BY_ACCESS = new Map(ACCESS_LEVELS.map((l) => [l.access, l]));
 
 export function levelInfo(access: Access): AccessLevelInfo {

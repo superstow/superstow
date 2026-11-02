@@ -273,6 +273,7 @@ export function AgentAccessCard() {
             folderPath={c().folderPath}
             noteCount={c().noteCount}
             level={c().level}
+            directWrites={trustedAllowed()}
             onCancel={() => setConfirm(null)}
             onConfirm={() => {
               const { folderPath, level, inherit } = c();

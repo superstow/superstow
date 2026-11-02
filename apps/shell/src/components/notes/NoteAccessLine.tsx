@@ -1,5 +1,7 @@
 import { createMemo, onMount } from "solid-js";
 import { AccessLineView } from "@/components/notes/AccessLineView";
+import { mayMarkTrusted } from "@/lib/billing/plans";
+import { useBillingSummary } from "@/lib/billing/use-billing-summary";
 import { accessMarkFor } from "@/lib/folders/access-levels";
 import {
   createFolderSettingsStore,
@@ -16,6 +18,7 @@ import { displayNameFromPath } from "@/lib/notes/display-name";
  */
 export function NoteAccessLine(props: { path: string | null }) {
   const settings = createFolderSettingsStore().resource;
+  const billing = useBillingSummary();
   onMount(() => enableFolderSettingsOnClient());
   // Only once loaded: reading earlier would suspend the note view.
   const rules = createMemo(() =>
@@ -33,5 +36,5 @@ export function NoteAccessLine(props: { path: string | null }) {
       (from) => displayNameFromPath(from) ?? from,
     );
   });
-  return <AccessLineView mark={mark()} />;
+  return <AccessLineView mark={mark()} lapsed={!mayMarkTrusted(billing())} />;
 }

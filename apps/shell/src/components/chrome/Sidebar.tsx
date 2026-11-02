@@ -1322,6 +1322,7 @@ export function Sidebar(props: Props) {
             folderPath={p().folderPath}
             noteCount={p().noteCount}
             level={p().level}
+            directWrites={mayMarkTrusted(billing())}
             onCancel={() => setShareConfirm(null)}
             onConfirm={() => {
               const { folderPath, level, inherit } = p();

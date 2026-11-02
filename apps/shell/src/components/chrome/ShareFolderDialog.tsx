@@ -9,6 +9,8 @@ type Props = {
   noteCount: number;
   /** The level being set: both open the folder to agents. */
   level: "shared" | "trusted";
+  /** False once paid time has ended: trusted writes wait for review. */
+  directWrites?: boolean;
   busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -46,8 +48,9 @@ export function ShareFolderDialog(props: Props) {
         </p>
         {props.level === "trusted" ? (
           <p class="font-sans text-caption text-fg-secondary">
-            Their changes here land straight away, with a record you can undo. Deletes always come
-            to you for review.
+            {props.directWrites === false
+              ? "Your paid time ended, so their changes here come to you for review until you add time."
+              : "Their changes here land straight away, with a record you can undo. Deletes always come to you for review."}
           </p>
         ) : (
           <p class="font-sans text-caption text-fg-secondary">
