@@ -1028,6 +1028,9 @@ export function Sidebar(props: Props) {
       const noteCount = liveNotes().filter((n) => isUnderPath(n.path, folderPath)).length;
       // Create items first (create inside this folder), then paste-move,
       // then the destructive action — matches the right-click-create spec.
+      // Unfiled collects notes with no folder. It has no path, so it cannot be
+      // moved, copied or linked to.
+      const isPlace = folderPath !== UNFILED;
       const items: ContextMenuItem[] = [
         ...createMenuItems(folderPath),
         {
@@ -1035,19 +1038,23 @@ export function Sidebar(props: Props) {
           icon: "i-iconoir-edit-pencil",
           onSelect: () => setEditing(target),
         },
-        {
-          label: "Move to…",
-          icon: "i-iconoir-drag-hand-gesture",
-          onSelect: () => {
-            setMoveTarget({ kind: "folder", folderPath });
-            closeMenu();
-          },
-        },
-        {
-          label: "Make a copy",
-          icon: "i-iconoir-copy",
-          onSelect: () => void duplicateFolder(folderPath),
-        },
+        ...(isPlace
+          ? [
+              {
+                label: "Move to…",
+                icon: "i-iconoir-drag-hand-gesture",
+                onSelect: () => {
+                  setMoveTarget({ kind: "folder", folderPath });
+                  closeMenu();
+                },
+              },
+              {
+                label: "Make a copy",
+                icon: "i-iconoir-copy",
+                onSelect: () => void duplicateFolder(folderPath),
+              },
+            ]
+          : []),
         {
           label: "Search in folder",
           icon: "i-iconoir-search",
@@ -1058,17 +1065,18 @@ export function Sidebar(props: Props) {
           icon: "i-iconoir-bookmark",
           onSelect: () => toggleBookmark({ kind: "folder", folderPath }),
         },
-        {
-          label: "Copy path",
-          icon: "i-iconoir-link",
-          onSelect: () => void copyText(folderPath, "path"),
-        },
+        ...(isPlace
+          ? [
+              {
+                label: "Copy path",
+                icon: "i-iconoir-link",
+                onSelect: () => void copyText(folderPath, "path"),
+              },
+              // No rule can cover Unfiled, so a level on it would do nothing.
+              accessMenuItem(folderPath, "folder", noteCount, anchor),
+            ]
+          : []),
       ];
-      // Unfiled collects notes with no folder; it is not a path a rule can
-      // cover, so a level set on it would do nothing.
-      if (folderPath !== UNFILED) {
-        items.push(accessMenuItem(folderPath, "folder", noteCount, anchor));
-      }
       items.push({
         label: "Move to trash",
         icon: "i-iconoir-trash",
