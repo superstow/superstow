@@ -27,8 +27,6 @@ type FolderGroupProps = {
   onDragLeave?: () => void;
   onDrop?: (e: DragEvent) => void;
   dropActive?: boolean;
-  /** Another surface just asked to be shown this row. */
-  revealed?: boolean;
   /**
    * The agent access the folder icon carries. It has to be something the user
    * can see rather than remember, because a folder that agents can read looks
@@ -48,13 +46,12 @@ export function FolderGroup(props: FolderGroupProps) {
     <div class={props.class}>
       <div
         class="group flex items-stretch mx-2 rounded-md text-fg-secondary transition-colors duration-fast ease-remstow hover:bg-ink-05 hover:text-fg"
-        classList={{ "bg-accent-soft-2": props.dropActive || props.revealed }}
+        classList={{ "bg-accent-soft-2": props.dropActive }}
       >
         <button
           type="button"
           class="tree-row flex flex-1 items-center gap-2 h-[26px] pl-2 pr-2 bg-transparent border-none rounded-md cursor-pointer text-left focus-ring whitespace-nowrap text-inherit"
           ref={attachLongPress}
-          data-revealed={props.revealed ? "" : undefined}
           onClick={props.onToggle}
           aria-expanded={props.open ?? false}
           onContextMenu={(e) => props.onContextMenu?.(e)}

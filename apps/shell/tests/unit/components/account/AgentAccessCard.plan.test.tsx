@@ -1,7 +1,7 @@
 /**
  * Settings -> Agent access, by plan: Trusted needs paid time, except on a
- * server without plans. A row already trusted keeps its level when paid time
- * runs out, and the card says why agents' changes now wait.
+ * server without plans. When paid time runs out on something trusted, the card
+ * says why agents' changes now wait.
  */
 
 import { render, screen } from "@solidjs/testing-library";
@@ -61,7 +61,6 @@ describe("AgentAccessCard by plan", () => {
   it("says nothing about paying with paid time", async () => {
     summary = { ...base, plan: "paid", paid_through_at: "2099-01-01T00:00:00Z" };
     render(() => <AgentAccessCard />);
-    await screen.findByTestId("agent-access-empty");
     await screen.findByText(/their changes land straight away/);
     expect(screen.queryByText(/Needs paid time\./)).toBeNull();
   });
@@ -69,19 +68,16 @@ describe("AgentAccessCard by plan", () => {
   it("says nothing about paying on a server without plans", async () => {
     summary = { ...base, enabled: false, storage_limit: null, bridge_limit: null };
     render(() => <AgentAccessCard />);
-    await screen.findByTestId("agent-access-empty");
+    await screen.findByText(/their changes land straight away/);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.queryByText(/Needs paid time\./)).toBeNull();
   });
 
-  it("keeps a trusted row after paid time ends, and says why changes now wait", async () => {
+  it("says why changes wait once paid time ends on something trusted", async () => {
     summary = { ...base, paid_through_at: "2020-01-01T00:00:00Z" };
     await transport.folders.settings.set("decisions", "trusted");
     render(() => <AgentAccessCard />);
     const notice = await screen.findByTestId("agent-access-lapsed");
     expect(notice).toHaveTextContent(/paid time has ended/);
-    expect(await screen.findByRole("button", { name: /Show decisions/ })).toHaveTextContent(
-      "Trusted",
-    );
   });
 });

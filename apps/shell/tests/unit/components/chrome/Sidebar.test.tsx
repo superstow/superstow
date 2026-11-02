@@ -600,44 +600,6 @@ describe("Sidebar", () => {
     expect(screen.getByText("mock-layer")).toBeInTheDocument();
   });
 
-  it("reveal opens the folders above a note and points its row out", async () => {
-    applyExpandedFolders(new Set());
-    const ui = createWorkspaceUi();
-    renderAt("/welcome", () => (
-      <WorkspaceUiProvider value={ui}>
-        <Sidebar />
-      </WorkspaceUiProvider>
-    ));
-    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    expect(screen.queryByText("mock-layer")).toBeNull();
-
-    ui.explorerActions()?.reveal("decisions/mock-layer", "file");
-
-    const row = (await screen.findByText("mock-layer")).closest("button");
-    expect(row).toHaveAttribute("data-revealed");
-    await waitFor(() => expect(document.activeElement).toBe(row));
-  });
-
-  it("reveal points out a folder row", async () => {
-    applyExpandedFolders(new Set());
-    const ui = createWorkspaceUi();
-    renderAt("/welcome", () => (
-      <WorkspaceUiProvider value={ui}>
-        <Sidebar />
-      </WorkspaceUiProvider>
-    ));
-    await waitFor(() => expect(screen.getByText("captures")).toBeInTheDocument(), {
-      timeout: 3000,
-    });
-
-    ui.explorerActions()?.reveal("captures", "folder");
-
-    await waitFor(() => expect(rowButton("captures")).toHaveAttribute("data-revealed"));
-    expect(rowButton("decisions")).not.toHaveAttribute("data-revealed");
-  });
-
   it("puts a folder back, open as it was, when its move fails", async () => {
     applyExpandedFolders(new Set(["decisions"]));
     const move = vi

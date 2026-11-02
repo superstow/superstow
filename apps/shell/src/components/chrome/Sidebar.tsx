@@ -107,10 +107,6 @@ type NewFolder = { parentPath: string | null };
 
 /** Active drag-over drop target. `folder` null = root (unfile/move-to-root). */
 type DropTarget = { folder: string | null };
-type RevealedRow = { readonly key: string; readonly kind: RuleKind };
-
-/** How long a row another surface asked to see stays washed. */
-const REVEAL_MS = 2500;
 
 /**
  * Sidebar navigation — folders-first; the folder tree is the only spatial view. Live
@@ -134,7 +130,6 @@ export function Sidebar(props: Props) {
   const storage = useStorageReadout(billing);
 
   const ui = useWorkspaceUi();
-  let asideRef: HTMLElement | undefined;
 
   const activeNoteId = createMemo(() => {
     const m = location.pathname.match(/^\/notes\/([^/]+)/);
@@ -240,25 +235,6 @@ export function Sidebar(props: Props) {
       openFolder(folder);
       folder = parentFolder(folder);
     }
-  }
-  // The row another surface asked to see (Settings' Agent access list). The
-  // wash fades on its own: it answers "where is it?", and is not a selection.
-  const [revealedRow, setRevealedRow] = createSignal<RevealedRow | null>(null);
-  let revealTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(revealTimer));
-  function revealRow(key: string, kind: RuleKind) {
-    setTrashMode(false);
-    revealFolder(kind === "folder" ? key : parentFolder(key));
-    setRevealedRow({ key, kind });
-    clearTimeout(revealTimer);
-    revealTimer = setTimeout(() => setRevealedRow(null), REVEAL_MS);
-    // After the opened folders have rendered. Focus too, so the menu key or a
-    // screen reader lands on the row; the wash is what a mouse user sees.
-    requestAnimationFrame(() => {
-      const row = asideRef?.querySelector<HTMLElement>("[data-revealed]");
-      row?.scrollIntoView({ block: "nearest" });
-      row?.focus({ preventScroll: true });
-    });
   }
   /** A folder moved: the folders that were open in it stay open at its new
    *  path. */
@@ -1041,7 +1017,6 @@ export function Sidebar(props: Props) {
           onCommitNewFolder={(v) => void commitCreateFolder(v)}
           onCancelNewFolder={() => setNewFolder(null)}
           dropTarget={dropTarget()}
-          revealed={revealedRow()}
           rowMark={rowMark}
           onNoteDragStart={onNoteDragStart}
           onFolderDragStart={onFolderDragStart}
@@ -1141,18 +1116,12 @@ export function Sidebar(props: Props) {
       newFolder: startCreateFolder,
       moveNote: (noteId) => setMoveTarget({ kind: "note", noteId }),
       showTrash: () => setTrashMode(true),
-      reveal: revealRow,
     });
     onCleanup(() => ui?.setExplorerActions(null));
   });
 
   return (
-    <aside
-      ref={asideRef}
-      class="w-full h-full flex flex-col"
-      aria-label="Note explorer"
-      data-testid="sidebar"
-    >
+    <aside class="w-full h-full flex flex-col" aria-label="Note explorer" data-testid="sidebar">
       {/* ── Vault label, with the create menu (new note, new folder) ── */}
       <div class="flex items-center justify-between pl-4 pr-2 pt-2.5 pb-1.5">
         <span class="eyebrow-label">Vault</span>
@@ -1455,7 +1424,6 @@ type ProjectTreeNodeProps = {
   onCancelNewFolder: () => void;
   // Drag-and-drop: a whole-row draggable, folder headers are drop targets.
   dropTarget: DropTarget | null;
-  revealed: RevealedRow | null;
   onNoteDragStart: (e: DragEvent, noteId: string) => void;
   onFolderDragStart: (e: DragEvent, folderPath: string) => void;
   onFolderDragOver: (e: DragEvent, folderPath: string) => void;
@@ -1485,7 +1453,6 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
               onCancelRename={props.onCancelRename}
               onOpenMenu={props.onOpenMenu}
               onNoteDragStart={props.onNoteDragStart}
-              revealed={props.revealed?.kind === "file" && props.revealed.key === n().path}
               mark={props.rowMark(n().path, "file")}
             />
           )}
@@ -1509,7 +1476,6 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
             onDragLeave={() => props.onFolderDragLeave(f().path)}
             onDrop={(e) => props.onFolderDrop(e, f().path)}
             dropActive={isDropActive()}
-            revealed={props.revealed?.kind === "folder" && props.revealed.key === f().path}
             mark={props.rowMark(f().path, "folder")}
           >
             <Show when={showNewFolderRow()}>
@@ -1540,7 +1506,6 @@ type NoteListItemProps = {
   onCancelRename: () => void;
   onOpenMenu: (e: MouseEvent | KeyboardEvent, target: MenuTarget) => void;
   onNoteDragStart: (e: DragEvent, noteId: string) => void;
-  revealed?: boolean;
   /** The access mark, rendered the same way as on a folder row. */
   mark?: AccessMarkSpec | null;
 };
@@ -1568,7 +1533,6 @@ function NoteListItem(props: NoteListItemProps) {
       fallback={
         <NoteRow
           active={props.activeId === props.note.note_id}
-          revealed={props.revealed}
           depth={props.depth}
           onClick={() => navigate(href())}
           onContextMenu={(e: MouseEvent) => props.onOpenMenu(e, target())}
