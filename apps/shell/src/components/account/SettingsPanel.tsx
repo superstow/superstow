@@ -30,7 +30,7 @@ export function SettingsPanel() {
   );
 
   return (
-    <div class="mx-auto w-full max-w-3xl px-4 sm:px-8 py-12 flex flex-col gap-12">
+    <div class="mx-auto w-full max-w-3xl px-4 sm:px-8 py-12 flex flex-col gap-16">
       <PageHeader title="Settings" description="Appearance, agents, and your account." />
 
       <SettingsSection id="preferences" label="Preferences">
@@ -81,7 +81,10 @@ function SettingsSection(props: {
       aria-labelledby={`${props.id}-label`}
       class="flex flex-col gap-3 scroll-mt-6"
     >
-      <h2 id={`${props.id}-label`} class="eyebrow-label m-0 font-normal">
+      <h2
+        id={`${props.id}-label`}
+        class="m-0 font-mono font-normal text-caption tracking-[0.13em] text-fg-tertiary uppercase"
+      >
         {props.label}
       </h2>
       {props.children}
