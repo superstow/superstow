@@ -165,21 +165,21 @@ pub async fn get_by_id(
     Ok(row)
 }
 
+const LIST_BY_STATUS_SQL: &str = "SELECT * FROM proposals \
+     WHERE account_id = ? AND status = ? \
+     ORDER BY created_at DESC";
+
 pub async fn list_for_account(
     pool: &DbPool,
     account_id: &str,
     status: Option<ProposalStatus>,
 ) -> Result<Vec<ProposalRow>, DbError> {
     let rows = if let Some(status) = status {
-        sqlx::query_as::<_, ProposalRow>(
-            "SELECT * FROM proposals \
-             WHERE account_id = ? AND status = ? \
-             ORDER BY created_at DESC",
-        )
-        .bind(account_id)
-        .bind(status)
-        .fetch_all(pool)
-        .await?
+        sqlx::query_as::<_, ProposalRow>(LIST_BY_STATUS_SQL)
+            .bind(account_id)
+            .bind(status)
+            .fetch_all(pool)
+            .await?
     } else {
         sqlx::query_as::<_, ProposalRow>(
             "SELECT * FROM proposals WHERE account_id = ? ORDER BY created_at DESC",
@@ -189,6 +189,29 @@ pub async fn list_for_account(
         .await?
     };
     Ok(rows)
+}
+
+/// The ids are chosen from the index alone, so only the rows returned have their
+/// bodies read, however long the account's history is. They are the most recently
+/// resolved, so the cut cannot hide what was just dealt with. They are returned in
+/// the order of the full list: newest made first, then status, then as inserted.
+const LIST_RESOLVED_SQL: &str = "SELECT * FROM proposals WHERE rowid IN ( \
+         SELECT rowid FROM proposals \
+         WHERE account_id = ? AND status <> 'pending' \
+         ORDER BY resolved_at DESC, created_at DESC, rowid DESC LIMIT ? \
+     ) ORDER BY created_at DESC, status, rowid";
+
+/// At most `limit` proposals that are no longer pending (see `LIST_RESOLVED_SQL`).
+pub async fn list_resolved(
+    pool: &DbPool,
+    account_id: &str,
+    limit: i64,
+) -> Result<Vec<ProposalRow>, DbError> {
+    Ok(sqlx::query_as::<_, ProposalRow>(LIST_RESOLVED_SQL)
+        .bind(account_id)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?)
 }
 
 /// Transition a proposal from `from` to a new status, gated by `account_id`
@@ -368,6 +391,157 @@ mod tests {
 
         let all = list_for_account(&pool, "ACRN-PROP", None).await.unwrap();
         assert_eq!(all.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_pending_query_does_not_return_resolved_rows() {
+        let pool = setup_with_pairing().await;
+        for (id, status) in [
+            ("prop_p", ProposalStatus::Pending),
+            ("prop_a", ProposalStatus::Accepted),
+            ("prop_r", ProposalStatus::Rejected),
+            ("prop_d", ProposalStatus::Dismissed),
+        ] {
+            insert(&pool, &proposal_sample(id, "ACRN-PROP", "pair_p", status))
+                .await
+                .unwrap();
+        }
+
+        let pending = list_for_account(&pool, "ACRN-PROP", Some(ProposalStatus::Pending))
+            .await
+            .unwrap();
+
+        let ids: Vec<&str> = pending.iter().map(|p| p.proposal_id.as_str()).collect();
+        assert_eq!(ids, ["prop_p"]);
+    }
+
+    #[tokio::test]
+    async fn list_resolved_is_newest_first_limited_and_skips_pending() {
+        let pool = setup_with_pairing().await;
+        let rows = [
+            ("prop_old", ProposalStatus::Accepted, "2026-05-01T00:00:00Z"),
+            ("prop_mid", ProposalStatus::Rejected, "2026-05-02T00:00:00Z"),
+            (
+                "prop_new",
+                ProposalStatus::Dismissed,
+                "2026-05-03T00:00:00Z",
+            ),
+            ("prop_p", ProposalStatus::Pending, "2026-05-04T00:00:00Z"),
+        ];
+        for (id, status, at) in rows {
+            let mut row = proposal_sample(id, "ACRN-PROP", "pair_p", status);
+            row.created_at = at.into();
+            insert(&pool, &row).await.unwrap();
+        }
+
+        let listed = list_resolved(&pool, "ACRN-PROP", 2).await.unwrap();
+
+        let ids: Vec<&str> = listed.iter().map(|p| p.proposal_id.as_str()).collect();
+        assert_eq!(ids, ["prop_new", "prop_mid"]);
+        assert!(list_resolved(&pool, "ACRN-SOMEONE-ELSE", 2)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    /// The cut to `limit` must not hide what was just dealt with, which may have
+    /// waited a long time. The list still reads oldest-made last, as it always has.
+    #[tokio::test]
+    async fn list_resolved_keeps_what_was_resolved_last_however_old() {
+        let pool = setup_with_pairing().await;
+        let rows = [
+            (
+                "prop_waited",
+                "2026-05-01T00:00:00Z",
+                "2026-06-09T00:00:00Z",
+            ),
+            ("prop_mid", "2026-05-02T00:00:00Z", "2026-05-03T00:00:00Z"),
+            ("prop_new", "2026-05-03T00:00:00Z", "2026-05-04T00:00:00Z"),
+        ];
+        for (id, made, resolved) in rows {
+            let mut row = proposal_sample(id, "ACRN-PROP", "pair_p", ProposalStatus::Rejected);
+            row.created_at = made.into();
+            row.resolved_at = Some(resolved.into());
+            insert(&pool, &row).await.unwrap();
+        }
+
+        let listed = list_resolved(&pool, "ACRN-PROP", 2).await.unwrap();
+
+        let ids: Vec<&str> = listed.iter().map(|p| p.proposal_id.as_str()).collect();
+        assert_eq!(ids, ["prop_new", "prop_waited"]);
+    }
+
+    /// Below the limit the list is what reading everything and dropping the pending
+    /// rows returned, down to the order of proposals made in the same instant.
+    #[tokio::test]
+    async fn list_resolved_keeps_the_order_of_the_full_list_among_ties() {
+        let pool = setup_with_pairing().await;
+        let rows = [
+            ("prop_1", ProposalStatus::Rejected),
+            ("prop_2", ProposalStatus::Accepted),
+            ("prop_3", ProposalStatus::Pending),
+            ("prop_4", ProposalStatus::Dismissed),
+            ("prop_5", ProposalStatus::Accepted),
+            ("prop_6", ProposalStatus::Rejected),
+        ];
+        for (id, status) in rows {
+            let mut row = proposal_sample(id, "ACRN-PROP", "pair_p", status);
+            row.created_at = "2026-05-01T00:00:00Z".into();
+            insert(&pool, &row).await.unwrap();
+        }
+
+        let full: Vec<String> = list_for_account(&pool, "ACRN-PROP", None)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.status != ProposalStatus::Pending)
+            .map(|p| p.proposal_id)
+            .collect();
+        let listed: Vec<String> = list_resolved(&pool, "ACRN-PROP", 200)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.proposal_id)
+            .collect();
+
+        assert_eq!(listed, full);
+    }
+
+    async fn plan(pool: &DbPool, sql: &str) -> Vec<String> {
+        let rows: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .bind("ACRN-PROP")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        rows.into_iter().map(|row| row.3).collect()
+    }
+
+    /// `status` and `created_at` sit after the body in the row, so a table scan
+    /// reads every body to reach them. Choosing the rows comes from the index.
+    #[tokio::test]
+    async fn the_resolved_query_chooses_rows_from_the_index_alone() {
+        let pool = setup_with_pairing().await;
+        let details = plan(&pool, LIST_RESOLVED_SQL).await;
+        assert!(
+            details
+                .iter()
+                .any(|d| d.contains("COVERING INDEX idx_proposals_resolved_newest")),
+            "{details:?}"
+        );
+    }
+
+    /// The new index must not tempt the pending list into walking the history.
+    #[tokio::test]
+    async fn the_pending_query_uses_the_status_index() {
+        let pool = setup_with_pairing().await;
+        let details = plan(&pool, LIST_BY_STATUS_SQL).await;
+        assert!(
+            details
+                .iter()
+                .any(|d| d.contains("idx_proposals_account_status")),
+            "{details:?}"
+        );
     }
 
     #[tokio::test]

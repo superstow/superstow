@@ -5,7 +5,8 @@
  * different state for each:
  *   - the vault is locked → `TransportLockedError` (this file),
  *   - the command failed → `ApiErrorResponse` (`@/lib/api/errors`),
- *   - a body would not decrypt → `EnvelopeError` (this file).
+ *   - a body would not decrypt → `EnvelopeError` (`@/lib/crypto/envelope`,
+ *     re-exported here so there is one class for `instanceof` to match).
  * Keeping "locked" as its own type lets a caller map it to an "unlock your
  * vault" prompt without mistaking it for a not-found or a decrypt failure.
  */
@@ -20,13 +21,4 @@ export class TransportLockedError extends Error {
  * Why an envelope would not open. The review and read surfaces render these
  * (`ProposalBodyResult.decryptError`, the unreadable-note state).
  */
-export type EnvelopeErrorCode = "version_mismatch" | "ad_mismatch" | "decrypt_failed" | "malformed";
-
-export class EnvelopeError extends Error {
-  readonly code: EnvelopeErrorCode;
-  constructor(code: EnvelopeErrorCode, message: string) {
-    super(message);
-    this.name = "EnvelopeError";
-    this.code = code;
-  }
-}
+export { EnvelopeError, type EnvelopeErrorCode } from "@/lib/crypto/envelope";

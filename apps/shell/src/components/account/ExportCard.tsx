@@ -1,7 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import { Button } from "@/components/primitives/Button";
 import { type ExportNote, zipExport } from "@/lib/notes/markdown-export";
-import { createNotesStore } from "@/lib/notes/store";
+import { createNotesStore, refetchNotes } from "@/lib/notes/store";
 import { transport } from "@/lib/transport";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
 
@@ -21,6 +21,17 @@ export function ExportCard() {
     // disagree with what readBody sees (they'd read different holders otherwise).
     if (!transport.isUnlocked()) {
       setResult("Your notes are locked. Unlock them first, then export.");
+      return;
+    }
+    // The held list stands in for a failed read. Exporting from it would pass off
+    // an empty or stale zip as a backup.
+    if (store.resource.error) {
+      refetchNotes();
+      setResult("Couldn't load your notes, so nothing was exported. Try again in a moment.");
+      return;
+    }
+    if (store.resource.latest === undefined) {
+      setResult("Your notes are still loading. Try again in a moment.");
       return;
     }
     setBusy(true);

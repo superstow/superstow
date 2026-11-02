@@ -109,7 +109,9 @@ pub async fn set_paid_through(
 /// sealed documents, and proposals still waiting for review.
 ///
 /// The head is found per note through `idx_snapshots_note_created`, so this
-/// costs one index probe per note rather than a scan of all history.
+/// costs one index probe per note rather than a scan of all history, but it still
+/// reads every current body. The full count, kept as the reference `stored_usage`
+/// is tested against; not for the write path.
 pub async fn storage_bytes(
     executor: impl Executor<'_, Database = Sqlite>,
     account_id: &str,
@@ -129,6 +131,22 @@ pub async fn storage_bytes(
     .fetch_one(executor)
     .await?;
     Ok(bytes)
+}
+
+/// What an account stores against its plan, from the figure the database keeps
+/// current in the same transaction as every write that changes it (see the
+/// `storage_usage_*` triggers). One primary-key read, however much is stored, so
+/// it is safe to ask inside a write transaction. Always equals `storage_bytes`.
+pub async fn stored_usage(
+    executor: impl Executor<'_, Database = Sqlite>,
+    account_id: &str,
+) -> Result<i64, DbError> {
+    let row: Option<(i64,)> =
+        sqlx::query_as("SELECT storage_bytes FROM accounts WHERE account_id = ?")
+            .bind(account_id)
+            .fetch_optional(executor)
+            .await?;
+    Ok(row.map_or(0, |(bytes,)| bytes))
 }
 
 /// Drop history older than `before` (keeping each note's head) for accounts
@@ -231,6 +249,27 @@ mod tests {
         }
     }
 
+    /// Two saves in the same instant: the later insert is the head, to the count
+    /// and to the stored figure alike.
+    #[tokio::test]
+    async fn the_stored_figure_takes_the_later_of_two_snapshots_at_the_same_time() {
+        let pool = pool_with_account("acct").await;
+        notes::insert(&pool, &note_sample("n1", "acct"))
+            .await
+            .unwrap();
+        let at = "2026-09-01T00:00:00Z";
+        snapshots::insert(&pool, &snap("s_first", "aaaaaaaaaa", at))
+            .await
+            .unwrap();
+        snapshots::insert(&pool, &snap("s_second", "bbbb", at))
+            .await
+            .unwrap();
+
+        let full = storage_bytes(&pool, "acct").await.unwrap();
+        assert_eq!(full, 4);
+        assert_eq!(stored_usage(&pool, "acct").await.unwrap(), full);
+    }
+
     #[tokio::test]
     async fn storage_counts_current_bodies_and_pruning_keeps_them() {
         let pool = pool_with_account("acct").await;
@@ -270,5 +309,73 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    /// An account with data from before the stored figure existed gets it from a
+    /// full recomputation when the migration runs, and every write after that
+    /// moves it from there.
+    #[tokio::test]
+    async fn the_migration_backfills_the_stored_figure_from_a_full_recomputation() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::str::FromStr;
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::from_str("sqlite::memory:")
+                    .unwrap()
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        const BACKFILL: i64 = 38;
+        for m in migrator.iter().filter(|m| m.version < BACKFILL) {
+            sqlx::raw_sql(&m.sql).execute(&pool).await.unwrap();
+        }
+
+        sqlx::raw_sql(
+            "INSERT INTO accounts (account_id, passphrase_hash, kdf_params, created_at) VALUES \
+               ('A', 'h', '{}', 't'), ('B', 'h', '{}', 't'), ('EMPTY', 'h', '{}', 't'); \
+             INSERT INTO mcp_pairings (pairing_id, account_id, label, created_at) VALUES \
+               ('p', 'A', 'l', 't'); \
+             INSERT INTO notes (note_id, account_id, frontmatter, created_at, updated_at, meta) \
+             VALUES ('n1', 'A', '{}', 't', 't', 'mmmmm'), ('n2', 'A', '{}', 't', 't', NULL), \
+                    ('n3', 'B', '{}', 't', 't', 'mm'); \
+             INSERT INTO snapshots (snapshot_id, note_id, payload, nonce, associated_data, \
+                                    op_count, created_at) VALUES \
+               ('s1', 'n1', 'old-old-old', '', '', 0, '1'), ('s2', 'n1', 'head', '', '', 0, '2'), \
+               ('s3', 'n3', 'other', '', '', 0, '1'); \
+             INSERT INTO vault_docs (account_id, name, payload, version, updated_at) VALUES \
+               ('A', 'folders', 'ddd', 1, 't'); \
+             INSERT INTO proposals (proposal_id, account_id, pairing_id, body_ciphertext, nonce, \
+                                    associated_data, status, created_at, meta) VALUES \
+               ('w', 'A', 'p', 'waiting', '', '', 'pending', 't', 'x'), \
+               ('r', 'A', 'p', 'resolved-is-not-counted', '', '', 'rejected', 't', NULL);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        for m in migrator.iter().filter(|m| m.version >= BACKFILL) {
+            sqlx::raw_sql(&m.sql).execute(&pool).await.unwrap();
+        }
+
+        // head 4 + meta 5 + document 3 + proposal 7 + its meta 1
+        assert_eq!(stored_usage(&pool, "A").await.unwrap(), 20);
+        for account in ["A", "B", "EMPTY"] {
+            assert_eq!(
+                stored_usage(&pool, account).await.unwrap(),
+                storage_bytes(&pool, account).await.unwrap(),
+                "{account}"
+            );
+        }
+
+        // Trusted from here on: a write moves the figure, not a recount.
+        sqlx::query("UPDATE notes SET meta = 'm' WHERE note_id = 'n1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored_usage(&pool, "A").await.unwrap(), 16);
     }
 }

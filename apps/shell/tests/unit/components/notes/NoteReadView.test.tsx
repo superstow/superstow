@@ -4,16 +4,19 @@
  */
 
 import { MemoryRouter, Route } from "@solidjs/router";
-import { render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { NoteReadView } from "@/components/notes/NoteReadView";
 import { ApiErrorResponse } from "@/lib/api/errors";
+import { EnvelopeError } from "@/lib/crypto";
 import { _resetNotesStoreForTests, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { transport } from "@/lib/transport";
 import { seed } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
+import { createWorkspaceUi, renderWithUi } from "../../../support/workspace-ui";
 
 // NoteReadView embeds NoteRightPane, which uses useNavigate — renders need a
 // Router context.
@@ -92,6 +95,136 @@ describe("NoteReadView", () => {
     const onUnauthorized = vi.fn();
     renderView(() => <NoteReadView noteId="note-001" onUnauthorized={onUnauthorized} />);
     await waitFor(() => expect(onUnauthorized).toHaveBeenCalled(), { timeout: 1000 });
+  });
+
+  it("shows the unreadable-note state, with its code, for a body that will not decrypt", async () => {
+    await unlockForTest();
+    // The class the crypto layer really throws.
+    const read = vi
+      .spyOn(transport.notes, "readBody")
+      .mockRejectedValue(new EnvelopeError("decrypt_failed", "decrypt_failed"));
+    onTestFinished(() => read.mockRestore());
+    renderView(() => <NoteReadView noteId="note-001" />);
+    await waitFor(
+      () => expect(screen.getByText("Could not decrypt this note.")).toBeInTheDocument(),
+      { timeout: 3000 },
+    );
+    expect(screen.getByText("code: crypto.decrypt_failed")).toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't load this note/)).toBeNull();
+  });
+
+  it("keeps the open note when a background refetch of the notes list fails", async () => {
+    await unlockForTest();
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => quiet.mockRestore());
+    renderView(() => (
+      <RouteErrorBoundary>
+        <NoteReadView noteId="note-001" />
+      </RouteErrorBoundary>
+    ));
+    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    const list = vi
+      .spyOn(transport.notes, "list")
+      .mockRejectedValue(new ApiErrorResponse(502, { code: "server_error", message: "deploying" }));
+    onTestFinished(() => list.mockRestore());
+    refetchNotes();
+    await waitFor(() => expect(list).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(screen.queryByText("This page stopped working.")).toBeNull();
+    expect(screen.getByText(/First capture body/)).toBeInTheDocument();
+  });
+
+  it("does not rename a note while the list that says where it lives has failed", async () => {
+    await unlockForTest();
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => quiet.mockRestore());
+    const list = vi
+      .spyOn(transport.notes, "list")
+      .mockRejectedValue(new ApiErrorResponse(502, { code: "server_error", message: "deploying" }));
+    onTestFinished(() => list.mockRestore());
+    const update = vi.spyOn(transport.notes, "updateMetadata");
+    onTestFinished(() => update.mockRestore());
+    renderView(() => (
+      <RouteErrorBoundary>
+        <NoteReadView noteId="note-001" />
+      </RouteErrorBoundary>
+    ));
+    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    const rename = (name: string) => {
+      const title = document.querySelector("input") as HTMLInputElement;
+      fireEvent.focus(title);
+      fireEvent.input(title, { target: { value: name } });
+      fireEvent.blur(title);
+    };
+
+    rename("Renamed");
+    expect(update).not.toHaveBeenCalled();
+    expect((document.querySelector("input") as HTMLInputElement).value).toBe("");
+
+    // Once the list is back the note's folder is known, and the rename keeps it.
+    list.mockRestore();
+    refetchNotes();
+    await waitFor(() => expect(screen.getByTestId("note-breadcrumb").textContent).not.toBe(""));
+    rename("Renamed");
+    expect(update).toHaveBeenCalledWith("note-001", { path: "captures/Renamed" });
+  });
+
+  it("does not rewrite a note's structure from nothing while the list has failed", async () => {
+    await unlockForTest();
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => quiet.mockRestore());
+    const list = vi
+      .spyOn(transport.notes, "list")
+      .mockRejectedValue(new ApiErrorResponse(502, { code: "server_error", message: "deploying" }));
+    onTestFinished(() => list.mockRestore());
+    const update = vi.spyOn(transport.notes, "updateMetadata");
+    onTestFinished(() => update.mockRestore());
+    const saved = vi.spyOn(transport.notes, "patchBody");
+    onTestFinished(() => saved.mockRestore());
+    renderView(() => <NoteReadView noteId="note-001" />);
+    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    const editable = screen
+      .getByTestId("note-editor-surface")
+      .querySelector<HTMLElement>("[contenteditable]") as HTMLElement;
+    editable.textContent = `${editable.textContent} edited`;
+    fireEvent.input(editable, { bubbles: true });
+    await waitFor(() => expect(saved).toHaveBeenCalled(), { timeout: 3000 });
+    await saved.mock.results[0]?.value;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // The body still saves. Its section ids wait for the structure they build on.
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("offers no frontmatter to edit until the list that holds it has loaded", async () => {
+    await unlockForTest();
+    const list = vi
+      .spyOn(transport.notes, "list")
+      .mockRejectedValue(new ApiErrorResponse(502, { code: "server_error", message: "deploying" }));
+    onTestFinished(() => list.mockRestore());
+    renderWithUi(createWorkspaceUi(), () => (
+      <MemoryRouter>
+        <Route path="*" component={() => <NoteReadView noteId="note-001" />} />
+      </MemoryRouter>
+    ));
+    await waitFor(() => expect(screen.getByText(/First capture body/)).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    // Its text would stand for an empty mapping, and saving it would wipe the real one.
+    expect(document.querySelector("textarea")).toBeNull();
+
+    list.mockRestore();
+    refetchNotes();
+    await waitFor(() => expect(document.querySelector("textarea")).not.toBeNull());
   });
 
   it("shows the network-error state and Try again button on a server error", async () => {

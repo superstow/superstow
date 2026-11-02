@@ -19,6 +19,10 @@ const TAG_NOTE_META: u8 = 0x0A;
 const TAG_VAULT_DOC: u8 = 0x0B;
 const TAG_BRIDGE_WRAP: u8 = 0x0C;
 const TAG_PROPOSAL_META: u8 = 0x0D;
+/// Preferences sealed in the browser's own storage, in `envelope.ts`. They never
+/// reach Rust, so this only keeps the tag from being reused for something else.
+#[cfg_attr(not(test), allow(dead_code))]
+const TAG_LOCAL_PREFS: u8 = 0x0E;
 
 /// AD for a note snapshot.
 ///
@@ -270,6 +274,7 @@ mod tests {
             TAG_VAULT_DOC,
             TAG_BRIDGE_WRAP,
             TAG_PROPOSAL_META,
+            TAG_LOCAL_PREFS,
         ];
         let mut seen = tags.to_vec();
         seen.sort_unstable();

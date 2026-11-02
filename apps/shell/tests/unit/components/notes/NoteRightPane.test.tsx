@@ -6,7 +6,8 @@
 import { MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { NoteRightPane } from "@/components/notes/NoteRightPane";
 import type { Frontmatter } from "@/lib/api/types";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
@@ -198,6 +199,28 @@ describe("NoteRightPane (referenced by)", () => {
     // The opaque session id is shortened for display, never shown in full.
     expect(section.textContent).toContain("a4f1e0c2");
     expect(section.textContent).not.toContain("a4f1e0c2-7d3b");
+  });
+
+  it("falls back to the pairing id when the pairings fail to load", async () => {
+    const list = vi.spyOn(transport.pairings, "list").mockRejectedValue(new Error("502"));
+    onTestFinished(() => list.mockRestore());
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => quiet.mockRestore());
+    renderPane(() => (
+      <RouteErrorBoundary>
+        <NoteRightPane
+          frontmatter={{}}
+          noteId="note-x"
+          origin={{ pairing_id: "pair-001" }}
+          onChange={() => {}}
+          onClose={() => {}}
+        />
+      </RouteErrorBoundary>
+    ));
+    await waitFor(() => expect(list).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText("This page stopped working.")).toBeNull();
+    expect(screen.getByTestId("note-origin").textContent).toContain("pair-001");
   });
 
   it("shows the session id on the origin line when the model is absent", async () => {

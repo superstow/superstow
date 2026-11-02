@@ -4,10 +4,15 @@
  * says why agents' changes now wait.
  */
 
-import { render, screen } from "@solidjs/testing-library";
+import { MemoryRouter, Route } from "@solidjs/router";
+import { render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import type { BillingSummary } from "@/lib/api/types";
-import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
+import {
+  _resetFolderSettingsStoreForTests,
+  refreshFolderSettings,
+} from "@/lib/folders/settings-store";
 import { _resetNotesStoreForTests, enableNotesOnClient, refetchNotes } from "@/lib/notes/store";
 import { sessionStore } from "@/lib/session";
 import { seed } from "../../../support/fake-transport";
@@ -47,6 +52,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   sessionStore.signOut();
 });
 
@@ -79,5 +85,30 @@ describe("AgentAccessCard by plan", () => {
     render(() => <AgentAccessCard />);
     const notice = await screen.findByTestId("agent-access-lapsed");
     expect(notice).toHaveTextContent(/paid time has ended/);
+  });
+
+  it("does not lose the page when the rules fail to refresh after paid time ends", async () => {
+    summary = { ...base, paid_through_at: "2020-01-01T00:00:00Z" };
+    await transport.folders.settings.set("decisions", "trusted");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    render(() => (
+      <MemoryRouter>
+        <Route
+          path="*"
+          component={() => (
+            <RouteErrorBoundary>
+              <AgentAccessCard />
+            </RouteErrorBoundary>
+          )}
+        />
+      </MemoryRouter>
+    ));
+    await screen.findByTestId("agent-access-lapsed");
+    const list = vi.spyOn(transport.folders.settings, "list").mockRejectedValue(new Error("502"));
+    refreshFolderSettings();
+    await waitFor(() => expect(list).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByText("This page stopped working.")).toBeNull();
+    expect(screen.getByTestId("agent-access-lapsed")).toBeInTheDocument();
   });
 });

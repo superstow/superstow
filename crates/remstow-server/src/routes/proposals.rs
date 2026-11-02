@@ -116,7 +116,14 @@ pub async fn list(
         )
         .await?;
 
-    let seals = state.engine.bridge_proposal_seals(&ctx.account_id).await?;
+    let listed: Vec<&str> = items
+        .iter()
+        .map(|item| item.proposal.proposal_id.as_str())
+        .collect();
+    let seals = state
+        .engine
+        .bridge_proposal_seals(&ctx.account_id, &listed)
+        .await?;
     Ok(Json(
         items
             .iter()

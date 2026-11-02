@@ -17,7 +17,7 @@ import { takeNewNote } from "@/lib/notes/new-note";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
-import { applyBookmarks, applyExpandedFolders } from "@/lib/theme";
+import { applyBookmarks, applyExpandedFolders, getExpandedFolders } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
@@ -39,13 +39,13 @@ beforeEach(async () => {
   seed();
   _resetNotesStoreForTests();
   _resetFolderSettingsStoreForTests();
+  await unlockForTest();
   // The explorer defaults to collapsed folders; most tests interact with
   // leaves, so seed the persisted open set with the seed vault's folders.
   applyExpandedFolders(new Set(["captures", "decisions", "projects"]));
   // Bookmarks are persisted per-device prefs, so they survive into the next
   // suite unless cleared here.
   applyBookmarks([]);
-  await unlockForTest();
 });
 
 afterEach(() => {
@@ -707,13 +707,12 @@ describe("Sidebar — folder expansion default + persistence", () => {
     seed();
     _resetNotesStoreForTests();
     // This suite exercises the cold default: no persisted open set.
-    applyExpandedFolders(new Set());
     await unlockForTest();
+    applyExpandedFolders(new Set());
   });
 
   function persistedOpen(): ReadonlyArray<string> {
-    const raw = localStorage.getItem("mv-ui");
-    return raw ? ((JSON.parse(raw).expandedFolders as string[]) ?? []) : [];
+    return getExpandedFolders();
   }
 
   it("opens with every folder collapsed (the calm default)", async () => {

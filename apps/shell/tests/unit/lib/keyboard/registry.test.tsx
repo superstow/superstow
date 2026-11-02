@@ -102,9 +102,40 @@ describe("useShortcutScope", () => {
       { keys: "?", description: "help", handler: questionHandler },
     ]);
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "/" }));
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "?" }));
+    // As a physical keyboard sends it: `?` is typed with Shift held.
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "?", shiftKey: true, code: "Slash" }),
+    );
     expect(slashHandler).toHaveBeenCalledOnce();
     expect(questionHandler).toHaveBeenCalledOnce();
+  });
+
+  it("counts Shift for letters, so `Shift+D` is not `d`", () => {
+    const shiftD = vi.fn();
+    const d = vi.fn();
+    mountScope([
+      { keys: "Shift+D", description: "bulk discard", handler: shiftD },
+      { keys: "d", description: "discard", handler: d },
+    ]);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "D", shiftKey: true }));
+    expect(shiftD).toHaveBeenCalledOnce();
+    expect(d).not.toHaveBeenCalled();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "d" }));
+    expect(shiftD).toHaveBeenCalledOnce();
+    expect(d).toHaveBeenCalledOnce();
+  });
+
+  it("counts Shift for named keys and for Space", () => {
+    const tab = vi.fn();
+    const space = vi.fn();
+    mountScope([
+      { keys: "Tab", description: "plain tab", handler: tab },
+      { keys: " ", description: "plain space", handler: space },
+    ]);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: " ", shiftKey: true }));
+    expect(tab).not.toHaveBeenCalled();
+    expect(space).not.toHaveBeenCalled();
   });
 });
 

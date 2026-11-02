@@ -1,6 +1,8 @@
-import { createMemo, For, Show } from "solid-js";
+import { createEffect, createMemo, For, onCleanup, Show } from "solid-js";
 import { Modal, ModalBody, ModalHeader } from "@/components/primitives/Modal";
 import { activeShortcuts, displayCombo, type ShortcutDef } from "@/lib/keyboard/registry";
+
+const TITLE_ID = "shortcuts-panel-title";
 
 type Props = {
   open: boolean;
@@ -27,9 +29,25 @@ export function ShortcutsPanel(props: Props) {
     return Array.from(buckets.entries()).map(([group, defs]) => ({ group, defs }));
   });
 
+  // The open dialog takes focus, and the registry stands aside inside a dialog,
+  // so the key that opened the panel has to be answered here to close it.
+  createEffect(() => {
+    if (!props.open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "?" || event.repeat) return;
+      // Only this panel's own dialog: `?` typed in one opened on top belongs to it.
+      if (!(event.target instanceof Element)) return;
+      if (!event.target.closest(`[aria-labelledby="${TITLE_ID}"]`)) return;
+      event.preventDefault();
+      props.onClose();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    onCleanup(() => document.removeEventListener("keydown", onKeyDown));
+  });
+
   return (
-    <Modal open={props.open} onClose={props.onClose} labelledBy="shortcuts-panel-title">
-      <ModalHeader id="shortcuts-panel-title">Keyboard shortcuts</ModalHeader>
+    <Modal open={props.open} onClose={props.onClose} labelledBy={TITLE_ID}>
+      <ModalHeader id={TITLE_ID}>Keyboard shortcuts</ModalHeader>
       <ModalBody>
         <Show
           when={grouped().length > 0}

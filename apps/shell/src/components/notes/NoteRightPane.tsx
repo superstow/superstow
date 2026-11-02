@@ -40,7 +40,9 @@ export function NoteRightPane(props: Props) {
     const o = props.origin;
     if (!o) return null;
     return (
-      (pairings.latest ?? []).find((p) => p.pairing_id === o.pairing_id)?.label ?? o.pairing_id
+      // `.latest` throws on an errored resource; without the list, the id is the label.
+      (pairings.error ? [] : (pairings.latest ?? [])).find((p) => p.pairing_id === o.pairing_id)
+        ?.label ?? o.pairing_id
     );
   };
 

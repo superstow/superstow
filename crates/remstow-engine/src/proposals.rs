@@ -82,9 +82,12 @@ fn resolved_row(
     }
 }
 
+/// How many resolved proposals one History read returns: the most recently
+/// resolved, listed newest made first.
+pub const RESOLVED_LIST_LIMIT: i64 = 200;
+
 /// Which slice of the review queue to read. `Resolved` means "any status other
-/// than pending", which the db layer's single-status filter can't express, so
-/// the predicate lives here.
+/// than pending", at most `RESOLVED_LIST_LIMIT` of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProposalStatusFilter {
     Pending,
@@ -242,10 +245,9 @@ impl Engine {
 
             // Conflict: the note was updated after this proposal was created.
             if note.updated_at > proposal.created_at {
-                let latest_ops = ops::list_since(&mut *tx, note_id, account_id, "").await?;
-                let current_head_op_id = latest_ops
-                    .last()
-                    .map(|o| o.op_id.clone())
+                let current_head_op_id = ops::latest_for_note(&mut *tx, note_id, account_id)
+                    .await?
+                    .map(|(op_id, _)| op_id)
                     .unwrap_or_default();
                 return Err(EngineError::conflict(
                     "target note has been updated since this proposal was created",
@@ -507,13 +509,10 @@ impl Engine {
                 ops::delete_for_note_at(&mut *tx, note_id, account_id, resolved_at).await?;
                 snapshots::delete_for_note_at(&mut *tx, note_id, account_id, resolved_at).await?;
 
-                let remaining = ops::list_since(&mut *tx, note_id, account_id, "").await?;
+                let latest_op = ops::latest_for_note(&mut *tx, note_id, account_id).await?;
                 let snap = snapshots::get_latest_for_note(&mut *tx, note_id, account_id).await?;
                 let snap_at = snap.as_ref().map(|s| s.created_at.as_str()).unwrap_or("");
-                let op_at = remaining
-                    .last()
-                    .map(|o| o.created_at.as_str())
-                    .unwrap_or("");
+                let op_at = latest_op.as_ref().map(|(_, at)| at.as_str()).unwrap_or("");
                 let restored_at = if op_at > snap_at { op_at } else { snap_at };
                 if !restored_at.is_empty() {
                     notes::touch_updated_at(&mut *tx, note_id, account_id, restored_at).await?;
@@ -572,17 +571,20 @@ impl Engine {
         account_id: &str,
         filter: ProposalStatusFilter,
     ) -> EngineResult<Vec<ProposalWithTarget>> {
-        // Fetch every status, then apply the predicate here: "resolved" is
-        // "not pending", which the db's single-status filter can't express.
-        let all = proposals::list_for_account(&self.db, account_id, None).await?;
-        let filtered: Vec<ProposalRow> = all
-            .into_iter()
-            .filter(|row| match filter {
-                ProposalStatusFilter::Pending => row.status == ProposalStatus::Pending,
-                ProposalStatusFilter::Resolved => row.status != ProposalStatus::Pending,
-                ProposalStatusFilter::All => true,
-            })
-            .collect();
+        // In SQL, so a pending list costs what is pending, not the account's whole
+        // history: nothing deletes a resolved proposal, and each holds a full body.
+        let filtered: Vec<ProposalRow> = match filter {
+            ProposalStatusFilter::Pending => {
+                proposals::list_for_account(&self.db, account_id, Some(ProposalStatus::Pending))
+                    .await?
+            }
+            ProposalStatusFilter::Resolved => {
+                proposals::list_resolved(&self.db, account_id, RESOLVED_LIST_LIMIT).await?
+            }
+            ProposalStatusFilter::All => {
+                proposals::list_for_account(&self.db, account_id, None).await?
+            }
+        };
 
         // One batched lookup for every distinct pending target — not an N+1.
         let target_ids: Vec<&str> = filtered
@@ -914,6 +916,155 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(all.len(), 3);
+    }
+
+    /// Overwrite a text column with invalid UTF-8, which cannot decode, so any
+    /// query that reads the row fails. Stands in for the cost being asserted:
+    /// these rows hold whole note bodies, and a read of one is what must not happen.
+    async fn poison(engine: &Engine, table: &str, column: &str, id_column: &str, id: &str) {
+        sqlx::query(&format!(
+            "UPDATE {table} SET {column} = CAST(x'ff' AS TEXT) WHERE {id_column} = ?"
+        ))
+        .bind(id)
+        .execute(&engine.db)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_pending_list_never_reads_a_resolved_row() {
+        let engine = queue_fixture().await;
+        let pending = insert_proposal(&engine, None, ProposalStatus::Pending, EARLY).await;
+        for status in [
+            ProposalStatus::Accepted,
+            ProposalStatus::Rejected,
+            ProposalStatus::Dismissed,
+        ] {
+            let id = insert_proposal(&engine, None, status, EARLY).await;
+            poison(&engine, "proposals", "body_ciphertext", "proposal_id", &id).await;
+        }
+
+        let listed = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Pending)
+            .await
+            .unwrap();
+
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].proposal.proposal_id, pending);
+    }
+
+    #[tokio::test]
+    async fn the_resolved_list_is_limited_and_newest_first() {
+        let engine = queue_fixture().await;
+        insert_proposal(&engine, None, ProposalStatus::Pending, LATE).await;
+        // Past the limit, oldest first, so a list that did not sort would show them.
+        let mut newest_first = Vec::new();
+        for i in 0..RESOLVED_LIST_LIMIT + 3 {
+            let at = format!("2026-07-21T11:{:02}:{:02}Z", i / 60, i % 60);
+            newest_first.insert(
+                0,
+                insert_proposal(&engine, None, ProposalStatus::Rejected, &at).await,
+            );
+        }
+        // Rows past the limit hold bodies too, and those must not be read either.
+        for dropped in &newest_first[RESOLVED_LIST_LIMIT as usize..] {
+            poison(
+                &engine,
+                "proposals",
+                "body_ciphertext",
+                "proposal_id",
+                dropped,
+            )
+            .await;
+        }
+
+        let listed = engine
+            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::Resolved)
+            .await
+            .unwrap();
+
+        let ids: Vec<&str> = listed
+            .iter()
+            .map(|p| p.proposal.proposal_id.as_str())
+            .collect();
+        assert_eq!(ids.len(), RESOLVED_LIST_LIMIT as usize);
+        assert_eq!(ids, newest_first[..RESOLVED_LIST_LIMIT as usize]);
+    }
+
+    async fn insert_op(engine: &Engine, op_id: &str, note_id: &str, created_at: &str) {
+        ops::insert_batch(
+            &engine.db,
+            &[remstow_db::ops::OpRow {
+                op_id: op_id.into(),
+                note_id: note_id.into(),
+                account_id: ACCOUNT.into(),
+                kind: "replace_body".into(),
+                payload_ciphertext: "c".into(),
+                nonce: String::new(),
+                associated_data: String::new(),
+                created_at: created_at.into(),
+                pairing_id: None,
+                model: None,
+                prompt_hint: None,
+                session_id: None,
+            }],
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_accept_conflict_names_the_head_op_without_reading_history() {
+        let engine = queue_fixture().await;
+        insert_note(&engine, "note-c", LATE).await;
+        insert_op(&engine, "op-old", "note-c", EARLY).await;
+        insert_op(&engine, "op-new", "note-c", LATE).await;
+        poison(&engine, "ops", "payload_ciphertext", "op_id", "op-old").await;
+        poison(&engine, "ops", "payload_ciphertext", "op_id", "op-new").await;
+        let id = insert_proposal(&engine, Some("note-c"), ProposalStatus::Pending, EARLY).await;
+
+        let err = engine
+            .accept_proposal(ACCOUNT, &id, ProposalAcceptInput::default(), |_| json!({}))
+            .await
+            .unwrap_err();
+
+        let EngineError::Conflict { details, .. } = err else {
+            panic!("expected a conflict, got {err:?}");
+        };
+        assert_eq!(details["current_head_op_id"], "op-new");
+    }
+
+    #[tokio::test]
+    async fn undo_restores_the_time_without_reading_history() {
+        let engine = queue_fixture().await;
+        let accepted_at = now_iso();
+        insert_note(&engine, "note-u", &accepted_at).await;
+        insert_op(&engine, "op-kept", "note-u", LATE).await;
+        insert_op(&engine, "op-undone", "note-u", &accepted_at).await;
+        poison(&engine, "ops", "payload_ciphertext", "op_id", "op-kept").await;
+        let id = insert_proposal(&engine, Some("note-u"), ProposalStatus::Pending, EARLY).await;
+        proposals::update_status(
+            &engine.db,
+            &id,
+            ACCOUNT,
+            ProposalStatus::Pending,
+            ProposalStatus::Accepted,
+            Some(&accepted_at),
+            None,
+        )
+        .await
+        .unwrap();
+
+        engine
+            .undo_proposal(ACCOUNT, &id, |_| json!({}))
+            .await
+            .unwrap();
+
+        let note = notes::get_by_id(&engine.db, "note-u", ACCOUNT)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(note.updated_at, LATE);
     }
 
     #[tokio::test]

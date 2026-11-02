@@ -615,6 +615,10 @@ export function ReviewingPanel(props: Props) {
     setBulkBusy(false);
   }
 
+  // `.latest` throws on an errored resource, and the queue below does not depend
+  // on this list: failing to read it must not take the queue down with it.
+  const landedItems = () => (landed.error ? [] : (landed.latest ?? []));
+
   const loadError = createMemo<LoadError | null>(() => {
     const err = resource.error as unknown;
     if (err === "unauthorized" || err === "network") return err;
@@ -633,9 +637,9 @@ export function ReviewingPanel(props: Props) {
         />
       </Show>
 
-      <Show when={!isHistory() && (landed.latest?.length ?? 0) > 0}>
+      <Show when={!isHistory() && landedItems().length > 0}>
         <ul class="flex flex-col gap-4 list-none pl-0" data-testid="landed-outside-queue">
-          <For each={landed.latest}>
+          <For each={landedItems()}>
             {(item) => (
               <li class="list-none">
                 <LandedOutsideCard
@@ -670,7 +674,7 @@ export function ReviewingPanel(props: Props) {
             when={visibleItems().length > 0}
             fallback={
               // Not "nothing to review" while a landed note above waits.
-              <Show when={isHistory() || (landed.latest?.length ?? 0) === 0}>
+              <Show when={isHistory() || landedItems().length === 0}>
                 <EmptyQueue variant={view()} />
               </Show>
             }

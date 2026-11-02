@@ -97,6 +97,26 @@ pub async fn list_since(
     Ok(rows)
 }
 
+/// The newest op's id and time for a note: one row, and no op payload read.
+/// Newest means what the last row of `list_since` means: `created_at`, then rowid.
+pub async fn latest_for_note(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    note_id: &str,
+    account_id: &str,
+) -> Result<Option<(String, String)>, DbError> {
+    Ok(sqlx::query_as::<_, (String, String)>(
+        "SELECT o.op_id, o.created_at \
+         FROM ops o \
+         JOIN notes n ON o.note_id = n.note_id \
+         WHERE o.note_id = ? AND n.account_id = ? \
+         ORDER BY o.created_at DESC, o.rowid DESC LIMIT 1",
+    )
+    .bind(note_id)
+    .bind(account_id)
+    .fetch_optional(executor)
+    .await?)
+}
+
 /// Delete ops for a note where `created_at` equals `at`. Used by proposal
 /// undo to reverse ops that were inserted when the proposal was accepted.
 /// Account-scoped (defence in depth). Returns the number of rows deleted.
@@ -138,6 +158,47 @@ mod tests {
             prompt_hint: None,
             session_id: None,
         }
+    }
+
+    #[tokio::test]
+    async fn latest_for_note_matches_the_last_row_of_list_since() {
+        let pool = pool_with_two_accounts().await;
+        notes::insert(&pool, &notes::tests::note_sample("note_l", "ACRN-OWN"))
+            .await
+            .unwrap();
+        assert_eq!(
+            latest_for_note(&pool, "note_l", "ACRN-OWN").await.unwrap(),
+            None
+        );
+
+        // Two at the same instant: the later insert is the newer, as in list_since.
+        insert_batch(
+            &pool,
+            &[
+                op_sample("op_1", "note_l", "ACRN-OWN", "2026-05-23T00:00:00Z"),
+                op_sample("op_2", "note_l", "ACRN-OWN", "2026-05-24T00:00:00Z"),
+                op_sample("op_3", "note_l", "ACRN-OWN", "2026-05-24T00:00:00Z"),
+            ],
+        )
+        .await
+        .unwrap();
+
+        let latest = latest_for_note(&pool, "note_l", "ACRN-OWN")
+            .await
+            .unwrap()
+            .unwrap();
+        let all = list_since(&pool, "note_l", "ACRN-OWN", "").await.unwrap();
+        let last = all.last().unwrap();
+        assert_eq!(latest, (last.op_id.clone(), last.created_at.clone()));
+        assert_eq!(latest.0, "op_3");
+
+        assert_eq!(
+            latest_for_note(&pool, "note_l", "ACRN-OTHER")
+                .await
+                .unwrap(),
+            None,
+            "another account's note has no ops for this caller"
+        );
     }
 
     #[tokio::test]

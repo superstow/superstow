@@ -8,7 +8,7 @@
 import { createMemoryHistory, MemoryRouter, Route, useParams } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
@@ -143,6 +143,61 @@ describe("ReviewEditorPanel — load + ribbon", () => {
     expect(created?.frontmatter).toEqual({ source: "https://example.test" });
     // And the reviewer's body, not the proposal's ("Proposed new note: ...").
     expect((await transport.notes.readBody(created?.note_id ?? "")).body).toBe("draft body");
+  });
+});
+
+describe("ReviewEditorPanel — IndexedDB unavailable", () => {
+  it("opens from the proposal when the working copy cannot be read", async () => {
+    await unlockForTest();
+    const uncaught: unknown[] = [];
+    const onWindowError = (e: ErrorEvent) => {
+      uncaught.push(e.error ?? e.message);
+      e.preventDefault();
+    };
+    const onProcessError = (e: unknown) => uncaught.push(e);
+    window.addEventListener("error", onWindowError);
+    process.on("unhandledRejection", onProcessError);
+    process.on("uncaughtException", onProcessError);
+    onTestFinished(() => {
+      window.removeEventListener("error", onWindowError);
+      process.off("unhandledRejection", onProcessError);
+      process.off("uncaughtException", onProcessError);
+    });
+    const failure = new DOMException("denied", "UnknownError");
+    vi.spyOn(transport.drafts, "load").mockRejectedValue(failure);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    renderAt("prop-001");
+
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    expect(screen.getByTestId("review-editor-surface")).toHaveTextContent(
+      "Proposed addition: latency simulator",
+    );
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("working copy"), failure);
+    expect(uncaught).toEqual([]);
+  });
+
+  it("still leaves for the queue after an accept when the working copy cannot be deleted", async () => {
+    await unlockForTest();
+    vi.spyOn(transport.drafts, "load").mockRejectedValue(
+      new DOMException("denied", "UnknownError"),
+    );
+    vi.spyOn(transport.drafts, "delete").mockRejectedValue(
+      new DOMException("denied", "UnknownError"),
+    );
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Accept$/ })).toBeEnabled(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
   });
 });
 

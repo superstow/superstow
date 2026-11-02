@@ -1,0 +1,217 @@
+/**
+ * Folder names are sealed before they reach the server, so the explorer must not
+ * leave them readable in this browser's storage either: the next person on a
+ * shared computer needs no passphrase to read `localStorage`.
+ */
+
+import { MemoryRouter, Route } from "@solidjs/router";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { DeleteAccountCard } from "@/components/account/DeleteAccountCard";
+import { endSession, signOutOfServer } from "@/lib/session";
+import {
+  applyBookmarks,
+  applyExpandedFolders,
+  applyFontScale,
+  applyIdleLockMinutes,
+  applyOpenTabs,
+  applyTheme,
+  forgetVaultPrefs,
+  getBookmarks,
+  getExpandedFolders,
+  getIdleLockMinutes,
+  getOpenTabs,
+  getThemePreference,
+} from "@/lib/theme";
+import { transport } from "@/lib/transport";
+import { seed } from "../../support/fake-transport";
+import { lockForTest, unlockForTest } from "../../support/unlock";
+
+const OPEN = ["Clients/Acme merger", "Health/Therapy"];
+const BOOKMARKS = [
+  { kind: "folder", folderPath: "Legal/Divorce" },
+  { kind: "note", noteId: "n_abc" },
+] as const;
+
+function stored(): string {
+  return localStorage.getItem("mv-ui") ?? "";
+}
+
+function expectNoFolderNames() {
+  for (const name of ["Acme", "Therapy", "Divorce", "Health", "Legal", "Clients"]) {
+    expect(stored()).not.toContain(name);
+  }
+}
+
+beforeEach(async () => {
+  localStorage.removeItem("mv-ui");
+  lockForTest();
+  seed();
+  await unlockForTest();
+  applyTheme("remstow-light");
+  applyExpandedFolders(new Set(OPEN));
+  applyBookmarks(BOOKMARKS);
+  applyOpenTabs(["n_abc"]);
+});
+
+afterEach(() => {
+  endSession();
+  localStorage.removeItem("mv-ui");
+  vi.restoreAllMocks();
+});
+
+describe("vault-derived prefs in local storage", () => {
+  it("holds no folder name while unlocked", () => {
+    expectNoFolderNames();
+  });
+
+  it("holds no folder name after a lock, and keeps the theme", () => {
+    endSession();
+    expectNoFolderNames();
+    expect(getThemePreference()).toBe("remstow-light");
+  });
+
+  it("holds no folder name after a sign-out, and keeps the theme", async () => {
+    await signOutOfServer();
+    expectNoFolderNames();
+    expect(getThemePreference()).toBe("remstow-light");
+  });
+
+  it("gives them back after a lock and unlock, and not while locked", async () => {
+    endSession();
+    expect(getExpandedFolders()).toEqual([]);
+    expect(getBookmarks()).toEqual([]);
+
+    await unlockForTest();
+    expect(getExpandedFolders()).toEqual(OPEN);
+    expect(getBookmarks()).toEqual(BOOKMARKS);
+  });
+
+  it("keeps each list when the other changes", () => {
+    applyExpandedFolders(new Set(["Other"]));
+    expect(getBookmarks()).toEqual(BOOKMARKS);
+    applyBookmarks([]);
+    expect(getExpandedFolders()).toEqual(["Other"]);
+  });
+
+  it("writes nothing while locked, and does not wipe what is sealed", async () => {
+    endSession();
+    const before = stored();
+    applyExpandedFolders(new Set(["Secret/Written while locked"]));
+    applyBookmarks([{ kind: "folder", folderPath: "Secret/Written while locked" }]);
+    expect(stored()).toBe(before);
+
+    await unlockForTest();
+    expect(getExpandedFolders()).toEqual(OPEN);
+    expect(getBookmarks()).toEqual(BOOKMARKS);
+  });
+
+  it("removes a plain-text copy on first read, even while locked, and keeps device prefs", () => {
+    endSession();
+    localStorage.setItem(
+      "mv-ui",
+      JSON.stringify({
+        theme: "remstow-dark",
+        expandedFolders: OPEN,
+        bookmarks: BOOKMARKS,
+      }),
+    );
+
+    expect(getThemePreference()).toBe("remstow-dark");
+
+    expectNoFolderNames();
+    expect(JSON.parse(stored())).toEqual({ theme: "remstow-dark" });
+  });
+
+  it("treats a sealed blob this key cannot open as empty, without throwing", async () => {
+    const prefs = JSON.parse(stored());
+    prefs.sealedVaultPrefs = "not an envelope";
+    localStorage.setItem("mv-ui", JSON.stringify(prefs));
+
+    expect(getExpandedFolders()).toEqual([]);
+    expect(getBookmarks()).toEqual([]);
+    applyExpandedFolders(new Set(["Fresh"]));
+    expect(getExpandedFolders()).toEqual(["Fresh"]);
+  });
+});
+
+describe("sign-out", () => {
+  it("removes vault-derived prefs and leaves device prefs", async () => {
+    applyFontScale(110);
+    applyIdleLockMinutes(5);
+
+    await signOutOfServer();
+
+    expect(getOpenTabs()).toEqual([]);
+    expect(Object.keys(JSON.parse(stored())).sort()).toEqual([
+      "fontScale",
+      "idleLockMinutes",
+      "theme",
+    ]);
+    expect(getThemePreference()).toBe("remstow-light");
+    expect(getIdleLockMinutes()).toBe(5);
+
+    await unlockForTest();
+    expect(getExpandedFolders()).toEqual([]);
+    expect(getBookmarks()).toEqual([]);
+  });
+
+  it("lock leaves open tabs, which are note ids, in place", () => {
+    endSession();
+    expect(getOpenTabs()).toEqual(["n_abc"]);
+  });
+});
+
+describe("deleting the account", () => {
+  it("removes vault-derived prefs, as a sign-out does, and keeps the theme", async () => {
+    const erase = vi.spyOn(transport, "deleteAccount").mockResolvedValue();
+    onTestFinished(() => erase.mockRestore());
+    render(() => (
+      <MemoryRouter>
+        <Route path="*" component={DeleteAccountCard} />
+      </MemoryRouter>
+    ));
+    fireEvent.input(screen.getByLabelText("Your passphrase"), { target: { value: "pass" } });
+    fireEvent.input(screen.getByLabelText(/to confirm/), { target: { value: "delete" } });
+    fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
+    await waitFor(() => expect(erase).toHaveBeenCalled());
+    await waitFor(() => expect(stored()).not.toContain("sealedVaultPrefs"));
+    expect(getOpenTabs()).toEqual([]);
+    expect(getThemePreference()).toBe("remstow-light");
+  });
+});
+
+describe("writing prefs", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("does not throw when storage is full", () => {
+    const setItem = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    expect(() => applyTheme("remstow-dark")).not.toThrow();
+    expect(() => applyOpenTabs(["n_abc"])).not.toThrow();
+    expect(() => applyExpandedFolders(new Set(["Fresh"]))).not.toThrow();
+    expect(setItem).toHaveBeenCalled();
+  });
+
+  it("does not throw when site data is blocked, where touching localStorage itself throws", () => {
+    const real = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException("blocked", "SecurityError");
+      },
+    });
+    try {
+      expect(() => applyTheme("remstow-dark")).not.toThrow();
+      expect(() => applyOpenTabs(["n_abc"])).not.toThrow();
+      expect(getThemePreference()).toBe("system");
+      // It runs in a `finally` on the way out of the vault, ahead of the redirect.
+      expect(() => forgetVaultPrefs()).not.toThrow();
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", real as PropertyDescriptor);
+    }
+  });
+});

@@ -9,6 +9,7 @@
  * interface.
  */
 
+import { setPrefsSealer } from "@/lib/theme";
 // Imported by this exact specifier: the test runner aliases it to the
 // in-memory fake (vitest.config.ts), and a relative import would bypass that.
 import { transport as selected } from "@/lib/transport/singleton";
@@ -37,3 +38,7 @@ export type {
 
 /** The singleton. Under the test runner it is the in-memory fake. */
 export const transport: Transport = selected;
+
+// Here rather than in the theme module, which the public site loads and so must
+// not pull in the crypto build. Anything that can unlock has imported this file.
+setPrefsSealer(transport.localPrefs);

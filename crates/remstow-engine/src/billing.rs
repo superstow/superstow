@@ -149,7 +149,7 @@ impl Engine {
 
     pub async fn usage(&self, account_id: &str) -> EngineResult<Usage> {
         Ok(Usage {
-            storage_bytes: billing::storage_bytes(&self.db, account_id).await?,
+            storage_bytes: billing::stored_usage(&self.db, account_id).await?,
             bridges: billing::active_bridges(&self.db, account_id).await?,
         })
     }
@@ -171,7 +171,7 @@ impl Engine {
         let Some(limit) = plan.storage_limit else {
             return Ok(());
         };
-        let used = billing::storage_bytes(&mut **tx, account_id).await?;
+        let used = billing::stored_usage(&mut **tx, account_id).await?;
         if used + incoming > limit {
             return Err(EngineError::quota_exceeded(if plan.paid {
                 "your storage is full: delete or empty the trash to make room"
@@ -348,6 +348,489 @@ impl Engine {
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    const USAGE_ACCOUNT: &str = "ACRN-USAGE-TEST-0001";
+    const OTHER_ACCOUNT: &str = "ACRN-USAGE-TEST-0002";
+    const PAIRING: &str = "pair-usage";
+    const LONG_AGO: &str = "2020-01-01T00:00:00Z";
+    /// After any note's `updated_at`, so accepting is never a conflict.
+    const FAR_FUTURE: &str = "2999-01-01T00:00:00Z";
+
+    async fn usage_fixture() -> Engine {
+        let engine =
+            Engine::without_sink(remstow_db::pool::test_pool().await).with_plan_limits(true);
+        for account_id in [USAGE_ACCOUNT, OTHER_ACCOUNT] {
+            remstow_db::accounts::insert(
+                &engine.db,
+                &remstow_db::accounts::AccountRow {
+                    account_id: account_id.into(),
+                    passphrase_hash: "h".into(),
+                    kdf_params: "{}".into(),
+                    status: remstow_db::AccountStatus::Active,
+                    paid_through_at: None,
+                    last_login_at: None,
+                    created_at: LONG_AGO.into(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        remstow_db::pairings::insert(
+            &engine.db,
+            &remstow_db::pairings::PairingRow {
+                pairing_id: PAIRING.into(),
+                account_id: USAGE_ACCOUNT.into(),
+                label: "t".into(),
+                wrapped_content_key: None,
+                pairing_key: None,
+                bearer_token_hash: None,
+                created_at: LONG_AGO.into(),
+                last_used_at: None,
+                revoked_at: None,
+                expires_at: None,
+                rate_limit_per_minute: None,
+                auto_accept_hourly_cap: None,
+            },
+        )
+        .await
+        .unwrap();
+        engine
+    }
+
+    /// The figure the write path trusts, the figure Settings shows, and a full
+    /// recomputation, all equal. Returns the figure so a step can say which way
+    /// it should have moved.
+    async fn assert_usage_is_right(engine: &Engine, step: &str) -> i64 {
+        let full = billing::storage_bytes(&engine.db, USAGE_ACCOUNT)
+            .await
+            .unwrap();
+        let stored = billing::stored_usage(&engine.db, USAGE_ACCOUNT)
+            .await
+            .unwrap();
+        assert_eq!(stored, full, "stored figure after: {step}");
+        let shown = engine.usage(USAGE_ACCOUNT).await.unwrap().storage_bytes;
+        assert_eq!(shown, full, "usage shown after: {step}");
+        full
+    }
+
+    async fn create(
+        engine: &Engine,
+        note_id: &str,
+        body: Option<usize>,
+        meta: usize,
+    ) -> EngineResult<remstow_db::notes::NoteRow> {
+        engine
+            .create_note(
+                USAGE_ACCOUNT,
+                crate::input::NoteCreateInput {
+                    note_id: Some(note_id.into()),
+                    meta: (meta > 0).then(|| "m".repeat(meta)),
+                    access: None,
+                    rules_version: None,
+                    seal_key: None,
+                    initial_snapshot: crate::input::InitialSnapshotInput {
+                        snapshot_id: Some(format!("{note_id}-s0")),
+                        payload: body.map(|n| "b".repeat(n)),
+                        nonce: String::new(),
+                        associated_data: String::new(),
+                        op_count: 0,
+                    },
+                    initial_ops: vec![],
+                },
+            )
+            .await
+    }
+
+    async fn save(
+        engine: &Engine,
+        note_id: &str,
+        previous: &str,
+        snapshot_id: &str,
+        body: usize,
+    ) -> EngineResult<remstow_db::snapshots::SnapshotRow> {
+        engine
+            .patch_note(
+                USAGE_ACCOUNT,
+                note_id,
+                crate::input::NotePatchInput {
+                    snapshot: crate::input::PatchSnapshotInput {
+                        snapshot_id: snapshot_id.into(),
+                        seal_key: None,
+                        payload: "b".repeat(body),
+                        nonce: String::new(),
+                        associated_data: String::new(),
+                        op_count: 0,
+                    },
+                    ops: vec![],
+                    previous_snapshot_id: previous.into(),
+                },
+                None,
+            )
+            .await
+    }
+
+    async fn insert_pending_proposal(engine: &Engine, id: &str, target: &str, body: usize) {
+        remstow_db::proposals::insert(
+            &engine.db,
+            &remstow_db::proposals::ProposalRow {
+                proposal_id: id.into(),
+                account_id: USAGE_ACCOUNT.into(),
+                target_note_id: Some(target.into()),
+                path: None,
+                pairing_id: PAIRING.into(),
+                body_ciphertext: "p".repeat(body),
+                nonce: String::new(),
+                associated_data: String::new(),
+                status: remstow_db::ProposalStatus::Pending,
+                resolution_reason_ciphertext: None,
+                created_at: FAR_FUTURE.into(),
+                resolved_at: None,
+                hints_json: None,
+                auto_accepted: false,
+                frontmatter_json: None,
+                model: None,
+                prompt_hint: None,
+                summary: None,
+                session_id: None,
+                base_snapshot_id: None,
+                sealed_under: remstow_db::proposals::SEALED_UNDER_CONTENT.into(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    fn note_change(note_id: &str, expected_version: i64) -> crate::sealed::NoteChangeInput {
+        crate::sealed::NoteChangeInput {
+            note_id: note_id.into(),
+            expected_version,
+            meta: None,
+            access: None,
+            trashed: None,
+            purge: false,
+            seal_key: None,
+            snapshot: None,
+            level_confirmed: None,
+        }
+    }
+
+    async fn apply_note_change(engine: &Engine, change: crate::sealed::NoteChangeInput) {
+        engine
+            .apply_batch(
+                USAGE_ACCOUNT,
+                crate::sealed::BatchInput {
+                    notes: vec![change],
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn meta_version(engine: &Engine, note_id: &str) -> i64 {
+        let (version,): (i64,) = sqlx::query_as("SELECT meta_version FROM notes WHERE note_id = ?")
+            .bind(note_id)
+            .fetch_one(&engine.db)
+            .await
+            .unwrap();
+        version
+    }
+
+    /// Every path that changes stored bytes, each checked against a full
+    /// recomputation, and against the direction it should have moved.
+    #[tokio::test]
+    async fn the_stored_usage_stays_right_through_every_write() {
+        use remstow_db::{snapshots, ProposalStatus};
+        let engine = usage_fixture().await;
+        assert_eq!(assert_usage_is_right(&engine, "signup").await, 0);
+
+        // Create.
+        create(&engine, "n1", Some(1000), 100).await.unwrap();
+        let after_create = assert_usage_is_right(&engine, "create").await;
+        assert_eq!(after_create, 1100);
+        create(&engine, "n2", None, 0).await.unwrap();
+        assert_usage_is_right(&engine, "create an empty note").await;
+
+        // Save: grow, then shrink. Only the head counts.
+        save(&engine, "n1", "n1-s0", "n1-s1", 3000).await.unwrap();
+        assert_eq!(assert_usage_is_right(&engine, "grow").await, 3100);
+        save(&engine, "n1", "n1-s1", "n1-s2", 500).await.unwrap();
+        assert_eq!(assert_usage_is_right(&engine, "shrink").await, 600);
+
+        // Batch metadata: bigger, then smaller.
+        let mut change = note_change("n1", meta_version(&engine, "n1").await);
+        change.meta = Some("m".repeat(400));
+        apply_note_change(&engine, change).await;
+        assert_eq!(assert_usage_is_right(&engine, "grow metadata").await, 900);
+        let mut change = note_change("n1", meta_version(&engine, "n1").await);
+        change.meta = Some("m".repeat(50));
+        apply_note_change(&engine, change).await;
+        assert_eq!(assert_usage_is_right(&engine, "shrink metadata").await, 550);
+
+        // Documents: created, then rewritten.
+        for (bytes, version, want) in [(700, 0, 1250), (200, 1, 750)] {
+            engine
+                .apply_batch(
+                    USAGE_ACCOUNT,
+                    crate::sealed::BatchInput {
+                        docs: vec![crate::sealed::DocWriteInput {
+                            name: remstow_db::sealed::DocName::Folders,
+                            payload: "d".repeat(bytes),
+                            expected_version: version,
+                        }],
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                assert_usage_is_right(&engine, "write a document").await,
+                want
+            );
+        }
+
+        // A proposal counts while it waits, sealed metadata included.
+        insert_pending_proposal(&engine, "p-accept", "n1", 2000).await;
+        assert_eq!(assert_usage_is_right(&engine, "propose").await, 2750);
+        remstow_db::bridges::set_proposal_seal(&engine.db, "p-accept", 1, &"s".repeat(30))
+            .await
+            .unwrap();
+        assert_eq!(
+            assert_usage_is_right(&engine, "seal a proposal").await,
+            2780
+        );
+
+        // Accept: the proposal stops counting and its body becomes the head.
+        engine
+            .accept_proposal(
+                USAGE_ACCOUNT,
+                "p-accept",
+                crate::input::ProposalAcceptInput {
+                    edited_ops: None,
+                    materialized_snapshot: Some(crate::input::MaterializedSnapshotInput {
+                        snapshot_id: "n1-accepted".into(),
+                        seal_key: None,
+                        payload: "b".repeat(900),
+                    }),
+                },
+                |_| serde_json::json!({}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(assert_usage_is_right(&engine, "accept").await, 1150);
+
+        // Undo: the old head is back, and the proposal waits again.
+        engine
+            .undo_proposal(USAGE_ACCOUNT, "p-accept", |_| serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(assert_usage_is_right(&engine, "undo").await, 2780);
+
+        // Resolved another way: rejected proposals stop counting.
+        remstow_db::proposals::update_status(
+            &engine.db,
+            "p-accept",
+            USAGE_ACCOUNT,
+            ProposalStatus::Pending,
+            ProposalStatus::Rejected,
+            Some(LONG_AGO),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(assert_usage_is_right(&engine, "reject").await, 750);
+
+        // History: an old snapshot is not the head, so neither adding nor
+        // pruning it moves the figure.
+        snapshots::insert(
+            &engine.db,
+            &snapshots::SnapshotRow {
+                snapshot_id: "n1-ancient".into(),
+                note_id: "n1".into(),
+                payload: "b".repeat(5000),
+                nonce: String::new(),
+                associated_data: String::new(),
+                op_count: 0,
+                created_at: LONG_AGO.into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(assert_usage_is_right(&engine, "add old history").await, 750);
+        assert_eq!(engine.prune_free_history(30).await.unwrap(), 1);
+        assert_eq!(assert_usage_is_right(&engine, "history prune").await, 750);
+
+        // Trash keeps counting until the purge.
+        let mut change = note_change("n1", meta_version(&engine, "n1").await);
+        change.trashed = Some(true);
+        apply_note_change(&engine, change).await;
+        assert_eq!(assert_usage_is_right(&engine, "trash").await, 750);
+        let mut change = note_change("n1", meta_version(&engine, "n1").await);
+        change.purge = true;
+        apply_note_change(&engine, change).await;
+        assert_eq!(assert_usage_is_right(&engine, "purge").await, 200);
+
+        // The retention sweep is a purge too.
+        create(&engine, "n3", Some(300), 20).await.unwrap();
+        let mut change = note_change("n3", meta_version(&engine, "n3").await);
+        change.trashed = Some(true);
+        apply_note_change(&engine, change).await;
+        assert_eq!(assert_usage_is_right(&engine, "trash again").await, 520);
+        engine.sweep_trash(FAR_FUTURE).await.unwrap();
+        assert_eq!(assert_usage_is_right(&engine, "trash sweep").await, 200);
+
+        // No write above touched the other account's figure.
+        assert_eq!(
+            billing::stored_usage(&engine.db, OTHER_ACCOUNT)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_an_account_leaves_every_other_figure_right() {
+        let engine = usage_fixture().await;
+        create(&engine, "n1", Some(1000), 100).await.unwrap();
+        insert_pending_proposal(&engine, "p1", "n1", 500).await;
+        sqlx::query(
+            "INSERT INTO vault_docs (account_id, name, payload, version, updated_at) \
+             VALUES (?, 'folders', 'dddd', 1, ?)",
+        )
+        .bind(OTHER_ACCOUNT)
+        .bind(LONG_AGO)
+        .execute(&engine.db)
+        .await
+        .unwrap();
+
+        let mut conn = engine.db.acquire().await.unwrap();
+        assert!(billing::delete_account(&mut conn, USAGE_ACCOUNT)
+            .await
+            .unwrap());
+        drop(conn);
+
+        assert_eq!(
+            billing::stored_usage(&engine.db, USAGE_ACCOUNT)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            billing::stored_usage(&engine.db, OTHER_ACCOUNT)
+                .await
+                .unwrap(),
+            billing::storage_bytes(&engine.db, OTHER_ACCOUNT)
+                .await
+                .unwrap()
+        );
+    }
+
+    /// A real fill rather than a set counter: the refusal has to come from bytes
+    /// the triggers counted on the way in.
+    #[tokio::test]
+    async fn a_full_account_refuses_a_growing_save_and_takes_a_shrinking_one() {
+        let engine = usage_fixture().await;
+        let chunk = crate::sealed::MAX_SNAPSHOT_BYTES;
+        let notes = FREE_STORAGE_BYTES as usize / chunk;
+        for i in 0..notes {
+            create(&engine, &format!("fill-{i}"), Some(chunk), 0)
+                .await
+                .unwrap();
+        }
+        let left = FREE_STORAGE_BYTES as usize - notes * chunk;
+        create(&engine, "last", Some(left), 0).await.unwrap();
+        assert_eq!(
+            assert_usage_is_right(&engine, "fill").await,
+            FREE_STORAGE_BYTES
+        );
+
+        let refused = save(&engine, "last", "last-s0", "last-grow", left + 1)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(refused, EngineError::QuotaExceeded { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(
+            assert_usage_is_right(&engine, "refused save").await,
+            FREE_STORAGE_BYTES,
+            "a refused save stores nothing"
+        );
+
+        // Adding nothing and freeing space both still go through.
+        save(&engine, "last", "last-s0", "last-same", left)
+            .await
+            .unwrap();
+        assert_usage_is_right(&engine, "same-size save").await;
+        save(&engine, "last", "last-same", "last-less", left - 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            assert_usage_is_right(&engine, "shrinking save").await,
+            FREE_STORAGE_BYTES - 10
+        );
+
+        // And the room it freed can be used again.
+        save(&engine, "last", "last-less", "last-more", left)
+            .await
+            .unwrap();
+        assert_eq!(
+            assert_usage_is_right(&engine, "growing back").await,
+            FREE_STORAGE_BYTES
+        );
+    }
+
+    async fn set_stored_figure(engine: &Engine, bytes: i64) {
+        sqlx::query("UPDATE accounts SET storage_bytes = ? WHERE account_id = ?")
+            .bind(bytes)
+            .bind(USAGE_ACCOUNT)
+            .execute(&engine.db)
+            .await
+            .unwrap();
+    }
+
+    /// The point of the stored figure is that nothing counts every note's body. Set
+    /// far from what a count finds, so a count cannot pass for reading it.
+    #[tokio::test]
+    async fn the_write_check_and_settings_use_the_stored_figure_not_a_count() {
+        let engine = usage_fixture().await;
+        create(&engine, "n", Some(10), 0).await.unwrap();
+        set_stored_figure(&engine, FREE_STORAGE_BYTES).await;
+
+        assert_eq!(
+            engine.usage(USAGE_ACCOUNT).await.unwrap().storage_bytes,
+            FREE_STORAGE_BYTES
+        );
+        let refused = save(&engine, "n", "n-s0", "n-grow", 11).await.unwrap_err();
+        assert!(
+            matches!(refused, EngineError::QuotaExceeded { .. }),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_account_over_its_limit_can_still_add_nothing_or_free_space() {
+        let engine = usage_fixture().await;
+        create(&engine, "n", Some(100), 0).await.unwrap();
+        set_stored_figure(&engine, FREE_STORAGE_BYTES + 5000).await;
+
+        let refused = save(&engine, "n", "n-s0", "n-grow", 101).await.unwrap_err();
+        assert!(
+            matches!(refused, EngineError::QuotaExceeded { .. }),
+            "{refused:?}"
+        );
+        save(&engine, "n", "n-s0", "n-same", 100).await.unwrap();
+        save(&engine, "n", "n-same", "n-less", 90).await.unwrap();
+
+        let mut change = note_change("n", meta_version(&engine, "n").await);
+        change.trashed = Some(true);
+        apply_note_change(&engine, change).await;
+        let mut change = note_change("n", meta_version(&engine, "n").await);
+        change.purge = true;
+        apply_note_change(&engine, change).await;
+    }
 
     /// Outsiders keeping the account locked must not stop the signed-in owner
     /// deleting it: the session's guesses have their own budget.

@@ -995,6 +995,52 @@ async fn pending_proposals_serialise_an_empty_hints_array() {
     );
 }
 
+/// The list also looks up each bridge proposal's key and sealed metadata. That
+/// read has to stay on the listed rows, or a pending list reads the whole history.
+#[tokio::test]
+async fn the_pending_list_does_not_read_a_resolved_proposals_seal() {
+    let app = TestApp::new().await;
+    let (account_id, token) = app.signup().await;
+    app.insert_pairing("pair_s", &account_id).await;
+    app.insert_proposal(
+        "prop_pending",
+        &account_id,
+        "pair_s",
+        None,
+        ProposalStatus::Pending,
+        None,
+    )
+    .await;
+    remstow_db::bridges::set_proposal_seal(&app.pool, "prop_pending", 1, "sealed")
+        .await
+        .unwrap();
+    app.insert_proposal(
+        "prop_old",
+        &account_id,
+        "pair_s",
+        None,
+        ProposalStatus::Accepted,
+        Some("2026-05-23T01:00:00Z"),
+    )
+    .await;
+    // Invalid UTF-8, which cannot decode: reading this row fails the request.
+    sqlx::query(
+        "UPDATE proposals SET seal_key = 1, meta = CAST(x'ff' AS TEXT) \
+         WHERE proposal_id = 'prop_old'",
+    )
+    .execute(&app.pool)
+    .await
+    .unwrap();
+
+    let body = app.list_proposals(&token, "?status=pending").await;
+
+    let proposals = body.as_array().unwrap();
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(proposals[0]["proposal_id"], "prop_pending");
+    assert_eq!(proposals[0]["seal_key"], 1);
+    assert_eq!(proposals[0]["meta"], "sealed");
+}
+
 #[tokio::test]
 async fn resolved_proposals_omit_the_hints_field() {
     let app = TestApp::new().await;

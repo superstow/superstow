@@ -70,6 +70,7 @@ import { eachLimited, rankNotes, searchTerms } from "@/lib/notes/search";
 import { createDraftsGateway } from "./drafts";
 import { type DraftBackend, eraseAllDrafts } from "./drafts-store";
 import { TransportLockedError } from "./errors";
+import { createLocalSealer } from "./local-sealer";
 import { createSealedVault, type VaultState } from "./sealed-vault";
 import type {
   BridgesGateway,
@@ -964,6 +965,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     notes,
     proposals,
     drafts,
+    localPrefs: createLocalSealer(() => key),
     pairings,
     bridges,
     billing: {

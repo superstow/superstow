@@ -19,6 +19,7 @@ export {
 } from "./bridge";
 export {
   adForKeyWrap,
+  adForLocalPrefs,
   adForNoteMeta,
   adForOpUnderProposal,
   adForProposal,

@@ -19,7 +19,8 @@
  * Combo format: case-insensitive key names joined with `+`. Order is
  * fixed: `Shift+`, then `Alt+`, then `Mod+` (Ctrl on Linux/Windows,
  * Cmd on macOS), then `Ctrl+`, then the key itself. Examples: `j`,
- * `Shift+D`, `?`, `Escape`, `Mod+s`, `Shift+Ctrl+k`.
+ * `Shift+D`, `?`, `Escape`, `Mod+s`, `Shift+Ctrl+k`. A shifted symbol is
+ * written as the character itself: `?`, never `Shift+/` or `Shift+?`.
  */
 
 import { onCleanup, onMount } from "solid-js";
@@ -77,7 +78,14 @@ function isInsideOpenDialog(target: EventTarget | null): boolean {
 
 function canonicalCombo(event: KeyboardEvent): string {
   const parts: string[] = [];
-  if (event.shiftKey) parts.push("Shift");
+  // A shifted symbol already carries Shift in `event.key`: `?` is Shift+/ on one
+  // layout and something else on another, so it is matched by the character.
+  // Letters, Space and named keys do not carry it, so it is counted for them.
+  const isSymbol =
+    event.key.length === 1 &&
+    event.key !== " " &&
+    event.key.toLowerCase() === event.key.toUpperCase();
+  if (event.shiftKey && !isSymbol) parts.push("Shift");
   if (event.altKey) parts.push("Alt");
   // `Mod` = Cmd on macOS, Ctrl elsewhere. Map both for matching;
   // emit the platform-appropriate label when describing combos in

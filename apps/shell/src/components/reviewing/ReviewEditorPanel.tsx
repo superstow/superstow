@@ -77,7 +77,7 @@ async function loadForReview(proposalId: string): Promise<LoadState> {
   // A working copy, if present, takes precedence over the proposal's body —
   // that is the whole point of durable review drafts.
   const wcKey = proposalId;
-  const wc = await transport.drafts.load(wcKey);
+  const wc = await loadWorkingCopy(wcKey);
   const initialFrontmatter = (wc?.frontmatter ?? item.proposal.frontmatter ?? {}) as Frontmatter;
   const position = {
     index,
@@ -95,6 +95,19 @@ async function loadForReview(proposalId: string): Promise<LoadState> {
     targetBody: await loadSnapshot(item.proposal.target_note_id).then((s) => s?.body ?? null),
     ...position,
   };
+}
+
+/**
+ * A working copy that cannot be read is no working copy: the review starts from
+ * the proposal. Saving it degrades the same way when IndexedDB is unavailable.
+ */
+async function loadWorkingCopy(wcKey: string) {
+  try {
+    return await transport.drafts.load(wcKey);
+  } catch (err) {
+    console.warn("[remstow] review working copy could not be read", err);
+    return null;
+  }
 }
 
 /**
@@ -304,7 +317,11 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     try {
       await saveChain.catch(() => {});
       await action();
-      await transport.drafts.delete(wcKey);
+      // The proposal is resolved by now, so retrying would be refused. A working
+      // copy left behind is keyed to a proposal that will not be opened again.
+      await transport.drafts.delete(wcKey).catch((err) => {
+        console.warn("[remstow] review working copy could not be deleted", err);
+      });
       navigate(QUEUE_PATH);
     } catch (err) {
       // Resolve failed: re-enable saving and let the user retry or keep editing.

@@ -25,8 +25,8 @@ beforeEach(async () => {
   seed();
   _resetNotesStoreForTests();
   _resetFolderSettingsStoreForTests();
-  applyExpandedFolders(new Set(["captures"]));
   await unlockForTest();
+  applyExpandedFolders(new Set(["captures"]));
 });
 
 afterEach(() => {

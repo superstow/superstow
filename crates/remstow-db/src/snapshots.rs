@@ -82,30 +82,36 @@ pub async fn latest_snapshot_ids(
     account_id: &str,
     note_ids: &[&str],
 ) -> Result<std::collections::HashMap<String, String>, DbError> {
+    Ok(latest_snapshot_rows(executor, account_id, note_ids)
+        .await?
+        .into_iter()
+        .collect())
+}
+
+async fn latest_snapshot_rows(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    note_ids: &[&str],
+) -> Result<Vec<(String, String)>, DbError> {
     if note_ids.is_empty() {
-        return Ok(std::collections::HashMap::new());
+        return Ok(Vec::new());
     }
     let placeholders = std::iter::repeat_n("?", note_ids.len())
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!(
-        "SELECT s.note_id, s.snapshot_id \
-         FROM snapshots s \
-         JOIN notes n ON s.note_id = n.note_id \
-         WHERE n.account_id = ? AND s.note_id IN ({placeholders}) \
-         ORDER BY s.note_id, s.created_at DESC, s.rowid DESC"
+        "SELECT n.note_id, \
+                (SELECT s.snapshot_id FROM snapshots s \
+                 WHERE s.note_id = n.note_id \
+                 ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1) AS head \
+         FROM notes n \
+         WHERE n.account_id = ? AND n.note_id IN ({placeholders}) AND head IS NOT NULL"
     );
     let mut query = sqlx::query_as::<_, (String, String)>(&sql).bind(account_id);
     for id in note_ids {
         query = query.bind(id);
     }
-    let rows = query.fetch_all(executor).await?;
-    // Rows arrive grouped per note, latest first; keep each note's first row.
-    let mut heads: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for (note_id, snapshot_id) in rows {
-        heads.entry(note_id).or_insert(snapshot_id);
-    }
-    Ok(heads)
+    Ok(query.fetch_all(executor).await?)
 }
 
 /// Delete snapshots for a note created at exactly `at`. Used by proposal-undo to
@@ -218,6 +224,29 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn latest_snapshot_rows_returns_one_row_per_note() {
+        let pool = pool_with_two_accounts().await;
+        notes::insert(&pool, &notes::tests::note_sample("note_r", "ACRN-OWN"))
+            .await
+            .unwrap();
+        for (id, at, count) in [
+            ("snap_r_1", "2026-05-23T00:00:00Z", 0),
+            ("snap_r_2", "2026-05-24T00:00:00Z", 1),
+            ("snap_r_3", "2026-05-25T00:00:00Z", 2),
+        ] {
+            insert(&pool, &snap_sample(id, "note_r", at, count))
+                .await
+                .unwrap();
+        }
+
+        let rows = latest_snapshot_rows(&pool, "ACRN-OWN", &["note_r"])
+            .await
+            .unwrap();
+
+        assert_eq!(rows, vec![("note_r".to_string(), "snap_r_3".to_string())]);
     }
 
     #[tokio::test]

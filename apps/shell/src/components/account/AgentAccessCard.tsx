@@ -1,5 +1,6 @@
-import { For, onMount, Show } from "solid-js";
+import { createMemo, For, onMount, Show } from "solid-js";
 import { AccessIcon } from "@/components/primitives/AccessIcon";
+import type { FolderSetting } from "@/lib/api/types";
 import { mayMarkTrusted } from "@/lib/billing/plans";
 import { useBillingSummary } from "@/lib/billing/use-billing-summary";
 import { ACCESS_LEVELS } from "@/lib/folders/access-levels";
@@ -23,8 +24,13 @@ export function AgentAccessCard() {
   onMount(() => enableFolderSettingsOnClient());
 
   // `.latest`, not `settings()` — a refetch must not suspend the tree under
-  // the root <Suspense> (same guardrail as the notes store).
-  const hasTrusted = () => rulesFrom(settings.latest ?? []).some((r) => r.access === "trusted");
+  // the root <Suspense> (same guardrail as the notes store). A failed refetch
+  // keeps what was held: `.latest` throws on an errored resource.
+  const held = createMemo<ReadonlyArray<FolderSetting>>(
+    (last) => (settings.error ? last : (settings.latest ?? [])),
+    [],
+  );
+  const hasTrusted = () => rulesFrom(held()).some((r) => r.access === "trusted");
 
   return (
     <SettingsCard

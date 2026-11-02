@@ -21,6 +21,7 @@ import {
   type SessionStore,
   sessionStore,
 } from "./session/store";
+import { forgetVaultPrefs } from "./theme";
 import { transport } from "./transport";
 
 export type { SessionStatus, SessionStore };
@@ -72,5 +73,6 @@ export async function signOutOfServer(): Promise<void> {
     // Unreachable server or an already-dead session: nothing left to revoke.
   } finally {
     endSession();
+    forgetVaultPrefs();
   }
 }

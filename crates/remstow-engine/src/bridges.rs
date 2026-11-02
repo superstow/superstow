@@ -327,12 +327,14 @@ impl Engine {
             .ok_or_else(|| EngineError::not_found("note not found"))
     }
 
-    /// Each bridge proposal's key version and sealed metadata, by id.
+    /// The key version and sealed metadata of those of `proposal_ids` that are
+    /// bridge proposals, by id.
     pub async fn bridge_proposal_seals(
         &self,
         account_id: &str,
+        proposal_ids: &[&str],
     ) -> EngineResult<std::collections::HashMap<String, (i64, Option<String>)>> {
-        Ok(bridges::proposal_seals(&self.db, account_id).await?)
+        Ok(bridges::proposal_seals(&self.db, account_id, proposal_ids).await?)
     }
 
     /// Which key sealed a snapshot, so a reader opens it with the right one.

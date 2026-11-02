@@ -32,7 +32,7 @@ export function SessionsList(props: Props) {
         fallback={<p class="m-0 font-sans text-caption text-fg-tertiary">Loading…</p>}
       >
         <Show
-          when={sessions()}
+          when={!sessions.error && sessions()}
           fallback={<SettingMessage tone="error">Couldn't load sessions.</SettingMessage>}
         >
           <ul class="flex flex-col list-none pl-0 m-0">

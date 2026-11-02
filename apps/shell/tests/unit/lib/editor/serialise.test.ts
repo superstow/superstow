@@ -11,10 +11,25 @@ import {
 import { liftListItem, wrapInList } from "prosemirror-schema-list";
 import { type Command, EditorState, NodeSelection, TextSelection } from "prosemirror-state";
 import { describe, expect, it, vi } from "vitest";
+import { markdownSerializer } from "@/lib/editor/markdown-extensions";
 import { schema } from "@/lib/editor/schema";
 import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
 import { loadMarkdown, spliceMarkdown } from "@/lib/editor/splice";
 import { createEditor } from "@/lib/editor/view";
+
+/** The text of each markdown-it parse `fn` makes. Counts parses, so no timing can flake it. */
+function parsesDuring(fn: () => unknown): string[] {
+  const parse = vi.spyOn(defaultMarkdownParser.tokenizer, "parse");
+  try {
+    fn();
+    return parse.mock.calls.map(([text]) => String(text));
+  } finally {
+    parse.mockRestore();
+  }
+}
+
+/** How much text `fn` parses in all, so many small parses cannot pass for one or two. */
+const lengthParsed = (fn: () => unknown) => parsesDuring(fn).join("").length;
 
 const FIXTURES = [
   "Just one paragraph of text.",
@@ -1327,15 +1342,8 @@ describe("editor splice: untouched blocks are written back as they were", () => 
     const src = `${paras.join("\n\n")}\n\n${defs.join("\n")}\n`;
     const { state, map } = stateOf(src);
     const edited = runIn(state, state.doc.childCount - 1, typing("Z")).doc;
-    const parse = vi.spyOn(defaultMarkdownParser.tokenizer, "parse");
-    try {
-      spliceMarkdown(edited, map);
-      // Each parse the save makes is of a block or two, never the whole note.
-      const longest = Math.max(0, ...parse.mock.calls.map(([text]) => String(text).length));
-      expect(longest).toBeLessThan(src.length / 2);
-    } finally {
-      parse.mockRestore();
-    }
+    // The save parses a block or two, not the whole note, in one go or piece by piece.
+    expect(lengthParsed(() => spliceMarkdown(edited, map))).toBeLessThan(src.length / 2);
   });
 
   it("keeps blocks apart when a kept line break would close a %% comment opened elsewhere", () => {
@@ -1391,24 +1399,18 @@ describe("editor splice: untouched blocks are written back as they were", () => 
     const md = Array.from({ length: 1250 }, (_, i) => `Line ${i} one\nline two\nline three`).join(
       "\n\n",
     );
-    const flat = md.replace(/\n(?!\n)/g, " ").replace(/ \n/g, "\n");
-    const time = (doc: PMNode) => {
-      const runs: number[] = [];
-      for (let r = 0; r < 7; r++) {
-        // A one-block edit, as each keystroke in the review editor makes.
-        const state = EditorState.create({ doc });
-        const edited = state.apply(state.tr.insertText(String(r), 1)).doc;
-        const start = performance.now();
-        docToMarkdown(edited);
-        runs.push(performance.now() - start);
-      }
-      return runs.sort((a, b) => a - b)[3] as number;
-    };
-    const withBreaks = markdownToDoc(md);
-    docToMarkdown(withBreaks);
-    const without = markdownToDoc(flat);
-    docToMarkdown(without);
-    expect(time(withBreaks)).toBeLessThan(time(without) * 2 + 5);
+    const doc = markdownToDoc(md);
+    // Checking a block loads it back, so the first write parses every block...
+    expect(parsesDuring(() => docToMarkdown(doc)).length).toBeGreaterThanOrEqual(doc.childCount);
+    // ...and writing the same doc again parses none.
+    expect(parsesDuring(() => docToMarkdown(doc))).toEqual([]);
+    // A one-block edit, as each keystroke in the review editor makes: that block alone.
+    const state = EditorState.create({ doc });
+    const edited = state.apply(state.tr.insertText("Z", 1)).doc;
+    const parses = parsesDuring(() => docToMarkdown(edited));
+    expect(parses.length).toBeGreaterThanOrEqual(1);
+    expect(parses.length).toBeLessThanOrEqual(2);
+    expect(parses.every((text) => text.startsWith("ZLine 0"))).toBe(true);
   });
 
   it("keeps a ticked task's marker out of a link the note defines", () => {
@@ -1500,19 +1502,13 @@ describe("editor splice: untouched blocks are written back as they were", () => 
 
   it("does not parse an edited block twice more for a note's definitions it cannot use", () => {
     const list = Array.from({ length: 1000 }, (_, i) => `- item ${i}`).join("\n");
-    const time = (src: string) => {
+    const parses = (src: string) => {
       const { state, map } = stateOf(src);
       const edited = runIn(state, 0, typing("Z")).doc;
-      const runs: number[] = [];
-      for (let r = 0; r < 7; r++) {
-        const start = performance.now();
-        spliceMarkdown(edited, map);
-        runs.push(performance.now() - start);
-      }
-      return runs.sort((a, b) => a - b)[3] as number;
+      return parsesDuring(() => spliceMarkdown(edited, map));
     };
-    const plain = time(`${list}\n\nEnd.\n`);
-    expect(time(`${list}\n\nEnd.\n\n[r]: /u\n`)).toBeLessThan(plain * 1.5 + 2);
+    // The list holds no bare `]`, so the definitions cost it no parse at all.
+    expect(parses(`${list}\n\nEnd.\n\n[r]: /u\n`)).toEqual(parses(`${list}\n\nEnd.\n`));
   });
 
   it("keeps definitions out of a block typed open behind an emptied last paragraph", () => {
@@ -1863,14 +1859,17 @@ describe("editor splice: untouched blocks are written back as they were", () => 
 
   it("does not reparse for definitions when a paragraph is added after the last block", () => {
     const body = longNote((i) => `Para ${i} [x][r] one`);
-    const time = (src: string) => {
-      const { state, map } = stateOf(src);
-      const added = schema.nodes.paragraph.create();
-      const at = state.doc.content.size;
-      return spliceTime(state.apply(state.tr.insert(at, added)).doc, map);
-    };
-    const plain = time(`${body}\n`);
-    expect(time(`${body}\n\n[r]: https://u\n`)).toBeLessThan(plain * 2 + 2);
+    const src = `${body}\n\n[r]: https://u\n`;
+    const { state, map } = stateOf(src);
+    const added = schema.nodes.paragraph.create();
+    const next = state.apply(state.tr.insert(state.doc.content.size, added)).doc;
+    let saved = "";
+    const parsed = lengthParsed(() => {
+      saved = spliceMarkdown(next, map).markdown;
+    });
+    expect(saved).toContain("[r]: https://u");
+    // The save parses a block or two, not the whole note, in one go or piece by piece.
+    expect(parsed).toBeLessThan(src.length / 2);
   });
 
   it("finds each block in a note with a lone carriage return line ending", () => {
@@ -1899,7 +1898,7 @@ describe("editor splice: untouched blocks are written back as they were", () => 
     });
   });
 
-  it("saves a one-block edit to a 5,000-line note in under 5 ms, and loads it in under 20 ms more", () => {
+  it("saves a one-block edit to a 5,000-line note without parsing it, and loads it in one parse", () => {
     const parts: string[] = [];
     for (let lines = 0, i = 0; lines < 5000; i++) {
       const md = (SAMPLES[i % SAMPLES.length] as [string, string])[1];
@@ -1907,21 +1906,21 @@ describe("editor splice: untouched blocks are written back as they were", () => 
       lines += md.split("\n").length + 1;
     }
     const big = `${parts.join("\n\n")}\n`;
-    const median = (fn: () => unknown) => {
-      fn();
-      const runs: number[] = [];
-      for (let r = 0; r < 7; r++) {
-        const start = performance.now();
-        fn();
-        runs.push(performance.now() - start);
-      }
-      return runs.sort((a, b) => a - b)[3] as number;
-    };
     const { state, map } = stateOf(big);
     expect(map.fallback).toBe(false);
     const edited = editFirst(state).doc;
     expect(spliceMarkdown(edited, map).markdown).toBe(`X${big}`);
-    expect(median(() => spliceMarkdown(edited, map))).toBeLessThan(5);
-    expect(median(() => loadMarkdown(big)) - median(() => markdownToDoc(big))).toBeLessThan(20);
+    // A save parses the edited block and its neighbours: a sliver of the note.
+    const serialize = vi.spyOn(markdownSerializer, "serialize");
+    try {
+      expect(lengthParsed(() => spliceMarkdown(edited, map))).toBeLessThan(big.length / 100);
+      // ...and writes that block alone.
+      expect(serialize).toHaveBeenCalledTimes(1);
+      expect(serialize.mock.calls[0]?.[0].childCount).toBe(1);
+    } finally {
+      serialize.mockRestore();
+    }
+    // A load keeps its map from the one parse that builds the doc.
+    expect(parsesDuring(() => loadMarkdown(big))).toEqual([big]);
   });
 });

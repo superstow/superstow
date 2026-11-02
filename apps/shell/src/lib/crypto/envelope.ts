@@ -168,6 +168,9 @@ export const TAG_WORKING_COPY = 0x07;
 // TAG_RELAY_AT_REST   = 0x09;  retired with the hosted relay; never reuse
 export const TAG_NOTE_META = 0x0a;
 export const TAG_VAULT_DOC = 0x0b;
+// TAG_BRIDGE_WRAP   = 0x0c;  a bridge's wrapped shared key; `crypto/bridge.ts`
+// TAG_PROPOSAL_META = 0x0d;  a proposal's sealed metadata; `crypto/bridge.ts`
+export const TAG_LOCAL_PREFS = 0x0e;
 
 /** UTF-8(value) followed by one tag byte: the layout of every single-field AD. */
 function taggedAd(value: string, tag: number): Uint8Array {
@@ -196,6 +199,17 @@ export function adForNoteMeta(noteId: string): Uint8Array {
  */
 export function adForVaultDoc(name: string): Uint8Array {
   return taggedAd(name, TAG_VAULT_DOC);
+}
+
+/**
+ * AD for preferences sealed in this browser's own storage (the explorer's open
+ * folders and bookmarks). Binds them to their name and role.
+ *
+ * Encoding: UTF-8(name) ‖ 0x0E. This blob never reaches the server, so there is
+ * no Rust mirror; Rust only reserves the tag.
+ */
+export function adForLocalPrefs(name: string): Uint8Array {
+  return taggedAd(name, TAG_LOCAL_PREFS);
 }
 
 /**

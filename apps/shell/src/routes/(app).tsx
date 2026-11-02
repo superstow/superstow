@@ -1,5 +1,6 @@
 import type { RouteSectionProps } from "@solidjs/router";
 import { Suspense } from "solid-js";
+import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { WebLockWatcher } from "@/components/chrome/WebLockWatcher";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
@@ -16,6 +17,9 @@ import { useSessionNav } from "@/lib/session-nav";
  * content area, not the chrome. Auth/landing pages (signin, signup, unlock,
  * index) stay outside this group — they're full-page and use their own layout.
  *
+ * The error boundary sits there too, for the same reason: a page that fails takes
+ * only itself down, and the chrome's own background reads never reach it.
+ *
  * The idle-lock watcher lives here too: it only exists while an app route is
  * mounted, i.e. while the vault is open.
  */
@@ -24,7 +28,9 @@ export default function AppLayout(props: RouteSectionProps) {
   return (
     <WorkspaceShell sidebar={<Sidebar onLockVault={lockVault} />} onLockVault={lockVault}>
       <WebLockWatcher />
-      <Suspense>{props.children}</Suspense>
+      <RouteErrorBoundary>
+        <Suspense>{props.children}</Suspense>
+      </RouteErrorBoundary>
     </WorkspaceShell>
   );
 }

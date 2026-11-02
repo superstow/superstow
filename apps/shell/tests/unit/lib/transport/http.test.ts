@@ -18,6 +18,7 @@ import {
   adForOpUnderProposal,
   adForProposal,
   adForProposalMeta,
+  adForSnapshot,
   decryptEnvelope,
   deriveKek,
   encryptEnvelope,
@@ -27,6 +28,7 @@ import {
 } from "@/lib/crypto";
 import { createTestSessionStore } from "@/lib/session/store";
 import { TransportLockedError } from "@/lib/transport";
+import { EnvelopeError } from "@/lib/transport/errors";
 import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { MissingKeyWrapError } from "@/lib/transport/web-key";
@@ -312,6 +314,32 @@ describe("HttpTransport", () => {
     const meta = await transport.notes.createNote({ body: "mine" });
     server.substituteNoteId("note_someone_else");
     await expect(transport.notes.readBody(meta.note_id)).rejects.toBeInstanceOf(ApiErrorResponse);
+  });
+
+  it("decrypt failures are the transport's EnvelopeError", async () => {
+    const meta = await transport.notes.createNote({ body: "mine" });
+    const stored = server.notes.get(meta.note_id);
+    if (!stored) throw new Error("the fake server lost the note");
+    const { snapshot_id: snapshotId } = stored.snapshot;
+    stored.snapshot.payload = encryptEnvelope(
+      new TextEncoder().encode("sealed elsewhere"),
+      new Uint8Array(32).fill(9),
+      adForSnapshot(meta.note_id, snapshotId),
+    );
+
+    const err = await transport.notes.readBody(meta.note_id, { fresh: true }).catch((e) => e);
+    expect(err).toBeInstanceOf(EnvelopeError);
+    expect(["decrypt_failed", "ad_mismatch"]).toContain((err as EnvelopeError).code);
+  });
+
+  it("seals local prefs under the content key, and not at all while locked", () => {
+    const sealed = transport.localPrefs.seal("Legal/Divorce");
+    expect(sealed).not.toBeNull();
+    expect(transport.localPrefs.open(sealed as string)).toBe("Legal/Divorce");
+
+    transport.lock();
+    expect(transport.localPrefs.seal("Legal/Divorce")).toBeNull();
+    expect(transport.localPrefs.open(sealed as string)).toBeNull();
   });
 
   it("refuses to read or write while locked", async () => {

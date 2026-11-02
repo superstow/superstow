@@ -135,13 +135,20 @@ export function Select(props: Props) {
     close(false);
   }
 
+  // A dropdown anchored to an element that has scrolled away is worse than
+  // one that simply closed.
+  function onWindowResize() {
+    close(false);
+  }
+
   onMount(() => {
     document.addEventListener("pointerdown", onPointerDownOutside, true);
-    // A dropdown anchored to an element that has scrolled away is worse than
-    // one that simply closed.
-    window.addEventListener("resize", () => close(false));
+    window.addEventListener("resize", onWindowResize);
   });
-  onCleanup(() => document.removeEventListener("pointerdown", onPointerDownOutside, true));
+  onCleanup(() => {
+    document.removeEventListener("pointerdown", onPointerDownOutside, true);
+    window.removeEventListener("resize", onWindowResize);
+  });
 
   const border = () =>
     props.bare

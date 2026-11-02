@@ -151,8 +151,13 @@ export function createNotesStore(): NotesStore {
     if (resource.state === "ready") flushOverlayDrops();
   });
 
-  // Short-circuit on SSR — reading an unresolved resource throws via
-  // prepareResource.
+  // A failed refetch keeps the list already held. `.latest` throws on an errored
+  // resource, and this memo sits under whichever page made the store: a dropped
+  // connection must not replace an open editor with an error page.
+  const loadedNotes = createMemo<ReadonlyArray<NoteMetadata>>(
+    (held) => (resource.error ? held : (resource.latest ?? [])),
+    [],
+  );
   const allNotes = createMemo<ReadonlyArray<NoteMetadata>>(() => {
     if (isServer) return [];
     // Read `.latest`, NOT `resource()`. A mutation refetches by bumping the
@@ -161,7 +166,7 @@ export function createNotesStore(): NotesStore {
     // root <Suspense>, blanks the WHOLE app on every create/delete/convert.
     // `.latest` keeps the previous list visible during the refetch and never
     // suspends, so the refetch is invisible (the keyed tree reconciles the diff).
-    const base = resource.latest ?? [];
+    const base = loadedNotes();
     const ov = overlay();
     if (ov.size === 0) return base;
     // Merge optimistic patches, keeping identity for unpatched notes so

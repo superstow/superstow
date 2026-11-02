@@ -229,7 +229,11 @@ export function NoteReadView(props: Props) {
     // rather than silently unfiling the note to the root. Moving/unfiling is
     // an explicit sidebar action.
     if (nextLeaf === null) return;
-    const nextPath = withLeaf(metadata()?.path ?? null, nextLeaf);
+    // Until the notes list has loaded the note's folder is not known, and a path
+    // built without it would move the note to the root.
+    const current = metadata();
+    if (!current) return;
+    const nextPath = withLeaf(current.path ?? null, nextLeaf);
     if (validatePath(nextPath).length > 0) return;
     applyNoteMetadata(props.noteId, { path: nextPath });
     void transport.notes
@@ -334,6 +338,9 @@ export function NoteReadView(props: Props) {
                   }
                   onSavedStateChange={setAllSaved}
                   onStructureChange={(next) => {
+                    // Merged against nothing until the list has loaded: every id
+                    // would be new. The next save merges against the real one.
+                    if (!metadata()) return;
                     // Optimistic + background: a body save recomputes the
                     // section structure every time; persisting it must not
                     // refetch the list or re-render the tree on each save.
@@ -364,7 +371,9 @@ export function NoteReadView(props: Props) {
       <Show when={ui?.rightDrawerMount()}>
         {(mount) => (
           <Portal mount={mount()}>
-            <Show when={resource.state === "ready" && !trashed()}>
+            {/* Not until the list has loaded: an empty mapping saved from here would
+                replace the note's real frontmatter. */}
+            <Show when={resource.state === "ready" && metadata() && !trashed()}>
               <NoteRightPane
                 frontmatter={metadata()?.frontmatter ?? {}}
                 noteId={metadata()?.note_id}

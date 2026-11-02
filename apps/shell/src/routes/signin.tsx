@@ -1,5 +1,11 @@
 import WebSigninScreen from "@/components/auth/WebSigninScreen";
+import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
+import { SITE_HOME } from "@/lib/routes";
 
-// Imported and exported, not re-exported: the route loader picks this
-// module's own `default` and does not follow `export { default } from`.
-export default WebSigninScreen;
+export default function SigninRoute() {
+  return (
+    <RouteErrorBoundary home={SITE_HOME}>
+      <WebSigninScreen />
+    </RouteErrorBoundary>
+  );
+}

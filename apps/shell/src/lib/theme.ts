@@ -95,24 +95,15 @@ export type UiPrefs = {
   /** Right-hand info drawer open in the workspace shell. */
   infoPanelOpen?: boolean;
   /**
-   * Folder paths the explorer holds open. A folder not listed renders
-   * collapsed — the thoughtful default — so a vault with many directories doesn't
-   * open as a wall of expanded trees.
+   * The open folders and bookmarks (`VaultPrefs`), sealed under the content key.
+   * They name folders, which are encrypted everywhere else, so this is the one
+   * form they may take in storage. Unreadable while locked; gone after sign-out.
    */
-  expandedFolders?: string[];
+  sealedVaultPrefs?: string;
   /**
-   * Bookmarked notes and folders, in the order the user added them.
-   *
-   * Per-device, deliberately: a bookmark is about how you get around on THIS
-   * machine, the same kind of fact as which folders you left open. Syncing
-   * them would need merge semantics for a preference nobody asked to share.
-   * Notes are held by id so a rename or a move does not break the bookmark;
-   * folders by path, because a folder has no id.
-   */
-  bookmarks?: Bookmark[];
-  /**
-   * Open-note tabs, by note id, in the order shown. Per-device for the same
-   * reason as bookmarks: it is about how you work on this machine.
+   * Open-note tabs, by note id, in the order shown. Per-device: it is about how
+   * you work on this machine. Ids name nothing, so these stay readable while
+   * locked, and go at sign-out.
    */
   openTabs?: string[];
   /**
@@ -131,18 +122,99 @@ export type Bookmark =
   | { readonly kind: "note"; readonly noteId: string }
   | { readonly kind: "folder"; readonly folderPath: string };
 
+/** What the explorer remembers. Only ever stored sealed, as `sealedVaultPrefs`. */
+type VaultPrefs = {
+  /**
+   * Folder paths the explorer holds open. A folder not listed renders
+   * collapsed — the thoughtful default — so a vault with many directories doesn't
+   * open as a wall of expanded trees.
+   */
+  expandedFolders?: string[];
+  /**
+   * Bookmarked notes and folders, in the order the user added them.
+   *
+   * Per-device, deliberately: a bookmark is about how you get around on THIS
+   * machine, the same kind of fact as which folders you left open. Syncing
+   * them would need merge semantics for a preference nobody asked to share.
+   * Notes are held by id so a rename or a move does not break the bookmark;
+   * folders by path, because a folder has no id.
+   */
+  bookmarks?: Bookmark[];
+};
+
+// `typeof` stays inside each `try`: where site data is blocked, even looking at
+// `localStorage` throws, and that is what `typeof` does here.
 function readPrefs(): UiPrefs {
-  if (typeof localStorage === "undefined") return {};
   try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}") as UiPrefs;
+    if (typeof localStorage === "undefined") return {};
+    const prefs = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}") as UiPrefs & VaultPrefs;
+    // Older builds kept these in plain text. They are removed on sight rather
+    // than sealed: the key may not be here for a long time, and until then the
+    // folder names would stay readable.
+    if ("expandedFolders" in prefs || "bookmarks" in prefs) {
+      delete prefs.expandedFolders;
+      delete prefs.bookmarks;
+      writePrefs(prefs);
+    }
+    return prefs;
   } catch {
     return {};
   }
 }
 
 function writePrefs(prefs: UiPrefs): void {
-  if (typeof localStorage === "undefined") return;
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Full or blocked. A preference not remembered is no reason to break a click.
+  }
+}
+
+/**
+ * The sealing half of the vault prefs, handed in by the transport so that this
+ * module, which the public site loads, does not pull in the crypto build.
+ */
+type PrefsSealer = {
+  seal(plaintext: string): string | null;
+  open(sealed: string): string | null;
+};
+
+let prefsSealer: PrefsSealer | null = null;
+
+export function setPrefsSealer(sealer: PrefsSealer): void {
+  prefsSealer = sealer;
+}
+
+// Nothing is cached: each read opens what is stored, so no plain copy outlives a
+// lock, and a change from another tab is seen rather than overwritten.
+function readVaultPrefs(): VaultPrefs {
+  const sealed = readPrefs().sealedVaultPrefs;
+  if (!sealed || !prefsSealer) return {};
+  const plain = prefsSealer.open(sealed);
+  if (plain === null) return {};
+  try {
+    return JSON.parse(plain) as VaultPrefs;
+  } catch {
+    return {};
+  }
+}
+
+/** Merge into the sealed prefs. While locked it writes nothing, and wipes nothing. */
+function updateVaultPrefs(change: VaultPrefs): void {
+  const sealed = prefsSealer?.seal(JSON.stringify({ ...readVaultPrefs(), ...change }));
+  if (!sealed) return;
+  const prefs = readPrefs();
+  prefs.sealedVaultPrefs = sealed;
+  writePrefs(prefs);
+}
+
+/** Sign-out: remove what came from the vault. Device prefs stay. */
+export function forgetVaultPrefs(): void {
+  const prefs = readPrefs();
+  delete prefs.sealedVaultPrefs;
+  delete prefs.openTabs;
+  writePrefs(prefs);
 }
 
 /** Set the theme preference, persist it, and apply it to the document. */
@@ -222,28 +294,26 @@ export function applyInfoPanelOpen(open: boolean): void {
   writePrefs(prefs);
 }
 
-/** Read the explorer's persisted open-folder set. */
+/** Read the explorer's persisted open-folder set. Empty while locked. */
 export function getExpandedFolders(): ReadonlyArray<string> {
-  return readPrefs().expandedFolders ?? [];
+  const stored = readVaultPrefs().expandedFolders;
+  return Array.isArray(stored) ? stored : [];
 }
 
 /** Persist the explorer's open-folder set. */
 export function applyExpandedFolders(paths: ReadonlySet<string>): void {
-  const prefs = readPrefs();
-  prefs.expandedFolders = [...paths];
-  writePrefs(prefs);
+  updateVaultPrefs({ expandedFolders: [...paths] });
 }
 
+/** Read the bookmark list. Empty while locked. */
 export function getBookmarks(): ReadonlyArray<Bookmark> {
-  const stored = readPrefs().bookmarks;
+  const stored = readVaultPrefs().bookmarks;
   return Array.isArray(stored) ? stored : [];
 }
 
 /** Persist the bookmark list, in order. */
 export function applyBookmarks(bookmarks: ReadonlyArray<Bookmark>): void {
-  const prefs = readPrefs();
-  prefs.bookmarks = [...bookmarks];
-  writePrefs(prefs);
+  updateVaultPrefs({ bookmarks: [...bookmarks] });
 }
 
 export function getOpenTabs(): ReadonlyArray<string> {

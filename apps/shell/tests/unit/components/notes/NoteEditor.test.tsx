@@ -12,6 +12,7 @@ import { createSignal, type JSX, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteEditor, SAVE_STALL_MS } from "@/components/notes/NoteEditor";
 import { ApiErrorResponse } from "@/lib/api/errors";
+import { EnvelopeError } from "@/lib/crypto";
 import { forgetUnsavedEdits, unsavedEdit } from "@/lib/notes/unsaved-edits";
 import { beginSession, sessionStore } from "@/lib/session";
 import { useSessionNav } from "@/lib/session-nav";
@@ -178,6 +179,24 @@ describe("NoteEditor", () => {
     await waitFor(() => expect(screen.getByTestId("editor-gone")).toBeInTheDocument());
     expect(screen.getByText("Not saved: note deleted")).toBeInTheDocument();
     expect(screen.queryByText("Save failed")).toBeNull();
+  });
+
+  it("calls onEncryptError when sealing fails", async () => {
+    // The class the crypto layer really throws.
+    patchSpy.mockRejectedValue(new EnvelopeError("malformed", "malformed"));
+    const onEncryptError = vi.fn();
+
+    render(() => (
+      <NoteEditor
+        initialSnapshot={makeSnapshot("Hello")}
+        structure={null}
+        onEncryptError={onEncryptError}
+      />
+    ));
+
+    typeInEditor(" world");
+    await vi.advanceTimersByTimeAsync(1500);
+    await waitFor(() => expect(onEncryptError).toHaveBeenCalledWith("malformed"));
   });
 
   it("renders the conflict banner and fires onConflictReload on 409", async () => {

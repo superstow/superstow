@@ -360,23 +360,34 @@ pub async fn shared_head(
     .await?)
 }
 
-/// The key and sealed metadata of an account's bridge proposals, by id. Kept
-/// out of `ProposalRow` so the many places that build one stay unchanged.
+/// The key and sealed metadata of those of `proposal_ids` that are bridge
+/// proposals, by id. Kept out of `ProposalRow` so the many places that build one
+/// stay unchanged. By id because these columns sit after the body in the row, so
+/// reading them for a whole account would read the whole proposal history.
 pub async fn proposal_seals(
     pool: &DbPool,
     account_id: &str,
+    proposal_ids: &[&str],
 ) -> Result<std::collections::HashMap<String, (i64, Option<String>)>, DbError> {
-    let rows: Vec<(String, i64, Option<String>)> = sqlx::query_as(
-        "SELECT proposal_id, seal_key, meta FROM proposals \
-         WHERE account_id = ? AND seal_key > 0",
-    )
-    .bind(account_id)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, key, meta)| (id, (key, meta)))
-        .collect())
+    let mut seals = std::collections::HashMap::new();
+    // Under SQLite's limit on bound variables, however long the list is.
+    for ids in proposal_ids.chunks(500) {
+        let placeholders = std::iter::repeat_n("?", ids.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT proposal_id, seal_key, meta FROM proposals \
+             WHERE account_id = ? AND seal_key > 0 AND proposal_id IN ({placeholders})"
+        );
+        let mut query = sqlx::query_as::<_, (String, i64, Option<String>)>(&sql).bind(account_id);
+        for id in ids {
+            query = query.bind(*id);
+        }
+        for (id, key, meta) in query.fetch_all(pool).await? {
+            seals.insert(id, (key, meta));
+        }
+    }
+    Ok(seals)
 }
 
 /// Record a bridge proposal's key and sealed metadata.

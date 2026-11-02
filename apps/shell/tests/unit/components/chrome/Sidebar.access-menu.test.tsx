@@ -29,9 +29,9 @@ beforeEach(async () => {
   seed();
   _resetNotesStoreForTests();
   _resetFolderSettingsStoreForTests();
+  await unlockForTest();
   applyExpandedFolders(new Set(["captures", "decisions", "projects"]));
   applyBookmarks([]);
-  await unlockForTest();
 });
 
 afterEach(() => {

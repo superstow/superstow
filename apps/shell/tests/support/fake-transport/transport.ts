@@ -24,6 +24,7 @@ import type { Access, NoteMetadata, Proposal, RuleKind } from "@/lib/api/types";
 import { WrongPassphraseError } from "@/lib/crypto/key-wrap";
 import { publish } from "@/lib/realtime/bus";
 import { TransportLockedError } from "@/lib/transport/errors";
+import { createLocalSealer } from "@/lib/transport/local-sealer";
 import type {
   CreateNoteInput,
   DecryptedSnapshot,
@@ -40,6 +41,9 @@ import {
   nowIso,
   store,
 } from "./store";
+
+/** The fake holds no key of its own; preferences still go through the real sealer. */
+const LOCAL_PREFS_KEY = new Uint8Array(32).fill(7);
 
 function fail(
   status: number,
@@ -459,6 +463,8 @@ export function createFakeTransport(): Transport {
       },
       accept: async (item, opts) => acceptProposal(item, opts),
     },
+
+    localPrefs: createLocalSealer(() => (store.unlocked ? LOCAL_PREFS_KEY : null)),
 
     drafts: {
       async save(draft: Draft) {

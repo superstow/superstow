@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  adForLocalPrefs,
   adForNoteMeta,
   adForSnapshot,
   adForVaultDoc,
@@ -146,6 +147,13 @@ describe("envelope AD constructors", () => {
     expect(Array.from(adForVaultDoc("folders"))).toEqual([
       ...Array.from(utf8.encode("folders")),
       0x0b,
+    ]);
+  });
+
+  it("adForLocalPrefs is the name and the 0x0E tag", () => {
+    expect(Array.from(adForLocalPrefs("explorer"))).toEqual([
+      ...Array.from(utf8.encode("explorer")),
+      0x0e,
     ]);
   });
 

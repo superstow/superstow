@@ -6,6 +6,7 @@
 
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
 import { ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
@@ -286,6 +287,83 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByText("Keyboard shortcuts")).toBeInTheDocument();
+  });
+
+  it("`?` from a physical keyboard opens the shortcuts panel and closes it again", async () => {
+    await unlockForTest();
+    render(() => <ReviewingPanel />);
+    await waitFor(
+      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+    const pressQuestionMark = () =>
+      (document.activeElement ?? document.body).dispatchEvent(
+        new KeyboardEvent("keydown", { key: "?", shiftKey: true, code: "Slash", bubbles: true }),
+      );
+
+    pressQuestionMark();
+    const dialog = screen.getByRole("dialog");
+    // The dialog takes focus once it mounts, which is where the next press lands.
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+
+    pressQuestionMark();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps the queue when the landed-notes read fails", async () => {
+    await unlockForTest();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(transport.notes, "list").mockRejectedValue(
+      new ApiErrorResponse(502, { code: "server_error", message: "deploying" }),
+    );
+    render(() => (
+      <RouteErrorBoundary>
+        <ReviewingPanel />
+      </RouteErrorBoundary>
+    ));
+    await waitFor(
+      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+    expect(screen.queryByText("This page stopped working.")).toBeNull();
+  });
+
+  it("`?` closes only its own panel, and holding it down does nothing more", async () => {
+    await unlockForTest();
+    render(() => <ReviewingPanel />);
+    await waitFor(
+      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+    const press = (target: EventTarget, repeat = false) =>
+      target.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "?",
+          shiftKey: true,
+          code: "Slash",
+          bubbles: true,
+          repeat,
+        }),
+      );
+    press(document.body);
+    const dialog = screen.getByRole("dialog");
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+
+    // The key that opened it, still held.
+    press(document.activeElement as Element, true);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    // Typed into some other dialog on top: that dialog's character, not ours.
+    const other = document.createElement("div");
+    other.setAttribute("role", "dialog");
+    other.setAttribute("aria-modal", "true");
+    const field = document.createElement("input");
+    other.appendChild(field);
+    document.body.appendChild(other);
+    press(field);
+    other.remove();
+    expect(dialog).toBeInTheDocument();
+    expect(dialog.isConnected).toBe(true);
   });
 
   it("`j` moves focus down the list", async () => {

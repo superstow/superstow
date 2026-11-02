@@ -221,6 +221,18 @@ export interface DraftsGateway {
   delete(proposalId: string): Promise<void>;
 }
 
+/**
+ * Seals preferences for this browser's own storage under the content key, without
+ * the key leaving `lib/transport`. Synchronous, because the preferences are read
+ * during render.
+ */
+export interface LocalSealer {
+  /** The sealed text, or `null` while locked: nothing can be sealed then. */
+  seal(plaintext: string): string | null;
+  /** The plain text, or `null` while locked or when this key cannot open it. */
+  open(sealed: string): string | null;
+}
+
 /** Folder markers: the tree, plus the trash lifecycle. */
 export interface FolderDirsGateway {
   list(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<Folder>>;
@@ -279,6 +291,7 @@ export interface Transport {
   readonly notes: NotesGateway;
   readonly proposals: ProposalsGateway;
   readonly drafts: DraftsGateway;
+  readonly localPrefs: LocalSealer;
   readonly folders: FoldersGateway;
   readonly sessions: SessionsGateway;
   readonly pairings: PairingsGateway;

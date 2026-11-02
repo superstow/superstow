@@ -4,6 +4,7 @@ import { AccountInfoCard } from "./AccountInfoCard";
 import { ChangePassphraseCard } from "./ChangePassphraseCard";
 import { DeleteAccountCard } from "./DeleteAccountCard";
 import { SessionsList } from "./SessionsList";
+import { SettingMessage } from "./SettingsCard";
 
 /**
  * The account section — account info, passphrase, and active sessions.
@@ -20,8 +21,14 @@ export function AccountPanel() {
   return (
     <div class="flex flex-col gap-4">
       <Show
-        when={account()}
-        fallback={<p class="font-sans text-caption text-fg-tertiary">Loading account…</p>}
+        when={!account.error && account()}
+        fallback={
+          account.error ? (
+            <SettingMessage tone="error">Couldn't load your account.</SettingMessage>
+          ) : (
+            <p class="font-sans text-caption text-fg-tertiary">Loading account…</p>
+          )
+        }
       >
         {(acc) => (
           <>

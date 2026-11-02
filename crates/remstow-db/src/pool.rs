@@ -278,6 +278,14 @@ mod migration_immutability {
                 "036_bridge_notes_unconfirmed.sql",
                 "fef78082e2c0375457a3fc7e98a20bfc196c3ae64abb82d3d1a31526f78c2a34",
             ),
+            (
+                "037_proposals_newest_first.sql",
+                "6be61c41a965d9ad39336b9bf431ebc9f712f78cecb2af8986f919713c9bfab4",
+            ),
+            (
+                "038_storage_usage.sql",
+                "85b9950a2f9c4e2245ac077c4708a34a8911549607eaa375d629586aa6eb34dd",
+            ),
         ])
     }
 

@@ -5,6 +5,7 @@ import { Input } from "@/components/primitives/Input";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { SITE_HOME } from "@/lib/routes";
 import { endSession } from "@/lib/session";
+import { forgetVaultPrefs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { SettingField, SettingMessage, SettingsCard } from "./SettingsCard";
 
@@ -32,6 +33,7 @@ export function DeleteAccountCard() {
     try {
       await transport.deleteAccount(passphrase());
       endSession();
+      forgetVaultPrefs();
       navigate(SITE_HOME, { replace: true });
     } catch (err) {
       setError(

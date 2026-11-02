@@ -13,7 +13,7 @@
 
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { Select } from "@/components/primitives/Select";
 
 const FRUIT = [
@@ -190,5 +190,40 @@ describe("Select", () => {
     ));
     fireEvent.click(screen.getByTestId("off"));
     expect(screen.queryByTestId("off-list")).toBeNull();
+  });
+
+  it("removes every window and document listener it added when unmounted", () => {
+    const windowAdd = vi.spyOn(window, "addEventListener");
+    const windowRemove = vi.spyOn(window, "removeEventListener");
+    const documentAdd = vi.spyOn(document, "addEventListener");
+    const documentRemove = vi.spyOn(document, "removeEventListener");
+    onTestFinished(() => {
+      for (const spy of [windowAdd, windowRemove, documentAdd, documentRemove]) spy.mockRestore();
+    });
+
+    for (let i = 0; i < 4; i++) {
+      const { unmount } = render(() => (
+        <Select value="a" options={FRUIT} onChange={() => {}} aria-label="Fruit" />
+      ));
+      unmount();
+    }
+
+    const resizeAdds = windowAdd.mock.calls.filter((c) => c[0] === "resize");
+    const resizeRemoves = windowRemove.mock.calls.filter((c) => c[0] === "resize");
+    expect(resizeAdds).toHaveLength(4);
+    expect(resizeRemoves.map((c) => c[1])).toEqual(resizeAdds.map((c) => c[1]));
+
+    const pointerAdds = documentAdd.mock.calls.filter((c) => c[0] === "pointerdown");
+    const pointerRemoves = documentRemove.mock.calls.filter((c) => c[0] === "pointerdown");
+    expect(pointerAdds).toHaveLength(4);
+    expect(pointerRemoves.map((c) => c[1])).toEqual(pointerAdds.map((c) => c[1]));
+  });
+
+  it("closes the open list when the window resizes", () => {
+    renderSelect();
+    fireEvent.click(screen.getByTestId("fruit"));
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    fireEvent(window, new Event("resize"));
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 });
