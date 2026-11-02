@@ -1029,7 +1029,8 @@ export function Sidebar(props: Props) {
       // Create items first (create inside this folder), then paste-move,
       // then the destructive action — matches the right-click-create spec.
       // Unfiled collects notes with no folder. It has no path, so it cannot be
-      // moved, copied or linked to.
+      // moved, copied, linked to or trashed: its notes would stay where they
+      // are and only an empty folder of that name would change.
       const isPlace = folderPath !== UNFILED;
       const items: ContextMenuItem[] = [
         ...createMenuItems(folderPath),
@@ -1077,6 +1078,7 @@ export function Sidebar(props: Props) {
             ]
           : []),
       ];
+      if (!isPlace) return items;
       items.push({
         label: "Move to trash",
         icon: "i-iconoir-trash",
@@ -1646,7 +1648,7 @@ function ProjectTreeNode(props: ProjectTreeNodeProps) {
               onToggle={() => props.onToggleFolder(f().path)}
               onAdd={(e) => props.onCreate(e, f().path)}
               onContextMenu={(e) => props.onOpenMenu(e, { kind: "folder", folderPath: f().path })}
-              draggable
+              draggable={f().path !== UNFILED}
               onDragStart={(e) => props.onFolderDragStart(e, f().path)}
               onDragOver={(e) => props.onFolderDragOver(e, f().path)}
               onDragLeave={() => props.onFolderDragLeave(f().path)}

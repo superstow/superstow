@@ -775,16 +775,18 @@ describe("Sidebar", () => {
     const row = await waitFor(() => rowButton("Unfiled"), { timeout: 3000 });
     fireEvent.contextMenu(row);
     await screen.findByRole("menu");
-    for (const name of [/Agent access/, /Move to…/, /Make a copy/, /Copy path/]) {
+    for (const name of [/Agent access/, /Move to…/, /Make a copy/, /Copy path/, /Move to trash/]) {
       expect(screen.queryByRole("menuitem", { name })).toBeNull();
     }
     expect(screen.getByRole("menuitem", { name: "Rename" })).toBeInTheDocument();
+    expect(row).toHaveAttribute("draggable", "false");
     fireEvent.keyDown(document, { key: "Escape" });
 
     fireEvent.contextMenu(rowButton("captures"));
-    for (const name of [/Agent access/, /Move to…/, /Make a copy/, /Copy path/]) {
+    for (const name of [/Agent access/, /Move to…/, /Make a copy/, /Copy path/, /Move to trash/]) {
       expect(await screen.findByRole("menuitem", { name })).toBeInTheDocument();
     }
+    expect(rowButton("captures")).toHaveAttribute("draggable", "true");
   });
 
   it("puts a folder back, open as it was, when its move fails", async () => {
