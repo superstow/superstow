@@ -71,7 +71,8 @@ import { createDraftsGateway } from "./drafts";
 import { type DraftBackend, eraseAllDrafts } from "./drafts-store";
 import { TransportLockedError } from "./errors";
 import { createLocalSealer } from "./local-sealer";
-import { createSealedVault, type VaultState } from "./sealed-vault";
+import type { Decision, Refusal } from "./seal-gate";
+import { createSealedVault, rotationFirst, type VaultState, type Writer } from "./sealed-vault";
 import type {
   BridgesGateway,
   CreateNoteInput,
@@ -130,6 +131,16 @@ function wasResealed(err: unknown): boolean {
     err instanceof ApiErrorResponse &&
     err.status === 409 &&
     typeof err.details?.seal_key === "number"
+  );
+}
+
+/** Whether the server refused a create because the rules moved since it read
+ *  them: the level is worked out again. */
+function rulesMoved(err: unknown): boolean {
+  return (
+    err instanceof ApiErrorResponse &&
+    err.status === 409 &&
+    JSON.stringify(err.details ?? {}).includes("access_rules")
   );
 }
 
@@ -204,30 +215,37 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     };
   }
 
+  /** A body write the gate refused. A save's refusal is a conflict, as the
+   *  server answers a write under a key the note left, and the editor reads
+   *  again. An accept's is not code "conflict": the review queue answers those
+   *  with its changed-text dialog, and the person has to read this one. */
+  function bodyRefusal(refusal: Refusal, kind: "save" | "accept"): ApiErrorResponse {
+    if (refusal.code === "rotate_first") return rotationFirst();
+    const message =
+      refusal.code === "quarantined"
+        ? "This note could not be opened, so nothing new is written to it. Remove it instead."
+        : refusal.code === "would_share"
+          ? "This note's sharing changed in another tab or device. Open it again, then accept."
+          : "This note moved to a newer shared key since it was read. Nothing was saved. Open it again.";
+    return new ApiErrorResponse(409, {
+      code: kind === "accept" ? "invalid_input" : "conflict",
+      message,
+    });
+  }
+
   // Sealed under the key the gate gives, never one the server names. If the
   // note is re-sealed before the write lands, the head moved and the write is
   // refused as stale. A refused body is dropped, so the next open reads it
   // again, and the gate takes the key it opens under.
-  async function sealSnapshot(
+  function sealSnapshot(
     noteId: string,
     body: string,
+    under: Decision,
     kind: "save" | "accept",
-  ): Promise<{ snapshotId: string; ciphertext: string; sealKey: number }> {
-    let under = vault.gate.body(noteId, kind);
-    if (!under.ok && under.refusal.code === "rotate_first") {
-      await vault.settleRotation();
-      under = vault.gate.body(noteId, kind);
-    }
+  ): { snapshotId: string; ciphertext: string; sealKey: number } {
     if (!under.ok) {
-      // A conflict, as the server answers a write under a key the note left.
-      bodies.delete(noteId);
-      throw new ApiErrorResponse(409, {
-        code: "conflict",
-        message:
-          under.refusal.code === "quarantined"
-            ? "This note could not be opened, so nothing new is written to it. Remove it instead."
-            : "This note moved to a newer shared key since it was read. Nothing was saved. Open it again.",
-      });
+      if (under.refusal.code !== "rotate_first") bodies.delete(noteId);
+      throw bodyRefusal(under.refusal, kind);
     }
     return { ...vault.sealBody(noteId, body, under.key), sealKey: under.key };
   }
@@ -371,19 +389,21 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
   /**
    * Create a note with its body, sealed metadata and access level in one
    * request, sealed under the key its level calls for (`null` body: a
-   * placeholder with none yet).
+   * placeholder with none yet). Runs inside the caller's lock.
    */
-  async function createWithMeta(
+  async function createHeld(
+    w: Writer,
     noteId: string,
     body: string | null,
     meta: NoteMeta,
   ): Promise<NoteMetadata> {
-    // Sealed against freshly read rules; if they change before the create
-    // lands, the server refuses it and the level is worked out again.
-    let record: NoteRecord | undefined;
+    // Sealed against rules read inside the lock; if another device changes them
+    // before the create lands, the server refuses it and the level is worked out
+    // again. A rotation owed is paid the same way, and the request names the
+    // rules' version, so the level comes from the rules it read too.
     let sealKey = 0;
-    for (let attempt = 1; record === undefined; attempt++) {
-      const sealed = await vault.sealNew(noteId, meta);
+    const record = await w.retry(() => {
+      const sealed = w.sealNew(noteId, meta);
       sealKey = sealed.seal_key;
       let initialSnapshot: NoteCreateRequest["initial_snapshot"];
       if (body === null) {
@@ -401,24 +421,22 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
           op_count: 0,
         };
       }
-      try {
-        record = await api.notes.create({
-          note_id: noteId,
-          initial_snapshot: initialSnapshot,
-          initial_ops: [],
-          ...sealed,
-        });
-      } catch (err) {
-        const rulesMoved =
-          err instanceof ApiErrorResponse &&
-          err.status === 409 &&
-          JSON.stringify(err.details ?? {}).includes("access_rules");
-        if (!rulesMoved || attempt >= 3) throw err;
-      }
-    }
+      return api.notes.create({
+        note_id: noteId,
+        initial_snapshot: initialSnapshot,
+        initial_ops: [],
+        ...sealed,
+      });
+    }, rulesMoved);
     vault.remember(record, meta, sealKey);
     return written(noteId);
   }
+
+  /** The plan that removes a note for good. */
+  const purgePlan = (noteId: string) => (s: VaultState) => {
+    if (!s.notes.has(noteId)) throw new PlanError("not_found", "note not found");
+    return { notes: [{ noteId, purge: true }] };
+  };
 
   const notes = {
     list: (opts?: { include_deleted?: boolean }) => vault.listNotes(opts),
@@ -477,10 +495,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     },
 
     async purge(noteId: string): Promise<void> {
-      await vault.mutate((s) => {
-        if (!s.notes.has(noteId)) throw new PlanError("not_found", "note not found");
-        return { notes: [{ noteId, purge: true }] };
-      });
+      await vault.mutate(purgePlan(noteId));
     },
 
     opsSince: api.notes.opsSince,
@@ -509,17 +524,25 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     async createNote(input: CreateNoteInput): Promise<NoteMetadata> {
       // One request: the note, its sealed path and its access level land
       // together, so it is never briefly unfiled or briefly mis-shared.
-      return createWithMeta(mintNoteId(), input.body, {
-        path: input.path ?? null,
-        frontmatter: input.frontmatter ?? {},
-        structure: null,
-      });
+      const noteId = mintNoteId();
+      return vault.writing((w) =>
+        createHeld(w, noteId, input.body, {
+          path: input.path ?? null,
+          frontmatter: input.frontmatter ?? {},
+          structure: null,
+        }),
+      );
     },
 
     // `force` has no server counterpart yet: the server refuses a stale
     // `previous_snapshot_id` outright, which is the conservative behaviour.
     async patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot> {
-      const { snapshotId, ciphertext, sealKey } = await sealSnapshot(noteId, input.body, "save");
+      let under = vault.gate.body(noteId, "save");
+      if (!under.ok && under.refusal.code === "rotate_first") {
+        await vault.settleRotation();
+        under = vault.gate.body(noteId, "save");
+      }
+      const { snapshotId, ciphertext, sealKey } = sealSnapshot(noteId, input.body, under, "save");
       const gen = generation;
       let snap: NoteSnapshot;
       try {
@@ -661,51 +684,49 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
           contentKey,
           adForOpUnderProposal(proposal.proposal_id),
         );
-        const sent = { key: 0 };
-        const acceptUnder = async () => {
-          const { snapshotId, ciphertext, sealKey } = await sealSnapshot(targetId, body, "accept");
-          sent.key = sealKey;
-          await api.proposals.accept(proposal.proposal_id, {
-            edited_ops: [
-              {
-                kind: "replace_body",
-                payload_ciphertext: opCiphertext,
-                nonce: "",
-                associated_data: "",
-              },
-            ],
-            materialized_snapshot: {
-              snapshot_id: snapshotId,
-              payload: ciphertext,
-              seal_key: sealKey,
-            },
-          });
-          return { snapshotId, sealKey };
-        };
-        // Sealed with no extra round trip to ask. If the note was re-sealed
-        // since, the server refuses. Its key is not used: read the notes and
-        // documents again, and send once more only if the gate's answer moved.
-        let head: { snapshotId: string; sealKey: number };
-        try {
-          head = await acceptUnder();
-        } catch (err) {
-          if (!wasResealed(err)) throw err;
-          await vault.refresh();
-          const next = vault.gate.body(targetId, "accept");
-          if (next.ok && next.key === sent.key) {
-            throw new Error(
-              "The server asked for this note to be sealed under a key its sharing rules do not give it. Nothing was saved.",
+        await vault.writing(async (w) => {
+          // Sealed with no read of the note first. If it was re-sealed since,
+          // the server refuses. Its key is not used: the retry reads the notes
+          // and documents again, and this sends once more only if the gate's
+          // answer moved.
+          let sent: number | null = null;
+          const head = await w.retry(async () => {
+            const under =
+              sent === null
+                ? vault.gate.body(targetId, "accept")
+                : vault.gate.bodyAgain(targetId, "accept", sent);
+            const { snapshotId, ciphertext, sealKey } = sealSnapshot(
+              targetId,
+              body,
+              under,
+              "accept",
             );
-          }
-          head = await acceptUnder();
-        }
-        // This tab wrote the new head. Its body is read fresh next time (the
-        // editor needs the server's op count with it); naming the head here
-        // keeps a read that started before the accept from passing as current.
-        vault.setHead(targetId, head.snapshotId);
-        vault.gate.wrote(targetId, head.sealKey);
-        bodies.delete(targetId);
-        acceptedTargets.set(proposal.proposal_id, targetId);
+            sent = sealKey;
+            await api.proposals.accept(proposal.proposal_id, {
+              edited_ops: [
+                {
+                  kind: "replace_body",
+                  payload_ciphertext: opCiphertext,
+                  nonce: "",
+                  associated_data: "",
+                },
+              ],
+              materialized_snapshot: {
+                snapshot_id: snapshotId,
+                payload: ciphertext,
+                seal_key: sealKey,
+              },
+            });
+            return { snapshotId, sealKey };
+          }, wasResealed);
+          // This tab wrote the new head. Its body is read fresh next time (the
+          // editor needs the server's op count with it); naming the head here
+          // keeps a read that started before the accept from passing as current.
+          vault.setHead(targetId, head.snapshotId);
+          vault.gate.wrote(targetId, head.sealKey);
+          bodies.delete(targetId);
+          acceptedTargets.set(proposal.proposal_id, targetId);
+        });
         // The reviewer's frontmatter, when the rail was shown, lands on the
         // target note; the path of an edit belongs to the note.
         // The accept has committed by now, so a failure here must not read as
@@ -730,18 +751,20 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       // The review rail's form values are the same shape the note stores;
       // the gateway types them loosely because the rail is type-agnostic.
       const frontmatter = (opts?.frontmatter as Frontmatter | undefined) ?? proposal.frontmatter;
-      await createWithMeta(noteId, body, {
-        path: opts?.path ?? proposal.path ?? null,
-        frontmatter: frontmatter ?? {},
-        structure: null,
+      return vault.writing(async (w) => {
+        await createHeld(w, noteId, body, {
+          path: opts?.path ?? proposal.path ?? null,
+          frontmatter: frontmatter ?? {},
+          structure: null,
+        });
+        try {
+          await api.proposals.accept(proposal.proposal_id, {});
+        } catch (err) {
+          await w.mutate(purgePlan(noteId)).catch(() => undefined);
+          throw err;
+        }
+        return noteId;
       });
-      try {
-        await api.proposals.accept(proposal.proposal_id, {});
-      } catch (err) {
-        await notes.purge(noteId).catch(() => undefined);
-        throw err;
-      }
-      return noteId;
     },
   } satisfies Transport["proposals"];
 
@@ -809,88 +832,81 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       if (pk === null || fingerprintOf(pk) !== request.fingerprint) {
         throw new Error("This bridge's key does not match its code. Nothing was shared.");
       }
-      let pinned = false;
-      for (let attempt = 1; ; attempt++) {
-        // An owed rotation comes before the pin, and the pin goes again after
-        // one: a rotation rewrites the pins from the server's list, which does
-        // not name this bridge until the approve lands.
-        if (!vault.gate.wrap().ok) {
-          await vault.settleRotation();
-          pinned = false;
-        }
-        // Pinned before the key is sealed to it: a rotation only ever wraps
-        // for keys recorded here, under the content key.
-        if (!pinned) {
-          await vault.pinBridgeKey(request.public_key);
-          pinned = true;
-        }
-        const sealed = await vault.wrapForBridge(pk);
-        if (sealed !== null) {
+      return vault.writing(async (w) => {
+        for (let attempt = 1; ; attempt++) {
+          // An owed rotation comes before the pin: a rotation rewrites the pins
+          // from the server's list, which does not name this bridge until the
+          // approve lands.
+          if (!vault.gate.wrap().ok) await w.rotateOwed();
+          // Pinned before the key is sealed to it: a rotation only ever wraps
+          // for keys recorded here, under the content key. Pins and versions
+          // are not read again before the POST: a rotation from another device
+          // gets this a 409, and the next time round reads them both.
+          if (!w.isPinned(request.public_key)) await w.pin(request.public_key);
+          const sealed = w.wrap(pk);
           try {
             return await api.bridges.approve(request.request_id, sealed.wrapped, sealed.version);
           } catch (err) {
-            // The key rotated in between: wrap the current one instead.
+            // The key rotated in between: read again and wrap the current one.
             const stale = err instanceof ApiErrorResponse && err.status === 409;
             if (!stale || attempt >= 3) throw err;
-            continue;
+            await w.refresh();
           }
         }
-        if (attempt >= 3) {
-          throw new ApiErrorResponse(409, {
-            code: "conflict",
-            message: "The shared key kept changing during this approval. Nothing was shared.",
-          });
-        }
-      }
+      });
     },
 
     deny: (requestId: string) => api.bridges.deny(requestId),
 
-    async revoke(bridgeId: string): Promise<void> {
-      // The key is read before the revoke and unpinned first, rather than
-      // trusting the server to stop listing the bridge: an unpin that fails
-      // leaves the bridge connected, never revoked with its key still pinned.
-      const target = (await api.bridges.list()).find((b) => b.bridge_id === bridgeId);
-      // Without its key there is nothing to unpin, and the key could come back
-      // under another id and be wrapped for at the rotation.
-      if (!target) throw new Error("That bridge is not listed. Nothing was changed.");
-      const revokedBefore = await vault.unpinBridgeKey(target.public_key);
-      try {
-        await api.bridges.revoke(bridgeId);
-      } catch (err) {
-        // A revoke the server says failed may have landed. Only one it still
-        // lists as connected goes back on the pinned list, and never a key
-        // this page revoked before; otherwise it stays off, and the rotation
-        // it owes is made below or by the next write.
-        const listed = await api.bridges.list().catch(() => null);
-        const connected = listed?.some((b) => b.bridge_id === bridgeId && b.revoked_at === null);
-        if (connected && revokedBefore) throw err;
-        if (connected) {
-          await vault.pinBridgeKey(target.public_key).catch(() => undefined);
-          throw err;
+    revoke(bridgeId: string): Promise<void> {
+      return vault.writing(async (w) => {
+        // The key is read before the revoke and unpinned first, rather than
+        // trusting the server to stop listing the bridge: an unpin that fails
+        // leaves the bridge connected, never revoked with its key still pinned.
+        const target = (await api.bridges.list()).find((b) => b.bridge_id === bridgeId);
+        // Without its key there is nothing to unpin, and the key could come back
+        // under another id and be wrapped for at the rotation.
+        if (!target) throw new Error("That bridge is not listed. Nothing was changed.");
+        const revokedBefore = await w.unpin(target.public_key);
+        try {
+          await api.bridges.revoke(bridgeId);
+        } catch (err) {
+          // A revoke the server says failed may have landed. Only one it still
+          // lists as connected goes back on the pinned list, and never a key
+          // this page revoked before; otherwise it stays off, and the rotation
+          // it owes is made below or by the next write.
+          const listed = await api.bridges.list().catch(() => null);
+          const connected = listed?.some((b) => b.bridge_id === bridgeId && b.revoked_at === null);
+          if (connected && revokedBefore) throw err;
+          if (connected) {
+            await w.pin(target.public_key).catch(() => undefined);
+            throw err;
+          }
+          w.owe();
+          if (listed === null) throw err;
         }
-        vault.oweRotation();
-        if (listed === null) throw err;
-      }
-      // The revoked bridge holds the current key. Move every shared note to
-      // the next one, wrapped for the bridges that remain. Until that lands
-      // this page seals nothing under a shared key, and the next write that
-      // needs one retries the rotation first.
-      vault.oweRotation();
-      const remaining = (await api.bridges.list())
-        .filter(
-          (b) =>
-            b.revoked_at === null && b.bridge_id !== bridgeId && b.public_key !== target.public_key,
-        )
-        .map((b) => ({ bridge_id: b.bridge_id, public_key: b.public_key }));
-      try {
-        await vault.rotate(remaining);
-      } catch (err) {
-        const why = err instanceof Error ? ` (${err.message})` : "";
-        throw new Error(
-          `Disconnected. Moving your shared notes to a new key did not finish${why}; it is retried before anything new is shared.`,
-        );
-      }
+        // The revoked bridge holds the current key. Move every shared note to
+        // the next one, wrapped for the bridges that remain. Until that lands
+        // this page seals nothing under a shared key, and the next write that
+        // needs one retries the rotation first.
+        w.owe();
+        try {
+          const remaining = (await api.bridges.list())
+            .filter(
+              (b) =>
+                b.revoked_at === null &&
+                b.bridge_id !== bridgeId &&
+                b.public_key !== target.public_key,
+            )
+            .map((b) => ({ bridge_id: b.bridge_id, public_key: b.public_key }));
+          await w.rotate(remaining);
+        } catch (err) {
+          const why = err instanceof Error ? ` (${err.message})` : "";
+          throw new Error(
+            `Disconnected. Moving your shared notes to a new key did not finish${why}; it is retried before anything new is shared.`,
+          );
+        }
+      });
     },
   };
 

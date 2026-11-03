@@ -15,11 +15,14 @@
  * | G4 | every shared seal | always | `version()`, or one above it for a rotation |
  * | G5 | a body save | the body was read under a key below `version()` | `stale_key` |
  * | G6 | a body save or accept | last seen = the lower of listing and body read; null metadata is 0 | see G1 |
+ * | G7 | a raise, or key 0 to a shared key | the person shared, moved, restored or created it | allowed under G2 to G4 |
+ * | G8 | a raise, or key 0 to a shared key | anything automatic, or confirming a bridge's note | `would_share` |
  * | G10 | a metadata seal on a shared row | the row is under a key below `version()` | `stale_key` |
  * | W1 | a wrap for a bridge being approved | a rotation is owed | `rotate_first` |
  * | O1 | a read of the documents | below the floor, or the bridges document behind it | `older_key` |
  * | O2 | a lock | always | keep floor, owed and revoked per account; drop the rest |
  * | O3 | a rotation landed | always | floor = v, owed cleared |
+ * | Q | a note whose head or metadata this page could not open | it stays at its level and key | G3 applies |
  */
 
 import type { Access } from "@/lib/api/types";
@@ -32,7 +35,24 @@ export type Refusal =
   /** Read under an older key than `current`: read it again. */
   | { readonly code: "stale_key"; readonly current: number }
   /** The server is behind what this page has seen for the account. */
-  | { readonly code: "older_key"; readonly floor: number };
+  | { readonly code: "older_key"; readonly floor: number }
+  /** Toward agents, with nobody having asked. */
+  | { readonly code: "would_share" };
+
+/** Why a note's level or key would change. */
+export type Intent =
+  /** The person set the rule that decides this note. */
+  | "share"
+  /** The person moved it, or changed the rules, so another level applies. */
+  | "move"
+  /** The person brought it back from the trash. */
+  | "restore"
+  /** A new note: no earlier level to protect. */
+  | "create"
+  /** A list's access check, an unrelated edit, a save, an accept. */
+  | "automatic"
+  /** Confirming the level of a note a bridge filed. */
+  | "bridge-filed";
 
 export type Decision =
   | { readonly ok: true; readonly key: number }
@@ -92,6 +112,25 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
     return ok(version());
   }
 
+  function raise(intent: Intent): Decision {
+    if (intent === "automatic" || intent === "bridge-filed") return no({ code: "would_share" });
+    return shared();
+  }
+
+  function body(noteId: string, kind: "save" | "accept"): Decision {
+    const listed = listedKey.get(noteId);
+    const read = bodyKey.get(noteId);
+    const seen = Math.min(listed ?? read ?? 0, read ?? listed ?? 0);
+    if (seen === 0) return ok(0);
+    if (quarantined.has(noteId)) return no({ code: "quarantined" });
+    const under = shared();
+    if (!under.ok) return under;
+    if (kind === "save" && (read ?? seen) < under.key) {
+      return no({ code: "stale_key", current: under.key });
+    }
+    return under;
+  }
+
   return {
     version,
 
@@ -104,9 +143,13 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
 
     shared,
 
+    /** G7, G8: whether `intent` may take a note toward agents. Rules the server
+     *  served from an older copy cannot share a note on their own. */
+    raise,
+
     /** A new note: no earlier level to protect. */
     create(level: Access): Decision {
-      return level === "private" ? ok(0) : shared();
+      return level === "private" ? ok(0) : raise("create");
     },
 
     /** W1: the key a bridge being approved is given. */
@@ -118,18 +161,18 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
      * A body write: a save (sealed against the text the person read) or an
      * accept (the proposal's text, which needs no earlier body).
      */
-    body(noteId: string, kind: "save" | "accept"): Decision {
-      const listed = listedKey.get(noteId);
-      const read = bodyKey.get(noteId);
-      const seen = Math.min(listed ?? read ?? 0, read ?? listed ?? 0);
-      if (seen === 0) return ok(0);
-      if (quarantined.has(noteId)) return no({ code: "quarantined" });
-      const under = shared();
-      if (!under.ok) return under;
-      if (kind === "save" && (read ?? seen) < under.key) {
-        return no({ code: "stale_key", current: under.key });
-      }
-      return under;
+    body,
+
+    /**
+     * A body write the server refused under `sent`, after reading again. Sent
+     * again only if this answer moved. If it did not, the server named a key
+     * this page has no reason to use: from key 0 that would share the note
+     * unasked (G8), and from a shared key the body has to be read again.
+     */
+    bodyAgain(noteId: string, kind: "save" | "accept", sent: number): Decision {
+      const next = body(noteId, kind);
+      if (!next.ok || next.key !== sent) return next;
+      return no(sent === 0 ? { code: "would_share" } : { code: "stale_key", current: sent });
     },
 
     /** Metadata sealed on a row that keeps its key (a re-seal uses `shared`).
@@ -196,10 +239,14 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
     owner() {
       const state = account();
       return {
-        /** O3: a rotation landed. */
+        /** O3: a rotation landed. Sharing writes run one at a time, so nothing
+         *  was owed since this one was planned. */
         rotated(version: number): void {
           state.floor = Math.max(state.floor, version);
           state.owed = false;
+        },
+        owe(): void {
+          state.owed = true;
         },
         unrevoke(publicKey: string): void {
           state.revoked.delete(publicKey);

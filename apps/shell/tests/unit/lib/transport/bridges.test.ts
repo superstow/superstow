@@ -20,6 +20,7 @@ import {
 import { createTestSessionStore } from "@/lib/session/store";
 import { createHttpTransport, normaliseCode } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
+import { asAnotherDevice } from "../../../support/web-locks";
 import { type FakeServer, installFakeServer } from "./fake-server";
 
 const KDF: KdfParams = {
@@ -937,7 +938,7 @@ describe("bridges in the web transport", () => {
     });
     await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(/did not finish/);
     const other = await unlocked();
-    // Another tab un-shares `work` as this one starts the owed rotation.
+    // Another device un-shares `work` as this tab starts the owed rotation.
     const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
     const inner = spy.getMockImplementation();
     if (!inner) throw new Error("fake server not installed");
@@ -946,7 +947,7 @@ describe("bridges in the web transport", () => {
       const get = (init?.method ?? "GET") === "GET";
       if (!raced && get && new URL(String(input)).pathname.endsWith("/bridges")) {
         raced = true;
-        await other.folders.settings.set("work", null);
+        await asAnotherDevice(() => other.folders.settings.set("work", null));
       }
       return inner(input, init);
     });

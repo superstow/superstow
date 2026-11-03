@@ -138,6 +138,33 @@ describe("ReviewingPanel — notes that landed outside a trusted folder", () => 
     await waitFor(() => expect(trash).toHaveBeenCalledWith("note_landed01"));
   });
 
+  it("lists a note of the person's own that cannot be opened, without saying a bridge filed it", async () => {
+    await unlockForTest();
+    const list = transport.notes.list.bind(transport.notes);
+    const {
+      landed_outside_trusted: _,
+      origin: __,
+      ...own
+    } = landed as typeof landed & {
+      origin?: unknown;
+    };
+    vi.spyOn(transport.notes, "list").mockImplementation(async (opts) => [
+      ...(await list(opts)),
+      { ...own, unreadable: true as const },
+    ]);
+    const trash = vi.spyOn(transport.notes, "delete").mockResolvedValue();
+    render(() => <ReviewingPanel />);
+    const card = await screen.findByTestId("landed-outside-card", undefined, { timeout: 5000 });
+
+    expect(within(card).getByText("unreadable")).toBeInTheDocument();
+    expect(within(card).queryByText("landed outside a trusted folder")).toBeNull();
+    expect(within(card).queryByText("from")).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Keep" })).toBeNull();
+
+    fireEvent.click(within(card).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(trash).toHaveBeenCalledWith("note_landed01"));
+  });
+
   it("does not say the queue is empty while one waits", async () => {
     await unlockForTest();
     resolveInStore("prop-001", "accepted");
@@ -572,6 +599,21 @@ describe("ReviewingPanel — open navigation", () => {
 });
 
 describe("ReviewingPanel — conflict dialog", () => {
+  it("74: an accept refused because the note's sharing changed says so, with no conflict dialog", async () => {
+    await unlockForTest();
+    const message =
+      "This note's sharing changed in another tab or device. Open it again, then accept.";
+    vi.spyOn(transport.proposals, "accept").mockRejectedValue(
+      new ApiErrorResponse(409, { code: "invalid_input", message }),
+    );
+    render(() => <ReviewingPanel />);
+    const accept = await screen.findAllByRole("button", { name: /^Accept$/ }, { timeout: 5000 });
+    fireEvent.click(accept[0] as HTMLElement);
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByTestId("conflict-changed-paragraphs")).toBeNull();
+  });
+
   it("accepting a conflict-flagged proposal opens the ConflictDialog (without paragraph detail)", async () => {
     await unlockForTest();
     render(() => <ReviewingPanel />);

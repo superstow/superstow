@@ -25,7 +25,9 @@ export function LandedOutsideCard(props: Props) {
     <Card elevation="flat" padding="md" class="gap-3" data-testid="landed-outside-card">
       <div class="flex items-center justify-between gap-3">
         <div class="flex items-center gap-2">
-          <Badge data-badge="landed-outside">landed outside a trusted folder</Badge>
+          <Show when={props.note.landed_outside_trusted}>
+            <Badge data-badge="landed-outside">landed outside a trusted folder</Badge>
+          </Show>
           <Show when={props.note.unreadable}>
             <Badge data-badge="unreadable">unreadable</Badge>
           </Show>
@@ -48,24 +50,31 @@ export function LandedOutsideCard(props: Props) {
         }
       >
         <p class="font-sans text-body text-fg-secondary">
-          An agent added this note without review, but its folder is not trusted, and it cannot be
-          opened to take it back from agents. It stays visible to them until you remove it.
+          <Show
+            when={props.note.landed_outside_trusted}
+            fallback="This note could not be opened, so it cannot be taken back from agents, and nothing new is written to it. It stays where it is until you remove it."
+          >
+            An agent added this note without review, but its folder is not trusted, and it cannot be
+            opened to take it back from agents. It stays visible to them until you remove it.
+          </Show>
         </p>
       </Show>
 
       <div class="flex items-center gap-2 flex-wrap font-mono text-caption text-fg-tertiary">
-        <span class="i-iconoir-arrow-up-right icon-xs" aria-hidden="true" />
-        <span>from</span>
-        <span class="text-fg-secondary">{props.pairingLabel}</span>
-        <Show when={props.note.origin?.model}>
-          {(m) => (
-            <>
-              <span aria-hidden="true">·</span>
-              <span class="text-fg-secondary">{m()}</span>
-            </>
-          )}
+        <Show when={props.note.origin}>
+          <span class="i-iconoir-arrow-up-right icon-xs" aria-hidden="true" />
+          <span>from</span>
+          <span class="text-fg-secondary">{props.pairingLabel}</span>
+          <Show when={props.note.origin?.model}>
+            {(m) => (
+              <>
+                <span aria-hidden="true">·</span>
+                <span class="text-fg-secondary">{m()}</span>
+              </>
+            )}
+          </Show>
+          <span aria-hidden="true">·</span>
         </Show>
-        <span aria-hidden="true">·</span>
         <span>at</span>
         <span class="text-fg-secondary truncate" data-testid="landed-outside-path">
           {props.note.path ?? "vault root"}

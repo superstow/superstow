@@ -6,7 +6,7 @@
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { createApiClient } from "@/lib/api/client";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import type { Access, KdfParams } from "@/lib/api/types";
@@ -178,8 +178,19 @@ describe("sealed metadata", () => {
   it("names the rules' version whenever it writes a level, and re-plans if they moved", async () => {
     const note = await transport.notes.createNote({ body: "a", path: "diary/one" });
     await transport.folders.settings.set("diary", "shared");
-    // Another device rewrites the rules; this tab still holds version 1.
-    server.bumpDoc("access_rules");
+    // Another device rewrites the rules after this write read them.
+    const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
+    const inner = spy.getMockImplementation();
+    if (!inner) throw new Error("fake server not installed");
+    let moved = false;
+    spy.mockImplementation(async (input, init) => {
+      const res = await inner(input, init);
+      if (!moved && new URL(String(input)).pathname.endsWith("/vault-docs")) {
+        moved = true;
+        server.bumpDoc("access_rules");
+      }
+      return res;
+    });
 
     // Moving the note out of the folder changes its level, so the batch names
     // the rules it used. The stale version is refused and the move re-planned.
@@ -519,7 +530,7 @@ describe("notes a bridge filed", () => {
     expect(after.some((n) => n.landed_outside_trusted)).toBe(false);
   });
 
-  it("refuses an un-share it cannot finish for a note of the person's own", async () => {
+  it("an un-share it cannot finish for one note of the person's own leaves that note, and is tried again", async () => {
     const note = await transport.notes.createNote({ body: "secret plan", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
     // The server serves this tab a head it cannot open, once, during the un-share.
@@ -528,17 +539,19 @@ describe("notes a bridge filed", () => {
     const good = row.snapshot;
     row.snapshot = { ...good, payload: "bm90IGFuIGVudmVsb3Bl" };
 
-    await expect(transport.folders.settings.set("work", null)).rejects.toThrow(
-      /could not be opened to take it back/,
-    );
+    await transport.folders.settings.set("work", null);
+
     expect(server.notes.get(note.note_id)).toMatchObject({ access: "shared", seal_key: 1 });
-    expect(await transport.folders.settings.list()).toContainEqual(
-      expect.objectContaining({ folder_path: "work", access: "shared" }),
-    );
+    expect((await transport.notes.list()).find((n) => n.note_id === note.note_id)).toMatchObject({
+      unreadable: true,
+    });
 
     row.snapshot = good;
-    await transport.folders.settings.set("work", null);
-    expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 });
+    await vi.waitFor(() =>
+      expect(server.notes.get(note.note_id)).toMatchObject({ access: "private", seal_key: 0 }),
+    );
+    const listed = await transport.notes.list();
+    expect(listed.find((n) => n.note_id === note.note_id)?.unreadable).toBeUndefined();
   });
 
   it("a revoke names a bridge note it cannot move to the new key; Remove lets it finish", async () => {

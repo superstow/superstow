@@ -1,8 +1,16 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@solidjs/testing-library";
-import { afterEach } from "vitest";
+import { afterEach, beforeEach } from "vitest";
 import { transport } from "@/lib/transport";
 import { seed } from "./support/fake-transport";
+import { installLockQueue } from "./support/web-locks";
+
+// Only where the environment has none. A new queue per test, so a request a
+// test leaves hanging cannot hold the lock for the next one.
+if (typeof navigator !== "undefined" && !("locks" in navigator)) {
+  installLockQueue();
+  beforeEach(installLockQueue);
+}
 
 // The component suites run over the in-memory fake transport, seeded fresh.
 // Suites that need arranged state re-seed or poke the store in beforeEach.

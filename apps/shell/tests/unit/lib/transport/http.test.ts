@@ -432,7 +432,7 @@ describe("HttpTransport", () => {
     key.fill(0);
   });
 
-  it("accepts an edit without reading the note again first", async () => {
+  it("accepts an edit reading the documents, not the note, again first", async () => {
     const key = await contentKeyFromServer();
     const target = await transport.notes.createNote({ body: "before" });
     await transport.notes.readBody(target.note_id); // the review screen's diff base
@@ -442,7 +442,11 @@ describe("HttpTransport", () => {
     await transport.proposals.accept({ proposal: p, body: "edited body" } as never);
 
     const made = server.calls.slice(before).map((c) => `${c.method} ${c.path}`);
-    expect(made).toEqual(["POST /proposals/prop_1/accept"]);
+    expect(made.sort()).toEqual([
+      "GET /account",
+      "GET /vault-docs",
+      "POST /proposals/prop_1/accept",
+    ]);
     key.fill(0);
   });
 
@@ -463,7 +467,7 @@ describe("HttpTransport", () => {
     // accept refuses rather than trust the key the server names.
     await expect(
       transport.proposals.accept({ proposal: p, body: "edited body" } as never),
-    ).rejects.toThrow(/Nothing was saved/);
+    ).rejects.toThrow(/Open it again, then accept/);
 
     const accepts = server.calls.filter((c) => c.path === "/proposals/prop_1/accept");
     const keys = accepts.map(
@@ -519,7 +523,7 @@ describe("HttpTransport", () => {
 
     await expect(
       transport.proposals.accept({ proposal: p, body: "private edit" } as never),
-    ).rejects.toThrow(/sharing rules do not give it/);
+    ).rejects.toThrow(/Open it again, then accept/);
     expect(server.calls.filter((c) => c.path === "/proposals/prop_1/accept")).toHaveLength(1);
     key.fill(0);
   });
@@ -538,7 +542,10 @@ describe("HttpTransport", () => {
 
     await expect(
       transport.proposals.accept({ proposal: p, body: "shared edit" } as never),
-    ).rejects.toThrow(/sharing rules do not give it/);
+    ).rejects.toMatchObject({
+      code: "invalid_input",
+      message: expect.stringMatching(/Open it again/),
+    });
     expect(server.calls.filter((c) => c.path === "/proposals/prop_1/accept")).toHaveLength(1);
     key.fill(0);
   });

@@ -55,12 +55,25 @@ pub struct Note {
     pub access: String,
 }
 
+/// As strict as the browser's `decodeMeta`: every field must be there, `null`
+/// included, so a bridge never lists a note the person cannot see.
 #[derive(Debug, Clone, Deserialize)]
 struct MetaRecord {
     v: u32,
+    #[serde(deserialize_with = "present")]
     path: Option<String>,
-    #[serde(default)]
     frontmatter: Map<String, Value>,
+    #[serde(deserialize_with = "present", rename = "structure")]
+    _structure: Option<Map<String, Value>>,
+}
+
+/// An `Option` serde does not default when the field is missing.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(deserializer)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -706,6 +719,79 @@ pub(crate) mod tests {
             &Provenance::default(),
         );
         assert!(matches!(sent, Err(VaultError::OlderKey)), "{sent:?}");
+    }
+
+    /// The browser's `decodeMeta` reads the same records, so an agent is never
+    /// listed a note the person cannot see.
+    #[test]
+    fn a_note_the_browser_would_not_read_is_not_listed() {
+        let pair = BridgeKeyPair::generate();
+        let row = |id: &str, meta: Value| {
+            let sealed = encrypt_envelope(
+                &serde_json::to_vec(&meta).expect("serialises"),
+                &[7; 32],
+                &ad_for_note_meta(id),
+            )
+            .expect("seals");
+            json!({ "note_id": id, "meta": sealed, "access": "shared", "seal_key": 1 })
+        };
+        let rows = json!([
+            row(
+                "n_ok",
+                json!({ "v": 1, "path": "a", "frontmatter": {}, "structure": null })
+            ),
+            row(
+                "n_shape",
+                json!({ "v": 1, "path": null, "frontmatter": { "t": 1 },
+                                   "structure": { "headings": [] } })
+            ),
+            row(
+                "n_no_frontmatter",
+                json!({ "v": 1, "path": "b", "structure": null })
+            ),
+            row(
+                "n_no_structure",
+                json!({ "v": 1, "path": "c", "frontmatter": {} })
+            ),
+            row(
+                "n_no_path",
+                json!({ "v": 1, "frontmatter": {}, "structure": null })
+            ),
+            row(
+                "n_bad_frontmatter",
+                json!({ "v": 1, "path": "d", "frontmatter": [],
+                                              "structure": null })
+            ),
+            row(
+                "n_bad_structure",
+                json!({ "v": 1, "path": "e", "frontmatter": {},
+                                            "structure": "x" })
+            ),
+            row(
+                "n_old",
+                json!({ "v": 2, "path": "f", "frontmatter": {}, "structure": null })
+            ),
+        ]);
+        let server = serve_at(
+            &pair,
+            1,
+            vec![("GET", "/bridge/notes".into(), rows.to_string())],
+        );
+        let mut vault = Vault::open(
+            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+            &pair,
+            None,
+            0,
+        )
+        .expect("opens");
+        let mut listed: Vec<String> = vault
+            .notes()
+            .expect("lists")
+            .iter()
+            .map(|n| n.note_id.clone())
+            .collect();
+        listed.sort();
+        assert_eq!(listed, ["n_ok", "n_shape"]);
     }
 
     #[test]
