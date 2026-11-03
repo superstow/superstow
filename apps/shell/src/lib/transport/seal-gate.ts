@@ -1,0 +1,244 @@
+/**
+ * The one place the browser decides which key a note's body or metadata is
+ * sealed under, and whether a bridge may be given a key.
+ *
+ * It holds no key and makes no request. It answers synchronously from what
+ * this page observed itself, and it never uses a key the server names: a row's
+ * `seal_key` counts only once that row's metadata opened under it, and a body's
+ * only once the body opened.
+ *
+ * | Rule | Applies to | Condition | Answer |
+ * | --- | --- | --- | --- |
+ * | G1 | every seal | the level is private, or the note was last seen under key 0 | key 0 |
+ * | G2 | every shared seal, wrap, shared rules | a rotation is owed | `rotate_first` |
+ * | G3 | a shared seal of a note | the page could not open the note | `quarantined` |
+ * | G4 | every shared seal | always | `version()`, or one above it for a rotation |
+ * | G5 | a body save | the body was read under a key below `version()` | `stale_key` |
+ * | G6 | a body save or accept | last seen = the lower of listing and body read; null metadata is 0 | see G1 |
+ * | G10 | a metadata seal on a shared row | the row is under a key below `version()` | `stale_key` |
+ * | W1 | a wrap for a bridge being approved | a rotation is owed | `rotate_first` |
+ * | O1 | a read of the documents | below the floor, or the bridges document behind it | `older_key` |
+ * | O2 | a lock | always | keep floor, owed and revoked per account; drop the rest |
+ * | O3 | a rotation landed | always | floor = v, owed cleared |
+ */
+
+import type { Access } from "@/lib/api/types";
+
+export type Refusal =
+  /** A rotation is owed: rotate, then ask again. */
+  | { readonly code: "rotate_first" }
+  /** This page could not open the note, so nothing new is written to it. */
+  | { readonly code: "quarantined" }
+  /** Read under an older key than `current`: read it again. */
+  | { readonly code: "stale_key"; readonly current: number }
+  /** The server is behind what this page has seen for the account. */
+  | { readonly code: "older_key"; readonly floor: number };
+
+export type Decision =
+  | { readonly ok: true; readonly key: number }
+  | { readonly ok: false; readonly refusal: Refusal };
+
+/** A row of a listing whose metadata opened (or had none to open). */
+export type ListedNote = {
+  readonly noteId: string;
+  readonly sealKey: number;
+  readonly metaNull: boolean;
+};
+
+export interface SealGateDeps {
+  readonly getAccountId: () => string | null;
+}
+
+const ok = (key: number): Decision => ({ ok: true, key });
+const no = (refusal: Refusal): Decision => ({ ok: false, refusal });
+
+/** What a lock does not undo, for one account. */
+type AccountState = { floor: number; owed: boolean; readonly revoked: Set<string> };
+
+export function createSealGate({ getAccountId }: SealGateDeps) {
+  // Across a lock, by account: another account can unlock in the same page.
+  const accounts = new Map<string, AccountState>();
+  // Dropped on lock.
+  const listedKey = new Map<string, number>();
+  const bodyKey = new Map<string, number>();
+  const quarantined = new Set<string>();
+  // This tab's own writes, in order, so a listing that started before one
+  // does not undo it. Dropped on lock.
+  const written = new Map<string, { readonly key: number; readonly at: number }>();
+  let writes = 0;
+
+  function account(): AccountState {
+    const id = getAccountId() ?? "";
+    let state = accounts.get(id);
+    if (!state) {
+      state = { floor: 0, owed: false, revoked: new Set() };
+      accounts.set(id, state);
+    }
+    return state;
+  }
+
+  function raiseFloor(key: number): void {
+    const state = account();
+    state.floor = Math.max(state.floor, key);
+  }
+
+  /** The only shared key a new seal may use, except a rotation's next one. */
+  const version = () => Math.max(1, account().floor);
+
+  /** G2, G4: the shared key for a seal now, or the next one for a rotation. */
+  function shared(rotating = false): Decision {
+    if (rotating) return ok(version() + 1);
+    if (account().owed) return no({ code: "rotate_first" });
+    return ok(version());
+  }
+
+  return {
+    version,
+
+    /** G1, G4: the key `level` calls for. For planning: a re-seal also asks
+     *  `shared`, since a rotation may be owed. */
+    keyFor(level: Access, rotating = false): number {
+      if (level === "private") return 0;
+      return rotating ? version() + 1 : version();
+    },
+
+    shared,
+
+    /** A new note: no earlier level to protect. */
+    create(level: Access): Decision {
+      return level === "private" ? ok(0) : shared();
+    },
+
+    /** W1: the key a bridge being approved is given. */
+    wrap(): Decision {
+      return shared();
+    },
+
+    /**
+     * A body write: a save (sealed against the text the person read) or an
+     * accept (the proposal's text, which needs no earlier body).
+     */
+    body(noteId: string, kind: "save" | "accept"): Decision {
+      const listed = listedKey.get(noteId);
+      const read = bodyKey.get(noteId);
+      const seen = Math.min(listed ?? read ?? 0, read ?? listed ?? 0);
+      if (seen === 0) return ok(0);
+      if (quarantined.has(noteId)) return no({ code: "quarantined" });
+      const under = shared();
+      if (!under.ok) return under;
+      if (kind === "save" && (read ?? seen) < under.key) {
+        return no({ code: "stale_key", current: under.key });
+      }
+      return under;
+    },
+
+    /** Metadata sealed on a row that keeps its key (a re-seal uses `shared`).
+     *  Only the key its metadata last opened under counts, so a row with none
+     *  is on the content key whatever the server lists. */
+    note(noteId: string): Decision {
+      const listed = listedKey.get(noteId) ?? 0;
+      if (listed === 0) return ok(0);
+      if (quarantined.has(noteId)) return no({ code: "quarantined" });
+      const under = shared();
+      if (!under.ok) return under;
+      if (listed < under.key) return no({ code: "stale_key", current: under.key });
+      return under;
+    },
+
+    /** O1: the documents were read. Take the version only if it is not older
+     *  than anything this page has seen for the account, and the bridges
+     *  document, written in the same batch as every key change, agrees. The
+     *  server's answer is unchecked JSON: anything but a whole number compares
+     *  false both ways and would pass here, then poison the floor. */
+    observeDocs(reported: number, bridgesDoc: number): Decision {
+      const floor = Math.max(account().floor, bridgesDoc);
+      if (!Number.isInteger(reported) || reported < floor || bridgesDoc < reported) {
+        return no({ code: "older_key", floor });
+      }
+      raiseFloor(reported);
+      return ok(reported);
+    },
+
+    /** Mark taken before a listing is requested, for `observeListing`. */
+    writeMark: () => writes,
+
+    /** The latest listing, replacing the one before. A row left out would not
+     *  open, so it names nothing. A write of this tab's after the listing's
+     *  `mark` is newer than the listing, so it stands. */
+    observeListing(rows: Iterable<ListedNote>, mark: number): void {
+      listedKey.clear();
+      for (const { noteId, sealKey, metaNull } of rows) {
+        const key = metaNull ? 0 : sealKey;
+        listedKey.set(noteId, key);
+        raiseFloor(key);
+      }
+      for (const [noteId, { key, at }] of written) {
+        if (at > mark) listedKey.set(noteId, key);
+      }
+    },
+
+    /** A body opened under `key`: as good a proof of that key as a listed row,
+     *  so a save of it is never sealed under an older one. */
+    observeBody(noteId: string, key: number): void {
+      bodyKey.set(noteId, key);
+      raiseFloor(key);
+    },
+
+    /** This tab's own write landed under a key this gate gave it. */
+    wrote(noteId: string, key: number): void {
+      listedKey.set(noteId, key);
+      bodyKey.set(noteId, key);
+      written.set(noteId, { key, at: ++writes });
+    },
+
+    /** For a request that can outlast a lock: its outcome belongs to the
+     *  account it started for, whoever is unlocked when it lands. */
+    owner() {
+      const state = account();
+      return {
+        /** O3: a rotation landed. */
+        rotated(version: number): void {
+          state.floor = Math.max(state.floor, version);
+          state.owed = false;
+        },
+        unrevoke(publicKey: string): void {
+          state.revoked.delete(publicKey);
+        },
+      };
+    },
+
+    owe(): void {
+      account().owed = true;
+    },
+
+    quarantine(noteId: string): void {
+      quarantined.add(noteId);
+    },
+    release(noteId: string): void {
+      quarantined.delete(noteId);
+    },
+    isQuarantined: (noteId: string) => quarantined.has(noteId),
+
+    /** Returns whether the key was already revoked. */
+    revoke(publicKey: string): boolean {
+      const { revoked } = account();
+      const already = revoked.has(publicKey);
+      revoked.add(publicKey);
+      return already;
+    },
+    unrevoke(publicKey: string): void {
+      account().revoked.delete(publicKey);
+    },
+    isRevoked: (publicKey: string) => account().revoked.has(publicKey),
+
+    /** O2: forget what was opened. A lock undoes no rotation and no revoke. */
+    clear(): void {
+      listedKey.clear();
+      bodyKey.clear();
+      quarantined.clear();
+      written.clear();
+    },
+  };
+}
+
+export type SealGate = ReturnType<typeof createSealGate>;

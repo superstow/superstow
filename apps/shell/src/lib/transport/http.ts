@@ -123,12 +123,14 @@ const BODIES_PER_REQUEST = 100;
 /** How many of those requests run at once. */
 const BODY_REQUESTS_AT_ONCE = 4;
 
-/** The key a note is under now, when the server refused a write because it
- *  was re-sealed since this tab read it; null for any other failure. */
-function resealedTo(err: unknown): number | null {
-  if (!(err instanceof ApiErrorResponse) || err.status !== 409) return null;
-  const sealKey = err.details?.seal_key;
-  return typeof sealKey === "number" ? sealKey : null;
+/** Whether the server refused a write because the note was re-sealed since
+ *  this tab read it. The key it names is never used. */
+function wasResealed(err: unknown): boolean {
+  return (
+    err instanceof ApiErrorResponse &&
+    err.status === 409 &&
+    typeof err.details?.seal_key === "number"
+  );
 }
 
 /** The notes as the folder planner sees them. */
@@ -185,11 +187,6 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
 
   // Opens with the key the snapshot names: a shared note's head is under the
   // shared key, a private one's under the content key.
-  // The key each note's body was last read or written under. A write names it,
-  // and the server refuses one that no longer matches the note (it was
-  // re-sealed in between), rather than storing a body nothing can open.
-  const bodyKeys = new Map<string, number>();
-
   function openSnapshot(snap: NoteSnapshot): DecryptedSnapshot {
     const plain = vault.openBody(
       snap.note_id,
@@ -198,7 +195,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       snap.seal_key ?? 0,
     );
     // Only once the body opens: a key a read could not open names nothing.
-    bodyKeys.set(snap.note_id, snap.seal_key ?? 0);
+    vault.gate.observeBody(snap.note_id, snap.seal_key ?? 0);
     return {
       noteId: snap.note_id,
       snapshotId: snap.snapshot_id,
@@ -207,39 +204,38 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     };
   }
 
-  // Sealed under the key the note is under now. If it is re-sealed before the
-  // write lands, the head moved and the write is refused as stale. The key
-  // comes from the server, so it is checked against what this session holds
-  // first; a refused body is dropped, so the next open reads it again.
-  function sealSnapshot(
+  // Sealed under the key the gate gives, never one the server names. If the
+  // note is re-sealed before the write lands, the head moved and the write is
+  // refused as stale. A refused body is dropped, so the next open reads it
+  // again, and the gate takes the key it opens under.
+  async function sealSnapshot(
     noteId: string,
     body: string,
-    sealKey = bodyKeys.get(noteId) ?? vault.sealKeyOf(noteId),
-    fromKey = sealKey,
-  ): { snapshotId: string; ciphertext: string; sealKey: number } {
-    if (!vault.mayBodySealUnder(noteId, sealKey, fromKey)) {
-      // A conflict, as the server answers a write under a key the note left:
-      // the editor reads the note again, an accept re-checks the key it is
-      // under now. What this tab read it under no longer counts.
+    kind: "save" | "accept",
+  ): Promise<{ snapshotId: string; ciphertext: string; sealKey: number }> {
+    let under = vault.gate.body(noteId, kind);
+    if (!under.ok && under.refusal.code === "rotate_first") {
+      await vault.settleRotation();
+      under = vault.gate.body(noteId, kind);
+    }
+    if (!under.ok) {
+      // A conflict, as the server answers a write under a key the note left.
       bodies.delete(noteId);
-      bodyKeys.delete(noteId);
       throw new ApiErrorResponse(409, {
         code: "conflict",
         message:
-          "The server named an older shared key, or a shared key for a private note. Nothing was saved.",
-        details: { seal_key: vault.sealKeyOf(noteId) },
+          under.refusal.code === "quarantined"
+            ? "This note could not be opened, so nothing new is written to it. Remove it instead."
+            : "This note moved to a newer shared key since it was read. Nothing was saved. Open it again.",
       });
     }
-    return { ...vault.sealBody(noteId, body, sealKey), sealKey };
+    return { ...vault.sealBody(noteId, body, under.key), sealKey: under.key };
   }
 
   const vault = createSealedVault({
     api,
     getKey: requireKey,
     getAccountId: () => keyAccountId,
-    // This tab moved the note to another key itself: what it read the body
-    // under no longer names it, the vault's record does.
-    onResealed: (noteId) => bodyKeys.delete(noteId),
   });
 
   // Opened bodies, for this session only: kept in memory, dropped on lock,
@@ -385,8 +381,10 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     // Sealed against freshly read rules; if they change before the create
     // lands, the server refuses it and the level is worked out again.
     let record: NoteRecord | undefined;
+    let sealKey = 0;
     for (let attempt = 1; record === undefined; attempt++) {
       const sealed = await vault.sealNew(noteId, meta);
+      sealKey = sealed.seal_key;
       let initialSnapshot: NoteCreateRequest["initial_snapshot"];
       if (body === null) {
         // Keyless placeholder: no ciphertext and no client snapshot id. The
@@ -418,7 +416,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
         if (!rulesMoved || attempt >= 3) throw err;
       }
     }
-    vault.remember(record, meta);
+    vault.remember(record, meta, sealKey);
     return written(noteId);
   }
 
@@ -521,8 +519,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     // `force` has no server counterpart yet: the server refuses a stale
     // `previous_snapshot_id` outright, which is the conservative behaviour.
     async patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot> {
-      await vault.settleRotation(bodyKeys.get(noteId) ?? vault.sealKeyOf(noteId));
-      const { snapshotId, ciphertext, sealKey } = sealSnapshot(noteId, input.body);
+      const { snapshotId, ciphertext, sealKey } = await sealSnapshot(noteId, input.body, "save");
       const gen = generation;
       let snap: NoteSnapshot;
       try {
@@ -541,6 +538,9 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       } catch (err) {
         // Refused as stale: whatever this tab holds for it is not the head.
         bodies.delete(noteId);
+        // Re-sealed since: the listing has to see it too, or the lower of the
+        // listing and the next read still says the old key.
+        if (wasResealed(err)) await vault.refresh().catch(() => undefined);
         throw err;
       }
       // We hold the plaintext we just sealed — no need to re-decrypt.
@@ -552,6 +552,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       };
       // The server does not echo this tab's own write, so move the head here.
       vault.setHead(noteId, snap.snapshot_id);
+      vault.gate.wrote(noteId, sealKey);
       keep(noteId, snap.snapshot_id, gen, saved);
       return saved;
     },
@@ -660,13 +661,10 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
           contentKey,
           adForOpUnderProposal(proposal.proposal_id),
         );
-        const acceptUnder = async (underKey: number, fromKey: number) => {
-          const { snapshotId, ciphertext, sealKey } = sealSnapshot(
-            targetId,
-            body,
-            underKey,
-            fromKey,
-          );
+        const sent = { key: 0 };
+        const acceptUnder = async () => {
+          const { snapshotId, ciphertext, sealKey } = await sealSnapshot(targetId, body, "accept");
+          sent.key = sealKey;
           await api.proposals.accept(proposal.proposal_id, {
             edited_ops: [
               {
@@ -684,32 +682,28 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
           });
           return { snapshotId, sealKey };
         };
-        // Sealed under the key the review read the target under, with no
-        // extra round trip to ask. If the note was re-sealed since, the
-        // server refuses and names the key it is under now; seal again once.
-        await vault.settleRotation(bodyKeys.get(targetId) ?? vault.sealKeyOf(targetId));
+        // Sealed with no extra round trip to ask. If the note was re-sealed
+        // since, the server refuses. Its key is not used: read the notes and
+        // documents again, and send once more only if the gate's answer moved.
         let head: { snapshotId: string; sealKey: number };
-        const readUnder = bodyKeys.get(targetId) ?? vault.sealKeyOf(targetId);
         try {
-          head = await acceptUnder(readUnder, readUnder);
+          head = await acceptUnder();
         } catch (err) {
-          const now = resealedTo(err);
-          if (now === null) throw err;
-          // The key comes from the server: only the one the note's sharing
-          // rules give it, never a shared key for a private note or an old
-          // key a revoked bridge still holds.
-          if (!(await vault.allowsSealKey(targetId, now))) {
+          if (!wasResealed(err)) throw err;
+          await vault.refresh();
+          const next = vault.gate.body(targetId, "accept");
+          if (next.ok && next.key === sent.key) {
             throw new Error(
-              "The server asked for this note to be sealed under a key its sharing rules do not give it. Nothing was accepted.",
+              "The server asked for this note to be sealed under a key its sharing rules do not give it. Nothing was saved.",
             );
           }
-          head = await acceptUnder(now, readUnder);
+          head = await acceptUnder();
         }
         // This tab wrote the new head. Its body is read fresh next time (the
         // editor needs the server's op count with it); naming the head here
         // keeps a read that started before the accept from passing as current.
         vault.setHead(targetId, head.snapshotId);
-        bodyKeys.set(targetId, head.sealKey);
+        vault.gate.wrote(targetId, head.sealKey);
         bodies.delete(targetId);
         acceptedTargets.set(proposal.proposal_id, targetId);
         // The reviewer's frontmatter, when the rail was shown, lands on the
@@ -784,7 +778,6 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     acceptedTargets.clear();
     generation++;
     warming = null;
-    bodyKeys.clear();
     keyAccountId = null;
     setUnlocked(false);
   }
@@ -816,17 +809,37 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       if (pk === null || fingerprintOf(pk) !== request.fingerprint) {
         throw new Error("This bridge's key does not match its code. Nothing was shared.");
       }
-      // Pinned before the key is sealed to it: a rotation only ever wraps for
-      // keys recorded here, under the content key.
-      await vault.pinBridgeKey(request.public_key);
+      let pinned = false;
       for (let attempt = 1; ; attempt++) {
-        const { wrapped, version } = await vault.wrapForBridge(pk);
-        try {
-          return await api.bridges.approve(request.request_id, wrapped, version);
-        } catch (err) {
-          // The key rotated in between: wrap the current one instead.
-          const stale = err instanceof ApiErrorResponse && err.status === 409;
-          if (!stale || attempt >= 2) throw err;
+        // An owed rotation comes before the pin, and the pin goes again after
+        // one: a rotation rewrites the pins from the server's list, which does
+        // not name this bridge until the approve lands.
+        if (!vault.gate.wrap().ok) {
+          await vault.settleRotation();
+          pinned = false;
+        }
+        // Pinned before the key is sealed to it: a rotation only ever wraps
+        // for keys recorded here, under the content key.
+        if (!pinned) {
+          await vault.pinBridgeKey(request.public_key);
+          pinned = true;
+        }
+        const sealed = await vault.wrapForBridge(pk);
+        if (sealed !== null) {
+          try {
+            return await api.bridges.approve(request.request_id, sealed.wrapped, sealed.version);
+          } catch (err) {
+            // The key rotated in between: wrap the current one instead.
+            const stale = err instanceof ApiErrorResponse && err.status === 409;
+            if (!stale || attempt >= 3) throw err;
+            continue;
+          }
+        }
+        if (attempt >= 3) {
+          throw new ApiErrorResponse(409, {
+            code: "conflict",
+            message: "The shared key kept changing during this approval. Nothing was shared.",
+          });
         }
       }
     },

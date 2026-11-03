@@ -55,7 +55,8 @@ export function installFakeServer(initialKdf: KdfParams) {
   const undone = new Map<string, FakeNote["snapshot"]>();
   let sharedKeyVersion = 1;
   // Whether a rotation must wrap for exactly the active bridges, as on the
-  // real server. Off by default: some tests fake a revoke the fake never sees.
+  // real server. The bridge tests turn it on for every test; off here because
+  // the other suites connect no bridges.
   let exactBridges = false;
   const bridges: Array<{
     bridge_id: string;
@@ -99,6 +100,11 @@ export function installFakeServer(initialKdf: KdfParams) {
     ...(n.origin ? { origin: n.origin } : {}),
     level_confirmed: n.level_confirmed ?? true,
   });
+
+  // A revoked bridge still holds the current shared key: as on the server,
+  // nothing new goes under a shared key until it rotates.
+  const rotationOwed = () =>
+    bridges.some((b) => b.revoked_at !== null && b.shared_key_version === sharedKeyVersion);
 
   const snapshotOf = (noteId: string) => {
     const n = notes.get(noteId);
@@ -161,12 +167,9 @@ export function installFakeServer(initialKdf: KdfParams) {
     if (rotation && rotation.shared_key_version !== sharedKeyVersion + 1) {
       return conflict({ shared_key_version: sharedKeyVersion });
     }
-    const owed = bridges.some(
-      (b) => b.revoked_at !== null && b.shared_key_version === sharedKeyVersion,
-    );
     if (
       !rotation &&
-      owed &&
+      rotationOwed() &&
       changes.some((c) => typeof c.seal_key === "number" && c.seal_key > 0)
     ) {
       return conflict({ rotation_owed: true });
@@ -269,6 +272,9 @@ export function installFakeServer(initialKdf: KdfParams) {
     if (method === "POST" && path === "/notes") {
       const noteId = body?.note_id as string;
       if (notes.has(noteId)) return conflict(null);
+      if (typeof body?.seal_key === "number" && body.seal_key > 0 && rotationOwed()) {
+        return conflict({ rotation_owed: true });
+      }
       const rulesVersion = body?.rules_version;
       if (rulesVersion !== undefined && (docs.get("access_rules")?.version ?? 0) !== rulesVersion) {
         return conflict({ docs: ["access_rules"] });
@@ -319,6 +325,8 @@ export function installFakeServer(initialKdf: KdfParams) {
       if (typeof snap.seal_key === "number" && snap.seal_key !== n.seal_key) {
         return conflict({ seal_key: n.seal_key });
       }
+      // No details on this one, as on the server.
+      if (body?.previous_snapshot_id !== n.snapshot.snapshot_id) return conflict(null);
       n.snapshot = {
         snapshot_id: snap.snapshot_id as string,
         payload: snap.payload as string,
@@ -489,9 +497,11 @@ export function installFakeServer(initialKdf: KdfParams) {
       legacyFolders = folders;
       legacyRules = rules;
     },
-    /** Refuse a rotation that does not wrap for exactly the active bridges. */
-    requireExactBridges() {
-      exactBridges = true;
+    /** Refuse a rotation that does not wrap for exactly the active bridges,
+     *  or, with `false`, play a server that lists a bridge it no longer holds
+     *  to that. */
+    requireExactBridges(on = true) {
+      exactBridges = on;
     },
     /** Make a note look like one a bridge created through an auto-accepted
      *  proposal: the server files those unconfirmed, with their origin. */

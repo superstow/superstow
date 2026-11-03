@@ -58,6 +58,7 @@ describe("bridges in the web transport", () => {
 
   beforeEach(async () => {
     server = installFakeServer(KDF);
+    server.requireExactBridges();
     transport = await unlocked();
   });
 
@@ -215,6 +216,9 @@ describe("bridges in the web transport", () => {
   });
 
   it("revoke never wraps the next key for the bridge it revoked", async () => {
+    // This server goes on listing a revoked bridge, so it cannot also insist
+    // that a rotation wraps for every bridge it lists.
+    server.requireExactBridges(false);
     await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
     const kept = await approve(0x61, "breq_a");
@@ -447,7 +451,8 @@ describe("bridges in the web transport", () => {
       .createNote({ body: "new secret", path: "work/new" })
       .catch(() => null);
 
-    if (created) expect(server.notes.get(created.note_id)?.seal_key).not.toBe(1);
+    expect(created).not.toBeNull();
+    expect(server.notes.get(created?.note_id ?? "")?.seal_key).toBe(2);
     expect(sealedUnderOne()).toEqual([]);
   });
 
@@ -576,7 +581,7 @@ describe("bridges in the web transport", () => {
         () => null,
         (e: unknown) => e,
       );
-    if (save !== null) expect(save).toMatchObject({ status: 409 });
+    expect(save).toMatchObject({ status: 409 });
     server.acceptsFor(note.note_id);
     await transport.proposals.accept({
       proposal: editProposal(note.note_id, "edit", key),
@@ -640,7 +645,6 @@ describe("bridges in the web transport", () => {
   });
 
   it("a revoke whose DELETE fails keeps the bridge in later rotations", async () => {
-    server.requireExactBridges();
     await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
     await approve(0xc1, "breq_a");
@@ -663,7 +667,6 @@ describe("bridges in the web transport", () => {
   });
 
   it("a revoke whose unpin fails keeps the bridge in later rotations", async () => {
-    server.requireExactBridges();
     await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
     await approve(0xc4, "breq_a");
@@ -756,6 +759,9 @@ describe("bridges in the web transport", () => {
   });
 
   it("a second revoke whose DELETE fails does not put back a key revoked earlier", async () => {
+    // This server goes on listing a revoked bridge, so it cannot also insist
+    // that a rotation wraps for every bridge it lists.
+    server.requireExactBridges(false);
     await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.notes.createNote({ body: "y", path: "more/b" });
     await transport.folders.settings.set("work", "shared");
@@ -789,6 +795,9 @@ describe("bridges in the web transport", () => {
   });
 
   it("a second revoke whose unpin fails does not un-revoke a key revoked earlier", async () => {
+    // This server goes on listing a revoked bridge, so it cannot also insist
+    // that a rotation wraps for every bridge it lists.
+    server.requireExactBridges(false);
     await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.notes.createNote({ body: "y", path: "more/b" });
     await transport.folders.settings.set("work", "shared");
@@ -1100,6 +1109,9 @@ describe("bridges in the web transport", () => {
   /** Revoke `victim` with the DELETE answered but the rotation failing once,
    *  then serve the pins from before the unpin again, at the same version. */
   async function revokeThenReplayPins(victim: string): Promise<{ oweRotation: () => void }> {
+    // This server goes on listing the revoked bridge, so it cannot also insist
+    // that a rotation wraps for every bridge it lists.
+    server.requireExactBridges(false);
     const beforeUnpin = server.docs.get("bridges");
     if (!beforeUnpin) throw new Error("no bridges document");
     let failRotation = true;
