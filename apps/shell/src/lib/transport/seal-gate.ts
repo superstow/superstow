@@ -82,6 +82,11 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
   const listedKey = new Map<string, number>();
   const bodyKey = new Map<string, number>();
   const quarantined = new Set<string>();
+  // Metadata that opens and will not decode. Apart from `quarantined`: such a row
+  // costs a holder of a shared key one listing to serve, and its decoding again
+  // must not end a quarantine it did not start.
+  const undecodable = new Set<string>();
+  const held = (noteId: string) => quarantined.has(noteId) || undecodable.has(noteId);
   // This tab's own writes, in order, so a listing that started before one
   // does not undo it. Dropped on lock.
   const written = new Map<string, { readonly key: number; readonly at: number }>();
@@ -122,7 +127,7 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
     const read = bodyKey.get(noteId);
     const seen = Math.min(listed ?? read ?? 0, read ?? listed ?? 0);
     if (seen === 0) return ok(0);
-    if (quarantined.has(noteId)) return no({ code: "quarantined" });
+    if (held(noteId)) return no({ code: "quarantined" });
     const under = shared();
     if (!under.ok) return under;
     if (kind === "save" && (read ?? seen) < under.key) {
@@ -181,7 +186,7 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
     note(noteId: string): Decision {
       const listed = listedKey.get(noteId) ?? 0;
       if (listed === 0) return ok(0);
-      if (quarantined.has(noteId)) return no({ code: "quarantined" });
+      if (held(noteId)) return no({ code: "quarantined" });
       const under = shared();
       if (!under.ok) return under;
       if (listed < under.key) return no({ code: "stale_key", current: under.key });
@@ -264,7 +269,15 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
     release(noteId: string): void {
       quarantined.delete(noteId);
     },
-    isQuarantined: (noteId: string) => quarantined.has(noteId),
+    isQuarantined: held,
+    /** The row's metadata opened and will not decode. */
+    wontDecode(noteId: string): void {
+      undecodable.add(noteId);
+    },
+    /** It decodes now: ends only what `wontDecode` started. */
+    decodes(noteId: string): void {
+      undecodable.delete(noteId);
+    },
 
     /** Returns whether the key was already revoked. */
     revoke(publicKey: string): boolean {
@@ -283,6 +296,7 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
       listedKey.clear();
       bodyKey.clear();
       quarantined.clear();
+      undecodable.clear();
       written.clear();
     },
   };

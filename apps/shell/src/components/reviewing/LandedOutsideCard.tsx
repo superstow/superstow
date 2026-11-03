@@ -52,10 +52,10 @@ export function LandedOutsideCard(props: Props) {
         <p class="font-sans text-body text-fg-secondary">
           <Show
             when={props.note.landed_outside_trusted}
-            fallback="This note could not be opened, so it cannot be taken back from agents, and nothing new is written to it. It stays where it is until you remove it."
+            fallback="This note could not be opened here, so it stays where it is, at the level it has now. If agents could read it, they still can, until you remove it."
           >
             An agent added this note without review, but its folder is not trusted, and it cannot be
-            opened to take it back from agents. It stays visible to them until you remove it.
+            opened to take it back. If agents could read it, they still can, until you remove it.
           </Show>
         </p>
       </Show>
@@ -77,7 +77,7 @@ export function LandedOutsideCard(props: Props) {
         </Show>
         <span>at</span>
         <span class="text-fg-secondary truncate" data-testid="landed-outside-path">
-          {props.note.path ?? "vault root"}
+          {props.note.path ?? (props.note.unreadable ? "no readable path" : "vault root")}
         </span>
       </div>
 

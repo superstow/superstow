@@ -132,6 +132,8 @@ describe("ReviewingPanel — notes that landed outside a trusted folder", () => 
     render(() => <ReviewingPanel />);
     const card = await screen.findByTestId("landed-outside-card", undefined, { timeout: 5000 });
     expect(within(card).getByText("unreadable")).toBeInTheDocument();
+    expect(card.textContent).toMatch(/If agents could read it, they still can/);
+    expect(card.textContent).not.toMatch(/stays visible/);
     expect(within(card).queryByRole("button", { name: "Keep" })).toBeNull();
 
     fireEvent.click(within(card).getByRole("button", { name: "Remove" }));
@@ -163,6 +165,28 @@ describe("ReviewingPanel — notes that landed outside a trusted folder", () => 
 
     fireEvent.click(within(card).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(trash).toHaveBeenCalledWith("note_landed01"));
+  });
+
+  it("makes no promise about agents or saves for an unreadable note, and does not call an unknown place the root", async () => {
+    await unlockForTest();
+    const list = transport.notes.list.bind(transport.notes);
+    const {
+      landed_outside_trusted: _,
+      origin: __,
+      ...own
+    } = landed as typeof landed & {
+      origin?: unknown;
+    };
+    vi.spyOn(transport.notes, "list").mockImplementation(async (opts) => [
+      ...(await list(opts)),
+      { ...own, path: null, unreadable: true as const },
+    ]);
+    render(() => <ReviewingPanel />);
+    const card = await screen.findByTestId("landed-outside-card", undefined, { timeout: 5000 });
+
+    expect(card.textContent).toMatch(/If agents could read it, they still can/);
+    expect(card.textContent).not.toMatch(/nothing new is written/);
+    expect(within(card).getByTestId("landed-outside-path").textContent).toBe("no readable path");
   });
 
   it("does not say the queue is empty while one waits", async () => {

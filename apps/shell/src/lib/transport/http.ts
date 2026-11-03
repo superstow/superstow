@@ -271,6 +271,8 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
   // The target of each edit this tab accepted, so an undo knows which note's
   // head it moved back.
   const acceptedTargets = new Map<string, string>();
+  // New notes made for an accept that got no answer, by proposal.
+  const unansweredNotes = new Map<string, { noteId: string; asked: string }>();
 
   /** The cached body, if it was read from the note's current head. */
   function cached(noteId: string): { readonly snap: DecryptedSnapshot | null } | undefined {
@@ -478,10 +480,13 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     },
 
     async delete(noteId: string): Promise<void> {
-      await vault.mutate((s) => {
-        if (!s.notes.has(noteId)) throw new PlanError("not_found", "note not found");
-        return { notes: [{ noteId, trashed: true }] };
-      });
+      await vault.mutate(
+        (s) => {
+          if (!s.notes.has(noteId)) throw new PlanError("not_found", "note not found");
+          return { notes: [{ noteId, trashed: true }] };
+        },
+        { reduces: true },
+      );
     },
 
     async keep(noteId: string): Promise<void> {
@@ -495,7 +500,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     },
 
     async purge(noteId: string): Promise<void> {
-      await vault.mutate(purgePlan(noteId));
+      await vault.mutate(purgePlan(noteId), { reduces: true });
     },
 
     opsSince: api.notes.opsSince,
@@ -747,22 +752,46 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       // New note: mint ids so the AD can be formed before create, then seal
       // the body and metadata, create, and accept, rolling the note back if
       // the accept fails.
-      const noteId = mintNoteId();
       // The review rail's form values are the same shape the note stores;
       // the gateway types them loosely because the rail is type-agnostic.
       const frontmatter = (opts?.frontmatter as Frontmatter | undefined) ?? proposal.frontmatter;
+      const path = opts?.path ?? proposal.path ?? null;
+      const asked = JSON.stringify([path, frontmatter ?? {}, body]);
+      const startedIn = generation;
       return vault.writing(async (w) => {
-        await createHeld(w, noteId, body, {
-          path: opts?.path ?? proposal.path ?? null,
-          frontmatter: frontmatter ?? {},
-          structure: null,
-        });
+        // Tried again after an accept with no answer: the note kept from then, if
+        // it is still there and this try asks for the same. Otherwise a new one.
+        const before = unansweredNotes.get(proposal.proposal_id);
+        if (before) await w.refresh();
+        const kept =
+          before?.asked === asked && vault.peek(before.noteId)?.deleted_at === null
+            ? before.noteId
+            : null;
+        const noteId = kept ?? mintNoteId();
+        if (kept === null) {
+          await createHeld(w, noteId, body, {
+            path,
+            frontmatter: frontmatter ?? {},
+            structure: null,
+          });
+        }
         try {
           await api.proposals.accept(proposal.proposal_id, {});
         } catch (err) {
-          await w.mutate(purgePlan(noteId)).catch(() => undefined);
+          // With no answer the accept may still land, and a stray note is better
+          // than an accepted proposal with none. A refusal takes back a note made
+          // for this try, but not one kept from the last: that accept may be why
+          // this one is refused.
+          if (!(err instanceof ApiErrorResponse)) {
+            if (generation === startedIn) {
+              unansweredNotes.set(proposal.proposal_id, { noteId, asked });
+            }
+          } else if (kept === null) {
+            await w.mutate(purgePlan(noteId)).catch(() => undefined);
+          }
           throw err;
         }
+        unansweredNotes.delete(proposal.proposal_id);
         return noteId;
       });
     },
@@ -799,6 +828,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     vault.clear();
     bodies.clear();
     acceptedTargets.clear();
+    unansweredNotes.clear();
     generation++;
     warming = null;
     keyAccountId = null;
@@ -859,54 +889,73 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     deny: (requestId: string) => api.bridges.deny(requestId),
 
     revoke(bridgeId: string): Promise<void> {
-      return vault.writing(async (w) => {
-        // The key is read before the revoke and unpinned first, rather than
-        // trusting the server to stop listing the bridge: an unpin that fails
-        // leaves the bridge connected, never revoked with its key still pinned.
-        const target = (await api.bridges.list()).find((b) => b.bridge_id === bridgeId);
-        // Without its key there is nothing to unpin, and the key could come back
-        // under another id and be wrapped for at the rotation.
-        if (!target) throw new Error("That bridge is not listed. Nothing was changed.");
-        const revokedBefore = await w.unpin(target.public_key);
-        try {
-          await api.bridges.revoke(bridgeId);
-        } catch (err) {
-          // A revoke the server says failed may have landed. Only one it still
-          // lists as connected goes back on the pinned list, and never a key
-          // this page revoked before; otherwise it stays off, and the rotation
-          // it owes is made below or by the next write.
-          const listed = await api.bridges.list().catch(() => null);
-          const connected = listed?.some((b) => b.bridge_id === bridgeId && b.revoked_at === null);
-          if (connected && revokedBefore) throw err;
-          if (connected) {
-            await w.pin(target.public_key).catch(() => undefined);
-            throw err;
+      return vault.writing(
+        async (w) => {
+          // The key is read before the revoke and unpinned first, rather than
+          // trusting the server to stop listing the bridge: an unpin that fails
+          // leaves the bridge connected, never revoked with its key still pinned.
+          const target = (await api.bridges.list()).find((b) => b.bridge_id === bridgeId);
+          // Without its key there is nothing to unpin, and the key could come back
+          // under another id and be wrapped for at the rotation.
+          if (!target) throw new Error("That bridge is not listed. Nothing was changed.");
+          const revokedBefore = await w.unpin(target.public_key);
+          try {
+            await api.bridges.revoke(bridgeId);
+          } catch (err) {
+            // A revoke the server says failed may have landed. Only one it still
+            // lists as connected goes back on the pinned list, and never a key
+            // this page revoked before; otherwise it stays off, and the rotation
+            // it owes is made below or by the next write.
+            const listed = await api.bridges.list().catch(() => null);
+            const connected = listed?.some(
+              (b) => b.bridge_id === bridgeId && b.revoked_at === null,
+            );
+            // No answer: it may land after this list, with nothing to say so. The
+            // key moves either way, for whichever bridges are listed by then.
+            if (!(err instanceof ApiErrorResponse)) w.owe();
+            if (connected && revokedBefore) throw err;
+            if (connected) {
+              const back = await w.pin(target.public_key).then(
+                () => true,
+                () => false,
+              );
+              // Owed, and not pinned: a rotation refuses a bridge the server lists
+              // and this page did not approve. That fails closed, and a revoke that
+              // lands cures it, so the person has to be told to make one.
+              if (!back && !(err instanceof ApiErrorResponse)) {
+                throw new Error(
+                  "The server did not answer, so this bridge may still be connected. Disconnect it again: nothing new can be shared from this tab until you do.",
+                );
+              }
+              throw err;
+            }
+            w.owe();
+            if (listed === null) throw err;
           }
+          // The revoked bridge holds the current key. Move every shared note to
+          // the next one, wrapped for the bridges that remain. Until that lands
+          // this page seals nothing under a shared key, and the next write that
+          // needs one retries the rotation first.
           w.owe();
-          if (listed === null) throw err;
-        }
-        // The revoked bridge holds the current key. Move every shared note to
-        // the next one, wrapped for the bridges that remain. Until that lands
-        // this page seals nothing under a shared key, and the next write that
-        // needs one retries the rotation first.
-        w.owe();
-        try {
-          const remaining = (await api.bridges.list())
-            .filter(
-              (b) =>
-                b.revoked_at === null &&
-                b.bridge_id !== bridgeId &&
-                b.public_key !== target.public_key,
-            )
-            .map((b) => ({ bridge_id: b.bridge_id, public_key: b.public_key }));
-          await w.rotate(remaining);
-        } catch (err) {
-          const why = err instanceof Error ? ` (${err.message})` : "";
-          throw new Error(
-            `Disconnected. Moving your shared notes to a new key did not finish${why}; it is retried before anything new is shared.`,
-          );
-        }
-      });
+          try {
+            const remaining = (await api.bridges.list())
+              .filter(
+                (b) =>
+                  b.revoked_at === null &&
+                  b.bridge_id !== bridgeId &&
+                  b.public_key !== target.public_key,
+              )
+              .map((b) => ({ bridge_id: b.bridge_id, public_key: b.public_key }));
+            await w.rotate(remaining);
+          } catch (err) {
+            const why = err instanceof Error ? ` (${err.message})` : "";
+            throw new Error(
+              `Disconnected. Moving your shared notes to a new key did not finish${why}; it is retried before anything new is shared.`,
+            );
+          }
+        },
+        { reduces: true },
+      );
     },
   };
 
@@ -976,15 +1025,17 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
             rules: setRule(s.rules, key, kind, access),
             ...(access !== null ? { shares: { key, kind } } : {}),
           }),
-          {
-            fresh: true,
-          },
+          // Taking a rule off, or setting private: an un-share. Taking one off can
+          // raise a note under a rule above it: the person's own act, and `commit`
+          // still refuses it without the document that names the key.
+          { fresh: true, reduces: access === null || access === "private" },
         );
         return access === null ? null : { folder_path: key, access, kind };
       },
       async delete(key: string): Promise<void> {
         await vault.mutate((s) => ({ rules: s.rules.filter((r) => r.folder_path !== key) }), {
           fresh: true,
+          reduces: true,
         });
       },
     },

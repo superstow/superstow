@@ -45,12 +45,23 @@ const BASE = "/api/v1";
  * How long a read may take before it is given up. A read that never settles
  * left its surface on "Loading…" for good (a reopened note after unlock, say),
  * with no error and no retry. Generous, since the whole notes list for a large
- * vault is one read. Writes get no timeout: one abandoned mid-flight may still
+ * vault is one read. A save gets no timeout: one abandoned mid-flight may still
  * land, and the conflict check is what handles that, not a guess here.
  */
 export const READ_TIMEOUT_MS = 30_000;
 
-/** A read that outran {@link READ_TIMEOUT_MS}. Surfaces treat it as a network error. */
+/**
+ * How long a write made while holding the account's sharing lock may take. Every
+ * sharing write in every tab waits behind it, so one that never answers has to
+ * fail and let go. Abandoned, it may still land, so what follows must allow for
+ * that: a batch's versions refuse the next write and it re-plans, a late rotation
+ * is read like another device's, a revoke with no answer owes a rotation, and a
+ * new note's accept with no answer keeps its note (`http.ts`). The bound is per
+ * request. Long, since a rotation carries every shared note's head in one request.
+ */
+export const LOCKED_WRITE_TIMEOUT_MS = 120_000;
+
+/** A request that outran its deadline. Surfaces treat it as a network error. */
 export class RequestTimeoutError extends Error {
   constructor(path: string) {
     super(`The server took too long to answer (${path}).`);
@@ -80,7 +91,12 @@ export interface ApiClientConfig {
  * This enables proper testing with isolated session and client-id stores.
  */
 export function createApiClient(config: ApiClientConfig) {
-  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async function request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    timeoutMs: number | undefined = method === "GET" ? READ_TIMEOUT_MS : undefined,
+  ): Promise<T> {
     // Stamps the originating tab so the server can skip echoing this client
     // its own `note.updated` events (see lib/client-id.ts).
     const headers: Record<string, string> = { "x-client-id": config.clientIdStore.get() };
@@ -91,8 +107,8 @@ export function createApiClient(config: ApiClientConfig) {
 
     // The deadline covers the body as well as the headers: a large list can
     // stall mid-download just as well as before the response starts.
-    const deadline = method === "GET" ? new AbortController() : null;
-    const timer = deadline ? setTimeout(() => deadline.abort(), READ_TIMEOUT_MS) : undefined;
+    const deadline = timeoutMs === undefined ? null : new AbortController();
+    const timer = deadline ? setTimeout(() => deadline.abort(), timeoutMs) : undefined;
     try {
       const res = await fetch(buildUrl(path), {
         method,
@@ -164,7 +180,8 @@ export function createApiClient(config: ApiClientConfig) {
       /** Several notes' heads at once; ones the server does not have are left out. */
       heads: (noteIds: ReadonlyArray<string>) =>
         request<ReadonlyArray<NoteSnapshot>>("POST", "/notes/heads", { note_ids: noteIds }),
-      create: (body: NoteCreateRequest) => request<NoteRecord>("POST", "/notes", body),
+      create: (body: NoteCreateRequest) =>
+        request<NoteRecord>("POST", "/notes", body, LOCKED_WRITE_TIMEOUT_MS),
       patch: (noteId: string, body: NotePatchRequest) =>
         request<NoteSnapshot>("PATCH", `/notes/${noteId}`, body),
       opsSince: (noteId: string, since: string) =>
@@ -173,7 +190,8 @@ export function createApiClient(config: ApiClientConfig) {
           `/notes/${noteId}/ops?since=${encodeURIComponent(since)}`,
         ),
       /** Note changes and document writes, all or nothing (409 if any is stale). */
-      batch: (body: BatchRequest) => request<BatchResponse>("POST", "/notes/batch", body),
+      batch: (body: BatchRequest) =>
+        request<BatchResponse>("POST", "/notes/batch", body, LOCKED_WRITE_TIMEOUT_MS),
     },
 
     billing: {
@@ -191,14 +209,24 @@ export function createApiClient(config: ApiClientConfig) {
           `/bridges/requests?fingerprint=${encodeURIComponent(fingerprint)}`,
         ),
       approve: (requestId: string, wrappedSharedKey: string, sharedKeyVersion: number) =>
-        request<Bridge>("POST", `/bridges/requests/${encodeURIComponent(requestId)}/approve`, {
-          wrapped_shared_key: wrappedSharedKey,
-          shared_key_version: sharedKeyVersion,
-        }),
+        request<Bridge>(
+          "POST",
+          `/bridges/requests/${encodeURIComponent(requestId)}/approve`,
+          {
+            wrapped_shared_key: wrappedSharedKey,
+            shared_key_version: sharedKeyVersion,
+          },
+          LOCKED_WRITE_TIMEOUT_MS,
+        ),
       deny: (requestId: string) =>
         request<void>("POST", `/bridges/requests/${encodeURIComponent(requestId)}/deny`),
       revoke: (bridgeId: string) =>
-        request<void>("DELETE", `/bridges/${encodeURIComponent(bridgeId)}`),
+        request<void>(
+          "DELETE",
+          `/bridges/${encodeURIComponent(bridgeId)}`,
+          undefined,
+          LOCKED_WRITE_TIMEOUT_MS,
+        ),
     },
 
     vaultDocs: {
@@ -212,7 +240,7 @@ export function createApiClient(config: ApiClientConfig) {
           `/account/proposals${status ? `?status=${status}` : ""}`,
         ),
       accept: (proposalId: string, body: ProposalAcceptRequest) =>
-        request<Proposal>("POST", `/proposals/${proposalId}/accept`, body),
+        request<Proposal>("POST", `/proposals/${proposalId}/accept`, body, LOCKED_WRITE_TIMEOUT_MS),
       reject: (proposalId: string, body: ProposalRejectRequest) =>
         request<Proposal>("POST", `/proposals/${proposalId}/reject`, body),
       dismiss: (proposalId: string) => request<void>("DELETE", `/proposals/${proposalId}`),
