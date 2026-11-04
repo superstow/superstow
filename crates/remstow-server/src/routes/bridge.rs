@@ -306,6 +306,7 @@ pub async fn approve(
         .approve_bridge_request(
             &ctx.account_id,
             &request_id,
+            &req.bridge_id,
             &req.wrapped_shared_key,
             req.shared_key_version,
         )

@@ -26,6 +26,7 @@ import { ApiErrorResponse } from "@/lib/api/errors";
 import type {
   Access,
   BatchResponse,
+  Bridge,
   Folder,
   FolderSetting,
   NoteChange,
@@ -50,6 +51,7 @@ import {
 import { accessChanges, PlanError, pruneExpiredFolders, rulesForBridges } from "@/lib/folders/plan";
 import { nearestRule, resolveAccess, rulesFrom } from "@/lib/folders/sharing";
 import {
+  type BridgePin,
   type BridgesDoc,
   decodeBridges,
   decodeFolders,
@@ -71,7 +73,7 @@ import {
 import { eachLimited } from "@/lib/notes/search";
 import { coalesce } from "./coalesce";
 import { TransportLockedError } from "./errors";
-import { createSealGate, type Intent, type Refusal } from "./seal-gate";
+import { createSealGate, type Intent, type Refusal, type SealGate } from "./seal-gate";
 
 type ApiClient = ReturnType<typeof createApiClient>;
 
@@ -110,10 +112,11 @@ export type Mutation = {
   readonly notes?: ReadonlyArray<NoteEdit>;
   readonly folders?: ReadonlyArray<Folder>;
   readonly rules?: ReadonlyArray<FolderSetting>;
-  /** Move to the next shared key, re-wrapped for these bridges (every one
-   *  that remains). Every shared note is re-sealed in the same batch. */
-  readonly rotation?: { readonly bridges: ReadonlyArray<RemainingBridge> };
-  /** Rewrite the pinned bridge keys (the sealed `bridges` document). */
+  /** Move to the next shared key, re-wrapped for each pin that remains. `listed`
+   *  is the ids the server lists as connected: it takes a pin off, and a key is
+   *  never read from it. Every shared note is re-sealed in the same batch. */
+  readonly rotation?: { readonly listed: ReadonlyArray<string> };
+  /** Rewrite the pinned bridges (the sealed `bridges` document). */
   readonly bridges?: BridgesDoc;
   /** The rule the person just set to shared or trusted: notes it decides
    *  take its level, even where the rules already said so. */
@@ -187,9 +190,6 @@ export interface SealedVaultDeps {
   readonly now?: () => Date;
 }
 
-/** What a rotation needs about each bridge that remains. */
-export type RemainingBridge = { readonly bridge_id: string; readonly public_key: string };
-
 /**
  * A sharing write in progress, holding the account's lock. The lock is not
  * re-entrant: what runs inside it uses this, never `writing` or `mutate`, or it
@@ -198,9 +198,8 @@ export type RemainingBridge = { readonly bridge_id: string; readonly public_key:
 export interface Writer {
   /** Plan against the current state and commit (see `mutate`). */
   mutate(plan: (s: VaultState) => Mutation, opts?: { fresh?: boolean }): Promise<void>;
-  /** Move to the next shared key, wrapped for these bridges. */
-  rotate(remaining: ReadonlyArray<RemainingBridge>): Promise<void>;
-  /** Pay an owed rotation, wrapped for the bridges the server lists. */
+  /** Settle revokes of unknown outcome, then pay a rotation if one is still owed,
+   *  wrapped for the pins the server still lists. */
   rotateOwed(): Promise<void>;
   /** Re-read notes and documents. */
   refresh(): Promise<void>;
@@ -217,29 +216,30 @@ export interface Writer {
     noteId: string,
     meta: NoteMeta,
   ): { meta: string; access: Access; rules_version: number; seal_key: number };
-  /** Whether a bridge's key is on the pinned list and not revoked. */
-  isPinned(publicKey: string): boolean;
-  /** Whether this page pinned a bridge's key: on the list now, or taken off by a
-   *  revoke that did not land and not put back. */
-  hadPinned(publicKey: string): boolean;
-  /** Record a bridge's key as approved, before the shared key is sealed to it:
-   *  only pinned keys are ever wrapped for at rotation. */
-  pin(publicKey: string): Promise<void>;
-  /** Drop a revoked bridge's key from the pinned list, so no later rotation
-   *  wraps for it, whatever the server goes on listing. Returns whether the key
-   *  was already revoked on this page: a later failure then leaves it revoked,
-   *  since only an approve un-revokes a key. */
-  unpin(publicKey: string): Promise<boolean>;
+  /** Whether this bridge is on the pinned list and not revoked. */
+  isPinned(bridgeId: string): boolean;
+  /** Record a bridge as approved, before the shared key is sealed to it: a
+   *  rotation only ever wraps for a pin, and for the key on that pin. Refused if
+   *  this key is pinned to another bridge still connected. */
+  pin(pin: BridgePin): Promise<void>;
+  /** An approve the server refused: this bridge is never wrapped for from this
+   *  page, and its pin comes off now if it can, or with the next pin write. */
+  takeBack(bridgeId: string): Promise<void>;
   /** The current shared key, sealed to a bridge being approved, from the
    *  documents as last read: a rotation another device landed since gets this
    *  a 409, and the approve reads and pins again. */
   wrap(publicKey: Uint8Array): { wrapped: string; version: number };
-  /** Record that a revoke landed: until a rotation does, nothing is sealed under
-   *  a shared key, whatever the server says. */
-  owe(): void;
-  /** Record that a revoke that did not land took this key off the pinned list and
-   *  could not put it back: a rotation still refuses it, and says why. */
-  pinLost(publicKey: string): void;
+  /** Take the bridge's pin, if it has one, off the list, along with any other pin
+   *  of the same key, so no later rotation wraps for that key whatever the server
+   *  goes on listing. The revoke is recorded as pending once that write landed, or
+   *  may have. One the server refused leaves everything as it was. */
+  beginRevoke(bridgeId: string): Promise<void>;
+  /** The DELETE landed: a rotation is owed until one lands. */
+  revokeLanded(bridgeId: string): void;
+  /** The DELETE got no answer: it may land yet. */
+  revokeUnanswered(bridgeId: string): void;
+  /** Settle every pending revoke against the server's list (W5). */
+  settleRevokes(listed: ReadonlyArray<Bridge>): Promise<void>;
 }
 
 /**
@@ -247,7 +247,30 @@ export interface Writer {
  * still belongs to the account it started for, and how it reads everything again
  * (see `writing`'s `reduces`).
  */
-type Held = { readonly still: () => void; readonly readAll: () => Promise<void> };
+type Held = {
+  readonly still: () => void;
+  readonly readAll: () => Promise<void>;
+  readonly owner: ReturnType<SealGate["owner"]>;
+};
+
+/** A bridge's row says it is connected. */
+const isListed = (listed: ReadonlyArray<Bridge>, bridgeId: string) =>
+  listed.some((b) => b.bridge_id === bridgeId && b.revoked_at === null);
+
+/** No answer, or a server error that a gateway can give for a write that landed. */
+const mayHaveLanded = (err: unknown) => !(err instanceof ApiErrorResponse) || err.status >= 500;
+
+export const alreadyConnected = () =>
+  new PlanError(
+    "conflict",
+    "This bridge is already connected. Disconnect it first to connect it again.",
+  );
+
+const disconnectUnfinished = (bridgeId: string) =>
+  new PlanError(
+    "invalid",
+    `A disconnect did not finish, so a bridge may still be connected (${bridgeId}). Disconnect it again: nothing new can be shared from this tab until you do.`,
+  );
 
 export function createSealedVault({
   api,
@@ -689,7 +712,11 @@ export function createSealedVault({
 
     // With no rules to plan from, only what was asked: no level is worked out, no
     // note a bridge filed is confirmed, and no other note is re-sealed.
-    const planned = broken.has("access_rules") ? new Map<string, OpenNote>() : seen.notes;
+    // A write of the pins alone is the same: it can run while a rotation is owed,
+    // and is part of settling one, so it must not ask for a key.
+    const pinsAlone = m.bridges !== undefined && !m.notes && !m.folders && !m.rules && !m.shares;
+    const planned =
+      broken.has("access_rules") || pinsAlone ? new Map<string, OpenNote>() : seen.notes;
     const { levels, wouldShare, chosen } = planLevels(m, planned, seen.rules.value);
 
     // A note a bridge filed waits for this browser to confirm its level. One
@@ -911,10 +938,15 @@ export function createSealedVault({
         expected_version: seen.rules.version,
       });
     }
-    const remaining = m.rotation?.bridges.filter((b) => !gate.isRevoked(b.public_key));
-    const nextBridges = remaining
-      ? { sharedKeyVersion: nextVersion, keys: remaining.map((b) => b.public_key) }
-      : m.bridges;
+    // Pins minus revoked, by id. The server's list only takes a pin off: one it
+    // no longer lists was never approved or has gone, and goes with this write.
+    const wraps = m.rotation && {
+      listed: m.rotation.listed,
+      pins: seen.bridgesDoc.value.pins.filter(
+        (p) => m.rotation?.listed.includes(p.bridge_id) && !gate.isRevoked(p.bridge_id),
+      ),
+    };
+    const nextBridges = wraps ? { sharedKeyVersion: nextVersion, pins: wraps.pins } : m.bridges;
     if (nextBridges) {
       docs.push({
         name: "bridges",
@@ -955,15 +987,18 @@ export function createSealedVault({
       levels.size > 0 && !m.rules
         ? [{ name: "access_rules" as const, expected_version: seen.rules.version }]
         : [];
-    const rotation = remaining
-      ? sealRotation(remaining, nextVersion, seen.bridgesDoc.value.keys)
-      : undefined;
-    const res = await api.notes.batch({
-      notes: changes,
-      docs,
-      doc_checks,
-      ...(rotation ? { rotation } : {}),
-    });
+    if (wraps) refuseStrangers(wraps.listed, seen.bridgesDoc.value.pins);
+    const rotation = wraps ? sealRotation(wraps.pins, nextVersion) : undefined;
+    const res = await api.notes
+      .batch({
+        notes: changes,
+        docs,
+        doc_checks,
+        ...(rotation ? { rotation } : {}),
+      })
+      .catch((err: unknown) => {
+        throw rotation ? (refusedOverRevoked(err) ?? err) : err;
+      });
     applyLocally(m, nextBridges, levels, held, reseal, res);
     if (rotating) owner.rotated(nextVersion);
     if (session === startedIn) {
@@ -976,57 +1011,59 @@ export function createSealedVault({
     return res;
   }
 
-  /** The pinned keys to write back: never one revoked since the page loaded,
-   *  though the server served it again. */
-  const pinnedKeys = () => bridgesDoc.value.keys.filter((k) => !gate.isRevoked(k));
+  /** The pins to write back: never one revoked since the page loaded, though the
+   *  server served it again. */
+  const pinnedNow = () =>
+    current("bridges", bridgesDoc).pins.filter((p) => !gate.isRevoked(p.bridge_id));
 
-  /** Keys the server lists only on revoked bridges, so an unpin that failed
-   *  after a revoke is made by the next write of the pinned list. Trusting
-   *  the server here is safe: it can only take a key off, never put one on. */
-  async function revokedOnServer(): Promise<ReadonlySet<string>> {
-    const listed = await api.bridges.list();
-    const active = new Set(listed.filter((b) => b.revoked_at === null).map((b) => b.public_key));
-    return new Set(
-      listed
-        .filter((b) => b.revoked_at !== null && !active.has(b.public_key))
-        .map((b) => b.public_key),
-    );
+  const pinsDoc = (pins: ReadonlyArray<BridgePin>): BridgesDoc => ({
+    sharedKeyVersion: Math.max(gate.version(), bridgesDoc.value.sharedKeyVersion),
+    pins,
+  });
+
+  /** The server refused a rotation over a bridge it lists and this page left out
+   *  because the person disconnected it: only a DELETE that lands can cure that. */
+  function refusedOverRevoked(err: unknown): PlanError | null {
+    if (!(err instanceof ApiErrorResponse) || err.status !== 409) return null;
+    const named = err.details?.bridges;
+    const mine = Array.isArray(named)
+      ? named.find((id): id is string => typeof id === "string" && gate.isRevoked(id))
+      : undefined;
+    if (!mine) return null;
+    return gate.wasApproveRefused(mine)
+      ? new PlanError(
+          "invalid",
+          `A bridge you tried to approve may be connected after all (${mine}). Disconnect it: nothing new can be shared from this tab until you do.`,
+        )
+      : disconnectUnfinished(mine);
   }
 
-  /** The next shared key, sealed to each bridge that remains. */
-  function sealRotation(
-    bridges: ReadonlyArray<RemainingBridge>,
-    version: number,
-    pins: ReadonlyArray<string>,
-  ) {
-    const accountId = getAccountId();
-    if (!accountId) throw new PlanError("invalid", "the vault is locked");
-    // Only to keys this account approved. The list comes from the server; a
-    // key it added is refused here, so the new shared key never reaches it.
-    const pinned = new Set(pins);
-    const unknown = bridges.filter((b) => !pinned.has(b.public_key));
-    const stranger = unknown.find((b) => !gate.isPinLost(b.public_key));
+  /** The server has to be given a wrap for every bridge it lists, and a row with
+   *  no pin here is one this account did not approve. It gets nothing, and the
+   *  person is told. One revoked here is left out, and the server decides. */
+  function refuseStrangers(listed: ReadonlyArray<string>, pins: ReadonlyArray<BridgePin>): void {
+    const approved = new Set(pins.map((p) => p.bridge_id));
+    const stranger = listed.find((id) => !approved.has(id) && !gate.isRevoked(id));
     if (stranger) {
       throw new PlanError(
         "invalid",
-        `The server listed a bridge you did not approve (${stranger.bridge_id}). The shared key was not given to it.`,
+        `The server listed a bridge you did not approve (${stranger}). The shared key was not given to it.`,
       );
     }
-    const lost = unknown[0];
-    if (lost) {
-      throw new PlanError(
-        "invalid",
-        `A disconnect did not finish, so a bridge may still be connected (${lost.bridge_id}). Disconnect it again: nothing new can be shared from this tab until you do.`,
-      );
-    }
+  }
+
+  /** The next shared key, sealed to the key on each pin that remains. */
+  function sealRotation(pins: ReadonlyArray<BridgePin>, version: number) {
+    const accountId = getAccountId();
+    if (!accountId) throw new PlanError("invalid", "the vault is locked");
     const next = keyFor(version);
     return {
       shared_key_version: version,
-      wraps: bridges.map((b) => {
-        const pk = decodePublicKey(b.public_key);
-        if (!pk) throw new PlanError("invalid", `bridge ${b.bridge_id} has a malformed key`);
+      wraps: pins.map((p) => {
+        const pk = decodePublicKey(p.key);
+        if (!pk) throw new PlanError("invalid", `bridge ${p.bridge_id} has a malformed key`);
         return {
-          pairing_id: b.bridge_id,
+          pairing_id: p.bridge_id,
           wrapped_shared_key: sealForBridge(pk, next, adForBridgeWrap(accountId, version)),
         };
       }),
@@ -1073,7 +1110,8 @@ export function createSealedVault({
           // A re-seal wrote a new head this tab has no id for.
           head_snapshot_id: reseal.has(note_id) ? null : current.record.head_snapshot_id,
           deleted_at,
-          // The server moves `updated_at` only when the metadata changes.
+          // The server moves `updated_at` only when the metadata changes, and not
+          // for a rotation. The next list corrects this one.
           updated_at: edit?.meta || reseal.has(note_id) ? stamp : current.record.updated_at,
         },
         meta: edit?.meta ?? current.meta,
@@ -1120,7 +1158,7 @@ export function createSealedVault({
     refused: (err: unknown) => boolean,
     held: Held,
   ): Promise<T> {
-    const { still, readAll } = held;
+    const { still, readAll, owner } = held;
     for (let n = 1; ; n++) {
       still();
       try {
@@ -1130,8 +1168,11 @@ export function createSealedVault({
         if (!owed && !refused(err)) throw err;
         if (n >= MAX_ATTEMPTS) throw owed ? rotationFirst() : err;
         still();
-        if (owed) await rotateNow(held);
-        else await readAll();
+        if (owed) {
+          // The server's own word: a revoke landed that this page may not know of.
+          if ((err as ApiErrorResponse).code === "conflict") owner.owe();
+          await rotateNow(held);
+        } else await readAll();
       }
     }
   }
@@ -1157,15 +1198,11 @@ export function createSealedVault({
     const still = () => {
       if (getAccountId() !== account) throw new TransportLockedError();
     };
-    const held: Held = { still, readAll: () => ensureLoaded(true, reduces) };
+    const held: Held = { still, readAll: () => ensureLoaded(true, reduces), owner };
     const writer: Writer = {
       mutate(plan, opts) {
         still();
         return mutateHeld(plan, held, opts);
-      },
-      rotate(remaining) {
-        still();
-        return mutateHeld(() => ({ rotation: { bridges: remaining } }), held, { fresh: true });
       },
       rotateOwed() {
         still();
@@ -1195,45 +1232,23 @@ export function createSealedVault({
           seal_key: under.key,
         };
       },
-      isPinned: (publicKey) => pinnedKeys().includes(publicKey),
-      hadPinned: (publicKey) => pinnedKeys().includes(publicKey) || gate.isPinLost(publicKey),
-      async pin(publicKey) {
+      isPinned: (bridgeId) => pinnedNow().some((p) => p.bridge_id === bridgeId),
+      async pin(pin) {
         still();
-        gate.unrevoke(publicKey);
-        const gone = await revokedOnServer();
-        await mutateHeld(
-          () => ({
-            bridges: {
-              sharedKeyVersion: Math.max(gate.version(), bridgesDoc.value.sharedKeyVersion),
-              keys: [...pinnedKeys().filter((k) => !gone.has(k)), publicKey],
-            },
-          }),
-          held,
-          { fresh: true },
-        );
-        owner.pinLost(publicKey, false);
-      },
-      async unpin(publicKey) {
-        still();
-        const already = gate.revoke(publicKey);
-        try {
-          const gone = await revokedOnServer();
-          await mutateHeld(
-            () => ({
-              bridges: {
-                sharedKeyVersion: Math.max(gate.version(), bridgesDoc.value.sharedKeyVersion),
-                keys: pinnedKeys().filter((k) => !gone.has(k)),
-              },
-            }),
-            held,
-            { fresh: true },
-          );
-          return already;
-        } catch (err) {
-          // Nothing was revoked: the bridge stays connected and in rotations.
-          if (!already) owner.unrevoke(publicKey);
-          throw err;
+        // W4. The list only answers whether a pin's own bridge is still there. One
+        // not listed stays on: an approve with no answer can land yet, and a
+        // rotation drops it if it never does.
+        const mine = pinnedNow().filter((p) => p.key === pin.key);
+        if (mine.length > 0) {
+          const listed = await api.bridges.list();
+          if (mine.some((p) => isListed(listed, p.bridge_id))) throw alreadyConnected();
         }
+        await mutateHeld(() => ({ bridges: pinsDoc([...pinnedNow(), pin]) }), held);
+      },
+      async takeBack(bridgeId) {
+        owner.approveRefused(bridgeId);
+        // Not on the list from here on, whatever happens to this write.
+        await mutateHeld(() => ({ bridges: pinsDoc(pinnedNow()) }), held).catch(() => undefined);
       },
       wrap(publicKey) {
         still();
@@ -1245,8 +1260,42 @@ export function createSealedVault({
           version: under.key,
         };
       },
-      owe: owner.owe,
-      pinLost: (publicKey) => owner.pinLost(publicKey),
+      async beginRevoke(bridgeId) {
+        still();
+        const pin = pinnedNow().find((p) => p.bridge_id === bridgeId) ?? null;
+        // What the person is taking away is the key. Another pin of it is an approve
+        // that never landed, or a row this page cannot tell from the same program,
+        // and a server could list either for the next rotation: it goes too, and
+        // if it is listed its row says so and needs a Disconnect of its own.
+        const others = pin
+          ? pinnedNow().filter((p) => p.key === pin.key && p.bridge_id !== bridgeId)
+          : [];
+        const record = () => {
+          owner.revoke(bridgeId, pin);
+          for (const other of others) owner.revokeOutstanding(other.bridge_id);
+        };
+        if (pin) {
+          await mutateHeld(
+            () => ({ bridges: pinsDoc(pinnedNow().filter((p) => p.key !== pin.key)) }),
+            held,
+          ).catch((err: unknown) => {
+            // It may have landed, so the pins may be off. The next shared write
+            // finds out, and puts this one back.
+            if (mayHaveLanded(err)) record();
+            throw err;
+          });
+        }
+        record();
+        // The next account's unlock must not send this account's DELETE. A lock
+        // leaves it pending, and the next shared write puts the pin back.
+        still();
+      },
+      revokeLanded(bridgeId) {
+        owner.revokeConfirmed(bridgeId);
+        owner.owe();
+      },
+      revokeUnanswered: (bridgeId) => owner.revokeUnanswered(bridgeId),
+      settleRevokes: (listed) => settleRevokes(listed, held),
     };
     return navigator.locks.request(`remstow-sharing-${account ?? ""}`, async () => {
       try {
@@ -1264,13 +1313,63 @@ export function createSealedVault({
     opts?: { fresh?: boolean; reduces?: boolean },
   ) => writing((w) => w.mutate(plan, opts), opts);
 
-  /** Rotate to the next shared key for the bridges that remain. */
+  /**
+   * W5: settle every revoke of unknown outcome against the server's list. Gone
+   * from it: the revoke landed, and a rotation is owed. Still listed: it did not
+   * land, so its own pin goes back and it stays connected. A try with no answer
+   * owes a rotation either way, because it may land after this read: it then has
+   * the next key too, and the server refuses what is sealed under that until the
+   * key moves again. A failed write of the pin leaves the revoke pending (W6).
+   */
+  async function settleRevokes(listed: ReadonlyArray<Bridge>, held: Held): Promise<void> {
+    const { owner, still } = held;
+    // Asked of the account this write started for: the list may be the next one's.
+    still();
+    for (const [bridgeId, { pin, unanswered }] of owner.pendingRevokes()) {
+      if (!isListed(listed, bridgeId)) {
+        owner.revokeConfirmed(bridgeId);
+        owner.owe();
+        continue;
+      }
+      if (unanswered) owner.owe();
+      if (pin === null) {
+        owner.revokeOutstanding(bridgeId);
+        continue;
+      }
+      try {
+        await mutateHeld(() => ({ bridges: pinsDoc([...pinnedNow(), pin]) }), held);
+      } catch (err) {
+        if (err instanceof TransportLockedError) throw err;
+        throw disconnectUnfinished(bridgeId);
+      }
+      owner.unrevoke(bridgeId);
+    }
+  }
+
+  /** Settle what is pending, then rotate if that still leaves a rotation owed.
+   *  Wrapped for the pins the server still lists. A refusal means the list moved
+   *  under it (a DELETE with no answer can land at any moment), so it reads again. */
   async function rotateNow(held: Held): Promise<void> {
-    const remaining = (await api.bridges.list())
-      .filter((b) => b.revoked_at === null)
-      .map((b) => ({ bridge_id: b.bridge_id, public_key: b.public_key }));
-    await held.readAll();
-    await commit({ rotation: { bridges: remaining } }, held);
+    const { owner } = held;
+    for (let n = 1; ; n++) {
+      const listed = await api.bridges.list().catch((err: unknown) => {
+        if (owner.pendingRevokes().length === 0) throw err;
+        throw new PlanError(
+          "invalid",
+          "A disconnect has not been confirmed, and the list of bridges could not be read. Nothing new can be shared from this tab until it can. Try again.",
+        );
+      });
+      await settleRevokes(listed, held);
+      if (!owner.owes()) return;
+      await held.readAll();
+      const connected = listed.filter((b) => b.revoked_at === null).map((b) => b.bridge_id);
+      try {
+        await commit({ rotation: { listed: connected } }, held);
+        return;
+      } catch (err) {
+        if (!isStale(err) || n >= MAX_ATTEMPTS) throw err;
+      }
+    }
   }
 
   /** Finish a rotation a failed revoke left owed, once the gate has asked for

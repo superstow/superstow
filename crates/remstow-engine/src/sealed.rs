@@ -335,20 +335,33 @@ impl Engine {
                 }
                 continue;
             }
-            let applied = sealed::update_note(
-                &mut *tx,
-                account_id,
-                &change.note_id,
-                change.expected_version,
-                &NoteChange {
-                    meta: change.meta.as_deref(),
-                    access: change.access,
-                    trashed: change.trashed,
-                    seal_key: change.seal_key,
-                },
-                &now,
-            )
-            .await?;
+            let note_change = NoteChange {
+                meta: change.meta.as_deref(),
+                access: change.access,
+                trashed: change.trashed,
+                seal_key: change.seal_key,
+            };
+            let applied = if batch.rotation.is_some() {
+                sealed::reseal_note(
+                    &mut *tx,
+                    account_id,
+                    &change.note_id,
+                    change.expected_version,
+                    &note_change,
+                    &now,
+                )
+                .await?
+            } else {
+                sealed::update_note(
+                    &mut *tx,
+                    account_id,
+                    &change.note_id,
+                    change.expected_version,
+                    &note_change,
+                    &now,
+                )
+                .await?
+            };
             // The browser setting a level is the browser confirming it: it
             // resolved the level from the sealed path and the rules. Unless it
             // says the note is still held for the user.
@@ -578,23 +591,28 @@ impl Engine {
 /// must be under the content key (0), and a shared or trusted one under the
 /// account's current shared key. Holding this per batch is what lets the
 /// bridge routes trust the column.
-/// Refuse a body sealed under a key other than the note's current one.
+/// Refuse a body sealed under a key other than the note's current one, or under
+/// a shared key a revoked bridge still holds. A body that names no key is held to
+/// the note's own.
 pub(crate) async fn require_seal_key(
     tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
     account_id: &str,
     note_id: &str,
     claimed: Option<i64>,
 ) -> EngineResult<()> {
-    let Some(claimed) = claimed else {
-        return Ok(());
-    };
     let current = sealed::get_note(&mut **tx, account_id, note_id)
         .await?
         .map_or(0, |n| n.seal_key);
-    if current != claimed {
+    if claimed.is_some_and(|claimed| claimed != current) {
         return Err(EngineError::conflict(
             "the note was re-sealed since it was read; read it again",
             json!({ "seal_key": current }),
+        ));
+    }
+    if current > 0 && remstow_db::bridges::rotation_owed(&mut **tx, account_id).await? {
+        return Err(EngineError::conflict(
+            "a disconnected bridge still holds the shared key; rotate it first",
+            json!({ "rotation_owed": true }),
         ));
     }
     Ok(())

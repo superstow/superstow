@@ -73,7 +73,13 @@ import { type DraftBackend, eraseAllDrafts } from "./drafts-store";
 import { TransportLockedError } from "./errors";
 import { createLocalSealer } from "./local-sealer";
 import type { Decision, Refusal } from "./seal-gate";
-import { createSealedVault, rotationFirst, type VaultState, type Writer } from "./sealed-vault";
+import {
+  alreadyConnected,
+  createSealedVault,
+  rotationFirst,
+  type VaultState,
+  type Writer,
+} from "./sealed-vault";
 import type {
   BridgesGateway,
   CreateNoteInput,
@@ -651,6 +657,15 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       } catch (err) {
         // Refused as stale: whatever this tab holds for it is not the head.
         bodies.delete(noteId);
+        // A revoke landed that this page did not see, as a DELETE with no answer
+        // can. The key moves now, which re-seals the head, so the text is read
+        // again like any other note that changed key.
+        if (err instanceof ApiErrorResponse && err.details?.rotation_owed === true) {
+          vault.gate.owe();
+          await vault.settleRotation();
+          await vault.refresh().catch(() => undefined);
+          throw bodyRefusal({ code: "stale_key", current: vault.gate.version() }, "save");
+        }
         // Re-sealed since: the listing has to see it too, or the lower of the
         // listing and the next read still says the old key.
         if (wasResealed(err)) await vault.refresh().catch(() => undefined);
@@ -964,7 +979,14 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
    * is derived and re-wrapped here, so the server never handles either.
    */
   const bridges: BridgesGateway = {
-    list: () => api.bridges.list(),
+    // A row the person disconnected, with no DELETE seen to land, says so, for its
+    // Retry: settling a revoke can put the pin back with nobody watching.
+    list: async () =>
+      (await api.bridges.list()).map((b) =>
+        vault.gate.isDisconnectUnconfirmed(b.bridge_id)
+          ? { ...b, revoke_unconfirmed: true as const }
+          : b,
+      ),
 
     async find(code: string): Promise<BridgeRequest | null> {
       const wanted = normaliseCode(code);
@@ -986,25 +1008,50 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
         throw new Error("This bridge's key does not match its code. Nothing was shared.");
       }
       return vault.writing(async (w) => {
-        for (let attempt = 1; ; attempt++) {
-          // An owed rotation comes before the pin: a rotation rewrites the pins
-          // from the server's list, which does not name this bridge until the
-          // approve lands.
-          if (!vault.gate.wrap().ok) await w.rotateOwed();
-          // Pinned before the key is sealed to it: a rotation only ever wraps
-          // for keys recorded here, under the content key. Pins and versions
-          // are not read again before the POST: a rotation from another device
-          // gets this a 409, and the next time round reads them both.
-          if (!w.isPinned(request.public_key)) await w.pin(request.public_key);
-          const sealed = w.wrap(pk);
-          try {
-            return await api.bridges.approve(request.request_id, sealed.wrapped, sealed.version);
-          } catch (err) {
-            // The key rotated in between: read again and wrap the current one.
-            const stale = err instanceof ApiErrorResponse && err.status === 409;
-            if (!stale || attempt >= 3) throw err;
-            await w.refresh();
+        // Chosen here so the pin can name the bridge before the approve is sent.
+        const pin = {
+          bridge_id: `pair_${crypto.randomUUID().replaceAll("-", "")}`,
+          key: request.public_key,
+        };
+        // The last POST was answered with a refusal, so it did not land. A failure
+        // from here on, on the way to another try or not, leaves it pinned for no
+        // bridge. An answer of 5xx or none may land yet, so that pin stays.
+        let refused = false;
+        try {
+          for (let attempt = 1; ; attempt++) {
+            // An owed rotation comes before the pin: a rotation drops a pin the
+            // server does not list, which it will not until the approve lands.
+            if (!vault.gate.wrap().ok) await w.rotateOwed();
+            // Pinned before the key is sealed to it: a rotation only ever wraps
+            // for pins recorded here, under the content key. Pins and versions
+            // are not read again before the POST: a rotation from another device
+            // gets this a 409, and the next time round reads them both.
+            if (!w.isPinned(pin.bridge_id)) await w.pin(pin);
+            const sealed = w.wrap(pk);
+            refused = false;
+            try {
+              return await api.bridges.approve(
+                request.request_id,
+                pin.bridge_id,
+                sealed.wrapped,
+                sealed.version,
+              );
+            } catch (err) {
+              refused = err instanceof ApiErrorResponse && err.status < 500;
+              if (refused && (err as ApiErrorResponse).details?.already_connected === true) {
+                throw alreadyConnected();
+              }
+              // The key rotated in between: read again and wrap the current one.
+              if (!refused || (err as ApiErrorResponse).status !== 409 || attempt >= 3) throw err;
+              await w.refresh();
+            }
           }
+        } catch (err) {
+          // W2: a refused approve does not stay on the list. A server that lists
+          // it after all would get the next wrap, for a key that may be one the
+          // person disconnected.
+          if (refused) await w.takeBack(pin.bridge_id);
+          throw err;
         }
       });
     },
@@ -1014,69 +1061,29 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     revoke(bridgeId: string): Promise<void> {
       return vault.writing(
         async (w) => {
-          // The key is read before the revoke and unpinned first, rather than
-          // trusting the server to stop listing the bridge: an unpin that fails
-          // leaves the bridge connected, never revoked with its key still pinned.
-          const target = (await api.bridges.list()).find((b) => b.bridge_id === bridgeId);
-          // Without its key there is nothing to unpin, and the key could come back
-          // under another id and be wrapped for at the rotation.
-          if (!target) throw new Error("That bridge is not listed. Nothing was changed.");
-          const wasPinned = w.isPinned(target.public_key);
-          const hadPinned = w.hadPinned(target.public_key);
-          const revokedBefore = await w.unpin(target.public_key);
+          // The pin comes off first, rather than trusting the server to stop
+          // listing the bridge. No list is read for this: the key on the pin is
+          // the one this page approved, and a row with no pin never had one.
+          await w.beginRevoke(bridgeId);
           try {
             await api.bridges.revoke(bridgeId);
+            w.revokeLanded(bridgeId);
           } catch (err) {
-            // A revoke the server says failed may have landed. Only one it still
-            // lists as connected goes back on the pinned list, and never a key
-            // this page revoked before; otherwise it stays off, and the rotation
-            // it owes is made below or by the next write.
+            // A revoke the server says failed may have landed, and one with no
+            // answer may land yet. The list settles it. If that fails too it stays
+            // pending, and the next write that needs a shared key asks again.
+            if (!(err instanceof ApiErrorResponse)) w.revokeUnanswered(bridgeId);
             const listed = await api.bridges.list().catch(() => null);
-            const connected = listed?.some(
-              (b) => b.bridge_id === bridgeId && b.revoked_at === null,
-            );
-            // No answer: it may land after this list, with nothing to say so. The
-            // key moves either way, for whichever bridges are listed by then.
-            if (!(err instanceof ApiErrorResponse)) w.owe();
-            if (connected && revokedBefore) throw err;
-            if (connected) {
-              // The listed key is the server's word: only one this page had
-              // pinned goes back, or the next rotation would wrap for it.
-              const back =
-                hadPinned &&
-                (await w.pin(target.public_key).then(
-                  () => true,
-                  () => false,
-                ));
-              // Owed, and not pinned: a rotation refuses a bridge the server lists
-              // and this page did not approve. That fails closed, and a revoke that
-              // lands cures it, so the person has to be told to make one.
-              if (!back && wasPinned) w.pinLost(target.public_key);
-              if (!back && !(err instanceof ApiErrorResponse)) {
-                throw new Error(
-                  "The server did not answer, so this bridge may still be connected. Disconnect it again: nothing new can be shared from this tab until you do.",
-                );
-              }
-              throw err;
-            }
-            w.owe();
             if (listed === null) throw err;
+            await w.settleRevokes(listed);
+            if (listed.some((b) => b.bridge_id === bridgeId && b.revoked_at === null)) throw err;
           }
           // The revoked bridge holds the current key. Move every shared note to
           // the next one, wrapped for the bridges that remain. Until that lands
           // this page seals nothing under a shared key, and the next write that
           // needs one retries the rotation first.
-          w.owe();
           try {
-            const remaining = (await api.bridges.list())
-              .filter(
-                (b) =>
-                  b.revoked_at === null &&
-                  b.bridge_id !== bridgeId &&
-                  b.public_key !== target.public_key,
-              )
-              .map((b) => ({ bridge_id: b.bridge_id, public_key: b.public_key }));
-            await w.rotate(remaining);
+            await w.rotateOwed();
           } catch (err) {
             const why = err instanceof Error ? ` (${err.message})` : "";
             throw new Error(

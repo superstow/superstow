@@ -154,7 +154,11 @@ async fn approved_bridge(
         Method::POST,
         &format!("/api/v1/bridges/requests/{request_id}/approve"),
         Auth::Session(session),
-        Some(json!({ "wrapped_shared_key": wrap, "shared_key_version": 1 })),
+        Some(json!({
+            "bridge_id": format!("pair_{}", &public[..20]),
+            "wrapped_shared_key": wrap,
+            "shared_key_version": 1,
+        })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -724,7 +728,11 @@ async fn the_free_plan_connects_one_bridge() {
             created["request_id"].as_str().unwrap()
         ),
         Auth::Session(&session),
-        Some(json!({ "wrapped_shared_key": wrap, "shared_key_version": 1 })),
+        Some(json!({
+            "bridge_id": "pair_second",
+            "wrapped_shared_key": wrap,
+            "shared_key_version": 1,
+        })),
     )
     .await;
     assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
@@ -871,7 +879,11 @@ async fn approvals_are_rate_limited_and_the_source_is_compared() {
             found[0]["request_id"].as_str().unwrap()
         ),
         Auth::Session(&session),
-        Some(json!({ "wrapped_shared_key": "d3JhcA", "shared_key_version": 1 })),
+        Some(json!({
+            "bridge_id": "pair_limited",
+            "wrapped_shared_key": "d3JhcA",
+            "shared_key_version": 1,
+        })),
     )
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
@@ -973,4 +985,458 @@ async fn the_note_list_says_whether_the_browser_has_confirmed_a_level() {
         let note = listed(app.clone(), session.clone()).await;
         assert_eq!(note["level_confirmed"], json!(want), "{note}");
     }
+}
+
+/// A bridge's request, approved with an id the browser chose, as the browser
+/// sends it. Returns the status and body of the approve.
+async fn approve_pair(
+    app: &axum::Router,
+    session: &str,
+    account: &str,
+    pair: &BridgeKeyPair,
+    bridge_id: &str,
+) -> (StatusCode, Value) {
+    let (status, created) = send(
+        app,
+        Method::POST,
+        "/api/v1/bridge/requests",
+        Auth::None,
+        Some(json!({ "public_key": URL_SAFE_NO_PAD.encode(pair.public), "label": "again" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let wrap = seal_to(&pair.public, &[1; 32], &ad_for_bridge_wrap(account, 1)).unwrap();
+    send(
+        app,
+        Method::POST,
+        &format!(
+            "/api/v1/bridges/requests/{}/approve",
+            created["request_id"].as_str().unwrap()
+        ),
+        Auth::Session(session),
+        Some(json!({
+            "bridge_id": bridge_id,
+            "wrapped_shared_key": wrap,
+            "shared_key_version": 1,
+        })),
+    )
+    .await
+}
+
+/// Spec 75, server half: while a revoked bridge holds the current shared key,
+/// a save under that key is refused, the same as a batch or a create. A save
+/// that leaves out the key is refused by the note's own. A private note is not
+/// touched by any of this.
+#[tokio::test]
+async fn a_save_under_a_shared_key_waits_for_an_owed_rotation() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_shared10", "shared").await;
+    note(&app, &session, "note_private10", "private").await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let head = |id: &'static str| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            let (_, h) = send(
+                &app,
+                Method::GET,
+                &format!("/api/v1/notes/{id}"),
+                Auth::Session(&session),
+                None,
+            )
+            .await;
+            h["snapshot_id"].clone()
+        }
+    };
+    let patch = |previous: Value, id: &str, seal_key: Option<i64>| {
+        let mut snapshot = json!({ "snapshot_id": id, "payload": "bmV3", "nonce": "",
+                                   "associated_data": "", "op_count": 0 });
+        if let Some(key) = seal_key {
+            snapshot["seal_key"] = json!(key);
+        }
+        json!({ "previous_snapshot_id": previous, "snapshot": snapshot, "ops": [] })
+    };
+    // Lands while nothing is owed.
+    let (status, body) = send(
+        &app,
+        Method::PATCH,
+        "/api/v1/notes/note_shared10",
+        Auth::Session(&session),
+        Some(patch(head("note_shared10").await, "snap_before", Some(1))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let bridge_id = token.split('.').next().unwrap().to_string();
+    send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/bridges/{bridge_id}"),
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+
+    let current = head("note_shared10").await;
+    for (id, key) in [("snap_named", Some(1)), ("snap_unnamed", None)] {
+        let (status, body) = send(
+            &app,
+            Method::PATCH,
+            "/api/v1/notes/note_shared10",
+            Auth::Session(&session),
+            Some(patch(current.clone(), id, key)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["details"]["rotation_owed"], json!(true));
+    }
+    assert_eq!(head("note_shared10").await, current, "nothing was stored");
+
+    let (status, body) = send(
+        &app,
+        Method::PATCH,
+        "/api/v1/notes/note_private10",
+        Auth::Session(&session),
+        Some(patch(head("note_private10").await, "snap_private", Some(0))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// Spec 75, server half: an accept seals the proposal's text under the note's
+/// key, so it waits for an owed rotation too, and the proposal stays pending.
+#[tokio::test]
+async fn an_accept_under_a_shared_key_waits_for_an_owed_rotation() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_shared11", "shared").await;
+    let (_, proposer) = approved_bridge(&app, &session, &account).await;
+    let (_, revoked) = approved_bridge(&app, &session, &account).await;
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&proposer),
+        Some(json!({
+            "proposal_id": "prop_owed1", "target_note_id": "note_shared11",
+            "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["status"], json!("pending"));
+    let bridge_id = revoked.split('.').next().unwrap().to_string();
+    send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/bridges/{bridge_id}"),
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/proposals/prop_owed1/accept",
+        Auth::Session(&session),
+        Some(json!({
+            "materialized_snapshot": { "snapshot_id": "snap_owed1", "payload": "bmV3", "seal_key": 1 },
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["details"]["rotation_owed"], json!(true));
+    let (_, head) = send(
+        &app,
+        Method::GET,
+        "/api/v1/notes/note_shared11",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_ne!(
+        head["snapshot_id"],
+        json!("snap_owed1"),
+        "nothing was stored"
+    );
+    let (_, listed) = send(
+        &app,
+        Method::GET,
+        "/api/v1/account/proposals?status=pending",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert!(
+        listed.to_string().contains("prop_owed1"),
+        "still pending: {listed}"
+    );
+}
+
+/// Spec 80: one key, one active row. A second approve of a key already connected
+/// is refused, and nothing is recorded; once the first is disconnected, that key
+/// can connect again.
+#[tokio::test]
+async fn a_key_already_connected_cannot_be_approved_again() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let pair = BridgeKeyPair::generate();
+    let (status, body) = approve_pair(&app, &session, &account, &pair, "pair_first").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = approve_pair(&app, &session, &account, &pair, "pair_second").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["details"]["already_connected"], json!(true));
+    let (_, listed) = send(
+        &app,
+        Method::GET,
+        "/api/v1/bridges",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+
+    send(
+        &app,
+        Method::DELETE,
+        "/api/v1/bridges/pair_first",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    let (status, body) = approve_pair(&app, &session, &account, &pair, "pair_third").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// A pin is written before the approve is sent, so the browser chooses the
+/// bridge's id. The server records that id, and refuses a used or malformed one.
+#[tokio::test]
+async fn an_approve_records_the_id_the_browser_chose() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (status, body) = approve_pair(
+        &app,
+        &session,
+        &account,
+        &BridgeKeyPair::generate(),
+        "pair_chosen",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["bridge_id"], json!("pair_chosen"));
+
+    let (status, body) = approve_pair(
+        &app,
+        &session,
+        &account,
+        &BridgeKeyPair::generate(),
+        "pair_chosen",
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    for bad in ["no_prefix", "pair_has.dot", "pair_has space"] {
+        let (status, body) =
+            approve_pair(&app, &session, &account, &BridgeKeyPair::generate(), bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+}
+
+/// A rotation re-seals every shared note, and that is not an edit: a proposal
+/// waiting on one of them still lands, under the new key. A rename still counts.
+#[tokio::test]
+async fn a_rotation_is_not_an_edit_to_a_pending_proposal() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_shared12", "shared").await;
+    note(&app, &session, "note_shared13", "shared").await;
+    let (_, proposer) = approved_bridge(&app, &session, &account).await;
+    let (_, revoked) = approved_bridge(&app, &session, &account).await;
+    for (proposal, target) in [
+        ("prop_kept1", "note_shared12"),
+        ("prop_kept2", "note_shared13"),
+    ] {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            "/api/v1/bridge/proposals",
+            Auth::Bridge(&proposer),
+            Some(json!({
+                "proposal_id": proposal, "target_note_id": target,
+                "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let gone = revoked.split('.').next().unwrap().to_string();
+    let kept = proposer.split('.').next().unwrap().to_string();
+    send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/bridges/{gone}"),
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    let (_, listed) = send(
+        &app,
+        Method::GET,
+        "/api/v1/account/notes",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    let mut changes = Vec::new();
+    for row in listed.as_array().unwrap() {
+        let id = row["note_id"].as_str().unwrap();
+        let (_, head) = send(
+            &app,
+            Method::GET,
+            &format!("/api/v1/notes/{id}"),
+            Auth::Session(&session),
+            None,
+        )
+        .await;
+        changes.push(json!({
+            "note_id": id, "expected_version": row["meta_version"], "meta": "bmV3bWV0YQ",
+            "seal_key": 2,
+            "snapshot": { "snapshot_id": format!("snap_rot_{id}"), "payload": "cmVzZWFs",
+                          "previous_snapshot_id": head["snapshot_id"] },
+        }));
+    }
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/notes/batch",
+        Auth::Session(&session),
+        Some(json!({
+            "notes": changes,
+            "rotation": { "shared_key_version": 2,
+                          "wraps": [{ "pairing_id": kept, "wrapped_shared_key": "d3JhcA" }] },
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let accept = |proposal: &'static str, snapshot: &'static str| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                &format!("/api/v1/proposals/{proposal}/accept"),
+                Auth::Session(&session),
+                Some(json!({
+                    "materialized_snapshot": { "snapshot_id": snapshot, "payload": "bmV3", "seal_key": 2 },
+                })),
+            )
+            .await
+        }
+    };
+    let (status, body) = accept("prop_kept1", "snap_kept1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // A rename is an edit to the note, and the proposal did not see it.
+    let (_, listed) = send(
+        &app,
+        Method::GET,
+        "/api/v1/account/notes",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    let version = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["note_id"] == "note_shared13")
+        .unwrap()["meta_version"]
+        .clone();
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/notes/batch",
+        Auth::Session(&session),
+        Some(json!({
+            "notes": [{ "note_id": "note_shared13", "expected_version": version, "meta": "cmVuYW1lZA" }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = accept("prop_kept2", "snap_kept2").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
+/// A bridge approved and never collected holds a wrap no program ever received.
+/// When it expires nobody holds that key who did not already, so nothing is owed:
+/// the next save lands, with no rotation first.
+#[tokio::test]
+async fn a_bridge_never_collected_owes_no_rotation_when_it_expires() {
+    let db = test_pool().await;
+    let app = build_router(AppState::for_tests(db.clone()));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_shared14", "shared").await;
+    let (status, body) = approve_pair(
+        &app,
+        &session,
+        &account,
+        &BridgeKeyPair::generate(),
+        "pair_uncollected",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sqlx::query("UPDATE bridge_requests SET expires_at = '2000-01-01T00:00:00Z'")
+        .execute(&db)
+        .await
+        .unwrap();
+    // A new request sweeps the old ones.
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/requests",
+        Auth::None,
+        Some(json!({
+            "public_key": URL_SAFE_NO_PAD.encode(BridgeKeyPair::generate().public),
+            "label": "sweep",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (_, listed) = send(
+        &app,
+        Method::GET,
+        "/api/v1/bridges",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert!(!listed[0]["revoked_at"].is_null(), "swept: {listed}");
+    let (_, head) = send(
+        &app,
+        Method::GET,
+        "/api/v1/notes/note_shared14",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+
+    let (status, body) = send(
+        &app,
+        Method::PATCH,
+        "/api/v1/notes/note_shared14",
+        Auth::Session(&session),
+        Some(json!({
+            "previous_snapshot_id": head["snapshot_id"],
+            "snapshot": { "snapshot_id": "snap_after_sweep", "payload": "bmV3", "nonce": "",
+                          "associated_data": "", "op_count": 0, "seal_key": 1 },
+            "ops": [],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

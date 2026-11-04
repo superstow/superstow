@@ -84,28 +84,38 @@ export function decodeRules(bytes: Uint8Array): ReadonlyArray<FolderSetting> {
   });
 }
 
+/** One bridge this account approved: its id, and the key this page approved. */
+export type BridgePin = { readonly bridge_id: string; readonly key: string };
+
 /**
- * The bridges this account approved, by public key, and the highest shared key
- * version it has used. Sealed under the content key: the server cannot add a
- * key of its own to the list a rotation wraps for, or report an older version
- * and have new shared notes sealed under a key a revoked bridge still holds.
+ * The bridges this account approved, and the highest shared key version it has
+ * used. Sealed under the content key: the server cannot add a pin of its own to
+ * the list a rotation wraps for, or report an older version and have new shared
+ * notes sealed under a key a revoked bridge still holds.
  */
 export type BridgesDoc = {
   readonly sharedKeyVersion: number;
-  readonly keys: ReadonlyArray<string>;
+  readonly pins: ReadonlyArray<BridgePin>;
 };
 
-export const EMPTY_BRIDGES: BridgesDoc = { sharedKeyVersion: 1, keys: [] };
+export const EMPTY_BRIDGES: BridgesDoc = { sharedKeyVersion: 1, pins: [] };
+
+/** The document's own version: 1 held bare keys, and is read as having no pins. */
+const BRIDGES_DOC_VERSION = 2;
 
 export function encodeBridges(doc: BridgesDoc): Uint8Array {
+  const byId = new Map(doc.pins.map((p) => [p.bridge_id, p]));
   return encoder.encode(
     JSON.stringify({
-      v: DOC_VERSION,
+      v: BRIDGES_DOC_VERSION,
       shared_key_version: doc.sharedKeyVersion,
-      keys: [...new Set(doc.keys)],
+      pins: [...byId.values()].map(({ bridge_id, key }) => ({ bridge_id, key })),
     }),
   );
 }
+
+const isPin = (v: unknown): v is BridgePin =>
+  isRecord(v) && typeof v.bridge_id === "string" && typeof v.key === "string";
 
 export function decodeBridges(bytes: Uint8Array): BridgesDoc {
   let raw: unknown;
@@ -114,16 +124,26 @@ export function decodeBridges(bytes: Uint8Array): BridgesDoc {
   } catch {
     throw new VaultDocError("the bridges document is not JSON");
   }
+  const malformed = new VaultDocError("the bridges document is malformed");
+  if (!isRecord(raw)) throw malformed;
+  const sharedKeyVersion = raw.shared_key_version;
   if (
-    !isRecord(raw) ||
-    raw.v !== DOC_VERSION ||
-    typeof raw.shared_key_version !== "number" ||
-    !Number.isInteger(raw.shared_key_version) ||
-    raw.shared_key_version < 1 ||
-    !Array.isArray(raw.keys) ||
-    !raw.keys.every((k) => typeof k === "string")
+    typeof sharedKeyVersion !== "number" ||
+    !Number.isInteger(sharedKeyVersion) ||
+    sharedKeyVersion < 1
   ) {
-    throw new VaultDocError("the bridges document is malformed");
+    throw malformed;
   }
-  return { sharedKeyVersion: raw.shared_key_version, keys: raw.keys as string[] };
+  // Bare keys, from before pins named a bridge. Pre-launch, so replaced and not
+  // migrated: its version still holds the floor, and the next pin write replaces
+  // it. A bridge it listed is not pinned, so a rotation refuses it until the
+  // person disconnects it and approves it again.
+  if (raw.v === 1) return { sharedKeyVersion, pins: [] };
+  if (raw.v !== BRIDGES_DOC_VERSION || !Array.isArray(raw.pins) || !raw.pins.every(isPin)) {
+    throw malformed;
+  }
+  return {
+    sharedKeyVersion,
+    pins: raw.pins.map(({ bridge_id, key }) => ({ bridge_id, key })),
+  };
 }

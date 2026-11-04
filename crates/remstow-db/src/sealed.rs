@@ -165,6 +165,49 @@ pub async fn update_note(
     change: &NoteChange<'_>,
     now: &str,
 ) -> Result<Option<i64>, DbError> {
+    write_note(
+        executor,
+        account_id,
+        note_id,
+        expected_version,
+        change,
+        now,
+        true,
+    )
+    .await
+}
+
+/// `update_note` for a rotation: the note moves to the next key and nothing about
+/// it changed, so `updated_at` stays. A proposal waiting on the note can still land.
+pub async fn reseal_note(
+    executor: impl Executor<'_, Database = Sqlite>,
+    account_id: &str,
+    note_id: &str,
+    expected_version: i64,
+    change: &NoteChange<'_>,
+    now: &str,
+) -> Result<Option<i64>, DbError> {
+    write_note(
+        executor,
+        account_id,
+        note_id,
+        expected_version,
+        change,
+        now,
+        false,
+    )
+    .await
+}
+
+async fn write_note(
+    executor: impl Executor<'_, Database = Sqlite>,
+    account_id: &str,
+    note_id: &str,
+    expected_version: i64,
+    change: &NoteChange<'_>,
+    now: &str,
+    moves_time: bool,
+) -> Result<Option<i64>, DbError> {
     let trashed = change.trashed.map(i64::from);
     let row: Option<(i64,)> = sqlx::query_as(
         "UPDATE notes SET \
@@ -175,7 +218,7 @@ pub async fn update_note(
            access = COALESCE(?2, access), \
            deleted_at = CASE ?3 WHEN 1 THEN COALESCE(deleted_at, ?4) WHEN 0 THEN NULL \
                         ELSE deleted_at END, \
-           updated_at = CASE WHEN ?1 IS NULL THEN updated_at ELSE ?4 END, \
+           updated_at = CASE WHEN ?1 IS NULL OR NOT ?9 THEN updated_at ELSE ?4 END, \
            meta_version = meta_version + 1, \
            seal_key = COALESCE(?8, seal_key) \
          WHERE account_id = ?5 AND note_id = ?6 AND meta_version = ?7 \
@@ -189,6 +232,7 @@ pub async fn update_note(
     .bind(note_id)
     .bind(expected_version)
     .bind(change.seal_key)
+    .bind(moves_time)
     .fetch_optional(executor)
     .await?;
     Ok(row.map(|(v,)| v))

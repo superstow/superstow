@@ -14,9 +14,7 @@
 //! only heads sealed under a shared key.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use remstow_core::{
-    bridge_wrap, generate_pairing_bearer, new_pairing_id, random_secret, verify_pairing_bearer,
-};
+use remstow_core::{bridge_wrap, generate_pairing_bearer, random_secret, verify_pairing_bearer};
 use remstow_db::{
     bridges::{self, BridgeRequestRow, BridgeRow, SharedHeadRow},
     sealed::{self, SealedNoteRow},
@@ -196,14 +194,20 @@ impl Engine {
 
     /// Approve a request for this account, with the shared key the browser
     /// sealed to the bridge's public key. The wrap must be for the account's
-    /// current shared key version.
+    /// current shared key version. The browser chooses the bridge's id: its
+    /// sealed list of approved bridges names the bridge before this is sent.
     pub async fn approve_bridge_request(
         &self,
         account_id: &str,
         request_id: &str,
+        bridge_id: &str,
         wrapped_shared_key: &str,
         shared_key_version: i64,
     ) -> EngineResult<BridgeRow> {
+        crate::validation::validate_client_id(bridge_id, "bridge_id")?;
+        if !bridge_id.starts_with("pair_") {
+            return Err(EngineError::invalid_input("bridge_id is malformed"));
+        }
         if wrapped_shared_key.is_empty() || wrapped_shared_key.len() > 4096 {
             return Err(EngineError::invalid_input(
                 "wrapped_shared_key is malformed",
@@ -225,11 +229,24 @@ impl Engine {
         if request.status != "pending" || request.expires_at <= now {
             return Err(EngineError::not_found("no such request"));
         }
-        let pairing_id = new_pairing_id();
+        if bridges::get_bridge(&mut *tx, bridge_id).await?.is_some() {
+            return Err(EngineError::conflict(
+                "bridge_id already in use",
+                serde_json::Value::Null,
+            ));
+        }
+        // One key, one active row: the browser's pins and rotations go by id, and
+        // a second row for a key would hold a wrap nobody can tell from the first.
+        if bridges::key_is_connected(&mut *tx, account_id, &request.public_key).await? {
+            return Err(EngineError::conflict(
+                "this bridge is already connected",
+                serde_json::json!({ "already_connected": true }),
+            ));
+        }
         bridges::insert_bridge(
             &mut *tx,
             &bridges::NewBridge {
-                pairing_id: &pairing_id,
+                pairing_id: bridge_id,
                 account_id,
                 label: &request.label,
                 public_key: &request.public_key,
@@ -245,7 +262,7 @@ impl Engine {
             "pending",
             "approved",
             Some(account_id),
-            Some(&pairing_id),
+            Some(bridge_id),
             &now,
         )
         .await?
@@ -253,7 +270,7 @@ impl Engine {
             return Err(EngineError::not_found("no such request"));
         }
         tx.commit().await.map_err(DbError::from)?;
-        bridges::get_bridge(&self.db, &pairing_id)
+        bridges::get_bridge(&self.db, bridge_id)
             .await?
             .ok_or_else(|| EngineError::not_found("bridge not found"))
     }

@@ -361,6 +361,8 @@ pub struct BridgeRequestView {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BridgeApproveRequest {
+    /// Chosen by the browser, so its pin can name the bridge before this is sent.
+    pub bridge_id: String,
     pub wrapped_shared_key: String,
     pub shared_key_version: i64,
 }

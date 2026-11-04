@@ -19,13 +19,18 @@
  * | G8 | a raise, or key 0 to a shared key | anything automatic, or confirming a bridge's note | `would_share` |
  * | G10 | a metadata seal on a shared row | the row is under a key below `version()` | `stale_key` |
  * | W1 | a wrap for a bridge being approved | a rotation is owed | `rotate_first` |
+ * | W2 | any wrap | the pin's bridge was revoked here | left out of the wrap, whatever the server lists |
+ * | W4 | an approve | the key is pinned to another bridge still connected | refused (`pin` in `sealed-vault.ts`) |
+ * | W5 | a rotation | a revoke's outcome is not known | settled against the server's list first (see `pendingRevokes`) |
+ * | W6 | a revoke | always | recorded only once its document write landed, for the account it started for |
  * | O1 | a read of the documents | below the floor, or the bridges document behind it | `older_key` |
- * | O2 | a lock | always | keep floor, owed, revoked and lost pins per account; drop the rest |
+ * | O2 | a lock | always | keep floor, owed and revoked per account; drop the rest |
  * | O3 | a rotation landed | always | floor = v, owed cleared |
  * | Q | a note whose head or metadata this page could not open | it stays at its level and key, until the rule the person sets that decides it, or a lock | G3 applies |
  */
 
 import type { Access } from "@/lib/api/types";
+import type { BridgePin } from "@/lib/folders/vault-docs";
 
 export type Refusal =
   /** A rotation is owed: rotate, then ask again. */
@@ -72,14 +77,27 @@ export interface SealGateDeps {
 const ok = (key: number): Decision => ({ ok: true, key });
 const no = (refusal: Refusal): Decision => ({ ok: false, refusal });
 
+/** A bridge this page disconnected, by id: a key is reached only through a pin. */
+export type RevokedBridge = {
+  /** What goes back on the list if it turns out still connected. Null for a row
+   *  this page never pinned, and for one it saw go: nothing brings those back. */
+  readonly pin: BridgePin | null;
+  /** The outcome is not known. Until it is, nothing is sealed under a shared key. */
+  readonly pending: boolean;
+  /** Some try got no answer, so it may land yet, whatever the server lists. */
+  readonly unanswered: boolean;
+  /** Nobody disconnected it: the server refused its approve, and lists it anyway. */
+  readonly refusedApprove?: true;
+};
+
 /** What a lock does not undo, for one account. */
 type AccountState = {
   floor: number;
   owed: boolean;
-  readonly revoked: Set<string>;
-  /** Keys this page unpinned for a revoke that did not land, and could not put
-   *  back. Only ever says why a rotation refuses one: it never allows anything. */
-  readonly lostPins: Set<string>;
+  readonly revoked: Map<string, RevokedBridge>;
+  /** The person disconnected these, and no DELETE has been seen to land. Only ever
+   *  shown: the row has to go on saying so, whatever became of the pin. */
+  readonly unconfirmed: Set<string>;
 };
 
 export function createSealGate({ getAccountId }: SealGateDeps) {
@@ -106,7 +124,7 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
     const id = getAccountId() ?? "";
     let state = accounts.get(id);
     if (!state) {
-      state = { floor: 0, owed: false, revoked: new Set(), lostPins: new Set() };
+      state = { floor: 0, owed: false, revoked: new Map(), unconfirmed: new Set() };
       accounts.set(id, state);
     }
     return state;
@@ -120,10 +138,13 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
   /** The only shared key a new seal may use, except a rotation's next one. */
   const version = () => Math.max(1, account().floor);
 
+  const owesIn = ({ owed, revoked }: AccountState) =>
+    owed || [...revoked.values()].some((r) => r.pending);
+
   /** G2, G4: the shared key for a seal now, or the next one for a rotation. */
   function shared(rotating = false): Decision {
     if (rotating) return ok(version() + 1);
-    if (account().owed) return no({ code: "rotate_first" });
+    if (owesIn(account())) return no({ code: "rotate_first" });
     return ok(version());
   }
 
@@ -264,13 +285,53 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
         owe(): void {
           state.owed = true;
         },
-        unrevoke(publicKey: string): void {
-          state.revoked.delete(publicKey);
+        owes: () => owesIn(state),
+        /** W6: its document write landed. The DELETE is on its way, so this is a
+         *  pending revoke until that answers. One this page saw go stays one. */
+        revoke(bridgeId: string, pin: BridgePin | null): void {
+          const was = state.revoked.get(bridgeId);
+          const seenGone = was !== undefined && !was.pending;
+          state.revoked.set(bridgeId, {
+            pin: seenGone ? null : (pin ?? was?.pin ?? null),
+            pending: true,
+            unanswered: was?.unanswered ?? false,
+          });
         },
-        pinLost(publicKey: string, lost = true): void {
-          if (lost) state.lostPins.add(publicKey);
-          else state.lostPins.delete(publicKey);
+        /** The DELETE got no answer: it may land after anything this page reads. */
+        revokeUnanswered(bridgeId: string): void {
+          const was = state.revoked.get(bridgeId);
+          if (was) state.revoked.set(bridgeId, { ...was, unanswered: true });
         },
+        /** It is gone: no wrap, ever. */
+        revokeConfirmed(bridgeId: string): void {
+          state.revoked.set(bridgeId, { pin: null, pending: false, unanswered: false });
+          state.unconfirmed.delete(bridgeId);
+        },
+        /** Still listed, with no pin to put back: no wrap, ever, and a DELETE that
+         *  lands is still owed. */
+        revokeOutstanding(bridgeId: string): void {
+          state.revoked.set(bridgeId, { pin: null, pending: false, unanswered: false });
+          state.unconfirmed.add(bridgeId);
+        },
+        /** The server refused its approve, so it is not on the list, and it has to
+         *  be disconnected if it turns out to be connected after all. */
+        approveRefused(bridgeId: string): void {
+          state.revoked.set(bridgeId, {
+            pin: null,
+            pending: false,
+            unanswered: false,
+            refusedApprove: true,
+          });
+          state.unconfirmed.add(bridgeId);
+        },
+        /** Its pin is back on the list, and it is connected. */
+        unrevoke(bridgeId: string): void {
+          state.revoked.delete(bridgeId);
+          state.unconfirmed.add(bridgeId);
+        },
+        /** W5: revokes whose outcome is not known. */
+        pendingRevokes: (): ReadonlyArray<readonly [string, RevokedBridge]> =>
+          [...state.revoked].filter(([, r]) => r.pending),
       };
     },
 
@@ -300,18 +361,15 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
       unopened.delete(noteId);
     },
 
-    /** Returns whether the key was already revoked. */
-    revoke(publicKey: string): boolean {
-      const { revoked } = account();
-      const already = revoked.has(publicKey);
-      revoked.add(publicKey);
-      return already;
+    isRevoked: (bridgeId: string) => account().revoked.has(bridgeId),
+    wasApproveRefused: (bridgeId: string) =>
+      account().revoked.get(bridgeId)?.refusedApprove === true,
+    isRevokePending: (bridgeId: string) => account().revoked.get(bridgeId)?.pending === true,
+    /** The person disconnected it, and that has not been seen to land. */
+    isDisconnectUnconfirmed(bridgeId: string): boolean {
+      const { revoked, unconfirmed } = account();
+      return revoked.get(bridgeId)?.pending === true || unconfirmed.has(bridgeId);
     },
-    unrevoke(publicKey: string): void {
-      account().revoked.delete(publicKey);
-    },
-    isRevoked: (publicKey: string) => account().revoked.has(publicKey),
-    isPinLost: (publicKey: string) => account().lostPins.has(publicKey),
 
     /** O2: forget what was opened. A lock undoes no rotation and no revoke. */
     clear(): void {

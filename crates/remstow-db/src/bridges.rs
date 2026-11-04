@@ -108,10 +108,12 @@ pub async fn transition_request(
 
 /// Drop requests past their lifetime, and revoke any bridge approved through
 /// one but never collected: it holds a wrap no program will ever use, and it
-/// would otherwise show as connected and be re-wrapped at every rotation.
+/// would otherwise show as connected and be re-wrapped at every rotation. Its
+/// version goes too: nobody ever held that wrap, so no rotation is owed for it.
 pub async fn purge_expired_requests(pool: &DbPool, now: &str) -> Result<u64, DbError> {
     sqlx::query(
-        "UPDATE mcp_pairings SET revoked_at = ?, wrapped_content_key = NULL \
+        "UPDATE mcp_pairings SET revoked_at = ?, wrapped_content_key = NULL, \
+           shared_key_version = NULL \
          WHERE revoked_at IS NULL AND bearer_token_hash IS NULL AND public_key IS NOT NULL \
            AND pairing_id IN (SELECT pairing_id FROM bridge_requests \
                               WHERE status = 'approved' AND expires_at <= ?)",
@@ -141,6 +143,23 @@ pub async fn rotation_owed(
            AND p.shared_key_version = a.shared_key_version",
     )
     .bind(account_id)
+    .fetch_one(executor)
+    .await?;
+    Ok(n > 0)
+}
+
+/// Whether an active bridge of this account already has this public key.
+pub async fn key_is_connected(
+    executor: impl Executor<'_, Database = Sqlite>,
+    account_id: &str,
+    public_key: &str,
+) -> Result<bool, DbError> {
+    let (n,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM mcp_pairings \
+         WHERE account_id = ? AND public_key = ? AND revoked_at IS NULL",
+    )
+    .bind(account_id)
+    .bind(public_key)
     .fetch_one(executor)
     .await?;
     Ok(n > 0)

@@ -715,20 +715,24 @@ describe("bridges in the web transport", () => {
     expect(sealedUnderOne()).toEqual([]);
   });
 
-  it("drops a key the server revoked itself at the next approve", async () => {
+  it("drops a key the server revoked itself at the next rotation", async () => {
     await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
     const first = await approve(0xd1, "breq_a");
     const expired = await approve(0xd2, "breq_b");
+    const third = await approve(0xd3, "breq_c");
     const b = server.bridges.find((x) => x.bridge_id === expired.bridge_id);
     if (!b) throw new Error("bridge missing");
     b.revoked_at = "2026-10-10T00:00:00Z";
-    await approve(0xd3, "breq_c");
     const wrapped = b.wrapped;
-    // Later the server lists it as active again.
-    b.revoked_at = null;
 
-    await transport.bridges.revoke(first.bridge_id).catch(() => undefined);
+    await transport.bridges.revoke(first.bridge_id);
+    expect(server.sharedKeyVersion()).toBe(2);
+    expect(b.wrapped).toBe(wrapped);
+
+    // Later the server lists it as active again: it has no pin now.
+    b.revoked_at = null;
+    await expect(transport.bridges.revoke(third.bridge_id)).rejects.toThrow(/did not approve/);
 
     expect(b.wrapped).toBe(wrapped);
   });
@@ -795,7 +799,7 @@ describe("bridges in the web transport", () => {
     expect(b.wrapped).toBe(wrapped);
   });
 
-  it("a second revoke whose unpin fails does not un-revoke a key revoked earlier", async () => {
+  it("a second revoke of a key revoked earlier has no pin to write, and still leaves it out", async () => {
     // This server goes on listing a revoked bridge, so it cannot also insist
     // that a rotation wraps for every bridge it lists.
     server.requireExactBridges(false);
@@ -807,16 +811,11 @@ describe("bridges in the web transport", () => {
     const captured = server.docs.get("bridges");
     if (!captured) throw new Error("no bridges document");
     let failRotation = true;
-    let failUnpin = false;
     intercept((method, path, body) => {
       if (method !== "POST" || !path.endsWith("/notes/batch")) return null;
-      const b = body as { rotation?: unknown; docs?: Array<{ name: string }> };
+      const b = body as { rotation?: unknown };
       if (b.rotation !== undefined && failRotation) {
         failRotation = false;
-        return json(500, { code: "internal", message: "down" });
-      }
-      if (failUnpin && b.rotation === undefined && b.docs?.some((d) => d.name === "bridges")) {
-        failUnpin = false;
         return json(500, { code: "internal", message: "down" });
       }
       return null;
@@ -830,9 +829,8 @@ describe("bridges in the web transport", () => {
     b.revoked_at = null;
     const current = server.docs.get("bridges");
     server.docs.set("bridges", { payload: captured.payload, version: current?.version ?? 0 });
-    failUnpin = true;
-    await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow();
 
+    await transport.bridges.revoke(victim.bridge_id);
     await transport.folders.settings.set("more", "shared");
 
     expect(server.sharedKeyVersion()).toBe(2);
@@ -993,27 +991,21 @@ describe("bridges in the web transport", () => {
     key.fill(0);
   });
 
-  it("drops a revoked bridge's key at the next approve when its revoke landed after the re-pin", async () => {
+  it("drops a revoked bridge's key at the next rotation when its revoke landed after the re-pin", async () => {
     await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
-    await approve(0x91, "breq_a");
+    const other = await approve(0x91, "breq_a");
     const victim = await approve(0x92, "breq_b");
     let failDelete = true;
-    let oweRotation = false;
-    intercept((method, path, body) => {
+    intercept((method, path) => {
       if (failDelete && method === "DELETE" && path.endsWith(`/${victim.bridge_id}`)) {
         failDelete = false;
         return json(503, { code: "unavailable", message: "down" });
       }
-      if (method !== "POST" || !path.endsWith("/notes/batch")) return null;
-      if ((body as { rotation?: unknown }).rotation === undefined && oweRotation) {
-        oweRotation = false;
-        return rotationOwed();
-      }
       return null;
     });
-    // The server still lists the bridge as connected, so its key goes back on
-    // the pinned list; the revoke lands afterwards.
+    // The server still lists the bridge as connected, so its pin goes back on
+    // the list; the revoke lands afterwards.
     await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow();
     const revoked = server.bridges.find((b) => b.bridge_id === victim.bridge_id);
     if (!revoked) throw new Error("bridge missing");
@@ -1021,14 +1013,16 @@ describe("bridges in the web transport", () => {
     revoked.revoked_at = "2026-10-10T00:00:00Z";
     const wrapBefore = revoked.wrapped;
 
-    // A reload forgets the revoke; the next approve writes the pinned list.
+    // A reload forgets the revoke; the next rotation drops the pin it lists as gone.
     transport.lock();
     transport = await unlocked();
-    await approve(0x93, "breq_c");
-    // Later the server lists the revoked bridge as active and owes a rotation.
+    const third = await approve(0x93, "breq_c");
+    await transport.bridges.revoke(other.bridge_id);
+    expect(revoked.wrapped).toBe(wrapBefore);
+
+    // Later the server lists the revoked bridge as active: it has no pin now.
     revoked.revoked_at = null;
-    oweRotation = true;
-    await transport.folders.settings.set("later", "shared").catch(() => undefined);
+    await expect(transport.bridges.revoke(third.bridge_id)).rejects.toThrow(/did not approve/);
 
     expect(revoked.wrapped).toBe(wrapBefore);
   });
@@ -1069,23 +1063,15 @@ describe("bridges in the web transport", () => {
     expect(server.bridges.find((b) => b.bridge_id === victim.bridge_id)?.wrapped).toBe(wrapped);
   });
 
-  it("refuses to revoke a bridge the server leaves out of its list", async () => {
+  it("a revoked bridge's key listed under another id gets no wrap", async () => {
     await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
     await approve(0x61, "breq_a");
     const victim = await approve(0x62, "breq_b");
-    let listed = 0;
     const wrappedFor: string[] = [];
     intercept((method, path, body) => {
       if (method === "GET" && path.endsWith("/bridges")) {
-        listed++;
         const all = server.bridges.map((b) => ({ ...b, created_at: "", last_used_at: null }));
-        // Left out before the revoke; its key under another id after.
-        if (listed === 1)
-          return json(
-            200,
-            all.filter((b) => b.bridge_id !== victim.bridge_id),
-          );
         return json(
           200,
           all.map((b) =>
@@ -1102,7 +1088,7 @@ describe("bridges in the web transport", () => {
       return null;
     });
 
-    await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(/not listed/);
+    await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(/did not approve/);
 
     expect(wrappedFor).not.toContain("pair_evil");
   });

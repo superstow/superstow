@@ -49,6 +49,9 @@ export function installFakeServer(initialKdf: KdfParams) {
   // The note the next accepts are for: the fake keeps no proposals, so a test
   // names the target to have an accept checked against its key.
   let acceptTarget: string | null = null;
+  // When that note last changed as the proposal saw it: the real server refuses
+  // an accept if the row's `updated_at` has moved past the proposal's `created_at`.
+  let acceptSince = "";
   // How many heads one response carries, as the real server's size budget.
   let headsCap = Number.POSITIVE_INFINITY;
   // The head each accepted proposal replaced, for its undo.
@@ -73,6 +76,8 @@ export function installFakeServer(initialKdf: KdfParams) {
     fingerprint: string;
     label: string;
   }> = [];
+  // Requests already approved: the real server answers 404 to another try.
+  const approved = new Set<string>();
   let tick = 0;
   const wraps: FakeWrap[] = [];
   let kdf = initialKdf;
@@ -230,7 +235,8 @@ export function installFakeServer(initialKdf: KdfParams) {
       if (c.trashed === true) n.deleted_at ??= now;
       if (c.trashed === false) n.deleted_at = null;
       n.meta_version += 1;
-      n.updated_at = now;
+      // As on the server: new metadata moves it, and a rotation's re-seal does not.
+      if (typeof c.meta === "string" && !rotation) n.updated_at = now;
       out.notes.push({ note_id: id, meta_version: n.meta_version });
     }
     for (const d of writes) {
@@ -325,6 +331,7 @@ export function installFakeServer(initialKdf: KdfParams) {
       if (typeof snap.seal_key === "number" && snap.seal_key !== n.seal_key) {
         return conflict({ seal_key: n.seal_key });
       }
+      if (n.seal_key > 0 && rotationOwed()) return conflict({ rotation_owed: true });
       // No details on this one, as on the server.
       if (body?.previous_snapshot_id !== n.snapshot.snapshot_id) return conflict(null);
       n.snapshot = {
@@ -340,6 +347,9 @@ export function installFakeServer(initialKdf: KdfParams) {
     const proposalId = path.match(/^\/proposals\/([^/]+)\/(accept|undo)$/);
     if (proposalId && method === "POST" && proposalId[2] === "accept") {
       const target = acceptTarget ? notes.get(acceptTarget) : undefined;
+      if (target && target.updated_at > acceptSince) {
+        return conflict({ current_head_op_id: "", changed_paragraphs: [] });
+      }
       const snap = body?.materialized_snapshot as
         | { snapshot_id: string; payload: string; seal_key?: number }
         | undefined;
@@ -347,6 +357,7 @@ export function installFakeServer(initialKdf: KdfParams) {
         if (typeof snap.seal_key === "number" && snap.seal_key !== target.seal_key) {
           return conflict({ seal_key: target.seal_key });
         }
+        if (target.seal_key > 0 && rotationOwed()) return conflict({ rotation_owed: true });
         // The accepted edit becomes the head, and an undo puts it back.
         undone.set(proposalId[1] as string, { ...target.snapshot });
         target.snapshot = {
@@ -399,18 +410,30 @@ export function installFakeServer(initialKdf: KdfParams) {
       const fp = url.searchParams.get("fingerprint");
       return json(
         200,
-        requests.filter((r) => r.fingerprint === fp),
+        requests.filter((r) => r.fingerprint === fp && !approved.has(r.request_id)),
       );
     }
     const approveId = path.match(/^\/bridges\/requests\/([^/]+)\/approve$/)?.[1];
     if (approveId && method === "POST") {
-      const r = requests.find((x) => x.request_id === approveId);
-      if (!r) return json(404, { code: "not_found", message: "no such request" });
+      // In the order the real server checks them.
+      const bridgeId = body?.bridge_id;
+      if (typeof bridgeId !== "string" || !/^pair_[A-Za-z0-9_-]{1,59}$/.test(bridgeId)) {
+        return json(400, { code: "invalid_input", message: "bridge_id is malformed" });
+      }
       if (body?.shared_key_version !== sharedKeyVersion) {
         return conflict({ shared_key_version: sharedKeyVersion });
       }
+      const r = requests.find((x) => x.request_id === approveId);
+      if (!r || approved.has(r.request_id)) {
+        return json(404, { code: "not_found", message: "no such request" });
+      }
+      if (bridges.some((b) => b.bridge_id === bridgeId)) return conflict(null);
+      if (bridges.some((b) => b.public_key === r.public_key && b.revoked_at === null)) {
+        return conflict({ already_connected: true });
+      }
+      approved.add(r.request_id);
       const bridge = {
-        bridge_id: `pair_${r.request_id}`,
+        bridge_id: bridgeId,
         label: r.label,
         public_key: r.public_key,
         fingerprint: r.fingerprint,
@@ -424,7 +447,8 @@ export function installFakeServer(initialKdf: KdfParams) {
     const revokeId = path.match(/^\/bridges\/([^/]+)$/)?.[1];
     if (revokeId && method === "DELETE") {
       const b = bridges.find((x) => x.bridge_id === revokeId);
-      if (!b) return json(404, { code: "not_found", message: "no bridge" });
+      if (!b || b.revoked_at !== null)
+        return json(404, { code: "not_found", message: "no bridge" });
       b.revoked_at = STAMP;
       return new Response(null, { status: 204 });
     }
@@ -473,6 +497,7 @@ export function installFakeServer(initialKdf: KdfParams) {
     /** Check the next accepts against this note's key, as the server does. */
     acceptsFor(noteId: string) {
       acceptTarget = noteId;
+      acceptSince = notes.get(noteId)?.updated_at ?? "";
     },
     /** Answer at most `n` heads per request, as the size budget does. */
     capHeads(n: number) {

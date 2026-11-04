@@ -22,8 +22,12 @@ import { SettingMessage, SettingsCard } from "./SettingsCard";
 export function BridgesCard() {
   const [bridges, { refetch }] = createResource(() => transport.bridges.list());
   const disconnect = createArmedAction(async (bridgeId) => {
-    await transport.bridges.revoke(bridgeId);
-    await refetch();
+    try {
+      await transport.bridges.revoke(bridgeId);
+    } finally {
+      // A failure can leave it "not confirmed", which the row has to show.
+      await refetch();
+    }
   }, "Couldn't disconnect the bridge.");
   // Only read `.latest` once it holds a value: on an errored resource it
   // rethrows, which would take the whole Settings page down with this card.
@@ -93,6 +97,11 @@ function BridgeRow(props: {
             ? `used ${relativeTime(props.bridge.last_used_at)}`
             : "not used yet"}
         </span>
+        <Show when={props.bridge.revoke_unconfirmed}>
+          <span class="font-sans text-caption text-fg-secondary">
+            Disconnect not confirmed. It may still be connected.
+          </span>
+        </Show>
       </div>
       <Button
         variant={props.action.armedId() === id() ? "danger" : "ghost"}
@@ -104,7 +113,9 @@ function BridgeRow(props: {
           ? "Disconnecting…"
           : props.action.armedId() === id()
             ? "Confirm"
-            : "Disconnect"}
+            : props.bridge.revoke_unconfirmed
+              ? "Retry"
+              : "Disconnect"}
       </Button>
     </li>
   );

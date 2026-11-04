@@ -208,11 +208,17 @@ export function createApiClient(config: ApiClientConfig) {
           "GET",
           `/bridges/requests?fingerprint=${encodeURIComponent(fingerprint)}`,
         ),
-      approve: (requestId: string, wrappedSharedKey: string, sharedKeyVersion: number) =>
+      approve: (
+        requestId: string,
+        bridgeId: string,
+        wrappedSharedKey: string,
+        sharedKeyVersion: number,
+      ) =>
         request<Bridge>(
           "POST",
           `/bridges/requests/${encodeURIComponent(requestId)}/approve`,
           {
+            bridge_id: bridgeId,
             wrapped_shared_key: wrappedSharedKey,
             shared_key_version: sharedKeyVersion,
           },

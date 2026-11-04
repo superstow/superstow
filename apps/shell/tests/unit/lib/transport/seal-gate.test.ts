@@ -1672,7 +1672,9 @@ describe("the seal gate, on the fake server", () => {
       const doc = server.docs.get("bridges");
       if (!doc) throw new Error("no bridges document");
       expect(
-        decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).keys,
+        decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).pins.map(
+          (p) => p.key,
+        ),
       ).toEqual([bridgeKey(0x11).b64]);
     });
 
@@ -1796,13 +1798,17 @@ describe("the seal gate, on the fake server", () => {
         return { bridge, note, save };
       }
 
-      it("a shared save says to disconnect it again, not that nobody approved it", async () => {
-        const { save } = await pinLost();
+      it("a shared save puts the pin back and pays the rotation, and has to read again", async () => {
+        const { bridge, note, save } = await pinLost();
 
         const refusal = (await save().catch((err) => err)) as Error;
 
-        expect(refusal.message).toMatch(/Disconnect it again/);
+        // The rotation moved the head. It wrapped for the bridge, still connected.
         expect(refusal.message).not.toMatch(/did not approve/);
+        expect(server.notes.get(note.note_id)?.seal_key).toBe(2);
+        expect(
+          server.bridges.find((b) => b.bridge_id === bridge.bridge_id)?.shared_key_version,
+        ).toBe(2);
       });
 
       it("a key this page never pinned keeps today's message, also beside that one", async () => {
@@ -1844,11 +1850,13 @@ describe("the seal gate, on the fake server", () => {
         expect(server.sharedKeyVersion()).toBe(1);
         expect(server.bridges.find((b) => b.bridge_id === "pair_injected")?.wrapped).toBe("");
         const doc = server.docs.get("bridges");
-        if (!doc) throw new Error("no bridges document");
         const key = await contentKey();
-        expect(
-          decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).keys,
-        ).not.toContain(bridgeKey(0x55).b64);
+        const keys = doc
+          ? decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).pins.map(
+              (p) => p.key,
+            )
+          : [];
+        expect(keys).not.toContain(bridgeKey(0x55).b64);
       });
 
       it("disconnecting again cures it", async () => {
@@ -1921,7 +1929,9 @@ describe("the seal gate, on the fake server", () => {
         const doc = server.docs.get("bridges");
         if (!doc) return [];
         const key = await contentKey();
-        return decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).keys;
+        return decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).pins.map(
+          (p) => p.key,
+        );
       }
 
       it("a stranger's row is not pinned, and nothing is wrapped for it", async () => {
@@ -2566,7 +2576,7 @@ describe("the seal gate, on the fake server", () => {
       ["a batch", (a) => a.notes.batch({ notes: [], docs: [] }), true],
       ["a create", (a) => a.notes.create({} as never), true],
       ["an accept", (a) => a.proposals.accept("p", {} as never), true],
-      ["an approve", (a) => a.bridges.approve("r", "w", 1), true],
+      ["an approve", (a) => a.bridges.approve("r", "pair_b", "w", 1), true],
       ["a revoke", (a) => a.bridges.revoke("b"), true],
       ["a save, which is outside the lock", (a) => a.notes.patch("n", {} as never), false],
     ])("%s: bounded %#", async (_name, call, bounded) => {
@@ -2938,11 +2948,14 @@ describe("the seal gate, on the fake server", () => {
       await transport.folders.settings.set("work", "shared");
       const kept = await approve(0xb1, "breq_a");
       const other = await approve(0xb2, "breq_b");
-      let lists = 0;
+      let armed = true;
       around(async (method, path, _body, send) => {
         const res = await send();
-        // The second list is the unpin's own, just before its write.
-        if (method === "GET" && path.endsWith("/bridges") && ++lists === 2) transport.lock();
+        // The revoke's own read of the documents, just before its unpin.
+        if (armed && method === "GET" && path.endsWith("/account")) {
+          armed = false;
+          transport.lock();
+        }
         return res;
       });
       await expect(transport.bridges.revoke(kept.bridge_id)).rejects.toThrow();
@@ -3026,7 +3039,9 @@ describe("the seal gate, on the fake server", () => {
       const key = await contentKey();
       const doc = server.docs.get("bridges");
       if (!doc) throw new Error("no bridges document");
-      return decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).keys;
+      return decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).pins.map(
+        (p) => p.key,
+      );
     }
 
     it("110: a lock during a revoke's DELETE leaves the rotation owed by that account", async () => {
@@ -4106,7 +4121,8 @@ describe("the seal gate, on the vault", () => {
       getKey: () => new Uint8Array(32).fill(1),
       getAccountId: () => account,
     });
-    const rotating = vault.writing((w) => w.rotate([]));
+    vault.gate.owe();
+    const rotating = vault.writing((w) => w.rotateOwed());
     await vi.waitFor(() => expect(land).toBeDefined());
     account = "B";
     vault.clear();
@@ -4241,7 +4257,8 @@ describe("sharing writes, on the vault", () => {
       getAccountId: () => account,
     });
 
-    const held = vault.writing((w) => w.rotate([]));
+    vault.gate.owe();
+    const held = vault.writing((w) => w.rotateOwed());
 
     await expect(held).rejects.toBeInstanceOf(TransportLockedError);
     expect(batches).toBe(0);
@@ -4792,22 +4809,47 @@ describe("the seal gate's rules", () => {
       },
     ]);
 
-    it("a pin this page lost stays across a lock, for its own account", () => {
+    it("a revoke of unknown outcome stays across a lock, for its own account", () => {
       let account = "A";
       const g = createSealGate({ getAccountId: () => account });
-      g.owner().pinLost("pk", true);
+      const owner = g.owner();
+      owner.revoke("pair_a", { bridge_id: "pair_a", key: "pk" });
       g.clear();
-      expect(g.isPinLost("pk")).toBe(true);
+      expect(g.isRevokePending("pair_a")).toBe(true);
+      expect(g.shared()).toEqual(ROTATE_FIRST);
       account = "B";
-      expect(g.isPinLost("pk")).toBe(false);
+      expect(g.isRevokePending("pair_a")).toBe(false);
+      expect(g.shared()).toEqual(key(1));
+      // Its outcome lands on the account it started for, whoever is unlocked.
+      owner.unrevoke("pair_a");
       account = "A";
-      g.owner().pinLost("pk", false);
-      expect(g.isPinLost("pk")).toBe(false);
+      expect(g.isRevokePending("pair_a")).toBe(false);
+      expect(g.shared()).toEqual(key(1));
+    });
+
+    it("a revoke this page saw go is not put back by a later try", () => {
+      const g = at();
+      const owner = g.owner();
+      owner.revoke("pair_a", { bridge_id: "pair_a", key: "pk" });
+      owner.revokeConfirmed("pair_a");
+      owner.revoke("pair_a", { bridge_id: "pair_a", key: "pk" });
+      expect(owner.pendingRevokes()).toEqual([
+        ["pair_a", { pin: null, pending: true, unanswered: false }],
+      ]);
+    });
+
+    it("no answer once stays no answer, though a later try is refused", () => {
+      const g = at();
+      const owner = g.owner();
+      owner.revoke("pair_a", null);
+      owner.revokeUnanswered("pair_a");
+      owner.revoke("pair_a", null);
+      expect(owner.pendingRevokes()[0]?.[1].unanswered).toBe(true);
     });
 
     it("a revoke stays across a lock", () => {
       const g = at();
-      g.revoke("pk");
+      g.owner().revoke("pk", null);
       g.clear();
       expect(g.isRevoked("pk")).toBe(true);
     });
@@ -4817,7 +4859,7 @@ describe("the seal gate's rules", () => {
       const g = createSealGate({ getAccountId: () => account });
       g.observeDocs(3, 3);
       g.owe();
-      g.revoke("pk");
+      g.owner().revoke("pk", null);
       g.clear();
       account = "B";
 
