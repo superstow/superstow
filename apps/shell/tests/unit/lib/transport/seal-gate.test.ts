@@ -1812,7 +1812,7 @@ describe("the seal gate, on the fake server", () => {
         await expect(save()).rejects.toThrow(/did not approve/);
       });
 
-      it("a stranger's row whose re-pin fails is still a stranger's", async () => {
+      it("a stranger's row whose Disconnect hangs is never pinned or wrapped for", async () => {
         await transport.folders.settings.set("work", "shared");
         const note = await transport.notes.createNote({ body: "x", path: "work/a" });
         const read = await transport.notes.readBody(note.note_id);
@@ -1832,13 +1832,23 @@ describe("the seal gate, on the fake server", () => {
         vi.useRealTimers();
         fail = false;
 
+        // The owed rotation runs first, and the server refuses it: it lists the
+        // stranger, which gets no wrap.
         await expect(
           transport.notes.patchBody(note.note_id, {
             body: "typed",
             opCount: read.opCount + 1,
             previousSnapshotId: read.snapshotId,
           }),
-        ).rejects.toThrow(/did not approve/);
+        ).rejects.toThrow();
+        expect(server.sharedKeyVersion()).toBe(1);
+        expect(server.bridges.find((b) => b.bridge_id === "pair_injected")?.wrapped).toBe("");
+        const doc = server.docs.get("bridges");
+        if (!doc) throw new Error("no bridges document");
+        const key = await contentKey();
+        expect(
+          decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).keys,
+        ).not.toContain(bridgeKey(0x55).b64);
       });
 
       it("disconnecting again cures it", async () => {
@@ -1894,6 +1904,52 @@ describe("the seal gate, on the fake server", () => {
 
         expect(server.notes.get(shared.note_id)?.seal_key).toBe(2);
         expect(server.notes.get(note.note_id)?.seal_key).toBe(2);
+      });
+    });
+
+    describe("138: a failed Disconnect re-pins only a key this page had pinned", () => {
+      async function failedDisconnect(bridgeId: string) {
+        around(async (method, path, _body, send) =>
+          method === "DELETE" && path.includes("/bridges/")
+            ? json(500, { code: "server_error", message: "no" })
+            : send(),
+        );
+        await expect(transport.bridges.revoke(bridgeId)).rejects.toThrow();
+      }
+
+      async function pinned(): Promise<ReadonlyArray<string>> {
+        const doc = server.docs.get("bridges");
+        if (!doc) return [];
+        const key = await contentKey();
+        return decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).keys;
+      }
+
+      it("a stranger's row is not pinned, and nothing is wrapped for it", async () => {
+        await transport.folders.settings.set("work", "shared");
+        const stranger = bridgeKey(0x56).b64;
+        server.injectBridge(stranger);
+
+        await failedDisconnect("pair_injected");
+
+        expect(await pinned()).not.toContain(stranger);
+        await transport.notes.createNote({ body: "y", path: "work/b" });
+        expect(server.bridges.find((b) => b.bridge_id === "pair_injected")?.wrapped).toBe("");
+      });
+
+      it("a real bridge's row with its key swapped is not pinned under the swapped key", async () => {
+        await transport.folders.settings.set("work", "shared");
+        const bridge = await approve(0x57, "breq_swapped");
+        const swapped = bridgeKey(0x58).b64;
+        const row = server.bridges.find((b) => b.bridge_id === bridge.bridge_id);
+        if (!row) throw new Error("no bridge row");
+        const wrappedBefore = row.wrapped;
+        row.public_key = swapped;
+
+        await failedDisconnect(bridge.bridge_id);
+
+        expect(await pinned()).not.toContain(swapped);
+        await transport.notes.createNote({ body: "y", path: "work/b" }).catch(() => undefined);
+        expect(row.wrapped).toBe(wrappedBefore);
       });
     });
 

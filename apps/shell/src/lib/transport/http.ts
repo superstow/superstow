@@ -1022,6 +1022,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
           // under another id and be wrapped for at the rotation.
           if (!target) throw new Error("That bridge is not listed. Nothing was changed.");
           const wasPinned = w.isPinned(target.public_key);
+          const hadPinned = w.hadPinned(target.public_key);
           const revokedBefore = await w.unpin(target.public_key);
           try {
             await api.bridges.revoke(bridgeId);
@@ -1039,10 +1040,14 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
             if (!(err instanceof ApiErrorResponse)) w.owe();
             if (connected && revokedBefore) throw err;
             if (connected) {
-              const back = await w.pin(target.public_key).then(
-                () => true,
-                () => false,
-              );
+              // The listed key is the server's word: only one this page had
+              // pinned goes back, or the next rotation would wrap for it.
+              const back =
+                hadPinned &&
+                (await w.pin(target.public_key).then(
+                  () => true,
+                  () => false,
+                ));
               // Owed, and not pinned: a rotation refuses a bridge the server lists
               // and this page did not approve. That fails closed, and a revoke that
               // lands cures it, so the person has to be told to make one.

@@ -219,6 +219,9 @@ export interface Writer {
   ): { meta: string; access: Access; rules_version: number; seal_key: number };
   /** Whether a bridge's key is on the pinned list and not revoked. */
   isPinned(publicKey: string): boolean;
+  /** Whether this page pinned a bridge's key: on the list now, or taken off by a
+   *  revoke that did not land and not put back. */
+  hadPinned(publicKey: string): boolean;
   /** Record a bridge's key as approved, before the shared key is sealed to it:
    *  only pinned keys are ever wrapped for at rotation. */
   pin(publicKey: string): Promise<void>;
@@ -1193,6 +1196,7 @@ export function createSealedVault({
         };
       },
       isPinned: (publicKey) => pinnedKeys().includes(publicKey),
+      hadPinned: (publicKey) => pinnedKeys().includes(publicKey) || gate.isPinLost(publicKey),
       async pin(publicKey) {
         still();
         gate.unrevoke(publicKey);
