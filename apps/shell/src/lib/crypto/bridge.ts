@@ -66,6 +66,20 @@ export function decodePublicKey(b64url: string): Uint8Array | null {
 }
 
 /**
+ * A public key's one spelling here. `decodePublicKey` also takes padding, the
+ * other base64 alphabet and stray low bits, so two different strings can be one
+ * key, and a key is compared as a string (a pin, W4). Left as it is if it is not a key.
+ */
+export function canonicalPublicKey(b64url: string): string {
+  const pk = decodePublicKey(b64url);
+  if (pk === null) return b64url;
+  return btoa(String.fromCharCode(...pk))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+/**
  * The id of the note accepting a new-note proposal makes: one per proposal, so
  * a retry from any tab, after a lock or a reload, finds that note rather than
  * making a second. Derived from the content key, which bridges and the server do

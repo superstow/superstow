@@ -12,6 +12,7 @@
 export {
   adForBridgeWrap,
   adForProposalMeta,
+  canonicalPublicKey,
   decodePublicKey,
   fingerprintOf,
   noteIdForProposal,

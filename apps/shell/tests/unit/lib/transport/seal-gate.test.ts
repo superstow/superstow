@@ -11,6 +11,7 @@ import { clientIdStore } from "@/lib/client-id";
 import {
   adForNoteMeta,
   adForProposal,
+  adForSnapshot,
   adForVaultDoc,
   decryptEnvelope,
   deriveKek,
@@ -1655,27 +1656,27 @@ describe("the seal gate, on the fake server", () => {
       expect((await second).path).toBe("b2");
     });
 
-    it("a revoke that hangs leaves the bridge connected and pinned, and lets go", async () => {
+    it("a revoke that hangs lets go, says so, and leaves the bridge pending and off the list", async () => {
       await transport.folders.settings.set("work", "shared");
       const bridge = await approve(0x11, "breq_hung");
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const hung = hang((method, path) => method === "DELETE" && path.includes("/bridges/"));
 
       const revoking = transport.bridges.revoke(bridge.bridge_id);
-      const failed = expect(revoking).rejects.toBeInstanceOf(RequestTimeoutError);
+      const failed = expect(revoking).rejects.toThrow(/Disconnect it again/);
       await vi.waitFor(() => expect(hung).toHaveLength(1));
       await vi.advanceTimersByTimeAsync(LOCKED_WRITE_TIMEOUT_MS);
       await failed;
 
-      await transport.folders.settings.set("more", "shared");
+      await expect(transport.folders.settings.set("more", "shared")).rejects.toThrow(
+        /Disconnect it again/,
+      );
       const key = await contentKey();
       const doc = server.docs.get("bridges");
       if (!doc) throw new Error("no bridges document");
       expect(
-        decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).pins.map(
-          (p) => p.key,
-        ),
-      ).toEqual([bridgeKey(0x11).b64]);
+        decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).pins,
+      ).toEqual([]);
     });
 
     it("a revoke that hangs and lands after all: nothing new goes under the key the bridge holds", async () => {
@@ -1685,8 +1686,8 @@ describe("the seal gate, on the fake server", () => {
       const read = await transport.notes.readBody(note.note_id);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const hung = hang((method, path) => method === "DELETE" && path.includes("/bridges/"));
-      const failed = expect(transport.bridges.revoke(bridge.bridge_id)).rejects.toBeInstanceOf(
-        RequestTimeoutError,
+      const failed = expect(transport.bridges.revoke(bridge.bridge_id)).rejects.toThrow(
+        /Disconnect it again/,
       );
       await vi.waitFor(() => expect(hung).toHaveLength(1));
       await vi.advanceTimersByTimeAsync(LOCKED_WRITE_TIMEOUT_MS);
@@ -1767,20 +1768,14 @@ describe("the seal gate, on the fake server", () => {
       expect(server.notes.get(note.note_id)?.seal_key).toBe(2);
     });
 
-    describe("136: later writes after a hung revoke that could not restore the pin", () => {
-      async function pinLost() {
+    describe("136: later writes after a hung revoke", () => {
+      async function hungDisconnect() {
         await transport.folders.settings.set("work", "shared");
         const note = await transport.notes.createNote({ body: "x", path: "work/a" });
         const bridge = await approve(0x52, "breq_lost");
         const read = await transport.notes.readBody(note.note_id);
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const hung = hang((method, path) => method === "DELETE" && path.includes("/bridges/"));
-        let fail = true;
-        around(async (method, path, _body, send) =>
-          fail && method === "POST" && path.endsWith("/notes/batch") && hung.length === 1
-            ? json(500, { code: "server_error", message: "no" })
-            : send(),
-        );
         const failed = expect(transport.bridges.revoke(bridge.bridge_id)).rejects.toThrow(
           /Disconnect it again/,
         );
@@ -1788,7 +1783,6 @@ describe("the seal gate, on the fake server", () => {
         await vi.advanceTimersByTimeAsync(LOCKED_WRITE_TIMEOUT_MS);
         await failed;
         vi.useRealTimers();
-        fail = false;
         const save = () =>
           transport.notes.patchBody(note.note_id, {
             body: "typed",
@@ -1798,24 +1792,26 @@ describe("the seal gate, on the fake server", () => {
         return { bridge, note, save };
       }
 
-      it("a shared save puts the pin back and pays the rotation, and has to read again", async () => {
-        const { bridge, note, save } = await pinLost();
+      it("a shared save is refused and says to disconnect it again, and nobody is wrapped", async () => {
+        const { bridge, note, save } = await hungDisconnect();
 
-        const refusal = (await save().catch((err) => err)) as Error;
+        await expect(save()).rejects.toThrow(/Disconnect it again/);
 
-        // The rotation moved the head. It wrapped for the bridge, still connected.
-        expect(refusal.message).not.toMatch(/did not approve/);
-        expect(server.notes.get(note.note_id)?.seal_key).toBe(2);
+        expect(server.notes.get(note.note_id)?.seal_key).toBe(1);
+        expect(server.sharedKeyVersion()).toBe(1);
         expect(
           server.bridges.find((b) => b.bridge_id === bridge.bridge_id)?.shared_key_version,
-        ).toBe(2);
+        ).toBe(1);
       });
 
-      it("a key this page never pinned keeps today's message, also beside that one", async () => {
-        const { save } = await pinLost();
+      it("a key this page never pinned gets its message once the disconnect is settled", async () => {
+        const { bridge, save } = await hungDisconnect();
         server.injectBridge(bridgeKey(0x53).b64);
+        await expect(save()).rejects.toThrow(/Disconnect it again/);
 
-        await expect(save()).rejects.toThrow(/did not approve/);
+        await expect(transport.bridges.revoke(bridge.bridge_id)).rejects.toThrow(/did not approve/);
+
+        expect(server.bridges.find((b) => b.bridge_id === "pair_injected")?.wrapped).toBe("");
       });
 
       it("a stranger's row whose Disconnect hangs is never pinned or wrapped for", async () => {
@@ -1838,8 +1834,8 @@ describe("the seal gate, on the fake server", () => {
         vi.useRealTimers();
         fail = false;
 
-        // The owed rotation runs first, and the server refuses it: it lists the
-        // stranger, which gets no wrap.
+        // Still listed, so the disconnect stays pending and nothing is sent. The
+        // stranger gets no wrap.
         await expect(
           transport.notes.patchBody(note.note_id, {
             body: "typed",
@@ -1860,7 +1856,7 @@ describe("the seal gate, on the fake server", () => {
       });
 
       it("disconnecting again cures it", async () => {
-        const { bridge, note } = await pinLost();
+        const { bridge, note } = await hungDisconnect();
 
         await transport.bridges.revoke(bridge.bridge_id);
 
@@ -1874,48 +1870,30 @@ describe("the seal gate, on the fake server", () => {
         expect(server.notes.get(note.note_id)?.snapshot.seal_key).toBe(2);
       });
 
-      it("once the re-pin lands, a pin the server takes away again is a stranger's", async () => {
-        const { bridge } = await pinLost();
-        const withoutPin = server.docs.get("bridges");
-        if (!withoutPin) throw new Error("no bridges document");
+      it("a second try that hangs too stays pending, and the key still gets no wrap", async () => {
+        const { bridge, note } = await hungDisconnect();
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const hung = hang((method, path) => method === "DELETE" && path.includes("/bridges/"));
-        const failed = expect(transport.bridges.revoke(bridge.bridge_id)).rejects.toBeInstanceOf(
-          RequestTimeoutError,
+        const failed = expect(transport.bridges.revoke(bridge.bridge_id)).rejects.toThrow(
+          /Disconnect it again/,
         );
         await vi.waitFor(() => expect(hung).toHaveLength(1));
         await vi.advanceTimersByTimeAsync(LOCKED_WRITE_TIMEOUT_MS);
         await failed;
         vi.useRealTimers();
-        const repinned = server.docs.get("bridges");
-        if (!repinned) throw new Error("no bridges document");
-        server.docs.set("bridges", { ...withoutPin, version: repinned.version });
 
         await expect(transport.notes.createNote({ body: "y", path: "work/b" })).rejects.toThrow(
-          /did not approve/,
+          /Disconnect it again/,
         );
-      });
 
-      it("a second try whose re-pin lands wraps for the bridge again", async () => {
-        const { bridge, note } = await pinLost();
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        const hung = hang((method, path) => method === "DELETE" && path.includes("/bridges/"));
-        const failed = expect(transport.bridges.revoke(bridge.bridge_id)).rejects.toBeInstanceOf(
-          RequestTimeoutError,
-        );
-        await vi.waitFor(() => expect(hung).toHaveLength(1));
-        await vi.advanceTimersByTimeAsync(LOCKED_WRITE_TIMEOUT_MS);
-        await failed;
-        vi.useRealTimers();
-
-        const shared = await transport.notes.createNote({ body: "y", path: "work/b" });
-
-        expect(server.notes.get(shared.note_id)?.seal_key).toBe(2);
-        expect(server.notes.get(note.note_id)?.seal_key).toBe(2);
+        expect(server.notes.get(note.note_id)?.seal_key).toBe(1);
+        expect(
+          server.bridges.find((b) => b.bridge_id === bridge.bridge_id)?.shared_key_version,
+        ).toBe(1);
       });
     });
 
-    describe("138: a failed Disconnect re-pins only a key this page had pinned", () => {
+    describe("138: a failed Disconnect puts no key on the list", () => {
       async function failedDisconnect(bridgeId: string) {
         around(async (method, path, _body, send) =>
           method === "DELETE" && path.includes("/bridges/")
@@ -1942,7 +1920,9 @@ describe("the seal gate, on the fake server", () => {
         await failedDisconnect("pair_injected");
 
         expect(await pinned()).not.toContain(stranger);
-        await transport.notes.createNote({ body: "y", path: "work/b" });
+        await expect(transport.notes.createNote({ body: "y", path: "work/b" })).rejects.toThrow(
+          /Disconnect it again/,
+        );
         expect(server.bridges.find((b) => b.bridge_id === "pair_injected")?.wrapped).toBe("");
       });
 
@@ -2224,6 +2204,207 @@ describe("the seal gate, on the fake server", () => {
         ).rejects.toThrow(/stays as it is/);
 
         expect(await bodyOf(kept)).toBe("typed since");
+      });
+
+      /** An edit proposal accepted on the note, as the real server stores it. */
+      async function acceptedEdit(noteId: string, body: string) {
+        const key = await contentKey();
+        const proposal = {
+          proposal_id: "prop_edit",
+          target_note_id: noteId,
+          pairing_id: "pair_1",
+          nonce: "",
+          associated_data: "",
+          status: "pending",
+          created_at: "2026-10-08T00:00:00Z",
+          resolved_at: null,
+          resolution_reason_ciphertext: null,
+          body_ciphertext: encryptEnvelope(
+            new TextEncoder().encode(body),
+            key,
+            adForProposal("prop_edit", "pair_1"),
+          ),
+        } as unknown as Proposal;
+        server.acceptsFor(noteId);
+        await transport.proposals.accept({ proposal, body } as never);
+      }
+
+      it("R6: an accepted edit writes its head with op count 0 and leaves the metadata alone", async () => {
+        const item = await hungAccept();
+        const kept = theOnlyNote();
+
+        await acceptedEdit(kept, "the accepted edit");
+
+        expect(item).toBeDefined();
+        expect(server.notes.get(kept)?.snapshot.op_count).toBe(0);
+        expect(server.notes.get(kept)?.meta_version).toBe(1);
+      });
+
+      it("T10: a retry of the first card does not write over an edit accepted on the note", async () => {
+        const item = await hungAccept();
+        const kept = theOnlyNote();
+        await acceptedEdit(kept, "the accepted edit");
+        acceptsAnswered(200);
+
+        await expect(transport.proposals.accept(item)).rejects.toThrow(/stays as it is/);
+
+        expect(await bodyOf(kept)).toBe("the accepted edit");
+      });
+
+      it("the same, with what the reviewer changed on the card", async () => {
+        const item = await hungAccept();
+        const kept = theOnlyNote();
+        await acceptedEdit(kept, "the accepted edit");
+        acceptsAnswered(200);
+        const sent = writes();
+
+        await expect(
+          transport.proposals.accept(item, { path: "in/elsewhere" } as never),
+        ).rejects.toThrow(/stays as it is/);
+
+        expect(sentWrites(sent)).toEqual([]);
+        expect(await bodyOf(kept)).toBe("the accepted edit");
+      });
+
+      /** Another device's edit landing now, under the content key. */
+      async function landEdit(noteId: string, text: string) {
+        const n = server.notes.get(noteId);
+        if (!n) throw new Error("no note");
+        n.snapshot = {
+          snapshot_id: "snap_edit",
+          payload: encryptEnvelope(
+            new TextEncoder().encode(text),
+            await contentKey(),
+            adForSnapshot(noteId, "snap_edit"),
+          ),
+          op_count: 0,
+          seal_key: n.seal_key,
+        };
+      }
+
+      it("an edit landing between the retry's two reads of the head is not written over", async () => {
+        const item = await hungAccept();
+        const kept = theOnlyNote();
+        acceptsAnswered(200);
+        let reads = 0;
+        around(async (method, path, _body, send) => {
+          if (method === "GET" && path.endsWith(`/notes/${kept}`) && ++reads === 2) {
+            await landEdit(kept, "the edit");
+          }
+          return send();
+        });
+
+        await expect(
+          transport.proposals.accept(item, { body: "card text" } as never),
+        ).rejects.toThrow(/stays as it is/);
+
+        expect(await bodyOf(kept)).toBe("the edit");
+      });
+
+      it("an edit landing just before the retry's write is refused by the server, not written over", async () => {
+        const item = await hungAccept();
+        const kept = theOnlyNote();
+        acceptsAnswered(200);
+        around(async (method, path, _body, send) => {
+          if (method === "PATCH" && path.endsWith(`/notes/${kept}`)) {
+            await landEdit(kept, "the edit");
+          }
+          return send();
+        });
+
+        await expect(
+          transport.proposals.accept(item, { body: "card text" } as never),
+        ).rejects.toThrow();
+
+        expect(await bodyOf(kept)).toBe("the edit");
+      });
+
+      it("a create with no answer that lands during the next try: either head counts as this page's", async () => {
+        const item = await newNoteItem();
+        acceptsAnswered(200);
+        let first: (() => Promise<Response>) | null = null;
+        around(async (method, path, _body, send) => {
+          if (method !== "POST" || !path.endsWith("/notes")) return send();
+          if (!first) {
+            first = send;
+            throw new TypeError("Failed to fetch");
+          }
+          await first();
+          return send();
+        });
+        await expect(transport.proposals.accept(item)).rejects.toThrow();
+
+        await transport.proposals.accept(item, { body: "card text" } as never);
+
+        expect(await bodyOf(theOnlyNote())).toBe("card text");
+      });
+
+      it("after a lock a retry with changes leaves the note and says so: only the try's page knows its head", async () => {
+        const item = await hungAccept();
+        const kept = theOnlyNote();
+        transport.lock();
+        await transport.unlock(SECRET);
+        await transport.notes.list();
+        acceptsAnswered(200);
+
+        await expect(
+          transport.proposals.accept(item, { body: "card text" } as never),
+        ).rejects.toThrow(/stays as it is/);
+
+        expect(await bodyOf(kept)).toBe("B");
+      });
+
+      it("a retry that moved the note and then found its text changed says what it did", async () => {
+        const item = await hungAccept();
+        const kept = theOnlyNote();
+        acceptsAnswered(200);
+        let reads = 0;
+        around(async (method, path, _body, send) => {
+          if (method === "GET" && path.endsWith(`/notes/${kept}`) && ++reads === 2) {
+            await landEdit(kept, "the edit");
+          }
+          return send();
+        });
+
+        await expect(
+          transport.proposals.accept(item, { path: "in/moved", body: "card text" } as never),
+        ).rejects.toThrow(/moved where you asked/);
+
+        expect(await bodyOf(kept)).toBe("the edit");
+        const listed = (await transport.notes.list()).find((n) => n.note_id === kept);
+        expect(listed?.path).toBe("in/moved");
+      });
+
+      it("a re-seal between the retry's two reads moves the head and not the text: it lands", async () => {
+        const item = await hungAccept();
+        const kept = theOnlyNote();
+        acceptsAnswered(200);
+        let reads = 0;
+        around(async (method, path, _body, send) => {
+          if (method === "GET" && path.endsWith(`/notes/${kept}`) && ++reads === 2) {
+            await landEdit(kept, "B");
+          }
+          return send();
+        });
+
+        await transport.proposals.accept(item, { body: "card text" } as never);
+
+        expect(await bodyOf(kept)).toBe("card text");
+      });
+
+      it("a rename since the first try keeps the note as it is, though its head has not moved", async () => {
+        const item = await hungAccept();
+        const kept = theOnlyNote();
+        await transport.notes.updateMetadata(kept, { path: "in/theirs" });
+        acceptsAnswered(200);
+
+        await expect(
+          transport.proposals.accept(item, { body: "card text" } as never),
+        ).rejects.toThrow(/stays as it is/);
+
+        expect(await bodyOf(kept)).toBe("B");
+        const listed = (await transport.notes.list()).find((n) => n.note_id === kept);
+        expect(listed?.path).toBe("in/theirs");
       });
 
       it("a head that will not open is not written over", async () => {
@@ -2874,15 +3055,18 @@ describe("the seal gate, on the fake server", () => {
       expect(server.notes.get(note.note_id)?.seal_key).toBe(2);
     });
 
-    it("a revoke needs the pins it changes: refused before anything is revoked", async () => {
+    it("a revoke needs the pins it changes: no DELETE, and it stays pending", async () => {
       const victim = await approve(0x26, "breq_pins");
       junkDoc("bridges");
 
-      await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(WOULD_NOT_OPEN);
+      await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(
+        /Disconnect it again/,
+      );
 
       expect(server.calls.some((c) => c.method === "DELETE" && c.path.includes("/bridges/"))).toBe(
         false,
       );
+      expect((await transport.bridges.list())[0]).toMatchObject({ revoke_unconfirmed: true });
     });
 
     it.each<[string, (t: Transport, id: string) => Promise<unknown>]>([
@@ -2943,7 +3127,7 @@ describe("the seal gate, on the fake server", () => {
       });
     }
 
-    it("a lock during a revoke's unpin leaves the bridge connected and pinned", async () => {
+    it("a lock during a revoke's own read leaves it pending, and the next rotation waits for it", async () => {
       await transport.notes.createNote({ body: "x", path: "work/a" });
       await transport.folders.settings.set("work", "shared");
       const kept = await approve(0xb1, "breq_a");
@@ -2963,11 +3147,16 @@ describe("the seal gate, on the fake server", () => {
       await transport.unlock(SECRET);
       await transport.notes.list();
 
-      await transport.bridges.revoke(other.bridge_id);
+      await expect(transport.bridges.revoke(other.bridge_id)).rejects.toThrow(
+        /Disconnect it again/,
+      );
+      expect(server.sharedKeyVersion()).toBe(1);
+
+      await transport.bridges.revoke(kept.bridge_id);
 
       expect(server.sharedKeyVersion()).toBe(2);
       const row = server.bridges.find((b) => b.bridge_id === kept.bridge_id);
-      expect(row?.shared_key_version).toBe(2);
+      expect(row?.shared_key_version).toBe(1);
     });
 
     it("a revoke during an approve waits for it, and its failed rotation keeps the new bridge pinned", async () => {
@@ -4813,7 +5002,7 @@ describe("the seal gate's rules", () => {
       let account = "A";
       const g = createSealGate({ getAccountId: () => account });
       const owner = g.owner();
-      owner.revoke("pair_a", { bridge_id: "pair_a", key: "pk" });
+      owner.revoke("pair_a");
       g.clear();
       expect(g.isRevokePending("pair_a")).toBe(true);
       expect(g.shared()).toEqual(ROTATE_FIRST);
@@ -4821,35 +5010,28 @@ describe("the seal gate's rules", () => {
       expect(g.isRevokePending("pair_a")).toBe(false);
       expect(g.shared()).toEqual(key(1));
       // Its outcome lands on the account it started for, whoever is unlocked.
-      owner.unrevoke("pair_a");
+      owner.revokeConfirmed("pair_a");
       account = "A";
       expect(g.isRevokePending("pair_a")).toBe(false);
       expect(g.shared()).toEqual(key(1));
     });
 
-    it("a revoke this page saw go is not put back by a later try", () => {
+    it("nothing in the gate takes a revoke back: seen gone or tried again, it stays revoked", () => {
       const g = at();
       const owner = g.owner();
-      owner.revoke("pair_a", { bridge_id: "pair_a", key: "pk" });
+      owner.revoke("pair_a");
+      expect(owner.pendingRevokes()).toEqual(["pair_a"]);
       owner.revokeConfirmed("pair_a");
-      owner.revoke("pair_a", { bridge_id: "pair_a", key: "pk" });
-      expect(owner.pendingRevokes()).toEqual([
-        ["pair_a", { pin: null, pending: true, unanswered: false }],
-      ]);
-    });
-
-    it("no answer once stays no answer, though a later try is refused", () => {
-      const g = at();
-      const owner = g.owner();
-      owner.revoke("pair_a", null);
-      owner.revokeUnanswered("pair_a");
-      owner.revoke("pair_a", null);
-      expect(owner.pendingRevokes()[0]?.[1].unanswered).toBe(true);
+      expect(owner.pendingRevokes()).toEqual([]);
+      expect(g.isRevoked("pair_a")).toBe(true);
+      owner.revoke("pair_a");
+      expect(owner.pendingRevokes()).toEqual(["pair_a"]);
+      expect(g.isRevoked("pair_a")).toBe(true);
     });
 
     it("a revoke stays across a lock", () => {
       const g = at();
-      g.owner().revoke("pk", null);
+      g.owner().revoke("pk");
       g.clear();
       expect(g.isRevoked("pk")).toBe(true);
     });
@@ -4859,7 +5041,7 @@ describe("the seal gate's rules", () => {
       const g = createSealGate({ getAccountId: () => account });
       g.observeDocs(3, 3);
       g.owe();
-      g.owner().revoke("pk", null);
+      g.owner().revoke("pk");
       g.clear();
       account = "B";
 

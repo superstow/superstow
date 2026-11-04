@@ -1440,3 +1440,111 @@ async fn a_bridge_never_collected_owes_no_rotation_when_it_expires() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+/// Spec 148: metadata on a row that stays on a shared key, and the rules bridges
+/// read, are sealed under a key the revoked bridge holds. They wait for the
+/// rotation like a body does, and a private row and the other documents do not.
+/// What takes sharing away runs: an un-share has to, while one is owed.
+#[tokio::test]
+async fn metadata_and_shared_rules_wait_for_an_owed_rotation() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_shared20", "shared").await;
+    note(&app, &session, "note_shared21", "shared").await;
+    note(&app, &session, "note_shared22", "shared").await;
+    note(&app, &session, "note_private20", "private").await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+
+    let batch = |body: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                "/api/v1/notes/batch",
+                Auth::Session(&session),
+                Some(body),
+            )
+            .await
+        }
+    };
+    let rename = |id: &str, version: i64| json!({ "notes": [{ "note_id": id, "expected_version": version, "meta": "cmVuYW1lZA" }] });
+    let shared_rules = |version: i64| {
+        json!({ "docs": [{ "name": "shared_rules", "payload": "cnVsZXM",
+                           "expected_version": version }] })
+    };
+
+    // Land while nothing is owed.
+    let (status, body) = batch(rename("note_shared20", 1)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = batch(shared_rules(0)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let bridge_id = token.split('.').next().unwrap().to_string();
+    send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/bridges/{bridge_id}"),
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+
+    for refused in [rename("note_shared20", 2), shared_rules(1)] {
+        let (status, body) = batch(refused.clone()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused} {body}");
+        assert_eq!(body["details"]["rotation_owed"], json!(true));
+    }
+
+    // Not under a shared key, or sealing nothing.
+    let (status, body) = batch(rename("note_private20", 1)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = batch(json!({
+        "docs": [{ "name": "access_rules", "payload": "cnVsZXM", "expected_version": 0 }]
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = batch(json!({
+        "notes": [{ "note_id": "note_shared21", "expected_version": 1, "trashed": true }]
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // An un-share: new metadata and a new head, on the content key.
+    let (_, head) = send(
+        &app,
+        Method::GET,
+        "/api/v1/notes/note_shared22",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    let (status, body) = batch(json!({
+        "notes": [{ "note_id": "note_shared22", "expected_version": 1, "meta": "cHJpdmF0ZQ",
+                    "access": "private", "seal_key": 0,
+                    "snapshot": { "snapshot_id": "snap_unshare", "payload": "Ym9keQ",
+                                  "previous_snapshot_id": head["snapshot_id"] } }]
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The rotation itself carries both.
+    let (_, head) = send(
+        &app,
+        Method::GET,
+        "/api/v1/notes/note_shared20",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    let (status, body) = batch(json!({
+        "notes": [{ "note_id": "note_shared20", "expected_version": 2, "meta": "bmV3", "seal_key": 2,
+                    "snapshot": { "snapshot_id": "snap_rot20", "payload": "Ym9keQ",
+                                  "previous_snapshot_id": head["snapshot_id"] } }],
+        "docs": [{ "name": "shared_rules", "payload": "cnVsZXM", "expected_version": 1 }],
+        "rotation": { "shared_key_version": 2, "wraps": [] }
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

@@ -21,8 +21,8 @@
  * | W1 | a wrap for a bridge being approved | a rotation is owed | `rotate_first` |
  * | W2 | any wrap | the pin's bridge was revoked here | left out of the wrap, whatever the server lists |
  * | W4 | an approve | the key is pinned to another bridge still connected | refused (`pin` in `sealed-vault.ts`) |
- * | W5 | a rotation | a revoke's outcome is not known | settled against the server's list first (see `pendingRevokes`) |
- * | W6 | a revoke | always | recorded only once its document write landed, for the account it started for |
+ * | W5 | a Disconnect | from when its write holds the lock, whatever the server answers | no wrap for its key; nothing new under a shared key until a DELETE is seen to land (see `pendingRevokes`) |
+ * | W6 | a revoke | always | belongs to the account it started for |
  * | O1 | a read of the documents | below the floor, or the bridges document behind it | `older_key` |
  * | O2 | a lock | always | keep floor, owed and revoked per account; drop the rest |
  * | O3 | a rotation landed | always | floor = v, owed cleared |
@@ -79,13 +79,10 @@ const no = (refusal: Refusal): Decision => ({ ok: false, refusal });
 
 /** A bridge this page disconnected, by id: a key is reached only through a pin. */
 export type RevokedBridge = {
-  /** What goes back on the list if it turns out still connected. Null for a row
-   *  this page never pinned, and for one it saw go: nothing brings those back. */
-  readonly pin: BridgePin | null;
-  /** The outcome is not known. Until it is, nothing is sealed under a shared key. */
+  /** No DELETE has been seen to land. Until one has, nothing is sealed under a
+   *  shared key. Only the server's list, showing it gone, or a DELETE that lands
+   *  ends this: nothing puts its key back but the person approving it again. */
   readonly pending: boolean;
-  /** Some try got no answer, so it may land yet, whatever the server lists. */
-  readonly unanswered: boolean;
   /** Nobody disconnected it: the server refused its approve, and lists it anyway. */
   readonly refusedApprove?: true;
 };
@@ -98,7 +95,23 @@ type AccountState = {
   /** The person disconnected these, and no DELETE has been seen to land. Only ever
    *  shown: the row has to go on saying so, whatever became of the pin. */
   readonly unconfirmed: Set<string>;
+  /** Pins this page has seen on one list with the same key, by bridge. What a
+   *  Disconnect takes away is the key, and the document served at that moment may
+   *  not show it. On one list, because a bridge disconnected and approved again has
+   *  a new pin of its key that was never beside the old one. */
+  readonly sameKey: Map<string, Set<string>>;
 };
+
+/** A Disconnect takes every pin seen beside it with its key. Its row needs a
+ *  Disconnect of its own if it is connected. */
+function takeSameKey(state: AccountState, bridgeId: string): void {
+  for (const other of state.sameKey.get(bridgeId) ?? []) {
+    if (state.revoked.has(other)) continue;
+    state.revoked.set(other, { pending: false });
+    state.unconfirmed.add(other);
+    takeSameKey(state, other);
+  }
+}
 
 export function createSealGate({ getAccountId }: SealGateDeps) {
   // Across a lock, by account: another account can unlock in the same page.
@@ -124,7 +137,13 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
     const id = getAccountId() ?? "";
     let state = accounts.get(id);
     if (!state) {
-      state = { floor: 0, owed: false, revoked: new Map(), unconfirmed: new Set() };
+      state = {
+        floor: 0,
+        owed: false,
+        revoked: new Map(),
+        unconfirmed: new Set(),
+        sameKey: new Map(),
+      };
       accounts.set(id, state);
     }
     return state;
@@ -286,57 +305,48 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
           state.owed = true;
         },
         owes: () => owesIn(state),
-        /** W6: its document write landed. The DELETE is on its way, so this is a
-         *  pending revoke until that answers. One this page saw go stays one. */
-        revoke(bridgeId: string, pin: BridgePin | null): void {
-          const was = state.revoked.get(bridgeId);
-          const seenGone = was !== undefined && !was.pending;
-          state.revoked.set(bridgeId, {
-            pin: seenGone ? null : (pin ?? was?.pin ?? null),
-            pending: true,
-            unanswered: was?.unanswered ?? false,
-          });
-        },
-        /** The DELETE got no answer: it may land after anything this page reads. */
-        revokeUnanswered(bridgeId: string): void {
-          const was = state.revoked.get(bridgeId);
-          if (was) state.revoked.set(bridgeId, { ...was, unanswered: true });
+        /** W5: the person disconnected it. From this moment it gets no wrap, and
+         *  nothing is sealed under a shared key until the DELETE is seen to land. */
+        revoke(bridgeId: string): void {
+          state.revoked.set(bridgeId, { pending: true });
+          takeSameKey(state, bridgeId);
         },
         /** It is gone: no wrap, ever. */
         revokeConfirmed(bridgeId: string): void {
-          state.revoked.set(bridgeId, { pin: null, pending: false, unanswered: false });
+          state.revoked.set(bridgeId, { pending: false });
           state.unconfirmed.delete(bridgeId);
-        },
-        /** Still listed, with no pin to put back: no wrap, ever, and a DELETE that
-         *  lands is still owed. */
-        revokeOutstanding(bridgeId: string): void {
-          state.revoked.set(bridgeId, { pin: null, pending: false, unanswered: false });
-          state.unconfirmed.add(bridgeId);
         },
         /** The server refused its approve, so it is not on the list, and it has to
          *  be disconnected if it turns out to be connected after all. */
         approveRefused(bridgeId: string): void {
-          state.revoked.set(bridgeId, {
-            pin: null,
-            pending: false,
-            unanswered: false,
-            refusedApprove: true,
-          });
+          state.revoked.set(bridgeId, { pending: false, refusedApprove: true });
           state.unconfirmed.add(bridgeId);
         },
-        /** Its pin is back on the list, and it is connected. */
-        unrevoke(bridgeId: string): void {
-          state.revoked.delete(bridgeId);
-          state.unconfirmed.add(bridgeId);
-        },
-        /** W5: revokes whose outcome is not known. */
-        pendingRevokes: (): ReadonlyArray<readonly [string, RevokedBridge]> =>
-          [...state.revoked].filter(([, r]) => r.pending),
+        /** W5: disconnects not yet seen to land. */
+        pendingRevokes: (): ReadonlyArray<string> =>
+          [...state.revoked].filter(([, r]) => r.pending).map(([id]) => id),
       };
     },
 
     owe(): void {
       account().owed = true;
+    },
+
+    /** The pins of a bridges document this page opened or wrote. It can be the first
+     *  to show a pin of a key the person has already disconnected. */
+    observePins(pins: ReadonlyArray<BridgePin>): void {
+      const state = account();
+      for (const { bridge_id, key } of pins) {
+        for (const other of pins) {
+          if (other.key !== key || other.bridge_id === bridge_id) continue;
+          const seen = state.sameKey.get(bridge_id) ?? new Set<string>();
+          state.sameKey.set(bridge_id, seen.add(other.bridge_id));
+        }
+      }
+      for (const { bridge_id } of pins) {
+        const revoked = state.revoked.get(bridge_id);
+        if (revoked && !revoked.refusedApprove) takeSameKey(state, bridge_id);
+      }
     },
 
     quarantine(noteId: string): void {

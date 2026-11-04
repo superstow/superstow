@@ -172,10 +172,17 @@ export function installFakeServer(initialKdf: KdfParams) {
     if (rotation && rotation.shared_key_version !== sharedKeyVersion + 1) {
       return conflict({ shared_key_version: sharedKeyVersion });
     }
+    // Anything new under a shared key: a head, metadata on a row that stays on
+    // one, or the rules bridges read. An un-share names key 0, and runs.
+    const sealsShared = (c: Record<string, unknown>) =>
+      typeof c.seal_key === "number"
+        ? c.seal_key > 0
+        : c.meta !== undefined && (notes.get(c.note_id as string)?.seal_key ?? 0) > 0;
+    const docsSent = (body.docs as Array<{ name: string }> | undefined) ?? [];
     if (
       !rotation &&
       rotationOwed() &&
-      changes.some((c) => typeof c.seal_key === "number" && c.seal_key > 0)
+      (changes.some(sealsShared) || docsSent.some((d) => d.name === "shared_rules"))
     ) {
       return conflict({ rotation_owed: true });
     }
@@ -363,7 +370,8 @@ export function installFakeServer(initialKdf: KdfParams) {
         target.snapshot = {
           snapshot_id: snap.snapshot_id,
           payload: snap.payload,
-          op_count: target.snapshot.op_count + 1,
+          // As the real server stores an accepted head.
+          op_count: 0,
           seal_key: target.seal_key,
         };
         target.updated_at = nextStamp();

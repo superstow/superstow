@@ -283,13 +283,9 @@ impl Engine {
         let mut tx = self.begin().await?;
         // A revoked bridge holds the current shared key: nothing new may be
         // sealed under it until the key rotates (this batch may be that).
-        let shares = batch
-            .notes
-            .iter()
-            .any(|c| c.seal_key.is_some_and(|k| k > 0));
-        if shares
-            && batch.rotation.is_none()
+        if batch.rotation.is_none()
             && remstow_db::bridges::rotation_owed(&mut *tx, account_id).await?
+            && seals_under_shared_key(&mut tx, account_id, &batch).await?
         {
             return Err(EngineError::conflict(
                 "a disconnected bridge still holds the shared key; rotate it first",
@@ -616,6 +612,35 @@ pub(crate) async fn require_seal_key(
         ));
     }
     Ok(())
+}
+
+/// Whether a batch writes anything a holder of the shared key can read: a head
+/// or metadata on a shared key, or the rules bridges read. Metadata names no key
+/// of its own, so its row's counts. An un-share names key 0, and a level or trash
+/// change seals nothing, so what takes sharing away is not caught here.
+async fn seals_under_shared_key(
+    tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+    account_id: &str,
+    batch: &BatchInput,
+) -> EngineResult<bool> {
+    if batch.docs.iter().any(|d| d.name == DocName::SharedRules) {
+        return Ok(true);
+    }
+    for change in &batch.notes {
+        let shared = match change.seal_key {
+            Some(key) => key > 0,
+            None if change.meta.is_some() && !change.purge => {
+                sealed::get_note(&mut **tx, account_id, &change.note_id)
+                    .await?
+                    .is_some_and(|n| n.seal_key > 0)
+            }
+            None => false,
+        };
+        if shared {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) async fn keys_out_of_step(

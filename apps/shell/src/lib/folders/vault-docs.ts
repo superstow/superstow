@@ -7,6 +7,7 @@
  */
 
 import type { Access, Folder, FolderSetting, RuleKind } from "@/lib/api/types";
+import { canonicalPublicKey } from "@/lib/crypto/bridge";
 
 export type VaultDocName = "folders" | "access_rules" | "shared_rules" | "bridges";
 
@@ -144,6 +145,6 @@ export function decodeBridges(bytes: Uint8Array): BridgesDoc {
   }
   return {
     sharedKeyVersion,
-    pins: raw.pins.map(({ bridge_id, key }) => ({ bridge_id, key })),
+    pins: raw.pins.map(({ bridge_id, key }) => ({ bridge_id, key: canonicalPublicKey(key) })),
   };
 }

@@ -44,6 +44,7 @@ import {
   adForOpUnderProposal,
   adForProposal,
   adForProposalMeta,
+  canonicalPublicKey,
   computePassphraseHash,
   decodePublicKey,
   decryptEnvelope,
@@ -75,7 +76,9 @@ import { createLocalSealer } from "./local-sealer";
 import type { Decision, Refusal } from "./seal-gate";
 import {
   alreadyConnected,
+  asApiError,
   createSealedVault,
+  disconnectUnfinished,
   rotationFirst,
   type VaultState,
   type Writer,
@@ -286,6 +289,11 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
   // The target of each edit this tab accepted, so an undo knows which note's
   // head it moved back.
   const acceptedTargets = new Map<string, string>();
+  // The heads tries at a new-note accept sealed, by note: what `settleKept` asks is
+  // whether the note still has one. Every try's, since one with no answer may be the
+  // one that lands. Only a try in this page knows; after a lock the note counts as
+  // changed, which leaves it as it is and says so.
+  const firstHeads = new Map<string, Set<string>>();
 
   /** The cached body, if it was read from the note's current head. */
   function cached(noteId: string): { readonly snap: DecryptedSnapshot | null } | undefined {
@@ -411,6 +419,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     noteId: string,
     body: string | null,
     meta: NoteMeta,
+    sealedHead?: (snapshotId: string) => void,
   ): Promise<NoteMetadata> {
     // Sealed against rules read inside the lock; if another device changes them
     // before the create lands, the server refuses it and the level is worked out
@@ -428,6 +437,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
         initialSnapshot = { nonce: "", associated_data: "", op_count: 0 };
       } else {
         const { snapshotId, ciphertext } = vault.sealBody(noteId, body, sealed.seal_key);
+        sealedHead?.(snapshotId);
         initialSnapshot = {
           snapshot_id: snapshotId,
           payload: ciphertext,
@@ -451,15 +461,18 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
    * A note an earlier try at an accept made, now that the accept has landed. In
    * the trash, it comes back. Its text and place become what this try asked only
    * if nothing has touched it since it was made: a proposal still pending says
-   * nothing about the note, which the person may have moved or typed in. Returns
-   * false if it stays as it is and differs from what was asked.
+   * nothing about the note, which the person may have moved or typed in, or
+   * accepted an edit on. So its head has to be the very one that try made, here in
+   * this page. Says what became of it: "as asked", "as it was" if it stays as it is
+   * and differs from what was asked, or "moved only" if its text changed once the
+   * move had landed.
    */
   async function settleKept(
     w: Writer,
     noteId: string,
     wanted: { path: string | null; frontmatter: Frontmatter },
     body: string,
-  ): Promise<boolean> {
+  ): Promise<"as asked" | "as it was" | "moved only"> {
     const kept = vault.peek(noteId);
     if (!kept) throw new PlanError("not_found", "note not found");
     const metaUntouched = vault.metaVersionOf(noteId) === META_VERSION_AT_CREATE;
@@ -483,8 +496,9 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       kept.path !== wanted.path ||
       JSON.stringify(kept.frontmatter) !== JSON.stringify(wanted.frontmatter);
     const before = await readHead();
-    if (!moved && before.text === body) return true;
-    if (before.text === null || !metaUntouched || before.snap.op_count !== 0) return false;
+    if (!moved && before.text === body) return "as asked";
+    if (before.text === null || !metaUntouched) return "as it was";
+    if (!firstHeads.get(noteId)?.has(before.snap.snapshot_id)) return "as it was";
     if (moved) {
       await w.mutate((s) => {
         const note = s.notes.get(noteId);
@@ -493,9 +507,13 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
         return { notes: [{ noteId, meta: { ...note.meta, path, frontmatter } }] };
       });
     }
-    if (before.text === body) return true;
-    await w.retry(async () => {
-      const { snap } = await readHead();
+    if (before.text === body) return "as asked";
+    return w.retry(async () => {
+      // An edit can land with no lock, so what this replaces is checked against
+      // this read, and the server refuses a write on any head but this one. A
+      // re-seal in between moves the head and not the text.
+      const { snap, text } = await readHead();
+      if (text !== before.text) return moved ? "moved only" : "as it was";
       const under = vault.gate.body(noteId, "accept");
       const { snapshotId, ciphertext, sealKey } = sealSnapshot(noteId, body, under, "accept");
       const saved = await api.notes.patch(noteId, {
@@ -513,8 +531,8 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       vault.setHead(noteId, saved.snapshot_id);
       vault.gate.wrote(noteId, sealKey);
       bodies.delete(noteId);
+      return "as asked" as const;
     }, wasResealed);
-    return true;
   }
 
   /** Whether a proposal the server says is settled ended with nobody asking for
@@ -871,7 +889,9 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
             );
           }
           try {
-            await createHeld(w, noteId, body, meta);
+            await createHeld(w, noteId, body, meta, (head) => {
+              firstHeads.set(noteId, (firstHeads.get(noteId) ?? new Set()).add(head));
+            });
             made = true;
           } catch (err) {
             if (!(err instanceof ApiErrorResponse) || err.status !== 409) throw err;
@@ -918,7 +938,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
           );
         }
         if (made) return noteId;
-        let settledKept: boolean;
+        let settledKept: Awaited<ReturnType<typeof settleKept>>;
         try {
           settledKept = await settleKept(w, noteId, meta, body);
         } catch {
@@ -926,7 +946,12 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
             "Accepted, but your changes could not be saved. Open the note to set them again.",
           );
         }
-        if (!settledKept) {
+        if (settledKept === "moved only") {
+          throw new Error(
+            "Accepted. The note moved where you asked, but its text was changed in the meantime, so the text here was not applied. Open the note to make that change.",
+          );
+        }
+        if (settledKept === "as it was") {
           throw new Error(
             "Accepted. This note was changed since an earlier try or could not be read, so it stays as it is and the changes here were not applied. Open the note to make them.",
           );
@@ -967,6 +992,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     vault.clear();
     bodies.clear();
     acceptedTargets.clear();
+    firstHeads.clear();
     generation++;
     warming = null;
     keyAccountId = null;
@@ -980,7 +1006,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
    */
   const bridges: BridgesGateway = {
     // A row the person disconnected, with no DELETE seen to land, says so, for its
-    // Retry: settling a revoke can put the pin back with nobody watching.
+    // Retry: it stays that way however long ago the click was.
     list: async () =>
       (await api.bridges.list()).map((b) =>
         vault.gate.isDisconnectUnconfirmed(b.bridge_id)
@@ -1011,7 +1037,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
         // Chosen here so the pin can name the bridge before the approve is sent.
         const pin = {
           bridge_id: `pair_${crypto.randomUUID().replaceAll("-", "")}`,
-          key: request.public_key,
+          key: canonicalPublicKey(request.public_key),
         };
         // The last POST was answered with a refusal, so it did not land. A failure
         // from here on, on the way to another try or not, leaves it pinned for no
@@ -1059,40 +1085,49 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     deny: (requestId: string) => api.bridges.deny(requestId),
 
     revoke(bridgeId: string): Promise<void> {
-      return vault.writing(
-        async (w) => {
-          // The pin comes off first, rather than trusting the server to stop
-          // listing the bridge. No list is read for this: the key on the pin is
-          // the one this page approved, and a row with no pin never had one.
-          await w.beginRevoke(bridgeId);
-          try {
-            await api.bridges.revoke(bridgeId);
-            w.revokeLanded(bridgeId);
-          } catch (err) {
-            // A revoke the server says failed may have landed, and one with no
-            // answer may land yet. The list settles it. If that fails too it stays
-            // pending, and the next write that needs a shared key asks again.
-            if (!(err instanceof ApiErrorResponse)) w.revokeUnanswered(bridgeId);
-            const listed = await api.bridges.list().catch(() => null);
-            if (listed === null) throw err;
-            await w.settleRevokes(listed);
-            if (listed.some((b) => b.bridge_id === bridgeId && b.revoked_at === null)) throw err;
-          }
-          // The revoked bridge holds the current key. Move every shared note to
-          // the next one, wrapped for the bridges that remain. Until that lands
-          // this page seals nothing under a shared key, and the next write that
-          // needs one retries the rotation first.
-          try {
-            await w.rotateOwed();
-          } catch (err) {
-            const why = err instanceof Error ? ` (${err.message})` : "";
-            throw new Error(
-              `Disconnected. Moving your shared notes to a new key did not finish${why}; it is retried before anything new is shared.`,
-            );
-          }
-        },
-        { reduces: true },
-      );
+      const owner = vault.gate.owner();
+      return vault
+        .writing(
+          async (w) => {
+            // The pin comes off first, rather than trusting the server to stop
+            // listing the bridge. No list is read for this: the key on the pin is
+            // the one this page approved, and a row with no pin never had one.
+            await w.beginRevoke();
+            try {
+              await api.bridges.revoke(bridgeId);
+              w.revokeLanded(bridgeId);
+            } catch {
+              // A revoke the server says failed may have landed, and one with no
+              // answer may land yet. The list can say it went. Anything else leaves
+              // it pending: nothing new is shared until a try of the person's lands.
+              w.settleRevokes(await api.bridges.list());
+            }
+            // The revoked bridge holds the current key. Move every shared note to
+            // the next one, wrapped for the bridges that remain. Until that lands
+            // this page seals nothing under a shared key, and the next write that
+            // needs one retries the rotation first.
+            try {
+              await w.rotateOwed();
+            } catch (err) {
+              const why = err instanceof Error ? ` (${err.message})` : "";
+              throw new Error(
+                `Disconnected. Moving your shared notes to a new key did not finish${why}; it is retried before anything new is shared.`,
+              );
+            }
+          },
+          {
+            reduces: true,
+            // W5, before any request: no answer from the server, and no document it
+            // serves, can undo what the person asked for.
+            granted: () => owner.revoke(bridgeId),
+          },
+        )
+        .catch((err: unknown) => {
+          // Whatever stopped it, the one thing the person can do is the same.
+          if (err instanceof TransportLockedError) throw err;
+          if (!owner.pendingRevokes().includes(bridgeId)) throw err;
+          throw asApiError(disconnectUnfinished(bridgeId));
+        });
     },
   };
 

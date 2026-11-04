@@ -645,33 +645,37 @@ describe("bridges in the web transport", () => {
     key.fill(0);
   });
 
-  it("a revoke whose DELETE fails keeps the bridge in later rotations", async () => {
+  it("a revoke whose DELETE fails stays out of every rotation, and nothing rotates until it lands", async () => {
     await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
-    await approve(0xc1, "breq_a");
-    const kept = await approve(0xc2, "breq_b");
+    const stays = await approve(0xc1, "breq_a");
+    const gone = await approve(0xc2, "breq_b");
     const other = await approve(0xc3, "breq_c");
     let failDelete = true;
     intercept((method, path) => {
-      if (failDelete && method === "DELETE" && path.endsWith(`/${kept.bridge_id}`)) {
+      if (failDelete && method === "DELETE" && path.endsWith(`/${gone.bridge_id}`)) {
         failDelete = false;
         return json(500, { code: "internal", message: "down" });
       }
       return null;
     });
-    await expect(transport.bridges.revoke(kept.bridge_id)).rejects.toThrow();
+    await expect(transport.bridges.revoke(gone.bridge_id)).rejects.toThrow(/Disconnect it again/);
 
-    await transport.bridges.revoke(other.bridge_id);
+    await expect(transport.bridges.revoke(other.bridge_id)).rejects.toThrow(/Disconnect it again/);
+    expect(server.sharedKeyVersion()).toBe(1);
+
+    await transport.bridges.revoke(gone.bridge_id);
 
     expect(server.sharedKeyVersion()).toBe(2);
-    expect(server.bridges.find((b) => b.bridge_id === kept.bridge_id)?.shared_key_version).toBe(2);
+    expect(server.bridges.find((b) => b.bridge_id === gone.bridge_id)?.shared_key_version).toBe(1);
+    expect(server.bridges.find((b) => b.bridge_id === stays.bridge_id)?.shared_key_version).toBe(2);
   });
 
-  it("a revoke whose unpin fails keeps the bridge in later rotations", async () => {
+  it("a revoke whose unpin fails stays out of every rotation, and nothing rotates until it lands", async () => {
     await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");
-    await approve(0xc4, "breq_a");
-    const kept = await approve(0xc5, "breq_b");
+    const stays = await approve(0xc4, "breq_a");
+    const gone = await approve(0xc5, "breq_b");
     const other = await approve(0xc6, "breq_c");
     let failUnpin = true;
     intercept((method, path) => {
@@ -681,12 +685,16 @@ describe("bridges in the web transport", () => {
       }
       return null;
     });
-    await expect(transport.bridges.revoke(kept.bridge_id)).rejects.toThrow();
+    await expect(transport.bridges.revoke(gone.bridge_id)).rejects.toThrow(/Disconnect it again/);
 
-    await transport.bridges.revoke(other.bridge_id);
+    await expect(transport.bridges.revoke(other.bridge_id)).rejects.toThrow(/Disconnect it again/);
+    expect(server.sharedKeyVersion()).toBe(1);
+
+    await transport.bridges.revoke(gone.bridge_id);
 
     expect(server.sharedKeyVersion()).toBe(2);
-    expect(server.bridges.find((b) => b.bridge_id === kept.bridge_id)?.shared_key_version).toBe(2);
+    expect(server.bridges.find((b) => b.bridge_id === gone.bridge_id)?.shared_key_version).toBe(1);
+    expect(server.bridges.find((b) => b.bridge_id === stays.bridge_id)?.shared_key_version).toBe(2);
   });
 
   it("a revoke the server applies but answers with an error still rotates", async () => {
@@ -706,12 +714,12 @@ describe("bridges in the web transport", () => {
       return inner(input, init);
     });
 
-    await transport.bridges.revoke(victim.bridge_id).catch(() => undefined);
-    const created = await transport.notes
-      .createNote({ body: "new secret", path: "work/new" })
-      .catch(() => null);
+    await transport.bridges.revoke(victim.bridge_id);
 
-    expect(created && server.notes.get(created.note_id)?.seal_key).not.toBe(1);
+    expect(server.sharedKeyVersion()).toBe(2);
+    const created = await transport.notes.createNote({ body: "new secret", path: "work/new" });
+
+    expect(server.notes.get(created.note_id)?.seal_key).toBe(2);
     expect(sealedUnderOne()).toEqual([]);
   });
 
@@ -778,24 +786,18 @@ describe("bridges in the web transport", () => {
     const wrapped = b.wrapped;
     // The server lists it as connected again and fails the second revoke.
     b.revoked_at = null;
-    let owe = false;
-    intercept((method, path, body) => {
-      if (method === "DELETE" && path.endsWith(`/${victim.bridge_id}`)) {
-        return json(500, { code: "internal", message: "down" });
-      }
-      if (method !== "POST" || !path.endsWith("/notes/batch")) return null;
-      if ((body as { rotation?: unknown }).rotation === undefined && owe) {
-        owe = false;
-        return rotationOwed();
-      }
-      return null;
-    });
-    await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow();
-    owe = true;
+    intercept((method, path) =>
+      method === "DELETE" && path.endsWith(`/${victim.bridge_id}`)
+        ? json(500, { code: "internal", message: "down" })
+        : null,
+    );
+    await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(/Disconnect it again/);
 
-    await transport.folders.settings.set("more", "shared");
+    await expect(transport.folders.settings.set("more", "shared")).rejects.toThrow(
+      /Disconnect it again/,
+    );
 
-    expect(server.sharedKeyVersion()).toBe(3);
+    expect(server.sharedKeyVersion()).toBe(2);
     expect(b.wrapped).toBe(wrapped);
   });
 
