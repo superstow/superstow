@@ -29,7 +29,7 @@ import { createSealGate, type Decision, type SealGate } from "@/lib/transport/se
 import { createSealedVault } from "@/lib/transport/sealed-vault";
 import type { Transport } from "@/lib/transport/types";
 import { asAnotherDevice } from "../../../support/web-locks";
-import { APPROVAL_SECRET, type FakeServer, installFakeServer } from "./fake-server";
+import { APPROVAL_SECRET, type FakeServer, installFakeServer, reboundDoc } from "./fake-server";
 
 const KDF: KdfParams = {
   algorithm: "argon2id",
@@ -882,7 +882,7 @@ describe("the seal gate, on the fake server", () => {
       async function quarantined() {
         const bad = await transport.notes.createNote({ body: "bad", path: "work/b" });
         await transport.folders.settings.set("work", "shared");
-        const sharedRules = server.docs.get("access_rules")?.payload;
+        const sharedRules = server.docs.get("access_rules");
         const row = server.notes.get(bad.note_id);
         if (!row) throw new Error("note missing");
         let junk = true;
@@ -907,13 +907,23 @@ describe("the seal gate, on the fake server", () => {
           around(async (method, path, _body, send) => {
             const res = await send();
             if (!on || method !== "GET" || !path.endsWith("/vault-docs")) return res;
-            const docs = (await res.json()) as Array<{ name: string; payload: string }>;
-            return json(
-              200,
-              docs.map((d) =>
-                d.name === "access_rules" && sharedRules ? { ...d, payload: sharedRules } : d,
-              ),
-            );
+            const docs = (await res.json()) as Array<{
+              name: string;
+              payload: string;
+              version: number;
+            }>;
+            const out = [];
+            for (const d of docs) {
+              out.push(
+                d.name === "access_rules" && sharedRules
+                  ? {
+                      ...d,
+                      ...(await reboundDoc(server, SECRET, "access_rules", sharedRules, d.version)),
+                    }
+                  : d,
+              );
+            }
+            return json(200, out);
           });
           return () => {
             on = false;
@@ -991,7 +1001,7 @@ describe("the seal gate, on the fake server", () => {
 
         await expect(
           transport.notes.updateMetadata(q.row.note_id, { path: "team/b" }),
-        ).rejects.toThrow(/could not be opened here earlier/);
+        ).rejects.toThrow(/could not be opened on this device earlier/);
 
         const read = await transport.notes.readBody(q.row.note_id, { fresh: true });
         await transport.notes.patchBody(q.row.note_id, {
@@ -1010,7 +1020,7 @@ describe("the seal gate, on the fake server", () => {
 
         await expect(
           transport.notes.updateMetadata(q.row.note_id, { path: "team/b" }),
-        ).rejects.toThrow(/could not be opened here earlier/);
+        ).rejects.toThrow(/could not be opened on this device earlier/);
 
         expect(q.row).toMatchObject({ meta, seal_key: 0, access: "private" });
         const read = await transport.notes.readBody(q.row.note_id, { fresh: true });
@@ -1087,12 +1097,12 @@ describe("the seal gate, on the fake server", () => {
         await transport.folders.settings.set("work", "shared");
 
         await expect(transport.notes.restore(q.row.note_id)).rejects.toThrow(
-          /"work\/b" could not be opened here earlier/,
+          /"work\/b" could not be opened on this device earlier/,
         );
         expect(q.row.deleted_at).not.toBeNull();
       });
 
-      it("134: after a lock the move lands, since a quarantine is per unlock", async () => {
+      it("134: a lock does not end it, now the device record keeps it", async () => {
         const q = await quarantined();
         await takenBack(q);
         await transport.folders.settings.set("team", "shared");
@@ -1100,9 +1110,11 @@ describe("the seal gate, on the fake server", () => {
         await transport.unlock(SECRET);
         await transport.notes.list();
 
-        await transport.notes.updateMetadata(q.row.note_id, { path: "team/b" });
+        await expect(
+          transport.notes.updateMetadata(q.row.note_id, { path: "team/b" }),
+        ).rejects.toThrow(/could not be opened on this device earlier/);
 
-        expect(q.row).toMatchObject({ seal_key: 1, access: "shared" });
+        expect(q.row).toMatchObject({ seal_key: 0, access: "private" });
       });
 
       it("135: Restore with a junk head says why and sends nothing; once it opens it lands", async () => {
@@ -1543,13 +1555,14 @@ describe("the seal gate, on the fake server", () => {
     });
   });
 
-  it("74: an accept refused after another tab shares says how to recover, and opening the note lands it", async () => {
+  it("74: an accept the rules do not vouch for says how to recover, and opening the note lands it", async () => {
     const key = await contentKey();
-    const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+    const note = await transport.notes.createNote({ body: "x", path: "own/a" });
     await transport.notes.readBody(note.note_id);
     const other = await unlocked();
     await other.notes.list();
     await other.folders.settings.set("work", "shared");
+    await other.notes.updateMetadata(note.note_id, { path: "work/a" });
     other.lock();
     server.acceptsFor(note.note_id);
     const item = { proposal: editProposal(note.note_id, "edit", key), body: "edit" } as never;
@@ -1561,13 +1574,13 @@ describe("the seal gate, on the fake server", () => {
       message: "This note's sharing changed in another tab or device. Open it again, then accept.",
     });
 
-    await transport.notes.readBody(note.note_id, { fresh: true });
+    await transport.notes.readBody(note.note_id, { fresh: true, opened: true });
     await transport.proposals.accept(item);
     expect(server.notes.get(note.note_id)?.snapshot.seal_key).toBe(1);
     key.fill(0);
   });
 
-  it("with the server behind this page, every sharing write refuses and a private save runs", async () => {
+  it("with the server behind this page, sharing writes refuse and private work runs", async () => {
     const mine = await transport.notes.createNote({ body: "mine", path: "home/p" });
     await transport.folders.settings.set("work", "shared");
     const first = await approve(0xa6, "breq_a");
@@ -1577,18 +1590,22 @@ describe("the seal gate, on the fake server", () => {
     server.setSharedKeyVersion(1);
     const older = /older shared key/;
 
-    await expect(transport.notes.updateMetadata(mine.note_id, { path: "home/q" })).rejects.toThrow(
-      older,
-    );
-    await expect(transport.notes.delete(mine.note_id)).rejects.toThrow(older);
-    await expect(transport.notes.purge(mine.note_id)).rejects.toThrow(older);
+    await expect(transport.notes.createNote({ body: "n", path: "work/n" })).rejects.toThrow(older);
+    await expect(transport.folders.settings.set("more", "shared")).rejects.toThrow(older);
+    expect(await transport.folders.dirs.list()).toEqual([]);
 
+    // What this used to refuse too. Only shared writes wait now.
+    await transport.notes.updateMetadata(mine.note_id, { path: "home/q" });
+    await transport.notes.delete(mine.note_id);
+    await transport.notes.restore(mine.note_id);
     await transport.notes.patchBody(mine.note_id, {
       body: "still mine",
       opCount: read.opCount + 1,
       previousSnapshotId: read.snapshotId,
     });
     expect(server.notes.get(mine.note_id)?.snapshot.seal_key).toBe(0);
+    await transport.notes.purge(mine.note_id);
+    expect(server.notes.has(mine.note_id)).toBe(false);
   });
 
   it("a shared key version that is not a number moves nothing, and later reads work", async () => {
@@ -1675,7 +1692,8 @@ describe("the seal gate, on the fake server", () => {
       const doc = server.docs.get("bridges");
       if (!doc) throw new Error("no bridges document");
       expect(
-        decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).pins,
+        decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges", doc.version)))
+          .pins,
       ).toEqual([]);
     });
 
@@ -1848,9 +1866,9 @@ describe("the seal gate, on the fake server", () => {
         const doc = server.docs.get("bridges");
         const key = await contentKey();
         const keys = doc
-          ? decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).pins.map(
-              (p) => p.key,
-            )
+          ? decodeBridges(
+              decryptEnvelope(doc.payload, key, adForVaultDoc("bridges", doc.version)),
+            ).pins.map((p) => p.key)
           : [];
         expect(keys).not.toContain(bridgeKey(0x55).b64);
       });
@@ -1907,9 +1925,9 @@ describe("the seal gate, on the fake server", () => {
         const doc = server.docs.get("bridges");
         if (!doc) return [];
         const key = await contentKey();
-        return decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).pins.map(
-          (p) => p.key,
-        );
+        return decodeBridges(
+          decryptEnvelope(doc.payload, key, adForVaultDoc("bridges", doc.version)),
+        ).pins.map((p) => p.key);
       }
 
       it("a stranger's row is not pinned, and nothing is wrapped for it", async () => {
@@ -2525,7 +2543,7 @@ describe("the seal gate, on the fake server", () => {
         const sent = writes();
 
         await expect(transport.proposals.accept(item)).rejects.toThrow(
-          /could not be opened here earlier/,
+          /could not be opened on this device earlier/,
         );
 
         expect(sent).toEqual([]);
@@ -2964,7 +2982,11 @@ describe("the seal gate, on the fake server", () => {
       if (!doc) throw new Error("no shared rules");
       const key = await contentKey();
       expect(() =>
-        decryptEnvelope(doc.payload, sharedKeyFor(key, 1), adForVaultDoc("shared_rules")),
+        decryptEnvelope(
+          doc.payload,
+          sharedKeyFor(key, 1),
+          adForVaultDoc("shared_rules", doc.version),
+        ),
       ).not.toThrow();
     });
 
@@ -3249,9 +3271,9 @@ describe("the seal gate, on the fake server", () => {
       const key = await contentKey();
       const doc = server.docs.get("bridges");
       if (!doc) throw new Error("no bridges document");
-      return decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges"))).pins.map(
-        (p) => p.key,
-      );
+      return decodeBridges(
+        decryptEnvelope(doc.payload, key, adForVaultDoc("bridges", doc.version)),
+      ).pins.map((p) => p.key);
     }
 
     it("110: a lock during a revoke's DELETE leaves the rotation owed by that account", async () => {
@@ -3316,9 +3338,10 @@ describe("the seal gate, on the fake server", () => {
         other.lock();
       }
 
-      // Left open: a plain read does not take the lock, so another tab's
-      // rotation can land between its two requests.
-      it.fails("a plain read, documents old and account new, does not refuse", async () => {
+      // A plain read takes no lock, so another tab's rotation can land between its
+      // two requests. It no longer refuses: an older number blocks shared writes
+      // only, until the next read, and a shared write reads inside the lock.
+      it("a plain read, documents old and account new, does not refuse", async () => {
         await transport.notes.createNote({ body: "x", path: "work/a" });
         await transport.folders.settings.set("work", "shared");
         await approve(0xd3, "breq_a");
@@ -3327,7 +3350,7 @@ describe("the seal gate, on the fake server", () => {
         await transport.folders.dirs.list();
       });
 
-      it.fails("a plain read, account old and documents new, does not refuse", async () => {
+      it("a plain read, account old and documents new, does not refuse", async () => {
         await transport.notes.createNote({ body: "x", path: "work/a" });
         await transport.folders.settings.set("work", "shared");
         await approve(0xd5, "breq_a");
@@ -3336,7 +3359,7 @@ describe("the seal gate, on the fake server", () => {
         await transport.folders.dirs.list();
       });
 
-      it.fails("a plain read, both old with a newer listing, does not refuse", async () => {
+      it("a plain read, both old with a newer listing, does not refuse", async () => {
         await transport.notes.createNote({ body: "x", path: "work/a" });
         await transport.folders.settings.set("work", "shared");
         await approve(0xd7, "breq_a");
@@ -3452,7 +3475,7 @@ describe("the seal gate, on the fake server", () => {
         decryptEnvelope(
           server.docs.get("access_rules")?.payload as string,
           key,
-          adForVaultDoc("access_rules"),
+          adForVaultDoc("access_rules", server.docs.get("access_rules")?.version ?? 0),
         ),
       );
       expect(rules.map((r) => r.folder_path).sort()).toEqual(["elsewhere", "more", "work"]);
@@ -4165,7 +4188,7 @@ describe("the seal gate, on the fake server", () => {
         previousSnapshotId: read.snapshotId,
       }),
     ).rejects.toMatchObject({ status: 409 });
-    const again = await other.notes.readBody(note.note_id);
+    const again = await other.notes.readBody(note.note_id, { opened: true });
     await other.notes.patchBody(note.note_id, {
       body: "typed",
       opCount: again.opCount + 1,
@@ -4562,7 +4585,9 @@ describe("sharing writes, on the vault", () => {
 
     await vault.mutate(() => ({}));
 
-    expect(asked).toEqual(["remstow-sharing-A"]);
+    expect(asked.filter((name) => !name.startsWith("remstow-device-"))).toEqual([
+      "remstow-sharing-A",
+    ]);
     spy.mockRestore();
   });
 });
@@ -5013,7 +5038,95 @@ describe("the seal gate's rules", () => {
     ]);
   });
 
-  describe("O2: a lock keeps the floor, owed and revoked per account, and drops the rest", () => {
+  describe("G9: a note last seen under the content key, then listed on a shared key", () => {
+    const gateWith = (level: "private" | "shared" | null) => {
+      const g = createSealGate({ getAccountId: () => "A", levelOf: () => level });
+      g.observeListing(
+        [{ noteId: "n", sealKey: 0, metaNull: false, path: "own/a" }],
+        g.writeMark(),
+      );
+      g.observeListing([listed("n", 1)], g.writeMark());
+      return g;
+    };
+
+    it("a body stays on key 0 unless the rules give its last private place a level", () => {
+      expect(gateWith("private").body("n", "accept")).toEqual({ ok: true, key: 0 });
+      expect(gateWith(null).body("n", "accept")).toEqual({ ok: true, key: 0 });
+      expect(gateWith("shared").body("n", "accept")).toEqual({ ok: true, key: 1 });
+    });
+
+    it("metadata does not go on top of it either", () => {
+      expect(gateWith("private").note("n")).toEqual({
+        ok: false,
+        refusal: { code: "would_share" },
+      });
+      expect(gateWith("shared").note("n")).toEqual({ ok: true, key: 1 });
+    });
+
+    it("rules below their mark vouch for nothing", () => {
+      const g = gateWith("shared");
+      g.observeDocs(1, 1, new Map([["access_rules", 5]]));
+      g.observeDocs(1, 1, new Map([["access_rules", 4]]));
+      expect(g.body("n", "accept")).toEqual({ ok: true, key: 0 });
+    });
+
+    it("the body read under the shared key ends it", () => {
+      const g = gateWith("private");
+      g.observeBody("n", 1, true);
+      expect(g.body("n", "save")).toEqual({ ok: true, key: 1 });
+    });
+
+    it("a save read under key 0 has to read again, since the head moved", () => {
+      const g = gateWith("shared");
+      g.observeBody("n", 0);
+      expect(g.body("n", "save")).toEqual({
+        ok: false,
+        refusal: { code: "stale_key", current: 1 },
+      });
+    });
+
+    it("this device's own write ends it", () => {
+      const g = gateWith("private");
+      g.wrote("n", 1);
+      expect(g.body("n", "accept")).toEqual({ ok: true, key: 1 });
+    });
+  });
+
+  describe("O1 and R: what stays open", () => {
+    it("older_key refuses shared seals and wraps, and not key 0", () => {
+      const g = createSealGate({ getAccountId: () => "A" });
+      g.observeDocs(3, 3);
+      g.observeDocs(2, 2);
+      const older = { ok: false, refusal: { code: "older_key", floor: 3 } };
+      expect(g.shared()).toEqual(older);
+      expect(g.shared(true)).toEqual(older);
+      expect(g.wrap()).toEqual(older);
+      expect(g.create("shared")).toEqual(older);
+      expect(g.create("private")).toEqual({ ok: true, key: 0 });
+      g.observeListing([listed("n", 0)], g.writeMark());
+      expect(g.body("n", "save")).toEqual({ ok: true, key: 0 });
+      expect(g.note("n")).toEqual({ ok: true, key: 0 });
+    });
+
+    it("ends with a read that passes, and a document below its mark counts", () => {
+      const g = createSealGate({ getAccountId: () => "A" });
+      g.observeDocs(1, 1, new Map([["folders", 4]]));
+      expect(g.observeDocs(1, 1, new Map([["folders", 3]])).ok).toBe(false);
+      expect(g.shared().ok).toBe(false);
+      expect(g.observeDocs(1, 1, new Map([["folders", 4]])).ok).toBe(true);
+      expect(g.shared().ok).toBe(true);
+    });
+
+    it("no_record refuses shared writes, and Re-secure sharing too", () => {
+      const g = createSealGate({ getAccountId: () => "A" });
+      g.owner().recordFailed(true);
+      g.owner().resecuring(true);
+      expect(g.shared(true)).toEqual({ ok: false, refusal: { code: "no_record" } });
+      expect(g.create("private")).toEqual({ ok: true, key: 0 });
+    });
+  });
+
+  describe("O2: a lock keeps the device record per account, and drops what the next read shows", () => {
     table([
       {
         when: "the floor stays",
@@ -5042,14 +5155,14 @@ describe("the seal gate's rules", () => {
         answer: key(0),
       },
       {
-        when: "the quarantine goes",
+        when: "the quarantine stays: the device record keeps it",
         arrange: (g) => {
           g.quarantine("n");
           g.clear();
           g.observeListing([listed("n", 1)], g.writeMark());
         },
         ask: (g) => g.note("n"),
-        answer: key(1),
+        answer: { ok: false, refusal: { code: "quarantined" } },
       },
     ]);
 

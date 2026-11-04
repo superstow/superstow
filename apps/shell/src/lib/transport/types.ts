@@ -118,7 +118,12 @@ export interface NotesGateway {
   /** The note's current body. Served from this session's memory when the
    *  note has not changed since it was last read; `fresh` always asks the
    *  server (after an accept or undo the server changed it, not this tab). */
-  readBody(noteId: string, opts?: { readonly fresh?: boolean }): Promise<DecryptedSnapshot>;
+  /** `opened`: the person is opening it to read and edit, which is what lets a note
+   *  this device last saw as private be saved on the key its head is under. */
+  readBody(
+    noteId: string,
+    opts?: { readonly fresh?: boolean; readonly opened?: boolean },
+  ): Promise<DecryptedSnapshot>;
   /** Start fetching what a search reads, without waiting for it: called when
    *  search opens, so the first query does not pay for it. */
   prepareSearch(): void;
@@ -181,6 +186,25 @@ export interface BridgesGateway {
   approve(request: BridgeRequest, approvalSecret: string): Promise<Bridge>;
   deny(requestId: string): Promise<void>;
   revoke(bridgeId: string): Promise<void>;
+  /** The bridges connected, for the person to say which stay after Re-secure sharing.
+   *  `pinned`: this device approved it, so it can stay, and the fingerprint is the
+   *  one on its own list. */
+  resecureChoices(): Promise<ReadonlyArray<ResecureChoice>>;
+  /**
+   * Re-secure sharing: disconnect every bridge not in `keep`, move the shared key past
+   * anything this device or the server has seen, and write the pins and the rules
+   * back from this device's record. For a person who suspects the server.
+   */
+  resecure(keep: ReadonlyArray<string>): Promise<void>;
+  /** Why nothing new can be shared from this page, if so. */
+  sharingBlocked(): Promise<"older_key" | "no_record" | null>;
+}
+
+export interface ResecureChoice {
+  readonly bridge_id: string;
+  readonly label: string;
+  readonly fingerprint: string;
+  readonly pinned: boolean;
 }
 
 /** The agents a proposal can come from, in the pairing shape a proposal's

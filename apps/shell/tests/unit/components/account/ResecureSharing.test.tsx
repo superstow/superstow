@@ -1,0 +1,80 @@
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ResecureChoice } from "@/lib/transport/types";
+
+const { sharingBlocked, resecureChoices, resecure } = vi.hoisted(() => ({
+  sharingBlocked: vi.fn<() => Promise<"older_key" | "no_record" | null>>(),
+  resecureChoices: vi.fn<() => Promise<ReadonlyArray<ResecureChoice>>>(),
+  resecure: vi.fn<(keep: ReadonlyArray<string>) => Promise<void>>(),
+}));
+
+vi.mock("@/lib/transport", () => ({
+  transport: { bridges: { sharingBlocked, resecureChoices, resecure } },
+}));
+
+import { ResecureSharing } from "@/components/account/ResecureSharing";
+
+const choice = (over: Partial<ResecureChoice>): ResecureChoice => ({
+  bridge_id: "pair_a",
+  label: "laptop",
+  fingerprint: "AAAAA-BBBBB",
+  pinned: true,
+  ...over,
+});
+
+describe("Re-secure sharing", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sharingBlocked.mockResolvedValue(null);
+    resecure.mockResolvedValue(undefined);
+  });
+
+  it("says nothing until there is something to say, and offers the action", async () => {
+    render(() => <ResecureSharing onDone={() => undefined} />);
+    expect(await screen.findByRole("button", { name: "Re-secure sharing" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says when the server is behind this device, and when there is no record", async () => {
+    sharingBlocked.mockResolvedValue("older_key");
+    const first = render(() => <ResecureSharing onDone={() => undefined} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/older sharing settings/);
+    first.unmount();
+    sharingBlocked.mockResolvedValue("no_record");
+    render(() => <ResecureSharing onDone={() => undefined} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/browser storage/);
+  });
+
+  it("keeps what the person leaves ticked, and a row this device did not approve cannot be kept", async () => {
+    resecureChoices.mockResolvedValue([
+      choice({ bridge_id: "pair_a", label: "laptop" }),
+      choice({ bridge_id: "pair_b", label: "desktop" }),
+      choice({ bridge_id: "pair_x", label: "not mine", pinned: false }),
+    ]);
+    const onDone = vi.fn();
+    render(() => <ResecureSharing onDone={onDone} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Re-secure sharing" }));
+    const desktop = (await screen.findByRole("checkbox", {
+      name: "Keep desktop",
+    })) as HTMLInputElement;
+    expect(
+      (screen.getByRole("checkbox", { name: "Keep not mine" }) as HTMLInputElement).disabled,
+    ).toBe(true);
+    fireEvent.click(desktop);
+    fireEvent.click(screen.getByRole("button", { name: "Re-secure now" }));
+
+    await waitFor(() => expect(resecure).toHaveBeenCalledWith(["pair_a"]));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(await screen.findByText(/re-secured under a new key/)).toBeTruthy();
+  });
+
+  it("a refusal keeps the choice open, with its message", async () => {
+    resecureChoices.mockResolvedValue([choice({})]);
+    resecure.mockRejectedValue(new Error("Disconnect it again"));
+    render(() => <ResecureSharing onDone={() => undefined} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Re-secure sharing" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Re-secure now" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Disconnect it again/);
+    expect(screen.getByRole("button", { name: "Re-secure now" })).toBeTruthy();
+  });
+});

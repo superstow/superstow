@@ -17,6 +17,10 @@
  * move before it lands; another device still can, and the version checks catch
  * that.
  *
+ * What the seal gate must not forget is kept in the device record: read at unlock,
+ * at every read of the documents and before every batch, and written before the
+ * request it records (`syncRecord`).
+ *
  * Lives inside `lib/transport`, beside the only other holder of the content
  * key, and receives the key through a thunk so it never keeps a copy.
  */
@@ -37,13 +41,16 @@ import type {
   VaultDocWrite,
 } from "@/lib/api/types";
 import {
+  adForLocalPrefs,
   adForNoteMeta,
   adForSnapshot,
+  adForUnboundVaultDoc,
   adForVaultDoc,
   decodePublicKey,
   decryptEnvelope,
   EnvelopeError,
   encryptEnvelope,
+  fingerprintOf,
   sealSharedKeyForBridge,
   sharedKeyFor,
 } from "@/lib/crypto";
@@ -71,6 +78,17 @@ import {
 } from "@/lib/notes/sealed-meta";
 import { eachLimited } from "@/lib/notes/search";
 import { coalesce } from "./coalesce";
+import {
+  type DeviceBackend,
+  decodeRecord,
+  defaultDeviceBackend,
+  deviceRecordName,
+  EMPTY_RECORD,
+  encodeRecord,
+  RECORD_QUIET_MS,
+  RecordHungError,
+  withRecordLock,
+} from "./device-record";
 import { TransportLockedError } from "./errors";
 import { createSealGate, type Intent, type Refusal, type SealGate } from "./seal-gate";
 
@@ -114,13 +132,31 @@ export type Mutation = {
   /** Move to the next shared key, re-wrapped for each pin that remains. `listed`
    *  is the ids the server lists as connected: it takes a pin off, and a key is
    *  never read from it. Every shared note is re-sealed in the same batch. */
-  readonly rotation?: { readonly listed: ReadonlyArray<string> };
+  readonly rotation?: {
+    readonly listed: ReadonlyArray<string>;
+    /** The pins to wrap for. Absent: those in the bridges document as read. */
+    readonly pins?: ReadonlyArray<BridgePin>;
+  };
   /** Rewrite the pinned bridges (the sealed `bridges` document). */
   readonly bridges?: BridgesDoc;
   /** The rule the person just set to shared or trusted: notes it decides
    *  take its level, even where the rules already said so. */
   readonly shares?: { readonly key: string; readonly kind: FolderSetting["kind"] };
+  /** Only the documents named: no level is worked out and no note is re-sealed. */
+  readonly docsAlone?: true;
+  /** Part of Re-secure sharing, the person's own way out of O1. */
+  readonly resecure?: true;
 };
+
+/** Whether two rule lists say the same, in any order. */
+function sameRules(a: ReadonlyArray<FolderSetting>, b: ReadonlyArray<FolderSetting>): boolean {
+  const said = (rules: ReadonlyArray<FolderSetting>) =>
+    rules
+      .map((r) => JSON.stringify([r.folder_path, r.kind, r.access]))
+      .sort()
+      .join();
+  return said(a) === said(b);
+}
 
 /** A live note a bridge filed whose level this browser has not yet written.
  *  The server files a note that way only when a bridge's auto-accepted
@@ -151,6 +187,26 @@ export const rotationFirst = () =>
     message: "The key change has to finish first. Nothing was changed. Try again.",
     details: { rotation_owed: true },
   });
+
+/** O1: what a person reads when the server is behind this device. */
+export const OLDER_KEY_MESSAGE =
+  "The server sent an older shared key or sharing settings than this device has seen, so nothing was shared. Private notes keep working. If you suspect the server, choose Re-secure sharing in Settings, Agents.";
+
+/** R: what a person reads when this device cannot keep its record. */
+export const NO_RECORD_MESSAGE =
+  "This device cannot keep its sharing record in browser storage, so nothing new is shared from this page. Private notes keep working. Check that site storage is allowed for this browser, then reload.";
+
+/** A document this device has a mark for will not open, and a save reads none. */
+export const UNOPENABLE_MESSAGE =
+  "Something this account sealed would not open, so this could not be done. If you suspect the server, choose Re-secure sharing in Settings, Agents.";
+
+/** How many writes Re-secure sharing makes to bring a document above this device's
+ *  mark, since a server takes a document one version at a time. */
+const MAX_RESECURE_WRITES = 5000;
+
+/** How far past this device's floor Re-secure sharing follows a number the server
+ *  reports. The server takes the same step. A server cannot spend the versions. */
+const MAX_KEY_STEP = 1 << 20;
 
 /** What a person reads when something sealed will not open: "malformed" says nothing. */
 const WOULD_NOT_OPEN = "Something this account sealed would not open, so this could not be done.";
@@ -187,6 +243,9 @@ export interface SealedVaultDeps {
   /** The account the key belongs to: a bridge's wrap is bound to it. */
   readonly getAccountId?: () => string | null;
   readonly now?: () => Date;
+  /** Where the device record is kept. Null: nowhere, and shared writes are refused.
+   *  Absent: IndexedDB, or null where the browser has none. */
+  readonly deviceBackend?: DeviceBackend | null;
 }
 
 /**
@@ -217,6 +276,10 @@ export interface Writer {
   ): { meta: string; access: Access; rules_version: number; seal_key: number };
   /** Whether this bridge is on the pinned list and not revoked. */
   isPinned(bridgeId: string): boolean;
+  /** Pay a rotation if one is owed, and refuse if a wrap may not go at all. */
+  readyToWrap(): Promise<void>;
+  /** Re-secure sharing: see `resecure` in the file. */
+  resecure(keep: ReadonlySet<string>): Promise<void>;
   /** Record a bridge as approved, before the shared key is sealed to it: a
    *  rotation only ever wraps for a pin, and for the key on that pin. Refused if
    *  this key is pinned to another bridge still connected. */
@@ -270,6 +333,7 @@ export function createSealedVault({
   getKey,
   getAccountId = () => null,
   now = () => new Date(),
+  deviceBackend,
 }: SealedVaultDeps) {
   let notes = new Map<string, OpenNote>();
   let notesLoaded = false;
@@ -282,15 +346,104 @@ export function createSealedVault({
   // Documents the last read of a write that only reduces sharing could not open.
   // Their value and version above are not current: nothing may plan from them.
   let unreadable: ReadonlyMap<VaultDocName, Error> = new Map();
-  // Every key a seal uses, the floor, an owed rotation, revoked bridge keys and
-  // the notes this tab could not open.
-  const gate = createSealGate({ getAccountId });
+  // Each document's version as the server last gave it, whether or not it opened.
+  // What a write over one that did not open has to name.
+  const served = new Map<VaultDocName, number>();
+  // Documents sealed before the version was bound. They are sealed again at the
+  // first list (`reconcileAccess`), and refused once this device has seen a bound one.
+  let unbound: ReadonlySet<VaultDocName> = new Set();
+  // The shared key version the server last reported. Unchecked, and used only for
+  // Re-secure sharing to move past it.
+  let lastReported = 1;
+  // Every key a seal uses, the floor, an owed rotation, revoked bridges and the
+  // notes this device could not open.
+  const gate = createSealGate({
+    getAccountId,
+    levelOf: (path) =>
+      docsLoaded && !unreadable.has("access_rules")
+        ? resolveAccess(path, rulesFrom(rules.value))
+        : null,
+  });
   // Bumped on lock and unlock, so a batch that lands after one, possibly with
   // another account unlocked, is not taken as that account's.
   let session = 0;
   // Derived shared keys, by version. Derivation is cheap, but a list opens
   // every shared note, so they are kept until lock.
   const sharedKeys = new Map<number, Uint8Array>();
+
+  /* ─────────────────────────── the device record ─────────────────────────── */
+
+  let backend = deviceBackend;
+  // One at a time in this page, and each after the changes made before it asked.
+  let recordTail: Promise<void> = Promise.resolve();
+  const lastStored = new Map<string, string>();
+  // A store that hung, by account: not asked again before this, in this page. Per
+  // account, or the next one to unlock would read nothing and be refused nothing.
+  const quietUntil = new Map<string, number>();
+
+  /**
+   * Read the record, merge it with the mirror, and write it if that changed it.
+   * Never rejects, and nothing is lost if it fails: the mirror keeps it, the next
+   * one tries again, and until one lands the gate refuses shared writes. A record
+   * that will not open is left as it is.
+   */
+  function syncRecord(): Promise<void> {
+    const account = getAccountId();
+    if (!account) return Promise.resolve();
+    const owner = gate.owner();
+    if (Date.now() < (quietUntil.get(account) ?? 0)) return Promise.resolve();
+    const run = recordTail.then(async () => {
+      if (backend === undefined) backend = defaultDeviceBackend();
+      const store = backend;
+      if (!store) {
+        owner.recordFailed(true);
+        return;
+      }
+      const isHers = () => getAccountId() === account;
+      let taken = false;
+      try {
+        if (!isHers()) return;
+        const name = await deviceRecordName(getKey(), account);
+        await withRecordLock(name, async () => {
+          const stored = await store.get(name);
+          if (!isHers()) return;
+          if (!owner.isDirty() && stored !== undefined && stored === lastStored.get(name)) {
+            owner.recordFailed(false);
+            return;
+          }
+          const ad = adForLocalPrefs(`device-record\0${account}`);
+          const theirs =
+            stored === undefined
+              ? EMPTY_RECORD
+              : decodeRecord(new TextDecoder().decode(decryptEnvelope(stored, getKey(), ad)));
+          owner.taken();
+          taken = true;
+          owner.absorb(theirs);
+          const next = encodeRecord(owner.record());
+          if (stored !== undefined && encodeRecord(theirs) === next) {
+            lastStored.set(name, stored);
+          } else {
+            const sealed = encryptEnvelope(new TextEncoder().encode(next), getKey(), ad);
+            await store.set(name, sealed);
+            lastStored.set(name, sealed);
+          }
+          owner.recordFailed(false);
+        });
+      } catch (err) {
+        if (taken) owner.unsaved();
+        if (err instanceof RecordHungError) {
+          quietUntil.set(account, Date.now() + RECORD_QUIET_MS);
+        }
+        // A lock: the key has gone, and the next unlock writes what is waiting.
+        if (!(err instanceof TransportLockedError)) owner.recordFailed(true);
+      }
+    });
+    recordTail = run;
+    return run;
+  }
+
+  /** Only if there is something to write. */
+  const flushRecord = () => (gate.owner().isDirty() ? syncRecord() : Promise.resolve());
 
   /* ─────────────────────────── keys ─────────────────────────── */
 
@@ -328,13 +481,15 @@ export function createSealedVault({
           message: `"${path}" is under an older shared key. Open it again, then try again.`,
         });
       case "older_key":
-        return new VaultDocError(
-          "The server reported an older shared key than this account has used. Nothing was changed.",
-        );
+        return new VaultDocError(OLDER_KEY_MESSAGE);
+      case "no_record":
+        return new VaultDocError(NO_RECORD_MESSAGE);
+      case "unopenable":
+        return new VaultDocError(UNOPENABLE_MESSAGE);
       case "would_share":
         return new ApiErrorResponse(409, {
           code: "conflict",
-          message: `"${path}" would move toward agents with nobody having asked. Nothing was changed.`,
+          message: `"${path}" would move toward agents with nobody having asked. Its sharing may have changed on another device. Open it, then try again. Nothing was changed.`,
         });
     }
   }
@@ -356,12 +511,28 @@ export function createSealedVault({
     return encryptEnvelope(encodeMeta(meta), keyFor(sealKey), adForNoteMeta(noteId));
   }
 
-  function sealDoc(name: VaultDocName, bytes: Uint8Array, sealKey = 0): string {
-    return encryptEnvelope(bytes, keyFor(sealKey), adForVaultDoc(name));
+  /** Sealed for the version this write makes, which the server will give it. */
+  function sealDoc(name: VaultDocName, bytes: Uint8Array, version: number, sealKey = 0): string {
+    return encryptEnvelope(bytes, keyFor(sealKey), adForVaultDoc(name, version));
   }
 
-  function openDoc(name: VaultDocName, payload: string): Uint8Array {
-    return decryptEnvelope(payload, getKey(), adForVaultDoc(name));
+  /** A document under the version the server names for it. On a device that has seen
+   *  no bound copy of it, one from before the version was bound opens too, and is
+   *  marked to be sealed again. That has the limit of any first sight of a server. */
+  function openDoc(
+    name: VaultDocName,
+    doc: VaultDoc,
+    key: Uint8Array,
+    old: Set<VaultDocName>,
+  ): Uint8Array {
+    try {
+      return decryptEnvelope(doc.payload, key, adForVaultDoc(name, doc.version));
+    } catch (err) {
+      if (gate.docMark(name) > 0) throw err;
+      const plain = decryptEnvelope(doc.payload, key, adForUnboundVaultDoc(name));
+      old.add(name);
+      return plain;
+    }
   }
 
   /* ─────────────────────────── reading ─────────────────────────── */
@@ -436,6 +607,7 @@ export function createSealedVault({
           noteId: record.note_id,
           sealKey: record.seal_key ?? 0,
           metaNull: record.meta === null,
+          path: next.get(record.note_id)?.meta.path ?? null,
         })),
       mark,
     );
@@ -454,64 +626,127 @@ export function createSealedVault({
       api.account.get(),
       notesLoaded ? undefined : readNotes(),
     ]);
+    // Before anything is judged: another tab may have raised a mark since.
+    await syncRecord();
+    gate.readingDocs();
     const broken = new Map<VaultDocName, Error>();
+    const old = new Set<VaultDocName>();
+    // What each document's version counts for. Absent means version 0, which is
+    // below any mark: a server cannot get past one by hiding the document.
+    const versions = new Map<VaultDocName, number>([
+      ["folders", 0],
+      ["access_rules", 0],
+      ["shared_rules", 0],
+      ["bridges", 0],
+    ]);
+    const nextServed = new Map<VaultDocName, number>();
     /** The document as opened, or as it was if this read may go without it. */
     function opened<T>(name: VaultDocName, doc: VaultDoc, was: Doc<T>, value: () => T): Doc<T> {
       try {
-        return { version: doc.version, value: value() };
+        const read = { version: doc.version, value: value() };
+        versions.set(name, doc.version);
+        return read;
       } catch (err) {
+        versions.delete(name);
+        gate.docWontOpen(name);
         if (!lenient || !(err instanceof EnvelopeError || err instanceof VaultDocError)) throw err;
         broken.set(name, new VaultDocError(WOULD_NOT_OPEN));
         return was;
       }
     }
+    const reported = account.shared_key_version ?? 1;
+    lastReported = reported;
     let nextFolders: Doc<ReadonlyArray<Folder>> = { version: 0, value: [] };
     let nextRules: Doc<ReadonlyArray<FolderSetting>> = { version: 0, value: [] };
     let nextShared = 0;
     let nextBridges: Doc<BridgesDoc> = { version: 0, value: EMPTY_BRIDGES };
+    const content = getKey();
     for (const doc of docs) {
+      nextServed.set(doc.name, doc.version);
       if (doc.name === "folders") {
         nextFolders = opened("folders", doc, folders, () =>
-          decodeFolders(openDoc("folders", doc.payload)),
+          decodeFolders(openDoc("folders", doc, content, old)),
         );
       } else if (doc.name === "access_rules") {
         nextRules = opened("access_rules", doc, rules, () =>
-          decodeRules(openDoc("access_rules", doc.payload)),
+          decodeRules(openDoc("access_rules", doc, content, old)),
         );
       } else if (doc.name === "shared_rules") {
         nextShared = doc.version;
+        const under = readSharedRules(doc, reported, old);
+        const mark = gate.docMark("shared_rules");
+        // An honest copy always opens under one of these, since a rotation rewrites it.
+        // One that will not has no number to count, and only a write can cure it. One
+        // that does can be below the mark, and raises it never: a connected bridge holds
+        // this key, so it can seal for any number. Only this device's write raises it.
+        if (under || doc.version < mark) versions.set("shared_rules", Math.min(doc.version, mark));
+        else {
+          versions.delete("shared_rules");
+          gate.docWontOpen("shared_rules");
+        }
       } else if (doc.name === "bridges") {
         nextBridges = opened("bridges", doc, bridgesDoc, () =>
-          decodeBridges(openDoc("bridges", doc.payload)),
+          decodeBridges(openDoc("bridges", doc, content, old)),
         );
       }
     }
+    // A number from a copy from before binding is bound to nothing.
+    for (const name of old) versions.delete(name);
     // The server says which shared key is current; this account's own sealed
     // record says the highest it has used. Lower means a rollback: sealing
     // under it would hand new notes to a bridge that was revoked. Every write
     // that moves the key writes the document with it, in the same batch, so a
     // document behind the reported key is a replay: its pins may name a bridge
-    // revoked since, and the next rotation would wrap for it. With no bridges
-    // document there is nothing to agree with, so the number moves nothing: the
-    // gate stays on what this page saw, and `commit` seals no note under it. The
-    // rules for bridges can go under this page's key only if that is the one the
-    // server reports: bridges on a later key could not open them. The number is
-    // only refused on, never used.
-    const reported = account.shared_key_version ?? 1;
+    // revoked since, and the next rotation would wrap for it. Any document below
+    // this device's mark is a replay too. That refuses shared writes only (O1),
+    // until a read passes: the plans for private work read what was served, and
+    // `commit` keeps them from sharing anything. With no bridges document there
+    // is nothing to agree with, so the number moves nothing: the gate stays on what
+    // this device saw, and `commit` seals no note under it. The rules for bridges
+    // can go under this device's key only if that is the one the server reports:
+    // bridges on a later key could not open them. The number is only refused on,
+    // never used.
     const noPins = broken.get("bridges");
-    if (!noPins) {
-      const seen = gate.observeDocs(reported, nextBridges.value.sharedKeyVersion);
-      if (!seen.ok) throw refusalError(seen.refusal, "");
-    } else if (reported !== gate.version()) {
-      broken.set("shared_rules", noPins);
-    }
+    const seen = gate.observeDocs(
+      reported,
+      noPins ? null : nextBridges.value.sharedKeyVersion,
+      versions,
+    );
+    if (noPins && reported !== gate.version()) broken.set("shared_rules", noPins);
     bridgesDoc = nextBridges;
     gate.observePins(bridgesDoc.value.pins);
     folders = nextFolders;
     rules = nextRules;
     sharedRulesVersion = nextShared;
+    served.clear();
+    for (const [name, version] of nextServed) served.set(name, version);
     unreadable = broken;
+    unbound = old;
     if (broken.size === 0) docsLoaded = true;
+    if (seen.ok) {
+      const bound = (name: VaultDocName) => (versions.get(name) ?? 0) > 0;
+      gate.observeContent(
+        bound("bridges") ? { at: bridgesDoc.version, value: bridgesDoc.value.pins } : null,
+        bound("access_rules") ? { at: rules.version, value: rules.value } : null,
+        bound("folders") ? { at: folders.version, value: folders.value } : null,
+      );
+    }
+    await flushRecord();
+  }
+
+  /** Whether the rules for bridges open here, under the key the server reports or
+   *  this device's own. This page has no other use for them, and only a version that
+   *  opened may raise a mark: an unchecked number would let a server set it. */
+  function readSharedRules(doc: VaultDoc, reported: number, old: Set<VaultDocName>): boolean {
+    for (const version of new Set([reported, gate.version()])) {
+      try {
+        openDoc("shared_rules", doc, keyFor(version), old);
+        return true;
+      } catch {
+        // Under another key, or not a key at all. Tried no further.
+      }
+    }
+    return false;
   }
 
   // Plain reads share runs (see coalesce). Writes, and the re-read after a
@@ -582,10 +817,15 @@ export function createSealedVault({
   async function resealHead(
     noteId: string,
     sealKey: number,
+    rowKey: number,
   ): Promise<NoteChange["snapshot"] | null> {
     const snap = await api.notes.get(noteId);
     if (snap.note_id !== noteId) return null;
     if (snap.ciphertext === "") return undefined;
+    // A row on a shared key whose head is on the content key: an honest server has
+    // no such note, and a connected bridge can seal the row. A rotation moves notes
+    // already shared, and carrying this head along would share its text.
+    if (sealKey > 0 && rowKey > 0 && (snap.seal_key ?? 0) === 0) return null;
     let body: Uint8Array;
     try {
       body = decryptEnvelope(
@@ -631,6 +871,9 @@ export function createSealedVault({
     const intentOf = (id: string): Intent => {
       const note = known.get(id);
       if (!note) return "automatic";
+      // Re-secure sharing writes this device's rules back. That is nobody asking for
+      // a note to move toward agents: another device may have taken it back.
+      if (m.resecure) return "automatic";
       const edit = edits.get(id);
       const from = note.meta.path;
       const to = edit?.meta?.path ?? from;
@@ -677,8 +920,28 @@ export function createSealedVault({
    *   becoming private moves back to the content key so none can;
    * - the rules bridges see, re-sealed, whenever the rules or the key change.
    */
-  async function commit(m: Mutation, { still }: Held): Promise<BatchResponse | null> {
+  async function commit(asked: Mutation, { still }: Held): Promise<BatchResponse | null> {
     still();
+    // O1, R: nothing new under a shared key, and no sharing edit, while the server
+    // is behind this device or this device cannot keep its record. Private work
+    // runs: a rewrite of rules that says what they say already is not an edit (a
+    // folder move carries them whether or not they change).
+    const refuseIfBlocked = () => {
+      const now = asked.resecure ? null : gate.blocked();
+      if (
+        now &&
+        (asked.rotation || asked.shares || (asked.rules && !sameRules(asked.rules, rules.value)))
+      ) {
+        throw refusalError(now, "");
+      }
+      if (asked.rotation) {
+        const under = gate.shared(true);
+        if (!under.ok) throw refusalError(under.refusal, "");
+      }
+      return now;
+    };
+    const blocked = refuseIfBlocked();
+    const m: Mutation = blocked ? { ...asked, rules: undefined } : asked;
     // Only a write that reduces sharing gets here past a document that will not
     // open, and it may not write what is made from one. A rotation re-seals the
     // rules for bridges and wraps for the pins.
@@ -687,12 +950,15 @@ export function createSealedVault({
       const why = broken.get(name);
       if (why) throw why;
     };
-    if (m.folders) need("folders");
-    if (m.rules || m.shares || m.rotation) {
-      need("access_rules");
-      need("shared_rules");
+    // Re-secure sharing writes these from the record, over whatever was served.
+    if (!m.resecure) {
+      if (m.folders) need("folders");
+      if (m.rules || m.shares || m.rotation) {
+        need("access_rules");
+        need("shared_rules");
+      }
+      if (m.bridges || m.rotation) need("bridges");
     }
-    if (m.bridges || m.rotation) need("bridges");
     // What the plan was made from. The lock stops other tabs, not other devices,
     // and a plain read landing during the fetches below may bring their versions:
     // naming a newer version than the plan saw would pass the server's check.
@@ -709,9 +975,23 @@ export function createSealedVault({
     // A write of the pins alone is the same: it can run while a rotation is owed,
     // and is part of settling one, so it must not ask for a key.
     const pinsAlone = m.bridges !== undefined && !m.notes && !m.folders && !m.rules && !m.shares;
+    // While refused, only the notes asked about: the rules served may be a replay,
+    // and no automatic check runs on them, not even toward private.
     const planned =
-      broken.has("access_rules") || pinsAlone ? new Map<string, OpenNote>() : seen.notes;
+      (broken.has("access_rules") && !m.resecure) || pinsAlone || m.docsAlone
+        ? new Map<string, OpenNote>()
+        : blocked
+          ? new Map([...seen.notes].filter(([id]) => edits.has(id)))
+          : seen.notes;
     const { levels, wouldShare, chosen } = planLevels(m, planned, seen.rules.value);
+    // While refused, a level moves only with a move the person made: rules that may be
+    // a replay do not take a note anywhere, not even toward private.
+    if (blocked) {
+      for (const id of [...levels.keys()]) {
+        const path = edits.get(id)?.meta?.path;
+        if (path === undefined || path === planned.get(id)?.meta.path) levels.delete(id);
+      }
+    }
 
     // A note a bridge filed waits for this browser to confirm its level. One
     // the rules make trusted is confirmed by writing its level, even when it
@@ -754,7 +1034,7 @@ export function createSealedVault({
     const released: string[] = [];
     // Notes this change has to leave as they are, with what a person reads when
     // one of them is all it was asked to change.
-    const stays = new Map<string, PlanError>();
+    const stays = new Map<string, Error>();
     for (const { record, meta, undecodable } of planned.values()) {
       const edit = edits.get(record.note_id);
       if (edit?.purge) continue;
@@ -769,6 +1049,13 @@ export function createSealedVault({
       // Never from the content key to a shared one unasked, whatever level
       // the server lists the note at.
       if (have === 0 && want !== 0 && wouldShare(record.note_id)) continue;
+      // O1, R. A shared note stays on its key for now. One the person's change would
+      // share is refused: in a change that reaches further, every other note lands.
+      if (blocked && want !== 0) {
+        levels.delete(record.note_id);
+        if (have === 0) stays.set(record.note_id, refusalError(blocked, meta.path ?? ""));
+        continue;
+      }
       // G3 for a raise. A quarantine outlasts a row on the content key, which could
       // be a replay, so only the rule that decides this note may raise it. A move
       // landing here would seal it where this page then refuses every write to it.
@@ -783,7 +1070,7 @@ export function createSealedVault({
           record.note_id,
           new PlanError(
             "invalid",
-            `"${meta.path ?? record.note_id}" could not be opened here earlier, so this page will not move it toward agents. Lock and unlock, then try again.`,
+            `"${meta.path ?? record.note_id}" could not be opened on this device earlier, so it will not be moved toward agents. Set the sharing of its folder to change that, or remove it.`,
           ),
         );
         continue;
@@ -792,7 +1079,7 @@ export function createSealedVault({
       // current. A note the person's own change would share refuses the change,
       // since no later write would bring it back to this. One already shared stays
       // on its key for the next write that can read the document.
-      if (have !== want && want !== 0 && broken.has("bridges")) {
+      if (have !== want && want !== 0 && broken.has("bridges") && !m.resecure) {
         if (have === 0) need("bridges");
         levels.delete(record.note_id);
         continue;
@@ -801,7 +1088,7 @@ export function createSealedVault({
       else if (want !== 0 && chosen(record.note_id)) released.push(record.note_id);
     }
     await eachLimited([...reseal], RESEAL_CONCURRENCY, async ([id, want]) => {
-      const snap = await resealHead(id, want);
+      const snap = await resealHead(id, want, seen.notes.get(id)?.record.seal_key ?? 0);
       if (snap !== null) {
         resealed.set(id, snap);
         return;
@@ -844,9 +1131,26 @@ export function createSealedVault({
         );
       }
     });
-    // Nothing below awaits until the batch is sent, so this is the last word on
-    // whose key it is sealed under.
+    // Before the batch: a quarantine above reaches the record first, and another
+    // tab's Disconnect or a raised floor reach this page. Nothing below awaits until
+    // the batch is sent, so this is the last word on whose key it is sealed under.
+    // While the server is behind: what this writes over a replay moves the mark first,
+    // so it is on the record before the write is sent.
+    const overReplay = new Set<VaultDocName>();
+    if (!m.resecure && gate.isBehind()) {
+      const writing: ReadonlyArray<readonly [VaultDocName, boolean, number]> = [
+        ["folders", m.folders !== undefined, seen.folders.version],
+        ["access_rules", m.rules !== undefined, seen.rules.version],
+        ["shared_rules", m.rules !== undefined || rotating, seen.sharedRulesVersion],
+        ["bridges", m.bridges !== undefined || rotating, seen.bridgesDoc.version],
+      ];
+      for (const [name, writes, read] of writing) {
+        if (writes && gate.writingOver(name, read + 1)) overReplay.add(name);
+      }
+    }
+    await syncRecord();
     still();
+    refuseIfBlocked();
     // A read that landed while the heads were fetched moved the key on: every
     // key below must be the one the heads were just sealed under.
     if (gate.keyFor("shared", rotating) !== nextVersion) {
@@ -888,9 +1192,12 @@ export function createSealedVault({
                 ? gate.note(id)
                 : undefined;
       if (under && !under.ok) {
-        // Rule Q: in a change that reaches further (a folder move), every other
-        // note lands and this one stays where it is.
-        if (under.refusal.code === "quarantined" && (edits.size > 1 || m.folders)) continue;
+        // Rule Q and O1: in a change that reaches further (a folder move), every other
+        // note lands and this one stays where it is. Not for G9 or a stale key: such a
+        // note is healthy, and would be left behind its folder with nobody told.
+        const { code } = under.refusal;
+        const staysPut = code === "quarantined" || code === "older_key" || code === "no_record";
+        if (staysPut && (edits.size > 1 || m.folders)) continue;
         throw refusalError(under.refusal, current.meta.path ?? id);
       }
       // Metadata goes on a row that keeps its key, so the row's own key has to
@@ -917,26 +1224,28 @@ export function createSealedVault({
     }
 
     const docs: VaultDocWrite[] = [];
+    // What each write names: for Re-secure sharing, the version as served, whether
+    // or not that opened. The version it makes is bound into what is written.
+    const expected = (name: VaultDocName, read: number) =>
+      m.resecure ? (served.get(name) ?? 0) : read;
+    const docWrite = (name: VaultDocName, read: number, bytes: Uint8Array, sealKey = 0) => {
+      const expected_version = expected(name, read);
+      docs.push({
+        name,
+        payload: sealDoc(name, bytes, expected_version + 1, sealKey),
+        expected_version,
+      });
+    };
     if (m.folders) {
       const value = pruneExpiredFolders(m.folders, now());
-      docs.push({
-        name: "folders",
-        payload: sealDoc("folders", encodeFolders(value)),
-        expected_version: seen.folders.version,
-      });
+      docWrite("folders", seen.folders.version, encodeFolders(value));
     }
-    if (m.rules) {
-      docs.push({
-        name: "access_rules",
-        payload: sealDoc("access_rules", encodeRules(m.rules)),
-        expected_version: seen.rules.version,
-      });
-    }
+    if (m.rules) docWrite("access_rules", seen.rules.version, encodeRules(m.rules));
     // Pins minus revoked, by id. The server's list only takes a pin off: one it
     // no longer lists was never approved or has gone, and goes with this write.
     const wraps = m.rotation && {
       listed: m.rotation.listed,
-      pins: seen.bridgesDoc.value.pins.filter(
+      pins: (m.rotation.pins ?? seen.bridgesDoc.value.pins).filter(
         (p) => m.rotation?.listed.includes(p.bridge_id) && !gate.isRevoked(p.bridge_id),
       ),
     };
@@ -945,13 +1254,7 @@ export function createSealedVault({
     // inside the lock it is queued on, so this write stops and lets it run.
     if (wraps?.pins.some((p) => gate.isDisconnecting(p.bridge_id))) throw rotationFirst();
     const nextBridges = wraps ? { sharedKeyVersion: nextVersion, pins: wraps.pins } : m.bridges;
-    if (nextBridges) {
-      docs.push({
-        name: "bridges",
-        payload: sealDoc("bridges", encodeBridges(nextBridges)),
-        expected_version: seen.bridgesDoc.version,
-      });
-    }
+    if (nextBridges) docWrite("bridges", seen.bridgesDoc.version, encodeBridges(nextBridges));
     if (m.rules || m.rotation) {
       // Rules that only take folders away from bridges tell the old key's
       // holders nothing they could not already read: a new private
@@ -967,11 +1270,12 @@ export function createSealedVault({
       // rotation writes them under the next one.
       const under = gate.shared(rotating);
       if (under.ok) {
-        docs.push({
-          name: "shared_rules",
-          payload: sealDoc("shared_rules", encodeRules(rulesForBridges(nextRules)), under.key),
-          expected_version: seen.sharedRulesVersion,
-        });
+        docWrite(
+          "shared_rules",
+          seen.sharedRulesVersion,
+          encodeRules(rulesForBridges(nextRules)),
+          under.key,
+        );
       } else if (tellsMore) {
         throw refusalError(under.refusal, "");
       }
@@ -985,7 +1289,7 @@ export function createSealedVault({
       levels.size > 0 && !m.rules
         ? [{ name: "access_rules" as const, expected_version: seen.rules.version }]
         : [];
-    if (wraps) refuseStrangers(wraps.listed, seen.bridgesDoc.value.pins);
+    if (wraps) refuseStrangers(wraps.listed, m.rotation?.pins ?? seen.bridgesDoc.value.pins);
     const rotation = wraps ? sealRotation(wraps.pins, nextVersion) : undefined;
     const res = await api.notes
       .batch({
@@ -997,15 +1301,24 @@ export function createSealedVault({
       .catch((err: unknown) => {
         throw rotation ? (refusedOverRevoked(err) ?? err) : err;
       });
-    applyLocally(m, nextBridges, levels, held, reseal, res);
+    // A number other than the one the document was bound to will not open.
+    const written = new Map(
+      docs.filter((d) => !overReplay.has(d.name)).map((d) => [d.name, d.expected_version + 1]),
+    );
     if (rotating) owner.rotated(nextVersion);
+    // Otherwise it would land in the state and the record of whoever is unlocked now.
     if (session === startedIn) {
+      applyLocally(m, nextBridges, levels, held, reseal, res, written);
       for (const [id, key] of reseal) {
-        gate.wrote(id, key);
+        if (rotating) gate.rotatedRow(id, key);
+        else gate.wrote(id, key);
         if (chosen(id)) gate.release(id);
       }
       for (const id of released) gate.release(id);
     }
+    // After the answer: a mark for something that did not land would refuse an honest
+    // server. A crash here loses nothing a read of the server would not give back.
+    await flushRecord();
     return res;
   }
 
@@ -1081,6 +1394,7 @@ export function createSealedVault({
     held: ReadonlySet<string>,
     reseal: ReadonlyMap<string, number>,
     res: BatchResponse,
+    written: ReadonlyMap<VaultDocName, number>,
   ): void {
     const stamp = now().toISOString();
     const edits = new Map((m.notes ?? []).map((e) => [e.noteId, e]));
@@ -1122,6 +1436,17 @@ export function createSealedVault({
     }
     notes = next;
     for (const { name, version } of res.docs) {
+      served.set(name, version);
+      if (written.get(name) === version) {
+        gate.wroteDoc(name, version);
+        gate.observeContent(
+          name === "bridges" && nextBridges ? { at: version, value: nextBridges.pins } : null,
+          name === "access_rules" && m.rules ? { at: version, value: m.rules } : null,
+          name === "folders" && m.folders
+            ? { at: version, value: pruneExpiredFolders(m.folders, now()) }
+            : null,
+        );
+      }
       if (name === "folders" && m.folders) {
         folders = { version, value: pruneExpiredFolders(m.folders, now()) };
       }
@@ -1247,6 +1572,14 @@ export function createSealedVault({
         };
       },
       isPinned: (bridgeId) => pinnedNow().some((p) => p.bridge_id === bridgeId),
+      async readyToWrap() {
+        still();
+        const under = gate.wrap();
+        if (under.ok) return;
+        if (under.refusal.code !== "rotate_first") throw refusalError(under.refusal, "");
+        await rotateNow(held);
+      },
+      resecure: (keep) => resecure(keep, held),
       async pin(pin) {
         still();
         // W4. The list only answers whether a pin's own bridge is still there. One
@@ -1263,6 +1596,7 @@ export function createSealedVault({
         owner.approveRefused(bridgeId);
         // Not on the list from here on, whatever happens to this write.
         await mutateHeld(() => ({ bridges: pinsDoc(pinnedNow()) }), held).catch(() => undefined);
+        await flushRecord();
       },
       wrap(pin) {
         still();
@@ -1287,6 +1621,7 @@ export function createSealedVault({
       revokeLanded(bridgeId) {
         owner.revokeConfirmed(bridgeId);
         owner.owe();
+        void syncRecord();
       },
       settleRevokes: (listed) => settleRevokes(listed, held),
     };
@@ -1294,10 +1629,14 @@ export function createSealedVault({
       try {
         granted?.();
         still();
+        // What `granted` recorded reaches the record before any request is sent.
         await refreshDocs(reduces);
         return await run(writer);
       } catch (err) {
         throw asApiError(err);
+      } finally {
+        // Whatever stopped it, what it learned is kept.
+        await flushRecord();
       }
     });
   }
@@ -1359,10 +1698,173 @@ export function createSealedVault({
   const settleRotation = () =>
     writing(
       async (w) => {
-        if (!gate.wrap().ok) await w.rotateOwed();
+        const under = gate.wrap();
+        if (!under.ok && under.refusal.code === "rotate_first") await w.rotateOwed();
       },
       { reduces: true },
     );
+
+  /**
+   * Re-secure sharing: for a person who suspects the server, or whom O1 has refused.
+   * What stays is theirs to say, and the pins and the rules come from the device
+   * record and not from what is served.
+   *
+   * Every bridge not kept is disconnected first, and a row with no pin on this device
+   * cannot be kept. The key then moves past both this device's mark and the number
+   * the server reports, in one step: a step through the versions between would seal
+   * notes under keys a disconnected bridge may hold, so the server takes a rotation
+   * of any size forward. Every document is written above its mark, one version at a
+   * time, since nothing older is then to be believed.
+   */
+  async function resecure(keep: ReadonlySet<string>, held: Held): Promise<void> {
+    const { owner, still } = held;
+    still();
+    const blocked = gate.blocked();
+    if (blocked?.code === "no_record") throw refusalError(blocked, "");
+    const farAhead = () =>
+      new PlanError(
+        "invalid",
+        "The server names a version far ahead of what this device has seen, so this was not done. Nothing further was changed.",
+      );
+    const notFinished = () =>
+      new PlanError(
+        "invalid",
+        "The key moved, but this could not finish writing your sharing settings. Try Re-secure sharing again.",
+      );
+    const names = ["folders", "access_rules", "shared_rules", "bridges"] as const;
+    // Written above its own number, a junk document's number becomes this device's
+    // mark, and an honest server could then never get back above it.
+    for (const name of names) {
+      if ((served.get(name) ?? 0) > gate.docMark(name) + MAX_RESECURE_WRITES) throw farAhead();
+    }
+    // Only the number, and only above what it can reach: past it, no key is taken from
+    // it. Not kept unless the rotation lands.
+    const reported = lastReported;
+    const floor = gate.version();
+    if (!Number.isInteger(reported) || reported > floor + MAX_KEY_STEP) throw farAhead();
+    owner.resecuring(true, reported);
+    try {
+      const pinned = gate.recordedPins();
+      const before = await api.bridges.list();
+      for (const { bridge_id, revoked_at } of before) {
+        if (revoked_at !== null) continue;
+        if (keep.has(bridge_id) && pinned.some((p) => p.bridge_id === bridge_id)) {
+          if (!gate.isRevoked(bridge_id)) continue;
+        }
+        owner.revoke(bridge_id);
+        await syncRecord();
+        still();
+        try {
+          await api.bridges.revoke(bridge_id);
+          owner.revokeConfirmed(bridge_id);
+          owner.owe();
+        } catch {
+          // A try that got no answer may have landed, and the list says so below.
+        }
+      }
+      const stay = pinned.filter((p) => keep.has(p.bridge_id));
+      const recordedRules = gate.recordedRules();
+      const rulesNow = recordedRules.at > 0 ? recordedRules.value : rules.value;
+      const recordedFolders = gate.recordedFolders();
+      const foldersNow = recordedFolders.at > 0 ? recordedFolders.value : folders.value;
+      // Taken before anything is written, or a mark raised by the first write would
+      // call for one more than there has to be.
+      const targets = names
+        .filter((name) => gate.docMark(name) > 0 || served.has(name))
+        .map((name) => [name, Math.max(gate.docMark(name), served.get(name) ?? 0) + 1] as const);
+      for (let n = 1; ; n++) {
+        const listed = await api.bridges.list();
+        settleRevokes(listed, held);
+        await syncRecord();
+        still();
+        const connected = listed.filter((b) => b.revoked_at === null).map((b) => b.bridge_id);
+        // What this was planned from may be stale, as for any other write.
+        await refreshNotes();
+        try {
+          await commit(
+            { rotation: { listed: connected, pins: stay }, rules: rulesNow, resecure: true },
+            held,
+          );
+          break;
+        } catch (err) {
+          if (!isStale(err) || rotationOwed(err) || n >= MAX_ATTEMPTS) throw err;
+          await held.readAll();
+        }
+      }
+      const pinsNow = bridgesDoc.value;
+      for (let n = 0; ; n++) {
+        const below = new Set(
+          targets
+            .filter(([name, target]) => (served.get(name) ?? 0) < target)
+            .map(([name]) => name),
+        );
+        if (below.size === 0) break;
+        if (n >= MAX_RESECURE_WRITES) throw notFinished();
+        const was = new Map(served);
+        await commit(
+          {
+            ...(below.has("folders") ? { folders: foldersNow } : {}),
+            ...(below.has("access_rules") || below.has("shared_rules") ? { rules: rulesNow } : {}),
+            ...(below.has("bridges") ? { bridges: pinsNow } : {}),
+            docsAlone: true,
+            resecure: true,
+          },
+          held,
+        );
+        // A rotation came to be owed, say, and the rules for bridges cannot be written.
+        // Going on would only move the others up, without end.
+        if ([...below].some((name) => served.get(name) === was.get(name))) throw notFinished();
+      }
+    } finally {
+      owner.resecuring(false);
+    }
+    await refreshDocs(true);
+  }
+
+  /** The bridges the server lists, and whether each is on this device's own list:
+   *  the fingerprint comes from the key on the pin, not the server's row. */
+  async function resecureChoices() {
+    const listed = await api.bridges.list();
+    const pins = new Map(gate.recordedPins().map((p) => [p.bridge_id, p]));
+    return listed
+      .filter((b) => b.revoked_at === null)
+      .map((b) => {
+        const pin = gate.isRevoked(b.bridge_id) ? undefined : pins.get(b.bridge_id);
+        const pk = pin ? decodePublicKey(pin.key) : null;
+        return {
+          bridge_id: b.bridge_id,
+          label: b.label,
+          fingerprint: pk ? fingerprintOf(pk) : b.fingerprint,
+          pinned: pk !== null,
+        };
+      });
+  }
+
+  /**
+   * Documents from before the version was bound, sealed again as they are, each at
+   * its next version. Pre-launch, so they are replaced and not migrated. The rules for
+   * bridges cannot go while a rotation is owed, and the rotation writes them.
+   */
+  async function resealUnbound(): Promise<void> {
+    const worthIt = () =>
+      unbound.has("folders") ||
+      unbound.has("access_rules") ||
+      unbound.has("bridges") ||
+      (unbound.has("shared_rules") && gate.shared().ok);
+    if (!worthIt()) return;
+    await mutate(() =>
+      worthIt()
+        ? {
+            ...(unbound.has("folders") ? { folders: folders.value } : {}),
+            ...(unbound.has("access_rules") || unbound.has("shared_rules")
+              ? { rules: rules.value }
+              : {}),
+            ...(unbound.has("bridges") ? { bridges: bridgesDoc.value } : {}),
+            docsAlone: true,
+          }
+        : {},
+    );
+  }
 
   /** Re-send any note whose stored level is above what the rules give it,
    *  or whose key does not fit its level. A note created in one tab while
@@ -1375,6 +1877,9 @@ export function createSealedVault({
     // Against the rules as they are now, never a copy that may be stale. A
     // shared read still started after this was asked for.
     await readDocs();
+    // O1, R: rules that may be a replay move nothing, not even toward private.
+    if (gate.blocked()) return;
+    await resealUnbound();
     // Only what `commit` would write unasked: moves toward private.
     const { levels, wouldShare } = planLevels({}, notes, rules.value);
     const readable = [...notes.values()].filter(({ undecodable }) => !undecodable);
@@ -1397,6 +1902,33 @@ export function createSealedVault({
   return {
     /** Decides every key sealed in this file and in the transport around it. */
     gate,
+
+    /** At unlock, before anything is sent: read the device record into the gate. */
+    async openRecord(): Promise<void> {
+      await syncRecord();
+      gate.seedFromRecord();
+    },
+
+    syncRecord,
+
+    /** The account has gone: its record has no further use on this device. */
+    async eraseRecord(): Promise<void> {
+      const account = getAccountId();
+      if (backend === undefined) backend = defaultDeviceBackend();
+      if (!account || !backend) return;
+      const name = await deviceRecordName(getKey(), account);
+      await backend.delete(name).catch(() => undefined);
+    },
+
+    resecureChoices,
+
+    /** Why nothing new can be shared from this page, after reading the documents. */
+    async sharingBlocked(): Promise<"older_key" | "no_record" | null> {
+      await readDocs().catch(() => undefined);
+      const code = gate.blocked()?.code;
+      if (code === "no_record") return "no_record";
+      return code === "older_key" || gate.isUnopenable() ? "older_key" : null;
+    },
 
     /** Re-read notes and documents, for a retry that must not trust a key the
      *  server named. */
@@ -1491,7 +2023,7 @@ export function createSealedVault({
         record: { ...record, seal_key: sealKey },
         meta,
       });
-      gate.wrote(record.note_id, sealKey);
+      gate.wrote(record.note_id, sealKey, meta.path);
     },
 
     /** Forget everything opened. Called on lock. */
@@ -1508,6 +2040,9 @@ export function createSealedVault({
       rules = { version: 0, value: [] };
       docsLoaded = false;
       unreadable = new Map();
+      unbound = new Set();
+      served.clear();
+      lastStored.clear();
     },
   };
 }

@@ -22,7 +22,7 @@ import { createTestSessionStore } from "@/lib/session/store";
 import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { asAnotherDevice } from "../../../support/web-locks";
-import { APPROVAL_SECRET, type FakeServer, installFakeServer } from "./fake-server";
+import { APPROVAL_SECRET, type FakeServer, installFakeServer, reboundDoc } from "./fake-server";
 
 const KDF: KdfParams = {
   algorithm: "argon2id",
@@ -53,6 +53,8 @@ function bridgeKey(fill: number): { b64: string; fingerprint: string } {
     .replace(/=+$/, "");
   return { b64, fingerprint: fingerprintOf(pk) };
 }
+
+const SECRET = { passphrase: "correct horse battery staple", accountId: "ACRN-TEST-0001" };
 
 describe("bridges in the web transport", () => {
   let server: FakeServer;
@@ -333,9 +335,16 @@ describe("bridges in the web transport", () => {
     if (!captured) throw new Error("no bridges document");
     await transport.bridges.revoke(revoked.bridge_id);
     expect(server.sharedKeyVersion()).toBe(2);
-    server.docs.set("bridges", { ...captured, version: server.docs.get("bridges")?.version ?? 1 });
+    const current = server.docs.get("bridges")?.version ?? 1;
+    // At its own number: below this page's mark.
+    server.docs.set("bridges", { ...captured });
     await expect(transport.folders.settings.set("later", "shared")).rejects.toThrow(
       /older shared key/,
+    );
+    // Under the current number: bound to its own, so it does not open.
+    server.docs.set("bridges", { ...captured, version: current });
+    await expect(transport.folders.settings.set("later", "shared")).rejects.toThrow(
+      /would not open/,
     );
   });
 
@@ -400,7 +409,10 @@ describe("bridges in the web transport", () => {
     await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(/did not finish/);
     // The pins from before the unpin, at the same key version, served again.
     const current = server.docs.get("bridges");
-    server.docs.set("bridges", { ...beforeUnpin, version: current?.version ?? 1 });
+    server.docs.set(
+      "bridges",
+      await reboundDoc(server, SECRET, "bridges", beforeUnpin, current?.version ?? 1),
+    );
     oweRotation = true;
     await transport.folders.settings.set("later", "shared").catch(() => undefined);
 
@@ -837,7 +849,10 @@ describe("bridges in the web transport", () => {
     // at the same key version.
     b.revoked_at = null;
     const current = server.docs.get("bridges");
-    server.docs.set("bridges", { payload: captured.payload, version: current?.version ?? 0 });
+    server.docs.set(
+      "bridges",
+      await reboundDoc(server, SECRET, "bridges", captured, current?.version ?? 0),
+    );
 
     await transport.bridges.revoke(victim.bridge_id);
     await transport.folders.settings.set("more", "shared");
@@ -1130,7 +1145,10 @@ describe("bridges in the web transport", () => {
     });
     await expect(transport.bridges.revoke(victim)).rejects.toThrow(/did not finish/);
     const current = server.docs.get("bridges");
-    server.docs.set("bridges", { ...beforeUnpin, version: current?.version ?? 1 });
+    server.docs.set(
+      "bridges",
+      await reboundDoc(server, SECRET, "bridges", beforeUnpin, current?.version ?? 1),
+    );
     return { oweRotation: () => (owe = true) };
   }
 
@@ -1225,7 +1243,14 @@ describe("bridges in the web transport", () => {
         .filter((d) => d.name === "shared_rules")
         .filter((d) => {
           try {
-            decryptEnvelope(d.payload, shared, adForVaultDoc("shared_rules"));
+            decryptEnvelope(
+              d.payload,
+              shared,
+              adForVaultDoc(
+                "shared_rules",
+                (d as unknown as { expected_version: number }).expected_version + 1,
+              ),
+            );
             return true;
           } catch {
             return false;

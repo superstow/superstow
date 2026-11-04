@@ -188,16 +188,19 @@ pub fn ad_for_note_meta(note_id: &str) -> Vec<u8> {
 }
 
 /// AD for one of an account's sealed vault documents (the declared folders,
-/// the access rules).
+/// the access rules, the rules for bridges, the bridges).
 ///
-/// Binds the blob to `(name, type_tag=0x0B)`, so the folder list cannot be
-/// served in the rules' slot. The account is not bound: every account has its
-/// own content key, so another account's document does not open anyway.
+/// Binds the blob to `(name, version, type_tag=0x0B)`, so the folder list cannot
+/// be served in the rules' slot, and an old copy cannot be served under a newer
+/// number. The version is the server's for that document. The account is not
+/// bound: every account has its own content key, so another account's document
+/// does not open anyway.
 ///
-/// Encoding: `UTF-8(name) ‖ 0x0B`
-pub fn ad_for_vault_doc(name: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(name.len() + 1);
+/// Encoding: `UTF-8(name) ‖ u32 version, big-endian ‖ 0x0B`
+pub fn ad_for_vault_doc(name: &str, version: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(name.len() + 5);
     out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(&version.to_be_bytes());
     out.push(TAG_VAULT_DOC);
     out
 }
@@ -292,8 +295,8 @@ mod tests {
     /// Pins the bytes against `adForVaultDoc` in the web client.
     #[test]
     fn vault_doc_ad_layout() {
-        let ad = ad_for_vault_doc("folders");
-        assert_eq!(ad, b"folders\x0b".as_ref());
+        let ad = ad_for_vault_doc("folders", 2);
+        assert_eq!(ad, b"folders\x00\x00\x00\x02\x0b".as_ref());
     }
 
     /// Pins the bytes against `adForBridgeWrap` in the web client.

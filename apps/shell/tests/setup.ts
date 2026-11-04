@@ -2,6 +2,8 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@solidjs/testing-library";
 import { afterEach, beforeEach } from "vitest";
 import { transport } from "@/lib/transport";
+import { setDeviceBackendFactory } from "@/lib/transport/device-record";
+import { createMemoryDeviceBackend } from "./support/device-record";
 import { seed } from "./support/fake-transport";
 import { installLockQueue } from "./support/web-locks";
 
@@ -11,6 +13,10 @@ if (typeof navigator !== "undefined" && !("locks" in navigator)) {
   installLockQueue();
   beforeEach(installLockQueue);
 }
+
+// Each transport a test makes is a device of its own, with its own record. A test of
+// a reload or a second tab hands two transports one store.
+setDeviceBackendFactory(createMemoryDeviceBackend);
 
 // The component suites run over the in-memory fake transport, seeded fresh.
 // Suites that need arranged state re-seed or poke the store in beforeEach.

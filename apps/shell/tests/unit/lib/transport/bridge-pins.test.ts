@@ -24,7 +24,7 @@ import { createTestSessionStore } from "@/lib/session/store";
 import { TransportLockedError } from "@/lib/transport/errors";
 import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
-import { APPROVAL_SECRET, type FakeServer, installFakeServer } from "./fake-server";
+import { APPROVAL_SECRET, type FakeServer, installFakeServer, reboundDoc } from "./fake-server";
 
 const wrappedFor = vi.hoisted(() => [] as Uint8Array[]);
 vi.mock("@/lib/crypto", async (original) => {
@@ -140,8 +140,9 @@ describe("bridge pins", () => {
   async function pins(): Promise<ReadonlyArray<BridgePin>> {
     const doc = server.docs.get("bridges");
     if (!doc) return [];
-    return decodeBridges(decryptEnvelope(doc.payload, await contentKey(), adForVaultDoc("bridges")))
-      .pins;
+    return decodeBridges(
+      decryptEnvelope(doc.payload, await contentKey(), adForVaultDoc("bridges", doc.version)),
+    ).pins;
   }
   const pinnedKeys = async () => (await pins()).map((p) => p.key);
 
@@ -151,7 +152,7 @@ describe("bridge pins", () => {
       payload: encryptEnvelope(
         new TextEncoder().encode(JSON.stringify(value)),
         await contentKey(),
-        adForVaultDoc("bridges"),
+        adForVaultDoc("bridges", doc?.version ?? 1),
       ),
       version: doc?.version ?? 1,
     });
@@ -875,7 +876,10 @@ describe("bridge pins", () => {
       if (!stale) throw new Error("no bridges document");
       await transport.bridges.revoke(first.bridge_id);
       const current = server.docs.get("bridges");
-      server.docs.set("bridges", { ...stale, version: current?.version ?? 1 });
+      server.docs.set(
+        "bridges",
+        await reboundDoc(server, SECRET, "bridges", stale, current?.version ?? 1),
+      );
       // Replayed at the current key version, as a server could with the old doc.
       await sealDoc({
         v: 3,
@@ -1013,7 +1017,11 @@ describe("bridge pins", () => {
       transport.lock();
       transport = await unlocked();
 
-      await expect(transport.folders.dirs.list()).rejects.toThrow(/older/);
+      // O1 blocks shared writes only: the list still reads.
+      expect(await transport.folders.dirs.list()).toEqual([]);
+      await expect(transport.notes.createNote({ body: "n", path: "work/n" })).rejects.toThrow(
+        /older/,
+      );
     });
   });
   describe("146: a Disconnect the server ignores", () => {
@@ -1438,7 +1446,7 @@ describe("bridge pins", () => {
       if (!real) throw new Error("no document");
       listRow(a1, 0x59);
       // Older, and on the same shared key: nothing this page can tell from a read.
-      server.docs.set("bridges", { ...before, version: real.version });
+      server.docs.set("bridges", await reboundDoc(server, SECRET, "bridges", before, real.version));
       intercept((method, path) => {
         if (isDelete(method, path, a2.bridge_id)) server.docs.set("bridges", real);
         return null;
@@ -1487,7 +1495,7 @@ describe("bridge pins", () => {
       const a = await approve(0x74, "breq_a");
       const real = server.docs.get("bridges");
       if (!real) throw new Error("no document");
-      server.docs.set("bridges", { ...before, version: real.version });
+      server.docs.set("bridges", await reboundDoc(server, SECRET, "bridges", before, real.version));
       transport.lock();
       transport = await unlocked();
       listRow(c, 0x74);
@@ -1650,10 +1658,18 @@ describe("bridge pins", () => {
       if (!doc) throw new Error("no shared rules");
       const key = await contentKey();
       expect(() =>
-        decryptEnvelope(doc.payload, sharedKeyFor(key, 2), adForVaultDoc("shared_rules")),
+        decryptEnvelope(
+          doc.payload,
+          sharedKeyFor(key, 2),
+          adForVaultDoc("shared_rules", doc.version),
+        ),
       ).not.toThrow();
       expect(() =>
-        decryptEnvelope(doc.payload, sharedKeyFor(key, 1), adForVaultDoc("shared_rules")),
+        decryptEnvelope(
+          doc.payload,
+          sharedKeyFor(key, 1),
+          adForVaultDoc("shared_rules", doc.version),
+        ),
       ).toThrow();
     });
 
@@ -1694,7 +1710,7 @@ describe("bridge pins", () => {
         decryptEnvelope(
           doc.payload,
           sharedKeyFor(await contentKey(), 2),
-          adForVaultDoc("shared_rules"),
+          adForVaultDoc("shared_rules", doc.version),
         ),
       );
       expect(rules).toEqual([expect.objectContaining({ folder_path: "work", access: "shared" })]);

@@ -70,6 +70,7 @@ import {
 } from "@/lib/folders/plan";
 import type { NoteMeta } from "@/lib/notes/sealed-meta";
 import { eachLimited, rankNotes, searchTerms } from "@/lib/notes/search";
+import type { DeviceBackend } from "./device-record";
 import { createDraftsGateway } from "./drafts";
 import { type DraftBackend, eraseAllDrafts } from "./drafts-store";
 import { TransportLockedError } from "./errors";
@@ -80,7 +81,10 @@ import {
   asApiError,
   createSealedVault,
   disconnectUnfinished,
+  NO_RECORD_MESSAGE,
+  OLDER_KEY_MESSAGE,
   rotationFirst,
+  UNOPENABLE_MESSAGE,
   type VaultState,
   type Writer,
 } from "./sealed-vault";
@@ -189,9 +193,16 @@ export interface HttpTransportConfig {
   readonly api: ApiClient;
   /** Draft storage substrate; defaults to the auto-selected module backend. */
   readonly draftBackend?: DraftBackend;
+  /** Where the device record is kept. Null: nowhere, and shared writes are refused.
+   *  Absent: IndexedDB, or null where the browser has none. */
+  readonly deviceBackend?: DeviceBackend | null;
 }
 
-export function createHttpTransport({ api, draftBackend }: HttpTransportConfig): Transport {
+export function createHttpTransport({
+  api,
+  draftBackend,
+  deviceBackend,
+}: HttpTransportConfig): Transport {
   // The unlocked content key. Private to this closure — never exported, never
   // handed to a caller, and the only copy in the app. Zeroed on lock/replace.
   let key: Uint8Array | null = null;
@@ -209,7 +220,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
 
   // Opens with the key the snapshot names: a shared note's head is under the
   // shared key, a private one's under the content key.
-  function openSnapshot(snap: NoteSnapshot): DecryptedSnapshot {
+  function openSnapshot(snap: NoteSnapshot, opened = false): DecryptedSnapshot {
     const plain = vault.openBody(
       snap.note_id,
       snap.snapshot_id,
@@ -217,7 +228,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       snap.seal_key ?? 0,
     );
     // Only once the body opens: a key a read could not open names nothing.
-    vault.gate.observeBody(snap.note_id, snap.seal_key ?? 0);
+    vault.gate.observeBody(snap.note_id, snap.seal_key ?? 0, opened);
     return {
       noteId: snap.note_id,
       snapshotId: snap.snapshot_id,
@@ -232,6 +243,18 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
    *  with its changed-text dialog, and the person has to read this one. */
   function bodyRefusal(refusal: Refusal, kind: "save" | "accept"): ApiErrorResponse {
     if (refusal.code === "rotate_first") return rotationFirst();
+    // Not read again by the editor: reading it would change nothing.
+    const blocked = {
+      older_key: OLDER_KEY_MESSAGE,
+      no_record: NO_RECORD_MESSAGE,
+      unopenable: UNOPENABLE_MESSAGE,
+    } as const;
+    if (refusal.code in blocked) {
+      return new ApiErrorResponse(409, {
+        code: "invalid_input",
+        message: blocked[refusal.code as keyof typeof blocked],
+      });
+    }
     const message =
       refusal.code === "quarantined"
         ? "This note could not be opened, so nothing new is written to it. Remove it instead."
@@ -255,7 +278,11 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     kind: "save" | "accept",
   ): { snapshotId: string; ciphertext: string; sealKey: number } {
     if (!under.ok) {
-      if (under.refusal.code !== "rotate_first") bodies.delete(noteId);
+      const { code } = under.refusal;
+      // Not read again by the editor: reading it changes nothing.
+      if (code === "quarantined" || code === "stale_key" || code === "would_share") {
+        bodies.delete(noteId);
+      }
       throw bodyRefusal(under.refusal, kind);
     }
     return { ...vault.sealBody(noteId, body, under.key), sealKey: under.key };
@@ -265,6 +292,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     api,
     getKey: requireKey,
     getAccountId: () => keyAccountId,
+    deviceBackend,
   });
 
   // Opened bodies, for this session only: kept in memory, dropped on lock,
@@ -613,17 +641,18 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     // a destructive overwrite on the next save.
     async readBody(
       noteId: string,
-      opts?: { readonly fresh?: boolean },
+      opts?: { readonly fresh?: boolean; readonly opened?: boolean },
     ): Promise<DecryptedSnapshot> {
       requireKey();
-      if (!opts?.fresh) {
+      // Opening one a listing has moved is read again: it is what ends its private mark.
+      if (!opts?.fresh && !(opts?.opened && vault.gate.isRaised(noteId))) {
         const hit = cached(noteId)?.snap;
         if (hit) return hit;
       }
       const gen = generation;
       const snap = await api.notes.get(noteId);
       assertSameNote(snap, noteId);
-      const opened = openSnapshot(snap);
+      const opened = openSnapshot(snap, opts?.opened === true);
       keep(noteId, snap.snapshot_id, gen, opened);
       return opened;
     },
@@ -644,7 +673,20 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     // `force` has no server counterpart yet: the server refuses a stale
     // `previous_snapshot_id` outright, which is the conservative behaviour.
     async patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot> {
+      // No lock and no read of the documents here, so this is how a save learns of
+      // another tab's Disconnect, floor or quarantine.
+      await vault.syncRecord();
       let under = vault.gate.body(noteId, "save");
+      // O1 is as of the last read of the documents, and a save reads none. Asked again
+      // on a fresh read: a server back on its feet, or another tab's rotation caught
+      // between two reads, should not cost a save the person has to retry.
+      if (
+        !under.ok &&
+        (under.refusal.code === "older_key" || under.refusal.code === "unopenable")
+      ) {
+        await vault.refresh().catch(() => undefined);
+        under = vault.gate.body(noteId, "save");
+      }
       if (!under.ok && under.refusal.code === "rotate_first") {
         await vault.settleRotation();
         under = vault.gate.body(noteId, "save");
@@ -692,6 +734,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       // The server does not echo this tab's own write, so move the head here.
       vault.setHead(noteId, snap.snapshot_id);
       vault.gate.wrote(noteId, sealKey);
+      void vault.syncRecord();
       keep(noteId, snap.snapshot_id, gen, saved);
       return saved;
     },
@@ -878,7 +921,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
           // The row went missing. Making it again would seal past G3.
           if (vault.gate.isQuarantined(noteId)) {
             throw acceptRefused(
-              "This proposal's note could not be opened here earlier, so it is not made again from this page. Lock and unlock, then try again.",
+              "This proposal's note could not be opened on this device earlier, so it is not made again from here. Nothing was accepted.",
             );
           }
           try {
@@ -1043,8 +1086,9 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
         try {
           for (let attempt = 1; ; attempt++) {
             // An owed rotation comes before the pin: a rotation drops a pin the
-            // server does not list, which it will not until the approve lands.
-            if (!vault.gate.wrap().ok) await w.rotateOwed();
+            // server does not list, which it will not until the approve lands. And
+            // nothing is pinned if the key may not be wrapped at all.
+            await w.readyToWrap();
             // Pinned before the key is sealed to it: a rotation only ever wraps
             // for pins recorded here, under the content key. Pins and versions
             // are not read again before the POST: a rotation from another device
@@ -1081,12 +1125,19 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
 
     deny: (requestId: string) => api.bridges.deny(requestId),
 
+    resecureChoices: () => vault.resecureChoices(),
+
+    resecure: (keep) => vault.writing((w) => w.resecure(new Set(keep)), { reduces: true }),
+
+    sharingBlocked: () => vault.sharingBlocked(),
+
     revoke(bridgeId: string): Promise<void> {
       const owner = vault.gate.owner();
       // A rotation ahead of this in the lock must not wrap for it. Recorded as
       // revoked only once this write holds the lock, so that writes already
-      // running do not see it half done.
+      // running do not see it half done. Other tabs learn of it from the record.
       owner.disconnectClicked(bridgeId);
+      void vault.syncRecord();
       return vault
         .writing(
           async (w) => {
@@ -1254,6 +1305,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       acceptedTargets.clear();
       generation++;
       warming = null;
+      await vault.openRecord();
       setUnlocked(true);
     },
     async changePassphrase({ current, next }) {
@@ -1304,6 +1356,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       // account's current parameters, never the passphrase.
       const { kdf_params } = await api.auth.loginParams(accountId);
       await api.account.delete(await computePassphraseHash(passphrase, kdf_params));
+      await vault.eraseRecord();
       lockNow();
       await eraseAllDrafts();
     },

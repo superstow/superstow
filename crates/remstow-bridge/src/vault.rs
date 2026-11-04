@@ -299,10 +299,13 @@ impl Vault {
             self.rules = match self.client.shared_rules()? {
                 None => Vec::new(),
                 Some(doc) => {
+                    // A version that fits no document opens nothing: it is bound in.
+                    let version =
+                        u32::try_from(doc.version).map_err(|_| VaultError::KeyUnopenable)?;
                     let plain = decrypt_envelope(
                         &doc.payload,
                         &self.key,
-                        &ad_for_vault_doc("shared_rules"),
+                        &ad_for_vault_doc("shared_rules", version),
                     )
                     .map_err(|_| VaultError::KeyUnopenable)?;
                     let parsed: Value = serde_json::from_slice(&plain).unwrap_or(Value::Null);
@@ -653,6 +656,56 @@ pub(crate) mod tests {
         vault.rules = vec![rule("inbox", "trusted", "folder")];
         vault.rules_at = Some(Instant::now());
         assert_eq!(vault.level_at("inbox/y").unwrap(), "private");
+    }
+
+    /// The rules for bridges open only under the version they were sealed for: an
+    /// old copy cannot be served under a newer number.
+    #[test]
+    fn shared_rules_open_only_at_the_version_they_were_sealed_for() {
+        let pair = BridgeKeyPair::generate();
+        let wrap = wrap_for(&pair, "acct_mine", 1);
+        let session = (
+            "GET",
+            "/bridge/session".into(),
+            json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
+                    "shared_key_version": 1, "wrapped_shared_key": wrap })
+            .to_string(),
+        );
+        // The key `wrap_for` hands over.
+        let key = [7; 32];
+        let rules = json!({ "v": 1, "rules": [
+            { "folder_path": "inbox", "kind": "folder", "access": "trusted" }
+        ] })
+        .to_string();
+        let sealed = remstow_crypto::encrypt_envelope(
+            rules.as_bytes(),
+            &key,
+            &ad_for_vault_doc("shared_rules", 3),
+        )
+        .expect("seals");
+        for (version, opens) in [(3, true), (4, false), (i64::from(u32::MAX) + 3, false)] {
+            let server = crate::api::fake::serve(vec![
+                session.clone(),
+                (
+                    "GET",
+                    "/bridge/rules".into(),
+                    json!({ "payload": sealed, "version": version }).to_string(),
+                ),
+            ]);
+            let mut vault = Vault::open(
+                Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+                &pair,
+                None,
+                0,
+                Some(APPROVED),
+            )
+            .expect("opens");
+            assert_eq!(
+                vault.level_at("inbox/y").is_ok(),
+                opens,
+                "version {version}"
+            );
+        }
     }
 
     /// What the test browser and the test bridge share.

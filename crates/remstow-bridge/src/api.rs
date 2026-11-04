@@ -100,6 +100,8 @@ pub struct SharedSnapshot {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SharedDoc {
     pub payload: String,
+    /// The server's version of it, bound into what it was sealed with.
+    pub version: i64,
 }
 
 pub struct Client {

@@ -15,7 +15,7 @@ import { fingerprintOf } from "@/lib/crypto";
 import { createTestSessionStore } from "@/lib/session/store";
 import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
-import { APPROVAL_SECRET, type FakeServer, installFakeServer } from "./fake-server";
+import { APPROVAL_SECRET, type FakeServer, installFakeServer, reboundDoc } from "./fake-server";
 
 const KDF: KdfParams = {
   algorithm: "argon2id",
@@ -46,6 +46,8 @@ async function unlocked(): Promise<Transport> {
   await t.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
   return t;
 }
+
+const SECRET = { passphrase: PASSPHRASE, accountId: ACCOUNT };
 
 const batches = (server: FakeServer) =>
   server.calls.filter((c) => c.method === "POST" && c.path === "/notes/batch");
@@ -187,7 +189,14 @@ describe("sealed metadata", () => {
       const res = await inner(input, init);
       if (!moved && new URL(String(input)).pathname.endsWith("/vault-docs")) {
         moved = true;
-        server.bumpDoc("access_rules");
+        // Another device rewrites them: the document moves on, at its own number.
+        const doc = server.docs.get("access_rules");
+        if (doc) {
+          server.docs.set(
+            "access_rules",
+            await reboundDoc(server, SECRET, "access_rules", doc, doc.version + 1),
+          );
+        }
       }
       return res;
     });
@@ -249,7 +258,10 @@ describe("sealed metadata", () => {
 
     await transport.notes.list();
     await settle();
-    await transport.notes.updateMetadata(note.note_id, { frontmatter: { tags: ["kept"] } });
+    // Older than this page's mark, so nothing goes on a shared row (O1).
+    await expect(
+      transport.notes.updateMetadata(note.note_id, { frontmatter: { tags: ["kept"] } }),
+    ).rejects.toThrow(/older shared key/);
     await settle();
 
     expect(server.notes.get(note.note_id)?.access).toBe("shared");
@@ -318,7 +330,10 @@ describe("sealed metadata", () => {
     // Rules that call `work` shared while the note stays private, as a
     // second tab's race leaves them.
     const version = server.docs.get("access_rules")?.version ?? 1;
-    server.docs.set("access_rules", { ...shared, version });
+    server.docs.set(
+      "access_rules",
+      await reboundDoc(server, SECRET, "access_rules", shared, version),
+    );
     await transport.notes.list();
     await settle();
 
@@ -476,7 +491,10 @@ describe("notes a bridge filed", () => {
       ids.push((await transport.notes.createNote({ body: "agent text", path })).note_id);
     }
     const now = server.docs.get("access_rules") as { payload: string; version: number };
-    server.docs.set("access_rules", { payload: before.payload, version: now.version + 1 });
+    server.docs.set(
+      "access_rules",
+      await reboundDoc(server, SECRET, "access_rules", before, now.version + 1),
+    );
     for (const id of ids) {
       server.markBridgeCreated(id);
       expect(server.notes.get(id)).toMatchObject({ access: "trusted", seal_key: 1 });

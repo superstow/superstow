@@ -21,6 +21,9 @@ use crate::{
     now_iso, Engine,
 };
 
+/// How far one rotation may move the shared key version forward.
+const MAX_KEY_STEP: i64 = 1 << 20;
+
 /// The largest sealed metadata blob accepted, in bytes of its encoded form.
 /// Frontmatter is capped per value elsewhere; this bounds the whole record so
 /// one note cannot be used to store anything else.
@@ -460,8 +463,12 @@ impl Engine {
         Ok(result)
     }
 
-    /// Move to the next shared key: every active bridge gets its new wrap, and
-    /// no live note may stay sealed under an older shared key.
+    /// Move to a later shared key: every active bridge gets its new wrap, and no
+    /// live note may stay sealed under an older shared key. Usually the next one.
+    /// A browser that has seen a later version than this server holds moves past
+    /// it in one step: stepping through the versions between would seal notes
+    /// under keys a disconnected bridge may hold. A bounded step, so that one
+    /// request cannot spend the versions.
     async fn apply_rotation(
         &self,
         tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
@@ -469,7 +476,10 @@ impl Engine {
         rotation: &RotationInput,
     ) -> EngineResult<()> {
         let current = remstow_db::bridges::shared_key_version(&mut **tx, account_id).await?;
-        if rotation.shared_key_version != current + 1 {
+        if rotation.shared_key_version <= current
+            || rotation.shared_key_version > i64::from(u32::MAX)
+            || rotation.shared_key_version > current + MAX_KEY_STEP
+        {
             return Err(EngineError::conflict(
                 "the shared key changed since it was read",
                 json!({ "shared_key_version": current }),
@@ -505,7 +515,13 @@ impl Engine {
             )
             .await?;
         }
-        remstow_db::bridges::bump_shared_key_version(&mut **tx, account_id, current).await?;
+        remstow_db::bridges::move_shared_key_version(
+            &mut **tx,
+            account_id,
+            current,
+            rotation.shared_key_version,
+        )
+        .await?;
         let (left,): (i64,) = sqlx::query_as(
             "SELECT count(*) FROM notes WHERE account_id = ? AND deleted_at IS NULL \
              AND seal_key > 0 AND seal_key <> ?",

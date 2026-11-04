@@ -1548,3 +1548,81 @@ async fn metadata_and_shared_rules_wait_for_an_owed_rotation() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+/// A browser that has seen a later key than this server holds moves past it in one
+/// step: a step through the versions between would seal notes under keys a
+/// disconnected bridge may hold.
+#[tokio::test]
+async fn a_rotation_can_move_past_versions_but_never_back() {
+    let db = test_pool().await;
+    let app = build_router(AppState::for_tests(db.clone()));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_shared30", "shared").await;
+    let (_, head) = send(
+        &app,
+        Method::GET,
+        "/api/v1/notes/note_shared30",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    let rotate = |to: i64, version: i64, snap: &str, previous: Value| {
+        json!({
+            "notes": [{ "note_id": "note_shared30", "expected_version": version, "meta": "bmV3", "seal_key": to,
+                        "snapshot": { "snapshot_id": snap, "payload": "bmV3Ym9keQ",
+                                      "previous_snapshot_id": previous } }],
+            "rotation": { "shared_key_version": to, "wraps": [] },
+        })
+    };
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/v1/notes/batch",
+        Auth::Session(&session),
+        Some(rotate(7, 1, "snap_past01", head["snapshot_id"].clone())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, shown) = send(
+        &app,
+        Method::GET,
+        "/api/v1/account",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(shown["shared_key_version"], 7);
+
+    for refused in [7, 3, 7 + (1 << 20) + 1] {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            "/api/v1/notes/batch",
+            Auth::Session(&session),
+            Some(rotate(refused, 2, "snap_past02", json!("snap_past01"))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+    // From right below it, so the step bound does not answer first.
+    sqlx::query("UPDATE accounts SET shared_key_version = ? WHERE account_id = ?")
+        .bind(i64::from(u32::MAX))
+        .bind(&account)
+        .execute(&db)
+        .await
+        .unwrap();
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/v1/notes/batch",
+        Auth::Session(&session),
+        Some(rotate(
+            i64::from(u32::MAX) + 1,
+            2,
+            "snap_past03",
+            json!("snap_past01"),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}

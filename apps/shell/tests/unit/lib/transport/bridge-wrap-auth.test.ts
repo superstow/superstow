@@ -265,7 +265,7 @@ describe("what the browser sends", () => {
     const doc = server.docs.get("bridges");
     if (!doc) throw new Error("no document");
     const pins = decodeBridges(
-      decryptEnvelope(doc.payload, await contentKey(), adForVaultDoc("bridges")),
+      decryptEnvelope(doc.payload, await contentKey(), adForVaultDoc("bridges", doc.version)),
     ).pins;
     expect(pins).toEqual([
       { bridge_id: kept.bridge_id, key: PUBLIC_KEY.toString("base64url"), auth: APPROVAL },
@@ -334,9 +334,11 @@ describe("what the browser sends", () => {
         }),
       ),
       key,
-      adForVaultDoc("bridges"),
+      adForVaultDoc("bridges", doc.version),
     );
-    expect(decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges")))).toEqual({
+    expect(
+      decodeBridges(decryptEnvelope(doc.payload, key, adForVaultDoc("bridges", doc.version))),
+    ).toEqual({
       sharedKeyVersion: 1,
       pins: [],
     });

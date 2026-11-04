@@ -452,19 +452,20 @@ describe("HttpTransport", () => {
 
   it("does not move a note it read as private onto a shared key in an accept", async () => {
     const key = await contentKeyFromServer();
-    const target = await transport.notes.createNote({ body: "before", path: "work/plan" });
+    const target = await transport.notes.createNote({ body: "before", path: "own/plan" });
     await transport.notes.readBody(target.note_id);
-    // Another tab shares the folder after this one read the note.
+    // Another device moves it into a shared folder after this one read the note, so
+    // the rules do not share where this device last saw it.
     const other = makeTransport();
     await other.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
     await other.notes.list();
     await other.folders.settings.set("work", "shared");
+    await other.notes.updateMetadata(target.note_id, { path: "work/plan" });
     other.lock();
     server.acceptsFor(target.note_id);
     const p = proposal({ target_note_id: target.note_id }, "edited body", key);
 
-    // Only a sharing change in this tab moves a note onto a shared key; an
-    // accept refuses rather than trust the key the server names.
+    // An accept refuses rather than trust the key the server names.
     await expect(
       transport.proposals.accept({ proposal: p, body: "edited body" } as never),
     ).rejects.toThrow(/Open it again, then accept/);

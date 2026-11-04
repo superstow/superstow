@@ -47,6 +47,7 @@
     "@types/node": "^22.10.5",
     "@unocss/preset-icons": "^66.6.8",
     "@unocss/preset-wind3": "^66.6.8",
+    "fake-indexeddb": "6.2.7",
     "jsdom": "^25.0.1",
     "unocss": "^66.6.8",
     "vite-plugin-solid": "^2.11.0",

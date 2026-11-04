@@ -193,11 +193,33 @@ export function adForNoteMeta(noteId: string): Uint8Array {
 
 /**
  * AD for one of the account's sealed documents (the folder list, the access
- * rules). Binds it to its name, so one cannot be served in the other's slot.
+ * rules, the rules for bridges, the bridges). Binds it to its name, so one cannot
+ * be served in the other's slot, and to the server's version of it, so an old copy
+ * cannot be served under a newer number: under its own number the device record
+ * refuses it. Sealed for the version the write will make, `expected_version + 1`.
  *
- * Encoding: UTF-8(name) ‖ 0x0B. Mirrors Rust's `ad_for_vault_doc`.
+ * Encoding: UTF-8(name) ‖ u32 version, big-endian ‖ 0x0B. Mirrors Rust's
+ * `ad_for_vault_doc`.
  */
-export function adForVaultDoc(name: string): Uint8Array {
+export function adForVaultDoc(name: string, version: number): Uint8Array {
+  if (!Number.isInteger(version) || version < 0 || version > 0xffffffff) {
+    throw new EnvelopeError("decrypt_failed", "that is not a version a document could have");
+  }
+  const head = textEncoder.encode(name);
+  const out = new Uint8Array(head.length + 5);
+  out.set(head);
+  new DataView(out.buffer).setUint32(head.length, version);
+  out[head.length + 4] = TAG_VAULT_DOC;
+  return out;
+}
+
+/**
+ * The AD of a document sealed before the version was bound: only to open one, on a
+ * device that has never seen a bound copy of it, so it can be sealed again.
+ *
+ * Encoding: UTF-8(name) ‖ 0x0B.
+ */
+export function adForUnboundVaultDoc(name: string): Uint8Array {
   return taggedAd(name, TAG_VAULT_DOC);
 }
 

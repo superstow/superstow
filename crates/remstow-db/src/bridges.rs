@@ -329,16 +329,18 @@ pub async fn shared_key_version(
     Ok(v)
 }
 
-/// Move the account to the next shared key version, if it is at `from`.
-pub async fn bump_shared_key_version(
+/// Move the account to shared key version `to`, if it is at `from`.
+pub async fn move_shared_key_version(
     executor: impl Executor<'_, Database = Sqlite>,
     account_id: &str,
     from: i64,
+    to: i64,
 ) -> Result<bool, DbError> {
     let result = sqlx::query(
-        "UPDATE accounts SET shared_key_version = shared_key_version + 1 \
+        "UPDATE accounts SET shared_key_version = ? \
          WHERE account_id = ? AND shared_key_version = ?",
     )
+    .bind(to)
     .bind(account_id)
     .bind(from)
     .execute(executor)

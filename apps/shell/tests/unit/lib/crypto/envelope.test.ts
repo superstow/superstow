@@ -143,11 +143,21 @@ describe("envelope AD constructors", () => {
     ]);
   });
 
-  it("adForVaultDoc is the document name and the 0x0B tag", () => {
-    expect(Array.from(adForVaultDoc("folders"))).toEqual([
+  it("adForVaultDoc is the document name, its version in four bytes, and the 0x0B tag", () => {
+    expect(Array.from(adForVaultDoc("folders", 2))).toEqual([
       ...Array.from(utf8.encode("folders")),
+      0,
+      0,
+      0,
+      2,
       0x0b,
     ]);
+  });
+
+  it("adForVaultDoc refuses a number no document could have", () => {
+    for (const bad of [-1, 1.5, 2 ** 32, Number.NaN]) {
+      expect(() => adForVaultDoc("folders", bad)).toThrow(EnvelopeError);
+    }
   });
 
   it("adForLocalPrefs is the name and the 0x0E tag", () => {
@@ -160,7 +170,7 @@ describe("envelope AD constructors", () => {
   it("a note's metadata cannot be opened as a document, or as another note's", () => {
     const key = makeKey();
     const sealed = encryptEnvelope(utf8.encode("{}"), key, adForNoteMeta("folders"));
-    expect(() => decryptEnvelope(sealed, key, adForVaultDoc("folders"))).toThrow(EnvelopeError);
+    expect(() => decryptEnvelope(sealed, key, adForVaultDoc("folders", 2))).toThrow(EnvelopeError);
     expect(() => decryptEnvelope(sealed, key, adForNoteMeta("note_b"))).toThrow(EnvelopeError);
   });
 

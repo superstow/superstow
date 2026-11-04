@@ -9,6 +9,13 @@
 
 import { vi } from "vitest";
 import type { Access, KdfParams } from "@/lib/api/types";
+import {
+  adForVaultDoc,
+  decryptEnvelope,
+  deriveKek,
+  encryptEnvelope,
+  unwrapContentKey,
+} from "@/lib/crypto";
 
 export type Recorded = {
   readonly method: string;
@@ -172,7 +179,9 @@ export function installFakeServer(initialKdf: KdfParams) {
           wraps: Array<{ pairing_id: string; wrapped_shared_key: string }>;
         }
       | undefined;
-    if (rotation && rotation.shared_key_version !== sharedKeyVersion + 1) {
+    // A step forward of any size, as on the server: Re-secure sharing moves past a
+    // mark the server fell behind.
+    if (rotation && rotation.shared_key_version <= sharedKeyVersion) {
       return conflict({ shared_key_version: sharedKeyVersion });
     }
     // Anything new under a shared key: a head, metadata on a row that stays on
@@ -593,3 +602,24 @@ export function installFakeServer(initialKdf: KdfParams) {
 }
 
 export type FakeServer = ReturnType<typeof installFakeServer>;
+
+/**
+ * A copy of a document at another version. The version is bound into a document, so
+ * a server cannot do this: it takes the account's key. It stages what a page would
+ * face from a copy that passes the version checks, as another device writing the same
+ * content would, for the checks behind those.
+ */
+export async function reboundDoc(
+  server: FakeServer,
+  secret: { readonly passphrase: string; readonly accountId: string },
+  name: string,
+  doc: { readonly payload: string; readonly version: number },
+  version: number,
+): Promise<{ payload: string; version: number }> {
+  const door = server.wraps[0];
+  if (!door) throw new Error("the account has no door");
+  const kek = await deriveKek(secret.passphrase, door.kdf_params);
+  const key = unwrapContentKey(door.wrapped_key, kek, secret.accountId);
+  const plain = decryptEnvelope(doc.payload, key, adForVaultDoc(name, doc.version));
+  return { payload: encryptEnvelope(plain, key, adForVaultDoc(name, version)), version };
+}

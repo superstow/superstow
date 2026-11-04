@@ -28,6 +28,7 @@ vi.mock("@/lib/folders/settings-store", () => ({
   enableFolderSettingsOnClient: () => undefined,
 }));
 vi.mock("@/components/account/ConnectAgentGuide", () => ({ ConnectAgentGuide: () => null }));
+vi.mock("@/components/account/ResecureSharing", () => ({ ResecureSharing: () => null }));
 
 import { BridgesCard } from "@/components/account/BridgesCard";
 

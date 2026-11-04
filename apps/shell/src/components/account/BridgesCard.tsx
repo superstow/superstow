@@ -10,6 +10,7 @@ import { relativeTime } from "@/lib/format/datetime";
 import { transport } from "@/lib/transport";
 import { createArmedAction } from "@/lib/ui/armed-action";
 import { ConnectAgentGuide } from "./ConnectAgentGuide";
+import { ResecureSharing } from "./ResecureSharing";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
 
 /**
@@ -77,6 +78,7 @@ export function BridgesCard() {
       <Show when={disconnect.error()}>
         {(msg) => <SettingMessage tone="error">{msg()}</SettingMessage>}
       </Show>
+      <ResecureSharing onDone={refetch} />
     </SettingsCard>
   );
 }

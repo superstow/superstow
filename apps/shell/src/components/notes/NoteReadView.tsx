@@ -76,7 +76,7 @@ type Props = {
  */
 async function fetchAndDecrypt(noteId: string): Promise<ReadResult> {
   try {
-    return await transport.notes.readBody(noteId);
+    return await transport.notes.readBody(noteId, { opened: true });
   } catch (err) {
     // Classify the transport's typed throws into the view's four states. The
     // typed branches MUST precede the network fallthrough — a wrong-key read is
@@ -132,7 +132,7 @@ export function NoteReadView(props: Props) {
    */
   async function reloadInPlace() {
     try {
-      setLiveSnapshot(await transport.notes.readBody(props.noteId, { fresh: true }));
+      setLiveSnapshot(await transport.notes.readBody(props.noteId, { fresh: true, opened: true }));
     } catch {
       setLiveSnapshot(null);
       refetch();
