@@ -44,6 +44,16 @@ vi.mock("@/lib/transport", async (importOriginal) => {
 });
 
 const { ApproveBridge } = await import("@/components/account/ApproveBridge");
+const { approvalSecretFor, captureApprovalLink } = await import("@/lib/bridge-approval");
+
+const SECRET = "7K3QZM9XWD4TPV2R";
+
+/** The page was opened by a bridge's link, and its entry took the secret out. */
+function openedByLink(code: string) {
+  window.history.replaceState(null, "", `/connect?code=${code}#s=${SECRET}`);
+  captureApprovalLink();
+  window.history.replaceState(null, "", "/");
+}
 
 function renderAt(url: string) {
   const history = createMemoryHistory();
@@ -57,6 +67,7 @@ function renderAt(url: string) {
 
 beforeEach(() => {
   for (const f of Object.values(bridges)) f.mockClear();
+  window.sessionStorage.clear();
 });
 
 /** Confirm a code from the address by typing its last five characters. */
@@ -67,6 +78,7 @@ function confirmCode(lastFive: string) {
 
 describe("ApproveBridge", () => {
   it("does not look up a code from a link until the person confirms it", async () => {
+    openedByLink("ABCDE-FGHJK");
     renderAt("/connect?code=ABCDE-FGHJK");
     expect(screen.getByTestId("bridge-code")).toHaveValue("ABCDE-FGHJK");
     await new Promise((r) => setTimeout(r, 0));
@@ -91,6 +103,7 @@ describe("ApproveBridge", () => {
 
   it("says nothing about the address when the request came from this one", async () => {
     bridges.find.mockResolvedValueOnce({ ...request, from_this_address: true });
+    openedByLink("KG48S-00QZX");
     renderAt("/connect?code=KG48S-00QZX");
     confirmCode("00QZX");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
@@ -98,6 +111,7 @@ describe("ApproveBridge", () => {
   });
 
   it("finds a confirmed code and approves on request", async () => {
+    openedByLink("KG48S-00QZX");
     renderAt("/connect?code=KG48S-00QZX");
     confirmCode("00QZX");
     await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
@@ -107,13 +121,66 @@ describe("ApproveBridge", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
-    expect(bridges.approve).toHaveBeenCalledWith(request);
+    expect(bridges.approve).toHaveBeenCalledWith(request, SECRET);
+    expect(approvalSecretFor("KG48S-00QZX")).toBeNull();
+  });
+
+  it("a whole typed code: only the fingerprint is looked up, and the secret goes to the approve", async () => {
+    renderAt("/connect");
+    fireEvent.input(screen.getByTestId("bridge-code"), {
+      target: { value: "kg48s-00qzx-7k3q-zm9x-wd4t-pv2r" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+
+    expect(bridges.find).toHaveBeenCalledWith("KG48S-00QZX");
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(screen.getByTestId("bridge-approved")).toBeInTheDocument());
+    expect(bridges.approve).toHaveBeenCalledWith(request, SECRET);
+  });
+
+  it("the code alone, typed or from a link with no secret, looks nothing up", async () => {
+    renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("00QZX");
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/only the first part/);
+    expect(bridges.find).not.toHaveBeenCalled();
+  });
+
+  it("says which of the two codes the bridge printed to take the last five of", () => {
+    openedByLink("KG48S-00QZX");
+    renderAt("/connect?code=KG48S-00QZX");
+    expect(screen.getByText(/last five characters of the short code/)).toBeInTheDocument();
+  });
+
+  it("a deny forgets the secret", async () => {
+    openedByLink("KG48S-00QZX");
+    renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("00QZX");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+
+    await waitFor(() => expect(screen.getByText(/Denied/)).toBeInTheDocument());
+    expect(approvalSecretFor("KG48S-00QZX")).toBeNull();
+  });
+
+  it("a link's secret goes only with its own code", async () => {
+    openedByLink("ABCDE-FGHJK");
+    renderAt("/connect");
+    fireEvent.input(screen.getByTestId("bridge-code"), { target: { value: "KG48S-00QZX" } });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/only the first part/);
+    expect(bridges.find).not.toHaveBeenCalled();
   });
 
   it("says so when no bridge waits with that code, and shows a refusal plainly", async () => {
     bridges.find.mockResolvedValueOnce(null);
     renderAt("/connect");
-    fireEvent.input(screen.getByTestId("bridge-code"), { target: { value: "AAAAA-AAAAA" } });
+    fireEvent.input(screen.getByTestId("bridge-code"), {
+      target: { value: "AAAAA-AAAAA-7K3Q-ZM9X-WD4T-PV2R" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Find" }));
     await waitFor(() => expect(screen.getByText(/No bridge is waiting/)).toBeInTheDocument());
 

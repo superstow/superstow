@@ -40,6 +40,7 @@ import type {
   NoteStructure,
   Proposal,
 } from "@/lib/api/types";
+import { isApprovalSecret, normaliseCode } from "@/lib/bridge-approval";
 import {
   adForOpUnderProposal,
   adForProposal,
@@ -128,14 +129,6 @@ function assertSameNote(snap: NoteSnapshot, noteId: string): void {
 }
 
 type ApiClient = ReturnType<typeof createApiClient>;
-
-/** A bridge code as typed: case-insensitive, spaces and dashes optional, and
- *  the Crockford look-alikes (I, L as 1; O as 0) folded. Null if malformed. */
-export function normaliseCode(code: string): string | null {
-  const raw = code.toUpperCase().replace(/[\s-]/g, "").replace(/[IL]/g, "1").replace(/O/g, "0");
-  if (!/^[0-9A-HJKMNP-TV-Z]{10}$/.test(raw)) return null;
-  return `${raw.slice(0, 5)}-${raw.slice(5)}`;
-}
 
 /** How many notes one request for bodies asks for (the server's limit). */
 const BODIES_PER_REQUEST = 100;
@@ -516,7 +509,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       if (text !== before.text) return moved ? "moved only" : "as it was";
       const under = vault.gate.body(noteId, "accept");
       const { snapshotId, ciphertext, sealKey } = sealSnapshot(noteId, body, under, "accept");
-      const saved = await api.notes.patch(noteId, {
+      const saved = await api.notes.patchLocked(noteId, {
         snapshot: {
           snapshot_id: snapshotId,
           payload: ciphertext,
@@ -1028,16 +1021,20 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       );
     },
 
-    async approve(request: BridgeRequest): Promise<Bridge> {
+    async approve(request: BridgeRequest, approvalSecret: string): Promise<Bridge> {
       const pk = decodePublicKey(request.public_key);
       if (pk === null || fingerprintOf(pk) !== request.fingerprint) {
         throw new Error("This bridge's key does not match its code. Nothing was shared.");
+      }
+      if (!isApprovalSecret(approvalSecret)) {
+        throw new Error("This bridge's approval code is not complete. Nothing was shared.");
       }
       return vault.writing(async (w) => {
         // Chosen here so the pin can name the bridge before the approve is sent.
         const pin = {
           bridge_id: `pair_${crypto.randomUUID().replaceAll("-", "")}`,
           key: canonicalPublicKey(request.public_key),
+          auth: approvalSecret,
         };
         // The last POST was answered with a refusal, so it did not land. A failure
         // from here on, on the way to another try or not, leaves it pinned for no
@@ -1053,7 +1050,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
             // are not read again before the POST: a rotation from another device
             // gets this a 409, and the next time round reads them both.
             if (!w.isPinned(pin.bridge_id)) await w.pin(pin);
-            const sealed = w.wrap(pk);
+            const sealed = w.wrap(pin);
             refused = false;
             try {
               return await api.bridges.approve(
@@ -1086,6 +1083,10 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
 
     revoke(bridgeId: string): Promise<void> {
       const owner = vault.gate.owner();
+      // A rotation ahead of this in the lock must not wrap for it. Recorded as
+      // revoked only once this write holds the lock, so that writes already
+      // running do not see it half done.
+      owner.disconnectClicked(bridgeId);
       return vault
         .writing(
           async (w) => {

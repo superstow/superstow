@@ -367,8 +367,14 @@ mod tests {
                 self.opened += 1;
                 let client = crate::api::Client::new(server, Some("pair_1.secret".into()))
                     .map_err(|e| e.to_string())?;
-                let v = Vault::open(client, &self.pair, None, self.highest)
-                    .map_err(|e| e.to_string())?;
+                let v = Vault::open(
+                    client,
+                    &self.pair,
+                    None,
+                    self.highest,
+                    Some(crate::vault::tests::APPROVED),
+                )
+                .map_err(|e| e.to_string())?;
                 self.highest = self.highest.max(v.key_version());
                 self.vault = Some(v);
             }

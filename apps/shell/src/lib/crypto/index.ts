@@ -10,13 +10,12 @@
  */
 
 export {
-  adForBridgeWrap,
   adForProposalMeta,
   canonicalPublicKey,
   decodePublicKey,
   fingerprintOf,
   noteIdForProposal,
-  sealForBridge,
+  sealSharedKeyForBridge,
   sharedKeyFor,
 } from "./bridge";
 export {

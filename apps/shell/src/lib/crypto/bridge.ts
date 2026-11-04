@@ -8,7 +8,7 @@
  * match what the bridge and the server tests compute.
  */
 
-import { bridgeFingerprint, deriveSharedKey, sealToBridge } from "remstow-crypto-wasm";
+import { bridgeFingerprint, deriveSharedKey, sealSharedKeyToBridge } from "remstow-crypto-wasm";
 
 const textEncoder = new TextEncoder();
 
@@ -22,26 +22,19 @@ export function fingerprintOf(publicKey: Uint8Array): string {
   return bridgeFingerprint(publicKey);
 }
 
-/** Seal `plaintext` so only the holder of `publicKey`'s secret can open it. */
-export function sealForBridge(
-  publicKey: Uint8Array,
-  plaintext: Uint8Array,
-  ad: Uint8Array,
-): string {
-  return sealToBridge(publicKey, plaintext, ad);
-}
-
 /**
- * AD for a bridge's wrapped shared key: the account, the key version as four
- * big-endian bytes, then 0x0C. Mirrors Rust's `ad_for_bridge_wrap`.
+ * Seal a shared key so only the holder of `publicKey`'s secret can open it, with a
+ * tag that holder can check against the approval secret it gave this browser, over
+ * the account, the version and the key.
  */
-export function adForBridgeWrap(accountId: string, version: number): Uint8Array {
-  const id = textEncoder.encode(accountId);
-  const out = new Uint8Array(id.length + 5);
-  out.set(id, 0);
-  new DataView(out.buffer).setUint32(id.length, version, false);
-  out[id.length + 4] = 0x0c;
-  return out;
+export function sealSharedKeyForBridge(
+  publicKey: Uint8Array,
+  sharedKey: Uint8Array,
+  accountId: string,
+  version: number,
+  approvalSecret: string,
+): string {
+  return sealSharedKeyToBridge(publicKey, sharedKey, accountId, version, approvalSecret);
 }
 
 /** AD for a proposal's sealed metadata: `UTF-8(proposal_id) ‖ 0x0D`. */

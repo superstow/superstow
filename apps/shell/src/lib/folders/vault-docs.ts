@@ -7,6 +7,7 @@
  */
 
 import type { Access, Folder, FolderSetting, RuleKind } from "@/lib/api/types";
+import { isApprovalSecret } from "@/lib/bridge-approval";
 import { canonicalPublicKey } from "@/lib/crypto/bridge";
 
 export type VaultDocName = "folders" | "access_rules" | "shared_rules" | "bridges";
@@ -85,8 +86,13 @@ export function decodeRules(bytes: Uint8Array): ReadonlyArray<FolderSetting> {
   });
 }
 
-/** One bridge this account approved: its id, and the key this page approved. */
-export type BridgePin = { readonly bridge_id: string; readonly key: string };
+/** One bridge this account approved: its id, the key this page approved, and the
+ *  approval secret it gave this browser, which every wrap for it is tagged with. */
+export type BridgePin = {
+  readonly bridge_id: string;
+  readonly key: string;
+  readonly auth: string;
+};
 
 /**
  * The bridges this account approved, and the highest shared key version it has
@@ -101,8 +107,9 @@ export type BridgesDoc = {
 
 export const EMPTY_BRIDGES: BridgesDoc = { sharedKeyVersion: 1, pins: [] };
 
-/** The document's own version: 1 held bare keys, and is read as having no pins. */
-const BRIDGES_DOC_VERSION = 2;
+/** The document's own version: 1 held bare keys and 2 pins with no approval secret,
+ *  and each is read as having no pins. */
+const BRIDGES_DOC_VERSION = 3;
 
 export function encodeBridges(doc: BridgesDoc): Uint8Array {
   const byId = new Map(doc.pins.map((p) => [p.bridge_id, p]));
@@ -110,13 +117,17 @@ export function encodeBridges(doc: BridgesDoc): Uint8Array {
     JSON.stringify({
       v: BRIDGES_DOC_VERSION,
       shared_key_version: doc.sharedKeyVersion,
-      pins: [...byId.values()].map(({ bridge_id, key }) => ({ bridge_id, key })),
+      pins: [...byId.values()].map(({ bridge_id, key, auth }) => ({ bridge_id, key, auth })),
     }),
   );
 }
 
 const isPin = (v: unknown): v is BridgePin =>
-  isRecord(v) && typeof v.bridge_id === "string" && typeof v.key === "string";
+  isRecord(v) &&
+  typeof v.bridge_id === "string" &&
+  typeof v.key === "string" &&
+  typeof v.auth === "string" &&
+  isApprovalSecret(v.auth);
 
 export function decodeBridges(bytes: Uint8Array): BridgesDoc {
   let raw: unknown;
@@ -135,16 +146,20 @@ export function decodeBridges(bytes: Uint8Array): BridgesDoc {
   ) {
     throw malformed;
   }
-  // Bare keys, from before pins named a bridge. Pre-launch, so replaced and not
-  // migrated: its version still holds the floor, and the next pin write replaces
-  // it. A bridge it listed is not pinned, so a rotation refuses it until the
-  // person disconnects it and approves it again.
-  if (raw.v === 1) return { sharedKeyVersion, pins: [] };
+  // From before pins named a bridge, or before they held its approval secret.
+  // Pre-launch, so replaced and not migrated: its version still holds the floor, and
+  // the next pin write replaces it. A bridge it listed is not pinned, so a rotation
+  // refuses it until the person disconnects it and approves it again.
+  if (raw.v === 1 || raw.v === 2) return { sharedKeyVersion, pins: [] };
   if (raw.v !== BRIDGES_DOC_VERSION || !Array.isArray(raw.pins) || !raw.pins.every(isPin)) {
     throw malformed;
   }
   return {
     sharedKeyVersion,
-    pins: raw.pins.map(({ bridge_id, key }) => ({ bridge_id, key: canonicalPublicKey(key) })),
+    pins: raw.pins.map(({ bridge_id, key, auth }) => ({
+      bridge_id,
+      key: canonicalPublicKey(key),
+      auth,
+    })),
   };
 }

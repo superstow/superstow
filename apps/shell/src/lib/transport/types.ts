@@ -172,10 +172,13 @@ export interface BridgesGateway {
   /**
    * The pending bridge showing `code`, or null. The code is checked against
    * the bridge's public key here, so a server that substituted its own key is
-   * caught rather than trusted.
+   * caught rather than trusted. A code carrying more than the fingerprint finds
+   * nothing and sends nothing: only the fingerprint is ever looked up.
    */
   find(code: string): Promise<BridgeRequest | null>;
-  approve(request: BridgeRequest): Promise<Bridge>;
+  /** Approve it, with the approval secret the bridge gave this browser. The secret
+   *  goes in the sealed pin and tags each wrap, and is not sent. */
+  approve(request: BridgeRequest, approvalSecret: string): Promise<Bridge>;
   deny(requestId: string): Promise<void>;
   revoke(bridgeId: string): Promise<void>;
 }

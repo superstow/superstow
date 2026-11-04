@@ -29,7 +29,7 @@ import { createSealGate, type Decision, type SealGate } from "@/lib/transport/se
 import { createSealedVault } from "@/lib/transport/sealed-vault";
 import type { Transport } from "@/lib/transport/types";
 import { asAnotherDevice } from "../../../support/web-locks";
-import { type FakeServer, installFakeServer } from "./fake-server";
+import { APPROVAL_SECRET, type FakeServer, installFakeServer } from "./fake-server";
 
 const KDF: KdfParams = {
   algorithm: "argon2id",
@@ -117,7 +117,7 @@ describe("the seal gate, on the fake server", () => {
       label: id,
     });
     const r = await transport.bridges.find(k.fingerprint);
-    return transport.bridges.approve(r as NonNullable<typeof r>);
+    return transport.bridges.approve(r as NonNullable<typeof r>, APPROVAL_SECRET);
   }
 
   async function contentKey(): Promise<Uint8Array> {
@@ -358,7 +358,7 @@ describe("the seal gate, on the fake server", () => {
     const request = await transport.bridges.find(k.fingerprint);
 
     await expect(
-      transport.bridges.approve(request as NonNullable<typeof request>),
+      transport.bridges.approve(request as NonNullable<typeof request>, APPROVAL_SECRET),
     ).rejects.toMatchObject({ status: 500 });
 
     expect(server.bridges.some((b) => b.public_key === k.b64)).toBe(false);
@@ -2708,6 +2708,27 @@ describe("the seal gate, on the fake server", () => {
         expect(server.notes.size).toBe(1);
       });
 
+      it("161: a retry's PATCH that never answers fails at the deadline, and a Disconnect behind it runs", async () => {
+        const bridge = await approve(0x4a, "breq_behind");
+        const item = await hungAccept();
+        acceptsAnswered(200);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const hung = hang((method) => method === "PATCH");
+
+        const failed = expect(
+          transport.proposals.accept(item, { body: "card text" } as never),
+        ).rejects.toThrow(/Accepted, but your changes/);
+        await vi.waitFor(() => expect(hung).toHaveLength(1));
+        const revoking = transport.bridges.revoke(bridge.bridge_id);
+        await vi.advanceTimersByTimeAsync(LOCKED_WRITE_TIMEOUT_MS);
+        await failed;
+        vi.useRealTimers();
+        await revoking;
+
+        const row = server.bridges.find((b) => b.bridge_id === bridge.bridge_id);
+        expect(row?.revoked_at).not.toBeNull();
+      });
+
       it("a first try refused takes back the note it made, and a retry makes it again", async () => {
         const item = await newNoteItem();
         acceptsAnswered(500, 200);
@@ -3182,7 +3203,7 @@ describe("the seal gate, on the fake server", () => {
         return res;
       });
 
-      const fresh = await transport.bridges.approve(request);
+      const fresh = await transport.bridges.approve(request, APPROVAL_SECRET);
 
       await expect(revoking).rejects.toThrow(/did not finish/);
       await transport.bridges.revoke(kept.bridge_id);
@@ -3202,8 +3223,8 @@ describe("the seal gate, on the fake server", () => {
       const second = await requestFor(0xb8, "breq_c");
 
       const [a, b] = await Promise.all([
-        transport.bridges.approve(first),
-        transport.bridges.approve(second),
+        transport.bridges.approve(first, APPROVAL_SECRET),
+        transport.bridges.approve(second, APPROVAL_SECRET),
       ]);
 
       expect(server.sharedKeyVersion()).toBe(2);
@@ -3376,7 +3397,7 @@ describe("the seal gate, on the fake server", () => {
         return send();
       });
 
-      const fresh = await transport.bridges.approve(request);
+      const fresh = await transport.bridges.approve(request, APPROVAL_SECRET);
       await revoking;
       other.lock();
       await transport.bridges.revoke(kept.bridge_id);
@@ -3394,7 +3415,7 @@ describe("the seal gate, on the fake server", () => {
       const request = await requestFor(0xe6, "breq_n");
 
       await Promise.all([
-        transport.bridges.approve(request),
+        transport.bridges.approve(request, APPROVAL_SECRET),
         transport.bridges.revoke(victim.bridge_id),
       ]);
 
@@ -3475,7 +3496,7 @@ describe("the seal gate, on the fake server", () => {
         return res;
       });
 
-      const fresh = await transport.bridges.approve(request);
+      const fresh = await transport.bridges.approve(request, APPROVAL_SECRET);
       await revoking;
       other.lock();
       await transport.bridges.revoke(kept.bridge_id);
@@ -3503,7 +3524,7 @@ describe("the seal gate, on the fake server", () => {
         return res;
       });
 
-      const fresh = await transport.bridges.approve(request);
+      const fresh = await transport.bridges.approve(request, APPROVAL_SECRET);
       other.lock();
       await transport.bridges.revoke(kept.bridge_id);
 
@@ -3752,7 +3773,9 @@ describe("the seal gate, on the fake server", () => {
         return json(409, { code: "conflict", message: "moved", details: {} });
       });
 
-      await expect(transport.bridges.approve(request)).rejects.toMatchObject({ status: 409 });
+      await expect(transport.bridges.approve(request, APPROVAL_SECRET)).rejects.toMatchObject({
+        status: 409,
+      });
 
       expect(posts).toBe(3);
     });
@@ -3768,7 +3791,9 @@ describe("the seal gate, on the fake server", () => {
         return json(500, { code: "internal", message: "down" });
       });
 
-      await expect(transport.bridges.approve(request)).rejects.toMatchObject({ status: 500 });
+      await expect(transport.bridges.approve(request, APPROVAL_SECRET)).rejects.toMatchObject({
+        status: 500,
+      });
 
       expect(posts).toBe(1);
     });
@@ -3818,9 +3843,11 @@ describe("the seal gate, on the fake server", () => {
       await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(/did not finish/);
       const request = await requestFor(0xc4, "breq_b");
       failNextRotation();
-      await expect(transport.bridges.approve(request)).rejects.toMatchObject({ status: 500 });
+      await expect(transport.bridges.approve(request, APPROVAL_SECRET)).rejects.toMatchObject({
+        status: 500,
+      });
 
-      const fresh = await transport.bridges.approve(request);
+      const fresh = await transport.bridges.approve(request, APPROVAL_SECRET);
 
       expect(server.sharedKeyVersion()).toBe(2);
       expect(server.bridges.find((b) => b.bridge_id === fresh.bridge_id)?.shared_key_version).toBe(
@@ -3848,7 +3875,7 @@ describe("the seal gate, on the fake server", () => {
         return send();
       });
 
-      const fresh = await transport.bridges.approve(request);
+      const fresh = await transport.bridges.approve(request, APPROVAL_SECRET);
 
       expect(versions).toEqual([1, 2]);
       expect(server.bridges.find((b) => b.bridge_id === fresh.bridge_id)?.shared_key_version).toBe(
@@ -4890,6 +4917,34 @@ describe("the seal gate's rules", () => {
         answer: key(0),
       },
     ]);
+  });
+
+  describe("W5: from the click, before its write holds the lock", () => {
+    it("a pin and any pin seen beside it with its key get no wrap, and nothing else changes", () => {
+      const gate = createSealGate({ getAccountId: () => "ACRN-A" });
+      gate.observePins([
+        { bridge_id: "a", key: "k", auth: APPROVAL_SECRET },
+        { bridge_id: "b", key: "k", auth: APPROVAL_SECRET },
+        { bridge_id: "c", key: "other", auth: APPROVAL_SECRET },
+      ]);
+      const owner = gate.owner();
+
+      owner.disconnectClicked("a");
+
+      expect(gate.isDisconnecting("a")).toBe(true);
+      expect(gate.isDisconnecting("b")).toBe(true);
+      expect(gate.isDisconnecting("c")).toBe(false);
+      // A write already running must not see a Disconnect half done.
+      expect(gate.isRevoked("a")).toBe(false);
+      expect(owner.pendingRevokes()).toEqual([]);
+      expect(gate.shared().ok).toBe(true);
+
+      owner.revoke("a");
+
+      expect(gate.isDisconnecting("a")).toBe(false);
+      expect(gate.isDisconnecting("b")).toBe(false);
+      expect(gate.isRevoked("a")).toBe(true);
+    });
   });
 
   describe("W1: a bridge is not given a key while a rotation is owed", () => {

@@ -9,9 +9,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use remstow_crypto::{
-    ad_for_bridge_wrap, ad_for_note_meta, ad_for_proposal, ad_for_proposal_meta, ad_for_snapshot,
-    ad_for_vault_doc, bridge_wrap::open_sealed, bridge_wrap::BridgeKeyPair, decrypt_envelope,
-    encrypt_envelope, new_note_id, new_proposal_id,
+    ad_for_note_meta, ad_for_proposal, ad_for_proposal_meta, ad_for_snapshot, ad_for_vault_doc,
+    bridge_wrap::open_shared_key, bridge_wrap::BridgeKeyPair, bridge_wrap::BridgeWrapError,
+    decrypt_envelope, encrypt_envelope, new_note_id, new_proposal_id,
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -31,19 +31,36 @@ pub enum VaultError {
     #[error("the shared key could not be opened; connect this bridge again")]
     KeyUnopenable,
     #[error(
+        "this bridge cannot tell that the shared key the server sent came from your browser, \
+         so it is not using it. Disconnect this bridge in remstow, under Settings, Agents, then \
+         try again and approve it when your browser asks."
+    )]
+    UnverifiedKey,
+    #[error(
         "this bridge was approved for account {bound}, but the server now offers account \
          {offered}. Not connecting. To switch accounts, run `remstow-bridge forget` and connect again."
     )]
     OtherAccount { bound: String, offered: String },
     #[error(
         "this server sent an older shared key than this bridge has used. Not sending anything: \
-         a bridge that was disconnected may still hold that key."
+         a bridge that was disconnected may still hold that key. If your server was restored \
+         from a backup, run `remstow-bridge forget` and connect again."
     )]
     OlderKey,
     #[error("no shared note matches {0}")]
     NoSuchNote(String),
     #[error("{0}")]
     Invalid(String),
+}
+
+/// A wrap with no tag or a bad one. The log says what happened and which version
+/// the server named; nothing of the wrap, the secret or the key goes in it.
+fn refused(version: u32) -> VaultError {
+    eprintln!(
+        "remstow-bridge: refused the shared key the server sent for key version {version}: it \
+         was not authenticated with this bridge's approval secret"
+    );
+    VaultError::UnverifiedKey
 }
 
 /// A shared note's metadata, opened.
@@ -111,6 +128,7 @@ impl Vault {
         pair: &BridgeKeyPair,
         bound_account: Option<&str>,
         highest_seen: u32,
+        approval_secret: Option<&str>,
     ) -> Result<Self, VaultError> {
         let session = client.session()?;
         // The first account to approve a bridge is the one it serves. A
@@ -131,22 +149,27 @@ impl Vault {
         if session.shared_key_version < highest_seen {
             return Err(VaultError::OlderKey);
         }
-        let opened = open_sealed(
+        // The server can seal anything to this bridge's public key. Only a holder
+        // of the approval secret can make the tag, and that is the browser the
+        // person approved this bridge from.
+        let secret = approval_secret.ok_or_else(|| refused(session.shared_key_version))?;
+        let key = open_shared_key(
             pair,
             &session.wrapped_shared_key,
-            &ad_for_bridge_wrap(&session.account_id, session.shared_key_version),
+            &session.account_id,
+            session.shared_key_version,
+            secret,
         )
-        .map_err(|_| VaultError::KeyUnopenable)?;
-        let key: [u8; 32] = opened
-            .as_slice()
-            .try_into()
-            .map_err(|_| VaultError::KeyUnopenable)?;
+        .map_err(|e| match e {
+            BridgeWrapError::Unauthenticated => refused(session.shared_key_version),
+            _ => VaultError::KeyUnopenable,
+        })?;
         Ok(Self {
             client,
             account_id: session.account_id,
             bridge_id: session.bridge_id,
             version: session.shared_key_version,
-            key: Zeroizing::new(key),
+            key,
             notes: Vec::new(),
             newest_listed: 0,
             listed_at: None,
@@ -573,12 +596,7 @@ pub(crate) mod tests {
     #[test]
     fn a_session_for_another_account_is_refused() {
         let pair = BridgeKeyPair::generate();
-        let wrap = remstow_crypto::bridge_wrap::seal_to(
-            &pair.public,
-            &[7; 32],
-            &ad_for_bridge_wrap("acct_theirs", 1),
-        )
-        .expect("seals");
+        let wrap = wrap_for(&pair, "acct_theirs", 1);
         let server = crate::api::fake::serve(vec![(
             "GET",
             "/bridge/session".into(),
@@ -592,6 +610,7 @@ pub(crate) mod tests {
                 &pair,
                 bound,
                 0,
+                Some(APPROVED),
             )
         };
         assert!(
@@ -611,12 +630,7 @@ pub(crate) mod tests {
     #[test]
     fn a_new_note_is_judged_on_fresh_rules() {
         let pair = BridgeKeyPair::generate();
-        let wrap = remstow_crypto::bridge_wrap::seal_to(
-            &pair.public,
-            &[7; 32],
-            &ad_for_bridge_wrap("acct_mine", 1),
-        )
-        .expect("seals");
+        let wrap = wrap_for(&pair, "acct_mine", 1);
         let server = crate::api::fake::serve(vec![
             (
                 "GET",
@@ -632,12 +646,168 @@ pub(crate) mod tests {
             &pair,
             None,
             0,
+            Some(APPROVED),
         )
         .expect("opens");
         // Cached a moment ago, before the person took inbox off trusted.
         vault.rules = vec![rule("inbox", "trusted", "folder")];
         vault.rules_at = Some(Instant::now());
         assert_eq!(vault.level_at("inbox/y").unwrap(), "private");
+    }
+
+    /// What the test browser and the test bridge share.
+    pub(crate) const APPROVED: &str = "TESTSECRET000000";
+
+    /// A wrap as the browser makes one.
+    pub(crate) fn wrap_for(pair: &BridgeKeyPair, account: &str, version: u32) -> String {
+        remstow_crypto::bridge_wrap::seal_shared_key(
+            &pair.public,
+            &[7; 32],
+            account,
+            version,
+            APPROVED,
+        )
+        .expect("seals")
+    }
+
+    /// A session handing `pair` the wrap `wrap` at `version`.
+    fn serve_wrap(wrap: &str, version: u32) -> String {
+        crate::api::fake::serve(vec![(
+            "GET",
+            "/bridge/session".into(),
+            json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
+                    "shared_key_version": version, "wrapped_shared_key": wrap })
+            .to_string(),
+        )])
+    }
+
+    fn open_with(
+        pair: &BridgeKeyPair,
+        server: &str,
+        secret: Option<&str>,
+    ) -> Result<Vault, VaultError> {
+        Vault::open(
+            Client::new(server, Some("pair_1.secret".into())).expect("loopback"),
+            pair,
+            None,
+            0,
+            secret,
+        )
+    }
+
+    /// The server can seal anything to the bridge's public key. A bare key is
+    /// what it would send, and the refusal says what to do.
+    #[test]
+    fn a_wrap_the_server_made_is_refused() {
+        let pair = BridgeKeyPair::generate();
+        let forged = remstow_crypto::bridge_wrap::seal_to(
+            &pair.public,
+            &[7; 32],
+            &remstow_crypto::ad_for_bridge_wrap("acct_mine", 1),
+        )
+        .expect("seals");
+        let refused = open_with(&pair, &serve_wrap(&forged, 1), Some(APPROVED))
+            .err()
+            .expect("refused");
+        assert!(matches!(refused, VaultError::UnverifiedKey));
+        assert!(refused.to_string().contains("approve it"), "{refused}");
+    }
+
+    /// A key and a tag of the server's own making.
+    #[test]
+    fn a_wrap_with_a_bad_tag_is_refused() {
+        let pair = BridgeKeyPair::generate();
+        let forged = remstow_crypto::bridge_wrap::seal_to(
+            &pair.public,
+            &[7; 64],
+            &remstow_crypto::ad_for_bridge_wrap("acct_mine", 1),
+        )
+        .expect("seals");
+        assert!(matches!(
+            open_with(&pair, &serve_wrap(&forged, 1), Some(APPROVED)),
+            Err(VaultError::UnverifiedKey)
+        ));
+    }
+
+    /// A browser's wrap for this bridge, under some other approval.
+    #[test]
+    fn a_wrap_under_another_secret_is_refused() {
+        let pair = BridgeKeyPair::generate();
+        let wrap = wrap_for(&pair, "acct_mine", 1);
+        assert!(matches!(
+            open_with(&pair, &serve_wrap(&wrap, 1), Some("ZZZZZZZZZZZZZZZZ")),
+            Err(VaultError::UnverifiedKey)
+        ));
+    }
+
+    /// A bridge approved before there were secrets refuses every wrap, a real
+    /// one included.
+    #[test]
+    fn a_bridge_with_no_secret_refuses_every_wrap() {
+        let pair = BridgeKeyPair::generate();
+        let wrap = wrap_for(&pair, "acct_mine", 1);
+        assert!(matches!(
+            open_with(&pair, &serve_wrap(&wrap, 1), None),
+            Err(VaultError::UnverifiedKey)
+        ));
+    }
+
+    /// The tag is checked with the bridge's own public key and the version and
+    /// account the session names, so a real wrap cannot be replayed at another.
+    #[test]
+    fn a_real_wrap_served_as_another_version_does_not_open() {
+        let pair = BridgeKeyPair::generate();
+        let wrap = wrap_for(&pair, "acct_mine", 1);
+        assert!(matches!(
+            open_with(&pair, &serve_wrap(&wrap, 2), Some(APPROVED)),
+            Err(VaultError::KeyUnopenable)
+        ));
+    }
+
+    /// The vectors the browser's suite checks too. `ts_sealed` is a wrap the web
+    /// client's own code made, so this is the bridge accepting a browser's wrap.
+    #[test]
+    fn the_shared_vectors_open_here() {
+        let raw = include_str!("../../../fixtures/bridge-wrap-auth-vectors.json");
+        let v: Value = serde_json::from_str(raw).expect("parses");
+        let text = |k: &str| v[k].as_str().expect(k).to_string();
+        let bytes32 = |k: &str| -> [u8; 32] {
+            (0..32)
+                .map(|i| u8::from_str_radix(&text(k)[i * 2..i * 2 + 2], 16).expect("hex"))
+                .collect::<Vec<u8>>()
+                .try_into()
+                .expect("32 bytes")
+        };
+        let pair = BridgeKeyPair::from_secret(Zeroizing::new(bytes32("bridge_secret_key_hex")));
+        assert_eq!(pair.public, bytes32("bridge_public_key_hex"));
+        let (account, secret) = (text("account_id"), text("approval_secret"));
+        let version = v["key_version"].as_u64().expect("a number") as u32;
+        for sealed in [text("rust_sealed"), text("ts_sealed")] {
+            let key = open_shared_key(&pair, &sealed, &account, version, &secret).expect("opens");
+            assert_eq!(*key, bytes32("shared_key_hex"));
+            assert!(matches!(
+                open_shared_key(&pair, &sealed, &account, version, "ZZZZZZZZZZZZZZZZ"),
+                Err(BridgeWrapError::Unauthenticated)
+            ));
+        }
+    }
+
+    /// Nothing in the refusal repeats what the server sent.
+    #[test]
+    fn the_refusal_carries_nothing_of_the_wrap() {
+        let pair = BridgeKeyPair::generate();
+        let forged = remstow_crypto::bridge_wrap::seal_to(
+            &pair.public,
+            &[7; 32],
+            &remstow_crypto::ad_for_bridge_wrap("acct_mine", 1),
+        )
+        .expect("seals");
+        let text = open_with(&pair, &serve_wrap(&forged, 1), Some(APPROVED))
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(!text.contains(&forged));
+        assert!(!text.contains(APPROVED));
     }
 
     /// A fake server whose session hands `pair` shared key `version`, with
@@ -647,12 +817,7 @@ pub(crate) mod tests {
         version: u32,
         routes: Vec<(&'static str, String, String)>,
     ) -> String {
-        let wrap = remstow_crypto::bridge_wrap::seal_to(
-            &pair.public,
-            &[7; 32],
-            &ad_for_bridge_wrap("acct_mine", version),
-        )
-        .expect("seals");
+        let wrap = wrap_for(pair, "acct_mine", version);
         let mut all = vec![(
             "GET",
             "/bridge/session".into(),
@@ -677,6 +842,7 @@ pub(crate) mod tests {
                 &pair,
                 None,
                 highest,
+                Some(APPROVED),
             )
         };
         assert!(matches!(open(2), Err(VaultError::OlderKey)));
@@ -709,6 +875,7 @@ pub(crate) mod tests {
             &pair,
             None,
             0,
+            Some(APPROVED),
         )
         .expect("opens");
         let sent = vault.propose_note(
@@ -782,6 +949,7 @@ pub(crate) mod tests {
             &pair,
             None,
             0,
+            Some(APPROVED),
         )
         .expect("opens");
         let mut listed: Vec<String> = vault

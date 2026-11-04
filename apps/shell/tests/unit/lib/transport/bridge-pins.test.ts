@@ -24,16 +24,22 @@ import { createTestSessionStore } from "@/lib/session/store";
 import { TransportLockedError } from "@/lib/transport/errors";
 import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
-import { type FakeServer, installFakeServer } from "./fake-server";
+import { APPROVAL_SECRET, type FakeServer, installFakeServer } from "./fake-server";
 
 const wrappedFor = vi.hoisted(() => [] as Uint8Array[]);
 vi.mock("@/lib/crypto", async (original) => {
   const real = await original<typeof import("@/lib/crypto")>();
   return {
     ...real,
-    sealForBridge: (pk: Uint8Array, key: Uint8Array, ad: Uint8Array) => {
+    sealSharedKeyForBridge: (
+      pk: Uint8Array,
+      key: Uint8Array,
+      account: string,
+      version: number,
+      secret: string,
+    ) => {
       wrappedFor.push(pk);
-      return real.sealForBridge(pk, key, ad);
+      return real.sealSharedKeyForBridge(pk, key, account, version, secret);
     },
   };
 });
@@ -119,7 +125,7 @@ describe("bridge pins", () => {
       label: id,
     });
     const r = await t.bridges.find(k.fingerprint);
-    return t.bridges.approve(r as NonNullable<typeof r>);
+    return t.bridges.approve(r as NonNullable<typeof r>, APPROVAL_SECRET);
   }
   const approve = (fill: number, id: string) => approveOn(transport, fill, id);
 
@@ -567,9 +573,9 @@ describe("bridge pins", () => {
       server.bridges.push({ ...row(first.bridge_id), bridge_id: "pair_second" });
       const doc = await pins();
       await sealDoc({
-        v: 2,
+        v: 3,
         shared_key_version: 1,
-        pins: [...doc, { bridge_id: "pair_second", key: k.b64 }],
+        pins: [...doc, { bridge_id: "pair_second", key: k.b64, auth: APPROVAL_SECRET }],
       });
       wrappedFor.length = 0;
 
@@ -610,8 +616,8 @@ describe("bridge pins", () => {
         }
         return null;
       });
-      await expect(transport.bridges.approve(req)).rejects.toThrow();
-      const second = await transport.bridges.approve(req);
+      await expect(transport.bridges.approve(req, APPROVAL_SECRET)).rejects.toThrow();
+      const second = await transport.bridges.approve(req, APPROVAL_SECRET);
       expect((await pins()).map((p) => p.bridge_id).sort()).toEqual(
         [ghost, second.bridge_id].sort(),
       );
@@ -684,9 +690,9 @@ describe("bridge pins", () => {
         return inner(input, init);
       });
       const req = request as NonNullable<typeof request>;
-      await expect(transport.bridges.approve(req)).rejects.toThrow();
+      await expect(transport.bridges.approve(req, APPROVAL_SECRET)).rejects.toThrow();
 
-      await expect(transport.bridges.approve(req)).rejects.toThrow();
+      await expect(transport.bridges.approve(req, APPROVAL_SECRET)).rejects.toThrow();
 
       const connected = server.bridges.find((b) => b.public_key === k.b64);
       if (!connected) throw new Error("the first approve did not land");
@@ -729,7 +735,7 @@ describe("bridge pins", () => {
       });
 
       await expect(
-        transport.bridges.approve(request as NonNullable<typeof request>),
+        transport.bridges.approve(request as NonNullable<typeof request>, APPROVAL_SECRET),
       ).rejects.toThrow();
 
       expect(await pinnedKeys()).not.toContain(k.b64);
@@ -784,7 +790,7 @@ describe("bridge pins", () => {
       });
 
       await expect(
-        transport.bridges.approve(request as NonNullable<typeof request>),
+        transport.bridges.approve(request as NonNullable<typeof request>, APPROVAL_SECRET),
       ).rejects.toThrow(/older/);
 
       expect(await pinnedKeys()).not.toContain(k.b64);
@@ -819,7 +825,7 @@ describe("bridge pins", () => {
         return res;
       });
       await expect(
-        transport.bridges.approve(request as NonNullable<typeof request>),
+        transport.bridges.approve(request as NonNullable<typeof request>, APPROVAL_SECRET),
       ).rejects.toThrow();
       const landed = server.bridges.find((b) => b.public_key === k.b64);
       if (!landed) throw new Error("the approve did not land");
@@ -872,9 +878,9 @@ describe("bridge pins", () => {
       server.docs.set("bridges", { ...stale, version: current?.version ?? 1 });
       // Replayed at the current key version, as a server could with the old doc.
       await sealDoc({
-        v: 2,
+        v: 3,
         shared_key_version: 2,
-        pins: [{ bridge_id: first.bridge_id, key: k.b64 }],
+        pins: [{ bridge_id: first.bridge_id, key: k.b64, auth: APPROVAL_SECRET }],
       });
 
       await approve(0x64, "breq_other");
@@ -1059,6 +1065,88 @@ describe("bridge pins", () => {
       expect(row(y.bridge_id).revoked_at).not.toBeNull();
       expect(server.sharedKeyVersion()).toBe(1);
       expect(await pinnedKeys()).not.toContain(keyOf(0x33));
+    });
+
+    describe("160: a rotation queued before the click", () => {
+      /** A rotation owed, with X still connected and pinned. */
+      async function owedWithXConnected() {
+        const note = await shared();
+        const x = await approve(0x3a, "breq_x");
+        const y = await approve(0x3b, "breq_y");
+        let failing = true;
+        intercept((method, path, body) =>
+          failing && isBatch(method, path) && (body as { rotation?: unknown }).rotation
+            ? down()
+            : null,
+        );
+        await expect(transport.bridges.revoke(y.bridge_id)).rejects.toThrow(/did not finish/);
+        expect(row(y.bridge_id).revoked_at).not.toBeNull();
+        failing = false;
+        wrappedFor.length = 0;
+        return { note, x };
+      }
+
+      /** Hold the first request `matches` picks out until `release` is called. */
+      function hold(matches: (method: string, path: string) => boolean) {
+        const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
+        const inner = spy.getMockImplementation();
+        if (!inner) throw new Error("fake server not installed");
+        let release = () => {};
+        const gate = new Promise<void>((r) => {
+          release = r;
+        });
+        let reached = false;
+        spy.mockImplementation(async (input, init) => {
+          const path = new URL(String(input)).pathname;
+          if (!reached && matches(init?.method ?? "GET", path)) {
+            reached = true;
+            await gate;
+          }
+          return inner(input, init);
+        });
+        return { release, wasReached: () => reached };
+      }
+
+      it("does not wrap for the bridge, tells the writer something true, and the Disconnect then runs", async () => {
+        const { note, x } = await owedWithXConnected();
+        const held = hold(isList);
+
+        const queued = transport.notes.createNote({ body: "new", path: "work/b" });
+        const answered = queued.catch((err: Error) => err);
+        await vi.waitFor(() => expect(held.wasReached()).toBe(true));
+        const clicked = transport.bridges.revoke(x.bridge_id);
+        held.release();
+
+        expect(String(await answered)).toMatch(/has to finish first/);
+        await clicked;
+
+        expect(wrappedForKey(0x3a)).toBe(false);
+        expect(row(x.bridge_id).revoked_at).not.toBeNull();
+        expect(server.sharedKeyVersion()).toBe(2);
+        expect(server.notes.get(note.note_id)?.seal_key).toBe(2);
+        const made = await transport.notes.createNote({ body: "new", path: "work/b" });
+        expect(server.notes.get(made.note_id)?.seal_key).toBe(2);
+      });
+
+      it("the same when the click comes while the rotation reads the documents, just before it wraps", async () => {
+        const { x } = await owedWithXConnected();
+        let reads = 0;
+        const held = hold((method, path) => {
+          if (method !== "GET" || !path.endsWith("/vault-docs")) return false;
+          return ++reads === 2;
+        });
+
+        const answered = transport.notes
+          .createNote({ body: "new", path: "work/b" })
+          .catch((err: Error) => err);
+        await vi.waitFor(() => expect(held.wasReached()).toBe(true));
+        const clicked = transport.bridges.revoke(x.bridge_id);
+        held.release();
+
+        expect(String(await answered)).toMatch(/has to finish first/);
+        await clicked;
+        expect(wrappedForKey(0x3a)).toBe(false);
+      });
     });
 
     it("a real failed DELETE, retried: it lands, the rotation leaves the bridge out, and shared writes go on", async () => {
@@ -1281,11 +1369,14 @@ describe("bridge pins", () => {
       });
       // Asked for directly: an earlier request for this key can still be there.
       const r = await transport.bridges.find(k.fingerprint);
-      return transport.bridges.approve({
-        ...(r as NonNullable<typeof r>),
-        request_id: id,
-        public_key: `${k.b64}=`,
-      });
+      return transport.bridges.approve(
+        {
+          ...(r as NonNullable<typeof r>),
+          request_id: id,
+          public_key: `${k.b64}=`,
+        },
+        APPROVAL_SECRET,
+      );
     }
 
     /** A row for an id the server has no business listing. */
@@ -1477,12 +1568,12 @@ describe("bridge pins", () => {
       const anchor = await approve(0x78, "breq_anchor");
       const x = await approve(0x79, "breq_x");
       await sealDoc({
-        v: 2,
+        v: 3,
         shared_key_version: 1,
         pins: [
-          { bridge_id: anchor.bridge_id, key: keyOf(0x78) },
-          { bridge_id: "pair_respelt", key: `${keyOf(0x79)}=` },
-          { bridge_id: x.bridge_id, key: keyOf(0x79) },
+          { bridge_id: anchor.bridge_id, key: keyOf(0x78), auth: APPROVAL_SECRET },
+          { bridge_id: "pair_respelt", key: `${keyOf(0x79)}=`, auth: APPROVAL_SECRET },
+          { bridge_id: x.bridge_id, key: keyOf(0x79), auth: APPROVAL_SECRET },
         ],
       });
       listRow("pair_respelt", 0x79);

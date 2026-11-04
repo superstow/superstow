@@ -3,6 +3,10 @@
 // mid-session during development. Granular HMR preserves module state (the key).
 // Dev-only concern; the pragma is stripped from production builds either way.
 import { mount, StartClient } from "@solidjs/start/client";
+import { watchApprovalLinks } from "@/lib/bridge-approval";
+
+// First, so nothing built from the location can carry a bridge's secret anywhere.
+watchApprovalLinks();
 
 const root = document.getElementById("app");
 if (!root) throw new Error("Root element #app not found");

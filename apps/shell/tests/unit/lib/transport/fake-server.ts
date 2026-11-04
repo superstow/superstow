@@ -39,6 +39,9 @@ type FakeDoc = { payload: string; version: number };
 
 const STAMP = "2026-10-10T00:00:00Z";
 
+/** The approval secret tests approve a bridge with: what a real bridge's link carries. */
+export const APPROVAL_SECRET = "TESTSECRET000000";
+
 export function installFakeServer(initialKdf: KdfParams) {
   const calls: Recorded[] = [];
   const notes = new Map<string, FakeNote>();

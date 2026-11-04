@@ -209,6 +209,7 @@ impl Client {
 pub mod fake {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
 
     /// Serve `routes` (method, path under `/api/v1`, JSON body) until the
     /// test ends; anything else is a 404. Returns the server's address.
@@ -223,6 +224,31 @@ pub mod fake {
 
     /// As `serve`, with each route's status line given.
     pub fn serve_status(routes: Vec<(&'static str, String, &'static str, String)>) -> String {
+        serve_recorded(routes).0
+    }
+
+    /// As `serve_status`, keeping every request whole: its request line, headers
+    /// and body, for a test that searches what the server saw.
+    pub fn serve_recorded(
+        routes: Vec<(&'static str, String, &'static str, String)>,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        serve_with(move |method, path, _whole| {
+            routes
+                .iter()
+                .find(|(m, p, _, _)| *m == method && path == format!("/api/v1{p}"))
+                .map_or(("404 Not Found", "{}".to_string()), |(_, _, s, b)| {
+                    (*s, b.clone())
+                })
+        })
+    }
+
+    /// Answer each request as `answer` says, given its method, path and the whole
+    /// request, for a test whose answer depends on who is asking or on when.
+    pub fn serve_with(
+        answer: impl Fn(&str, &str, &str) -> (&'static str, String) + Send + 'static,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let saw = Arc::clone(&seen);
         let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
         let port = listener.local_addr().expect("has an address").port();
         std::thread::spawn(move || {
@@ -237,23 +263,22 @@ pub mod fake {
                 let method = parts.next().unwrap_or("").to_string();
                 let path = parts.next().unwrap_or("").to_string();
                 let mut length = 0;
+                let mut whole = line.clone();
                 loop {
                     let mut header = String::new();
                     if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
                         break;
                     }
+                    whole.push_str(&header);
                     if let Some(v) = header.to_ascii_lowercase().strip_prefix("content-length:") {
                         length = v.trim().parse().unwrap_or(0);
                     }
                 }
                 let mut body = vec![0; length];
                 let _ = reader.read_exact(&mut body);
-                let (status, text) = routes
-                    .iter()
-                    .find(|(m, p, _, _)| *m == method && path == format!("/api/v1{p}"))
-                    .map_or(("404 Not Found", "{}".to_string()), |(_, _, s, b)| {
-                        (*s, b.clone())
-                    });
+                whole.push_str(&String::from_utf8_lossy(&body));
+                saw.lock().expect("not poisoned").push(whole.clone());
+                let (status, text) = answer(&method, &path, &whole);
                 let _ = write!(
                     stream,
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
@@ -262,7 +287,7 @@ pub mod fake {
                 );
             }
         });
-        format!("http://127.0.0.1:{port}")
+        (format!("http://127.0.0.1:{port}"), seen)
     }
 }
 

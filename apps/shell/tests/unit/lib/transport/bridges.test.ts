@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { createApiClient } from "@/lib/api/client";
 import type { KdfParams, Proposal } from "@/lib/api/types";
+import { normaliseCode } from "@/lib/bridge-approval";
 import { clientIdStore } from "@/lib/client-id";
 import {
   adForProposal,
@@ -18,10 +19,10 @@ import {
   unwrapContentKey,
 } from "@/lib/crypto";
 import { createTestSessionStore } from "@/lib/session/store";
-import { createHttpTransport, normaliseCode } from "@/lib/transport/http";
+import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
 import { asAnotherDevice } from "../../../support/web-locks";
-import { type FakeServer, installFakeServer } from "./fake-server";
+import { APPROVAL_SECRET, type FakeServer, installFakeServer } from "./fake-server";
 
 const KDF: KdfParams = {
   algorithm: "argon2id",
@@ -118,22 +119,28 @@ describe("bridges in the web transport", () => {
     const found = await transport.bridges.find(typed);
     expect(found?.request_id).toBe("breq_a");
 
-    const bridge = await transport.bridges.approve(found as NonNullable<typeof found>);
+    const bridge = await transport.bridges.approve(
+      found as NonNullable<typeof found>,
+      APPROVAL_SECRET,
+    );
     expect(bridge.fingerprint).toBe(real.fingerprint);
     const stored = server.bridges[0];
     expect(stored?.wrapped.split(".")).toHaveLength(2);
 
     await expect(
-      transport.bridges.approve({
-        request_id: "breq_b",
-        public_key: other.b64,
-        fingerprint: real.fingerprint,
-        label: "x",
-        created_at: "",
-        expires_at: "",
-        source_ip: null,
-        from_this_address: false,
-      }),
+      transport.bridges.approve(
+        {
+          request_id: "breq_b",
+          public_key: other.b64,
+          fingerprint: real.fingerprint,
+          label: "x",
+          created_at: "",
+          expires_at: "",
+          source_ip: null,
+          from_this_address: false,
+        },
+        APPROVAL_SECRET,
+      ),
     ).rejects.toThrow(/does not match/);
   });
 
@@ -152,7 +159,7 @@ describe("bridges in the web transport", () => {
         label: id,
       });
       const r = await transport.bridges.find(k.fingerprint);
-      await transport.bridges.approve(r as NonNullable<typeof r>);
+      await transport.bridges.approve(r as NonNullable<typeof r>, APPROVAL_SECRET);
     }
     const [first, second] = server.bridges;
     const secondWrapBefore = second?.wrapped;
@@ -175,7 +182,7 @@ describe("bridges in the web transport", () => {
       label: id,
     });
     const r = await transport.bridges.find(k.fingerprint);
-    return transport.bridges.approve(r as NonNullable<typeof r>);
+    return transport.bridges.approve(r as NonNullable<typeof r>, APPROVAL_SECRET);
   }
 
   it("never saves a note's text under a shared key older than this session used", async () => {

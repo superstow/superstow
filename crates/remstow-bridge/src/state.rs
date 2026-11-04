@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use remstow_crypto::bridge_wrap::BridgeKeyPair;
+use remstow_crypto::bridge_wrap::{new_approval_secret, BridgeKeyPair};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -58,6 +58,15 @@ pub struct State {
     /// 0, and records the first key it opens.
     #[serde(default)]
     pub highest_key_version: u32,
+    /// What a wrap from the browser that approved this bridge is authenticated
+    /// with. Given only to the browser, in the address's fragment. Made with the key
+    /// pair and lasting as long, like the code it travels with: a request made again
+    /// finds a page left open on the old link, and two runs read one file. A file
+    /// written before this field existed has none: a waiting request is made again,
+    /// and if it is approved already, every wrap is refused until the person approves
+    /// the bridge again.
+    #[serde(default)]
+    pub approval_secret: Option<String>,
 }
 
 impl State {
@@ -71,6 +80,7 @@ impl State {
             account_id: None,
             notice_owed: false,
             highest_key_version: 0,
+            approval_secret: Some(new_approval_secret()),
         }
     }
 
@@ -232,6 +242,7 @@ mod tests {
         let old = load(dir.path()).unwrap().unwrap();
         assert_eq!(old.account_id, None);
         assert_eq!(old.highest_key_version, 0);
+        assert_eq!(old.approval_secret, None);
         assert!(old.key_pair().is_ok());
     }
 

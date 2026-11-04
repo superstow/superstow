@@ -15,7 +15,7 @@ import { fingerprintOf } from "@/lib/crypto";
 import { createTestSessionStore } from "@/lib/session/store";
 import { createHttpTransport } from "@/lib/transport/http";
 import type { Transport } from "@/lib/transport/types";
-import { type FakeServer, installFakeServer } from "./fake-server";
+import { APPROVAL_SECRET, type FakeServer, installFakeServer } from "./fake-server";
 
 const KDF: KdfParams = {
   algorithm: "argon2id",
@@ -575,7 +575,7 @@ describe("notes a bridge filed", () => {
         label: id,
       });
       const r = await transport.bridges.find(fingerprintOf(pk));
-      await transport.bridges.approve(r as NonNullable<typeof r>);
+      await transport.bridges.approve(r as NonNullable<typeof r>, APPROVAL_SECRET);
     }
 
     await expect(transport.bridges.revoke(server.bridges[1]?.bridge_id ?? "")).rejects.toThrow(

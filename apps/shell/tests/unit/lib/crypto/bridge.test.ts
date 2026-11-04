@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  adForBridgeWrap,
   adForProposalMeta,
   decodePublicKey,
   fingerprintOf,
-  sealForBridge,
+  sealSharedKeyForBridge,
   sharedKeyFor,
 } from "@/lib/crypto";
 
@@ -27,27 +26,19 @@ describe("bridge crypto", () => {
     expect(() => sharedKeyFor(content, 0)).toThrow();
   });
 
-  it("lays out the bridge-wrap and proposal-meta ADs as Rust does", () => {
-    expect(Array.from(adForBridgeWrap("ACRN-0001", 2))).toEqual([
-      ...Array.from(new TextEncoder().encode("ACRN-0001")),
-      0,
-      0,
-      0,
-      2,
-      0x0c,
-    ]);
+  it("lays out the proposal-meta AD as Rust does", () => {
     expect(Array.from(adForProposalMeta("prop-001")).at(-1)).toBe(0x0d);
   });
 
-  it("seals to a public key, and refuses a low-order one", () => {
+  it("seals to a public key, and refuses a low-order one or a malformed secret", () => {
     const pk = decodePublicKey("ERERERERERERERERERERERERERERERERERERERERERE");
     expect(pk?.length).toBe(32);
     if (!pk) return;
-    const sealed = sealForBridge(pk, new Uint8Array([1, 2, 3]), adForBridgeWrap("A", 1));
-    expect(sealed.split(".")).toHaveLength(2);
-    expect(() =>
-      sealForBridge(new Uint8Array(32), new Uint8Array([1]), new Uint8Array()),
-    ).toThrow();
+    const key = new Uint8Array(32).fill(7);
+    const secret = "0123456789ABCDEF";
+    expect(sealSharedKeyForBridge(pk, key, "A", 1, secret).split(".")).toHaveLength(2);
+    expect(() => sealSharedKeyForBridge(new Uint8Array(32), key, "A", 1, secret)).toThrow();
+    expect(() => sealSharedKeyForBridge(pk, key, "A", 1, "too short")).toThrow();
     expect(decodePublicKey("too-short")).toBeNull();
   });
 });

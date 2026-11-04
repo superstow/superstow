@@ -182,8 +182,12 @@ export function createApiClient(config: ApiClientConfig) {
         request<ReadonlyArray<NoteSnapshot>>("POST", "/notes/heads", { note_ids: noteIds }),
       create: (body: NoteCreateRequest) =>
         request<NoteRecord>("POST", "/notes", body, LOCKED_WRITE_TIMEOUT_MS),
+      /** A save: no deadline, see `READ_TIMEOUT_MS`. */
       patch: (noteId: string, body: NotePatchRequest) =>
         request<NoteSnapshot>("PATCH", `/notes/${noteId}`, body),
+      /** The same request made while holding the sharing lock, so it has to let go. */
+      patchLocked: (noteId: string, body: NotePatchRequest) =>
+        request<NoteSnapshot>("PATCH", `/notes/${noteId}`, body, LOCKED_WRITE_TIMEOUT_MS),
       opsSince: (noteId: string, since: string) =>
         request<ReadonlyArray<Op>>(
           "GET",

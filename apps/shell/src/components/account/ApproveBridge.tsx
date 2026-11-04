@@ -5,6 +5,7 @@ import { Card } from "@/components/primitives/Card";
 import { Input } from "@/components/primitives/Input";
 import { PageHeader } from "@/components/primitives/PageHeader";
 import type { Bridge, BridgeRequest } from "@/lib/api/types";
+import { approvalSecretFor, forgetApprovalSecret, parseApprovalCode } from "@/lib/bridge-approval";
 import { relativeTime } from "@/lib/format/datetime";
 import { transport } from "@/lib/transport";
 
@@ -30,6 +31,12 @@ type Stage =
  * A code in the address is only a pre-fill. Anyone can send a link, so the
  * page looks nothing up until the person types the code's last five
  * characters from their own bridge.
+ *
+ * The bridge also gives this page an approval secret, which is what lets it tell
+ * that a key came from this browser and not the server: from the link's fragment
+ * (taken out of the address before this page starts), or from the whole code the
+ * person types. Only the fingerprint is ever looked up. Without the secret nothing
+ * is approved.
  */
 export function ApproveBridge() {
   const [params] = useSearchParams();
@@ -39,18 +46,35 @@ export function ApproveBridge() {
   const [stage, setStage] = createSignal<Stage>({ kind: "enter" });
   // Still the code the link supplied, so the person has not typed it.
   const fromLink = () => initial !== "" && plain(code()) === plain(initial);
+  // For the request on screen. Never in a stage: a stage's text can reach the page.
+  let approvalSecret: string | null = null;
 
   async function look() {
     if (fromLink() && plain(confirmation()) !== plain(code()).slice(-5)) {
       setStage({
         kind: "failed",
-        message: "Type the last five characters of the code your bridge printed to confirm it.",
+        message:
+          "Type the last five characters of the short code your bridge printed to confirm it.",
+      });
+      return;
+    }
+    const parsed = parseApprovalCode(code());
+    if (parsed === null) {
+      setStage({ kind: "missing" });
+      return;
+    }
+    approvalSecret = parsed.secret ?? approvalSecretFor(parsed.fingerprint);
+    if (approvalSecret === null) {
+      setStage({
+        kind: "failed",
+        message:
+          "That is only the first part of the code. Type the whole code your bridge printed, or open the address it printed.",
       });
       return;
     }
     setStage({ kind: "looking" });
     try {
-      const request = await transport.bridges.find(code());
+      const request = await transport.bridges.find(parsed.fingerprint);
       setStage(request ? { kind: "found", request } : { kind: "missing" });
     } catch (err) {
       setStage({ kind: "failed", message: err instanceof Error ? err.message : String(err) });
@@ -60,7 +84,8 @@ export function ApproveBridge() {
   async function approve(request: BridgeRequest) {
     setStage({ kind: "approving", request });
     try {
-      const bridge = await transport.bridges.approve(request);
+      const bridge = await transport.bridges.approve(request, approvalSecret ?? "");
+      forgetApprovalSecret();
       setStage({ kind: "approved", bridge });
     } catch (err) {
       setStage({ kind: "failed", message: err instanceof Error ? err.message : String(err) });
@@ -70,6 +95,7 @@ export function ApproveBridge() {
   async function deny(request: BridgeRequest) {
     try {
       await transport.bridges.deny(request.request_id);
+      forgetApprovalSecret();
       setStage({ kind: "denied" });
     } catch (err) {
       setStage({ kind: "failed", message: err instanceof Error ? err.message : String(err) });
@@ -103,12 +129,12 @@ export function ApproveBridge() {
         >
           <div class="flex flex-col gap-2 flex-1">
             <label for="bridge-code" class="font-sans text-caption text-fg-tertiary">
-              The code the bridge shows
+              The whole code the bridge shows
             </label>
             <Input
               value={code()}
               onInput={(e) => setCode(e.currentTarget.value)}
-              placeholder="XXXXX-XXXXX"
+              placeholder="XXXXX-XXXXX-XXXX-XXXX-XXXX-XXXX"
               autocomplete="off"
               spellcheck={false}
               mono
@@ -141,8 +167,8 @@ export function ApproveBridge() {
         </form>
         <Show when={fromLink()}>
           <p class="font-sans text-caption text-fg-tertiary mt-3 mb-0 max-w-prose">
-            This code came from a link. Type the last five characters of the code your own bridge
-            printed. If you did not start a bridge, close this page.
+            This code came from a link. Type the last five characters of the short code your own
+            bridge printed. If you did not start a bridge, close this page.
           </p>
         </Show>
 

@@ -100,13 +100,22 @@ pub fn bridge_fingerprint_js(public_key: &[u8]) -> Result<String, JsError> {
     )?))
 }
 
-/// Seal bytes to a bridge's X25519 public key.
-#[wasm_bindgen(js_name = sealToBridge)]
-pub fn seal_to_bridge_js(
+/// Seal a shared key to a bridge's X25519 public key, authenticated with the
+/// approval secret it gave this browser. The only way a browser wraps a key.
+#[wasm_bindgen(js_name = sealSharedKeyToBridge)]
+pub fn seal_shared_key_to_bridge_js(
     public_key: &[u8],
-    plaintext: &[u8],
-    ad: &[u8],
+    shared_key: &[u8],
+    account_id: &str,
+    version: u32,
+    approval_secret: &str,
 ) -> Result<String, JsError> {
-    remstow_crypto::bridge_wrap::seal_to(&key32(public_key)?, plaintext, ad)
-        .map_err(|e| JsError::new(&e.to_string()))
+    remstow_crypto::bridge_wrap::seal_shared_key(
+        &key32(public_key)?,
+        &key32(shared_key)?,
+        account_id,
+        version,
+        approval_secret,
+    )
+    .map_err(|e| JsError::new(&e.to_string()))
 }

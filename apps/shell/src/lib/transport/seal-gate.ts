@@ -21,7 +21,7 @@
  * | W1 | a wrap for a bridge being approved | a rotation is owed | `rotate_first` |
  * | W2 | any wrap | the pin's bridge was revoked here | left out of the wrap, whatever the server lists |
  * | W4 | an approve | the key is pinned to another bridge still connected | refused (`pin` in `sealed-vault.ts`) |
- * | W5 | a Disconnect | from when its write holds the lock, whatever the server answers | no wrap for its key; nothing new under a shared key until a DELETE is seen to land (see `pendingRevokes`) |
+ * | W5 | a Disconnect | from the click, whatever the server answers | no wrap for its key; once its write holds the lock, nothing new under a shared key until a DELETE is seen to land (see `pendingRevokes`) |
  * | W6 | a revoke | always | belongs to the account it started for |
  * | O1 | a read of the documents | below the floor, or the bridges document behind it | `older_key` |
  * | O2 | a lock | always | keep floor, owed and revoked per account; drop the rest |
@@ -100,6 +100,9 @@ type AccountState = {
    *  not show it. On one list, because a bridge disconnected and approved again has
    *  a new pin of its key that was never beside the old one. */
   readonly sameKey: Map<string, Set<string>>;
+  /** Disconnects the person clicked whose write does not hold the lock yet. A
+   *  rotation ahead of one gets no wrap for it (see `isDisconnecting`). */
+  readonly clicked: Set<string>;
 };
 
 /** A Disconnect takes every pin seen beside it with its key. Its row needs a
@@ -143,6 +146,7 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
         revoked: new Map(),
         unconfirmed: new Set(),
         sameKey: new Map(),
+        clicked: new Set(),
       };
       accounts.set(id, state);
     }
@@ -305,9 +309,14 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
           state.owed = true;
         },
         owes: () => owesIn(state),
-        /** W5: the person disconnected it. From this moment it gets no wrap, and
-         *  nothing is sealed under a shared key until the DELETE is seen to land. */
+        /** W5: the click. Nothing else changes until its write holds the lock. */
+        disconnectClicked(bridgeId: string): void {
+          state.clicked.add(bridgeId);
+        },
+        /** W5: its write holds the lock. From this moment nothing is sealed under a
+         *  shared key until the DELETE is seen to land. */
         revoke(bridgeId: string): void {
+          state.clicked.delete(bridgeId);
           state.revoked.set(bridgeId, { pending: true });
           takeSameKey(state, bridgeId);
         },
@@ -372,6 +381,18 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
     },
 
     isRevoked: (bridgeId: string) => account().revoked.has(bridgeId),
+    /** A Disconnect of this pin, or of one seen beside it with its key, was clicked
+     *  and is waiting for the lock. */
+    isDisconnecting(bridgeId: string): boolean {
+      const { clicked, sameKey } = account();
+      const seen = new Set<string>();
+      const walk = (id: string): boolean => {
+        if (clicked.has(id)) return true;
+        seen.add(id);
+        return [...(sameKey.get(id) ?? [])].some((other) => !seen.has(other) && walk(other));
+      };
+      return walk(bridgeId);
+    },
     wasApproveRefused: (bridgeId: string) =>
       account().revoked.get(bridgeId)?.refusedApprove === true,
     isRevokePending: (bridgeId: string) => account().revoked.get(bridgeId)?.pending === true,

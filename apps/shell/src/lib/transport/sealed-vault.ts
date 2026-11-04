@@ -37,7 +37,6 @@ import type {
   VaultDocWrite,
 } from "@/lib/api/types";
 import {
-  adForBridgeWrap,
   adForNoteMeta,
   adForSnapshot,
   adForVaultDoc,
@@ -45,7 +44,7 @@ import {
   decryptEnvelope,
   EnvelopeError,
   encryptEnvelope,
-  sealForBridge,
+  sealSharedKeyForBridge,
   sharedKeyFor,
 } from "@/lib/crypto";
 import { accessChanges, PlanError, pruneExpiredFolders, rulesForBridges } from "@/lib/folders/plan";
@@ -228,7 +227,7 @@ export interface Writer {
   /** The current shared key, sealed to a bridge being approved, from the
    *  documents as last read: a rotation another device landed since gets this
    *  a 409, and the approve reads and pins again. */
-  wrap(publicKey: Uint8Array): { wrapped: string; version: number };
+  wrap(pin: BridgePin): { wrapped: string; version: number };
   /** Take every pin revoked here off the stored list, before the DELETE. The
    *  revoke itself was recorded before the documents were read (`granted`). */
   beginRevoke(): Promise<void>;
@@ -941,6 +940,10 @@ export function createSealedVault({
         (p) => m.rotation?.listed.includes(p.bridge_id) && !gate.isRevoked(p.bridge_id),
       ),
     };
+    // W5: a Disconnect clicked since this write got the lock. Asked here, with the
+    // documents read and nothing between this and the wraps. It cannot be waited for
+    // inside the lock it is queued on, so this write stops and lets it run.
+    if (wraps?.pins.some((p) => gate.isDisconnecting(p.bridge_id))) throw rotationFirst();
     const nextBridges = wraps ? { sharedKeyVersion: nextVersion, pins: wraps.pins } : m.bridges;
     if (nextBridges) {
       docs.push({
@@ -1042,26 +1045,29 @@ export function createSealedVault({
     if (stranger) {
       throw new PlanError(
         "invalid",
-        `The server listed a bridge you did not approve (${stranger}). The shared key was not given to it.`,
+        `The server listed a bridge you did not approve (${stranger}). The shared key was not given to it. If it is yours, disconnect it and approve it again.`,
       );
     }
   }
 
-  /** The next shared key, sealed to the key on each pin that remains. */
+  /** Shared key `version`, sealed to the key on a pin and tagged with its secret.
+   *  The one place this page makes a wrap. */
+  function wrapFor(pin: BridgePin, accountId: string, version: number): string {
+    const pk = decodePublicKey(pin.key);
+    if (!pk) throw new PlanError("invalid", `bridge ${pin.bridge_id} has a malformed key`);
+    return sealSharedKeyForBridge(pk, keyFor(version), accountId, version, pin.auth);
+  }
+
+  /** The next shared key, for each pin that remains. */
   function sealRotation(pins: ReadonlyArray<BridgePin>, version: number) {
     const accountId = getAccountId();
     if (!accountId) throw new PlanError("invalid", "the vault is locked");
-    const next = keyFor(version);
     return {
       shared_key_version: version,
-      wraps: pins.map((p) => {
-        const pk = decodePublicKey(p.key);
-        if (!pk) throw new PlanError("invalid", `bridge ${p.bridge_id} has a malformed key`);
-        return {
-          pairing_id: p.bridge_id,
-          wrapped_shared_key: sealForBridge(pk, next, adForBridgeWrap(accountId, version)),
-        };
-      }),
+      wraps: pins.map((p) => ({
+        pairing_id: p.bridge_id,
+        wrapped_shared_key: wrapFor(p, accountId, version),
+      })),
     };
   }
 
@@ -1258,13 +1264,13 @@ export function createSealedVault({
         // Not on the list from here on, whatever happens to this write.
         await mutateHeld(() => ({ bridges: pinsDoc(pinnedNow()) }), held).catch(() => undefined);
       },
-      wrap(publicKey) {
+      wrap(pin) {
         still();
         const under = gate.wrap();
         if (!under.ok) throw refusalError(under.refusal, "");
         if (!account) throw new PlanError("invalid", "the vault is locked");
         return {
-          wrapped: sealForBridge(publicKey, keyFor(under.key), adForBridgeWrap(account, under.key)),
+          wrapped: wrapFor(pin, account, under.key),
           version: under.key,
         };
       },
@@ -1342,7 +1348,7 @@ export function createSealedVault({
         await commit({ rotation: { listed: connected } }, held);
         return;
       } catch (err) {
-        if (!isStale(err) || n >= MAX_ATTEMPTS) throw err;
+        if (!isStale(err) || rotationOwed(err) || n >= MAX_ATTEMPTS) throw err;
       }
     }
   }
