@@ -1,0 +1,6 @@
+# Test vectors with fixed, made-up keys and secrets, shared by the Rust and
+# TypeScript suites. No real credential lives in these files.
+version: 2
+secret:
+  ignored_paths:
+    - fixtures/bridge-wrap-auth-vectors.json
