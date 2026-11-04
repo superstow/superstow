@@ -64,3 +64,31 @@ export function decodePublicKey(b64url: string): Uint8Array | null {
     return null;
   }
 }
+
+/**
+ * The id of the note accepting a new-note proposal makes: one per proposal, so
+ * a retry from any tab, after a lock or a reload, finds that note rather than
+ * making a second. Derived from the content key, which bridges and the server do
+ * not hold, so neither can file a note under it before the first try makes one.
+ * After that the id can be seen, and the accept refuses a row a bridge filed.
+ */
+export async function noteIdForProposal(
+  contentKey: Uint8Array,
+  proposalId: string,
+): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", contentKey as BufferSource, "HKDF", false, [
+    "deriveBits",
+  ]);
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: new Uint8Array(32),
+      info: textEncoder.encode(`remstow accepted note v1\0${proposalId}`),
+    },
+    key,
+    128,
+  );
+  const hex = Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, "0")).join("");
+  return `note_${hex}`;
+}

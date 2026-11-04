@@ -11,7 +11,7 @@
  * | --- | --- | --- | --- |
  * | G1 | every seal | the level is private, or the note was last seen under key 0 | key 0 |
  * | G2 | every shared seal, wrap, shared rules | a rotation is owed | `rotate_first` |
- * | G3 | a shared seal of a note | the page could not open the note | `quarantined` |
+ * | G3 | a shared seal of a note | the page could not open the note | `quarantined`; a raise of one on key 0 only by the rule that decides it |
  * | G4 | every shared seal | always | `version()`, or one above it for a rotation |
  * | G5 | a body save | the body was read under a key below `version()` | `stale_key` |
  * | G6 | a body save or accept | last seen = the lower of listing and body read; null metadata is 0 | see G1 |
@@ -20,9 +20,9 @@
  * | G10 | a metadata seal on a shared row | the row is under a key below `version()` | `stale_key` |
  * | W1 | a wrap for a bridge being approved | a rotation is owed | `rotate_first` |
  * | O1 | a read of the documents | below the floor, or the bridges document behind it | `older_key` |
- * | O2 | a lock | always | keep floor, owed and revoked per account; drop the rest |
+ * | O2 | a lock | always | keep floor, owed, revoked and lost pins per account; drop the rest |
  * | O3 | a rotation landed | always | floor = v, owed cleared |
- * | Q | a note whose head or metadata this page could not open | it stays at its level and key | G3 applies |
+ * | Q | a note whose head or metadata this page could not open | it stays at its level and key, until the rule the person sets that decides it, or a lock | G3 applies |
  */
 
 import type { Access } from "@/lib/api/types";
@@ -73,7 +73,14 @@ const ok = (key: number): Decision => ({ ok: true, key });
 const no = (refusal: Refusal): Decision => ({ ok: false, refusal });
 
 /** What a lock does not undo, for one account. */
-type AccountState = { floor: number; owed: boolean; readonly revoked: Set<string> };
+type AccountState = {
+  floor: number;
+  owed: boolean;
+  readonly revoked: Set<string>;
+  /** Keys this page unpinned for a revoke that did not land, and could not put
+   *  back. Only ever says why a rotation refuses one: it never allows anything. */
+  readonly lostPins: Set<string>;
+};
 
 export function createSealGate({ getAccountId }: SealGateDeps) {
   // Across a lock, by account: another account can unlock in the same page.
@@ -86,6 +93,9 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
   // costs a holder of a shared key one listing to serve, and its decoding again
   // must not end a quarantine it did not start.
   const undecodable = new Set<string>();
+  // Metadata that did not open at all, on a note a bridge filed. Its row is the
+  // server's word, so no listed key stands for it: only `body` has to know.
+  const unopened = new Set<string>();
   const held = (noteId: string) => quarantined.has(noteId) || undecodable.has(noteId);
   // This tab's own writes, in order, so a listing that started before one
   // does not undo it. Dropped on lock.
@@ -96,7 +106,7 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
     const id = getAccountId() ?? "";
     let state = accounts.get(id);
     if (!state) {
-      state = { floor: 0, owed: false, revoked: new Set() };
+      state = { floor: 0, owed: false, revoked: new Set(), lostPins: new Set() };
       accounts.set(id, state);
     }
     return state;
@@ -123,6 +133,7 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
   }
 
   function body(noteId: string, kind: "save" | "accept"): Decision {
+    if (unopened.has(noteId)) return no({ code: "quarantined" });
     const listed = listedKey.get(noteId);
     const read = bodyKey.get(noteId);
     const seen = Math.min(listed ?? read ?? 0, read ?? listed ?? 0);
@@ -256,6 +267,10 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
         unrevoke(publicKey: string): void {
           state.revoked.delete(publicKey);
         },
+        pinLost(publicKey: string, lost = true): void {
+          if (lost) state.lostPins.add(publicKey);
+          else state.lostPins.delete(publicKey);
+        },
       };
     },
 
@@ -274,9 +289,15 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
     wontDecode(noteId: string): void {
       undecodable.add(noteId);
     },
-    /** It decodes now: ends only what `wontDecode` started. */
+    /** The row's metadata did not open. */
+    wontOpen(noteId: string): void {
+      undecodable.add(noteId);
+      unopened.add(noteId);
+    },
+    /** It decodes now: ends only what `wontDecode` or `wontOpen` started. */
     decodes(noteId: string): void {
       undecodable.delete(noteId);
+      unopened.delete(noteId);
     },
 
     /** Returns whether the key was already revoked. */
@@ -290,6 +311,7 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
       account().revoked.delete(publicKey);
     },
     isRevoked: (publicKey: string) => account().revoked.has(publicKey),
+    isPinLost: (publicKey: string) => account().lostPins.has(publicKey),
 
     /** O2: forget what was opened. A lock undoes no rotation and no revoke. */
     clear(): void {
@@ -297,6 +319,7 @@ export function createSealGate({ getAccountId }: SealGateDeps) {
       bodyKey.clear();
       quarantined.clear();
       undecodable.clear();
+      unopened.clear();
       written.clear();
     },
   };

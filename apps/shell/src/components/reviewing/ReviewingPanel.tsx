@@ -292,9 +292,14 @@ export function ReviewingPanel(props: Props) {
   }
   const onKeepLanded = (noteId: string) =>
     void settleLanded(noteId, () => transport.notes.keep(noteId), "Kept where it is.");
-  // To the trash, so it can still be restored from there.
-  const onRemoveLanded = (noteId: string) =>
-    void settleLanded(noteId, () => transport.notes.delete(noteId), "Moved to the trash.");
+  // To the trash, so it can still be restored from there. One this page cannot
+  // read may not show there: a note that did not open at all leaves every list.
+  const onRemoveLanded = (note: NoteMetadata) =>
+    void settleLanded(
+      note.note_id,
+      () => transport.notes.delete(note.note_id),
+      note.unreadable && note.path === null ? "Removed." : "Moved to the trash.",
+    );
 
   async function undoAction(proposalId: string): Promise<void> {
     setBusy(proposalId, true);
@@ -649,7 +654,7 @@ export function ReviewingPanel(props: Props) {
                   pairingLabel={item.pairingLabel}
                   busy={busy[item.note.note_id]}
                   onKeep={onKeepLanded}
-                  onRemove={onRemoveLanded}
+                  onRemove={() => onRemoveLanded(item.note)}
                 />
               </li>
             )}

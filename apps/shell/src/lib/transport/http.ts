@@ -52,6 +52,7 @@ import {
   EnvelopeError,
   encryptEnvelope,
   fingerprintOf,
+  noteIdForProposal,
   wrapContentKey,
 } from "@/lib/crypto";
 import {
@@ -91,6 +92,14 @@ const textDecoder = new TextDecoder();
 
 /** A random client-minted note id. The client mints it so the snapshot's AD
  *  can bind it before the create is sent; the server validates the format. */
+/** A row's version when it is created: a higher one has been written to since. */
+const META_VERSION_AT_CREATE = 1;
+
+/** Not code "conflict": the review queue answers that with its changed-text
+ *  dialog, and the person has to read this. */
+const acceptRefused = (message: string) =>
+  new ApiErrorResponse(409, { code: "invalid_input", message });
+
 function mintNoteId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(10));
   return `note_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
@@ -271,8 +280,6 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
   // The target of each edit this tab accepted, so an undo knows which note's
   // head it moved back.
   const acceptedTargets = new Map<string, string>();
-  // New notes made for an accept that got no answer, by proposal.
-  const unansweredNotes = new Map<string, { noteId: string; asked: string }>();
 
   /** The cached body, if it was read from the note's current head. */
   function cached(noteId: string): { readonly snap: DecryptedSnapshot | null } | undefined {
@@ -432,6 +439,84 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     }, rulesMoved);
     vault.remember(record, meta, sealKey);
     return written(noteId);
+  }
+
+  /**
+   * A note an earlier try at an accept made, now that the accept has landed. In
+   * the trash, it comes back. Its text and place become what this try asked only
+   * if nothing has touched it since it was made: a proposal still pending says
+   * nothing about the note, which the person may have moved or typed in. Returns
+   * false if it stays as it is and differs from what was asked.
+   */
+  async function settleKept(
+    w: Writer,
+    noteId: string,
+    wanted: { path: string | null; frontmatter: Frontmatter },
+    body: string,
+  ): Promise<boolean> {
+    const kept = vault.peek(noteId);
+    if (!kept) throw new PlanError("not_found", "note not found");
+    const metaUntouched = vault.metaVersionOf(noteId) === META_VERSION_AT_CREATE;
+    if (kept.deleted_at !== null) {
+      await w.mutate(() => ({ notes: [{ noteId, trashed: false }] }));
+    }
+    const readHead = async () => {
+      const snap = await api.notes.get(noteId);
+      try {
+        const under = snap.seal_key ?? 0;
+        const text = textDecoder.decode(
+          vault.openBody(noteId, snap.snapshot_id, snap.ciphertext, under),
+        );
+        vault.gate.observeBody(noteId, under);
+        return { snap, text };
+      } catch {
+        return { snap, text: null };
+      }
+    };
+    const moved =
+      kept.path !== wanted.path ||
+      JSON.stringify(kept.frontmatter) !== JSON.stringify(wanted.frontmatter);
+    const before = await readHead();
+    if (!moved && before.text === body) return true;
+    if (before.text === null || !metaUntouched || before.snap.op_count !== 0) return false;
+    if (moved) {
+      await w.mutate((s) => {
+        const note = s.notes.get(noteId);
+        if (!note) throw new PlanError("not_found", "note not found");
+        const { path, frontmatter } = wanted;
+        return { notes: [{ noteId, meta: { ...note.meta, path, frontmatter } }] };
+      });
+    }
+    if (before.text === body) return true;
+    await w.retry(async () => {
+      const { snap } = await readHead();
+      const under = vault.gate.body(noteId, "accept");
+      const { snapshotId, ciphertext, sealKey } = sealSnapshot(noteId, body, under, "accept");
+      const saved = await api.notes.patch(noteId, {
+        snapshot: {
+          snapshot_id: snapshotId,
+          payload: ciphertext,
+          nonce: "",
+          associated_data: "",
+          op_count: snap.op_count + 1,
+          seal_key: sealKey,
+        },
+        ops: [],
+        previous_snapshot_id: snap.snapshot_id,
+      });
+      vault.setHead(noteId, saved.snapshot_id);
+      vault.gate.wrote(noteId, sealKey);
+      bodies.delete(noteId);
+    }, wasResealed);
+    return true;
+  }
+
+  /** Whether a proposal the server says is settled ended with nobody asking for
+   *  its note. Unknown counts as no: a stray note is better than a lost one. */
+  async function settledWithoutNote(proposalId: string): Promise<boolean> {
+    const resolved = await api.proposals.list("resolved").catch(() => null);
+    const status = resolved?.find((p) => p.proposal_id === proposalId)?.status;
+    return status === "rejected" || status === "dismissed";
   }
 
   /** The plan that removes a note for good. */
@@ -756,42 +841,81 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
       // the gateway types them loosely because the rail is type-agnostic.
       const frontmatter = (opts?.frontmatter as Frontmatter | undefined) ?? proposal.frontmatter;
       const path = opts?.path ?? proposal.path ?? null;
-      const asked = JSON.stringify([path, frontmatter ?? {}, body]);
-      const startedIn = generation;
+      const meta = { path, frontmatter: frontmatter ?? {}, structure: null };
+      const noteId = await noteIdForProposal(contentKey, proposal.proposal_id);
       return vault.writing(async (w) => {
-        // Tried again after an accept with no answer: the note kept from then, if
-        // it is still there and this try asks for the same. Otherwise a new one.
-        const before = unansweredNotes.get(proposal.proposal_id);
-        if (before) await w.refresh();
-        const kept =
-          before?.asked === asked && vault.peek(before.noteId)?.deleted_at === null
-            ? before.noteId
-            : null;
-        const noteId = kept ?? mintNoteId();
-        if (kept === null) {
-          await createHeld(w, noteId, body, {
-            path,
-            frontmatter: frontmatter ?? {},
-            structure: null,
-          });
+        // One note for one proposal, whichever tab or try gets here, so an accept
+        // that got no answer is tried again on the note it made.
+        await w.refreshNotes();
+        let made = false;
+        if (!vault.peek(noteId)) {
+          // The row went missing. Making it again would seal past G3.
+          if (vault.gate.isQuarantined(noteId)) {
+            throw acceptRefused(
+              "This proposal's note could not be opened here earlier, so it is not made again from this page. Lock and unlock, then try again.",
+            );
+          }
+          try {
+            await createHeld(w, noteId, body, meta);
+            made = true;
+          } catch (err) {
+            if (!(err instanceof ApiErrorResponse) || err.status !== 409) throw err;
+            // Refused for its id: an earlier create landed after all.
+            await w.refreshNotes();
+            if (!vault.peek(noteId)) {
+              if (err.details) throw err;
+              throw acceptRefused(
+                "A note for this proposal exists, but it could not be read. Nothing was accepted. Try again.",
+              );
+            }
+          }
+        }
+        const kept = made ? null : vault.peek(noteId);
+        // The id can be seen once the first try's note is shared, and freed by a
+        // purge: a bridge can then file its own note under it. Refused before the
+        // accept, which could not be taken back.
+        if (kept?.origin) {
+          throw acceptRefused(
+            "A note under this proposal's id was not made here, so nothing was accepted.",
+          );
+        }
+        if (kept?.unreadable) {
+          throw acceptRefused(
+            "This note could not be opened, so nothing new is written to it. Remove it instead.",
+          );
         }
         try {
           await api.proposals.accept(proposal.proposal_id, {});
         } catch (err) {
           // With no answer the accept may still land, and a stray note is better
           // than an accepted proposal with none. A refusal takes back a note made
-          // for this try, but not one kept from the last: that accept may be why
-          // this one is refused.
-          if (!(err instanceof ApiErrorResponse)) {
-            if (generation === startedIn) {
-              unansweredNotes.set(proposal.proposal_id, { noteId, asked });
-            }
-          } else if (kept === null) {
+          // for this try, unless the proposal is settled: another device may have
+          // accepted it onto this very note.
+          if (!(err instanceof ApiErrorResponse)) throw err;
+          // The real server answers 400 here, and 409 only when two accepts race.
+          const settled = err.status === 409 || /not pending/.test(err.message);
+          if (made && (!settled || (await settledWithoutNote(proposal.proposal_id)))) {
             await w.mutate(purgePlan(noteId)).catch(() => undefined);
           }
-          throw err;
+          if (!settled) throw err;
+          throw acceptRefused(
+            "This proposal was already settled, so any changes made here were not applied. Open the note to make them.",
+          );
         }
-        unansweredNotes.delete(proposal.proposal_id);
+        if (made) return noteId;
+        let settledKept: boolean;
+        try {
+          settledKept = await settleKept(w, noteId, meta, body);
+        } catch {
+          throw new Error(
+            "Accepted, but your changes could not be saved. Open the note to set them again.",
+          );
+        }
+        if (!settledKept) {
+          throw new Error(
+            "Accepted. This note was changed since an earlier try or could not be read, so it stays as it is and the changes here were not applied. Open the note to make them.",
+          );
+        }
         return noteId;
       });
     },
@@ -828,7 +952,6 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
     vault.clear();
     bodies.clear();
     acceptedTargets.clear();
-    unansweredNotes.clear();
     generation++;
     warming = null;
     keyAccountId = null;
@@ -898,6 +1021,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
           // Without its key there is nothing to unpin, and the key could come back
           // under another id and be wrapped for at the rotation.
           if (!target) throw new Error("That bridge is not listed. Nothing was changed.");
+          const wasPinned = w.isPinned(target.public_key);
           const revokedBefore = await w.unpin(target.public_key);
           try {
             await api.bridges.revoke(bridgeId);
@@ -922,6 +1046,7 @@ export function createHttpTransport({ api, draftBackend }: HttpTransportConfig):
               // Owed, and not pinned: a rotation refuses a bridge the server lists
               // and this page did not approve. That fails closed, and a revoke that
               // lands cures it, so the person has to be told to make one.
+              if (!back && wasPinned) w.pinLost(target.public_key);
               if (!back && !(err instanceof ApiErrorResponse)) {
                 throw new Error(
                   "The server did not answer, so this bridge may still be connected. Disconnect it again: nothing new can be shared from this tab until you do.",

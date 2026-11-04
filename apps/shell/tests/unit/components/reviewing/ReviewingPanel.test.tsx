@@ -189,6 +189,59 @@ describe("ReviewingPanel — notes that landed outside a trusted folder", () => 
     expect(within(card).getByTestId("landed-outside-path").textContent).toBe("no readable path");
   });
 
+  it("137: says nothing about the folder of a bridge's note it cannot read", async () => {
+    await unlockForTest();
+    const list = transport.notes.list.bind(transport.notes);
+    vi.spyOn(transport.notes, "list").mockImplementation(async (opts) => [
+      ...(await list(opts)),
+      { ...landed, path: null, unreadable: true as const },
+    ]);
+    render(() => <ReviewingPanel />);
+    const card = await screen.findByTestId("landed-outside-card", undefined, { timeout: 5000 });
+
+    expect(card.textContent).toMatch(/An agent added this note without review/);
+    expect(card.textContent).toMatch(/cannot be opened here/);
+    expect(card.textContent).toMatch(/If agents could read it, they still can/);
+    expect(card.textContent).not.toMatch(/folder/);
+    expect(within(card).queryByText("landed outside a trusted folder")).toBeNull();
+    expect(within(card).getByText("unreadable")).toBeInTheDocument();
+    expect(within(card).getByTestId("landed-outside-path").textContent).toBe("no readable path");
+    expect(within(card).queryByRole("button", { name: "Keep" })).toBeNull();
+    expect(within(card).getByRole("button", { name: "Remove" })).toBeInTheDocument();
+  });
+
+  it("Remove on one it cannot read does not promise the trash", async () => {
+    await unlockForTest();
+    const list = transport.notes.list.bind(transport.notes);
+    vi.spyOn(transport.notes, "list").mockImplementation(async (opts) => [
+      ...(await list(opts)),
+      { ...landed, path: null, unreadable: true as const },
+    ]);
+    vi.spyOn(transport.notes, "delete").mockResolvedValue();
+    render(() => <ReviewingPanel />);
+    const card = await screen.findByTestId("landed-outside-card", undefined, { timeout: 5000 });
+
+    fireEvent.click(within(card).getByRole("button", { name: "Remove" }));
+
+    expect(await screen.findByTestId("toast")).toHaveTextContent("Removed.");
+  });
+
+  it("Remove on one it can read says where it went", async () => {
+    await unlockForTest();
+    const list = transport.notes.list.bind(transport.notes);
+    vi.spyOn(transport.notes, "list").mockImplementation(async (opts) => [
+      ...(await list(opts)),
+      landed,
+    ]);
+    vi.spyOn(transport.notes, "delete").mockResolvedValue();
+    render(() => <ReviewingPanel />);
+    const card = await screen.findByTestId("landed-outside-card", undefined, { timeout: 5000 });
+
+    fireEvent.click(within(card).getByRole("button", { name: "Remove" }));
+
+    expect(await screen.findByTestId("toast")).toHaveTextContent("Moved to the trash.");
+  });
+
   it("does not say the queue is empty while one waits", async () => {
     await unlockForTest();
     resolveInStore("prop-001", "accepted");

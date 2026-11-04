@@ -14,6 +14,7 @@ export {
   adForProposalMeta,
   decodePublicKey,
   fingerprintOf,
+  noteIdForProposal,
   sealForBridge,
   sharedKeyFor,
 } from "./bridge";

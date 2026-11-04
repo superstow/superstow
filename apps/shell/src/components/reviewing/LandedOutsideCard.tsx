@@ -21,11 +21,13 @@ type Props = {
  * proposal card so the queue reads as one list.
  */
 export function LandedOutsideCard(props: Props) {
+  // A note this page cannot read has no path to judge its folder by.
+  const placeUnknown = () => props.note.unreadable && props.note.path === null;
   return (
     <Card elevation="flat" padding="md" class="gap-3" data-testid="landed-outside-card">
       <div class="flex items-center justify-between gap-3">
         <div class="flex items-center gap-2">
-          <Show when={props.note.landed_outside_trusted}>
+          <Show when={props.note.landed_outside_trusted && !placeUnknown()}>
             <Badge data-badge="landed-outside">landed outside a trusted folder</Badge>
           </Show>
           <Show when={props.note.unreadable}>
@@ -54,8 +56,13 @@ export function LandedOutsideCard(props: Props) {
             when={props.note.landed_outside_trusted}
             fallback="This note could not be opened here, so it stays where it is, at the level it has now. If agents could read it, they still can, until you remove it."
           >
-            An agent added this note without review, but its folder is not trusted, and it cannot be
-            opened to take it back. If agents could read it, they still can, until you remove it.
+            <Show
+              when={placeUnknown()}
+              fallback="An agent added this note without review, but its folder is not trusted, and it cannot be opened to take it back. If agents could read it, they still can, until you remove it."
+            >
+              An agent added this note without review, and it cannot be opened here. If agents could
+              read it, they still can, until you remove it.
+            </Show>
           </Show>
         </p>
       </Show>

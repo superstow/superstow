@@ -82,6 +82,9 @@ export type OpenNote = {
   /** Its metadata opened and will not decode, so `meta` is empty: nothing can
    *  be planned from where it is. It stays where it is until it is removed. */
   readonly undecodable?: true;
+  /** It did not even open: a note a bridge filed, kept so it can be removed. Its
+   *  row is the server's word, so the key it names counts for nothing. */
+  readonly unopened?: true;
 };
 
 /** Everything a plan can see. Read-only: a plan returns what to change. */
@@ -201,6 +204,8 @@ export interface Writer {
   rotateOwed(): Promise<void>;
   /** Re-read notes and documents. */
   refresh(): Promise<void>;
+  /** Re-read the notes only. */
+  refreshNotes(): Promise<void>;
   /** Run `attempt` until it lands: an owed rotation is paid first, and what
    *  `refused` picks out is read again, three tries in all. */
   retry<T>(attempt: () => Promise<T>, refused: (err: unknown) => boolean): Promise<T>;
@@ -229,6 +234,9 @@ export interface Writer {
   /** Record that a revoke landed: until a rotation does, nothing is sealed under
    *  a shared key, whatever the server says. */
   owe(): void;
+  /** Record that a revoke that did not land took this key off the pinned list and
+   *  could not put it back: a rotation still refuses it, and says why. */
+  pinLost(publicKey: string): void;
 }
 
 /**
@@ -314,9 +322,12 @@ export function createSealedVault({
 
   /** A note a rotation has to move and cannot. */
   function cannotMove(id: string): PlanError {
+    const note = notes.get(id);
     return new PlanError(
       "invalid",
-      `"${notes.get(id)?.meta.path ?? id}" could not be opened to move it to the new key. Remove it or try again.`,
+      note?.undecodable
+        ? "A note could not be opened to move it to the new key. Remove it in the review queue, or try again."
+        : `"${note?.meta.path ?? id}" could not be opened to move it to the new key. Remove it or try again.`,
     );
   }
 
@@ -346,6 +357,11 @@ export function createSealedVault({
    * the server choosing what the note is called. One that opens and will not
    * decode was sealed by something holding the key, a bridge say, which goes on
    * listing it to agents: it is kept, as unreadable, so the person can remove it.
+   * So is a live one a bridge filed that will not open: a rotation cannot move it
+   * and the server will not rotate past it, so with no way to remove it every
+   * shared write would stop for good. A server can invent such a row: it shows
+   * no title or path of the server's choosing, offers only Remove, and the key it
+   * names goes no further than this list.
    */
   async function refreshNotes(): Promise<void> {
     const mark = gate.writeMark();
@@ -353,7 +369,12 @@ export function createSealedVault({
     const next = new Map<string, OpenNote>();
     for (const record of records) {
       const prev = notes.get(record.note_id);
-      if (prev && prev.record.meta === record.meta && prev.record.seal_key === record.seal_key) {
+      if (
+        prev &&
+        !prev.unopened &&
+        prev.record.meta === record.meta &&
+        prev.record.seal_key === record.seal_key
+      ) {
         next.set(record.note_id, { ...prev, record });
         continue;
       }
@@ -368,6 +389,15 @@ export function createSealedVault({
         }
       } catch {
         // Skipped. It reappears if a later write makes it readable.
+        if (awaitsConfirm(record)) {
+          next.set(record.note_id, {
+            record,
+            meta: EMPTY_META,
+            undecodable: true,
+            unopened: true,
+          });
+          gate.wontOpen(record.note_id);
+        }
         continue;
       }
       try {
@@ -381,11 +411,13 @@ export function createSealedVault({
     notes = next;
     notesLoaded = true;
     gate.observeListing(
-      [...next.values()].map(({ record }) => ({
-        noteId: record.note_id,
-        sealKey: record.seal_key ?? 0,
-        metaNull: record.meta === null,
-      })),
+      [...next.values()]
+        .filter(({ unopened }) => !unopened)
+        .map(({ record }) => ({
+          noteId: record.note_id,
+          sealKey: record.seal_key ?? 0,
+          metaNull: record.meta === null,
+        })),
       mark,
     );
   }
@@ -692,12 +724,14 @@ export function createSealedVault({
     const reseal = new Map<string, number>();
     const resealed = new Map<string, NoteChange["snapshot"]>();
     // Quarantines this change ends, once it lands (a re-seal's are decided there).
-    // One ends only when the note is back on the content key, or the person has
-    // just set the rule that decides it: then new text under a shared key is what
-    // they asked for. Not because a batch happens to carry rules: a server serving
-    // the row or the rules as they were could then lift it.
+    // Only the person's own act ends one: the rule they just set that decides the
+    // note. Nothing automatic does, not a take-back to the content key that lands
+    // or seems to: a server can answer 200 and apply nothing.
     const released: string[] = [];
-    for (const { record, undecodable } of planned.values()) {
+    // Notes this change has to leave as they are, with what a person reads when
+    // one of them is all it was asked to change.
+    const stays = new Map<string, PlanError>();
+    for (const { record, meta, undecodable } of planned.values()) {
       const edit = edits.get(record.note_id);
       if (edit?.purge) continue;
       const live = edit?.trashed === undefined ? record.deleted_at === null : !edit.trashed;
@@ -711,6 +745,25 @@ export function createSealedVault({
       // Never from the content key to a shared one unasked, whatever level
       // the server lists the note at.
       if (have === 0 && want !== 0 && wouldShare(record.note_id)) continue;
+      // G3 for a raise. A quarantine outlasts a row on the content key, which could
+      // be a replay, so only the rule that decides this note may raise it. A move
+      // landing here would seal it where this page then refuses every write to it.
+      if (
+        have === 0 &&
+        want !== 0 &&
+        gate.isQuarantined(record.note_id) &&
+        !chosen(record.note_id)
+      ) {
+        levels.delete(record.note_id);
+        stays.set(
+          record.note_id,
+          new PlanError(
+            "invalid",
+            `"${meta.path ?? record.note_id}" could not be opened here earlier, so this page will not move it toward agents. Lock and unlock, then try again.`,
+          ),
+        );
+        continue;
+      }
       // Nothing goes under a shared key without the document that says which is
       // current. A note the person's own change would share refuses the change,
       // since no later write would bring it back to this. One already shared stays
@@ -750,6 +803,22 @@ export function createSealedVault({
       }
       reseal.delete(id);
       levels.delete(id);
+      // Restored as it is, its key would not fit its level, and the server refuses
+      // that with nothing a person can use.
+      const note = seen.notes.get(id);
+      if (
+        note &&
+        edits.get(id)?.trashed === false &&
+        gate.keyFor(note.record.access) !== (note.record.seal_key ?? 0)
+      ) {
+        stays.set(
+          id,
+          new PlanError(
+            "invalid",
+            `"${note.meta.path ?? id}" could not be opened, so it stays in the trash. Try again, or leave it there.`,
+          ),
+        );
+      }
     });
     // Nothing below awaits until the batch is sent, so this is the last word on
     // whose key it is sealed under.
@@ -767,6 +836,12 @@ export function createSealedVault({
     for (const id of new Set([...edits.keys(), ...levels.keys(), ...reseal.keys()])) {
       const current = seen.notes.get(id);
       if (!current) throw new PlanError("not_found", "note not found");
+      const refused = stays.get(id);
+      if (refused) {
+        // Rule Q: a change that reaches further lands for every other note.
+        if (edits.size > 1 || m.folders) continue;
+        throw refused;
+      }
       const edit = edits.get(id);
       const expected_version = current.record.meta_version;
       if (edit?.purge) {
@@ -891,7 +966,7 @@ export function createSealedVault({
     if (session === startedIn) {
       for (const [id, key] of reseal) {
         gate.wrote(id, key);
-        if (key === 0 || chosen(id)) gate.release(id);
+        if (chosen(id)) gate.release(id);
       }
       for (const id of released) gate.release(id);
     }
@@ -926,11 +1001,19 @@ export function createSealedVault({
     // Only to keys this account approved. The list comes from the server; a
     // key it added is refused here, so the new shared key never reaches it.
     const pinned = new Set(pins);
-    const unknown = bridges.find((b) => !pinned.has(b.public_key));
-    if (unknown) {
+    const unknown = bridges.filter((b) => !pinned.has(b.public_key));
+    const stranger = unknown.find((b) => !gate.isPinLost(b.public_key));
+    if (stranger) {
       throw new PlanError(
         "invalid",
-        `The server listed a bridge you did not approve (${unknown.bridge_id}). The shared key was not given to it.`,
+        `The server listed a bridge you did not approve (${stranger.bridge_id}). The shared key was not given to it.`,
+      );
+    }
+    const lost = unknown[0];
+    if (lost) {
+      throw new PlanError(
+        "invalid",
+        `A disconnect did not finish, so a bridge may still be connected (${lost.bridge_id}). Disconnect it again: nothing new can be shared from this tab until you do.`,
       );
     }
     const next = keyFor(version);
@@ -992,6 +1075,7 @@ export function createSealedVault({
         },
         meta: edit?.meta ?? current.meta,
         ...(current.undecodable ? { undecodable: true as const } : {}),
+        ...(current.unopened ? { unopened: true as const } : {}),
       });
     }
     notes = next;
@@ -1088,6 +1172,10 @@ export function createSealedVault({
         still();
         return held.readAll();
       },
+      refreshNotes() {
+        still();
+        return refreshNotes();
+      },
       retry(attempt, refused) {
         return retrying(attempt, refused, held);
       },
@@ -1119,6 +1207,7 @@ export function createSealedVault({
           held,
           { fresh: true },
         );
+        owner.pinLost(publicKey, false);
       },
       async unpin(publicKey) {
         still();
@@ -1153,6 +1242,7 @@ export function createSealedVault({
         };
       },
       owe: owner.owe,
+      pinLost: (publicKey) => owner.pinLost(publicKey),
     };
     return navigator.locks.request(`remstow-sharing-${account ?? ""}`, async () => {
       try {
@@ -1268,6 +1358,11 @@ export function createSealedVault({
      */
     headOf(noteId: string): string | null {
       return notes.get(noteId)?.record.head_snapshot_id ?? null;
+    },
+
+    /** The version of a note's row as this tab last listed it. */
+    metaVersionOf(noteId: string): number | null {
+      return notes.get(noteId)?.record.meta_version ?? null;
     },
 
     /** Record a head this tab moved itself (the server does not echo a tab's
