@@ -25,7 +25,6 @@ export {
   adForOpUnderProposal,
   adForProposal,
   adForSnapshot,
-  adForUnboundVaultDoc,
   adForVaultDoc,
   adForWorkingCopy,
   decryptEnvelope,

@@ -778,6 +778,12 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
       return r !== undefined && isUnconfirmed(r);
     },
 
+    /** The person forgot this device: nothing of this account's is kept, not even
+     *  for the life of the page. */
+    forget(accountId: string): void {
+      accounts.delete(accountId);
+    },
+
     /** O2: forget what the next listing and read show again. A lock undoes nothing
      *  in the device record: no rotation, no revoke, no quarantine, no mark. */
     clear(): void {

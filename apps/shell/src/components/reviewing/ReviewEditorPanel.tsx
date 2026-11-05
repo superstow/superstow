@@ -17,6 +17,7 @@ import type { Frontmatter } from "@/lib/api/types";
 import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
 import { ApiErrorResponse, transport } from "@/lib/transport";
+import { KeptBehindNotice } from "./KeptBehindNotice";
 import { type DecryptedProposal, projectProposals } from "./proposal-data";
 import { ReviewEditor } from "./ReviewEditor";
 import { ReviewFrontmatterRail } from "./ReviewFrontmatterRail";
@@ -458,7 +459,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
         <Button
           variant="primary"
           size="sm"
-          disabled={busy()}
+          disabled={busy() || !!props.loaded.item.proposal.kept_behind}
           onClick={() => void onAccept()}
           data-testid="review-accept"
         >
@@ -466,6 +467,16 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           Accept
         </Button>
       </div>
+
+      <Show when={props.loaded.item.proposal.kept_behind}>
+        <div class="px-4 py-2 border-b border-hairline-2">
+          <KeptBehindNotice
+            bridgeId={props.loaded.item.proposal.pairing_id}
+            label={props.loaded.item.pairingLabel}
+            gone={props.loaded.item.bridgeGone}
+          />
+        </div>
+      </Show>
 
       <Show when={error()}>
         <p

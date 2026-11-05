@@ -7,6 +7,7 @@ import { AgentAccessCard } from "./AgentAccessCard";
 import { AppearanceCard } from "./AppearanceCard";
 import { BridgesCard } from "./BridgesCard";
 import { ExportCard } from "./ExportCard";
+import { ForgetDeviceCard } from "./ForgetDeviceCard";
 import { IdleLockCard } from "./IdleLockCard";
 import { ImportCard } from "./ImportCard";
 import { PlanCard } from "./PlanCard";
@@ -46,6 +47,7 @@ export function SettingsPanel() {
         <div class="flex flex-col gap-4">
           <AgentAccessCard />
           <BridgesCard />
+          <ForgetDeviceCard />
         </div>
       </SettingsSection>
 

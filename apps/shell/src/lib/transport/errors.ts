@@ -17,6 +17,10 @@ export class TransportLockedError extends Error {
   }
 }
 
+/** What a person is told about a bridge kept on an old key (spec 166). */
+export const keptBehindMessage = (bridge: string) =>
+  `${bridge} is behind: this proposal is sealed under an older shared key than the one this device knows is current, so a bridge you disconnected could read it. The server may be hiding a key change from ${bridge}. Disconnect it, then approve it again.`;
+
 /**
  * Why an envelope would not open. The review and read surfaces render these
  * (`ProposalBodyResult.decryptError`, the unreadable-note state).

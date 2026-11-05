@@ -1,0 +1,75 @@
+import { createSignal, Show } from "solid-js";
+import { Button } from "@/components/primitives/Button";
+import { flushOpenEditors } from "@/lib/notes/unsaved-edits";
+import { useSessionNav } from "@/lib/session-nav";
+import { transport } from "@/lib/transport";
+import { SettingMessage, SettingsCard } from "./SettingsCard";
+
+/**
+ * Settings, Agents: the last resort for a sharing record that will not open or has
+ * gone wrong. It runs only from the second button, which only the first one shows.
+ */
+export function ForgetDeviceCard() {
+  const { lockVault } = useSessionNav();
+  const [confirming, setConfirming] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+
+  async function forget() {
+    setBusy(true);
+    setError(null);
+    try {
+      // Typing not yet saved needs the key to be sealed, and the record to be sealed
+      // against: after this the page has neither.
+      await flushOpenEditors();
+      await transport.forgetDevice();
+      lockVault();
+    } catch {
+      setError(
+        "This browser's storage did not hear back, so the record may or may not be gone. Try again.",
+      );
+      setBusy(false);
+    }
+  }
+
+  return (
+    <SettingsCard
+      title="Forget this device"
+      description={
+        <>
+          Deletes what this device remembers about sharing for your account, and locks. For when
+          that record will not open, or you no longer want it here.
+        </>
+      }
+      data-testid="forget-device"
+    >
+      <Show
+        when={confirming()}
+        fallback={
+          <div>
+            <Button variant="ghost" size="sm" onClick={() => setConfirming(true)}>
+              Forget this device
+            </Button>
+          </div>
+        }
+      >
+        <p class="m-0 font-sans text-ui text-fg-secondary">
+          This device forgets the newest shared key and sharing settings it has seen, the bridges
+          you disconnected here, the notes it has held back or knows are private, and any key change
+          still owed. After that it believes what the server shows it, as a new device would, so you
+          may have to Re-secure sharing on your next unlock. Your notes and your bridges are not
+          changed.
+        </p>
+        <div class="flex gap-2">
+          <Button variant="danger" size="sm" disabled={busy()} onClick={() => void forget()}>
+            {busy() ? "Forgetting…" : "Forget and lock"}
+          </Button>
+          <Button variant="ghost" size="sm" disabled={busy()} onClick={() => setConfirming(false)}>
+            Cancel
+          </Button>
+        </div>
+      </Show>
+      <Show when={error()}>{(msg) => <SettingMessage tone="error">{msg()}</SettingMessage>}</Show>
+    </SettingsCard>
+  );
+}

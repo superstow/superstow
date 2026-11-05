@@ -162,12 +162,18 @@ export function mergeRecords(a: DeviceRecord, b: DeviceRecord): DeviceRecord {
 
 const RECORD_FORMAT = 1;
 
-/** A stable string of the record: what is sealed, and how two copies are compared. */
-export function encodeRecord(r: DeviceRecord): string {
+/**
+ * A stable string of the record: what is sealed, and how two copies are compared.
+ * `epoch` names this record from its creation to its deletion: a page's copy may be
+ * merged only into the one it read, or Forget this device could be undone by a tab
+ * that missed it. Apart from the fields above, since it is not a thing to merge.
+ */
+export function encodeRecord(r: DeviceRecord, epoch = ""): string {
   const sorted = (m: ReadonlyMap<string, unknown>) =>
     [...m].sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
   return JSON.stringify({
     v: RECORD_FORMAT,
+    epoch,
     floor: r.floor,
     owedAt: r.owedAt,
     rotatedTo: r.rotatedTo,
@@ -180,6 +186,12 @@ export function encodeRecord(r: DeviceRecord): string {
     rules: r.rules,
     folders: r.folders,
   });
+}
+
+/** Which record this text is of. */
+export function recordEpoch(text: string): string {
+  const { epoch } = JSON.parse(text) as { epoch?: unknown };
+  return typeof epoch === "string" ? epoch : "";
 }
 
 /** The record, or a throw: a half-read record would forget something silently. */

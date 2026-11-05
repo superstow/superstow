@@ -214,16 +214,6 @@ export function adForVaultDoc(name: string, version: number): Uint8Array {
 }
 
 /**
- * The AD of a document sealed before the version was bound: only to open one, on a
- * device that has never seen a bound copy of it, so it can be sealed again.
- *
- * Encoding: UTF-8(name) ‖ 0x0B.
- */
-export function adForUnboundVaultDoc(name: string): Uint8Array {
-  return taggedAd(name, TAG_VAULT_DOC);
-}
-
-/**
  * AD for preferences sealed in this browser's own storage (the explorer's open
  * folders and bookmarks). Binds them to their name and role.
  *

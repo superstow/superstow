@@ -22,6 +22,8 @@ export function ProposalPanelView(props: {
   /** Written against an older version of the note than the one shown. */
   readonly stale?: boolean;
   readonly canAccept: boolean;
+  /** Why this one can never be accepted, if so. */
+  readonly refused?: string;
   readonly busy?: boolean;
   readonly error?: string | null;
   readonly onAccept: () => void;
@@ -105,8 +107,8 @@ export function ProposalPanelView(props: {
         <button
           type="button"
           class="note-proposal__accept focus-ring"
-          disabled={props.busy || !props.canAccept || props.after === null}
-          title={props.canAccept ? undefined : "Wait for your changes to save"}
+          disabled={props.busy || !props.canAccept || !!props.refused || props.after === null}
+          title={props.refused ?? (props.canAccept ? undefined : "Wait for your changes to save")}
           onClick={() => props.onAccept()}
         >
           <span class="i-iconoir-check icon-sm" aria-hidden="true" />

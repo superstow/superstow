@@ -4403,6 +4403,7 @@ describe("the seal gate, on the vault", () => {
     let account = "A";
     let land: ((res: { notes: never[]; docs: never[] }) => void) | undefined;
     const api = {
+      proposals: { list: async () => [] },
       notes: {
         list: async () => [],
         batch: () =>
@@ -4513,6 +4514,7 @@ describe("sharing writes, on the vault", () => {
     let batches = 0;
     const key = new Uint8Array(32).fill(1);
     const api = {
+      proposals: { list: async () => [] },
       notes: {
         list: async () => [
           {

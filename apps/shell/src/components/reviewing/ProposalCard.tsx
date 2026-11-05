@@ -4,6 +4,7 @@ import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
 import { shortSessionId } from "@/lib/format/id";
+import { KeptBehindNotice } from "./KeptBehindNotice";
 import { ProposalHint } from "./ProposalHint";
 import type { DecryptedProposal } from "./proposal-data";
 
@@ -144,6 +145,14 @@ export function ProposalCard(props: Props) {
         </div>
       </Show>
 
+      <Show when={props.item.proposal.kept_behind && (props.mode ?? "actionable") === "actionable"}>
+        <KeptBehindNotice
+          bridgeId={props.item.proposal.pairing_id}
+          label={props.item.pairingLabel}
+          gone={props.item.bridgeGone}
+        />
+      </Show>
+
       <Show when={(props.mode ?? "actionable") === "actionable"}>
         <div class="flex justify-end gap-2 pt-2 border-t border-hairline-3">
           {/* Discard stays enabled even when the body can't be decrypted:
@@ -169,7 +178,7 @@ export function ProposalCard(props: Props) {
               Open
             </Button>
           </Show>
-          <Show when={props.onAccept}>
+          <Show when={props.onAccept && !props.item.proposal.kept_behind}>
             {(() => {
               const cannotAccept = () => props.item.body === null;
               const disabledTitle = () =>

@@ -375,3 +375,160 @@ describe("the record's lock", () => {
     }
   });
 });
+
+describe("Forget this device", () => {
+  const KDF: KdfParams = {
+    algorithm: "argon2id",
+    v: 19,
+    t: 2,
+    m: 19456,
+    p: 1,
+    salt: "AAECAwQFBgcICQoLDA0ODw==",
+  };
+  const SECRET = {
+    passphrase: "correct horse battery staple",
+    accountId: "ACRN-TEST-0001",
+    kdfParams: KDF,
+  };
+
+  /** Every record in the real IndexedDB store. */
+  function records(): Promise<ReadonlyArray<unknown>> {
+    return new Promise((resolve, reject) => {
+      const open = indexedDB.open("remstow-device", 1);
+      open.onerror = () => reject(open.error);
+      open.onupgradeneeded = () => {
+        open.result.createObjectStore("records");
+      };
+      open.onsuccess = () => {
+        const db = open.result;
+        const all = db.transaction("records").objectStore("records").getAll();
+        all.onerror = () => reject(all.error);
+        all.onsuccess = () => {
+          db.close();
+          resolve(all.result);
+        };
+      };
+    });
+  }
+
+  function page() {
+    return createHttpTransport({
+      api: createApiClient({ sessionStore: createTestSessionStore(), clientIdStore }),
+      draftBackend: {} as never,
+      deviceBackend: createIdbBackend(),
+    } as Parameters<typeof createHttpTransport>[0]);
+  }
+
+  async function clearRecords() {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open("remstow-device", 1);
+      open.onerror = () => reject(open.error);
+      open.onupgradeneeded = () => {
+        open.result.createObjectStore("records");
+      };
+      open.onsuccess = () => resolve(open.result);
+    });
+    await new Promise((resolve) => {
+      const tx = db.transaction("records", "readwrite");
+      tx.objectStore("records").clear();
+      tx.oncomplete = resolve;
+    });
+    db.close();
+  }
+
+  beforeEach(async () => {
+    localStorage.clear();
+    clientIdStore.reset();
+    installFakeServer(KDF);
+    await clearRecords();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("leaves nothing of the record in IndexedDB, and locks", async () => {
+    const t = page();
+    await t.unlock(SECRET);
+    await t.folders.settings.set("work", "shared");
+    expect(await records()).toHaveLength(1);
+    await t.forgetDevice();
+    expect(await records()).toEqual([]);
+    expect(t.isUnlocked()).toBe(false);
+  });
+
+  it("forgets it in the page too: an unlock starts again from nothing", async () => {
+    const server = installFakeServer(KDF);
+    const t = page();
+    await t.unlock(SECRET);
+    await t.folders.settings.set("work", "shared");
+    const rules = { ...(server.docs.get("access_rules") as { payload: string; version: number }) };
+    await t.folders.settings.set("work", "trusted");
+    await t.forgetDevice();
+    // Older sharing settings, which the record would have refused.
+    server.docs.set("access_rules", rules);
+    await t.unlock(SECRET);
+    await expect(t.bridges.sharingBlocked()).resolves.toBeNull();
+    expect((await t.folders.settings.list())[0]?.access).toBe("shared");
+  });
+
+  it("another tab does not put it back: it finds it gone, forgets it and locks", async () => {
+    const first = page();
+    const second = page();
+    await first.unlock(SECRET);
+    await second.unlock(SECRET);
+    await first.folders.settings.set("work", "shared");
+    await second.folders.settings.list();
+    await first.forgetDevice();
+    await second.folders.settings.list().catch(() => undefined);
+    expect(await records()).toEqual([]);
+    expect(second.isUnlocked()).toBe(false);
+  });
+
+  it("a tab that was locked at the time unlocks with nothing of it", async () => {
+    const server = installFakeServer(KDF);
+    const first = page();
+    const second = page();
+    await first.unlock(SECRET);
+    await second.unlock(SECRET);
+    await first.folders.settings.set("work", "shared");
+    const rules = { ...(server.docs.get("access_rules") as { payload: string; version: number }) };
+    await first.folders.settings.set("work", "trusted");
+    await second.folders.settings.list();
+    second.lock();
+    await first.forgetDevice();
+    server.docs.set("access_rules", rules);
+    await second.unlock(SECRET);
+    expect(second.isUnlocked()).toBe(true);
+    // It holds the key: the finding did not lock it during its own unlock.
+    await expect(second.notes.createNote({ body: "x", path: "own/x" })).resolves.toBeTruthy();
+    // Its mirror held the higher mark. Kept, this would be refused.
+    await expect(second.bridges.sharingBlocked()).resolves.toBeNull();
+  });
+
+  it("is refused when locked, and a failure to delete keeps the page as it was", async () => {
+    const t = page();
+    await expect(t.forgetDevice()).rejects.toThrow(/locked/);
+    const broken = createHttpTransport({
+      api: createApiClient({ sessionStore: createTestSessionStore(), clientIdStore }),
+      draftBackend: {} as never,
+      deviceBackend: {
+        ...createIdbBackend(),
+        delete: () => Promise.reject(new Error("no")),
+      },
+    } as Parameters<typeof createHttpTransport>[0]);
+    await broken.unlock(SECRET);
+    await expect(broken.forgetDevice()).rejects.toThrow();
+    expect(broken.isUnlocked()).toBe(true);
+    expect(await records()).toHaveLength(1);
+  });
+
+  it("does not touch another account's record, and needs no record that opens", async () => {
+    const t = page();
+    await t.unlock(SECRET);
+    const other = createIdbBackend();
+    await other.set("another-accounts-record", "sealed");
+    await t.forgetDevice();
+    expect(await records()).toEqual(["sealed"]);
+    await other.delete("another-accounts-record");
+  });
+});

@@ -334,6 +334,8 @@ export type BatchRequest = {
       readonly pairing_id: string;
       readonly wrapped_shared_key: string;
     }>;
+    /** Every proposal under a shared key this write saw waiting. */
+    readonly pending_proposals: ReadonlyArray<string>;
   };
 };
 
@@ -479,6 +481,9 @@ export type Proposal = {
    *  version n, with its path, frontmatter and summary in `meta`. */
   readonly seal_key?: number;
   readonly meta?: string;
+  /** From the transport, not the server: sealed under an older shared key than this
+   *  device knows is current, so it is never landed. */
+  readonly kept_behind?: true;
 };
 
 export type ProposalAcceptRequest = {

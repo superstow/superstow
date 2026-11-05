@@ -89,6 +89,10 @@ pub struct RotationInput {
     /// The new key sealed to each bridge that remains. Every active bridge
     /// must be here, or it would be left holding a key that opens nothing.
     pub wraps: Vec<BridgeWrapInput>,
+    /// Proposals the browser saw waiting. It keeps a sealed list of those, and takes
+    /// any other under an older key for a bridge kept on it, so it has to see them all.
+    #[serde(default)]
+    pub pending_proposals: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -498,6 +502,17 @@ impl Engine {
             return Err(EngineError::conflict(
                 "the bridges changed since they were read",
                 json!({ "bridges": active }),
+            ));
+        }
+        let waiting =
+            remstow_db::bridges::pending_under_key(&mut **tx, account_id, current).await?;
+        if !waiting
+            .iter()
+            .all(|id| rotation.pending_proposals.contains(id))
+        {
+            return Err(EngineError::conflict(
+                "a proposal arrived since they were read",
+                json!({}),
             ));
         }
         for wrap in &rotation.wraps {

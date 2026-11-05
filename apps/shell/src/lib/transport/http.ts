@@ -77,7 +77,7 @@ import { eachLimited, rankNotes, searchTerms } from "@/lib/notes/search";
 import type { DeviceBackend } from "./device-record";
 import { createDraftsGateway } from "./drafts";
 import { type DraftBackend, eraseAllDrafts } from "./drafts-store";
-import { TransportLockedError } from "./errors";
+import { keptBehindMessage, TransportLockedError } from "./errors";
 import { createLocalSealer } from "./local-sealer";
 import type { Decision, Refusal } from "./seal-gate";
 import {
@@ -334,7 +334,27 @@ export function createHttpTransport({
     getKey: requireKey,
     getAccountId: () => keyAccountId,
     deviceBackend,
+    onRecordGone: () => {
+      if (unlocked()) lockNow();
+    },
   });
+
+  /** Never landed, whichever surface asks. Its text goes no further than the screen. */
+  async function refuseKeptBehind(proposal: Proposal): Promise<void> {
+    const verdict = vault.keptBehind(proposal);
+    if (verdict === "no") return;
+    // An old row of one settled elsewhere says nothing about a bridge.
+    const waiting = await api.proposals.list("pending").catch(() => null);
+    if (waiting && !waiting.some((p) => p.proposal_id === proposal.proposal_id)) {
+      throw acceptRefused("This proposal was already settled, so nothing was accepted.");
+    }
+    if (verdict === "unsure") throw acceptRefused(OLDER_KEY_MESSAGE);
+    const listed = await api.bridges.list().catch(() => []);
+    const label = listed.find((b) => b.bridge_id === proposal.pairing_id)?.label;
+    throw acceptRefused(
+      `${keptBehindMessage(label ?? "The bridge that filed it")} Nothing was accepted.`,
+    );
+  }
 
   /** Whether new metadata can be sealed on this note now. A trash asks before it
    *  adds any, since it has to land without it when the gate would refuse. */
@@ -868,8 +888,19 @@ export function createHttpTransport({
   }
 
   const proposals = {
-    list: async (status?: "pending" | "resolved") =>
-      (await api.proposals.list(status)).map(openProposal),
+    async list(status?: "pending" | "resolved") {
+      // Documents first: a list of them newer than the rows could call a row behind
+      // that was settled and rotated past since. An accept asks again inside the lock.
+      if (status === "pending") await vault.sharingBlocked();
+      // Whether a proposal is behind is this page's word, and never the server's.
+      const rows = (await api.proposals.list(status)).map(({ kept_behind: _, ...row }) =>
+        openProposal(row),
+      );
+      if (status !== "pending") return rows;
+      return rows.map((p) =>
+        vault.keptBehind(p) === "yes" ? { ...p, kept_behind: true as const } : p,
+      );
+    },
     // The reason stays client-side: sending it would mean sealing a field no
     // surface reads yet.
     reject: (proposalId: string) => api.proposals.reject(proposalId, {}),
@@ -930,6 +961,7 @@ export function createHttpTransport({
           // answer moved.
           let sent: number | null = null;
           const head = await w.retry(async () => {
+            await refuseKeptBehind(proposal);
             const under =
               sent === null
                 ? vault.gate.body(targetId, "accept")
@@ -993,6 +1025,7 @@ export function createHttpTransport({
       const meta = { path, frontmatter: frontmatter ?? {}, structure: null };
       const noteId = await noteIdForProposal(contentKey, proposal.proposal_id);
       return vault.writing(async (w) => {
+        await refuseKeptBehind(proposal);
         // One note for one proposal, whichever tab or try gets here, so an accept
         // that got no answer is tried again on the note it made.
         await w.refreshNotes();
@@ -1472,10 +1505,11 @@ export function createHttpTransport({
       // account's current parameters, never the passphrase.
       const { kdf_params } = await api.auth.loginParams(accountId);
       await api.account.delete(await computePassphraseHash(passphrase, kdf_params));
-      await vault.eraseRecord();
+      await vault.forgetRecord().catch(() => undefined);
       lockNow();
       await eraseAllDrafts();
     },
+    forgetDevice: () => vault.forgetRecord(),
     lock: lockNow,
     isUnlocked(): boolean {
       return unlocked();

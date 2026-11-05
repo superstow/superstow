@@ -56,6 +56,8 @@ export function installFakeServer(initialKdf: KdfParams) {
   let legacyFolders: Array<{ folder_path: string; deleted_at: string | null }> = [];
   let legacyRules: Array<{ folder_path: string; access: Access; kind: string }> = [];
   let substitute: string | null = null;
+  // Proposals waiting for review, as the server lists them. A test files them.
+  const waiting: Array<Record<string, unknown>> = [];
   // The note the next accepts are for: the fake keeps no proposals, so a test
   // names the target to have an accept checked against its key.
   let acceptTarget: string | null = null;
@@ -217,6 +219,16 @@ export function installFakeServer(initialKdf: KdfParams) {
         return !trashed && key > 0 && key !== rotation.shared_key_version;
       }).length;
       if (left > 0) return invalid(`${left} shared notes were not re-sealed under the new key`);
+      // The real server refuses a rotation that leaves out a proposal waiting under
+      // its current key.
+      const named = (rotation as { pending_proposals?: ReadonlyArray<string> }).pending_proposals;
+      if (
+        waiting.some(
+          (p) => p.seal_key === sharedKeyVersion && !named?.includes(p.proposal_id as string),
+        )
+      ) {
+        return conflict({});
+      }
     }
     if (staleNotes.length > 0 || staleDocs.length > 0) {
       return conflict({ notes: staleNotes, docs: staleDocs });
@@ -363,6 +375,10 @@ export function installFakeServer(initialKdf: KdfParams) {
       return snapshotResponse(noteId);
     }
 
+    if (path === "/account/proposals" && method === "GET") {
+      const status = url.searchParams.get("status");
+      return json(200, status === "pending" ? waiting : []);
+    }
     const proposalId = path.match(/^\/proposals\/([^/]+)\/(accept|undo)$/);
     if (proposalId && method === "POST" && proposalId[2] === "accept") {
       const target = acceptTarget ? notes.get(acceptTarget) : undefined;
@@ -594,6 +610,8 @@ export function installFakeServer(initialKdf: KdfParams) {
         revoked_at: null,
       });
     },
+    /** Proposals waiting for review. */
+    waiting,
     /** Every byte the server holds, as one string, to search for plaintext. */
     stored(): string {
       return JSON.stringify({ notes: [...notes.values()], docs: [...docs.values()] });

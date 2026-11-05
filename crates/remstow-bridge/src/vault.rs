@@ -882,6 +882,25 @@ pub(crate) mod tests {
         crate::api::fake::serve(all)
     }
 
+    /// A rotation the server hides from this bridge: it holds version 1, and the
+    /// server goes on showing it version 1 and its real wrap. The bridge cannot tell,
+    /// so it opens, and it goes on sealing where a disconnected bridge can read. The
+    /// browser refuses what it then files, which is where this is caught.
+    #[test]
+    fn a_rotation_the_bridge_was_not_told_of_goes_unnoticed_here() {
+        let pair = BridgeKeyPair::generate();
+        let server = serve_at(&pair, 1, vec![]);
+        let vault = Vault::open(
+            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+            &pair,
+            None,
+            1,
+            Some(APPROVED),
+        )
+        .expect("the same version opens");
+        assert_eq!(vault.key_version(), 1);
+    }
+
     /// After a rotation the server can keep handing out the old wrap. A
     /// bridge that has opened a newer key refuses it, rather than seal new
     /// proposals where a disconnected bridge could read them.

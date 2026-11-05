@@ -202,6 +202,19 @@ describe("ReviewEditorPanel — IndexedDB unavailable", () => {
 });
 
 describe("ReviewEditorPanel — accepting an edit", () => {
+  it("a proposal from a bridge kept on an old key says so, with no Accept", async () => {
+    await unlockForTest();
+    const rows = await transport.proposals.list("pending");
+    vi.spyOn(transport.proposals, "list").mockResolvedValue(
+      rows.map((p) => (p.proposal_id === "prop-001" ? { ...p, kept_behind: true as const } : p)),
+    );
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("kept-behind")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    expect(screen.getByRole("button", { name: /^Accept$/ })).toBeDisabled();
+  });
+
   /**
    * An edit shows no frontmatter rail, so its accept must not carry any. On the
    * web the accept replaces the target's frontmatter wholesale, and sending the

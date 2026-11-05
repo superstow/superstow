@@ -117,6 +117,9 @@ export type BridgePin = {
 export type BridgesDoc = {
   readonly sharedKeyVersion: number;
   readonly pins: ReadonlyArray<BridgePin>;
+  /** Proposals already waiting under an older key when the key last moved: nothing
+   *  else may be under one, on an honest server (spec 166). */
+  readonly heldOver?: ReadonlySet<string>;
 };
 
 export const EMPTY_BRIDGES: BridgesDoc = { sharedKeyVersion: 1, pins: [] };
@@ -132,6 +135,7 @@ export function encodeBridges(doc: BridgesDoc): Uint8Array {
       v: BRIDGES_DOC_VERSION,
       shared_key_version: doc.sharedKeyVersion,
       pins: [...byId.values()].map(({ bridge_id, key, auth }) => ({ bridge_id, key, auth })),
+      ...(doc.heldOver?.size ? { held_over: [...doc.heldOver].sort() } : {}),
     }),
   );
 }
@@ -168,8 +172,11 @@ export function decodeBridges(bytes: Uint8Array): BridgesDoc {
   if (raw.v !== BRIDGES_DOC_VERSION || !Array.isArray(raw.pins) || !raw.pins.every(isPin)) {
     throw malformed;
   }
+  const heldOver = raw.held_over ?? [];
+  if (!Array.isArray(heldOver) || !heldOver.every((id) => typeof id === "string")) throw malformed;
   return {
     sharedKeyVersion,
+    heldOver: new Set<string>(heldOver),
     pins: raw.pins.map(({ bridge_id, key, auth }) => ({
       bridge_id,
       key: canonicalPublicKey(key),

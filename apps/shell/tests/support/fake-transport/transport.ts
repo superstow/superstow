@@ -586,6 +586,7 @@ export function createFakeTransport(): Transport {
     billing: notModelled<Transport["billing"]>("billing"),
     changePassphrase: () => Promise.reject(new Error("the fake transport does not model this")),
     deleteAccount: () => Promise.reject(new Error("the fake transport does not model this")),
+    forgetDevice: () => Promise.reject(new Error("the fake transport does not model this")),
 
     async unlock(secret) {
       // The web transport needs both to open the account's key wrap.

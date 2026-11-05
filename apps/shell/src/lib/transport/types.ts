@@ -343,6 +343,9 @@ export interface Transport {
    * The transport derives the proof itself, so the passphrase goes no further.
    */
   deleteAccount(passphrase: string): Promise<void>;
+  /** Delete this account's device record on this device, and lock. Only the person's
+   *  own confirmed click calls this. */
+  forgetDevice(): Promise<void>;
   lock(): void;
   /** Reactive presence check for guards / resource sources. */
   isUnlocked(): boolean;

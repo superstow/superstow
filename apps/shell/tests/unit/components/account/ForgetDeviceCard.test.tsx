@@ -1,0 +1,49 @@
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { forgetDevice, lockVault } = vi.hoisted(() => ({
+  forgetDevice: vi.fn<() => Promise<void>>(),
+  lockVault: vi.fn(),
+}));
+
+vi.mock("@/lib/transport", () => ({ transport: { forgetDevice } }));
+vi.mock("@/lib/session-nav", () => ({ useSessionNav: () => ({ lockVault }) }));
+
+import { ForgetDeviceCard } from "@/components/account/ForgetDeviceCard";
+
+describe("Forget this device", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    forgetDevice.mockResolvedValue(undefined);
+  });
+
+  it("does nothing on showing or on the first click, and says what it forgets", () => {
+    render(() => <ForgetDeviceCard />);
+    expect(forgetDevice).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Forget this device" }));
+    expect(forgetDevice).not.toHaveBeenCalled();
+    const text = screen.getByTestId("forget-device").textContent ?? "";
+    expect(text).toMatch(/newest shared key/);
+    expect(text).toMatch(/Re-secure sharing on your next unlock/);
+  });
+
+  it("Cancel backs out, and only the second button forgets, once, then locks", async () => {
+    render(() => <ForgetDeviceCard />);
+    fireEvent.click(screen.getByRole("button", { name: "Forget this device" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(forgetDevice).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Forget this device" }));
+    fireEvent.click(screen.getByRole("button", { name: "Forget and lock" }));
+    await waitFor(() => expect(lockVault).toHaveBeenCalledTimes(1));
+    expect(forgetDevice).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so when it could not, and does not lock", async () => {
+    forgetDevice.mockRejectedValue(new Error("no"));
+    render(() => <ForgetDeviceCard />);
+    fireEvent.click(screen.getByRole("button", { name: "Forget this device" }));
+    fireEvent.click(screen.getByRole("button", { name: "Forget and lock" }));
+    expect(await screen.findByText(/did not hear back/)).toBeTruthy();
+    expect(lockVault).not.toHaveBeenCalled();
+  });
+});

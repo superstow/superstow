@@ -137,3 +137,16 @@ describe("NoteProposals", () => {
     vi.restoreAllMocks();
   });
 });
+
+describe("NoteProposals, from a bridge kept on an old key", () => {
+  it("says so, offers Disconnect, and will not accept", async () => {
+    const noteId = [...store.proposals.values()].find((p) => p.target_note_id)?.target_note_id;
+    const rows = await transport.proposals.list("pending");
+    vi.spyOn(transport.proposals, "list").mockResolvedValue(
+      rows.map((p) => ({ ...p, kept_behind: true as const })),
+    );
+    renderFor(noteId as string);
+    await waitFor(() => expect(screen.getByTestId("kept-behind")).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: /Accept/ })).toBeDisabled();
+  });
+});

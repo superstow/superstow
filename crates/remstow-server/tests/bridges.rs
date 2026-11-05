@@ -1316,7 +1316,8 @@ async fn a_rotation_is_not_an_edit_to_a_pending_proposal() {
         Some(json!({
             "notes": changes,
             "rotation": { "shared_key_version": 2,
-                          "wraps": [{ "pairing_id": kept, "wrapped_shared_key": "d3JhcA" }] },
+                          "wraps": [{ "pairing_id": kept, "wrapped_shared_key": "d3JhcA" }],
+                          "pending_proposals": ["prop_kept1", "prop_kept2"] },
         })),
     )
     .await;
@@ -1625,4 +1626,136 @@ async fn a_rotation_can_move_past_versions_but_never_back() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+/// The browser's sealed list of proposals held over a rotation has to name every one
+/// waiting under the key that is moving, or it takes that one for a bridge kept on an
+/// old key. So a proposal filed while a rotation is being prepared sends it back.
+#[tokio::test]
+async fn a_rotation_refuses_to_leave_out_a_proposal_waiting_under_its_key() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, proposer) = approved_bridge(&app, &session, &account).await;
+    let kept = proposer.split('.').next().unwrap().to_string();
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&proposer),
+        Some(
+            json!({ "proposal_id": "prop_waiting", "body": "Ym9keQ", "meta": "bWV0YQ",
+                     "seal_key": 1 }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let rotate = |named: serde_json::Value| {
+        let (app, session, kept) = (app.clone(), session.clone(), kept.clone());
+        async move {
+            send(
+                &app,
+                Method::POST,
+                "/api/v1/notes/batch",
+                Auth::Session(&session),
+                Some(json!({
+                    "notes": [],
+                    "rotation": { "shared_key_version": 2,
+                                  "wraps": [{ "pairing_id": kept,
+                                              "wrapped_shared_key": "d3JhcA" }],
+                                  "pending_proposals": named },
+                })),
+            )
+            .await
+        }
+    };
+    let (status, body) = rotate(json!([])).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, body) = rotate(json!(["prop_waiting"])).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // A proposal under the old key from now on is refused, and the next rotation
+    // does not need it named: it is under no current key.
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&proposer),
+        Some(
+            json!({ "proposal_id": "prop_late", "body": "Ym9keQ", "meta": "bWV0YQ",
+                     "seal_key": 1 }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+/// An undo would put a proposal back under a key that has moved on, where the browser
+/// could not tell it from one a bridge kept on an old key has just filed.
+#[tokio::test]
+async fn a_proposal_under_a_key_that_moved_on_cannot_be_undone() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let (_, proposer) = approved_bridge(&app, &session, &account).await;
+    let kept = proposer.split('.').next().unwrap().to_string();
+    for id in ["prop_undo_old", "prop_undo_new"] {
+        let key = if id == "prop_undo_old" { 1 } else { 2 };
+        if key == 2 {
+            let (status, body) = send(
+                &app,
+                Method::POST,
+                "/api/v1/notes/batch",
+                Auth::Session(&session),
+                Some(json!({
+                    "notes": [],
+                    "rotation": { "shared_key_version": 2,
+                                  "wraps": [{ "pairing_id": kept,
+                                              "wrapped_shared_key": "d3JhcA" }] },
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            "/api/v1/bridge/proposals",
+            Auth::Bridge(&proposer),
+            Some(
+                json!({ "proposal_id": id, "body": "Ym9keQ", "meta": "bWV0YQ",
+                         "seal_key": key }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let (status, body) = send(
+            &app,
+            Method::DELETE,
+            &format!("/api/v1/proposals/{id}"),
+            Auth::Session(&session),
+            None,
+        )
+        .await;
+        assert!(status.is_success(), "{body}");
+        if key == 1 {
+            // Waiting no longer, so a rotation does not name it.
+            continue;
+        }
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            &format!("/api/v1/proposals/{id}/undo"),
+            Auth::Session(&session),
+            None,
+        )
+        .await;
+        assert!(status.is_success(), "under the current key: {body}");
+    }
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/proposals/prop_undo_old/undo",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }

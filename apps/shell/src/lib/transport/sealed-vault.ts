@@ -36,6 +36,7 @@ import type {
   NoteChange,
   NoteMetadata,
   NoteRecord,
+  Proposal,
   VaultDoc,
   VaultDocName,
   VaultDocWrite,
@@ -43,8 +44,8 @@ import type {
 import {
   adForLocalPrefs,
   adForNoteMeta,
+  adForProposal,
   adForSnapshot,
-  adForUnboundVaultDoc,
   adForVaultDoc,
   decodePublicKey,
   decryptEnvelope,
@@ -87,6 +88,7 @@ import {
   encodeRecord,
   RECORD_QUIET_MS,
   RecordHungError,
+  recordEpoch,
   withRecordLock,
 } from "./device-record";
 import { TransportLockedError } from "./errors";
@@ -249,6 +251,8 @@ export interface SealedVaultDeps {
   /** Where the device record is kept. Null: nowhere, and shared writes are refused.
    *  Absent: IndexedDB, or null where the browser has none. */
   readonly deviceBackend?: DeviceBackend | null;
+  /** This account's record was forgotten, here or in another tab: lock. */
+  readonly onRecordGone?: () => void;
 }
 
 /**
@@ -337,6 +341,7 @@ export function createSealedVault({
   getAccountId = () => null,
   now = () => new Date(),
   deviceBackend,
+  onRecordGone = () => undefined,
 }: SealedVaultDeps) {
   let notes = new Map<string, OpenNote>();
   let notesLoaded = false;
@@ -352,9 +357,6 @@ export function createSealedVault({
   // Each document's version as the server last gave it, whether or not it opened.
   // What a write over one that did not open has to name.
   const served = new Map<VaultDocName, number>();
-  // Documents sealed before the version was bound. They are sealed again at the
-  // first list (`reconcileAccess`), and refused once this device has seen a bound one.
-  let unbound: ReadonlySet<VaultDocName> = new Set();
   // The shared key version the server last reported. Unchecked, and used only for
   // Re-secure sharing to move past it.
   let lastReported = 1;
@@ -380,9 +382,25 @@ export function createSealedVault({
   // One at a time in this page, and each after the changes made before it asked.
   let recordTail: Promise<void> = Promise.resolve();
   const lastStored = new Map<string, string>();
+  // The record this page has read or written, by name. If that one is no longer there
+  // it was forgotten on purpose, and this page's mirror must not go back into it or
+  // into a new one. Survives a lock. Not until a read or write has landed: a device
+  // whose store is failing has forgotten nothing.
+  const known = new Map<string, string>();
+  let forgotten = 0;
   // A store that hung, by account: not asked again before this, in this page. Per
   // account, or the next one to unlock would read nothing and be refused nothing.
   const quietUntil = new Map<string, number>();
+
+  /** Nothing of this account's is kept here, and what is open now locks. */
+  function recordGone(account: string, name: string): void {
+    forgotten++;
+    gate.forget(account);
+    known.delete(name);
+    lastStored.delete(name);
+    quietUntil.delete(account);
+    onRecordGone();
+  }
 
   /**
    * Read the record, merge it with the mirror, and write it if that changed it.
@@ -395,7 +413,10 @@ export function createSealedVault({
     if (!account) return Promise.resolve();
     const owner = gate.owner();
     if (Date.now() < (quietUntil.get(account) ?? 0)) return Promise.resolve();
+    const forgottenAt = forgotten;
     const run = recordTail.then(async () => {
+      // This mirror was forgotten while this waited its turn: it goes nowhere.
+      if (forgotten !== forgottenAt) return;
       if (backend === undefined) backend = defaultDeviceBackend();
       const store = backend;
       if (!store) {
@@ -407,6 +428,7 @@ export function createSealedVault({
       try {
         if (!isHers()) return;
         const name = await deviceRecordName(getKey(), account);
+        let gone = false;
         await withRecordLock(name, async () => {
           const stored = await store.get(name);
           if (!isHers()) return;
@@ -415,23 +437,33 @@ export function createSealedVault({
             return;
           }
           const ad = adForLocalPrefs(`device-record\0${account}`);
-          const theirs =
+          const text =
             stored === undefined
-              ? EMPTY_RECORD
-              : decodeRecord(new TextDecoder().decode(decryptEnvelope(stored, getKey(), ad)));
+              ? null
+              : new TextDecoder().decode(decryptEnvelope(stored, getKey(), ad));
+          // A record with none has been written by a tab on an earlier build, which
+          // says nothing about whether it is the same one.
+          const said = text === null ? null : recordEpoch(text);
+          const had = known.get(name);
+          gone = had !== undefined && (said === null || (said !== "" && said !== had));
+          if (gone) return;
+          const epoch = said || had || crypto.randomUUID();
+          const theirs = text === null ? EMPTY_RECORD : decodeRecord(text);
           owner.taken();
           taken = true;
           owner.absorb(theirs);
-          const next = encodeRecord(owner.record());
-          if (stored !== undefined && encodeRecord(theirs) === next) {
+          const next = encodeRecord(owner.record(), epoch);
+          if (stored !== undefined && encodeRecord(theirs, epoch) === next) {
             lastStored.set(name, stored);
           } else {
             const sealed = encryptEnvelope(new TextEncoder().encode(next), getKey(), ad);
             await store.set(name, sealed);
             lastStored.set(name, sealed);
           }
+          known.set(name, epoch);
           owner.recordFailed(false);
         });
+        if (gone) recordGone(account, name);
       } catch (err) {
         if (taken) owner.unsaved();
         if (err instanceof RecordHungError) {
@@ -519,24 +551,10 @@ export function createSealedVault({
     return encryptEnvelope(bytes, keyFor(sealKey), adForVaultDoc(name, version));
   }
 
-  /** A document under the version the server names for it. On a device that has seen
-   *  no bound copy of it, one from before the version was bound opens too, and is
-   *  marked to be sealed again. That has the limit of any first sight of a server. */
-  function openDoc(
-    name: VaultDocName,
-    doc: VaultDoc,
-    key: Uint8Array,
-    old: Set<VaultDocName>,
-  ): Uint8Array {
-    try {
-      return decryptEnvelope(doc.payload, key, adForVaultDoc(name, doc.version));
-    } catch (err) {
-      if (gate.docMark(name) > 0) throw err;
-      const plain = decryptEnvelope(doc.payload, key, adForUnboundVaultDoc(name));
-      old.add(name);
-      return plain;
-    }
-  }
+  /** A document under the version the server names for it. One sealed for any other
+   *  version will not open, which is what stops a replay under a new number. */
+  const openDoc = (name: VaultDocName, doc: VaultDoc, key: Uint8Array) =>
+    decryptEnvelope(doc.payload, key, adForVaultDoc(name, doc.version));
 
   /* ─────────────────────────── reading ─────────────────────────── */
 
@@ -633,7 +651,6 @@ export function createSealedVault({
     await syncRecord();
     gate.readingDocs();
     const broken = new Map<VaultDocName, Error>();
-    const old = new Set<VaultDocName>();
     // What each document's version counts for. Absent means version 0, which is
     // below any mark: a server cannot get past one by hiding the document.
     const versions = new Map<VaultDocName, number>([
@@ -668,15 +685,15 @@ export function createSealedVault({
       nextServed.set(doc.name, doc.version);
       if (doc.name === "folders") {
         nextFolders = opened("folders", doc, folders, () =>
-          decodeFolders(openDoc("folders", doc, content, old)),
+          decodeFolders(openDoc("folders", doc, content)),
         );
       } else if (doc.name === "access_rules") {
         nextRules = opened("access_rules", doc, rules, () =>
-          decodeRules(openDoc("access_rules", doc, content, old)),
+          decodeRules(openDoc("access_rules", doc, content)),
         );
       } else if (doc.name === "shared_rules") {
         nextShared = doc.version;
-        const under = readSharedRules(doc, reported, old);
+        const under = readSharedRules(doc, reported);
         const mark = gate.docMark("shared_rules");
         // An honest copy always opens under one of these, since a rotation rewrites it.
         // One that will not has no number to count, and only a write can cure it. One
@@ -689,12 +706,10 @@ export function createSealedVault({
         }
       } else if (doc.name === "bridges") {
         nextBridges = opened("bridges", doc, bridgesDoc, () =>
-          decodeBridges(openDoc("bridges", doc, content, old)),
+          decodeBridges(openDoc("bridges", doc, content)),
         );
       }
     }
-    // A number from a copy from before binding is bound to nothing.
-    for (const name of old) versions.delete(name);
     // The server says which shared key is current; this account's own sealed
     // record says the highest it has used. Lower means a rollback: sealing
     // under it would hand new notes to a bridge that was revoked. Every write
@@ -724,7 +739,6 @@ export function createSealedVault({
     served.clear();
     for (const [name, version] of nextServed) served.set(name, version);
     unreadable = broken;
-    unbound = old;
     if (broken.size === 0) docsLoaded = true;
     if (seen.ok) {
       const bound = (name: VaultDocName) => (versions.get(name) ?? 0) > 0;
@@ -740,10 +754,10 @@ export function createSealedVault({
   /** Whether the rules for bridges open here, under the key the server reports or
    *  this device's own. This page has no other use for them, and only a version that
    *  opened may raise a mark: an unchecked number would let a server set it. */
-  function readSharedRules(doc: VaultDoc, reported: number, old: Set<VaultDocName>): boolean {
+  function readSharedRules(doc: VaultDoc, reported: number): boolean {
     for (const version of new Set([reported, gate.version()])) {
       try {
-        openDoc("shared_rules", doc, keyFor(version), old);
+        openDoc("shared_rules", doc, keyFor(version));
         return true;
       } catch {
         // Under another key, or not a key at all. Tried no further.
@@ -1152,6 +1166,16 @@ export function createSealedVault({
         );
       }
     });
+    // Spec 166. Every proposal waiting when the key moves is named to the server, which
+    // refuses the rotation if one under its current key is left out, so none filed in
+    // the meantime can be missed. The sealed list takes only those that were not behind
+    // already, and that open under the key listed, which one read of the queue could
+    // lie about: a Disconnect must not vouch for the proposal that prompted it.
+    const waiting = rotating
+      ? (await api.proposals.list("pending")).filter(
+          (p) => (p.seal_key ?? 0) > 0 && typeof p.proposal_id === "string",
+        )
+      : [];
     // Before the batch: a quarantine above reaches the record first, and another
     // tab's Disconnect or a raised floor reach this page. Nothing below awaits until
     // the batch is sent, so this is the last word on whose key it is sealed under.
@@ -1274,7 +1298,21 @@ export function createSealedVault({
     // documents read and nothing between this and the wraps. It cannot be waited for
     // inside the lock it is queued on, so this write stops and lets it run.
     if (wraps?.pins.some((p) => gate.isDisconnecting(p.bridge_id))) throw rotationFirst();
-    const nextBridges = wraps ? { sharedKeyVersion: nextVersion, pins: wraps.pins } : m.bridges;
+    const nextBridges: BridgesDoc | undefined = wraps
+      ? {
+          sharedKeyVersion: nextVersion,
+          pins: wraps.pins,
+          heldOver: new Set(
+            waiting
+              .filter(
+                (p) =>
+                  ((p.seal_key ?? 0) >= gate.version() || heldOverNow(p.proposal_id)) &&
+                  proposalOpens(p),
+              )
+              .map((p) => p.proposal_id),
+          ),
+        }
+      : m.bridges;
     if (nextBridges) docWrite("bridges", seen.bridgesDoc.version, encodeBridges(nextBridges));
     if (m.rules || m.rotation) {
       // Rules that only take folders away from bridges tell the old key's
@@ -1311,7 +1349,12 @@ export function createSealedVault({
         ? [{ name: "access_rules" as const, expected_version: seen.rules.version }]
         : [];
     if (wraps) refuseStrangers(wraps.listed, m.rotation?.pins ?? seen.bridgesDoc.value.pins);
-    const rotation = wraps ? sealRotation(wraps.pins, nextVersion) : undefined;
+    const rotation = wraps
+      ? {
+          ...sealRotation(wraps.pins, nextVersion),
+          pending_proposals: waiting.map((p) => p.proposal_id),
+        }
+      : undefined;
     const res = await api.notes
       .batch({
         notes: changes,
@@ -1351,7 +1394,24 @@ export function createSealedVault({
   const pinsDoc = (pins: ReadonlyArray<BridgePin>): BridgesDoc => ({
     sharedKeyVersion: Math.max(gate.version(), bridgesDoc.value.sharedKeyVersion),
     pins,
+    heldOver: bridgesDoc.value.heldOver,
   });
+
+  const heldOverNow = (proposalId: string) => bridgesDoc.value.heldOver?.has(proposalId) === true;
+
+  /** A proposal's body opens under the key listed for it, so that is its key. */
+  function proposalOpens(p: Proposal): boolean {
+    try {
+      decryptEnvelope(
+        p.body_ciphertext,
+        keyFor(p.seal_key ?? 0),
+        adForProposal(p.proposal_id, p.pairing_id),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   /** The server refused a rotation over a bridge it lists and this page left out
    *  because the person disconnected it: only a DELETE that lands can cure that. */
@@ -1861,32 +1921,6 @@ export function createSealedVault({
       });
   }
 
-  /**
-   * Documents from before the version was bound, sealed again as they are, each at
-   * its next version. Pre-launch, so they are replaced and not migrated. The rules for
-   * bridges cannot go while a rotation is owed, and the rotation writes them.
-   */
-  async function resealUnbound(): Promise<void> {
-    const worthIt = () =>
-      unbound.has("folders") ||
-      unbound.has("access_rules") ||
-      unbound.has("bridges") ||
-      (unbound.has("shared_rules") && gate.shared().ok);
-    if (!worthIt()) return;
-    await mutate(() =>
-      worthIt()
-        ? {
-            ...(unbound.has("folders") ? { folders: folders.value } : {}),
-            ...(unbound.has("access_rules") || unbound.has("shared_rules")
-              ? { rules: rules.value }
-              : {}),
-            ...(unbound.has("bridges") ? { bridges: bridgesDoc.value } : {}),
-            docsAlone: true,
-          }
-        : {},
-    );
-  }
-
   /** Re-send any note whose stored level is above what the rules give it,
    *  or whose key does not fit its level. A note created in one tab while
    *  another changed the rules can carry a stale level; this closes that
@@ -1900,7 +1934,6 @@ export function createSealedVault({
     await readDocs();
     // O1, R: rules that may be a replay move nothing, not even toward private.
     if (gate.blocked()) return;
-    await resealUnbound();
     // Only what `commit` would write unasked: moves toward private.
     const { levels, wouldShare } = planLevels({}, notes, rules.value);
     const readable = [...notes.values()].filter(({ undecodable }) => !undecodable);
@@ -1926,22 +1959,52 @@ export function createSealedVault({
 
     /** At unlock, before anything is sent: read the device record into the gate. */
     async openRecord(): Promise<void> {
+      const before = forgotten;
       await syncRecord();
+      // Forgotten while this page was locked: there may be a new record to read.
+      if (forgotten !== before) await syncRecord();
       gate.seedFromRecord();
     },
 
     syncRecord,
 
-    /** The account has gone: its record has no further use on this device. */
-    async eraseRecord(): Promise<void> {
+    /** Delete this account's record, whatever state it is in, and everything this
+     *  page holds of it. This locks: what the record held guarded what is open now.
+     *  Another tab finds it gone at its next read, and does the same. */
+    async forgetRecord(): Promise<void> {
       const account = getAccountId();
+      if (!account) throw new TransportLockedError();
       if (backend === undefined) backend = defaultDeviceBackend();
-      if (!account || !backend) return;
+      const store = backend;
       const name = await deviceRecordName(getKey(), account);
-      await backend.delete(name).catch(() => undefined);
+      const run = recordTail.then(async () => {
+        if (store) await withRecordLock(name, () => store.delete(name));
+      });
+      recordTail = run.catch(() => undefined);
+      await run;
+      recordGone(account, name);
     },
 
     resecureChoices,
+
+    /**
+     * Spec 166: sealed under an older shared key than this device knows is current,
+     * and not one that was already waiting when the key moved. An honest server refuses
+     * a proposal under any key but its current one, so the bridge has been kept on the
+     * old key, where a bridge disconnected since can read what it proposes. A proposal
+     * id is the bridge's own and bound into what it seals, so a server cannot list one
+     * ahead of time to pass here. `unsure`: the list read is older than this device's
+     * key, as when a read crosses another device's rotation, so it cannot say. A row
+     * that does not open says nothing about a bridge: it is only unreadable.
+     */
+    keptBehind(proposal: Proposal): "no" | "yes" | "unsure" {
+      const key = proposal.seal_key ?? 0;
+      if (key === 0 || key >= gate.version() || heldOverNow(proposal.proposal_id)) return "no";
+      if (!proposalOpens(proposal)) return "no";
+      return !gate.isBehind() && bridgesDoc.value.sharedKeyVersion >= gate.version()
+        ? "yes"
+        : "unsure";
+    },
 
     /** Why nothing new can be shared from this page, after reading the documents. */
     async sharingBlocked(): Promise<"older_key" | "no_record" | null> {
@@ -2061,7 +2124,6 @@ export function createSealedVault({
       rules = { version: 0, value: [] };
       docsLoaded = false;
       unreadable = new Map();
-      unbound = new Set();
       served.clear();
       lastStored.clear();
     },

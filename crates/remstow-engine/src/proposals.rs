@@ -11,7 +11,7 @@
 //! a re-read without the extra round-trip.
 
 use remstow_db::{
-    events, notes,
+    bridges, events, notes,
     notes::NoteRow,
     ops,
     proposals::{self, ProposalRow},
@@ -476,6 +476,15 @@ impl Engine {
         if proposal.auto_accepted && proposal.target_note_id.is_none() {
             return Err(EngineError::invalid_input(
                 "this auto-accepted note is a normal note now — delete it from the vault to remove it",
+            ));
+        }
+
+        // Reopened under a key that has moved on, it would look to the browser like a
+        // bridge kept on an old key, which it never lands.
+        let seal = bridges::proposal_seal_key(&mut *tx, account_id, proposal_id).await?;
+        if seal > 0 && seal < bridges::shared_key_version(&mut *tx, account_id).await? {
+            return Err(EngineError::invalid_input(
+                "the shared key has changed since this was proposed, so it cannot be undone. Edit the note instead",
             ));
         }
 

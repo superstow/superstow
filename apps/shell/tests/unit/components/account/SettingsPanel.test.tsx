@@ -39,6 +39,15 @@ describe("SettingsPanel", () => {
     expect(screen.getByTestId("connect-agent-snippet").textContent).toContain("@remstow/bridge");
   });
 
+  it("offers Forget this device", async () => {
+    render(() => (
+      <MemoryRouter>
+        <Route path="*" component={() => <SettingsPanel />} />
+      </MemoryRouter>
+    ));
+    await waitFor(() => expect(screen.getByTestId("forget-device")).toBeInTheDocument());
+  });
+
   it("offers the idle lock", async () => {
     render(() => (
       <MemoryRouter>

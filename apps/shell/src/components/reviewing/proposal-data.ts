@@ -16,6 +16,8 @@ export type DecryptedProposal = {
   readonly proposal: Proposal;
   readonly badge: ProposalBadge;
   readonly pairingLabel: string;
+  /** Of a proposal kept behind: its bridge is no longer connected. */
+  readonly bridgeGone?: true;
   readonly body: string | null;
   readonly decryptError?: EnvelopeErrorCode;
 };
@@ -38,14 +40,18 @@ export async function projectProposals(
   proposals: ReadonlyArray<Proposal>,
   pairings: ReadonlyArray<McpPairing>,
 ): Promise<ReadonlyArray<DecryptedProposal>> {
-  const labels = new Map(pairings.map((p) => [p.pairing_id, p.label]));
+  const byId = new Map(pairings.map((p) => [p.pairing_id, p]));
   return Promise.all(
     proposals.map(async (proposal) => {
       const decrypted = await transport.proposals.readBody(proposal);
+      const pairing = byId.get(proposal.pairing_id);
       return {
         proposal,
         badge: badgeFor(proposal),
-        pairingLabel: labels.get(proposal.pairing_id) ?? "Unknown client",
+        pairingLabel: pairing?.label ?? "Unknown client",
+        ...(proposal.kept_behind && (!pairing || pairing.revoked_at)
+          ? { bridgeGone: true as const }
+          : {}),
         body: "body" in decrypted ? decrypted.body : null,
         decryptError: "decryptError" in decrypted ? decrypted.decryptError : undefined,
       };

@@ -1,6 +1,7 @@
 import { A } from "@solidjs/router";
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { ProposalPanelView } from "@/components/notes/ProposalPanelView";
+import { KeptBehindNotice } from "@/components/reviewing/KeptBehindNotice";
 import { type DecryptedProposal, projectProposals } from "@/components/reviewing/proposal-data";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { relativeTime } from "@/lib/format/datetime";
@@ -186,24 +187,34 @@ function ProposalBlock(props: {
 }) {
   const p = () => props.item.proposal;
   return (
-    <ProposalPanelView
-      agent={props.item.pairingLabel}
-      model={p().model}
-      when={relativeTime(p().created_at)}
-      summary={p().summary}
-      before={props.body}
-      after={props.item.body}
-      stale={props.stale}
-      canAccept={props.canAccept}
-      busy={props.busy}
-      error={props.error}
-      onAccept={props.onAccept}
-      onDiscard={props.onDiscard}
-      footerEnd={
-        <A href="/reviewing" class="note-proposal__open focus-ring">
-          Open in review
-        </A>
-      }
-    />
+    <>
+      <Show when={p().kept_behind}>
+        <KeptBehindNotice
+          bridgeId={p().pairing_id}
+          label={props.item.pairingLabel}
+          gone={props.item.bridgeGone}
+        />
+      </Show>
+      <ProposalPanelView
+        agent={props.item.pairingLabel}
+        model={p().model}
+        when={relativeTime(p().created_at)}
+        summary={p().summary}
+        before={props.body}
+        after={props.item.body}
+        stale={props.stale}
+        canAccept={props.canAccept}
+        refused={p().kept_behind ? "This proposal cannot be accepted." : undefined}
+        busy={props.busy}
+        error={props.error}
+        onAccept={props.onAccept}
+        onDiscard={props.onDiscard}
+        footerEnd={
+          <A href="/reviewing" class="note-proposal__open focus-ring">
+            Open in review
+          </A>
+        }
+      />
+    </>
   );
 }

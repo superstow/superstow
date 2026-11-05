@@ -411,6 +411,38 @@ pub async fn proposal_seals(
     Ok(seals)
 }
 
+/// Which key sealed a proposal (0 the content key, n shared key vn).
+pub async fn proposal_seal_key(
+    executor: impl Executor<'_, Database = Sqlite>,
+    account_id: &str,
+    proposal_id: &str,
+) -> Result<i64, DbError> {
+    let row: Option<(i64,)> =
+        sqlx::query_as("SELECT seal_key FROM proposals WHERE proposal_id = ? AND account_id = ?")
+            .bind(proposal_id)
+            .bind(account_id)
+            .fetch_optional(executor)
+            .await?;
+    Ok(row.map_or(0, |(key,)| key))
+}
+
+/// Proposals waiting under shared key version `key`.
+pub async fn pending_under_key(
+    executor: impl Executor<'_, Database = Sqlite>,
+    account_id: &str,
+    key: i64,
+) -> Result<Vec<String>, DbError> {
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT proposal_id FROM proposals \
+         WHERE account_id = ? AND status = 'pending' AND seal_key = ?",
+    )
+    .bind(account_id)
+    .bind(key)
+    .fetch_all(executor)
+    .await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
 /// Record a bridge proposal's key and sealed metadata.
 pub async fn set_proposal_seal(
     executor: impl Executor<'_, Database = Sqlite>,
