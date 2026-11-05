@@ -1794,6 +1794,8 @@ describe("the device record", () => {
       await here.notes.list();
       const other = await page(memoryStore());
       await other.notes.list();
+      // A move alone keeps a private note private, so it is shared first.
+      await other.folders.settings.set("own/n", "shared", "file");
       await other.notes.updateMetadata(n.note_id, { path: "share/n" });
       await here.notes.list();
       await expect(here.folders.dirs.move("share", "share2")).rejects.toThrow(/Open it, then/);

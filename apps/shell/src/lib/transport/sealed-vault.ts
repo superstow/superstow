@@ -111,6 +111,9 @@ export type VaultState = {
   readonly notes: ReadonlyMap<string, OpenNote>;
   readonly folders: ReadonlyArray<Folder>;
   readonly rules: ReadonlyArray<FolderSetting>;
+  /** Whether a change to the rules can land now. A trash has to run whatever
+   *  state sharing is in, so it asks this before it reads them or tidies them. */
+  readonly canEditRules: boolean;
 };
 
 /** One note's part of a mutation. */
@@ -806,6 +809,11 @@ export function createSealedVault({
       get rules() {
         return current("access_rules", rules);
       },
+      get canEditRules() {
+        return (
+          !unreadable.has("access_rules") && !unreadable.has("shared_rules") && gate.shared().ok
+        );
+      },
     };
   }
 
@@ -1130,14 +1138,11 @@ export function createSealedVault({
       }
       reseal.delete(id);
       levels.delete(id);
-      // Restored as it is, its key would not fit its level, and the server refuses
-      // that with nothing a person can use.
+      // It cannot reach the level the rules give it. Restored as it is, the server
+      // could refuse its key with nothing a person can use, and a note in the trash
+      // keeps a level its rules may no longer give.
       const note = seen.notes.get(id);
-      if (
-        note &&
-        edits.get(id)?.trashed === false &&
-        gate.keyFor(note.record.access) !== (note.record.seal_key ?? 0)
-      ) {
+      if (note && edits.get(id)?.trashed === false) {
         stays.set(
           id,
           new PlanError(

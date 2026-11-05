@@ -88,6 +88,7 @@ import {
   NO_RECORD_MESSAGE,
   type NoteEdit,
   OLDER_KEY_MESSAGE,
+  type OpenNote,
   rotationFirst,
   UNOPENABLE_MESSAGE,
   type VaultState,
@@ -334,6 +335,14 @@ export function createHttpTransport({
     getAccountId: () => keyAccountId,
     deviceBackend,
   });
+
+  /** Whether new metadata can be sealed on this note now. A trash asks before it
+   *  adds any, since it has to land without it when the gate would refuse. */
+  const canCarryMeta = ({ record, undecodable, unopened }: OpenNote): boolean => {
+    if (undecodable || unopened) return false;
+    const under = vault.gate.note(record.note_id);
+    return under.ok && under.key === (record.seal_key ?? 0);
+  };
 
   // Opened bodies, for this session only: kept in memory, dropped on lock,
   // never written anywhere. Each is kept with the snapshot it was read from,
@@ -665,6 +674,11 @@ export function createHttpTransport({
           if (!current) throw new PlanError("not_found", "note not found");
           // Its own rule leaves with it, so nothing made at this path later can
           // pick up the level. Another live note at the same path keeps it.
+          // A trash runs whatever state sharing is in: when that cannot be written,
+          // the rule waits where it is.
+          if (!s.canEditRules || !canCarryMeta(current)) {
+            return { notes: [{ noteId, trashed: true }] };
+          }
           const path = current.meta.path;
           const own = s.rules.find((r) => r.kind === "file" && r.folder_path === path);
           const shared = [...s.notes.values()].some(
@@ -675,7 +689,9 @@ export function createHttpTransport({
             return { notes: [{ noteId, trashed: true }] };
           }
           return {
-            notes: [{ noteId, trashed: true, meta: { ...current.meta, trashed_access: own.access } }],
+            notes: [
+              { noteId, trashed: true, meta: { ...current.meta, trashed_access: own.access } },
+            ],
             rules: s.rules.filter((r) => r !== own),
           };
         },
@@ -1260,17 +1276,26 @@ export function createHttpTransport({
       async delete(folderPath: string): Promise<void> {
         await vault.mutate(
           (s) => {
-            const plan = planFolderTrash(planNotes(s), s.folders, s.rules, folderPath, nowIso());
+            // A trash runs whatever state sharing is in: when the rules cannot be
+            // written they wait where they are, and nothing is kept for later.
+            const tidy = s.canEditRules;
+            const plan = planFolderTrash(
+              planNotes(s),
+              s.folders,
+              tidy ? s.rules : [],
+              folderPath,
+              nowIso(),
+            );
             return {
               notes: plan.trashNotes.map((noteId) => {
                 const level = plan.noteLevels.get(noteId);
                 const current = s.notes.get(noteId);
-                return level && current
+                return level && current && canCarryMeta(current)
                   ? { noteId, trashed: true, meta: { ...current.meta, trashed_access: level } }
                   : { noteId, trashed: true };
               }),
               folders: plan.folders,
-              ...(plan.rules !== s.rules ? { rules: plan.rules } : {}),
+              ...(tidy && plan.rules !== s.rules ? { rules: plan.rules } : {}),
             };
           },
           { fresh: true },

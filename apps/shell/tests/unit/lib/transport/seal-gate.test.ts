@@ -999,9 +999,9 @@ describe("the seal gate, on the fake server", () => {
         await vi.waitFor(() => expect(q.row.seal_key).toBe(0));
         await transport.folders.settings.set("team", "shared");
 
-        await expect(
-          transport.notes.updateMetadata(q.row.note_id, { path: "team/b" }),
-        ).rejects.toThrow(/could not be opened on this device earlier/);
+        // A move into a shared folder holds it private, so it never asks for a key.
+        await transport.notes.updateMetadata(q.row.note_id, { path: "team/b" });
+        expect(q.row).toMatchObject({ seal_key: 0, access: "private" });
 
         const read = await transport.notes.readBody(q.row.note_id, { fresh: true });
         await transport.notes.patchBody(q.row.note_id, {
@@ -1012,17 +1012,17 @@ describe("the seal gate, on the fake server", () => {
         expect(q.row.snapshot.seal_key).toBe(0);
       });
 
-      it("134: the person's move into a shared folder is refused, and the note stays healthy", async () => {
+      it("134: the person's move into a shared folder holds it private, and the note stays healthy", async () => {
         const q = await quarantined();
         await takenBack(q);
         await transport.folders.settings.set("team", "shared");
-        const { meta } = q.row;
 
-        await expect(
-          transport.notes.updateMetadata(q.row.note_id, { path: "team/b" }),
-        ).rejects.toThrow(/could not be opened on this device earlier/);
+        await transport.notes.updateMetadata(q.row.note_id, { path: "team/b" });
 
-        expect(q.row).toMatchObject({ meta, seal_key: 0, access: "private" });
+        expect(q.row).toMatchObject({ seal_key: 0, access: "private" });
+        expect(await transport.folders.settings.list()).toContainEqual(
+          expect.objectContaining({ folder_path: "team/b", access: "private", kind: "file" }),
+        );
         const read = await transport.notes.readBody(q.row.note_id, { fresh: true });
         await transport.notes.patchBody(q.row.note_id, {
           body: "typed",
@@ -1050,7 +1050,7 @@ describe("the seal gate, on the fake server", () => {
         expect(q.row.snapshot.seal_key).toBe(1);
       });
 
-      it("134: a folder move into shared moves the others and leaves it where it is", async () => {
+      it("134: a folder move into shared takes it along and shares nothing", async () => {
         const q = await quarantined();
         const other = await transport.notes.createNote({ body: "mine", path: "work/c" });
         await takenBack(q);
@@ -1060,8 +1060,8 @@ describe("the seal gate, on the fake server", () => {
 
         const after = await transport.notes.list();
         expect(after.find((n) => n.note_id === other.note_id)?.path).toBe("team/work/c");
-        expect(server.notes.get(other.note_id)?.seal_key).toBe(1);
-        expect(after.find((n) => n.note_id === q.row.note_id)?.path).toBe("work/b");
+        expect(server.notes.get(other.note_id)?.seal_key).toBe(0);
+        expect(after.find((n) => n.note_id === q.row.note_id)?.path).toBe("team/work/b");
         expect(q.row).toMatchObject({ seal_key: 0, access: "private" });
       });
 
@@ -1090,31 +1090,42 @@ describe("the seal gate, on the fake server", () => {
         expect(row).toMatchObject({ seal_key: 0, access: "private" });
       });
 
-      it("134: a Restore into a shared folder names the note by its path", async () => {
+      it("134: a Restore into a shared folder holds it private", async () => {
         const q = await quarantined();
         await takenBack(q);
         await transport.notes.delete(q.row.note_id);
         await transport.folders.settings.set("work", "shared");
 
-        await expect(transport.notes.restore(q.row.note_id)).rejects.toThrow(
-          /"work\/b" could not be opened on this device earlier/,
-        );
-        expect(q.row.deleted_at).not.toBeNull();
+        await transport.notes.restore(q.row.note_id);
+
+        expect(q.row).toMatchObject({ deleted_at: null, seal_key: 0, access: "private" });
       });
 
       it("134: a lock does not end it, now the device record keeps it", async () => {
-        const q = await quarantined();
-        await takenBack(q);
+        const note = await transport.notes.createNote({ body: "bad", path: "team/in/b" });
         await transport.folders.settings.set("team", "shared");
+        const row = server.notes.get(note.note_id);
+        if (!row) throw new Error("note missing");
+        let junk = true;
+        around(async (method, path, _body, send) => {
+          const res = await send();
+          if (!junk || method !== "GET" || !path.endsWith(`/notes/${note.note_id}`)) return res;
+          return json(200, { ...(await res.json()), ciphertext: "bm90IGFuIGVudmVsb3Bl" });
+        });
+        await transport.folders.settings.set("team/in", "private");
+        junk = false;
+        const other = await unlocked();
+        await other.notes.list();
+        await vi.waitFor(() => expect(row.seal_key).toBe(0));
+        other.lock();
         transport.lock();
         await transport.unlock(SECRET);
         await transport.notes.list();
 
-        await expect(
-          transport.notes.updateMetadata(q.row.note_id, { path: "team/b" }),
-        ).rejects.toThrow(/could not be opened on this device earlier/);
+        // The rule above would raise it, were it not still held.
+        await transport.folders.settings.set("team/in", null);
 
-        expect(q.row).toMatchObject({ seal_key: 0, access: "private" });
+        expect(row).toMatchObject({ seal_key: 0, access: "private" });
       });
 
       it("135: Restore with a junk head says why and sends nothing; once it opens it lands", async () => {
@@ -1166,19 +1177,19 @@ describe("the seal gate, on the fake server", () => {
         expect(row).toMatchObject({ deleted_at: null, access: "private", seal_key: 0 });
       });
 
-      it("135: Restore on key 0 with a junk head stays in the trash when its level moved", async () => {
+      it("135: Restore on key 0 with a junk head lands private, with no head to open", async () => {
         const note = await transport.notes.createNote({ body: "x", path: "work/a" });
         await transport.notes.delete(note.note_id);
         await transport.folders.settings.set("work", "shared");
         const row = server.notes.get(note.note_id);
         if (!row) throw new Error("note missing");
-        expect(row).toMatchObject({ access: "shared", seal_key: 0 });
+        // In the trash it keeps its level, whatever its folder does meanwhile.
+        expect(row).toMatchObject({ access: "private", seal_key: 0 });
         row.snapshot = { ...row.snapshot, payload: "bm90IGFuIGVudmVsb3Bl" };
 
-        await expect(transport.notes.restore(note.note_id)).rejects.toThrow(
-          /could not be opened, so it stays in the trash/,
-        );
-        expect(row.deleted_at).not.toBeNull();
+        await transport.notes.restore(note.note_id);
+
+        expect(row).toMatchObject({ deleted_at: null, access: "private", seal_key: 0 });
       });
 
       it("135: Restore of a shared note on an older key with a junk head says why too", async () => {
@@ -1562,6 +1573,8 @@ describe("the seal gate, on the fake server", () => {
     const other = await unlocked();
     await other.notes.list();
     await other.folders.settings.set("work", "shared");
+    // A move alone keeps a private note private, so it is shared first.
+    await other.folders.settings.set("own/a", "shared", "file");
     await other.notes.updateMetadata(note.note_id, { path: "work/a" });
     other.lock();
     server.acceptsFor(note.note_id);
@@ -3128,6 +3141,54 @@ describe("the seal gate, on the fake server", () => {
       expect(server.calls.slice(sent).filter((c) => c.method !== "GET")).toEqual([]);
     });
 
+    describe("while a rotation is owed", () => {
+      /** A revoke that lands, and a rotation after it that does not. */
+      async function oweARotation() {
+        await approve(0x31, "breq_keep");
+        const gone = await approve(0x32, "breq_gone");
+        let fail = true;
+        intercept((method, path, body) => {
+          const b = body as { rotation?: unknown } | undefined;
+          if (fail && method === "POST" && path.endsWith("/notes/batch") && b?.rotation) {
+            fail = false;
+            return json(500, { code: "internal", message: "down" });
+          }
+          return null;
+        });
+        await expect(transport.bridges.revoke(gone.bridge_id)).rejects.toThrow(/did not finish/);
+      }
+
+      it("a trash with a rule of its own lands and leaves the rule", async () => {
+        const note = await transport.notes.createNote({ body: "x", path: "own/a" });
+        await transport.folders.settings.set("own/a", "shared", "file");
+        await oweARotation();
+        const before = batches().length;
+
+        await transport.notes.delete(note.note_id);
+
+        expect(server.notes.get(note.note_id)?.deleted_at).not.toBeNull();
+        const sent = batches().slice(before);
+        expect(sent).toHaveLength(1);
+        expect(sent[0]?.body).toMatchObject({ docs: [] });
+        expect((sent[0]?.body as { notes: unknown[] }).notes).toEqual([
+          { note_id: note.note_id, expected_version: expect.any(Number), trashed: true },
+        ]);
+      });
+
+      it("a folder trash lands and leaves its rules", async () => {
+        const inside = await transport.notes.createNote({ body: "x", path: "work/a" });
+        await transport.folders.settings.set("work", "shared");
+        await transport.folders.settings.set("work/a", "shared", "file");
+        await oweARotation();
+        const rules = server.docs.get("access_rules")?.version;
+
+        await transport.folders.dirs.delete("work");
+
+        expect(server.notes.get(inside.note_id)?.deleted_at).not.toBeNull();
+        expect(server.docs.get("access_rules")?.version).toBe(rules);
+      });
+    });
+
     it("a junk rules document leaves a bridge-filed note awaiting its confirm alone", async () => {
       await transport.folders.settings.set("work", "trusted");
       const filed = await transport.notes.createNote({ body: "f", path: "work/f" });
@@ -3742,13 +3803,11 @@ describe("the seal gate, on the fake server", () => {
       const other = await unlocked();
       await other.notes.list();
 
-      // Refused: metadata under 0 on a row under 1 would drop out of every list.
-      // The list's access check then settles the row, and a retry lands.
-      await expect(
-        other.notes.updateMetadata(note.note_id, { path: "work/renamed" }),
-      ).rejects.toMatchObject({ status: 409 });
-      await vi.waitFor(() => expect(row.seal_key).toBe(0));
+      // With no metadata this page read it as having no place, so private: the rename
+      // holds it there and takes the row to key 0 in the same write, so the metadata
+      // under 0 is on a row under 0 and the note stays in every list.
       await other.notes.updateMetadata(note.note_id, { path: "work/renamed" });
+      expect(row.seal_key).toBe(0);
 
       const fresh = await unlocked();
       expect((await fresh.notes.list()).map((n) => n.note_id)).toContain(note.note_id);
@@ -4223,7 +4282,7 @@ describe("the seal gate, on the fake server", () => {
     key.fill(0);
   });
 
-  it("a re-seal onto a shared key waits for an owed rotation, though the server never asks", async () => {
+  it("a move into a shared folder seals nothing under the old key while a rotation is owed", async () => {
     await transport.notes.createNote({ body: "x", path: "work/a" });
     const moving = await transport.notes.createNote({ body: "y", path: "more/b" });
     await transport.folders.settings.set("work", "shared");
@@ -4250,11 +4309,11 @@ describe("the seal gate, on the fake server", () => {
     await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(/did not finish/);
     sent.length = 0;
 
-    // A move, not a rule change: only the re-seal asks for the shared key.
+    // It stays private, so the move lands without the rotation.
     await transport.notes.updateMetadata(moving.note_id, { path: "work/b" });
 
-    expect(sent[0]?.rotation).toBe(true);
     expect(sent.flatMap((b) => b.keys)).not.toContain(1);
+    expect(server.notes.get(moving.note_id)).toMatchObject({ seal_key: 0, access: "private" });
   });
 
   it("a refused save drops the cached body, so the next open reads the new head", async () => {

@@ -454,12 +454,14 @@ describe("HttpTransport", () => {
     const key = await contentKeyFromServer();
     const target = await transport.notes.createNote({ body: "before", path: "own/plan" });
     await transport.notes.readBody(target.note_id);
-    // Another device moves it into a shared folder after this one read the note, so
-    // the rules do not share where this device last saw it.
+    // Another device shares it and moves it into a shared folder after this one read
+    // the note, so the rules do not share where this device last saw it. A move alone
+    // would keep it private.
     const other = makeTransport();
     await other.unlock({ passphrase: PASSPHRASE, accountId: ACCOUNT, kdfParams: KDF });
     await other.notes.list();
     await other.folders.settings.set("work", "shared");
+    await other.folders.settings.set("own/plan", "shared", "file");
     await other.notes.updateMetadata(target.note_id, { path: "work/plan" });
     other.lock();
     server.acceptsFor(target.note_id);
