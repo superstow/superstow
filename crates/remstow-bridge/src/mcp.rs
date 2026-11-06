@@ -26,6 +26,8 @@ pub trait Backend {
     fn take_notice(&mut self) -> Option<String> {
         None
     }
+    /// Keep what a call learned for the next run (the highest rules version read).
+    fn record(&mut self) {}
 }
 
 const INSTRUCTIONS: &str = "remstow is the user's notes. You can read only the notes they shared \
@@ -120,7 +122,9 @@ fn call_tool(backend: &mut dyn Backend, name: &str, args: &Map<String, Value>) -
             Ok(v) => v,
             Err(message) => return text_result(message, true),
         };
-        match run_tool(vault, name, args) {
+        let ran = run_tool(vault, name, args);
+        backend.record();
+        match ran {
             Ok(text) => {
                 let text = match backend.take_notice() {
                     Some(notice) => format!("{notice}\n\n{text}"),
@@ -129,7 +133,8 @@ fn call_tool(backend: &mut dyn Backend, name: &str, args: &Map<String, Value>) -
                 return text_result(text, false);
             }
             // The shared key moved on (a bridge was disconnected and the key
-            // rotated): open the vault again with the new wrap and retry once.
+            // rotated), or this bridge was disconnected: open the vault again,
+            // which starts a new approval for a token refused, and retry once.
             Err(e) if attempt == 0 && key_changed(&e) => backend.reset(),
             Err(e) => return text_result(e.to_string(), true),
         }
@@ -142,6 +147,7 @@ fn key_changed(e: &VaultError) -> bool {
         e,
         VaultError::KeyUnopenable
             | VaultError::OlderKey
+            | VaultError::Api(crate::api::ApiError::Unauthorised)
             | VaultError::Api(crate::api::ApiError::Server { status: 409, .. })
     )
 }

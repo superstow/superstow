@@ -332,7 +332,7 @@ export const alreadyConnected = () =>
 export const disconnectUnfinished = (bridgeId: string) =>
   new PlanError(
     "invalid",
-    `A disconnect did not finish, so a bridge may still be connected (${bridgeId}). Disconnect it again: nothing new can be shared from this tab until you do.`,
+    `A disconnect did not finish, so a bridge may still be connected (${bridgeId}). Disconnect it again, unless you just clicked Disconnect in another tab: then try again in a moment. Nothing new can be shared from this tab until it finishes.`,
   );
 
 export function createSealedVault({

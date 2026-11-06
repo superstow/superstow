@@ -118,6 +118,8 @@ pub struct Vault {
     listed_at: Option<Instant>,
     rules: Vec<Rule>,
     rules_at: Option<Instant>,
+    /// The highest rules version opened, here or by an earlier run.
+    rules_floor: u32,
     bodies: HashMap<String, (String, String)>,
 }
 
@@ -175,8 +177,20 @@ impl Vault {
             listed_at: None,
             rules: Vec::new(),
             rules_at: None,
+            rules_floor: 0,
             bodies: HashMap::new(),
         })
+    }
+
+    /// Start from the highest rules version an earlier run opened.
+    pub fn with_rules_floor(mut self, floor: u32) -> Self {
+        self.rules_floor = floor;
+        self
+    }
+
+    /// The highest rules version opened, to record.
+    pub fn rules_version(&self) -> u32 {
+        self.rules_floor
     }
 
     /// The account's last four characters, to say which one this bridge
@@ -308,8 +322,20 @@ impl Vault {
                         &ad_for_vault_doc("shared_rules", version),
                     )
                     .map_err(|_| VaultError::KeyUnopenable)?;
-                    let parsed: Value = serde_json::from_slice(&plain).unwrap_or(Value::Null);
-                    serde_json::from_value(parsed["rules"].clone()).unwrap_or_default()
+                    // An older copy served again: it could still trust a folder
+                    // the person has since taken off trusted. Read as no rules,
+                    // so everything waits for review.
+                    if version < self.rules_floor {
+                        eprintln!(
+                            "remstow-bridge: the server sent older sharing rules (version \
+                             {version}) than this bridge has read; sending everything for review"
+                        );
+                        Vec::new()
+                    } else {
+                        self.rules_floor = version;
+                        let parsed: Value = serde_json::from_slice(&plain).unwrap_or(Value::Null);
+                        serde_json::from_value(parsed["rules"].clone()).unwrap_or_default()
+                    }
                 }
             };
             self.rules_at = Some(Instant::now());
@@ -658,54 +684,75 @@ pub(crate) mod tests {
         assert_eq!(vault.level_at("inbox/y").unwrap(), "private");
     }
 
+    /// The sealed rules for bridges, trusting `inbox`, as the browser seals them
+    /// at `version`.
+    pub(crate) fn trusted_inbox_rules(version: u32) -> String {
+        let rules = json!({ "v": 1, "rules": [
+            { "folder_path": "inbox", "kind": "folder", "access": "trusted" }
+        ] })
+        .to_string();
+        // Under the key `wrap_for` hands over.
+        remstow_crypto::encrypt_envelope(
+            rules.as_bytes(),
+            &[7; 32],
+            &ad_for_vault_doc("shared_rules", version),
+        )
+        .expect("seals")
+    }
+
+    /// A vault at key 1 whose server serves `sealed` as rules version `version`.
+    fn vault_with_rules(pair: &BridgeKeyPair, sealed: &str, version: i64) -> Vault {
+        let server = serve_at(
+            pair,
+            1,
+            vec![(
+                "GET",
+                "/bridge/rules".into(),
+                json!({ "payload": sealed, "version": version }).to_string(),
+            )],
+        );
+        Vault::open(
+            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+            pair,
+            None,
+            0,
+            Some(APPROVED),
+        )
+        .expect("opens")
+    }
+
     /// The rules for bridges open only under the version they were sealed for: an
     /// old copy cannot be served under a newer number.
     #[test]
     fn shared_rules_open_only_at_the_version_they_were_sealed_for() {
         let pair = BridgeKeyPair::generate();
-        let wrap = wrap_for(&pair, "acct_mine", 1);
-        let session = (
-            "GET",
-            "/bridge/session".into(),
-            json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
-                    "shared_key_version": 1, "wrapped_shared_key": wrap })
-            .to_string(),
-        );
-        // The key `wrap_for` hands over.
-        let key = [7; 32];
-        let rules = json!({ "v": 1, "rules": [
-            { "folder_path": "inbox", "kind": "folder", "access": "trusted" }
-        ] })
-        .to_string();
-        let sealed = remstow_crypto::encrypt_envelope(
-            rules.as_bytes(),
-            &key,
-            &ad_for_vault_doc("shared_rules", 3),
-        )
-        .expect("seals");
+        let sealed = trusted_inbox_rules(3);
         for (version, opens) in [(3, true), (4, false), (i64::from(u32::MAX) + 3, false)] {
-            let server = crate::api::fake::serve(vec![
-                session.clone(),
-                (
-                    "GET",
-                    "/bridge/rules".into(),
-                    json!({ "payload": sealed, "version": version }).to_string(),
-                ),
-            ]);
-            let mut vault = Vault::open(
-                Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
-                &pair,
-                None,
-                0,
-                Some(APPROVED),
-            )
-            .expect("opens");
+            let mut vault = vault_with_rules(&pair, &sealed, version);
             assert_eq!(
                 vault.level_at("inbox/y").is_ok(),
                 opens,
                 "version {version}"
             );
         }
+    }
+
+    /// An old copy under its own number opens, so the bridge keeps the highest it
+    /// has read: below it, a folder the copy trusts is read as private.
+    #[test]
+    fn shared_rules_below_the_highest_read_trust_nothing() {
+        let pair = BridgeKeyPair::generate();
+        let sealed = trusted_inbox_rules(3);
+        let mut fresh = vault_with_rules(&pair, &sealed, 3);
+        assert_eq!(fresh.level_at("inbox/y").unwrap(), "trusted");
+        assert_eq!(fresh.rules_version(), 3, "the mark moves to what opened");
+
+        let mut same = vault_with_rules(&pair, &sealed, 3).with_rules_floor(3);
+        assert_eq!(same.level_at("inbox/y").unwrap(), "trusted");
+
+        let mut behind = vault_with_rules(&pair, &sealed, 3).with_rules_floor(4);
+        assert_eq!(behind.level_at("inbox/y").unwrap(), "private");
+        assert_eq!(behind.rules_version(), 4, "an older copy moves nothing");
     }
 
     /// What the test browser and the test bridge share.

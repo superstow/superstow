@@ -58,6 +58,11 @@ pub struct State {
     /// 0, and records the first key it opens.
     #[serde(default)]
     pub highest_key_version: u32,
+    /// The highest version of the sealed rules for bridges this bridge has opened.
+    /// An older copy served again could say a folder is still trusted, so one below
+    /// it is read as no rules: everything waits for review.
+    #[serde(default)]
+    pub highest_rules_version: u32,
     /// What a wrap from the browser that approved this bridge is authenticated
     /// with. Given only to the browser, in the address's fragment. Made with the key
     /// pair and lasting as long, like the code it travels with: a request made again
@@ -80,6 +85,7 @@ impl State {
             account_id: None,
             notice_owed: false,
             highest_key_version: 0,
+            highest_rules_version: 0,
             approval_secret: Some(new_approval_secret()),
         }
     }

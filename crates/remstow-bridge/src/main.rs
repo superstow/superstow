@@ -142,6 +142,10 @@ fn approval_lines(url: &str, code: &str, typed: &str, to_terminal: bool) -> Vec<
 const AWAITING_APPROVAL: &str = "This bridge is not approved yet. Ask the user to approve it in \
 the browser window that opened, checking the code against the one this bridge printed, then try again.";
 
+/// What a run says once its state file is gone.
+const FORGOTTEN: &str = "This bridge was forgotten on this machine (`remstow-bridge forget`). \
+Restart the agent to connect it again.";
+
 /// The bridge as an MCP backend: approved and opened, or on its way there.
 struct Live {
     dir: PathBuf,
@@ -163,7 +167,27 @@ impl Live {
         )
     }
 
-    fn save(&self) -> Result<(), String> {
+    /// Save over what is there, keeping what only goes one way: a floor or an
+    /// account another run of this bridge recorded meanwhile. No file means
+    /// `forget` ran, and nothing is written back.
+    ///
+    /// No file lock: two saves in the same moment can still lose one's raise.
+    fn save(&mut self) -> Result<(), String> {
+        let Some(saved) = state::load(&self.dir).map_err(|e| e.to_string())? else {
+            return Err(FORGOTTEN.into());
+        };
+        // Only this bridge's file: one for another server, or bound to another
+        // account (made after a `forget`), has floors that are not this run's.
+        let ours = saved.server == self.state.server
+            && (self.state.account_id.is_none() || saved.account_id == self.state.account_id);
+        if ours {
+            let s = &mut self.state;
+            s.highest_key_version = s.highest_key_version.max(saved.highest_key_version);
+            s.highest_rules_version = s.highest_rules_version.max(saved.highest_rules_version);
+            if s.account_id.is_none() {
+                s.account_id = saved.account_id;
+            }
+        }
         state::save(&self.dir, &self.state).map_err(|e| e.to_string())
     }
 
@@ -237,11 +261,14 @@ impl Live {
             .filter(|saved| saved.server == self.state.server))
     }
 
+    /// Take what another run saved, if this one has no token. No file means
+    /// `forget` ran: nothing is asked of the server, and nothing written back.
     fn reread(&mut self) -> Result<(), String> {
-        if self.state.token.is_none() {
-            if let Some(saved) = self.saved_here()? {
-                self.state = saved;
-            }
+        let Some(saved) = state::load(&self.dir).map_err(|e| e.to_string())? else {
+            return Err(FORGOTTEN.into());
+        };
+        if self.state.token.is_none() && saved.server == self.state.server {
+            self.state = saved;
         }
         Ok(())
     }
@@ -258,7 +285,9 @@ impl Live {
                 self.state.account_id.as_deref(),
                 self.state.highest_key_version,
                 self.state.approval_secret.as_deref(),
-            ) {
+            )
+            .map(|v| v.with_rules_floor(self.state.highest_rules_version))
+            {
                 Ok(v) => {
                     eprintln!("remstow-bridge: connected to account {}", v.account_hint());
                     let mut changed = false;
@@ -290,14 +319,14 @@ impl Live {
                     // forever, with a new key pair: whatever made someone
                     // revoke this bridge may have exposed the old one.
                     // It stays bound to its account: a new approval from
-                    // anyone else is refused too. It keeps the highest key it
-                    // opened: that account's versions only go up. Its approval
-                    // secret goes with the old key pair.
-                    let account_id = self.state.account_id.take();
-                    let highest = self.state.highest_key_version;
-                    self.state = State::new(&self.state.server);
-                    self.state.account_id = account_id;
-                    self.state.highest_key_version = highest;
+                    // anyone else is refused too. It keeps the highest key and
+                    // rules it opened: that account's versions only go up. Its
+                    // approval secret goes with the old key pair.
+                    let fresh = State::new(&self.state.server);
+                    let old = std::mem::replace(&mut self.state, fresh);
+                    self.state.account_id = old.account_id;
+                    self.state.highest_key_version = old.highest_key_version;
+                    self.state.highest_rules_version = old.highest_rules_version;
                     self.save()?;
                     Err(format!(
                         "This bridge was disconnected in remstow. {}",
@@ -376,6 +405,18 @@ impl mcp::Backend for Live {
         Some(notice)
     }
 
+    fn record(&mut self) {
+        let Some(read) = self.vault.as_ref().map(Vault::rules_version) else {
+            return;
+        };
+        if read > self.state.highest_rules_version {
+            self.state.highest_rules_version = read;
+            if let Err(e) = self.save() {
+                eprintln!("remstow-bridge: could not record the sharing rules read: {e}");
+            }
+        }
+    }
+
     fn vault(&mut self) -> Result<&mut Vault, String> {
         if self.vault.is_none() {
             self.advance()?;
@@ -413,7 +454,10 @@ fn main() -> ExitCode {
     if matches!(cli.command, Some(Command::Forget)) {
         return match state::remove(&dir) {
             Ok(()) => {
-                eprintln!("Forgotten. Revoke it in the web app too, under Settings, Agents.");
+                eprintln!(
+                    "Forgotten. Revoke it in the web app too, under Settings, Agents: an agent \
+                     already running goes on using it until then."
+                );
                 ExitCode::SUCCESS
             }
             Err(e) => {
@@ -511,14 +555,7 @@ mod tests {
                 json!({ "status": "pending" }).to_string(),
             ),
         ]);
-        let mut live = Live {
-            dir: dir.path().to_path_buf(),
-            state,
-            label: "test laptop".into(),
-            vault: None,
-            last_poll: None,
-            open: |_| {},
-        };
+        let mut live = live_opening(dir.path(), state, |_| {});
         let asked = live.advance().unwrap_err();
         assert!(asked.contains("approve"), "{asked}");
         assert!(
@@ -558,13 +595,22 @@ mod tests {
     }
 
     fn live(dir: &std::path::Path, state: State) -> Live {
+        live_opening(dir, state, |_| {})
+    }
+
+    /// A run as `main` starts one: its state file is there, written by
+    /// `load_or_create` if no other run had written it.
+    fn live_opening(dir: &std::path::Path, state: State, open: fn(&str)) -> Live {
+        if state::load(dir).unwrap().is_none() {
+            state::save(dir, &state).unwrap();
+        }
         Live {
             dir: dir.to_path_buf(),
             state,
             label: "test laptop".into(),
             vault: None,
             last_poll: None,
-            open: |_| {},
+            open,
         }
     }
 
@@ -743,14 +789,7 @@ mod tests {
             ),
         ]);
         state.server = server.clone();
-        let mut live = Live {
-            dir: dir.path().to_path_buf(),
-            state,
-            label: "test laptop".into(),
-            vault: None,
-            last_poll: None,
-            open: remember,
-        };
+        let mut live = live_opening(dir.path(), state, remember);
         let asked = live.advance().unwrap_err();
         let secret = live.state.approval_secret.clone().expect("a secret");
         assert!(remstow_crypto::bridge_wrap::is_approval_secret(&secret));
@@ -860,14 +899,7 @@ mod tests {
                 json!({ "status": "expired" }).to_string(),
             ),
         ]);
-        let mut live = Live {
-            dir: dir.path().to_path_buf(),
-            state,
-            label: "test laptop".into(),
-            vault: None,
-            last_poll: None,
-            open: remember,
-        };
+        let mut live = live_opening(dir.path(), state, remember);
         live.advance().unwrap_err();
         live.advance().unwrap_err();
         let opened = OPENED.lock().unwrap();
@@ -937,14 +969,7 @@ mod tests {
         for _ in 0..2 {
             // Each its own directory: neither has seen what the other saved.
             let dir = tempfile::tempdir().unwrap();
-            let mut run = Live {
-                dir: dir.path().to_path_buf(),
-                state: state.clone(),
-                label: "test laptop".into(),
-                vault: None,
-                last_poll: None,
-                open: remember,
-            };
+            let mut run = live_opening(dir.path(), state.clone(), remember);
             run.advance().unwrap_err();
         }
         let opened = OPENED.lock().unwrap();
@@ -1206,5 +1231,313 @@ mod tests {
         let saved = state::load(dir.path()).unwrap().unwrap();
         assert_eq!(saved.account_id.as_deref(), Some("acct_0000wxyz"));
         assert_eq!(saved.token.as_deref(), Some("pair_1.secret"));
+    }
+
+    /// What a server answers a new approval request in `whole`: a request for the
+    /// key it names.
+    fn created_for(whole: &str) -> String {
+        // `whole` runs the body on after the headers, which hold no brace.
+        let body: serde_json::Value =
+            serde_json::from_str(&whole[whole.find('{').unwrap()..]).unwrap();
+        let public: [u8; 32] = URL_SAFE_NO_PAD
+            .decode(body["public_key"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        json!({ "request_id": "breq_2", "poll_secret": "s",
+                "fingerprint": fingerprint(&public),
+                "expires_at": "2099-01-01T00:00:00Z" })
+        .to_string()
+    }
+
+    /// A fake server that opens `pair`'s vault until `revoked` is set, then refuses
+    /// the token on every call, and takes a new approval request from any key.
+    fn revocable_server(
+        pair: &remstow_crypto::bridge_wrap::BridgeKeyPair,
+        revoked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> String {
+        use std::sync::atomic::Ordering;
+        let wrap = vault::tests::wrap_for(pair, "acct_0000wxyz", 1);
+        api::fake::serve_with(move |method, path, whole| {
+            if method == "POST" && path.ends_with("/bridge/requests") {
+                return ("200 OK", created_for(whole));
+            }
+            if revoked.load(Ordering::SeqCst) {
+                let body = json!({ "code": "unauthorised", "message": "revoked" });
+                return ("401 Unauthorized", body.to_string());
+            }
+            if path.ends_with("/bridge/session") {
+                let body = json!({ "bridge_id": "pair_1", "account_id": "acct_0000wxyz",
+                                   "shared_key_version": 1, "wrapped_shared_key": wrap });
+                return ("200 OK", body.to_string());
+            }
+            if path.ends_with("/bridge/notes") {
+                return ("200 OK", "[]".to_string());
+            }
+            ("404 Not Found", "{}".to_string())
+        })
+        .0
+    }
+
+    /// One MCP tool call, as an agent makes it.
+    fn call(live: &mut Live, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": { "name": name, "arguments": arguments } });
+        mcp::handle(live, &call).unwrap()["result"].clone()
+    }
+
+    fn propose_inbox_note(live: &mut Live) -> serde_json::Value {
+        call(
+            live,
+            "propose_note",
+            json!({ "path": "inbox/x", "body": "b" }),
+        )
+    }
+
+    /// Disconnected while its vault is open: the next call starts a new approval,
+    /// as one with no vault open does, rather than answer "connect it again" until
+    /// the agent restarts.
+    #[test]
+    fn an_open_vault_whose_token_is_refused_starts_a_new_approval() {
+        use std::sync::{atomic::AtomicBool, atomic::Ordering, Arc};
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("https://127.0.0.1:1");
+        let revoked = Arc::new(AtomicBool::new(false));
+        state.server = revocable_server(&state.key_pair().unwrap(), Arc::clone(&revoked));
+        state.token = Some("pair_1.secret".into());
+        state.approval_secret = Some(vault::tests::APPROVED.into());
+        let mut live = live(dir.path(), state);
+        assert_eq!(call(&mut live, "list_notes", json!({}))["isError"], false);
+
+        revoked.store(true, Ordering::SeqCst);
+        // Reads the rules fresh, so it reaches the server.
+        let answer = propose_inbox_note(&mut live);
+        assert_eq!(answer["isError"], true);
+        let text = answer["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("disconnected in remstow"), "{text}");
+        assert_eq!(live.state.token, None);
+        assert_eq!(
+            live.state.pending.as_ref().map(|p| p.request_id.as_str()),
+            Some("breq_2")
+        );
+    }
+
+    /// `forget` removes the file while an agent's run is waiting for approval. That
+    /// run's next call must not write the key back.
+    #[test]
+    fn a_running_run_does_not_undo_a_forget() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = waiting_state();
+        let code = fingerprint(&state.key_pair().unwrap().public);
+        let (server, seen) = api::fake::serve_recorded(vec![(
+            "POST",
+            "/bridge/requests".into(),
+            "200 OK",
+            json!({ "request_id": "breq_2", "poll_secret": "s", "fingerprint": code,
+                    "expires_at": "2099-01-01T00:00:00Z" })
+            .to_string(),
+        )]);
+        state.server = server;
+        state.pending = None;
+        let mut run = live(dir.path(), state);
+        state::remove(dir.path()).unwrap();
+
+        for _ in 0..2 {
+            let refused = run.advance().unwrap_err();
+            assert!(refused.contains("forgotten"), "{refused}");
+        }
+        assert!(
+            state::load(dir.path()).unwrap().is_none(),
+            "the file came back"
+        );
+        assert!(seen.lock().unwrap().is_empty(), "it asked to be approved");
+        assert_eq!(run.state.pending, None);
+    }
+
+    /// Two runs share one token, and the other one has opened a newer key. A
+    /// revoke reaches this one first: what it saves keeps the other's mark.
+    #[test]
+    fn a_stale_runs_revoke_keeps_the_marks_another_run_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("https://127.0.0.1:1");
+        state.server = api::fake::serve_status(vec![(
+            "GET",
+            "/bridge/session".into(),
+            "401 Unauthorized",
+            json!({ "code": "unauthorised", "message": "revoked" }).to_string(),
+        )]);
+        state.token = Some("pair_1.secret".into());
+        state.approval_secret = Some(vault::tests::APPROVED.into());
+        let mut further = state.clone();
+        further.account_id = Some("acct_0000wxyz".into());
+        further.highest_key_version = 5;
+        further.highest_rules_version = 9;
+        state::save(dir.path(), &further).unwrap();
+
+        live(dir.path(), state).advance().unwrap_err();
+        let saved = state::load(dir.path()).unwrap().unwrap();
+        assert_eq!(saved.token, None, "the revoke reset ran");
+        assert_eq!(saved.highest_key_version, 5);
+        assert_eq!(saved.highest_rules_version, 9);
+        assert_eq!(saved.account_id.as_deref(), Some("acct_0000wxyz"));
+    }
+
+    /// A server opening key 1 for `pair`, serving `trusted_inbox_rules(version)`,
+    /// and taking proposals, with every request kept.
+    fn rules_server(
+        pair: &remstow_crypto::bridge_wrap::BridgeKeyPair,
+        version: u32,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let wrap = vault::tests::wrap_for(pair, "acct_0000wxyz", 1);
+        let rules = vault::tests::trusted_inbox_rules(version);
+        api::fake::serve_recorded(vec![
+            (
+                "GET",
+                "/bridge/session".into(),
+                "200 OK",
+                json!({ "bridge_id": "pair_1", "account_id": "acct_0000wxyz",
+                        "shared_key_version": 1, "wrapped_shared_key": wrap })
+                .to_string(),
+            ),
+            ("GET", "/bridge/notes".into(), "200 OK", "[]".into()),
+            (
+                "GET",
+                "/bridge/rules".into(),
+                "200 OK",
+                json!({ "payload": rules, "version": version }).to_string(),
+            ),
+            ("POST", "/bridge/proposals".into(), "200 OK", "{}".into()),
+        ])
+    }
+
+    /// Whether a proposal went out to land at once rather than wait for review.
+    fn sent_to_land(seen: &std::sync::Mutex<Vec<String>>) -> bool {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.starts_with("POST") && r.contains("\"apply\""))
+    }
+
+    /// The highest rules a run read is kept, so after a restart an older copy
+    /// served again trusts nothing: a new note waits for review.
+    #[test]
+    fn the_highest_rules_read_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("https://127.0.0.1:1");
+        let pair = state.key_pair().unwrap();
+        state.token = Some("pair_1.secret".into());
+        state.approval_secret = Some(vault::tests::APPROVED.into());
+        // Bound already, so no account notice saves the file for it.
+        state.account_id = Some("acct_0000wxyz".into());
+
+        let (server, seen) = rules_server(&pair, 4);
+        state.server = server;
+        let mut first = live(dir.path(), state);
+        assert_eq!(propose_inbox_note(&mut first)["isError"], false);
+        assert!(sent_to_land(&seen), "version 4 trusts inbox");
+        let mut restarted = state::load(dir.path()).unwrap().unwrap();
+        assert_eq!(restarted.highest_rules_version, 4);
+
+        let (server, seen) = rules_server(&pair, 3);
+        restarted.server = server;
+        let mut again = live(dir.path(), restarted);
+        assert_eq!(propose_inbox_note(&mut again)["isError"], false);
+        assert!(!sent_to_land(&seen), "the older copy still trusted inbox");
+    }
+
+    /// A fake server that refuses every token and takes a new approval request
+    /// from any key.
+    fn refusing_server() -> String {
+        api::fake::serve_with(|method, path, whole| {
+            if method == "POST" && path.ends_with("/bridge/requests") {
+                return ("200 OK", created_for(whole));
+            }
+            let body = json!({ "code": "unauthorised", "message": "revoked" });
+            ("401 Unauthorized", body.to_string())
+        })
+        .0
+    }
+
+    /// The file names another server (a run started with `--server`). A revoke
+    /// here keeps this run's own account and floors, and takes none of that file's.
+    #[test]
+    fn a_revoke_beside_another_servers_file_keeps_its_own_marks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut elsewhere = State::new("https://elsewhere.example");
+        elsewhere.account_id = Some("acct_0000zzzz".into());
+        elsewhere.highest_key_version = 9;
+        elsewhere.highest_rules_version = 9;
+        state::save(dir.path(), &elsewhere).unwrap();
+        let mut state = State::new("https://127.0.0.1:1");
+        state.server = refusing_server();
+        state.token = Some("pair_1.secret".into());
+        state.approval_secret = Some(vault::tests::APPROVED.into());
+        state.account_id = Some("acct_0000wxyz".into());
+        state.highest_key_version = 2;
+        state.highest_rules_version = 3;
+
+        live(dir.path(), state).advance().unwrap_err();
+        let saved = state::load(dir.path()).unwrap().unwrap();
+        assert_eq!(saved.token, None, "the revoke reset ran");
+        assert_eq!(saved.account_id.as_deref(), Some("acct_0000wxyz"));
+        assert_eq!(saved.highest_key_version, 2);
+        assert_eq!(saved.highest_rules_version, 3);
+    }
+
+    /// After `forget`, a new run bound the file to another account; or the file is
+    /// another server's. A run saving takes none of those floors, or it would
+    /// refuse its own key.
+    #[test]
+    fn a_save_takes_no_floors_from_another_bridges_file() {
+        let saved_over = |theirs: State, mine: State| {
+            let dir = tempfile::tempdir().unwrap();
+            state::save(dir.path(), &theirs).unwrap();
+            live(dir.path(), mine).save().unwrap();
+            state::load(dir.path()).unwrap().unwrap()
+        };
+        let mut theirs = State::new("https://127.0.0.1:1");
+        theirs.account_id = Some("acct_0000yyyy".into());
+        theirs.highest_key_version = 7;
+        theirs.highest_rules_version = 9;
+        let mut mine = State::new("https://127.0.0.1:1");
+        mine.account_id = Some("acct_0000xxxx".into());
+        mine.highest_key_version = 1;
+        let saved = saved_over(theirs, mine);
+        assert_eq!(saved.account_id.as_deref(), Some("acct_0000xxxx"));
+        assert_eq!(saved.highest_key_version, 1);
+        assert_eq!(saved.highest_rules_version, 0);
+
+        // Neither bound yet: only the server tells them apart.
+        let mut elsewhere = State::new("https://elsewhere.example");
+        elsewhere.highest_key_version = 7;
+        elsewhere.highest_rules_version = 9;
+        let saved = saved_over(elsewhere, State::new("https://127.0.0.1:1"));
+        assert_eq!(saved.server, "https://127.0.0.1:1");
+        assert_eq!(saved.highest_key_version, 0);
+        assert_eq!(saved.highest_rules_version, 0);
+    }
+
+    /// `forget` while a run's vault is open: its next call reads newer rules and
+    /// would record them. `reread` never runs here, so `save` is what keeps the
+    /// file gone.
+    #[test]
+    fn recording_after_a_forget_writes_nothing_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("https://127.0.0.1:1");
+        let pair = state.key_pair().unwrap();
+        state.token = Some("pair_1.secret".into());
+        state.approval_secret = Some(vault::tests::APPROVED.into());
+        state.account_id = Some("acct_0000wxyz".into());
+        state.server = rules_server(&pair, 4).0;
+        let mut run = live(dir.path(), state);
+        assert_eq!(call(&mut run, "list_notes", json!({}))["isError"], false);
+        state::remove(dir.path()).unwrap();
+
+        assert_eq!(propose_inbox_note(&mut run)["isError"], false);
+        assert_eq!(run.state.highest_rules_version, 4, "it did read them");
+        assert!(
+            state::load(dir.path()).unwrap().is_none(),
+            "the file came back"
+        );
     }
 }

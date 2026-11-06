@@ -75,7 +75,10 @@ The bridge keeps its private key and token in one file readable only by you:
 `~/Library/Application Support/remstow-bridge/state.json` on macOS, and
 `%APPDATA%\remstow-bridge\state.json` on Windows (or `$REMSTOW_BRIDGE_HOME`).
 `remstow-bridge status` shows where it points; `remstow-bridge forget` deletes
-it.
+it. An agent already running goes on using the bridge until you also
+disconnect it in the web app, under Settings, Agents, or restart the agent.
+Restart running agents before you connect the bridge again: until then, one of
+them can write its old key back over the new one.
 
 ## Older instructions
 
