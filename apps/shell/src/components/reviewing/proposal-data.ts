@@ -31,7 +31,7 @@ export type DecryptedProposal = {
  * when they land they'll get a dedicated marker on the wire and this can
  * branch on it. Until then, edits and deletes both fall into "edit".
  */
-export function badgeFor(proposal: Proposal): ProposalBadge {
+function badgeFor(proposal: Proposal): ProposalBadge {
   if (proposal.auto_accepted) return "auto-accepted";
   return proposal.target_note_id === null ? "new" : "edit";
 }

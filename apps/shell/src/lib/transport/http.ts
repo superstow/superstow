@@ -35,7 +35,6 @@ import type {
   Frontmatter,
   NoteCreateRequest,
   NoteMetadata,
-  NoteRecord,
   NoteSnapshot,
   NoteStructure,
   Proposal,
@@ -119,6 +118,16 @@ const META_VERSION_AT_CREATE = 1;
  *  dialog, and the person has to read this. */
 const acceptRefused = (message: string) =>
   new ApiErrorResponse(409, { code: "invalid_input", message });
+
+/** A new head as a patch sends it: sealed, so its nonce and associated data are inside. */
+const sealedHead = (snapshotId: string, payload: string, opCount: number, sealKey: number) => ({
+  snapshot_id: snapshotId,
+  payload,
+  nonce: "",
+  associated_data: "",
+  op_count: opCount,
+  seal_key: sealKey,
+});
 
 function mintNoteId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(10));
@@ -230,7 +239,7 @@ function patchMeta(current: NoteMeta, patch: Record<string, unknown>): NoteMeta 
   return next;
 }
 
-export interface HttpTransportConfig {
+interface HttpTransportConfig {
   readonly api: ApiClient;
   /** Draft storage substrate; defaults to the auto-selected module backend. */
   readonly draftBackend?: DraftBackend;
@@ -373,9 +382,9 @@ export function createHttpTransport({
     string,
     { readonly snapshotId: string; readonly snap: DecryptedSnapshot | null }
   >();
-  // Bumped on lock and unlock, so a read that lands after one cannot put a
-  // body back into the cache.
-  let generation = 0;
+  // The vault's session, bumped on lock and unlock, so a read that lands after one
+  // cannot put a body back into the cache.
+  const generation = () => vault.session();
   // The target of each edit this tab accepted, so an undo knows which note's
   // head it moved back.
   const acceptedTargets = new Map<string, string>();
@@ -400,7 +409,7 @@ export function createHttpTransport({
     gen: number,
     snap: DecryptedSnapshot | null,
   ): void {
-    if (gen !== generation) return;
+    if (gen !== generation()) return;
     // A different snapshot than the current one: either a read that started
     // before a newer write, or a newer head this tab has not listed yet.
     // Either way the entry held now is in doubt, so drop it, never serve it.
@@ -415,7 +424,7 @@ export function createHttpTransport({
    *  a hundred to a request. The server may answer a request in part (it caps
    *  how much one response carries); the rest is asked for again. A request
    *  that fails leaves its notes uncached, so the next search asks again. */
-  async function loadBodies(noteIds: ReadonlyArray<string>, gen = generation): Promise<void> {
+  async function loadBodies(noteIds: ReadonlyArray<string>, gen = generation()): Promise<void> {
     // A note with no head (a placeholder) has no body to fetch.
     const wanted = noteIds.filter((id) => vault.headOf(id) !== null && cached(id) === undefined);
     const chunks: string[][] = [];
@@ -431,7 +440,7 @@ export function createHttpTransport({
         } catch {
           return;
         }
-        if (gen !== generation) return;
+        if (gen !== generation()) return;
         // Keyed by the id the snapshot names, which is also what its AD binds:
         // a body the server files under another note's id will not open there.
         const byId = new Map(heads.map((h) => [h.note_id, h]));
@@ -461,7 +470,7 @@ export function createHttpTransport({
   let warming: Promise<void> | null = null;
   function warm(): Promise<void> {
     if (warming) return warming;
-    const gen = generation;
+    const gen = generation();
     const run: Promise<void> = vault
       .listNotes()
       .then((live) =>
@@ -615,14 +624,7 @@ export function createHttpTransport({
       const under = vault.gate.body(noteId, "accept");
       const { snapshotId, ciphertext, sealKey } = sealSnapshot(noteId, body, under, "accept");
       const saved = await api.notes.patchLocked(noteId, {
-        snapshot: {
-          snapshot_id: snapshotId,
-          payload: ciphertext,
-          nonce: "",
-          associated_data: "",
-          op_count: snap.op_count + 1,
-          seal_key: sealKey,
-        },
+        snapshot: sealedHead(snapshotId, ciphertext, snap.op_count + 1, sealKey),
         ops: [],
         previous_snapshot_id: snap.snapshot_id,
       });
@@ -749,7 +751,7 @@ export function createHttpTransport({
         const hit = cached(noteId)?.snap;
         if (hit) return hit;
       }
-      const gen = generation;
+      const gen = generation();
       const snap = await api.notes.get(noteId);
       assertSameNote(snap, noteId);
       const opened = openSnapshot(snap, opts?.opened === true);
@@ -792,18 +794,11 @@ export function createHttpTransport({
         under = vault.gate.body(noteId, "save");
       }
       const { snapshotId, ciphertext, sealKey } = sealSnapshot(noteId, input.body, under, "save");
-      const gen = generation;
+      const gen = generation();
       let snap: NoteSnapshot;
       try {
         snap = await api.notes.patch(noteId, {
-          snapshot: {
-            snapshot_id: snapshotId,
-            payload: ciphertext,
-            nonce: "",
-            associated_data: "",
-            op_count: input.opCount,
-            seal_key: sealKey,
-          },
+          snapshot: sealedHead(snapshotId, ciphertext, input.opCount, sealKey),
           ops: [],
           previous_snapshot_id: input.previousSnapshotId,
         });
@@ -872,19 +867,14 @@ export function createHttpTransport({
   }
 
   function openProposal(p: Proposal): Proposal {
-    if (!p.seal_key || !p.meta) return p;
-    {
-      const m = proposalMeta(p);
-      if (m === null) return p;
-      return {
-        ...p,
-        ...(typeof m.path === "string" ? { path: m.path } : {}),
-        ...(m.frontmatter && typeof m.frontmatter === "object"
-          ? { frontmatter: m.frontmatter }
-          : {}),
-        ...(typeof m.summary === "string" ? { summary: m.summary } : {}),
-      };
-    }
+    const m = proposalMeta(p);
+    if (m === null) return p;
+    return {
+      ...p,
+      ...(typeof m.path === "string" ? { path: m.path } : {}),
+      ...(m.frontmatter && typeof m.frontmatter === "object" ? { frontmatter: m.frontmatter } : {}),
+      ...(typeof m.summary === "string" ? { summary: m.summary } : {}),
+    };
   }
 
   const proposals = {
@@ -1063,11 +1053,7 @@ export function createHttpTransport({
             "A note under this proposal's id was not made here, so nothing was accepted.",
           );
         }
-        if (kept?.unreadable) {
-          throw acceptRefused(
-            "This note could not be opened, so nothing new is written to it. Remove it instead.",
-          );
-        }
+        if (kept?.unreadable) throw bodyRefusal({ code: "quarantined" }, "accept");
         try {
           await api.proposals.accept(proposal.proposal_id, {});
         } catch (err) {
@@ -1142,7 +1128,6 @@ export function createHttpTransport({
     bodies.clear();
     acceptedTargets.clear();
     firstHeads.clear();
-    generation++;
     warming = null;
     keyAccountId = null;
     setUnlocked(false);
@@ -1452,7 +1437,6 @@ export function createHttpTransport({
       vault.clear();
       bodies.clear();
       acceptedTargets.clear();
-      generation++;
       warming = null;
       await vault.openRecord();
       setUnlocked(true);

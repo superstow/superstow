@@ -72,7 +72,7 @@ export type Decision =
   | { readonly ok: false; readonly refusal: Refusal };
 
 /** A row of a listing whose metadata opened (or had none to open). */
-export type ListedNote = {
+type ListedNote = {
   readonly noteId: string;
   readonly sealKey: number;
   readonly metaNull: boolean;
@@ -80,7 +80,7 @@ export type ListedNote = {
   readonly path?: string | null;
 };
 
-export interface SealGateDeps {
+interface SealGateDeps {
   readonly getAccountId: () => string | null;
   /** The level the rules give `path`, or null if no rules are read yet. */
   readonly levelOf?: (path: string | null) => Access | null;
@@ -216,6 +216,11 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
     return state;
   }
   const account = () => stateOf(getAccountId() ?? "");
+  /** Whether this account has marks for the bridge that say `is`. */
+  const marked = (bridgeId: string, is: (r: RevokeMarks) => boolean) => {
+    const r = account().revoked.get(bridgeId);
+    return r !== undefined && is(r);
+  };
 
   function raiseFloor(key: number): void {
     const state = account();
@@ -511,18 +516,15 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
       folders: { at: number; value: DeviceRecord["folders"]["value"] } | null = null,
     ): void {
       const state = account();
-      if (pins && pins.at > state.pins.at) {
-        state.pins = pins;
-        state.dirty = true;
-      }
-      if (rules && rules.at > state.rules.at) {
-        state.rules = rules;
-        state.dirty = true;
-      }
-      if (folders && folders.at > state.folders.at) {
-        state.folders = folders;
-        state.dirty = true;
-      }
+      const take = <K extends "pins" | "rules" | "folders">(k: K, next: AccountState[K] | null) => {
+        if (next && next.at > state[k].at) {
+          state[k] = next;
+          state.dirty = true;
+        }
+      };
+      take("pins", pins);
+      take("rules", rules);
+      take("folders", folders);
     },
     recordedPins: () => account().pins.value,
     recordedRules: () => account().rules,
@@ -744,10 +746,7 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
       unopened.delete(noteId);
     },
 
-    isRevoked(bridgeId: string): boolean {
-      const r = account().revoked.get(bridgeId);
-      return r !== undefined && isOff(r);
-    },
+    isRevoked: (bridgeId: string) => marked(bridgeId, isOff),
     /** A Disconnect of this pin, or of one seen beside it with its key, was clicked
      *  and is waiting for the lock. */
     isDisconnecting(bridgeId: string): boolean {
@@ -764,19 +763,9 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
       };
       return walk(bridgeId);
     },
-    wasApproveRefused(bridgeId: string): boolean {
-      const r = account().revoked.get(bridgeId);
-      return r !== undefined && r.refused && r.asked === 0;
-    },
-    isRevokePending(bridgeId: string): boolean {
-      const r = account().revoked.get(bridgeId);
-      return r !== undefined && isPending(r);
-    },
+    wasApproveRefused: (bridgeId: string) => marked(bridgeId, (r) => r.refused && r.asked === 0),
     /** The person disconnected it, and that has not been seen to land. */
-    isDisconnectUnconfirmed(bridgeId: string): boolean {
-      const r = account().revoked.get(bridgeId);
-      return r !== undefined && isUnconfirmed(r);
-    },
+    isDisconnectUnconfirmed: (bridgeId: string) => marked(bridgeId, isUnconfirmed),
 
     /** The person forgot this device: nothing of this account's is kept, not even
      *  for the life of the page. */

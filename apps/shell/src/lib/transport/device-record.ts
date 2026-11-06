@@ -42,7 +42,7 @@ export type RevokeMarks = {
   readonly taken: boolean;
 };
 
-export type QuarantineMarks = {
+type QuarantineMarks = {
   /** Times this note could not be opened. Above `freed`, it is quarantined. */
   readonly held: number;
   /** How far the person's own rule has ended that. */
@@ -50,7 +50,7 @@ export type QuarantineMarks = {
 };
 
 /** The last this device knows of a note's key. */
-export type NoteMarks = {
+type NoteMarks = {
   /** Above `down`, it is on a shared key by this device's own write or read. */
   readonly up: number;
   /** At or above `up`, it was last seen under the content key. */
@@ -62,7 +62,7 @@ export type NoteMarks = {
 };
 
 /** A document's content at the version it was bound to. */
-export type AtVersion<T> = { readonly at: number; readonly value: T };
+type AtVersion<T> = { readonly at: number; readonly value: T };
 
 export type DeviceRecord = {
   /** The highest shared key this device has seen for the account. */

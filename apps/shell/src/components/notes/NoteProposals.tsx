@@ -189,11 +189,7 @@ function ProposalBlock(props: {
   return (
     <>
       <Show when={p().kept_behind}>
-        <KeptBehindNotice
-          bridgeId={p().pairing_id}
-          label={props.item.pairingLabel}
-          gone={props.item.bridgeGone}
-        />
+        <KeptBehindNotice item={props.item} />
       </Show>
       <ProposalPanelView
         agent={props.item.pairingLabel}

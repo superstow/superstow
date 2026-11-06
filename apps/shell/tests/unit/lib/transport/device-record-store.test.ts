@@ -173,7 +173,7 @@ describe("the gate's mirror, taking in another tab's copy", () => {
   it("a click in another tab counts as a Disconnect here, so its wait cannot stick", () => {
     const g = createSealGate({ getAccountId: () => "A" });
     g.owner().absorb(rec({ revoked: new Map([["a", { ...marks, clicked: 1 }]]) }));
-    expect(g.isRevokePending("a")).toBe(true);
+    expect(g.owner().pendingRevokes().includes("a")).toBe(true);
     expect(g.isDisconnecting("a")).toBe(false);
   });
 
@@ -185,7 +185,7 @@ describe("the gate's mirror, taking in another tab's copy", () => {
     expect(g.isRevoked("a")).toBe(false);
     expect(g.isDisconnecting("a")).toBe(true);
     owner.revoke("a");
-    expect(g.isRevokePending("a")).toBe(true);
+    expect(g.owner().pendingRevokes().includes("a")).toBe(true);
   });
 
   it("a pin another tab saw beside one disconnected here goes too", () => {
@@ -330,8 +330,8 @@ describe("two tabs writing at once", () => {
     b.gate.owner().revoke("two");
     await Promise.all([a.syncRecord(), b.syncRecord()]);
     await c.openRecord();
-    expect(c.gate.isRevokePending("one")).toBe(true);
-    expect(c.gate.isRevokePending("two")).toBe(true);
+    expect(c.gate.owner().pendingRevokes().includes("one")).toBe(true);
+    expect(c.gate.owner().pendingRevokes().includes("two")).toBe(true);
   });
 
   it("a record that will not open is left as it is, and shared writes are refused", async () => {

@@ -470,11 +470,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
 
       <Show when={props.loaded.item.proposal.kept_behind}>
         <div class="px-4 py-2 border-b border-hairline-2">
-          <KeptBehindNotice
-            bridgeId={props.loaded.item.proposal.pairing_id}
-            label={props.loaded.item.pairingLabel}
-            gone={props.loaded.item.bridgeGone}
-          />
+          <KeptBehindNotice item={props.loaded.item} />
         </div>
       </Show>
 

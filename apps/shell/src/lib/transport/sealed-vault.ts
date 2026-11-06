@@ -130,7 +130,7 @@ export type NoteEdit = {
 };
 
 /** What a plan asks for. Absent documents are left as they are. */
-export type Mutation = {
+type Mutation = {
   readonly notes?: ReadonlyArray<NoteEdit>;
   readonly folders?: ReadonlyArray<Folder>;
   readonly rules?: ReadonlyArray<FolderSetting>;
@@ -181,6 +181,8 @@ const raises = (from: Access | undefined, to: Access) => RANK[to] > RANK[from ??
  *  means another writer landed in between; three in a row is not contention
  *  a person can see, it is something wrong. */
 const MAX_ATTEMPTS = 3;
+
+const DOC_NAMES = ["folders", "access_rules", "shared_rules", "bridges"] as const;
 
 /** A write that seals under a shared key while a rotation is owed. Shaped as
  *  the server's own refusal, so `retrying` has one thing to look for. Not code
@@ -241,13 +243,12 @@ const rotationOwed = (err: unknown) =>
 /** How many note bodies a re-seal fetches at once. */
 const RESEAL_CONCURRENCY = 6;
 
-export interface SealedVaultDeps {
+interface SealedVaultDeps {
   readonly api: ApiClient;
   /** The content key; throws when locked. Never stored here. */
   readonly getKey: () => Uint8Array;
   /** The account the key belongs to: a bridge's wrap is bound to it. */
   readonly getAccountId?: () => string | null;
-  readonly now?: () => Date;
   /** Where the device record is kept. Null: nowhere, and shared writes are refused.
    *  Absent: IndexedDB, or null where the browser has none. */
   readonly deviceBackend?: DeviceBackend | null;
@@ -339,7 +340,6 @@ export function createSealedVault({
   api,
   getKey,
   getAccountId = () => null,
-  now = () => new Date(),
   deviceBackend,
   onRecordGone = () => undefined,
 }: SealedVaultDeps) {
@@ -348,7 +348,6 @@ export function createSealedVault({
   type Doc<T> = { version: number; value: T };
   let folders: Doc<ReadonlyArray<Folder>> = { version: 0, value: [] };
   let rules: Doc<ReadonlyArray<FolderSetting>> = { version: 0, value: [] };
-  let sharedRulesVersion = 0;
   let bridgesDoc: Doc<BridgesDoc> = { version: 0, value: EMPTY_BRIDGES };
   let docsLoaded = false;
   // Documents the last read of a write that only reduces sharing could not open.
@@ -453,12 +452,21 @@ export function createSealedVault({
           taken = true;
           owner.absorb(theirs);
           const next = encodeRecord(owner.record(), epoch);
-          if (stored !== undefined && encodeRecord(theirs, epoch) === next) {
+          const unchanged = stored !== undefined && encodeRecord(theirs, epoch) === next;
+          // One with none is written even unchanged, so the first tab to get here stamps
+          // the epoch every other tab then reads, rather than each keeping its own.
+          if (unchanged && said !== "") {
             lastStored.set(name, stored);
           } else {
             const sealed = encryptEnvelope(new TextEncoder().encode(next), getKey(), ad);
-            await store.set(name, sealed);
-            lastStored.set(name, sealed);
+            try {
+              await store.set(name, sealed);
+              lastStored.set(name, sealed);
+            } catch (err) {
+              // Only the stamp failed, and nothing is lost: go on as if it was not tried.
+              if (!unchanged || stored === undefined) throw err;
+              lastStored.set(name, stored);
+            }
           }
           known.set(name, epoch);
           owner.recordFailed(false);
@@ -653,12 +661,7 @@ export function createSealedVault({
     const broken = new Map<VaultDocName, Error>();
     // What each document's version counts for. Absent means version 0, which is
     // below any mark: a server cannot get past one by hiding the document.
-    const versions = new Map<VaultDocName, number>([
-      ["folders", 0],
-      ["access_rules", 0],
-      ["shared_rules", 0],
-      ["bridges", 0],
-    ]);
+    const versions = new Map<VaultDocName, number>(DOC_NAMES.map((name) => [name, 0]));
     const nextServed = new Map<VaultDocName, number>();
     /** The document as opened, or as it was if this read may go without it. */
     function opened<T>(name: VaultDocName, doc: VaultDoc, was: Doc<T>, value: () => T): Doc<T> {
@@ -678,7 +681,6 @@ export function createSealedVault({
     lastReported = reported;
     let nextFolders: Doc<ReadonlyArray<Folder>> = { version: 0, value: [] };
     let nextRules: Doc<ReadonlyArray<FolderSetting>> = { version: 0, value: [] };
-    let nextShared = 0;
     let nextBridges: Doc<BridgesDoc> = { version: 0, value: EMPTY_BRIDGES };
     const content = getKey();
     for (const doc of docs) {
@@ -692,7 +694,6 @@ export function createSealedVault({
           decodeRules(openDoc("access_rules", doc, content)),
         );
       } else if (doc.name === "shared_rules") {
-        nextShared = doc.version;
         const under = readSharedRules(doc, reported);
         const mark = gate.docMark("shared_rules");
         // An honest copy always opens under one of these, since a rotation rewrites it.
@@ -735,7 +736,6 @@ export function createSealedVault({
     gate.observePins(bridgesDoc.value.pins);
     folders = nextFolders;
     rules = nextRules;
-    sharedRulesVersion = nextShared;
     served.clear();
     for (const [name, version] of nextServed) served.set(name, version);
     unreadable = broken;
@@ -991,7 +991,13 @@ export function createSealedVault({
     // What the plan was made from. The lock stops other tabs, not other devices,
     // and a plain read landing during the fetches below may bring their versions:
     // naming a newer version than the plan saw would pass the server's check.
-    const seen = { notes, folders, rules, sharedRulesVersion, bridgesDoc };
+    const seen = {
+      notes,
+      folders,
+      rules,
+      sharedRulesVersion: served.get("shared_rules") ?? 0,
+      bridgesDoc,
+    };
     const nextRules = m.rules ?? seen.rules.value;
     const rotating = m.rotation !== undefined;
     const startedIn = session;
@@ -1282,7 +1288,7 @@ export function createSealedVault({
       });
     };
     if (m.folders) {
-      const value = pruneExpiredFolders(m.folders, now());
+      const value = pruneExpiredFolders(m.folders, new Date());
       docWrite("folders", seen.folders.version, encodeFolders(value));
     }
     if (m.rules) docWrite("access_rules", seen.rules.version, encodeRules(m.rules));
@@ -1477,7 +1483,7 @@ export function createSealedVault({
     res: BatchResponse,
     written: ReadonlyMap<VaultDocName, number>,
   ): void {
-    const stamp = now().toISOString();
+    const stamp = new Date().toISOString();
     const edits = new Map((m.notes ?? []).map((e) => [e.noteId, e]));
     const next = new Map(notes);
     for (const { note_id, meta_version } of res.notes) {
@@ -1524,15 +1530,14 @@ export function createSealedVault({
           name === "bridges" && nextBridges ? { at: version, value: nextBridges.pins } : null,
           name === "access_rules" && m.rules ? { at: version, value: m.rules } : null,
           name === "folders" && m.folders
-            ? { at: version, value: pruneExpiredFolders(m.folders, now()) }
+            ? { at: version, value: pruneExpiredFolders(m.folders, new Date()) }
             : null,
         );
       }
       if (name === "folders" && m.folders) {
-        folders = { version, value: pruneExpiredFolders(m.folders, now()) };
+        folders = { version, value: pruneExpiredFolders(m.folders, new Date()) };
       }
       if (name === "access_rules" && m.rules) rules = { version, value: m.rules };
-      if (name === "shared_rules") sharedRulesVersion = version;
       if (name === "bridges") {
         bridgesDoc = { version, value: nextBridges ?? bridgesDoc.value };
         gate.observePins(bridgesDoc.value.pins);
@@ -1619,23 +1624,20 @@ export function createSealedVault({
       if (getAccountId() !== account) throw new TransportLockedError();
     };
     const held: Held = { still, readAll: () => ensureLoaded(true, reduces), owner };
+    /** Checked for the account before it starts. */
+    const guarded =
+      <A extends unknown[], R>(fn: (...args: A) => R) =>
+      (...args: A): R => {
+        still();
+        return fn(...args);
+      };
     const writer: Writer = {
-      mutate(plan, opts) {
-        still();
-        return mutateHeld(plan, held, opts);
-      },
-      rotateOwed() {
-        still();
-        return rotateNow(held);
-      },
-      refresh() {
-        still();
-        return held.readAll();
-      },
-      refreshNotes() {
-        still();
-        return refreshNotes();
-      },
+      mutate: guarded((plan: (s: VaultState) => Mutation, opts?: { fresh?: boolean }) =>
+        mutateHeld(plan, held, opts),
+      ),
+      rotateOwed: guarded(() => rotateNow(held)),
+      refresh: guarded(() => held.readAll()),
+      refreshNotes: guarded(() => refreshNotes()),
       retry(attempt, refused) {
         return retrying(attempt, refused, held);
       },
@@ -1812,10 +1814,9 @@ export function createSealedVault({
         "invalid",
         "The key moved, but this could not finish writing your sharing settings. Try Re-secure sharing again.",
       );
-    const names = ["folders", "access_rules", "shared_rules", "bridges"] as const;
     // Written above its own number, a junk document's number becomes this device's
     // mark, and an honest server could then never get back above it.
-    for (const name of names) {
+    for (const name of DOC_NAMES) {
       if ((served.get(name) ?? 0) > gate.docMark(name) + MAX_RESECURE_WRITES) throw farAhead();
     }
     // Only the number, and only above what it can reach: past it, no key is taken from
@@ -1850,9 +1851,9 @@ export function createSealedVault({
       const foldersNow = recordedFolders.at > 0 ? recordedFolders.value : folders.value;
       // Taken before anything is written, or a mark raised by the first write would
       // call for one more than there has to be.
-      const targets = names
-        .filter((name) => gate.docMark(name) > 0 || served.has(name))
-        .map((name) => [name, Math.max(gate.docMark(name), served.get(name) ?? 0) + 1] as const);
+      const targets = DOC_NAMES.filter((name) => gate.docMark(name) > 0 || served.has(name)).map(
+        (name) => [name, Math.max(gate.docMark(name), served.get(name) ?? 0) + 1] as const,
+      );
       for (let n = 1; ; n++) {
         const listed = await api.bridges.list();
         settleRevokes(listed, held);
@@ -2111,12 +2112,13 @@ export function createSealedVault({
     },
 
     /** Forget everything opened. Called on lock. */
+    /** Bumped by `clear`. */
+    session: () => session,
     clear(): void {
       for (const key of sharedKeys.values()) key.fill(0);
       sharedKeys.clear();
       gate.clear();
       session++;
-      sharedRulesVersion = 0;
       bridgesDoc = { version: 0, value: EMPTY_BRIDGES };
       notes = new Map();
       notesLoaded = false;
@@ -2129,5 +2131,3 @@ export function createSealedVault({
     },
   };
 }
-
-export type SealedVault = ReturnType<typeof createSealedVault>;

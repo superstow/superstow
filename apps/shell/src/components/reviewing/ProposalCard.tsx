@@ -146,11 +146,7 @@ export function ProposalCard(props: Props) {
       </Show>
 
       <Show when={props.item.proposal.kept_behind && (props.mode ?? "actionable") === "actionable"}>
-        <KeptBehindNotice
-          bridgeId={props.item.proposal.pairing_id}
-          label={props.item.pairingLabel}
-          gone={props.item.bridgeGone}
-        />
+        <KeptBehindNotice item={props.item} />
       </Show>
 
       <Show when={(props.mode ?? "actionable") === "actionable"}>

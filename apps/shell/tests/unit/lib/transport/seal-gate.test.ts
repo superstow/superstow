@@ -5233,15 +5233,15 @@ describe("the seal gate's rules", () => {
       const owner = g.owner();
       owner.revoke("pair_a");
       g.clear();
-      expect(g.isRevokePending("pair_a")).toBe(true);
+      expect(g.owner().pendingRevokes().includes("pair_a")).toBe(true);
       expect(g.shared()).toEqual(ROTATE_FIRST);
       account = "B";
-      expect(g.isRevokePending("pair_a")).toBe(false);
+      expect(g.owner().pendingRevokes().includes("pair_a")).toBe(false);
       expect(g.shared()).toEqual(key(1));
       // Its outcome lands on the account it started for, whoever is unlocked.
       owner.revokeConfirmed("pair_a");
       account = "A";
-      expect(g.isRevokePending("pair_a")).toBe(false);
+      expect(g.owner().pendingRevokes().includes("pair_a")).toBe(false);
       expect(g.shared()).toEqual(key(1));
     });
 

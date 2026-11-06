@@ -1598,7 +1598,7 @@ describe("the device record", () => {
             ["a", { clicked: 2, asked: 2, landed: 1, refused: false, taken: false }],
           ]),
         });
-        expect(g.isRevokePending("a")).toBe(true);
+        expect(g.owner().pendingRevokes().includes("a")).toBe(true);
       });
     });
   });
@@ -1845,7 +1845,7 @@ describe("the device record", () => {
       seeded.gate.owner().revoke("pair_b");
       await seeded.syncRecord();
       await vault.openRecord();
-      expect(vault.gate.isRevokePending("pair_b")).toBe(true);
+      expect(vault.gate.owner().pendingRevokes().includes("pair_b")).toBe(true);
     }, 15000);
 
     it("10: while refused, an edit that leaves a shared note where it is does not take it private", async () => {
@@ -2121,6 +2121,45 @@ describe("the device record", () => {
       );
       await a.folders.settings.list();
       expect(a.isUnlocked()).toBe(true);
+    });
+
+    it("two tabs on a record with no epoch agree on one, so a write by either locks neither", async () => {
+      const a = await page();
+      await a.notes.createNote({ body: "x", path: "own/x" });
+      const key = await contentKey();
+      const name = await deviceRecordName(key, SECRET.accountId);
+      const ad = adForLocalPrefs(`device-record\0${SECRET.accountId}`);
+      const was = await stored();
+      store.data.set(
+        name,
+        encryptEnvelope(new TextEncoder().encode(encodeRecord(was as DeviceRecord)), key, ad),
+      );
+      await a.folders.settings.list();
+      const b = await page();
+      await b.folders.settings.list();
+      await b.folders.settings.set("work", "shared");
+      expect(b.isUnlocked()).toBe(true);
+      await a.folders.settings.list();
+      expect(a.isUnlocked()).toBe(true);
+    });
+
+    it("a record with no epoch on a store that cannot write still lets sharing run", async () => {
+      const a = await page();
+      await a.notes.createNote({ body: "x", path: "own/x" });
+      const key = await contentKey();
+      const name = await deviceRecordName(key, SECRET.accountId);
+      const ad = adForLocalPrefs(`device-record\0${SECRET.accountId}`);
+      const was = await stored();
+      a.lock();
+      store.data.set(
+        name,
+        encryptEnvelope(new TextEncoder().encode(encodeRecord(was as DeviceRecord)), key, ad),
+      );
+      store.set = () => Promise.reject(new Error("quota"));
+      const b = await page();
+      await expect(b.bridges.sharingBlocked()).resolves.toBeNull();
+      await b.folders.settings.list();
+      await expect(b.bridges.sharingBlocked()).resolves.toBeNull();
     });
 
     it("a device that cannot write its record stays unlocked, and private work runs", async () => {
