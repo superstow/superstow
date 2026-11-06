@@ -126,6 +126,11 @@ describe("bridges in the web transport", () => {
       APPROVAL_SECRET,
     );
     expect(bridge.fingerprint).toBe(real.fingerprint);
+    // The review card names a proposal's bridge by the code Settings lists it by.
+    const [listed] = await transport.bridges.list();
+    const [pairing] = await transport.pairings.list();
+    expect(pairing?.fingerprint).toBe(listed?.fingerprint);
+    expect(pairing?.fingerprint).toBe(real.fingerprint);
     const stored = server.bridges[0];
     expect(stored?.wrapped.split(".")).toHaveLength(2);
 

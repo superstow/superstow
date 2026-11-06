@@ -78,7 +78,8 @@ The bridge keeps its private key and token in one file readable only by you:
 it. An agent already running goes on using the bridge until you also
 disconnect it in the web app, under Settings, Agents, or restart the agent.
 Restart running agents before you connect the bridge again: until then, one of
-them can write its old key back over the new one.
+them can write its old key back over the new one. Stop them before `forget`,
+too: one saving at that moment can put the file straight back.
 
 ## Older instructions
 

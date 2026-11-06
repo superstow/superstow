@@ -591,6 +591,8 @@ export type McpPairing = {
    * which is noticed, and re-minting fixes it in a click.
    */
   readonly expires_at: string | null;
+  /** A bridge's short code, the one Settings lists it by. */
+  readonly fingerprint?: string;
   /** Per-pairing rate limits, resolved to their effective values. */
   readonly rate_limit_per_minute: number;
   readonly auto_accept_hourly_cap: number;

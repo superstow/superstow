@@ -77,6 +77,42 @@ describe("the review card of a bridge kept on an old key", () => {
     expect(await gone([])).toBe(true);
   });
 
+  /// Two bridges on one machine share a name; the short code Settings lists
+  /// them by tells them apart on the card and in the notice.
+  it("names the bridge by its short code too, as Settings does", async () => {
+    const pairings = [
+      {
+        pairing_id: "pair_desk",
+        label: "bridge on box",
+        fingerprint: "AAAAA-11111",
+        revoked_at: null,
+      },
+      {
+        pairing_id: "pair_other",
+        label: "bridge on box",
+        fingerprint: "BBBBB-22222",
+        revoked_at: null,
+      },
+    ];
+    const [projected] = await projectProposals(
+      [item({ kept_behind: true }).proposal],
+      pairings as never,
+    );
+    if (!projected) throw new Error("not projected");
+    expect(projected.pairingCode).toBe("AAAAA-11111");
+
+    render(() => <ProposalCard item={projected} onAccept={() => undefined} />);
+    const card = screen.getByTestId("proposal-card");
+    expect(card).toHaveTextContent("from bridge on box (AAAAA-11111)");
+    expect(screen.getByTestId("kept-behind")).toHaveTextContent(
+      /bridge on box \(AAAAA-11111\) is behind/,
+    );
+    expect(card).not.toHaveTextContent("BBBBB-22222");
+    expect(
+      screen.getByRole("button", { name: "Disconnect bridge on box (AAAAA-11111)" }),
+    ).toBeTruthy();
+  });
+
   it("an ordinary card says nothing and keeps Accept", () => {
     render(() => <ProposalCard item={item({})} onAccept={() => undefined} />);
     expect(screen.queryByTestId("kept-behind")).toBeNull();

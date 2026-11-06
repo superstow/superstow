@@ -425,8 +425,6 @@ export function createFakeTransport(): Transport {
       async patchBody(noteId, input: PatchBodyInput) {
         requireUnlocked();
         const note = liveNote(noteId);
-        // `force` is ignored, as the web transport ignores it: the server
-        // refuses a stale base outright.
         if (input.previousSnapshotId !== note.snapshot_id) {
           // The note moved since the reader's base: overlapping edits never
           // merge silently and never write anything.
@@ -587,6 +585,7 @@ export function createFakeTransport(): Transport {
     changePassphrase: () => Promise.reject(new Error("the fake transport does not model this")),
     deleteAccount: () => Promise.reject(new Error("the fake transport does not model this")),
     forgetDevice: () => Promise.reject(new Error("the fake transport does not model this")),
+    onForgottenElsewhere: () => () => undefined,
 
     async unlock(secret) {
       // The web transport needs both to open the account's key wrap.

@@ -23,8 +23,12 @@ describe("Forget this device", () => {
     fireEvent.click(screen.getByRole("button", { name: "Forget this device" }));
     expect(forgetDevice).not.toHaveBeenCalled();
     const text = screen.getByTestId("forget-device").textContent ?? "";
-    expect(text).toMatch(/newest shared key/);
+    // Plain words: what it forgets, what it trusts after, what it leaves alone.
+    expect(text).toMatch(/forgets what it has learned about your sharing/);
+    expect(text).toMatch(/trusts what the server shows it, as a new device would/);
+    expect(text).toMatch(/Your notes and your bridges are not changed/);
     expect(text).toMatch(/Re-secure sharing on your next unlock/);
+    expect(text).not.toMatch(/held back|key change still owed/);
   });
 
   it("Cancel backs out, and only the second button forgets, once, then locks", async () => {

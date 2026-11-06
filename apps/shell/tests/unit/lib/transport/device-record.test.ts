@@ -31,6 +31,7 @@ import {
   decodeRecord,
   deviceRecordName,
   encodeRecord,
+  recordEpoch,
 } from "@/lib/transport/device-record";
 import { createHttpTransport } from "@/lib/transport/http";
 import { createSealGate } from "@/lib/transport/seal-gate";
@@ -2108,6 +2109,115 @@ describe("the device record", () => {
       expect((await stored())?.revoked.size).toBe(0);
     });
 
+    /** The epoch of the record as stored. */
+    async function storedEpoch() {
+      const key = await contentKey();
+      const raw = store.data.get(await deviceRecordName(key, SECRET.accountId));
+      if (!raw) throw new Error("no record");
+      const ad = adForLocalPrefs(`device-record\0${SECRET.accountId}`);
+      return recordEpoch(new TextDecoder().decode(decryptEnvelope(raw, key, ad)));
+    }
+
+    /** Say on the channel Forget uses what this browser's other tabs hear. */
+    async function tellTabs(message: unknown) {
+      const channel = new BroadcastChannel("remstow-device-record");
+      channel.postMessage(message);
+      channel.close();
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    it("the other tab is told at once and locks, with no click, keeping nothing", async () => {
+      const a = await page();
+      const b = await page();
+      await everythingToForget(a);
+      await b.folders.settings.list();
+      await b.notes.list();
+      await a.forgetDevice();
+      // No read, no write, no click in b.
+      await vi.waitFor(() => expect(b.isUnlocked()).toBe(false));
+      expect(store.data.size).toBe(0);
+      // Its copy went with the lock: a new unlock starts on a new record, not the old one.
+      await b.unlock(SECRET);
+      await b.notes.list();
+      expect(b.isUnlocked()).toBe(true);
+      expect((await stored())?.revoked.size).toBe(0);
+    });
+
+    it("a tab with a listener saves what is open first, and writes nothing to the record", async () => {
+      const a = await page();
+      const b = await page();
+      await everythingToForget(a);
+      const note = await b.notes.createNote({ body: "typing", path: "own/y" });
+      const read = await b.notes.readBody(note.note_id);
+      const lockLikeTheRail = vi.fn();
+      b.onForgottenElsewhere(lockLikeTheRail);
+      await a.forgetDevice();
+      await vi.waitFor(() => expect(lockLikeTheRail).toHaveBeenCalledTimes(1));
+      // Still open for the flush, which lands.
+      expect(b.isUnlocked()).toBe(true);
+      await b.notes.patchBody(note.note_id, {
+        body: "typing, saved",
+        previousSnapshotId: read.snapshotId,
+        opCount: read.opCount + 1,
+      });
+      expect(b.isUnlocked()).toBe(true);
+      expect(store.data.size).toBe(0);
+      b.lock();
+      await b.unlock(SECRET);
+      expect((await b.notes.readBody(note.note_id, { fresh: true })).body).toBe("typing, saved");
+      await b.notes.list();
+      expect(b.isUnlocked()).toBe(true);
+      expect((await stored())?.revoked.size).toBe(0);
+    });
+
+    it("heard with nothing to save first, as mid-unlock, it forgets its copy at once", async () => {
+      const t = await page();
+      await t.notes.createNote({ body: "x", path: "own/x" });
+      const key = await contentKey();
+      const account = SECRET.accountId;
+      const name = await deviceRecordName(key, account);
+      const epoch = await storedEpoch();
+      for (const flushes of [false, true]) {
+        const onRecordGone = vi.fn();
+        const vault = createSealedVault({
+          api: createApiClient({ sessionStore: createTestSessionStore(), clientIdStore }),
+          getKey: () => key,
+          getAccountId: () => account,
+          deviceBackend: store,
+          onRecordGone,
+          onForgottenElsewhere: () => flushes,
+        });
+        await vault.openRecord();
+        await tellTabs({ forgotten: name, epoch });
+        // With a flush to come, it waits for the lock; with none, it is gone now.
+        expect(onRecordGone).toHaveBeenCalledTimes(flushes ? 0 : 1);
+        vault.clear();
+      }
+    });
+
+    it("locks no tab for another account, a page without the key, or a newer record", async () => {
+      const b = await page();
+      await b.notes.createNote({ body: "x", path: "own/x" });
+      const heard = vi.fn();
+      b.onForgottenElsewhere(heard);
+      const key = await contentKey();
+      const mine = await deviceRecordName(key, SECRET.accountId);
+      const epoch = await storedEpoch();
+      await tellTabs({ forgotten: await deviceRecordName(key, "ACRN-OTHER-0002"), epoch: null });
+      await tellTabs({
+        forgotten: await deviceRecordName(new Uint8Array(32), SECRET.accountId),
+        epoch: null,
+      });
+      await tellTabs({ forgotten: mine, epoch: "an-epoch-this-tab-is-not-on" });
+      await tellTabs({ forgotten: 7, epoch: null });
+      await tellTabs("forget");
+      expect(heard).not.toHaveBeenCalled();
+      expect(b.isUnlocked()).toBe(true);
+      // The real one does, so the cases above were heard and turned down.
+      await tellTabs({ forgotten: mine, epoch });
+      expect(heard).toHaveBeenCalledTimes(1);
+    });
+
     it("a record with no epoch, from a tab on the build before, locks nothing", async () => {
       const a = await page();
       await a.notes.createNote({ body: "x", path: "own/x" });
@@ -2141,6 +2251,88 @@ describe("the device record", () => {
       expect(b.isUnlocked()).toBe(true);
       await a.folders.settings.list();
       expect(a.isUnlocked()).toBe(true);
+    });
+
+    /** The record as a tab on the build before wrote it: the same, with no epoch. */
+    async function withNoEpoch() {
+      const key = await contentKey();
+      const name = await deviceRecordName(key, SECRET.accountId);
+      const ad = adForLocalPrefs(`device-record\0${SECRET.accountId}`);
+      const was = await stored();
+      store.data.set(
+        name,
+        encryptEnvelope(new TextEncoder().encode(encodeRecord(was as DeviceRecord)), key, ad),
+      );
+      return name;
+    }
+
+    it("a record with no epoch on a store whose writes hang still lets sharing run", async () => {
+      const a = await page();
+      await a.notes.createNote({ body: "x", path: "own/x" });
+      a.lock();
+      await withNoEpoch();
+      let asked = 0;
+      store.set = () => {
+        asked += 1;
+        return new Promise(() => undefined);
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        let b: Transport | undefined;
+        void page().then((t) => {
+          b = t;
+        });
+        // WebCrypto and argon2id run on their own clock: time counts from the stamp.
+        for (let i = 0; i < 100000 && asked === 0; i++) {
+          await new Promise((r) => setImmediate(r));
+        }
+        for (let i = 0; i < 7 && !b; i++) {
+          await vi.advanceTimersByTimeAsync(1000);
+          for (let j = 0; j < 50 && !b; j++) await new Promise((r) => setImmediate(r));
+        }
+        if (!b) throw new Error("the unlock did not finish");
+        expect(asked).toBe(1);
+        await expect(b.bridges.sharingBlocked()).resolves.toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a stamp that failed once is not tried again while the record is unchanged", async () => {
+      const a = await page();
+      await a.notes.createNote({ body: "x", path: "own/x" });
+      await withNoEpoch();
+      const realSet = store.set;
+      let asked = 0;
+      store.set = (k, v) => {
+        asked += 1;
+        return asked === 1 ? Promise.reject(new Error("transient")) : realSet(k, v);
+      };
+      await a.folders.settings.list();
+      expect(asked).toBe(1);
+      await a.folders.settings.list();
+      await a.notes.list();
+      expect(asked).toBe(1);
+      await expect(a.bridges.sharingBlocked()).resolves.toBeNull();
+    });
+
+    it("after a stamp that failed, a record forgotten elsewhere still locks this tab", async () => {
+      const a = await page();
+      await everythingToForget(a);
+      a.lock();
+      const name = await withNoEpoch();
+      const realSet = store.set;
+      let failing = true;
+      store.set = (k, v) => (failing ? Promise.reject(new Error("transient")) : realSet(k, v));
+      // Its first read is of a record with no epoch, and the stamp fails.
+      const b = await page();
+      await b.folders.settings.list();
+      failing = false;
+      // Forgotten by a tab whose message this one never heard.
+      store.data.delete(name);
+      await b.folders.settings.list().catch(() => undefined);
+      expect(b.isUnlocked()).toBe(false);
+      expect(store.data.has(name)).toBe(false);
     });
 
     it("a record with no epoch on a store that cannot write still lets sharing run", async () => {

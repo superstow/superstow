@@ -83,13 +83,29 @@ fn default_label() -> String {
         .collect()
 }
 
+/// Whether a browser can open on this machine at all. On Linux and the other
+/// Unixes that needs a display: over SSH to a server there is none, and
+/// `xdg-open` starts and exits having opened nothing.
+fn has_display(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    if cfg!(target_os = "macos") || cfg!(windows) {
+        return true;
+    }
+    ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|name| var(name).is_some_and(|v| !v.is_empty()))
+}
+
 /// Open a URL in the default browser, best effort. The URL is passed as one
-/// argument, never through a shell.
+/// argument, never through a shell. False when no browser can have opened: no
+/// display, or the opener would not start.
 ///
 /// The opener's own output is discarded: in stdio mode this process's stdout is
 /// the MCP channel, and a stray line on it would corrupt the protocol.
-fn open_browser(url: &str) {
+fn open_browser(url: &str) -> bool {
     use std::process::{Command, Stdio};
+    if !has_display(|name| std::env::var_os(name)) {
+        return false;
+    }
     let mut command = if cfg!(target_os = "macos") {
         let mut c = Command::new("open");
         c.arg(url);
@@ -103,11 +119,12 @@ fn open_browser(url: &str) {
         c.arg(url);
         c
     };
-    let _ = command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+        .is_ok()
 }
 
 /// Say how to approve this bridge. On a machine with no display (a server over
@@ -137,10 +154,32 @@ fn approval_lines(url: &str, code: &str, typed: &str, to_terminal: bool) -> Vec<
     }
 }
 
-/// What the agent is told while the bridge waits. No code and no link: those
-/// go to stderr and the browser, where only the user sees them.
-const AWAITING_APPROVAL: &str = "This bridge is not approved yet. Ask the user to approve it in \
-the browser window that opened, checking the code against the one this bridge printed, then try again.";
+/// What the agent is told while the bridge waits, by whether a browser can have
+/// opened on the approval page. No code and no link in either: those go to a
+/// terminal and the browser, where only the user sees them.
+fn awaiting_approval(browser_opened: bool) -> &'static str {
+    if browser_opened {
+        "This bridge is not approved yet. Ask the user to approve it in the browser window that \
+         opened, checking the code against the one this bridge printed, then try again."
+    } else {
+        "This bridge is not approved yet, and no browser could open on this machine. Ask the \
+         user to run `remstow-bridge connect` in a terminal here and approve it from there, \
+         then try again."
+    }
+}
+
+/// What the agent is told once the user has disconnected this bridge, for as
+/// long as this run waits on the new approval it made. Not an invitation to
+/// approve it again: the user chose to cut it off.
+const DISCONNECTED: &str = "This bridge was disconnected in remstow, so it cannot read the \
+user's notes. Only if the user wants it back, they can run `remstow-bridge connect` in a \
+terminal here to approve it again. Otherwise there is nothing to do.";
+
+/// What the agent is told when an approval came from another account than the
+/// one this bridge belongs to.
+const OTHER_ACCOUNT: &str = "This bridge was approved from a different remstow account than \
+the user's, so it did not connect to it. Someone else may have seen its approval link. It has \
+asked for a new approval.";
 
 /// What a run says once its state file is gone.
 const FORGOTTEN: &str = "This bridge was forgotten on this machine (`remstow-bridge forget`). \
@@ -153,8 +192,18 @@ struct Live {
     label: String,
     vault: Option<Vault>,
     last_poll: Option<Instant>,
-    /// Opens the approval page; tests pass one that opens nothing.
-    open: fn(&str),
+    /// Opens the approval page, saying whether a browser can have opened; tests
+    /// pass one that opens nothing.
+    open: fn(&str) -> bool,
+    /// Whether a browser can have opened on the request waiting now. Until this
+    /// run makes one, whether this machine can open a browser at all.
+    browser_opened: bool,
+    /// The user disconnected this bridge while it ran, and it has not been
+    /// approved since.
+    disconnected: bool,
+    /// Run as `connect`: what it says is read by the person at the terminal, not
+    /// by an agent.
+    connecting: bool,
 }
 
 impl Live {
@@ -219,12 +268,37 @@ impl Live {
         });
         self.save()?;
         let url = self.approval_url(&fingerprint, &secret);
-        (self.open)(&url);
+        self.browser_opened = (self.open)(&url);
         show_approval(&url, &fingerprint, &approval_code(&fingerprint, &secret));
         // The code stays out of the tool result: the agent, its provider and
         // anything steering it would see it, and anyone holding it can
         // approve this bridge onto their own account.
-        Ok(AWAITING_APPROVAL.into())
+        Ok(self.awaiting())
+    }
+
+    /// Drop the token and key pair for a new approval. It stays bound to its
+    /// account, so a new approval from anyone else is refused too, and keeps the
+    /// highest key and rules it opened: that account's versions only go up. Its
+    /// approval secret goes with the old key pair.
+    fn start_over(&mut self) -> Result<(), String> {
+        let fresh = State::new(&self.state.server);
+        let old = std::mem::replace(&mut self.state, fresh);
+        self.state.account_id = old.account_id;
+        self.state.highest_key_version = old.highest_key_version;
+        self.state.highest_rules_version = old.highest_rules_version;
+        self.save()
+    }
+
+    /// What the agent is told while a request waits, or, under `connect`, the
+    /// person at the terminal, who has the address and code above.
+    fn awaiting(&self) -> String {
+        if self.connecting {
+            "Waiting for approval on the page above.".into()
+        } else if self.disconnected {
+            DISCONNECTED.into()
+        } else {
+            awaiting_approval(self.browser_opened).into()
+        }
     }
 
     /// How to approve a request already waiting, if one is: the address, the code
@@ -290,6 +364,7 @@ impl Live {
             {
                 Ok(v) => {
                     eprintln!("remstow-bridge: connected to account {}", v.account_hint());
+                    self.disconnected = false;
                     let mut changed = false;
                     if self.state.account_id.is_none() {
                         self.state.account_id = Some(v.account_id().to_string());
@@ -316,22 +391,19 @@ impl Live {
                         }
                     }
                     // Revoked in the web app. Start again rather than retry
-                    // forever, with a new key pair: whatever made someone
-                    // revoke this bridge may have exposed the old one.
-                    // It stays bound to its account: a new approval from
-                    // anyone else is refused too. It keeps the highest key and
-                    // rules it opened: that account's versions only go up. Its
-                    // approval secret goes with the old key pair.
-                    let fresh = State::new(&self.state.server);
-                    let old = std::mem::replace(&mut self.state, fresh);
-                    self.state.account_id = old.account_id;
-                    self.state.highest_key_version = old.highest_key_version;
-                    self.state.highest_rules_version = old.highest_rules_version;
-                    self.save()?;
-                    Err(format!(
-                        "This bridge was disconnected in remstow. {}",
-                        self.request()?
-                    ))
+                    // forever: whatever made someone revoke this bridge may
+                    // have exposed the old key pair.
+                    self.start_over()?;
+                    self.disconnected = true;
+                    Err(self.request()?)
+                }
+                Err(VaultError::OtherAccount { .. }) => {
+                    // Approved from someone else's account: they had the link,
+                    // so its secret and key pair are spent. Refused as before,
+                    // and asked again, so the person's own approval still works
+                    // without `forget`.
+                    self.start_over()?;
+                    Err(format!("{OTHER_ACCOUNT} {}", self.request()?))
                 }
                 Err(e) => Err(e.to_string()),
             };
@@ -347,7 +419,7 @@ impl Live {
             .last_poll
             .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
         {
-            return Err("Still waiting for approval in the browser.".into());
+            return Err(self.awaiting());
         }
         self.last_poll = Some(Instant::now());
         let client = Client::new(&self.state.server, None).map_err(|e| e.to_string())?;
@@ -358,7 +430,7 @@ impl Live {
                 self.save()?;
                 self.advance()
             }
-            Ok(PollResult::Pending) => Err(AWAITING_APPROVAL.into()),
+            Ok(PollResult::Pending) => Err(self.awaiting()),
             Ok(PollResult::Denied) => {
                 self.state.pending = None;
                 self.save()?;
@@ -481,6 +553,9 @@ fn main() -> ExitCode {
         vault: None,
         last_poll: None,
         open: open_browser,
+        browser_opened: has_display(|name| std::env::var_os(name)),
+        disconnected: false,
+        connecting: matches!(cli.command, Some(Command::Connect)),
     };
 
     match cli.command {
@@ -555,7 +630,7 @@ mod tests {
                 json!({ "status": "pending" }).to_string(),
             ),
         ]);
-        let mut live = live_opening(dir.path(), state, |_| {});
+        let mut live = live_opening(dir.path(), state, |_| true);
         let asked = live.advance().unwrap_err();
         assert!(asked.contains("approve"), "{asked}");
         assert!(
@@ -595,12 +670,12 @@ mod tests {
     }
 
     fn live(dir: &std::path::Path, state: State) -> Live {
-        live_opening(dir, state, |_| {})
+        live_opening(dir, state, |_| true)
     }
 
     /// A run as `main` starts one: its state file is there, written by
     /// `load_or_create` if no other run had written it.
-    fn live_opening(dir: &std::path::Path, state: State, open: fn(&str)) -> Live {
+    fn live_opening(dir: &std::path::Path, state: State, open: fn(&str) -> bool) -> Live {
         if state::load(dir).unwrap().is_none() {
             state::save(dir, &state).unwrap();
         }
@@ -611,6 +686,9 @@ mod tests {
             vault: None,
             last_poll: None,
             open,
+            browser_opened: true,
+            disconnected: false,
+            connecting: false,
         }
     }
 
@@ -755,8 +833,9 @@ mod tests {
     fn the_approval_secret_goes_in_the_fragment_and_never_to_the_server() {
         use std::sync::Mutex;
         static OPENED: Mutex<String> = Mutex::new(String::new());
-        fn remember(url: &str) {
+        fn remember(url: &str) -> bool {
             url.clone_into(&mut OPENED.lock().unwrap());
+            true
         }
 
         let dir = tempfile::tempdir().unwrap();
@@ -876,8 +955,9 @@ mod tests {
     fn a_request_made_again_keeps_the_secret() {
         use std::sync::Mutex;
         static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        fn remember(url: &str) {
+        fn remember(url: &str) -> bool {
             OPENED.lock().unwrap().push(url.to_string());
+            true
         }
 
         let dir = tempfile::tempdir().unwrap();
@@ -953,8 +1033,9 @@ mod tests {
     fn two_runs_on_a_fresh_state_show_one_secret() {
         use std::sync::Mutex;
         static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        fn remember(url: &str) {
+        fn remember(url: &str) -> bool {
             OPENED.lock().unwrap().push(url.to_string());
+            true
         }
 
         let mut state = State::new("https://127.0.0.1:1");
@@ -1187,21 +1268,92 @@ mod tests {
         );
     }
 
-    /// A bridge bound to one account refuses a session for another, so a
-    /// re-approval from someone else's browser cannot take it over.
+    /// A bridge bound to one account refuses a session for another, so an
+    /// approval from someone else's browser cannot take it over. It asks for a
+    /// new approval instead of failing every call, and its own account can then
+    /// approve it without `forget`.
     #[test]
-    fn a_bound_bridge_refuses_a_session_for_another_account() {
+    fn an_approval_onto_another_account_asks_again_for_its_own() {
+        use std::sync::{atomic::AtomicBool, atomic::Ordering, Arc, Mutex};
         let dir = tempfile::tempdir().unwrap();
-        let mut state = State::new("http://127.0.0.1:1");
-        state.server = serve_session(&state.key_pair().unwrap(), "acct_0000them");
-        state.token = Some("pair_1.secret".into());
-        state.approval_secret = Some(vault::tests::APPROVED.into());
+        let mut state = waiting_state();
         state.account_id = Some("acct_00000mine".into());
+        let first = state.key_pair().unwrap();
+        let theirs = vault::tests::wrap_for(&first, "acct_0000them", 1);
+        // The new request's key and secret, and whether its owner has approved it.
+        let ours: Arc<Mutex<Option<String>>> = Arc::default();
+        let approved = Arc::new(AtomicBool::new(false));
+        let (server, _) = {
+            let (ours, approved) = (Arc::clone(&ours), Arc::clone(&approved));
+            api::fake::serve_with(move |method, path, whole| {
+                if method == "POST" && path.ends_with("/bridge/requests") {
+                    return ("200 OK", created_for(whole));
+                }
+                if path.ends_with("/breq_1/poll") {
+                    let body = json!({ "status": "approved", "token": "pair_them.secret" });
+                    return ("200 OK", body.to_string());
+                }
+                if path.ends_with("/breq_2/poll") {
+                    let body = if approved.load(Ordering::SeqCst) {
+                        json!({ "status": "approved", "token": "pair_mine.secret" })
+                    } else {
+                        json!({ "status": "pending" })
+                    };
+                    return ("200 OK", body.to_string());
+                }
+                if path.ends_with("/bridge/session") && whole.contains("pair_them") {
+                    let body = json!({ "bridge_id": "pair_them", "account_id": "acct_0000them",
+                                       "shared_key_version": 1, "wrapped_shared_key": theirs });
+                    return ("200 OK", body.to_string());
+                }
+                if path.ends_with("/bridge/session") {
+                    let wrap = ours.lock().unwrap().clone().unwrap_or_default();
+                    let body = json!({ "bridge_id": "pair_mine", "account_id": "acct_00000mine",
+                                       "shared_key_version": 1, "wrapped_shared_key": wrap });
+                    return ("200 OK", body.to_string());
+                }
+                ("404 Not Found", "{}".to_string())
+            })
+        };
+        state.server = server;
         let mut live = live(dir.path(), state);
+
         let refused = live.advance().unwrap_err();
-        assert!(refused.contains("forget"), "{refused}");
+        assert!(refused.contains("different remstow account"), "{refused}");
+        assert!(refused.contains("new approval"), "{refused}");
+        assert!(!refused.contains("forget"), "{refused}");
         assert!(live.vault.is_none());
+        assert_eq!(live.state.token, None, "their token is dropped");
         assert_eq!(live.state.account_id.as_deref(), Some("acct_00000mine"));
+        let pair = live.state.key_pair().unwrap();
+        assert_ne!(pair.public, first.public, "the key pair they saw is spent");
+        let secret = live.state.approval_secret.clone().expect("a new secret");
+        assert_ne!(
+            secret,
+            vault::tests::APPROVED,
+            "the secret they saw is spent"
+        );
+        assert!(!refused.contains(&secret), "{refused}");
+        assert_eq!(
+            live.state.pending.as_ref().map(|p| p.request_id.as_str()),
+            Some("breq_2")
+        );
+
+        // The person approves the new request from their own account.
+        let wrap = remstow_crypto::bridge_wrap::seal_shared_key(
+            &pair.public,
+            &[7; 32],
+            "acct_00000mine",
+            1,
+            &secret,
+        )
+        .unwrap();
+        *ours.lock().unwrap() = Some(wrap);
+        approved.store(true, Ordering::SeqCst);
+        live.last_poll = None;
+        live.advance().unwrap();
+        assert!(live.vault.is_some());
+        assert_eq!(live.state.token.as_deref(), Some("pair_mine.secret"));
     }
 
     /// A state file written by an approved bridge before accounts were bound
@@ -1251,7 +1403,8 @@ mod tests {
     }
 
     /// A fake server that opens `pair`'s vault until `revoked` is set, then refuses
-    /// the token on every call, and takes a new approval request from any key.
+    /// the token on every call, and takes a new approval request from any key and
+    /// leaves it waiting.
     fn revocable_server(
         pair: &remstow_crypto::bridge_wrap::BridgeKeyPair,
         revoked: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1261,6 +1414,9 @@ mod tests {
         api::fake::serve_with(move |method, path, whole| {
             if method == "POST" && path.ends_with("/bridge/requests") {
                 return ("200 OK", created_for(whole));
+            }
+            if method == "POST" && path.ends_with("/poll") {
+                return ("200 OK", json!({ "status": "pending" }).to_string());
             }
             if revoked.load(Ordering::SeqCst) {
                 let body = json!({ "code": "unauthorised", "message": "revoked" });
@@ -1320,6 +1476,131 @@ mod tests {
             live.state.pending.as_ref().map(|p| p.request_id.as_str()),
             Some("breq_2")
         );
+    }
+
+    /// The user cut this bridge off: the agent is told that, and that `connect`
+    /// brings it back only if they want it, not asked to have it approved again.
+    /// Still so on the calls after, while the new request waits.
+    #[test]
+    fn a_disconnect_is_not_an_invitation_to_approve_again() {
+        use std::sync::{atomic::AtomicBool, atomic::Ordering, Arc};
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("https://127.0.0.1:1");
+        let revoked = Arc::new(AtomicBool::new(false));
+        state.server = revocable_server(&state.key_pair().unwrap(), Arc::clone(&revoked));
+        state.token = Some("pair_1.secret".into());
+        state.approval_secret = Some(vault::tests::APPROVED.into());
+        let mut live = live(dir.path(), state);
+        assert_eq!(call(&mut live, "list_notes", json!({}))["isError"], false);
+        revoked.store(true, Ordering::SeqCst);
+
+        let first = propose_inbox_note(&mut live);
+        let later = call(&mut live, "list_notes", json!({}));
+        let secret = live.state.approval_secret.clone().expect("a new secret");
+        for answer in [first, later] {
+            let text = answer["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("disconnected"), "{text}");
+            assert!(text.contains("Only if the user wants it back"), "{text}");
+            assert!(text.contains("remstow-bridge connect"), "{text}");
+            assert!(!text.contains("not approved yet"), "{text}");
+            assert!(!text.contains("browser window"), "{text}");
+            assert!(!text.contains(&secret) && !text.contains("#s="), "{text}");
+        }
+    }
+
+    /// No browser could open the approval page (no display, or the opener would
+    /// not start): the agent sends the user to `connect` in a terminal, on the
+    /// request and while it waits, with no link and no secret.
+    #[test]
+    fn with_no_browser_the_agent_is_sent_to_connect() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("https://127.0.0.1:1");
+        let code = fingerprint(&state.key_pair().unwrap().public);
+        state.server = api::fake::serve(vec![
+            (
+                "POST",
+                "/bridge/requests".into(),
+                json!({ "request_id": "breq_1", "poll_secret": "s", "fingerprint": code,
+                        "expires_at": "2099-01-01T00:00:00Z" })
+                .to_string(),
+            ),
+            (
+                "POST",
+                "/bridge/requests/breq_1/poll".into(),
+                json!({ "status": "pending" }).to_string(),
+            ),
+        ]);
+        let mut live = live_opening(dir.path(), state, |_| false);
+        let asked = live.advance().unwrap_err();
+        live.last_poll = None;
+        let waiting = live.advance().unwrap_err();
+        let burst = live.advance().unwrap_err();
+        let secret = live.state.approval_secret.clone().expect("a secret");
+        for text in [asked, waiting, burst] {
+            assert!(text.contains("remstow-bridge connect"), "{text}");
+            assert!(text.contains("no browser could open"), "{text}");
+            assert!(!text.contains("browser window that opened"), "{text}");
+            assert!(!text.contains(&secret) && !text.contains(&code), "{text}");
+            assert!(
+                !text.contains("#s=") && !text.contains("https://"),
+                "{text}"
+            );
+        }
+    }
+
+    /// `connect` waiting in a terminal is read by the person, not an agent: it does
+    /// not tell them to run `connect`, after a Disconnect either.
+    #[test]
+    fn connect_in_a_terminal_is_not_told_to_run_connect() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("https://127.0.0.1:1");
+        let code = fingerprint(&state.key_pair().unwrap().public);
+        state.server = api::fake::serve(vec![
+            (
+                "POST",
+                "/bridge/requests".into(),
+                json!({ "request_id": "breq_1", "poll_secret": "s", "fingerprint": code,
+                        "expires_at": "2099-01-01T00:00:00Z" })
+                .to_string(),
+            ),
+            (
+                "POST",
+                "/bridge/requests/breq_1/poll".into(),
+                json!({ "status": "pending" }).to_string(),
+            ),
+        ]);
+        let mut live = live_opening(dir.path(), state, |_| false);
+        live.connecting = true;
+        let asked = live.advance().unwrap_err();
+        live.last_poll = None;
+        let waiting = live.advance().unwrap_err();
+        live.disconnected = true;
+        let after_disconnect = live.awaiting();
+        for text in [asked, waiting, after_disconnect] {
+            assert!(!text.contains("remstow-bridge connect"), "{text}");
+            assert!(text.contains("Waiting for approval"), "{text}");
+        }
+    }
+
+    /// A browser opened: the agent is pointed at it, as before.
+    #[test]
+    fn with_a_browser_the_agent_is_pointed_at_it() {
+        assert!(awaiting_approval(true).contains("browser window that opened"));
+        assert!(!awaiting_approval(true).contains("remstow-bridge connect"));
+    }
+
+    /// A Linux box over SSH has no display, so no browser can open there.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    #[test]
+    fn a_display_is_needed_for_a_browser() {
+        use std::ffi::OsString;
+        let with = |name: &'static str, value: &'static str| {
+            move |n: &str| (n == name).then(|| OsString::from(value))
+        };
+        assert!(!has_display(|_| None));
+        assert!(!has_display(with("DISPLAY", "")));
+        assert!(has_display(with("DISPLAY", ":0")));
+        assert!(has_display(with("WAYLAND_DISPLAY", "wayland-0")));
     }
 
     /// `forget` removes the file while an agent's run is waiting for approval. That

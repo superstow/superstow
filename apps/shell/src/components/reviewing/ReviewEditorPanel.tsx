@@ -18,7 +18,7 @@ import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { KeptBehindNotice } from "./KeptBehindNotice";
-import { type DecryptedProposal, projectProposals } from "./proposal-data";
+import { bridgeName, type DecryptedProposal, projectProposals } from "./proposal-data";
 import { ReviewEditor } from "./ReviewEditor";
 import { ReviewFrontmatterRail } from "./ReviewFrontmatterRail";
 import { SuggestionView } from "./SuggestionView";
@@ -379,7 +379,7 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   const meta = () => (
     <>
       <span class="uppercase tracking-wider text-accent-ink">{badge()}</span>
-      <span>from {props.loaded.item.pairingLabel}</span>
+      <span>from {bridgeName(props.loaded.item)}</span>
       <span>{relativeTime(props.loaded.item.proposal.created_at)}</span>
     </>
   );

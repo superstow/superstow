@@ -16,6 +16,9 @@ export type DecryptedProposal = {
   readonly proposal: Proposal;
   readonly badge: ProposalBadge;
   readonly pairingLabel: string;
+  /** The bridge's short code, as Settings shows it: two bridges on one machine
+   *  share a name. */
+  readonly pairingCode?: string;
   /** Of a proposal kept behind: its bridge is no longer connected. */
   readonly bridgeGone?: true;
   readonly body: string | null;
@@ -49,6 +52,7 @@ export async function projectProposals(
         proposal,
         badge: badgeFor(proposal),
         pairingLabel: pairing?.label ?? "Unknown client",
+        ...(pairing?.fingerprint ? { pairingCode: pairing.fingerprint } : {}),
         ...(proposal.kept_behind && (!pairing || pairing.revoked_at)
           ? { bridgeGone: true as const }
           : {}),
@@ -58,6 +62,10 @@ export async function projectProposals(
     }),
   );
 }
+
+/** Who proposed it: the bridge's name, and its short code when known. */
+export const bridgeName = (item: Pick<DecryptedProposal, "pairingLabel" | "pairingCode">) =>
+  item.pairingCode ? `${item.pairingLabel} (${item.pairingCode})` : item.pairingLabel;
 
 /**
  * Filter + sort the projected list per the reviewing-surface controls.

@@ -250,10 +250,16 @@ describe("NoteEditor", () => {
     expect(screen.getByRole("button", { name: /keep mine/i })).toBeInTheDocument();
   });
 
-  /// Keeping your version writes it, and says so on the wire: the overwrite is
-  /// forced only because a person asked for it.
-  it("forces the write only when the user chooses to keep their version", async () => {
+  /// Keeping your version saves it on top of the version the card was shown
+  /// for: the head read when the save was refused, not the stale base again.
+  it("keeps my version by saving on top of the head the card was shown for", async () => {
     patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "stale" }));
+    const readSpy = vi.spyOn(transport.notes, "readBody").mockResolvedValue({
+      noteId: NOTE_ID,
+      snapshotId: "snap-theirs",
+      opCount: 4,
+      body: "Theirs",
+    });
 
     render(() => (
       <NoteEditor
@@ -266,29 +272,121 @@ describe("NoteEditor", () => {
 
     typeInEditor(" world");
     await vi.advanceTimersByTimeAsync(1500);
-    await waitFor(() => expect(patchSpy).toHaveBeenCalled());
-    // The save that conflicted did not force anything.
-    expect((patchSpy.mock.calls[0][1] as PatchBodyInput).force).toBeUndefined();
+    await screen.findByText(/still here, unsaved/i);
+    // Not `opened`: the person never sees this version.
+    expect(readSpy).toHaveBeenCalledWith(NOTE_ID, { fresh: true, overwriting: true });
 
-    patchSpy.mockResolvedValue(makeSnapshot("Hello world"));
+    patchSpy.mockResolvedValue({ ...makeSnapshot("Hello world"), snapshotId: "snap-mine" });
     fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
 
     await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(2));
-    expect((patchSpy.mock.calls[1][1] as PatchBodyInput).force).toBe(true);
+    const input = patchSpy.mock.calls[1][1] as PatchBodyInput;
+    expect(input.previousSnapshotId).toBe("snap-theirs");
+    expect(input.opCount).toBe(5);
+    expect(input.body).toContain("world");
+    await waitFor(() => expect(screen.queryByText(/still here, unsaved/i)).toBeNull());
   });
 
-  /// And a forced write is never a default: an ordinary save must not carry it.
-  it("never forces an ordinary save", async () => {
-    patchSpy.mockResolvedValue(makeSnapshot("Hello world"));
+  /// The card can also go up because a version from elsewhere replaced the note
+  /// while the person was typing, with no save refused. Keep mine then saves on
+  /// top of that version: the one the card was raised for.
+  it("keeps my version over one that replaced the note while I typed", async () => {
+    patchSpy.mockImplementation(
+      async (_id: string, input: PatchBodyInput): Promise<DecryptedSnapshot> => ({
+        noteId: NOTE_ID,
+        snapshotId: "snap-mine",
+        opCount: input.opCount,
+        body: input.body,
+      }),
+    );
+    const [snapshot, setSnapshot] = createSignal(makeSnapshot("Hello"));
+    render(() => (
+      <NoteEditor
+        initialSnapshot={snapshot()}
+        structure={null}
+        onConflictReload={vi.fn()}
+        onConflictKeepMine
+      />
+    ));
+    typeInEditor(" mine");
+    await vi.advanceTimersByTimeAsync(100);
+    setSnapshot({ noteId: NOTE_ID, snapshotId: "snap-theirs", opCount: 1, body: "Theirs" });
+    await screen.findByText(/still here, unsaved/i);
 
-    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+    const input = patchSpy.mock.calls[0][1] as PatchBodyInput;
+    expect(input.previousSnapshotId).toBe("snap-theirs");
+    expect(input.body).toContain("mine");
+  });
+
+  /// Typing after the click, while their version is still being read, is part of
+  /// what Keep mine saves.
+  it("saves the typing done while their version is read", async () => {
+    patchSpy.mockRejectedValueOnce(
+      new ApiErrorResponse(409, { code: "conflict", message: "stale" }),
+    );
+    patchSpy.mockImplementation(
+      async (_id: string, input: PatchBodyInput): Promise<DecryptedSnapshot> => ({
+        noteId: NOTE_ID,
+        snapshotId: "snap-mine",
+        opCount: input.opCount,
+        body: input.body,
+      }),
+    );
+    let answer!: (v: DecryptedSnapshot) => void;
+    vi.spyOn(transport.notes, "readBody").mockReturnValue(
+      new Promise((r) => {
+        answer = r;
+      }),
+    );
+    render(() => (
+      <NoteEditor
+        initialSnapshot={makeSnapshot("Hello")}
+        structure={null}
+        onConflictReload={vi.fn()}
+        onConflictKeepMine
+      />
+    ));
+    typeInEditor(" mine");
+    await vi.advanceTimersByTimeAsync(1500);
+    await screen.findByText(/still here, unsaved/i);
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+    await vi.advanceTimersByTimeAsync(10);
+    typeInEditor(" more");
+    await vi.advanceTimersByTimeAsync(200);
+    answer({ noteId: NOTE_ID, snapshotId: "snap-theirs", opCount: 1, body: "Theirs" });
+    await vi.advanceTimersByTimeAsync(3000);
+
+    const bodies = patchSpy.mock.calls.map((c: [string, PatchBodyInput]) => c[1].body);
+    expect(bodies.at(-1)).toContain("more");
+  });
+
+  /// With their version unread there is nothing to save on top of, so Keep mine
+  /// sends nothing rather than guessing at a base.
+  it("sends nothing on Keep mine when their version could not be read", async () => {
+    patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "stale" }));
+    vi.spyOn(transport.notes, "readBody").mockRejectedValue(new Error("offline"));
+
+    render(() => (
+      <NoteEditor
+        initialSnapshot={makeSnapshot("Hello")}
+        structure={null}
+        onConflictReload={vi.fn()}
+        onConflictKeepMine
+      />
+    ));
 
     typeInEditor(" world");
     await vi.advanceTimersByTimeAsync(1500);
+    await screen.findByText(/still here, unsaved/i);
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+    await settle();
 
-    await waitFor(() => expect(patchSpy).toHaveBeenCalled());
-    expect((patchSpy.mock.calls[0][1] as PatchBodyInput).force).toBeUndefined();
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/still here, unsaved/i)).toBeNull();
   });
+
   it("saves typing still in the debounce when the editor goes away", async () => {
     patchSpy.mockResolvedValue({
       noteId: NOTE_ID,

@@ -259,6 +259,8 @@ export function createHttpTransport({
   // Whose key it is. The wrap's AD is bound to the account, so re-wrapping on
   // a passphrase change needs the id the key was opened for.
   let keyAccountId: string | null = null;
+  // What locks this tab, the way Lock vault does, when another tab forgets the device.
+  const forgottenListeners = new Set<() => void>();
   // Reactive "is unlocked" flag, kept in lock-step with `key` so guards reading
   // `isUnlocked()` react to this transport's own custody state.
   const [unlocked, setUnlocked] = createSignal(false);
@@ -345,6 +347,13 @@ export function createHttpTransport({
     deviceBackend,
     onRecordGone: () => {
       if (unlocked()) lockNow();
+    },
+    // Nothing on screen to save first: the vault forgets its copy now, and locks
+    // unless this is still unlocking.
+    onForgottenElsewhere: () => {
+      if (!unlocked() || forgottenListeners.size === 0) return false;
+      for (const listener of [...forgottenListeners]) listener();
+      return true;
     },
   });
 
@@ -743,7 +752,11 @@ export function createHttpTransport({
     // a destructive overwrite on the next save.
     async readBody(
       noteId: string,
-      opts?: { readonly fresh?: boolean; readonly opened?: boolean },
+      opts?: {
+        readonly fresh?: boolean;
+        readonly opened?: boolean;
+        readonly overwriting?: boolean;
+      },
     ): Promise<DecryptedSnapshot> {
       requireKey();
       // Opening one a listing has moved is read again: it is what ends its private mark.
@@ -754,7 +767,11 @@ export function createHttpTransport({
       const gen = generation();
       const snap = await api.notes.get(noteId);
       assertSameNote(snap, noteId);
-      const opened = openSnapshot(snap, opts?.opened === true);
+      // Overwriting it is opening it only where the person's own rules share it: a
+      // copy shared behind their back keeps the private mark.
+      const asOpened =
+        opts?.opened === true || (opts?.overwriting === true && vault.gate.vouches(noteId));
+      const opened = openSnapshot(snap, asOpened);
       keep(noteId, snap.snapshot_id, gen, opened);
       return opened;
     },
@@ -772,8 +789,6 @@ export function createHttpTransport({
       );
     },
 
-    // `force` has no server counterpart yet: the server refuses a stale
-    // `previous_snapshot_id` outright, which is the conservative behaviour.
     async patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot> {
       // No lock and no read of the documents here, so this is how a save learns of
       // another tab's Disconnect, floor or quarantine.
@@ -1109,6 +1124,7 @@ export function createHttpTransport({
       (await api.bridges.list()).map((b) => ({
         pairing_id: b.bridge_id,
         label: b.label,
+        fingerprint: b.fingerprint,
         created_at: b.created_at,
         last_used_at: b.last_used_at,
         revoked_at: b.revoked_at,
@@ -1494,6 +1510,10 @@ export function createHttpTransport({
       await eraseAllDrafts();
     },
     forgetDevice: () => vault.forgetRecord(),
+    onForgottenElsewhere(listener: () => void): () => void {
+      forgottenListeners.add(listener);
+      return () => forgottenListeners.delete(listener);
+    },
     lock: lockNow,
     isUnlocked(): boolean {
       return unlocked();

@@ -243,6 +243,36 @@ const rotationOwed = (err: unknown) =>
 /** How many note bodies a re-seal fetches at once. */
 const RESEAL_CONCURRENCY = 6;
 
+/** The channel Forget this device tells this browser's other tabs on. */
+const FORGET_CHANNEL = "remstow-device-record";
+
+/**
+ * What Forget tells the other tabs: which record went, and the copy of it this tab
+ * knew. Nothing is stored. The name is keyed by the account's content key, so only
+ * a tab of the same account matches it, and a page without the key cannot make one.
+ */
+type ForgottenMessage = { readonly forgotten: string; readonly epoch: string | null };
+
+const isForgottenMessage = (data: unknown): data is ForgottenMessage =>
+  typeof data === "object" &&
+  data !== null &&
+  typeof (data as ForgottenMessage).forgotten === "string" &&
+  ((data as ForgottenMessage).epoch === null ||
+    typeof (data as ForgottenMessage).epoch === "string");
+
+/** Null where the browser has none: the other tabs then lock at their next read. */
+function openForgetChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === "undefined") return null;
+  try {
+    const channel = new BroadcastChannel(FORGET_CHANNEL);
+    // Node's keeps a test process alive; a browser's has no such method.
+    (channel as { unref?: () => void }).unref?.();
+    return channel;
+  } catch {
+    return null;
+  }
+}
+
 interface SealedVaultDeps {
   readonly api: ApiClient;
   /** The content key; throws when locked. Never stored here. */
@@ -254,6 +284,10 @@ interface SealedVaultDeps {
   readonly deviceBackend?: DeviceBackend | null;
   /** This account's record was forgotten, here or in another tab: lock. */
   readonly onRecordGone?: () => void;
+  /** Another tab just forgot this account's record and said so. True when something
+   *  will save what is open and then lock: nothing is read from or written to the
+   *  record meanwhile. False: this forgets its copy at once, and locks if unlocked. */
+  readonly onForgottenElsewhere?: () => boolean;
 }
 
 /**
@@ -342,6 +376,7 @@ export function createSealedVault({
   getAccountId = () => null,
   deviceBackend,
   onRecordGone = () => undefined,
+  onForgottenElsewhere = () => false,
 }: SealedVaultDeps) {
   let notes = new Map<string, OpenNote>();
   let notesLoaded = false;
@@ -391,14 +426,47 @@ export function createSealedVault({
   // account, or the next one to unlock would read nothing and be refused nothing.
   const quietUntil = new Map<string, number>();
 
-  /** Nothing of this account's is kept here, and what is open now locks. */
-  function recordGone(account: string, name: string): void {
+  /** Nothing of this account's is kept here. */
+  function forgetCopy(account: string, name: string): void {
     forgotten++;
     gate.forget(account);
     known.delete(name);
     lastStored.delete(name);
     quietUntil.delete(account);
+  }
+
+  /** Nothing of this account's is kept here, and what is open now locks. */
+  function recordGone(account: string, name: string): void {
+    forgetCopy(account, name);
     onRecordGone();
+  }
+
+  // The record another tab forgot and told this one of, while this page saves what
+  // is open before it locks. The lock then forgets this page's copy.
+  let forgottenElsewhere: { readonly account: string; readonly name: string } | null = null;
+  const forgetChannel = openForgetChannel();
+  if (forgetChannel) forgetChannel.onmessage = (e) => void heardForgotten(e.data);
+
+  async function heardForgotten(data: unknown): Promise<void> {
+    if (!isForgottenMessage(data) || forgottenElsewhere) return;
+    const account = getAccountId();
+    if (!account) return;
+    let name: string;
+    try {
+      name = await deviceRecordName(getKey(), account);
+    } catch {
+      return;
+    }
+    if (name !== data.forgotten || getAccountId() !== account) return;
+    // On a newer record than the one forgotten: this page unlocked after it.
+    const had = known.get(name);
+    if (had !== undefined && data.epoch !== null && had !== data.epoch) return;
+    forgottenElsewhere = { account, name };
+    if (onForgottenElsewhere()) return;
+    // Nothing open to save first. In the middle of an unlock there is nothing to
+    // lock either: the unlock goes on as a new device's, with no copy.
+    forgottenElsewhere = null;
+    recordGone(account, name);
   }
 
   /**
@@ -422,15 +490,23 @@ export function createSealedVault({
         owner.recordFailed(true);
         return;
       }
-      const isHers = () => getAccountId() === account;
+      // Not this account's page any more, or its copy was forgotten meanwhile: a lock
+      // after another tab's Forget runs outside this queue.
+      const isHers = () => getAccountId() === account && forgotten === forgottenAt;
       let taken = false;
+      // Set while only the stamp's write is out: a hang then is the stamp's, not the read's.
+      type Stamp = { readonly name: string; readonly stored: string; readonly epoch: string };
+      let stamping = null as Stamp | null;
       try {
         if (!isHers()) return;
         const name = await deviceRecordName(getKey(), account);
+        // Another tab forgot it, and this page locks once what is open is saved.
+        const dropped = () => !isHers() || forgottenElsewhere?.name === name;
+        if (dropped()) return;
         let gone = false;
         await withRecordLock(name, async () => {
           const stored = await store.get(name);
-          if (!isHers()) return;
+          if (dropped()) return;
           if (!owner.isDirty() && stored !== undefined && stored === lastStored.get(name)) {
             owner.recordFailed(false);
             return;
@@ -459,6 +535,7 @@ export function createSealedVault({
             lastStored.set(name, stored);
           } else {
             const sealed = encryptEnvelope(new TextEncoder().encode(next), getKey(), ad);
+            if (unchanged && stored !== undefined) stamping = { name, stored, epoch };
             try {
               await store.set(name, sealed);
               lastStored.set(name, sealed);
@@ -473,10 +550,17 @@ export function createSealedVault({
         });
         if (gone) recordGone(account, name);
       } catch (err) {
-        if (taken) owner.unsaved();
         if (err instanceof RecordHungError) {
           quietUntil.set(account, Date.now() + RECORD_QUIET_MS);
         }
+        // Only the stamp hung: the read answered and nothing is lost, as when it fails.
+        if (stamping && err instanceof RecordHungError && isHers()) {
+          lastStored.set(stamping.name, stamping.stored);
+          known.set(stamping.name, stamping.epoch);
+          owner.recordFailed(false);
+          return;
+        }
+        if (taken) owner.unsaved();
         // A lock: the key has gone, and the next unlock writes what is waiting.
         if (!(err instanceof TransportLockedError)) owner.recordFailed(true);
       }
@@ -1971,18 +2055,21 @@ export function createSealedVault({
 
     /** Delete this account's record, whatever state it is in, and everything this
      *  page holds of it. This locks: what the record held guarded what is open now.
-     *  Another tab finds it gone at its next read, and does the same. */
+     *  The other tabs are told at once, and lock; one that misses it finds the record
+     *  gone at its next read, and does the same. */
     async forgetRecord(): Promise<void> {
       const account = getAccountId();
       if (!account) throw new TransportLockedError();
       if (backend === undefined) backend = defaultDeviceBackend();
       const store = backend;
       const name = await deviceRecordName(getKey(), account);
+      const epoch = known.get(name) ?? null;
       const run = recordTail.then(async () => {
         if (store) await withRecordLock(name, () => store.delete(name));
       });
       recordTail = run.catch(() => undefined);
       await run;
+      forgetChannel?.postMessage({ forgotten: name, epoch } satisfies ForgottenMessage);
       recordGone(account, name);
     },
 
@@ -2115,6 +2202,11 @@ export function createSealedVault({
     /** Bumped by `clear`. */
     session: () => session,
     clear(): void {
+      if (forgottenElsewhere) {
+        const { account, name } = forgottenElsewhere;
+        forgottenElsewhere = null;
+        forgetCopy(account, name);
+      }
       for (const key of sharedKeys.values()) key.fill(0);
       sharedKeys.clear();
       gate.clear();

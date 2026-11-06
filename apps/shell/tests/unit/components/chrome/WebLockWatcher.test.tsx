@@ -57,6 +57,27 @@ describe("WebLockWatcher", () => {
     expect(history.get()).toBe("/unlock?return=%2Fnotes%2Fn1");
   });
 
+  /// Forget this device in another tab locks this one at once, through the rail's
+  /// Lock (open editors save first), and with no click here.
+  it("locks when another tab forgets this device, as Lock vault does", async () => {
+    let heard: (() => void) | undefined;
+    const subscribe = vi.spyOn(transport, "onForgottenElsewhere").mockImplementation((l) => {
+      heard = l;
+      return () => {
+        heard = undefined;
+      };
+    });
+    const history = mountAt("/notes/n1");
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(transport.isUnlocked()).toBe(true);
+
+    heard?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(transport.isUnlocked()).toBe(false);
+    await vi.waitFor(() => expect(history.get()).toBe("/unlock?return=%2Fnotes%2Fn1"));
+    subscribe.mockRestore();
+  });
+
   it("stays open while the user is typing", () => {
     applyIdleLockMinutes(5);
     mountAt("/notes/n1");

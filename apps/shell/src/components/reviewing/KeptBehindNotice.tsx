@@ -3,7 +3,7 @@ import { Button } from "@/components/primitives/Button";
 import { transport } from "@/lib/transport";
 import { keptBehindMessage } from "@/lib/transport/errors";
 import { createArmedAction } from "@/lib/ui/armed-action";
-import type { DecryptedProposal } from "./proposal-data";
+import { bridgeName, type DecryptedProposal } from "./proposal-data";
 
 /**
  * A proposal from a bridge kept on an old key (spec 166). It is never landed, so the
@@ -12,7 +12,7 @@ import type { DecryptedProposal } from "./proposal-data";
  */
 export function KeptBehindNotice(props: { readonly item: DecryptedProposal }) {
   const bridgeId = () => props.item.proposal.pairing_id;
-  const label = () => props.item.pairingLabel;
+  const label = () => bridgeName(props.item);
   const [disconnected, setDisconnected] = createSignal(false);
   const disconnect = createArmedAction(async (id) => {
     await transport.bridges.revoke(id);

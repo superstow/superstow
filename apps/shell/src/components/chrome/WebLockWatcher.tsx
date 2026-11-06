@@ -1,5 +1,6 @@
 /**
  * Connects real user interaction to the web idle lock, and locks when it fires.
+ * Also locks when another tab forgets this device.
  *
  * Mounted in the app layout, so it only exists while the vault is open.
  * Locking goes through the same path
@@ -12,6 +13,7 @@ import { onCleanup, onMount } from "solid-js";
 import { startIdleLock } from "@/lib/idle-lock";
 import { useSessionNav } from "@/lib/session-nav";
 import { getIdleLockMinutes } from "@/lib/theme";
+import { transport } from "@/lib/transport";
 
 export function WebLockWatcher() {
   const { lockVault } = useSessionNav();
@@ -40,7 +42,11 @@ export function WebLockWatcher() {
     };
     document.addEventListener("visibilitychange", onVisible);
 
+    // The person forgot this device in another tab: what is open saves, then locks.
+    const stopForgotten = transport.onForgottenElsewhere(lockVault);
+
     onCleanup(() => {
+      stopForgotten();
       for (const type of events) document.removeEventListener(type, markActive, { capture: true });
       document.removeEventListener("visibilitychange", onVisible);
       lock.stop();

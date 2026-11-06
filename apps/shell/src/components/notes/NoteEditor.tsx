@@ -59,10 +59,7 @@ type Props = {
   onSaved?: (snapshot: DecryptedSnapshot) => void;
   onEncryptError?: (code: EnvelopeErrorCode) => void;
   onConflictReload?: () => void;
-  /**
-   * Present when this build can overwrite a change made outside the app.
-   * Absent on the web, where there is no file to have been changed under it.
-   */
+  /** Offer "Keep mine" on the conflict card, as well as "Discard mine". */
   onConflictKeepMine?: boolean;
 };
 
@@ -82,11 +79,13 @@ export function NoteEditor(props: Props) {
   let editor: EditorHandle | undefined;
   const toolbar = createToolbarBinding();
   let pendingDoc: Node | null = null;
-  /// The last document seen, kept so a forced save has something to write even
+  /// The last document seen, kept so Keep mine has something to write even
   /// after the pending one was consumed by the save that conflicted.
   let lastDoc: Node | null = null;
-  /// Set only by the conflict card, cleared by the save it applies to.
-  let forceNextSave = false;
+  /// The note's head as read when the conflict card went up. Keep mine saves on
+  /// top of this one, so a version that lands after the card shows conflicts
+  /// again rather than being overwritten unseen.
+  let conflictHead: Promise<DecryptedSnapshot> | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let unmounted = false;
   /// Set by "Discard mine": closing the editor then must not send the typing.
@@ -170,14 +169,11 @@ export function NoteEditor(props: Props) {
     try {
       // The transport mints the snapshot id, seals, and PATCHes. The caller
       // still owns the op-count increment (patchBody posts op_count verbatim).
-      const force = forceNextSave;
-      forceNextSave = false;
       updated = await untilAbandoned(
         transport.notes.patchBody(noteId, {
           body: markdown,
           previousSnapshotId: baseSnapshotId,
           opCount: currentOpCount + 1,
-          ...(force ? { force: true } : {}),
         }),
       );
     } catch (err) {
@@ -196,6 +192,11 @@ export function NoteEditor(props: Props) {
         return false;
       }
       if (err instanceof ApiErrorResponse && err.code === "conflict") {
+        // Not `opened`: nobody sees this version, so it ends a private mark only where
+        // the person's own rules share the note.
+        conflictHead = transport.notes.readBody(noteId, { fresh: true, overwriting: true });
+        // Awaited only by Keep mine; a failure is handled there.
+        conflictHead.catch(() => undefined);
         setState("conflict");
         return false;
       }
@@ -257,15 +258,35 @@ export function NoteEditor(props: Props) {
     }
   }
 
-  /// Write what is in the editor, over whatever the file says.
+  /// Write what is in the editor over the version the conflict card was shown
+  /// for. The server refuses a stale base, so this saves on top of that
+  /// version's head; if the note has moved again since, the save conflicts and
+  /// the card comes back.
   ///
   /// Only reachable from the conflict card, i.e. only after a person has been
   /// told what they are overwriting.
   async function keepMine() {
+    const head = conflictHead;
+    if (!(pendingDoc ?? lastDoc) || !head) return;
+    conflictHead = null;
+    let theirs: DecryptedSnapshot | null = null;
+    try {
+      theirs = await head;
+    } catch {
+      // Their version could not be read, so there is nothing to save on top
+      // of. The next change saves again, and a conflict shows the card again.
+    }
+    // Taken after the read: typing done meanwhile is part of what is kept.
+    // None: Discard mine was chosen meanwhile.
     const doc = pendingDoc ?? lastDoc;
     if (!doc) return;
     pendingDoc = doc;
-    forceNextSave = true;
+    if (!theirs) {
+      setState("error");
+      return;
+    }
+    currentSnapshotId = theirs.snapshotId;
+    currentOpCount = theirs.opCount;
     await flushSave();
   }
 
@@ -377,6 +398,8 @@ export function NoteEditor(props: Props) {
         if (pendingDoc !== null) {
           clearDebounce();
           pendingDoc = null;
+          // Keep mine saves on top of the version that raised the card.
+          conflictHead = Promise.resolve(props.initialSnapshot);
           setState("conflict");
           return;
         }

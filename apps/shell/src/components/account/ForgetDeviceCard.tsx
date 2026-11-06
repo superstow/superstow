@@ -54,11 +54,10 @@ export function ForgetDeviceCard() {
         }
       >
         <p class="m-0 font-sans text-ui text-fg-secondary">
-          This device forgets the newest shared key and sharing settings it has seen, the bridges
-          you disconnected here, the notes it has held back or knows are private, and any key change
-          still owed. After that it believes what the server shows it, as a new device would, so you
-          may have to Re-secure sharing on your next unlock. Your notes and your bridges are not
-          changed.
+          This browser forgets what it has learned about your sharing, such as which bridges you
+          disconnected here, and trusts what the server shows it, as a new device would. Your notes
+          and your bridges are not changed. You may be asked to Re-secure sharing on your next
+          unlock.
         </p>
         <div class="flex gap-2">
           <Button variant="danger" size="sm" disabled={busy()} onClick={() => void forget()}>

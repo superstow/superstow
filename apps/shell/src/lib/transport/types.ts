@@ -86,14 +86,6 @@ export interface PatchBodyInput {
   readonly body: string;
   readonly previousSnapshotId: string;
   readonly opCount: number;
-  /**
-   * Write regardless of what the note's file says now.
-   *
-   * Only ever set by a person who has been shown the conflict and chosen
-   * their own version. Never a default and never an automatic retry, which
-   * would make the merge decorative.
-   */
-  readonly force?: boolean;
 }
 
 /** Result of reading a proposal body: the plaintext, or the failure code so
@@ -120,16 +112,22 @@ export interface NotesGateway {
    *  server (after an accept or undo the server changed it, not this tab). */
   /** `opened`: the person is opening it to read and edit, which is what lets a note
    *  this device last saw as private be saved on the key its head is under. */
+  /** `overwriting`: read for Keep mine, the person's text going over this version.
+   *  It counts as `opened` only where the person's own rules share the note. */
   readBody(
     noteId: string,
-    opts?: { readonly fresh?: boolean; readonly opened?: boolean },
+    opts?: {
+      readonly fresh?: boolean;
+      readonly opened?: boolean;
+      readonly overwriting?: boolean;
+    },
   ): Promise<DecryptedSnapshot>;
   /** Start fetching what a search reads, without waiting for it: called when
    *  search opens, so the first query does not pay for it. */
   prepareSearch(): void;
   createNote(input: CreateNoteInput): Promise<NoteMetadata>;
-  /** Write `body` as the new head, merging against whatever the file says;
-   *  refuses a stale base unless `force`. */
+  /** Write `body` as the new head. Refuses, as a conflict, a base that is no
+   *  longer the head. */
   patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot>;
 }
 
@@ -346,6 +344,9 @@ export interface Transport {
   /** Delete this account's device record on this device, and lock. Only the person's
    *  own confirmed click calls this. */
   forgetDevice(): Promise<void>;
+  /** Another tab of this browser forgot this account's device record. The listener
+   *  saves what is open and locks, as Lock vault does; with none, this locks at once. */
+  onForgottenElsewhere(listener: () => void): () => void;
   lock(): void;
   /** Reactive presence check for guards / resource sources. */
   isUnlocked(): boolean;

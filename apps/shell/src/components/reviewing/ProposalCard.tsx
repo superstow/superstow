@@ -6,7 +6,7 @@ import { relativeTime, shortDate } from "@/lib/format/datetime";
 import { shortSessionId } from "@/lib/format/id";
 import { KeptBehindNotice } from "./KeptBehindNotice";
 import { ProposalHint } from "./ProposalHint";
-import type { DecryptedProposal } from "./proposal-data";
+import { bridgeName, type DecryptedProposal } from "./proposal-data";
 
 type Props = {
   item: DecryptedProposal;
@@ -90,7 +90,7 @@ export function ProposalCard(props: Props) {
       <div class="flex items-center gap-2 flex-wrap font-mono text-caption text-fg-tertiary">
         <span class="i-iconoir-arrow-up-right icon-xs" aria-hidden="true" />
         <span>from</span>
-        <span class="text-fg-secondary">{props.item.pairingLabel}</span>
+        <span class="text-fg-secondary">{bridgeName(props.item)}</span>
         <Show when={props.item.proposal.model}>
           {(m) => (
             <>
