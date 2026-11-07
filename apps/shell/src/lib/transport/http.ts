@@ -84,7 +84,6 @@ import {
   asApiError,
   createSealedVault,
   disconnectUnfinished,
-  NO_RECORD_MESSAGE,
   type NoteEdit,
   OLDER_KEY_MESSAGE,
   type OpenNote,
@@ -298,7 +297,7 @@ export function createHttpTransport({
     // Not read again by the editor: reading it would change nothing.
     const blocked = {
       older_key: OLDER_KEY_MESSAGE,
-      no_record: NO_RECORD_MESSAGE,
+      no_record: vault.noRecordMessage(),
       unopenable: UNOPENABLE_MESSAGE,
     } as const;
     if (refusal.code in blocked) {
@@ -316,8 +315,9 @@ export function createHttpTransport({
     return new ApiErrorResponse(409, {
       code: kind === "accept" ? "invalid_input" : "conflict",
       message,
-      // Saving on top of their version again cannot help: only opening it can.
-      details: { sharing_changed: true },
+      // Saving on top of their version again cannot help: only opening it can. A
+      // stale key can: Keep mine reads their version first.
+      ...(refusal.code === "stale_key" ? {} : { details: { sharing_changed: true } }),
     });
   }
 
@@ -757,6 +757,7 @@ export function createHttpTransport({
       opts?: {
         readonly fresh?: boolean;
         readonly opened?: boolean;
+        readonly overwriting?: boolean;
       },
     ): Promise<DecryptedSnapshot> {
       requireKey();
@@ -768,7 +769,11 @@ export function createHttpTransport({
       const gen = generation();
       const snap = await api.notes.get(noteId);
       assertSameNote(snap, noteId);
-      const opened = openSnapshot(snap, opts?.opened === true);
+      // Overwriting it is opening it only where the person's own rules share the place
+      // this device last wrote it at: a copy shared behind their back keeps the mark.
+      const asOpened =
+        opts?.opened === true || (opts?.overwriting === true && vault.gate.vouches(noteId));
+      const opened = openSnapshot(snap, asOpened);
       keep(noteId, snap.snapshot_id, gen, opened);
       return opened;
     },
@@ -828,7 +833,14 @@ export function createHttpTransport({
         }
         // Re-sealed since: the listing has to see it too, or the lower of the
         // listing and the next read still says the old key.
-        if (wasResealed(err)) await vault.refresh().catch(() => undefined);
+        if (wasResealed(err)) {
+          await vault.refresh().catch(() => undefined);
+          // G9 keeps it on key 0, and would again.
+          const again = vault.gate.bodyAgain(noteId, "save", sealKey);
+          if (!again.ok && again.refusal.code === "would_share") {
+            throw bodyRefusal(again.refusal, "save");
+          }
+        }
         throw err;
       }
       // We hold the plaintext we just sealed — no need to re-decrypt.

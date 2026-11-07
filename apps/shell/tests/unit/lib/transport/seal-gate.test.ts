@@ -22,6 +22,7 @@ import {
   unwrapContentKey,
 } from "@/lib/crypto";
 import { decodeBridges, decodeRules } from "@/lib/folders/vault-docs";
+import { encodeMeta } from "@/lib/notes/sealed-meta";
 import { createTestSessionStore } from "@/lib/session/store";
 import { TransportLockedError } from "@/lib/transport/errors";
 import { createHttpTransport } from "@/lib/transport/http";
@@ -1591,6 +1592,121 @@ describe("the seal gate, on the fake server", () => {
     await transport.proposals.accept(item);
     expect(server.notes.get(note.note_id)?.snapshot.seal_key).toBe(1);
     key.fill(0);
+  });
+
+  describe("202: a replayed private row does not set where the note was last private", () => {
+    /** Written at work/a while work/ was private, shared with work/, then moved to the
+     *  private own/a, all here. The server then serves the first row (key 0, work/a)
+     *  and the shared one: every ciphertext is one this device wrote. */
+    async function replayed(
+      editMeanwhile = false,
+      rules?: { readonly replay: () => void; readonly restore: () => void },
+    ): Promise<string> {
+      const note = await transport.notes.createNote({ body: "draft", path: "work/a" });
+      await transport.notes.list();
+      const row = server.notes.get(note.note_id);
+      if (!row) throw new Error("no row");
+      const atWork = row.meta;
+      await transport.folders.settings.set("work", "shared");
+      await transport.notes.list();
+      const shared = { meta: row.meta, snapshot: { ...row.snapshot } };
+      await transport.notes.updateMetadata(note.note_id, { path: "own/a" });
+      await transport.notes.list();
+      expect(row.seal_key).toBe(0);
+      Object.assign(row, { meta: atWork, seal_key: 0, access: "private" });
+      rules?.replay();
+      await transport.notes.list();
+      // The person's own edit, sealed at the place the server is serving.
+      if (editMeanwhile)
+        await transport.notes.updateMetadata(note.note_id, { frontmatter: { t: "x" } });
+      rules?.restore();
+      Object.assign(row, { ...shared, seal_key: 1, access: "shared" });
+      await transport.notes.list();
+      if (rules) await transport.folders.dirs.list();
+      return note.note_id;
+    }
+
+    it("new details are not sealed under the shared key", async () => {
+      const id = await replayed();
+      const before = server.notes.get(id)?.meta;
+      await transport.notes
+        .updateMetadata(id, { frontmatter: { private: "my new detail" } })
+        .catch(() => undefined);
+      expect(server.notes.get(id)?.meta).toBe(before);
+    });
+
+    it("an accept with what the reviewer typed is not sealed under the shared key", async () => {
+      const id = await replayed();
+      const key = await contentKey();
+      const keys = acceptEverything();
+      const item = { proposal: editProposal(id, "edit", key), body: "edit" } as never;
+      await transport.proposals.accept(item, { body: "my private edit" }).catch(() => undefined);
+      expect(keys.filter((k) => k > 0)).toEqual([]);
+      key.fill(0);
+    });
+
+    it("nor when that edit lands while the server replays the rules too", async () => {
+      // Rules from before work/ was shared, so a replay of them is possible.
+      await transport.folders.settings.set("misc", "shared");
+      const oldRules = structuredClone(server.docs.get("access_rules"));
+      let honest = oldRules;
+      const id = await replayed(true, {
+        replay: () => {
+          honest = structuredClone(server.docs.get("access_rules"));
+          if (oldRules) server.docs.set("access_rules", oldRules);
+        },
+        restore: () => {
+          if (honest) server.docs.set("access_rules", honest);
+        },
+      });
+      const key = await contentKey();
+      const keys = acceptEverything();
+      const item = { proposal: editProposal(id, "edit", key), body: "edit" } as never;
+      await transport.proposals.accept(item, { body: "my private edit" }).catch(() => undefined);
+      expect(keys.filter((k) => k > 0)).toEqual([]);
+      key.fill(0);
+    });
+
+    it("a note created under replayed rules does not vouch once a bridge's row names a shared key", async () => {
+      await transport.folders.settings.set("misc", "shared");
+      const oldRules = structuredClone(server.docs.get("access_rules"));
+      await transport.folders.settings.set("work", "shared");
+      const honest = structuredClone(server.docs.get("access_rules"));
+      if (!oldRules || !honest) throw new Error("no rules");
+      server.docs.set("access_rules", oldRules);
+      await transport.notes.list();
+      const made = await transport.notes.createNote({ body: "secret", path: "work/new" });
+      server.docs.set("access_rules", honest);
+      await transport.notes.list();
+      const key = await contentKey();
+      const row = server.notes.get(made.note_id);
+      if (!row) throw new Error("no row");
+      Object.assign(row, {
+        meta: encryptEnvelope(
+          encodeMeta({ path: "work/new", frontmatter: {}, structure: null }),
+          sharedKeyFor(key, 1),
+          adForNoteMeta(made.note_id),
+        ),
+        seal_key: 1,
+        access: "shared",
+      });
+      await transport.notes.list();
+      const keys = acceptEverything();
+      const item = { proposal: editProposal(made.note_id, "edit", key), body: "edit" } as never;
+      await transport.proposals.accept(item, { body: "my private edit" }).catch(() => undefined);
+      expect(keys.filter((k) => k > 0)).toEqual([]);
+      key.fill(0);
+    });
+
+    it("nor after the person edits its details while the replayed place is served", async () => {
+      const id = await replayed(true);
+      const key = await contentKey();
+      const keys = acceptEverything();
+      const item = { proposal: editProposal(id, "edit", key), body: "edit" } as never;
+      await transport.proposals.accept(item, { body: "my private edit" }).catch(() => undefined);
+      expect(keys.filter((k) => k > 0)).toEqual([]);
+      key.fill(0);
+    });
   });
 
   it("with the server behind this page, sharing writes refuse and private work runs", async () => {
@@ -5102,10 +5218,7 @@ describe("the seal gate's rules", () => {
   describe("G9: a note last seen under the content key, then listed on a shared key", () => {
     const gateWith = (level: "private" | "shared" | null) => {
       const g = createSealGate({ getAccountId: () => "A", levelOf: () => level });
-      g.observeListing(
-        [{ noteId: "n", sealKey: 0, metaNull: false, path: "own/a" }],
-        g.writeMark(),
-      );
+      g.wrote("n", 0, "own/a");
       g.observeListing([listed("n", 1)], g.writeMark());
       return g;
     };
@@ -5122,6 +5235,39 @@ describe("the seal gate's rules", () => {
         refusal: { code: "would_share" },
       });
       expect(gateWith("shared").note("n")).toEqual({ ok: true, key: 1 });
+    });
+
+    it("202: a listing's place only confirms or takes away the one this device wrote", () => {
+      const levels = new Map([["own/a", "private" as const]]);
+      const g = createSealGate({
+        getAccountId: () => "A",
+        levelOf: (p) => (p === null ? null : (levels.get(p) ?? "shared")),
+      });
+      g.wrote("n", 0, "own/a");
+      const row = (path: string | null) => [{ noteId: "n", sealKey: 0, metaNull: false, path }];
+      g.observeListing(row("own/a"), g.writeMark());
+      g.observeListing(row("work/a"), g.writeMark());
+      g.observeListing([listed("n", 1)], g.writeMark());
+      expect(g.note("n")).toEqual({ ok: false, refusal: { code: "would_share" } });
+      expect(g.body("n", "accept")).toEqual({ ok: true, key: 0 });
+    });
+
+    it("a tab whose copy is older does not take away the place another tab wrote", () => {
+      let level: "private" | "shared" = "private";
+      const tab = () =>
+        createSealGate({ getAccountId: () => "A", levelOf: (p) => (p === null ? null : level) });
+      const [a, b] = [tab(), tab()];
+      a.wrote("n", 0, "inbox/a");
+      b.wrote("n", 0, "inbox/a");
+      a.wrote("n", 0, "own/a");
+      b.observeListing(
+        [{ noteId: "n", sealKey: 0, metaNull: false, path: "own/a" }],
+        b.writeMark(),
+      );
+      a.owner().absorb(b.owner().record());
+      level = "shared";
+      a.observeListing([listed("n", 1)], a.writeMark());
+      expect(a.note("n")).toEqual({ ok: true, key: 1 });
     });
 
     it("rules below their mark vouch for nothing", () => {

@@ -5,6 +5,7 @@
  */
 
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteEditor } from "@/components/notes/NoteEditor";
 import { createApiClient } from "@/lib/api/client";
@@ -23,7 +24,7 @@ import { forgetUnsavedEdits } from "@/lib/notes/unsaved-edits";
 import { createTestSessionStore } from "@/lib/session/store";
 import { transport } from "@/lib/transport";
 import { createHttpTransport } from "@/lib/transport/http";
-import type { Transport } from "@/lib/transport/types";
+import type { DecryptedSnapshot, Transport } from "@/lib/transport/types";
 import { type FakeServer, installFakeServer } from "../../lib/transport/fake-server";
 
 const KDF: KdfParams = {
@@ -120,6 +121,57 @@ describe("Keep mine on the web", () => {
     await waitFor(async () => expect(await headBody(theirs, noteId)).toContain("mine"), SAVE_WAIT);
     expect(await headBody(theirs, noteId)).not.toContain("Their version");
     expect(screen.queryByText(/still here, unsaved/i)).toBeNull();
+  });
+
+  it("200: a newer version reaching the page while Keep mine reads is not saved over", async () => {
+    const opened = await mine.notes.readBody(noteId, { opened: true });
+    const [snap, setSnap] = createSignal<DecryptedSnapshot>(opened);
+    let release: () => void = () => undefined;
+    const slow = new Promise<void>((r) => {
+      release = r;
+    });
+    vi.mocked(transport.notes.readBody).mockImplementation(async (id, opts) => {
+      if (opts?.overwriting) await slow;
+      return mine.notes.readBody(id, opts);
+    });
+    render(() => (
+      <NoteEditor
+        initialSnapshot={snap()}
+        structure={null}
+        onConflictReload={vi.fn()}
+        onConflictKeepMine
+      />
+    ));
+    await theyWrite(theirs, noteId, "Their version");
+    typeInEditor(" mine");
+    await screen.findByText(/still here, unsaved/i, undefined, SAVE_WAIT);
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+    await theyWrite(theirs, noteId, "Newest version");
+    setSnap(await mine.notes.readBody(noteId, { fresh: true }));
+    await waitFor(() => expect(screen.queryByText(/still here, unsaved/i)).toBeNull());
+    release();
+    await new Promise((r) => setTimeout(r, 100));
+
+    expect(vi.mocked(transport.notes.patchBody)).toHaveBeenCalledTimes(1);
+    expect(await headBody(theirs, noteId)).toBe("Newest version");
+  });
+
+  it("typing while Keep mine reads their version is kept too", async () => {
+    let release: () => void = () => undefined;
+    const slow = new Promise<void>((r) => {
+      release = r;
+    });
+    vi.mocked(transport.notes.readBody).mockImplementation(async (id, opts) => {
+      if (opts?.overwriting) await slow;
+      return mine.notes.readBody(id, opts);
+    });
+    await openAndConflict();
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+    typeInEditor(" more");
+    release();
+
+    await waitFor(async () => expect(await headBody(theirs, noteId)).toContain("more"), SAVE_WAIT);
+    expect(await headBody(theirs, noteId)).not.toContain("Their version");
   });
 
   it("shows the card again, and overwrites nothing, if theirs moves after the card", async () => {
@@ -231,11 +283,10 @@ describe("Keep mine on a note the server says was shared behind its back", () =>
     server.calls.length = 0;
 
     typeInEditor(" my private typing");
-    await screen.findByText(/still here, unsaved/i, undefined, SAVE_WAIT);
-    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+    // Saving on top of it again cannot help, so the card says so, with no Keep mine.
+    await screen.findByText(/sharing changed somewhere else/i, undefined, SAVE_WAIT);
+    expect(screen.queryByRole("button", { name: /keep mine/i })).toBeNull();
     const patches = () => server.calls.filter((c) => c.method === "PATCH");
-    await waitFor(() => expect(patches().length).toBeGreaterThanOrEqual(2), SAVE_WAIT);
-    await new Promise((r) => setTimeout(r, 50));
     const seals = patches().map(
       (c) => (c.body?.snapshot as { seal_key?: number } | undefined)?.seal_key ?? 0,
     );
@@ -323,11 +374,36 @@ describe("Keep mine on a note re-sealed under the shared key since it was opened
     await screen.findByText(/sharing changed somewhere else/i, undefined, SAVE_WAIT);
   }
 
-  it("after another device shared its folder: nothing under the shared key, and no loop", async () => {
-    const note = await mine.notes.createNote({ body: "secret", path: "own/a" });
+  it("203: after another device shared the folder this device put it in, Keep mine saves", async () => {
+    // Put there by a move of this device's, not by the create.
+    const note = await mine.notes.createNote({ body: "secret", path: "inbox/a" });
+    await mine.notes.list();
+    await mine.notes.updateMetadata(note.note_id, { path: "own/a" });
     await mine.notes.list();
     edit(await mine.notes.readBody(note.note_id, { fresh: true, opened: true }));
     other = await device(1);
+    await other.notes.list();
+    await other.folders.settings.set("own", "shared");
+    await mine.notes.list();
+
+    typeInEditor(" mine");
+    await screen.findByText(/still here, unsaved/i, undefined, SAVE_WAIT);
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+
+    const shared = other;
+    await waitFor(
+      async () => expect(await headBody(shared, note.note_id)).toContain("mine"),
+      SAVE_WAIT,
+    );
+    expect(server.notes.get(note.note_id)?.snapshot.seal_key).toBe(1);
+    expect(screen.queryByText(/still here, unsaved/i)).toBeNull();
+  });
+
+  it("after another device put it there and shared the folder: nothing under the shared key, and no loop", async () => {
+    other = await device(1);
+    const note = await other.notes.createNote({ body: "secret", path: "own/a" });
+    await mine.notes.list();
+    edit(await mine.notes.readBody(note.note_id, { fresh: true, opened: true }));
     await other.notes.list();
     await other.folders.settings.set("own", "shared");
     await mine.notes.list();

@@ -18,7 +18,7 @@
  * | G6 | a body save or accept | last seen = the lower of listing and body read; null metadata is 0 | see G1 |
  * | G7 | a raise, or key 0 to a shared key | the person shared, moved, restored or created it | allowed under G2 to G4 |
  * | G8 | a raise, or key 0 to a shared key | anything automatic, or confirming a bridge's note | `would_share` |
- * | G9 | a write to a note last seen under key 0 that a listing now names on a shared key | its last private path is shared under rules that passed the mark | allowed; else it stays on key 0, and the server's refusal becomes `would_share` |
+ * | G9 | a write to a note last seen under key 0 that a listing now names on a shared key | the path this device last wrote it at under key 0 is shared under rules that passed the mark | allowed; else it stays on key 0, and the server's refusal becomes `would_share` |
  * | G10 | a metadata seal on a shared row | the row is under a key below `version()` | `stale_key` |
  * | W1 | a wrap for a bridge being approved | a rotation is owed | `rotate_first` |
  * | W2 | any wrap | the pin's bridge was revoked here | left out of the wrap, whatever the server lists |
@@ -280,7 +280,8 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
 
   /** G9: rules that passed the mark give the note's last private place a shared
    *  level, so a listing naming a shared key for it is what those rules did. Its
-   *  metadata under that key says nothing: a connected bridge can seal that. */
+   *  metadata under that key says nothing: a connected bridge can seal that. The
+   *  place is one this device wrote the note at, never one a listing named. */
   function vouched(noteId: string): boolean {
     const state = account();
     if (state.behind !== null) return false;
@@ -322,8 +323,10 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
     const was = state.notes.get(noteId);
     const place = path === undefined ? (was?.path ?? null) : path;
     if (was && was.down >= was.up && was.key === 0 && was.path === place) return;
-    // Up by one for a new sighting, or a merge could not tell which place is newer.
-    const down = was ? Math.max(was.down, was.up) + 1 : 0;
+    // Up by one for a new sighting, or a merge could not tell which place is newer. A
+    // place only taken away stays level, so the merge keeps an own write's newer one.
+    const cleared = place === null && was !== undefined && was.down >= was.up;
+    const down = was ? Math.max(was.down, was.up) + (cleared ? 0 : 1) : 0;
     state.notes.set(noteId, { up: was?.up ?? 0, down, key: 0, path: place });
     state.dirty = true;
   }
@@ -560,7 +563,11 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
         // marked private until this device's own read or write says otherwise.
         const crossed = written.get(noteId);
         if (crossed && crossed.at > mark) continue;
-        if (key === 0) markPrivate(noteId, metaNull ? null : (path ?? null));
+        // Its place is the server's word too: it can replay any older row of the note
+        // this device wrote. So it only confirms the place this device's own write
+        // set, or takes it away.
+        const place = account().notes.get(noteId)?.path ?? null;
+        if (key === 0) markPrivate(noteId, !metaNull && path === place ? place : null);
         else if (!account().notes.has(noteId)) markShared(noteId, key);
         else if (!seenPrivate(noteId)) markShared(noteId, key);
       }
@@ -583,6 +590,9 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
       else if (opened || !seenPrivate(noteId)) markShared(noteId, key);
     },
 
+    /** The person's own rules give the note's last private place a shared level. */
+    vouches: (noteId: string) => vouched(noteId),
+
     /** Last seen under the content key, and a listing says otherwise. */
     isRaised: (noteId: string) => (listedKey.get(noteId) ?? 0) > 0 && seenPrivate(noteId),
 
@@ -591,7 +601,10 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
       listedKey.set(noteId, key);
       bodyKey.set(noteId, key);
       written.set(noteId, { key, at: ++writes });
-      if (key === 0) markPrivate(noteId, path);
+      // G9: a place only where rules that passed the mark make it private. The path
+      // written can be one the server replayed, under rules it replayed.
+      const own = path == null || (account().behind === null && levelOf(path) === "private");
+      if (key === 0) markPrivate(noteId, own ? path : null);
       else markShared(noteId, key);
     },
 

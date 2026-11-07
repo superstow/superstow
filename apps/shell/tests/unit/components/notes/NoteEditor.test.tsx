@@ -273,8 +273,8 @@ describe("NoteEditor", () => {
     typeInEditor(" world");
     await vi.advanceTimersByTimeAsync(1500);
     await screen.findByText(/still here, unsaved/i);
-    // Not `opened`: the person never sees this version.
-    expect(readSpy).toHaveBeenCalledWith(NOTE_ID, { fresh: true });
+    // Not `opened`: the person never sees this version. Read to be overwritten.
+    expect(readSpy).toHaveBeenCalledWith(NOTE_ID, { fresh: true, overwriting: true });
 
     patchSpy.mockResolvedValue({ ...makeSnapshot("Hello world"), snapshotId: "snap-mine" });
     fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
@@ -407,7 +407,7 @@ describe("NoteEditor", () => {
     await settle();
 
     // Read again, but not saved over: it may be newer than the card.
-    expect(readSpy).toHaveBeenLastCalledWith(NOTE_ID, { fresh: true });
+    expect(readSpy).toHaveBeenLastCalledWith(NOTE_ID, { fresh: true, overwriting: true });
     expect(patchSpy).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/still here, unsaved/i)).toBeInTheDocument();
     expect(screen.getByText(/choose again/i)).toBeInTheDocument();

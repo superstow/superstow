@@ -203,6 +203,11 @@ export const OLDER_KEY_MESSAGE =
 export const NO_RECORD_MESSAGE =
   "This device cannot keep its sharing record in browser storage, so nothing new is shared from this page. Private notes keep working. Check that site storage is allowed for this browser, then reload.";
 
+/** R, while a write of the record that hung may still land: nothing is known to be
+ *  wrong with storage yet, but what waits is only in this page. */
+export const RECORD_WAITING_MESSAGE =
+  "This device is still saving its sharing record, so nothing new is shared from this page for now. Private notes keep working. Try again in a moment, and keep this page open: reloading before it saves may lose a recent sharing change, such as a Disconnect.";
+
 /** A document this device has a mark for will not open, and a save reads none. */
 export const UNOPENABLE_MESSAGE =
   "Something this account sealed would not open, so this could not be done. If you suspect the server, choose Re-secure sharing in Settings, Agents.";
@@ -573,6 +578,12 @@ export function createSealedVault({
     return run;
   }
 
+  /** R's message: in the quiet after a hung write, the record is still waiting. */
+  const noRecordMessage = () =>
+    Date.now() < (quietUntil.get(getAccountId() ?? "") ?? 0)
+      ? RECORD_WAITING_MESSAGE
+      : NO_RECORD_MESSAGE;
+
   /** Only if there is something to write. */
   const flushRecord = () => (gate.owner().isDirty() ? syncRecord() : Promise.resolve());
 
@@ -614,7 +625,7 @@ export function createSealedVault({
       case "older_key":
         return new VaultDocError(OLDER_KEY_MESSAGE);
       case "no_record":
-        return new VaultDocError(NO_RECORD_MESSAGE);
+        return new VaultDocError(noRecordMessage());
       case "unopenable":
         return new VaultDocError(UNOPENABLE_MESSAGE);
       case "would_share":
@@ -1300,6 +1311,7 @@ export function createSealedVault({
     }
 
     const changes: NoteChange[] = [];
+    const placed = new Map<string, string | null>();
     for (const id of new Set([...edits.keys(), ...levels.keys(), ...reseal.keys()])) {
       const current = seen.notes.get(id);
       if (!current) throw new PlanError("not_found", "note not found");
@@ -1350,6 +1362,8 @@ export function createSealedVault({
           message: `"${current.meta.path ?? id}" changed key while this was being prepared. Nothing was changed.`,
         });
       }
+      // G9 takes a note's last private place from this device's own writes only.
+      if (meta && under?.key === 0) placed.set(id, meta.path);
       changes.push({
         note_id: id,
         expected_version,
@@ -1469,9 +1483,10 @@ export function createSealedVault({
       applyLocally(m, nextBridges, levels, held, reseal, res, written);
       for (const [id, key] of reseal) {
         if (rotating) gate.rotatedRow(id, key);
-        else gate.wrote(id, key);
+        else gate.wrote(id, key, placed.get(id));
         if (chosen(id)) gate.release(id);
       }
+      for (const [id, path] of placed) if (!reseal.has(id)) gate.wrote(id, 0, path);
       for (const id of released) gate.release(id);
     }
     // After the answer: a mark for something that did not land would refuse an honest
@@ -2099,6 +2114,8 @@ export function createSealedVault({
     },
 
     /** Why nothing new can be shared from this page, after reading the documents. */
+    noRecordMessage,
+
     async sharingBlocked(): Promise<"older_key" | "no_record" | null> {
       await readDocs().catch(() => undefined);
       const code = gate.blocked()?.code;

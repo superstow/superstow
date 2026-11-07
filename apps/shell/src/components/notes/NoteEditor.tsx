@@ -285,6 +285,7 @@ export function NoteEditor(props: Props) {
       return;
     }
     const head = conflictHead;
+    const base = currentSnapshotId;
     conflictHead = null;
     setCardNote(null);
     let theirs: DecryptedSnapshot | null = null;
@@ -294,6 +295,8 @@ export function NoteEditor(props: Props) {
       // Their version could not be read, so there is nothing to save on top
       // of. The card stays, and Keep mine reads it again.
     }
+    // A new version replaced the page meanwhile: this typing was not chosen over it.
+    if (currentSnapshotId !== base) return;
     // Taken after the read: typing done meanwhile is part of what is kept.
     // None: Discard mine was chosen meanwhile.
     const doc = pendingDoc ?? lastDoc;
@@ -324,9 +327,13 @@ export function NoteEditor(props: Props) {
   }
 
   /// The note's head now, for Keep mine to save on top of. Not `opened`: nobody
-  /// sees this version, so it does not end a private mark.
+  /// sees this version, so it ends a private mark only where the person's own
+  /// rules share the place this device last wrote the note at.
   function readTheirs(): Promise<DecryptedSnapshot> {
-    const read = transport.notes.readBody(props.initialSnapshot.noteId, { fresh: true });
+    const read = transport.notes.readBody(props.initialSnapshot.noteId, {
+      fresh: true,
+      overwriting: true,
+    });
     // Awaited only by Keep mine; a failure is handled there.
     read.catch(() => undefined);
     return read;

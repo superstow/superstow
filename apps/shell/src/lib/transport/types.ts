@@ -117,6 +117,9 @@ export interface NotesGateway {
     opts?: {
       readonly fresh?: boolean;
       readonly opened?: boolean;
+      /** Read for Keep mine, the person's text going over it. Counts as `opened`
+       *  only where their own rules share where this device last wrote it. */
+      readonly overwriting?: boolean;
     },
   ): Promise<DecryptedSnapshot>;
   /** Start fetching what a search reads, without waiting for it: called when

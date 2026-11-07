@@ -2329,7 +2329,14 @@ describe("the device record", () => {
         if (!done) throw new Error("the read did not finish");
         await expect(a.bridges.sharingBlocked()).resolves.toBeNull();
         // In the quiet that follows, the Disconnect cannot reach the store.
-        await a.bridges.revoke(gone.bridge_id).catch(() => undefined);
+        const said = await a.bridges.revoke(gone.bridge_id).then(
+          () => "",
+          (e: Error) => e.message,
+        );
+        // 199: it says the record is waiting, and that a reload may lose the mark.
+        expect(said).toContain("still saving its sharing record");
+        expect(said).toContain("reloading before it saves may lose");
+        expect(said).not.toContain("then reload");
         await expect(a.bridges.sharingBlocked()).resolves.toBe("no_record");
         // The store answers again, and once the quiet is over the next read writes it.
         await answer();
