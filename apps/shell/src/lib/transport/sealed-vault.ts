@@ -403,8 +403,9 @@ export function createSealedVault({
   // notes this device could not open.
   const gate = createSealGate({
     getAccountId,
+    // Not from rules below the mark: another tab may have changed them since.
     levelOf: (path) =>
-      docsLoaded && !unreadable.has("access_rules")
+      docsLoaded && !unreadable.has("access_rules") && rules.version >= gate.docMark("access_rules")
         ? resolveAccess(path, rulesFrom(rules.value))
         : null,
   });
@@ -1298,6 +1299,8 @@ export function createSealedVault({
         if (writes && gate.writingOver(name, read + 1)) overReplay.add(name);
       }
     }
+    // A move's answer can be lost while it lands: the place it leaves goes first.
+    for (const [id, edit] of edits) if (edit.meta) gate.leaving(id, edit.meta.path);
     await syncRecord();
     still();
     refuseIfBlocked();

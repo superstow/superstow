@@ -608,6 +608,18 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
       else markShared(noteId, key);
     },
 
+    /** About to send a write that moves the note to `path`. Its answer can be lost
+     *  while the write lands, so the place it leaves must not vouch until a write or
+     *  a listing says where it is: cleared now, before the record is written. Level,
+     *  so a merge with a copy that still has the old place keeps neither. */
+    leaving(noteId: string, path: string | null): void {
+      const state = account();
+      const was = state.notes.get(noteId);
+      if (!was || was.path === null || was.path === path) return;
+      state.notes.set(noteId, { ...was, path: null });
+      state.dirty = true;
+    },
+
     /** A rotation moved this row. It says nothing about whose key that is: one last
      *  seen private stays so, or the rotation would end the mark that holds it. */
     rotatedRow(noteId: string, key: number): void {
