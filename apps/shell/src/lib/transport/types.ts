@@ -112,14 +112,11 @@ export interface NotesGateway {
    *  server (after an accept or undo the server changed it, not this tab). */
   /** `opened`: the person is opening it to read and edit, which is what lets a note
    *  this device last saw as private be saved on the key its head is under. */
-  /** `overwriting`: read for Keep mine, the person's text going over this version.
-   *  It counts as `opened` only where the person's own rules share the note. */
   readBody(
     noteId: string,
     opts?: {
       readonly fresh?: boolean;
       readonly opened?: boolean;
-      readonly overwriting?: boolean;
     },
   ): Promise<DecryptedSnapshot>;
   /** Start fetching what a search reads, without waiting for it: called when

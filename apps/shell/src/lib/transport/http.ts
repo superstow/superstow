@@ -316,6 +316,8 @@ export function createHttpTransport({
     return new ApiErrorResponse(409, {
       code: kind === "accept" ? "invalid_input" : "conflict",
       message,
+      // Saving on top of their version again cannot help: only opening it can.
+      details: { sharing_changed: true },
     });
   }
 
@@ -755,7 +757,6 @@ export function createHttpTransport({
       opts?: {
         readonly fresh?: boolean;
         readonly opened?: boolean;
-        readonly overwriting?: boolean;
       },
     ): Promise<DecryptedSnapshot> {
       requireKey();
@@ -767,11 +768,7 @@ export function createHttpTransport({
       const gen = generation();
       const snap = await api.notes.get(noteId);
       assertSameNote(snap, noteId);
-      // Overwriting it is opening it only where the person's own rules share it: a
-      // copy shared behind their back keeps the private mark.
-      const asOpened =
-        opts?.opened === true || (opts?.overwriting === true && vault.gate.vouches(noteId));
-      const opened = openSnapshot(snap, asOpened);
+      const opened = openSnapshot(snap, opts?.opened === true);
       keep(noteId, snap.snapshot_id, gen, opened);
       return opened;
     },

@@ -583,9 +583,6 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
       else if (opened || !seenPrivate(noteId)) markShared(noteId, key);
     },
 
-    /** The person's own rules give the note's last private place a shared level. */
-    vouches: (noteId: string) => vouched(noteId),
-
     /** Last seen under the content key, and a listing says otherwise. */
     isRaised: (noteId: string) => (listedKey.get(noteId) ?? 0) > 0 && seenPrivate(noteId),
 

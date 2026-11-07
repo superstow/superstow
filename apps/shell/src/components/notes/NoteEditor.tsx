@@ -73,6 +73,16 @@ type Props = {
  * snapshot id, seals under the snapshot AD, and PATCHes — this component never
  * touches the content key or ciphertext.
  */
+/** What the conflict card adds, by why Keep mine has not saved. */
+const CARD_NOTES = {
+  unread:
+    "Their version could not be loaded, so nothing was overwritten. Check your connection, then choose Keep mine to load it again.",
+  reloaded:
+    "Their version has loaded. It may have changed again since this warning, so choose again.",
+  sharing:
+    "This note's sharing changed somewhere else, so your version can't be saved into it from here. Copy anything you want to keep, then load theirs.",
+} as const;
+
 export function NoteEditor(props: Props) {
   const ui = useWorkspaceUi();
   let containerRef: HTMLDivElement | undefined;
@@ -86,6 +96,11 @@ export function NoteEditor(props: Props) {
   /// top of this one, so a version that lands after the card shows conflicts
   /// again rather than being overwritten unseen.
   let conflictHead: Promise<DecryptedSnapshot> | null = null;
+  /// A line under the conflict card. `unread`: their version could not be read
+  /// for Keep mine, which reads it again. `reloaded`: it was read again, and may
+  /// be newer than the card, so the person chooses again. `sharing`: the note's
+  /// sharing changed, and only opening it again can save into it.
+  const [cardNote, setCardNote] = createSignal<"unread" | "reloaded" | "sharing" | null>(null);
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let unmounted = false;
   /// Set by "Discard mine": closing the editor then must not send the typing.
@@ -192,11 +207,9 @@ export function NoteEditor(props: Props) {
         return false;
       }
       if (err instanceof ApiErrorResponse && err.code === "conflict") {
-        // Not `opened`: nobody sees this version, so it ends a private mark only where
-        // the person's own rules share the note.
-        conflictHead = transport.notes.readBody(noteId, { fresh: true, overwriting: true });
-        // Awaited only by Keep mine; a failure is handled there.
-        conflictHead.catch(() => undefined);
+        const sharing = err.details?.sharing_changed === true;
+        conflictHead = sharing ? null : readTheirs();
+        setCardNote(sharing ? "sharing" : null);
         setState("conflict");
         return false;
       }
@@ -266,28 +279,57 @@ export function NoteEditor(props: Props) {
   /// Only reachable from the conflict card, i.e. only after a person has been
   /// told what they are overwriting.
   async function keepMine() {
+    if (!(pendingDoc ?? lastDoc)) return;
+    if (!conflictHead) {
+      if (cardNote() === "unread") await readTheirsAgain();
+      return;
+    }
     const head = conflictHead;
-    if (!(pendingDoc ?? lastDoc) || !head) return;
     conflictHead = null;
+    setCardNote(null);
     let theirs: DecryptedSnapshot | null = null;
     try {
       theirs = await head;
     } catch {
       // Their version could not be read, so there is nothing to save on top
-      // of. The next change saves again, and a conflict shows the card again.
+      // of. The card stays, and Keep mine reads it again.
     }
     // Taken after the read: typing done meanwhile is part of what is kept.
     // None: Discard mine was chosen meanwhile.
     const doc = pendingDoc ?? lastDoc;
     if (!doc) return;
+    // Waiting to be saved, so closing the note now still keeps it.
     pendingDoc = doc;
     if (!theirs) {
-      setState("error");
+      setCardNote(state() === "conflict" ? "unread" : null);
       return;
     }
     currentSnapshotId = theirs.snapshotId;
     currentOpCount = theirs.opCount;
     await flushSave();
+  }
+
+  /// After a read that failed. Not saved over at once: their version may have
+  /// changed again since the card went up, so the person chooses again.
+  async function readTheirsAgain() {
+    setCardNote(null);
+    const read = readTheirs();
+    const ok = await read.then(
+      () => true,
+      () => false,
+    );
+    if (state() !== "conflict" || cardNote() !== null) return;
+    if (ok) conflictHead = read;
+    setCardNote(ok ? "reloaded" : "unread");
+  }
+
+  /// The note's head now, for Keep mine to save on top of. Not `opened`: nobody
+  /// sees this version, so it does not end a private mark.
+  function readTheirs(): Promise<DecryptedSnapshot> {
+    const read = transport.notes.readBody(props.initialSnapshot.noteId, { fresh: true });
+    // Awaited only by Keep mine; a failure is handled there.
+    read.catch(() => undefined);
+    return read;
   }
 
   /// Drop the typing and load the other version. Nothing still queued may go
@@ -400,6 +442,7 @@ export function NoteEditor(props: Props) {
           pendingDoc = null;
           // Keep mine saves on top of the version that raised the card.
           conflictHead = Promise.resolve(props.initialSnapshot);
+          setCardNote(null);
           setState("conflict");
           return;
         }
@@ -462,11 +505,14 @@ export function NoteEditor(props: Props) {
                     This note changed somewhere else, in the same place you were editing. Your
                     version is still here, unsaved.
                   </p>
+                  <Show when={cardNote()}>
+                    {(note) => <p class="font-sans text-body text-fg">{CARD_NOTES[note()]}</p>}
+                  </Show>
                   <div class="flex items-center gap-2 self-start">
                     <Button variant="secondary" size="sm" onClick={discardMine}>
                       Discard mine, load theirs
                     </Button>
-                    <Show when={props.onConflictKeepMine}>
+                    <Show when={props.onConflictKeepMine && cardNote() !== "sharing"}>
                       <Button variant="secondary" size="sm" onClick={() => void keepMine()}>
                         Keep mine, overwrite theirs
                       </Button>

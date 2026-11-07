@@ -2298,6 +2298,53 @@ describe("the device record", () => {
       }
     });
 
+    it("a Disconnect in the quiet after a hung stamp refuses sharing until it is written", async () => {
+      const a = await page();
+      await a.folders.settings.set("work", "shared");
+      const gone = await approve(a, 0x21, "breq_gone");
+      await withNoEpoch();
+      const realSet = store.set;
+      let asked = 0;
+      let answer = () => undefined as unknown;
+      store.set = (k, v) => {
+        asked += 1;
+        if (asked > 1) return realSet(k, v);
+        return new Promise<void>((r) => {
+          answer = () => realSet(k, v).then(r);
+        });
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        let done = false;
+        void a.folders.settings.list().finally(() => {
+          done = true;
+        });
+        for (let i = 0; i < 100000 && asked === 0; i++) {
+          await new Promise((r) => setImmediate(r));
+        }
+        for (let i = 0; i < 7 && !done; i++) {
+          await vi.advanceTimersByTimeAsync(1000);
+          for (let j = 0; j < 50 && !done; j++) await new Promise((r) => setImmediate(r));
+        }
+        if (!done) throw new Error("the read did not finish");
+        await expect(a.bridges.sharingBlocked()).resolves.toBeNull();
+        // In the quiet that follows, the Disconnect cannot reach the store.
+        await a.bridges.revoke(gone.bridge_id).catch(() => undefined);
+        await expect(a.bridges.sharingBlocked()).resolves.toBe("no_record");
+        // The store answers again, and once the quiet is over the next read writes it.
+        await answer();
+        vi.setSystemTime(Date.now() + 31_000);
+        await a.folders.settings.list();
+        await expect(a.bridges.sharingBlocked()).resolves.toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+      // And a reload keeps it.
+      expect((await stored())?.revoked.has(gone.bridge_id)).toBe(true);
+      const b = await page();
+      await expect(b.bridges.sharingBlocked()).resolves.toBeNull();
+    });
+
     it("a stamp that failed once is not tried again while the record is unchanged", async () => {
       const a = await page();
       await a.notes.createNote({ body: "x", path: "own/x" });

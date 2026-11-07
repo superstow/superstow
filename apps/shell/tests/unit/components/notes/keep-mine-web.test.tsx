@@ -244,12 +244,15 @@ describe("Keep mine on a note the server says was shared behind its back", () =>
 });
 
 /**
- * Another device the person uses shared the note's folder, which re-sealed it under
- * the shared key. Their own rules vouch for that key, so Keep mine saves under it,
- * rather than being refused as a stale key every time.
+ * The note was re-sealed under the shared key since it was opened: another device of
+ * the person's shared its folder, or a server replayed rows the person's own device
+ * once wrote. This device cannot tell the two apart, and only the person opening the
+ * note ends its private mark, so Keep mine seals nothing under the shared key. It
+ * does not loop either: the card says what to do.
  */
-describe("Keep mine after another device shared the note's folder", () => {
+describe("Keep mine on a note re-sealed under the shared key since it was opened", () => {
   const records = [new Map<string, string>(), new Map<string, string>()];
+  let server: FakeServer;
   let mine: Transport;
   let other: Transport | undefined;
 
@@ -277,7 +280,7 @@ describe("Keep mine after another device shared the note's folder", () => {
 
   beforeEach(async () => {
     for (const r of records) r.clear();
-    installFakeServer(KDF);
+    server = installFakeServer(KDF);
     mine = await device(0);
     vi.spyOn(transport.notes, "patchBody").mockImplementation((id, input) =>
       mine.notes.patchBody(id, input),
@@ -290,14 +293,12 @@ describe("Keep mine after another device shared the note's folder", () => {
   afterEach(() => {
     mine.lock();
     other?.lock();
+    other = undefined;
     vi.restoreAllMocks();
     forgetUnsavedEdits();
   });
 
-  it("saves my version, under the key the person's own rules give it", async () => {
-    const note = await mine.notes.createNote({ body: "secret", path: "own/a" });
-    await mine.notes.list();
-    const opened = await mine.notes.readBody(note.note_id, { fresh: true, opened: true });
+  function edit(opened: Awaited<ReturnType<Transport["notes"]["readBody"]>>) {
     render(() => (
       <NoteEditor
         initialSnapshot={opened}
@@ -306,18 +307,66 @@ describe("Keep mine after another device shared the note's folder", () => {
         onConflictKeepMine
       />
     ));
+  }
+
+  const sharedSeals = () =>
+    server.calls
+      .filter((c) => c.method === "PATCH")
+      .map((c) => (c.body?.snapshot as { seal_key?: number } | undefined)?.seal_key ?? 0)
+      .filter((k) => k > 0);
+
+  async function keepMineAndWait() {
+    typeInEditor(" MY PRIVATE TYPING");
+    await screen.findByText(/still here, unsaved/i, undefined, SAVE_WAIT);
+    const keep = screen.queryByRole("button", { name: /keep mine/i });
+    if (keep) fireEvent.click(keep);
+    await screen.findByText(/sharing changed somewhere else/i, undefined, SAVE_WAIT);
+  }
+
+  it("after another device shared its folder: nothing under the shared key, and no loop", async () => {
+    const note = await mine.notes.createNote({ body: "secret", path: "own/a" });
+    await mine.notes.list();
+    edit(await mine.notes.readBody(note.note_id, { fresh: true, opened: true }));
     other = await device(1);
     await other.notes.list();
     await other.folders.settings.set("own", "shared");
     await mine.notes.list();
+    server.calls.length = 0;
 
-    typeInEditor(" mine");
-    await screen.findByText(/still here, unsaved/i, undefined, SAVE_WAIT);
-    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
-    const theirs = other;
-    await waitFor(
-      async () => expect(await headBody(theirs, note.note_id)).toContain("mine"),
-      SAVE_WAIT,
-    );
+    await keepMineAndWait();
+
+    expect(sharedSeals()).toEqual([]);
+    expect(screen.queryByRole("button", { name: /keep mine/i })).toBeNull();
+  });
+
+  it("after the server replays an old place of the note in a folder shared now", async () => {
+    // Shared once at work/a, then moved to the private own/a, by this device.
+    const note = await mine.notes.createNote({ body: "draft", path: "work/a" });
+    await mine.notes.list();
+    const row = server.notes.get(note.note_id);
+    if (!row) throw new Error("no row");
+    const metaAtWork = row.meta;
+    await mine.folders.settings.set("work", "shared");
+    await mine.notes.list();
+    const sharedRow = { meta: row.meta, snapshot: { ...row.snapshot } };
+    await mine.notes.updateMetadata(note.note_id, { path: "own/a" });
+    await mine.notes.list();
+    edit(await mine.notes.readBody(note.note_id, { fresh: true, opened: true }));
+
+    // The server serves the old private row at work/a, then the old shared one.
+    row.meta = metaAtWork;
+    row.seal_key = 0;
+    row.access = "private";
+    await mine.notes.list();
+    row.meta = sharedRow.meta;
+    row.seal_key = 1;
+    row.access = "shared";
+    row.snapshot = sharedRow.snapshot;
+    await mine.notes.list();
+    server.calls.length = 0;
+
+    await keepMineAndWait();
+
+    expect(sharedSeals()).toEqual([]);
   });
 });

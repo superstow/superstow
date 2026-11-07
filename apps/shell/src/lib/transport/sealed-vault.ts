@@ -479,7 +479,11 @@ export function createSealedVault({
     const account = getAccountId();
     if (!account) return Promise.resolve();
     const owner = gate.owner();
-    if (Date.now() < (quietUntil.get(account) ?? 0)) return Promise.resolve();
+    if (Date.now() < (quietUntil.get(account) ?? 0)) {
+      // Not asked, so a change waiting to be written has not landed.
+      if (owner.isDirty()) owner.recordFailed(true);
+      return Promise.resolve();
+    }
     const forgottenAt = forgotten;
     const run = recordTail.then(async () => {
       // This mirror was forgotten while this waited its turn: it goes nowhere.

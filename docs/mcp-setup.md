@@ -53,7 +53,11 @@ command.
 - **It never deletes.**
 - **Disconnecting a bridge rotates the shared key.** Your shared notes move to
   a new key, wrapped only for the bridges you still have, so the disconnected
-  one cannot read anything written after.
+  one cannot read anything written after. While the agent keeps running, the
+  bridge does not ask to be approved again: run `remstow-bridge connect` if you
+  want it back. The next time the agent starts, it opens a page asking again.
+  If you do not want it back, ignore that page and remove the bridge from the
+  agent's settings.
 - **The server cannot read any of it.** It relays sealed keys and sealed notes.
   The code you compare is computed from the bridge's own key on both sides, so
   a server that tried to slip in a key of its own would show a different code.
@@ -77,6 +81,9 @@ The bridge keeps its private key and token in one file readable only by you:
 `remstow-bridge status` shows where it points; `remstow-bridge forget` deletes
 it. An agent already running goes on using the bridge until you also
 disconnect it in the web app, under Settings, Agents, or restart the agent.
+To move a bridge to another account of yours, run `remstow-bridge forget`
+and connect it again: it refuses an approval from any account but the one it
+first connected to.
 Restart running agents before you connect the bridge again: until then, one of
 them can write its old key back over the new one. Stop them before `forget`,
 too: one saving at that moment can put the file straight back.

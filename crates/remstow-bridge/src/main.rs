@@ -168,18 +168,19 @@ fn awaiting_approval(browser_opened: bool) -> &'static str {
     }
 }
 
-/// What the agent is told once the user has disconnected this bridge, for as
-/// long as this run waits on the new approval it made. Not an invitation to
-/// approve it again: the user chose to cut it off.
+/// What the agent is told once the user has disconnected this bridge, for the
+/// rest of this run. Not an invitation to approve it again: the user chose to cut
+/// it off, so this run asks for no new approval of its own.
 const DISCONNECTED: &str = "This bridge was disconnected in remstow, so it cannot read the \
 user's notes. Only if the user wants it back, they can run `remstow-bridge connect` in a \
-terminal here to approve it again. Otherwise there is nothing to do.";
+terminal here, or restart the agent, to approve it again. Otherwise there is nothing to do.";
 
 /// What the agent is told when an approval came from another account than the
 /// one this bridge belongs to.
 const OTHER_ACCOUNT: &str = "This bridge was approved from a different remstow account than \
 the user's, so it did not connect to it. Someone else may have seen its approval link. It has \
-asked for a new approval.";
+asked for a new approval. If that was you, on another account of yours, run `remstow-bridge \
+forget` and connect again.";
 
 /// What a run says once its state file is gone.
 const FORGOTTEN: &str = "This bridge was forgotten on this machine (`remstow-bridge forget`). \
@@ -274,6 +275,16 @@ impl Live {
         // anything steering it would see it, and anyone holding it can
         // approve this bridge onto their own account.
         Ok(self.awaiting())
+    }
+
+    /// A new approval request, unless the user disconnected this bridge during this
+    /// run: then none, so no page asking to approve it opens on its own, until they
+    /// run `connect` or the agent restarts.
+    fn ask(&mut self) -> Result<String, String> {
+        if self.disconnected && !self.connecting {
+            return Ok(DISCONNECTED.into());
+        }
+        self.request()
     }
 
     /// Drop the token and key pair for a new approval. It stays bound to its
@@ -395,7 +406,7 @@ impl Live {
                     // have exposed the old key pair.
                     self.start_over()?;
                     self.disconnected = true;
-                    Err(self.request()?)
+                    Err(self.ask()?)
                 }
                 Err(VaultError::OtherAccount { .. }) => {
                     // Approved from someone else's account: they had the link,
@@ -412,7 +423,7 @@ impl Live {
         // refuses every wrap, so it is made again.
         let pending = self.state.pending.clone();
         let Some(pending) = pending.filter(|_| self.state.approval_secret.is_some()) else {
-            return Err(self.request()?);
+            return Err(self.ask()?);
         };
         // Do not poll on every call of a burst.
         if self
@@ -447,7 +458,8 @@ impl Live {
                     return self.advance();
                 }
                 self.state.pending = None;
-                Err(self.request()?)
+                self.save()?;
+                Err(self.ask()?)
             }
             Err(e) => Err(e.to_string()),
         }
@@ -1321,7 +1333,13 @@ mod tests {
         let refused = live.advance().unwrap_err();
         assert!(refused.contains("different remstow account"), "{refused}");
         assert!(refused.contains("new approval"), "{refused}");
-        assert!(!refused.contains("forget"), "{refused}");
+        // Only for the person moving their own bridge to another account of theirs.
+        assert!(
+            refused.contains(
+                "If that was you, on another account of yours, run `remstow-bridge forget`"
+            ),
+            "{refused}"
+        );
         assert!(live.vault.is_none());
         assert_eq!(live.state.token, None, "their token is dropped");
         assert_eq!(live.state.account_id.as_deref(), Some("acct_00000mine"));
@@ -1450,19 +1468,24 @@ mod tests {
         )
     }
 
-    /// Disconnected while its vault is open: the next call starts a new approval,
-    /// as one with no vault open does, rather than answer "connect it again" until
-    /// the agent restarts.
+    /// Disconnected while its vault is open: the token and key pair go, and no new
+    /// approval is asked for, so no page asking to approve it opens on its own and
+    /// no link with its secret is made. `connect`, or a restart of the agent, asks.
     #[test]
-    fn an_open_vault_whose_token_is_refused_starts_a_new_approval() {
-        use std::sync::{atomic::AtomicBool, atomic::Ordering, Arc};
+    fn a_disconnect_asks_for_no_approval_until_connect_or_a_restart() {
+        use std::sync::{atomic::AtomicBool, atomic::AtomicUsize, atomic::Ordering, Arc};
+        static OPENED: AtomicUsize = AtomicUsize::new(0);
+        fn counting(_: &str) -> bool {
+            OPENED.fetch_add(1, Ordering::SeqCst);
+            true
+        }
         let dir = tempfile::tempdir().unwrap();
         let mut state = State::new("https://127.0.0.1:1");
         let revoked = Arc::new(AtomicBool::new(false));
         state.server = revocable_server(&state.key_pair().unwrap(), Arc::clone(&revoked));
         state.token = Some("pair_1.secret".into());
         state.approval_secret = Some(vault::tests::APPROVED.into());
-        let mut live = live(dir.path(), state);
+        let mut live = live_opening(dir.path(), state, counting);
         assert_eq!(call(&mut live, "list_notes", json!({}))["isError"], false);
 
         revoked.store(true, Ordering::SeqCst);
@@ -1471,11 +1494,53 @@ mod tests {
         assert_eq!(answer["isError"], true);
         let text = answer["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("disconnected in remstow"), "{text}");
+        live.last_poll = None;
+        let later = call(&mut live, "list_notes", json!({}));
+        assert!(later["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("disconnected in remstow"));
         assert_eq!(live.state.token, None);
-        assert_eq!(
-            live.state.pending.as_ref().map(|p| p.request_id.as_str()),
-            Some("breq_2")
-        );
+        assert!(live.state.pending.is_none());
+        assert_eq!(OPENED.load(Ordering::SeqCst), 0);
+
+        // The agent restarted: a new run asks, as on a first start.
+        let saved = state::load(dir.path()).unwrap().unwrap();
+        let mut restarted = live_opening(dir.path(), saved.clone(), counting);
+        restarted.advance().unwrap_err();
+        assert!(restarted.state.pending.is_some());
+        assert_eq!(OPENED.load(Ordering::SeqCst), 1);
+
+        // `connect` in a terminal asks too.
+        let other = tempfile::tempdir().unwrap();
+        let mut connecting = live_opening(other.path(), saved, counting);
+        connecting.disconnected = true;
+        connecting.connecting = true;
+        connecting.advance().unwrap_err();
+        assert!(connecting.state.pending.is_some());
+    }
+
+    /// A request another run left, gone stale while this one is disconnected: it is
+    /// cleared on disk too, not polled again on every call.
+    #[test]
+    fn an_expired_request_while_disconnected_is_cleared_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("https://127.0.0.1:1");
+        state.server = api::fake::serve(vec![(
+            "POST",
+            "/bridge/requests/breq_1/poll".into(),
+            json!({ "status": "expired" }).to_string(),
+        )]);
+        state.pending = Some(PendingRequest {
+            request_id: "breq_1".into(),
+            poll_secret: "s".into(),
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        });
+        let mut live = live(dir.path(), state);
+        live.disconnected = true;
+        let text = live.advance().unwrap_err();
+        assert!(text.contains("disconnected in remstow"), "{text}");
+        assert!(state::load(dir.path()).unwrap().unwrap().pending.is_none());
     }
 
     /// The user cut this bridge off: the agent is told that, and that `connect`

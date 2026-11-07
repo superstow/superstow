@@ -274,7 +274,7 @@ describe("NoteEditor", () => {
     await vi.advanceTimersByTimeAsync(1500);
     await screen.findByText(/still here, unsaved/i);
     // Not `opened`: the person never sees this version.
-    expect(readSpy).toHaveBeenCalledWith(NOTE_ID, { fresh: true, overwriting: true });
+    expect(readSpy).toHaveBeenCalledWith(NOTE_ID, { fresh: true });
 
     patchSpy.mockResolvedValue({ ...makeSnapshot("Hello world"), snapshotId: "snap-mine" });
     fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
@@ -363,10 +363,19 @@ describe("NoteEditor", () => {
   });
 
   /// With their version unread there is nothing to save on top of, so Keep mine
-  /// sends nothing rather than guessing at a base.
-  it("sends nothing on Keep mine when their version could not be read", async () => {
-    patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "stale" }));
-    vi.spyOn(transport.notes, "readBody").mockRejectedValue(new Error("offline"));
+  /// sends nothing rather than guessing at a base. The card stays, says why, and
+  /// Keep mine reads their version again.
+  it("keeps the card on Keep mine when their version could not be read, and tries again", async () => {
+    patchSpy.mockRejectedValueOnce(
+      new ApiErrorResponse(409, { code: "conflict", message: "stale" }),
+    );
+    patchSpy.mockResolvedValue({
+      noteId: NOTE_ID,
+      snapshotId: "snap-mine",
+      opCount: 9,
+      body: "Hello world",
+    } satisfies DecryptedSnapshot);
+    const readSpy = vi.spyOn(transport.notes, "readBody").mockRejectedValue(new Error("offline"));
 
     render(() => (
       <NoteEditor
@@ -384,7 +393,82 @@ describe("NoteEditor", () => {
     await settle();
 
     expect(patchSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/still here, unsaved/i)).toBeInTheDocument();
+    expect(screen.getByText(/their version could not be loaded/i)).toBeInTheDocument();
+    expect(screen.queryByText(/save failed/i)).toBeNull();
+
+    readSpy.mockResolvedValue({
+      noteId: NOTE_ID,
+      snapshotId: "snap-theirs",
+      opCount: 8,
+      body: "Theirs",
+    } satisfies DecryptedSnapshot);
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+    await settle();
+
+    // Read again, but not saved over: it may be newer than the card.
+    expect(readSpy).toHaveBeenLastCalledWith(NOTE_ID, { fresh: true });
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/still here, unsaved/i)).toBeInTheDocument();
+    expect(screen.getByText(/choose again/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+    await settle();
+    expect(patchSpy).toHaveBeenCalledTimes(2);
+    expect(patchSpy.mock.calls[1]?.[1]).toMatchObject({
+      previousSnapshotId: "snap-theirs",
+      opCount: 9,
+    });
     expect(screen.queryByText(/still here, unsaved/i)).toBeNull();
+  });
+
+  it("keeps the typing for reopening when closed after their version could not be read", async () => {
+    patchSpy.mockRejectedValue(new ApiErrorResponse(409, { code: "conflict", message: "stale" }));
+    vi.spyOn(transport.notes, "readBody").mockRejectedValue(new Error("offline"));
+    const { unmount } = render(() => (
+      <NoteEditor
+        initialSnapshot={makeSnapshot("Hello")}
+        structure={null}
+        onConflictReload={vi.fn()}
+        onConflictKeepMine
+      />
+    ));
+    typeInEditor(" world");
+    await vi.advanceTimersByTimeAsync(1500);
+    await screen.findByText(/still here, unsaved/i);
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+    await settle();
+
+    unmount();
+    await settle();
+    expect(unsavedEdit(NOTE_ID)?.markdown).toContain("world");
+  });
+
+  it("offers no Keep mine when the note's sharing changed, and says what to do", async () => {
+    patchSpy.mockRejectedValue(
+      new ApiErrorResponse(409, {
+        code: "conflict",
+        message: "moved",
+        details: { sharing_changed: true },
+      }),
+    );
+    const readSpy = vi.spyOn(transport.notes, "readBody");
+    render(() => (
+      <NoteEditor
+        initialSnapshot={makeSnapshot("Hello")}
+        structure={null}
+        onConflictReload={vi.fn()}
+        onConflictKeepMine
+      />
+    ));
+    typeInEditor(" world");
+    await vi.advanceTimersByTimeAsync(1500);
+    await screen.findByText(/still here, unsaved/i);
+
+    expect(screen.getByText(/sharing changed somewhere else/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /keep mine/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /discard mine/i })).toBeInTheDocument();
+    expect(readSpy).not.toHaveBeenCalled();
   });
 
   it("saves typing still in the debounce when the editor goes away", async () => {
