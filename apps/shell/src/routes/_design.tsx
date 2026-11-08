@@ -311,7 +311,7 @@ function DesignPage() {
 
       <Spec
         name="Wordmark"
-        desc="IBM Plex Serif SemiBold lowercase logotype, the reading serif. Five sizes."
+        desc="IBM Plex Sans SemiBold, tracking -0.01em: 'Superstow'. Five sizes."
       >
         <div class="flex flex-wrap items-baseline gap-[28px]">
           <Wordmark size="xs" />
@@ -327,7 +327,7 @@ function DesignPage() {
 
       <Spec
         name="Brainmark"
-        desc="The folded-paper brain, pictorial half of the identity — one icon style, identical in every theme. Generated raster — do not hand-edit."
+        desc="The four-fold brain: four paper sheets, flat fills, one tone set per canvas (dark and light). Vector, from brand/source/ — do not hand-edit."
       >
         <div class="flex flex-wrap items-center gap-[28px]">
           <Brainmark size={16} />

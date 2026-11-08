@@ -42,8 +42,8 @@
   --font-sans:
     "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
-  /* The wordmark: the reading serif, so the brand and the writing share a voice. */
-  --font-brand: var(--font-serif);
+  /* The wordmark: Plex Sans SemiBold, the interface face, beside the brain mark. */
+  --font-brand: var(--font-sans);
 
   /* The document reading body. Default serif; flips to sans via the
      body_typeface appearance preference. Only the reading column reads this. */

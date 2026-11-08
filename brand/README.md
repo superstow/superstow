@@ -13,32 +13,41 @@ The script declares its Python dependencies inline (PEP 723), so `uv` resolves
 
 ## The mark system
 
-Two marks, one identity, from the concept art in `concept/`:
+One mark and one wordmark:
 
-- **The brain** — the folded-paper brain from the approved concept tiles,
-  carried by every icon slot, the favicon included (on a pure black tile, about
-  two thirds of its width so it has room to breathe), and by the social
-  cards.
-- **The `rs` monogram** — only for Safari's pinned-tab mask, which must be a
-  single flat colour.
+- **The four-fold brain**: a side-on brain made of four folded paper sheets
+  (frontal, parietal-occipital, temporal, and cerebellum with stem), in flat
+  fills with knocked-out gaps for the folds. It has no gradients, texture or
+  shadow, so it sits cleanly on any background. It carries every icon slot:
+  the favicon (on a pure black tile, about 70% of its width), the app icons,
+  the social cards and Safari's pinned-tab mask.
+- **The wordmark**: `Superstow`, capital S, in IBM Plex Sans SemiBold with
+  -0.01em tracking, the same face as the app's interface and its live
+  `Wordmark` component. In a horizontal lockup the brain sits left of the word
+  at about 1.2x its cap height; stacked, it sits above.
 
-The wordmark is `Superstow`, capital S, in IBM Plex Serif SemiBold, the same serif the app
-uses for headings and the live wordmark. Both marks sit on
-the brand tile palette: near-black canvas with warm cream ink (dark), pale
-cool-grey with dark slate ink (light).
+The brain has two tone sets, one per canvas. On dark (`#0B0B0C`, `#000000`)
+it uses cream `#D8C9B9`, sand `#AFA090` and grey `#7E7B77`. On light
+(`#EEF0F1`) cream would vanish, so it shifts one step deeper: sand `#AFA090`,
+dark grey `#53514D` and grey `#7E7B77`. The wordmark ink is cream `#F2F1EC` on
+dark and slate `#10171E` on light.
 
 ## Sources
 
 | Path | Purpose |
 |---|---|
-| `source/IBMPlexSerif-SemiBold.ttf` | Vendored upstream font (IBM Plex Serif SemiBold, OFL), from the IBM/plex repository. |
-| `source/IBMPlexSerif-OFL.txt` | The OFL licence — required redistribution by the font's terms. |
-| `source/brain.png` | The brain mark — the one icon style, used on every canvas and in every theme. Soft shadow baked in. |
+| `source/IBMPlexSans-SemiBold.ttf` | Vendored upstream font (IBM Plex Sans SemiBold, OFL), from the IBM/plex repository. |
+| `source/IBMPlexSans-OFL.txt` | The OFL licence, which the font's terms require us to redistribute. |
+| `source/brain.svg` | The brain, tones for dark canvases. |
+| `source/brain-light.svg` | The brain, tones for light canvases. |
+| `source/brain-small.svg`, `source/brain-small-light.svg` | The 16-32 px cut: the same four sheets with wider gaps, so the folds survive at favicon size. |
+| `source/brain-mono.svg` | One compound path in one flat fill, folds knocked out. Safari's mask, stamps, docs, embossing. |
 
-The brain rasters are derived from the approved concept images in `concept/`
-(`superstow-brain.png`). The concept directory is the
-approval record — the sources are the build inputs. If the concept art is
-revised, regenerate the rasters from it and re-run the build.
+The brain sources are vector paths in a 220 x 200 viewBox: plain `<path>`
+elements with fills, no groups, transforms, filters or masks. The build reads
+them as they are, so keep them that way. The original concept art in
+`concept/` is the record of where the mark started; it is no longer a build
+input.
 
 ## Layout
 
@@ -46,13 +55,13 @@ revised, regenerate the rasters from it and re-run the build.
 |---|---|
 | `wordmark-{dark,light}.svg` | `Superstow` on the brand canvas. Text-as-paths so the file has no font dependency at view time. |
 | `wordmark-{dark,light}@2x.png` | High-res raster of the wordmark (2400px wide) for press, README, etc. |
-| `favicon.svg` | The brain on the rounded dark brand tile. |
-| `favicon-light.svg` | Light variant (pale canvas, dark slate mark). Supplementary; the dark canvas is the spec default and reads cleanly against either light or dark browser chrome. |
-| `favicon-{16,32}.png`, `apple-touch-icon.png` | Raster fallbacks. The apple-touch icon carries the full brain + wordmark composition on a full-bleed square — iOS applies its own mask, so the rounded favicon tile must not be baked in. |
+| `favicon.svg` | The small brain on the rounded black brand tile. |
+| `favicon-light.svg` | Light variant (pale canvas, light-canvas tones). Supplementary; the dark canvas is the spec default and reads cleanly against either light or dark browser chrome. |
+| `favicon-{16,32}.png`, `apple-touch-icon.png` | Raster fallbacks. The apple-touch icon carries the brain alone on a full-bleed square — iOS applies its own mask, so the rounded favicon tile must not be baked in. |
 | `favicon-light-{16,32}.png`, `apple-touch-icon-light.png` | Light-variant equivalents. |
 | `favicon.ico` | Multi-size legacy bundle (16/32/48) for old browsers and link-unfurlers that probe `/favicon.ico`. |
-| `safari-pinned-tab.svg` | Single-colour `rs` mask (no canvas) for Safari's pinned-tab slot. |
-| `pwa-icon.svg`, `android-chrome-{192,512}.png` | Standard PWA icons: brain + wordmark, full-bleed dark canvas. |
+| `safari-pinned-tab.svg` | The one-colour brain (no canvas) for Safari's pinned-tab slot. |
+| `pwa-icon.svg`, `android-chrome-{192,512}.png` | Standard PWA icons: the brain alone, full-bleed dark canvas. |
 | `pwa-icon-maskable.svg`, `maskable-icon-512.png` | Adaptive-icon variant — composition shrunk to fit Android's 80%-diameter safe zone, full-bleed canvas, no rounded corners (the launcher applies its own mask). |
 | `site.webmanifest` | PWA manifest. Reference from the HTML head with `<link rel="manifest" href="/brand/site.webmanifest">`. |
 | `social/og-card-{dark,light}.png` | 1200×630 — Open Graph link previews (Facebook, LinkedIn, iMessage, etc.). |
@@ -60,7 +69,7 @@ revised, regenerate the rasters from it and re-run the build.
 | `social/twitter-header-{dark,light}.png` | 1500×500 — Twitter/X profile header. |
 | `social/linkedin-cover-{dark,light}.png` | 1584×396 — LinkedIn page cover. |
 | `social/square-{dark,light}.png` | 1080×1080 — Instagram, LinkedIn posts. |
-| `social/avatar-{dark,light}.png` | 1024×1024 — the concept icon composition (brain + wordmark); survives circular profile-picture crops. |
+| `social/avatar-{dark,light}.png` | 1024×1024 — the brain above the wordmark; survives circular profile-picture crops. |
 
 ## Usage in the web app
 
@@ -86,7 +95,9 @@ weight, size, or canvas dimension, edit the script's constants and re-run.
 Adding a new asset class (extra social size, new icon variant) means extending
 the script, not adding files by hand.
 
+The build also writes the app's copies: `apps/shell/src/assets/brand/brain{,-light}.svg`
+for the `Brainmark` component, and the served icons in `apps/shell/public/brand/`.
+
 Build dependencies: `uv` (resolves `fonttools` from the script's PEP 723
-metadata block), `rsvg-convert` (librsvg), `magick` (ImageMagick: the `.ico` bundle and the
-small brain copies for the favicon and the app).
+metadata block), `rsvg-convert` (librsvg) and `magick` (ImageMagick, for the `.ico` bundle).
 

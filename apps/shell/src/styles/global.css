@@ -555,3 +555,16 @@ input.auth-field:focus:not([data-invalid]) {
 .note-proposal__open:hover {
   color: var(--color-text);
 }
+
+/* The brain mark ships two tone sets (Brainmark.tsx). The dark-canvas set is
+   the default, matching the dark theme's role as the no-data-theme fallback;
+   the light theme swaps in the deeper set. */
+[data-brainmark="light"] {
+  display: none;
+}
+[data-theme="superstow-light"] [data-brainmark="dark"] {
+  display: none;
+}
+[data-theme="superstow-light"] [data-brainmark="light"] {
+  display: inline;
+}

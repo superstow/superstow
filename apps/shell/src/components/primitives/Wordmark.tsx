@@ -14,11 +14,6 @@ type WordmarkProps = {
    * to a px value. Defaults to 24 (the topbar size).
    */
   size?: WordmarkSize | number;
-  /**
-   * `full` (default) renders the "superstow" wordmark. `monogram` renders `rs`
-   * for the icon rail, where the full wordmark will not fit.
-   */
-  variant?: "full" | "monogram";
   class?: string;
 };
 
@@ -29,16 +24,14 @@ function resolveSizePx(size: WordmarkSize | number | undefined): number {
 
 export function Wordmark(props: WordmarkProps) {
   const px = () => resolveSizePx(props.size);
-  const monogram = () => props.variant === "monogram";
   return (
     <span
       data-component="wordmark"
-      data-variant={props.variant ?? "full"}
       data-size={typeof props.size === "string" ? props.size : "custom"}
       class={`inline-block select-none font-brand font-semibold text-fg leading-none tracking-[-0.01em] ${props.class ?? ""}`}
       style={{ "font-size": `${px()}px` }}
     >
-      {monogram() ? "rs" : "Superstow"}
+      Superstow
     </span>
   );
 }

@@ -9,12 +9,6 @@ describe("Wordmark", () => {
     expect(root).toHaveTextContent("Superstow");
   });
 
-  it("renders the rs monogram", () => {
-    const { container } = render(() => <Wordmark variant="monogram" />);
-    const root = container.querySelector('[data-component="wordmark"]');
-    expect(root).toHaveTextContent("rs");
-  });
-
   it("applies size prop as inline font-size", () => {
     const { container } = render(() => <Wordmark size={48} />);
     const w = container.querySelector('[data-component="wordmark"]') as HTMLElement;

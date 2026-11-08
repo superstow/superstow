@@ -6,35 +6,43 @@
 """
 Generate brand assets from the sources under brand/source/:
 
-  IBMPlexSerif-SemiBold.ttf  the wordmark face, the same serif the app uses
-  brain.png             the folded-paper brain mark — one icon style, used in
-                        every theme and on both canvases
+  IBMPlexSans-SemiBold.ttf  the wordmark face, the same sans the app's chrome uses
+  brain.svg                 the four-fold brain mark, tones for dark canvases
+  brain-light.svg           the same mark, tones for light canvases
+  brain-small.svg           the 16-32 px cut: same four sheets, wider gaps
+  brain-small-light.svg     the small cut, tones for light canvases
+  brain-mono.svg            one flat fill, the folds as knocked-out gaps
 
-Derived from the approved concept art in brand/concept/ and carrying a
-baked-in soft shadow, so every rasteriser renders the same depth.
+The brain sources are hand-checked vector paths in a 220 x 200 viewBox, so
+every output here is vector too: the SVGs inline the paths, and the PNGs are
+rasterised from those SVGs. Nothing embeds a raster.
 
 Outputs (under brand/):
   wordmark-{dark,light}.svg      the 'Superstow' wordmark, text-as-paths, on canvas
   wordmark-{dark,light}@2x.png   high-res rasters of the wordmark
   favicon.svg / favicon-light.svg
-                                 the brain mark on the rounded brand tile,
+                                 the small brain on the rounded brand tile,
                                  filling most of it so it reads at 16/32 px
   favicon-{16,32}.png, apple-touch-icon{,-light}.png, favicon.ico
-  safari-pinned-tab.svg          single-colour 'rs' mask, no canvas
+  safari-pinned-tab.svg          the one-colour brain, no canvas
   pwa-icon.svg, pwa-icon-maskable.svg, android-chrome-{192,512}.png,
   maskable-icon-512.png          the brain alone, full bleed (as are the
                                  apple-touch icons): the OS prints the name
   social/*                       brain above wordmark on the brand canvas
   site.webmanifest
 
+Also written, for the app (apps/shell/):
+  src/assets/brand/brain{,-light}.svg   the Brainmark component's two tone sets
+  public/brand/*                        the icons the shell serves
+
 Run:  uv run scripts/build-brand.py
 """
 
 from __future__ import annotations
 
-import base64
 import json
-import struct
+import re
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -44,13 +52,12 @@ from fontTools.pens.svgPathPen import SVGPathPen  # type: ignore[import-not-foun
 from fontTools.ttLib import TTFont  # type: ignore[import-not-found]
 from fontTools.varLib import instancer  # type: ignore[import-not-found]
 
-# Palette — derived from the approved concept art
-# (brand/concept/superstow-icon-{dark,light}.jpg), with the dark canvas pulled
-# back to the project's near-black rather than the concept's blue-black slate:
-# the app shell is achromatic and the brand canvas follows it. Warm cream ink
-# on dark; pale cool-grey canvas with dark slate ink on light. CANVAS_DARK is
-# also the dark-mode app background: superstow-dark.css --base adopts the same
-# value, so the app opens on its own brand canvas.
+# Palette. The dark canvas is the project's near-black: the app shell is
+# achromatic and the brand canvas follows it. Warm cream ink on dark; pale
+# cool-grey canvas with dark slate ink on light. CANVAS_DARK is also the
+# dark-mode app background: superstow-dark.css --base adopts the same value,
+# so the app opens on its own brand canvas. The brain's own tones (cream,
+# sand, greys) live in the source SVGs, one set per canvas.
 CANVAS_DARK = "#0b0b0c"
 CANVAS_LIGHT = "#EEF0F1"
 # The favicon tile is pure black: a browser tab is the one place the mark sits
@@ -60,27 +67,45 @@ INK_ON_DARK = "#F2F1EC"   # cream — wordmark on dark tiles
 INK_ON_LIGHT = "#10171E"  # dark slate — wordmark on light tiles
 
 # Wordmark typographic settings, matching the app's Wordmark component
-# (font-semibold, tracking -0.01em) so the generated assets and the live
-# wordmark read as the same mark.
+# (font-brand = Plex Sans, font-semibold, tracking -0.01em) so the generated
+# assets and the live wordmark read as the same mark.
 LETTER_SPACING_EM = -0.01
 FONT_WEIGHT = 600  # Semibold; a no-op for the static face, kept for variable fonts
 
-# Concept icon composition, as fractions of the tile edge. Measured from
-# brand/concept/superstow-icon-dark.jpg: brain centred at ~38% height, wordmark
-# baseline just above the tile's lower margin.
-BRAIN_WIDTH_FRAC = 0.72
-BRAIN_CENTRE_Y_FRAC = 0.38
+# App-icon composition (the avatar), as fractions of the tile edge: brain
+# centred at ~38% height, wordmark baseline just above the lower margin.
+BRAIN_WIDTH_FRAC = 0.64
+BRAIN_CENTRE_Y_FRAC = 0.40
 WORDMARK_INK_H_FRAC = 0.10
-WORDMARK_BASELINE_Y_FRAC = 0.90
+WORDMARK_BASELINE_Y_FRAC = 0.88
 # The installed-app icon carries the brain alone, at this width of the tile.
 APP_ICON_BRAIN_WIDTH_FRAC = 0.64
+# The favicon brain's width as a fraction of the tile.
+FAVICON_BRAIN_WIDTH_FRAC = 0.70
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SOURCE_DIR = REPO_ROOT / "brand" / "source"
-FONT_PATH = SOURCE_DIR / "IBMPlexSerif-SemiBold.ttf"
-BRAIN_SRC = SOURCE_DIR / "brain.png"
+FONT_PATH = SOURCE_DIR / "IBMPlexSans-SemiBold.ttf"
+BRAIN_SRC = SOURCE_DIR / "brain.svg"
+BRAIN_LIGHT_SRC = SOURCE_DIR / "brain-light.svg"
+BRAIN_SMALL_SRC = SOURCE_DIR / "brain-small.svg"
+BRAIN_SMALL_LIGHT_SRC = SOURCE_DIR / "brain-small-light.svg"
+BRAIN_MONO_SRC = SOURCE_DIR / "brain-mono.svg"
 OUT_DIR = REPO_ROOT / "brand"
+APP_DIR = REPO_ROOT / "apps" / "shell"
+
+# The icons the shell serves from public/brand/ (referenced by entry-server.tsx
+# and manifest.webmanifest). Copied from brand/ on every build, never by hand.
+APP_PUBLIC_ICONS = (
+    "favicon.svg",
+    "favicon-32.png",
+    "favicon.ico",
+    "apple-touch-icon.png",
+    "android-chrome-192.png",
+    "android-chrome-512.png",
+    "maskable-icon-512.png",
+)
 
 
 @dataclass
@@ -107,8 +132,37 @@ class GlyphRun:
         return ink_height * self.upem / (self.ink_y_max - self.ink_y_min)
 
 
+@dataclass
+class BrainSource:
+    """A brain mark source: its viewBox size and its <path> elements."""
+    width: float
+    height: float
+    paths: str  # the source's <path .../> elements, verbatim
+
+    def height_at_width(self, width: float) -> float:
+        return width * self.height / self.width
+
+
+_VIEWBOX = re.compile(r'viewBox="\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*"')
+_PATH = re.compile(r"<path\b[^>]*/>")
+
+
+def load_brain(src: Path) -> BrainSource:
+    """Read a brain source SVG: a 0-origin viewBox and plain <path> elements.
+
+    The sources are kept deliberately simple (no groups, transforms, filters
+    or styles), so a regex is enough and keeps the script dependency-free.
+    """
+    text = src.read_text()
+    vb = _VIEWBOX.search(text)
+    paths = _PATH.findall(text)
+    if vb is None or not paths:
+        raise SystemExit(f"{src}: expected a 0-origin viewBox and <path/> elements")
+    return BrainSource(width=float(vb.group(1)), height=float(vb.group(2)), paths="".join(paths))
+
+
 def load_brand_font() -> TTFont:
-    """Load the vendored variable font pinned to the brand weight."""
+    """Load the vendored font pinned to the brand weight."""
     font = TTFont(FONT_PATH)
     if "fvar" in font:
         instancer.instantiateVariableFont(font, {"wght": FONT_WEIGHT}, inplace=True)
@@ -118,10 +172,10 @@ def load_brand_font() -> TTFont:
 def layout(font: TTFont, text: str) -> GlyphRun:
     """Lay out `text` with simple advance-width spacing plus letter-spacing tracking.
 
-    Skips OpenType kerning — for `Superstow` and `rs` in Plex Serif the pairs
-    involved barely kern, and the tracking above is the deliberate spacing
-    decision. Glyph paths are emitted in a flipped-Y space (SVG y is down,
-    font y is up), so we build them with a 'scale(s -s)' wrapper later.
+    Skips OpenType kerning — for `Superstow` in Plex Sans the pairs involved
+    barely kern, and the tracking above is the deliberate spacing decision.
+    Glyph paths are emitted in a flipped-Y space (SVG y is down, font y is
+    up), so we build them with a 'scale(s -s)' wrapper later.
     """
     cmap = font.getBestCmap()
     glyph_set = font.getGlyphSet()
@@ -184,47 +238,12 @@ def render_text(run: GlyphRun, size: float, fill: str, x: float, y_baseline: flo
     return "".join(parts)
 
 
-def centered_text_svg(run: GlyphRun, size: float, fill: str, cx: float, cy: float) -> str:
-    """Text centred on (cx, cy) by its ink bounds, not its font metrics."""
-    width = run.width_at_size(size)
-    ink_h = run.ink_height_at_size(size)
-    ink_top = run.ink_top_above_baseline_at_size(size)
+def brain_svg(brain: BrainSource, *, cx: float, cy: float, width: float) -> str:
+    """The brain's paths, centred on (cx, cy) at the given rendered width."""
+    scale = width / brain.width
     x = cx - width / 2
-    baseline_y = cy - ink_h / 2 + (ink_h - ink_top)
-    return render_text(run, size, fill, x, baseline_y)
-
-
-def png_size(path: Path) -> tuple[int, int]:
-    """Read a PNG's pixel dimensions straight from the IHDR chunk."""
-    with path.open("rb") as f:
-        header = f.read(24)
-    if header[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ValueError(f"not a PNG: {path}")
-    width, height = struct.unpack(">II", header[16:24])
-    return width, height
-
-
-def brain_image(src: Path, *, x: float, y: float, width: float) -> str:
-    """An <image> element for a brain source raster, embedded as a data URI.
-
-    Data URIs keep every SVG self-contained — no relative-path fragility for
-    downstream consumers of the SVGs. Width drives the scale; height follows
-    the raster's own aspect ratio.
-    """
-    px_w, px_h = png_size(src)
-    height = width * px_h / px_w
-    data_uri = "data:image/png;base64," + base64.b64encode(src.read_bytes()).decode()
-    return (
-        f'<image x="{x:.3f}" y="{y:.3f}" width="{width:.3f}" height="{height:.3f}" '
-        f'preserveAspectRatio="xMidYMid meet" href="{data_uri}"/>'
-    )
-
-
-def brain_svg(src: Path, *, cx: float, cy: float, width: float) -> str:
-    """A brain mark centred on (cx, cy) at the given rendered width."""
-    px_w, px_h = png_size(src)
-    height = width * px_h / px_w
-    return brain_image(src, x=cx - width / 2, y=cy - height / 2, width=width)
+    y = cy - brain.height_at_width(width) / 2
+    return f'<g transform="translate({x:.3f} {y:.3f}) scale({scale:.6f})">{brain.paths}</g>'
 
 
 def svg_document(width: float, height: float, body: str) -> str:
@@ -254,7 +273,7 @@ def wordmark_svg(font: TTFont, *, ink: str, bg: str) -> str:
     canvas_w = width + pad_x * 2
     canvas_h = size + pad_y * 2
     # Centre on the actual ink bounds (union of glyph yMin/yMax) rather than
-    # font metrics — accounts for t's ascender and s's overshoot.
+    # font metrics — accounts for t's ascender and p's descender.
     baseline_y = (canvas_h + ink_h) / 2 - (ink_h - ink_top)
 
     body = (
@@ -264,44 +283,30 @@ def wordmark_svg(font: TTFont, *, ink: str, bg: str) -> str:
     return svg_document(canvas_w, canvas_h, body)
 
 
-def favicon_svg(
-    font: TTFont,
-    *,
-    with_canvas: bool,
-    mono_fill: str | None = None,
-    canvas_fill: str = FAVICON_BG,
-    ink: str = INK_ON_DARK,
-    brain: Path = BRAIN_SRC,
-) -> str:
-    """The brain mark on the rounded brand tile; the 'rs' monogram for masks.
+def favicon_svg(brain: BrainSource, *, canvas_fill: str = FAVICON_BG) -> str:
+    """The small brain on the rounded brand tile.
 
-    The brain is the brand people recognise, so it carries the favicon too,
-    filling most of the tile so it still reads as a shape at 16 and 32 px.
-    A mask (Safari's pinned tab) must be one flat colour, which a raster
-    brain cannot be, so `mono_fill` keeps the typographic monogram.
-    Rounded corners echo the concept tile language.
+    The small cut has the same four sheets with wider gaps, so the folds
+    survive at 16 and 32 px. Rounded corners (20% radius) are the brand tile.
     """
     canvas = 96.0
     radius = canvas * 0.20
-
-    if mono_fill is not None:
-        text = "rs"
-        size = 64.0
-        run = layout(font, text)
-        width = run.width_at_size(size)
-        ink_h = run.ink_height_at_size(size)
-        ink_top = run.ink_top_above_baseline_at_size(size)
-        text_x = (canvas - width) / 2
-        baseline_y = (canvas + ink_h) / 2 - (ink_h - ink_top)
-        body = render_text(run, size, mono_fill, text_x, baseline_y)
-        return svg_document(canvas, canvas, body)
-
     body = (
         f'<rect width="{canvas}" height="{canvas}" rx="{radius:.3f}" ry="{radius:.3f}" '
         f'fill="{canvas_fill}"/>'
-        f"{brain_svg(brain, cx=canvas / 2, cy=canvas / 2, width=canvas * 0.66)}"
+        f"{brain_svg(brain, cx=canvas / 2, cy=canvas / 2, width=canvas * FAVICON_BRAIN_WIDTH_FRAC)}"
     )
     return svg_document(canvas, canvas, body)
+
+
+def mask_svg(brain: BrainSource) -> str:
+    """Safari's pinned-tab mask: the one-colour brain on no canvas.
+
+    A mask must be a single flat colour; the mono source is one compound path
+    with the folds knocked out, so the mark keeps its shape and its sheets.
+    """
+    canvas = 96.0
+    return svg_document(canvas, canvas, brain_svg(brain, cx=canvas / 2, cy=canvas / 2, width=canvas * 0.92))
 
 
 def concept_icon_svg(
@@ -311,7 +316,7 @@ def concept_icon_svg(
     dark: bool,
     maskable: bool = False,
 ) -> str:
-    """The concept app icon: folded-paper brain above the wordmark on a tile.
+    """The avatar: the brain above the wordmark on a full-bleed tile.
 
     Full bleed: OS masks supply their own shape (iOS rounds the touch icon,
     Android launchers mask the adaptive icon). `maskable` shrinks the
@@ -322,6 +327,7 @@ def concept_icon_svg(
     # Scaling the whole composition to 80% keeps its widest element (the
     # brain) inside that circle with margin to spare.
     content_scale = 0.80 if maskable else 1.0
+    brain = load_brain(BRAIN_SRC if dark else BRAIN_LIGHT_SRC)
 
     brain_w = size * BRAIN_WIDTH_FRAC * content_scale
     brain_cx = size / 2
@@ -331,7 +337,7 @@ def concept_icon_svg(
     ink = INK_ON_DARK if dark else INK_ON_LIGHT
 
     body = f'<rect width="{size:.3f}" height="{size:.3f}" fill="{canvas_fill}"/>'
-    body += brain_svg(BRAIN_SRC, cx=brain_cx, cy=brain_cy, width=brain_w)
+    body += brain_svg(brain, cx=brain_cx, cy=brain_cy, width=brain_w)
     wm = layout(font, "Superstow")
     wm_size = wm.size_for_ink_height(size * WORDMARK_INK_H_FRAC * content_scale)
     ink_h = wm.ink_height_at_size(wm_size)
@@ -347,15 +353,15 @@ def app_icon_svg(*, size: float, dark: bool, maskable: bool = False) -> str:
     No wordmark: the OS prints the app's name under its icon, so a name in
     the icon says it twice and shrinks the mark. Full bleed, because iOS and
     Android launchers apply their own corner masks. `maskable` keeps the
-    brain's corners inside Android's safe zone, a centred circle 80% of the
-    tile across.
+    brain inside Android's safe zone, a centred circle 80% of the tile across.
     """
-    # The brain's diagonal is ~1.34x its width, so 0.52 keeps it at ~70% of
+    # The brain's diagonal is ~1.35x its width, so 0.56 keeps it at ~76% of
     # the tile: inside the safe circle with margin.
-    brain_w = size * (0.52 if maskable else APP_ICON_BRAIN_WIDTH_FRAC)
+    brain_w = size * (0.56 if maskable else APP_ICON_BRAIN_WIDTH_FRAC)
+    brain = load_brain(BRAIN_SRC if dark else BRAIN_LIGHT_SRC)
     canvas_fill = CANVAS_DARK if dark else CANVAS_LIGHT
     body = f'<rect width="{size:.3f}" height="{size:.3f}" fill="{canvas_fill}"/>'
-    body += brain_svg(BRAIN_SRC, cx=size / 2, cy=size / 2, width=brain_w)
+    body += brain_svg(brain, cx=size / 2, cy=size / 2, width=brain_w)
     return svg_document(size, size, body)
 
 
@@ -365,8 +371,7 @@ def social_svg(
     width: int,
     height: int,
     mark: str,  # "wordmark" | "brain+wordmark"
-    ink: str,
-    bg: str,
+    dark: bool,
 ) -> str:
     """A social-share canvas with the brand mark centred.
 
@@ -374,6 +379,8 @@ def social_svg(
     viewBox-only SVG, so rsvg-convert reproduces them at native resolution
     with no rescale step.
     """
+    ink = INK_ON_DARK if dark else INK_ON_LIGHT
+    bg = CANVAS_DARK if dark else CANVAS_LIGHT
     is_square = abs(width - height) < 4
     short_edge = min(width, height)
 
@@ -395,14 +402,14 @@ def social_svg(
 
     if mark == "brain+wordmark":
         # Stack: brain above the wordmark, the pair centred as one block.
-        brain_w = text_w * 0.62
-        px_w, px_h = png_size(BRAIN_SRC)
-        brain_h = brain_w * px_h / px_w
+        brain = load_brain(BRAIN_SRC if dark else BRAIN_LIGHT_SRC)
+        brain_w = text_w * 0.58
+        brain_h = brain.height_at_width(brain_w)
         gap = ink_h * 0.55
         block_h = brain_h + gap + ink_h
         top = (height - block_h) / 2
         baseline_y = top + block_h - (ink_h - ink_top)
-        body = brain_svg(BRAIN_SRC, cx=width / 2, cy=top + brain_h / 2, width=brain_w)
+        body = brain_svg(brain, cx=width / 2, cy=top + brain_h / 2, width=brain_w)
         body += render_text(run, size, ink, (width - text_w) / 2, baseline_y)
     else:
         body = render_text(run, size, ink, (width - text_w) / 2, (height + ink_h) / 2 - (ink_h - ink_top))
@@ -420,7 +427,8 @@ def rasterise(svg: Path, png: Path, *, w: int, h: int | None = None) -> None:
 
 
 def main() -> int:
-    missing = [p for p in (FONT_PATH, BRAIN_SRC) if not p.exists()]
+    sources = (FONT_PATH, BRAIN_SRC, BRAIN_LIGHT_SRC, BRAIN_SMALL_SRC, BRAIN_SMALL_LIGHT_SRC, BRAIN_MONO_SRC)
+    missing = [p for p in sources if not p.exists()]
     if missing:
         for p in missing:
             print(f"missing source: {p}", file=sys.stderr)
@@ -436,33 +444,17 @@ def main() -> int:
         wordmark_svg(font, ink=INK_ON_LIGHT, bg=CANVAS_LIGHT)
     )
 
-    # Dark favicon is the spec default — canvas stays dark in both browser
-    # themes per the design rationale. Light variants are supplementary,
-    # for embedding on light surfaces (docs, press kits, README badges).
-    # The favicon embeds a small copy of the brain: the source raster would
-    # make every page load a favicon of several hundred kilobytes.
-    favicon_brain = OUT_DIR / "favicon-brain.png"
-    subprocess.run(
-        ["magick", str(BRAIN_SRC), "-resize", "128x", "-strip", str(favicon_brain)],
-        check=True,
-    )
+    # Dark favicon is the spec default — the tile stays black in both browser
+    # themes. Light variants are supplementary, for embedding on light
+    # surfaces (docs, press kits, README badges).
     favicon = OUT_DIR / "favicon.svg"
-    favicon.write_text(favicon_svg(font, with_canvas=True, brain=favicon_brain))
+    favicon.write_text(favicon_svg(load_brain(BRAIN_SMALL_SRC)))
     favicon_light = OUT_DIR / "favicon-light.svg"
     favicon_light.write_text(
-        favicon_svg(
-            font,
-            with_canvas=True,
-            canvas_fill=CANVAS_LIGHT,
-            ink=INK_ON_LIGHT,
-            brain=favicon_brain,
-        )
+        favicon_svg(load_brain(BRAIN_SMALL_LIGHT_SRC), canvas_fill=CANVAS_LIGHT)
     )
-    favicon_brain.unlink()  # intermediate; the SVGs embed it
 
-    (OUT_DIR / "safari-pinned-tab.svg").write_text(
-        favicon_svg(font, with_canvas=False, mono_fill="#000000")
-    )
+    (OUT_DIR / "safari-pinned-tab.svg").write_text(mask_svg(load_brain(BRAIN_MONO_SRC)))
 
     rasterise(favicon, OUT_DIR / "favicon-16.png", w=16, h=16)
     rasterise(favicon, OUT_DIR / "favicon-32.png", w=32, h=32)
@@ -474,12 +466,8 @@ def main() -> int:
     # under the mask. They carry the brain alone, like the PWA icons.
     apple_touch = OUT_DIR / "apple-touch-icon.svg"
     apple_touch_light = OUT_DIR / "apple-touch-icon-light.svg"
-    apple_touch.write_text(
-        app_icon_svg(size=180.0, dark=True)
-    )
-    apple_touch_light.write_text(
-        app_icon_svg(size=180.0, dark=False)
-    )
+    apple_touch.write_text(app_icon_svg(size=180.0, dark=True))
+    apple_touch_light.write_text(app_icon_svg(size=180.0, dark=False))
     rasterise(apple_touch, OUT_DIR / "apple-touch-icon.png", w=180, h=180)
     rasterise(apple_touch_light, OUT_DIR / "apple-touch-icon-light.png", w=180, h=180)
 
@@ -504,12 +492,8 @@ def main() -> int:
     # launcher applies its own mask.
     pwa_standard = OUT_DIR / "pwa-icon.svg"
     pwa_maskable = OUT_DIR / "pwa-icon-maskable.svg"
-    pwa_standard.write_text(
-        app_icon_svg(size=512.0, dark=True)
-    )
-    pwa_maskable.write_text(
-        app_icon_svg(size=512.0, dark=True, maskable=True)
-    )
+    pwa_standard.write_text(app_icon_svg(size=512.0, dark=True))
+    pwa_maskable.write_text(app_icon_svg(size=512.0, dark=True, maskable=True))
     rasterise(pwa_standard, OUT_DIR / "android-chrome-192.png", w=192, h=192)
     rasterise(pwa_standard, OUT_DIR / "android-chrome-512.png", w=512, h=512)
     rasterise(pwa_maskable, OUT_DIR / "maskable-icon-512.png", w=512, h=512)
@@ -518,18 +502,19 @@ def main() -> int:
     rasterise(OUT_DIR / "wordmark-dark.svg", OUT_DIR / "wordmark-dark@2x.png", w=2400)
     rasterise(OUT_DIR / "wordmark-light.svg", OUT_DIR / "wordmark-light@2x.png", w=2400)
 
-    # App-facing brain mark. The frontend imports this as a bundled asset
-    # (apps/shell/src/assets/brand/brain.png), generated here like every other
-    # asset in this directory — never copied by hand. One icon style: the app
-    # uses the same raster everywhere, in both themes. 256 px is
-    # ~10x the largest in-app display size (the sidebar lockup), so retina
-    # rendering stays sharp while the bundle stays small.
-    app_asset_dir = REPO_ROOT / "apps" / "shell" / "src" / "assets" / "brand"
+    # App-facing brain marks. The Brainmark component imports both and shows
+    # the one whose tones suit the active theme's canvas. Copied verbatim from
+    # the sources: they are already clean vector files, a few hundred bytes.
+    app_asset_dir = APP_DIR / "src" / "assets" / "brand"
     app_asset_dir.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        ["magick", str(BRAIN_SRC), "-resize", "256x", "-strip", str(app_asset_dir / "brain.png")],
-        check=True,
-    )
+    shutil.copyfile(BRAIN_SRC, app_asset_dir / "brain.svg")
+    shutil.copyfile(BRAIN_LIGHT_SRC, app_asset_dir / "brain-light.svg")
+
+    # The icons the shell serves, so the app never carries a stale copy.
+    app_public_dir = APP_DIR / "public" / "brand"
+    app_public_dir.mkdir(parents=True, exist_ok=True)
+    for name in APP_PUBLIC_ICONS:
+        shutil.copyfile(OUT_DIR / name, app_public_dir / name)
 
     # Social assets. All emitted at native pixel size — no upscale step.
     social_dir = OUT_DIR / "social"
@@ -555,18 +540,11 @@ def main() -> int:
         dark = name.endswith("dark.png")
         if mark == "concept-icon":
             # The avatar is the profile-picture / app-icon slot: circular
-            # crops on most platforms, so it carries the concept tile with
-            # the brain + wordmark composition, centred with crop margin.
+            # crops on most platforms, so it carries the brain + wordmark
+            # composition, centred with crop margin.
             svg = concept_icon_svg(font, size=float(w), dark=dark)
         else:
-            svg = social_svg(
-                font,
-                width=w,
-                height=h,
-                mark=mark,
-                ink=INK_ON_DARK if dark else INK_ON_LIGHT,
-                bg=CANVAS_DARK if dark else CANVAS_LIGHT,
-            )
+            svg = social_svg(font, width=w, height=h, mark=mark, dark=dark)
         svg_path = social_dir / name.replace(".png", ".svg")
         png_path = social_dir / name
         svg_path.write_text(svg)
