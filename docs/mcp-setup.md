@@ -1,6 +1,6 @@
 # Connecting agents (MCP)
 
-remstow speaks the Model Context Protocol (MCP), so Claude Code, Codex,
+superstow speaks the Model Context Protocol (MCP), so Claude Code, Codex,
 OpenCode, Cursor or any other MCP client can read notes you have shared and propose changes for you to
 review. This page says what works today and what is coming.
 
@@ -9,9 +9,9 @@ not on the server: the server cannot read paths, so it files the note at the
 level the bridge claims. Until your browser has confirmed that level, any
 further agent edit to the note waits for review.
 
-## The web app: remstow-bridge
+## The web app: superstow-bridge
 
-Agents reach the web app through `remstow-bridge`, a small program that runs on
+Agents reach the web app through `superstow-bridge`, a small program that runs on
 your own computer. Your agent's MCP client starts it, so there is nothing to
 keep running.
 
@@ -21,23 +21,23 @@ keep running.
    for your client. For Claude Code it is:
 
    ```sh
-   claude mcp add remstow -- npx -y @remstow/bridge@0.1.0 --server https://your-remstow-address
+   claude mcp add superstow -- npx -y @superstow/bridge@0.1.0 --server https://your-superstow-address
    ```
 
    Codex takes the same line with `codex mcp add`. OpenCode, Cursor and Claude
    Desktop take the same command as a JSON entry; the page shows each one.
 
    An agent that is not listed works if it can start a local (stdio) MCP
-   server: give it the command `npx -y @remstow/bridge@0.1.0 --server
-   https://your-remstow-address`, usually as `npx` plus a list of arguments.
-2. The first time the agent uses remstow, the bridge opens your browser on
+   server: give it the command `npx -y @superstow/bridge@0.1.0 --server
+   https://your-superstow-address`, usually as `npx` plus a list of arguments.
+2. The first time the agent uses superstow, the bridge opens your browser on
    **Approve a bridge** and prints a ten-character code. Check that the code on
    the page is the one the bridge printed, then approve.
 3. Ask the agent again. It can now read what you shared.
 
 Until the npm package is published, build it from source instead:
-`cargo build --release -p remstow-bridge`, then use
-`target/release/remstow-bridge --server https://your-remstow-address` as the
+`cargo build --release -p superstow-bridge`, then use
+`target/release/superstow-bridge --server https://your-superstow-address` as the
 command.
 
 ### What the bridge can and cannot do
@@ -54,7 +54,7 @@ command.
 - **Disconnecting a bridge rotates the shared key.** Your shared notes move to
   a new key, wrapped only for the bridges you still have, so the disconnected
   one cannot read anything written after. While the agent keeps running, the
-  bridge does not ask to be approved again: run `remstow-bridge connect` if you
+  bridge does not ask to be approved again: run `superstow-bridge connect` if you
   want it back. The next time the agent starts, it opens a page asking again.
   If you do not want it back, ignore that page and remove the bridge from the
   agent's settings.
@@ -75,13 +75,13 @@ command.
 ### Where it keeps its key
 
 The bridge keeps its private key and token in one file readable only by you:
-`~/.config/remstow-bridge/state.json` on Linux,
-`~/Library/Application Support/remstow-bridge/state.json` on macOS, and
-`%APPDATA%\remstow-bridge\state.json` on Windows (or `$REMSTOW_BRIDGE_HOME`).
-`remstow-bridge status` shows where it points; `remstow-bridge forget` deletes
+`~/.config/superstow-bridge/state.json` on Linux,
+`~/Library/Application Support/superstow-bridge/state.json` on macOS, and
+`%APPDATA%\superstow-bridge\state.json` on Windows (or `$SUPERSTOW_BRIDGE_HOME`).
+`superstow-bridge status` shows where it points; `superstow-bridge forget` deletes
 it. An agent already running goes on using the bridge until you also
 disconnect it in the web app, under Settings, Agents, or restart the agent.
-To move a bridge to another account of yours, run `remstow-bridge forget`
+To move a bridge to another account of yours, run `superstow-bridge forget`
 and connect it again: it refuses an approval from any account but the one it
 first connected to.
 Restart running agents before you connect the bridge again: until then, one of

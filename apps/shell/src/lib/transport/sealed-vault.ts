@@ -249,7 +249,7 @@ const rotationOwed = (err: unknown) =>
 const RESEAL_CONCURRENCY = 6;
 
 /** The channel Forget this device tells this browser's other tabs on. */
-const FORGET_CHANNEL = "remstow-device-record";
+const FORGET_CHANNEL = "superstow-device-record";
 
 /**
  * What Forget tells the other tabs: which record went, and the copy of it this tab
@@ -1814,7 +1814,7 @@ export function createSealedVault({
       },
       settleRevokes: (listed) => settleRevokes(listed, held),
     };
-    return navigator.locks.request(`remstow-sharing-${account ?? ""}`, async () => {
+    return navigator.locks.request(`superstow-sharing-${account ?? ""}`, async () => {
       try {
         granted?.();
         still();

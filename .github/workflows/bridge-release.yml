@@ -1,10 +1,10 @@
-# Release remstow-bridge: build a binary per platform from the tagged source,
+# Release superstow-bridge: build a binary per platform from the tagged source,
 # attach them to a GitHub release, and publish the npm packages that
-# `npx @remstow/bridge` installs.
+# `npx @superstow/bridge` installs.
 #
 # Runs on a tag `bridge-v<version>`, which must match the crate's version and
 # `BRIDGE_VERSION` in apps/shell/src/lib/bridges/setup.ts (the app pins it).
-# Publishing needs an npm token with rights to the @remstow scope, in the
+# Publishing needs an npm token with rights to the @superstow scope, in the
 # repository secret NPM_TOKEN; without it the job stops after the release.
 name: bridge-release
 
@@ -39,16 +39,16 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - name: Build
-        run: cargo build --release --locked -p remstow-bridge --target ${{ matrix.target }}
+        run: cargo build --release --locked -p superstow-bridge --target ${{ matrix.target }}
       - name: Name the binary for its platform
         shell: bash
         run: |
           mkdir -p dist
-          cp "target/${{ matrix.target }}/release/remstow-bridge${{ matrix.exe }}" \
-             "dist/remstow-bridge-${{ matrix.name }}${{ matrix.exe }}"
+          cp "target/${{ matrix.target }}/release/superstow-bridge${{ matrix.exe }}" \
+             "dist/superstow-bridge-${{ matrix.name }}${{ matrix.exe }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: remstow-bridge-${{ matrix.name }}
+          name: superstow-bridge-${{ matrix.name }}
           path: dist/*
 
   release:
@@ -69,14 +69,14 @@ jobs:
             echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
           fi
       - name: Checksums
-        run: cd dist && sha256sum remstow-bridge-* > SHA256SUMS && cat SHA256SUMS
+        run: cd dist && sha256sum superstow-bridge-* > SHA256SUMS && cat SHA256SUMS
       - name: Assemble npm packages
         run: node scripts/bridge-npm-pack.mjs "${{ steps.v.outputs.version }}" dist out
       - name: GitHub release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" dist/* --title "remstow-bridge ${{ steps.v.outputs.version }}" --notes "Prebuilt remstow-bridge binaries. Verify with SHA256SUMS."
+        run: gh release create "${GITHUB_REF_NAME}" dist/* --title "superstow-bridge ${{ steps.v.outputs.version }}" --notes "Prebuilt superstow-bridge binaries. Verify with SHA256SUMS."
       - uses: actions/setup-node@v4
         if: github.ref_type == 'tag'
         with:

@@ -14,7 +14,7 @@ Derived from the approved concept art in brand/concept/ and carrying a
 baked-in soft shadow, so every rasteriser renders the same depth.
 
 Outputs (under brand/):
-  wordmark-{dark,light}.svg      the 'Remstow' wordmark, text-as-paths, on canvas
+  wordmark-{dark,light}.svg      the 'Superstow' wordmark, text-as-paths, on canvas
   wordmark-{dark,light}@2x.png   high-res rasters of the wordmark
   favicon.svg / favicon-light.svg
                                  the brain mark on the rounded brand tile,
@@ -45,11 +45,11 @@ from fontTools.ttLib import TTFont  # type: ignore[import-not-found]
 from fontTools.varLib import instancer  # type: ignore[import-not-found]
 
 # Palette — derived from the approved concept art
-# (brand/concept/remstow-icon-{dark,light}.jpg), with the dark canvas pulled
+# (brand/concept/superstow-icon-{dark,light}.jpg), with the dark canvas pulled
 # back to the project's near-black rather than the concept's blue-black slate:
 # the app shell is achromatic and the brand canvas follows it. Warm cream ink
 # on dark; pale cool-grey canvas with dark slate ink on light. CANVAS_DARK is
-# also the dark-mode app background: remstow-dark.css --base adopts the same
+# also the dark-mode app background: superstow-dark.css --base adopts the same
 # value, so the app opens on its own brand canvas.
 CANVAS_DARK = "#0b0b0c"
 CANVAS_LIGHT = "#EEF0F1"
@@ -66,7 +66,7 @@ LETTER_SPACING_EM = -0.01
 FONT_WEIGHT = 600  # Semibold; a no-op for the static face, kept for variable fonts
 
 # Concept icon composition, as fractions of the tile edge. Measured from
-# brand/concept/remstow-icon-dark.jpg: brain centred at ~38% height, wordmark
+# brand/concept/superstow-icon-dark.jpg: brain centred at ~38% height, wordmark
 # baseline just above the tile's lower margin.
 BRAIN_WIDTH_FRAC = 0.72
 BRAIN_CENTRE_Y_FRAC = 0.38
@@ -118,7 +118,7 @@ def load_brand_font() -> TTFont:
 def layout(font: TTFont, text: str) -> GlyphRun:
     """Lay out `text` with simple advance-width spacing plus letter-spacing tracking.
 
-    Skips OpenType kerning — for `Remstow` and `rs` in Plex Serif the pairs
+    Skips OpenType kerning — for `Superstow` and `rs` in Plex Serif the pairs
     involved barely kern, and the tracking above is the deliberate spacing
     decision. Glyph paths are emitted in a flipped-Y space (SVG y is down,
     font y is up), so we build them with a 'scale(s -s)' wrapper later.
@@ -239,8 +239,8 @@ def svg_document(width: float, height: float, body: str) -> str:
 
 
 def wordmark_svg(font: TTFont, *, ink: str, bg: str) -> str:
-    """The Remstow wordmark on a plain canvas."""
-    text = "Remstow"
+    """The Superstow wordmark on a plain canvas."""
+    text = "Superstow"
     size = 96.0  # design size; the SVG scales freely via viewBox
     pad_x = 24.0
     pad_y = 28.0
@@ -332,7 +332,7 @@ def concept_icon_svg(
 
     body = f'<rect width="{size:.3f}" height="{size:.3f}" fill="{canvas_fill}"/>'
     body += brain_svg(BRAIN_SRC, cx=brain_cx, cy=brain_cy, width=brain_w)
-    wm = layout(font, "Remstow")
+    wm = layout(font, "Superstow")
     wm_size = wm.size_for_ink_height(size * WORDMARK_INK_H_FRAC * content_scale)
     ink_h = wm.ink_height_at_size(wm_size)
     ink_top = wm.ink_top_above_baseline_at_size(wm_size)
@@ -380,10 +380,10 @@ def social_svg(
     # Mark scale: lock to a fraction of the short edge so the mark feels the
     # same density on every aspect ratio. Generous whitespace, per the brief.
     if mark == "wordmark":
-        text = "Remstow"
+        text = "Superstow"
         size = short_edge * (0.16 if not is_square else 0.13)
     elif mark == "brain+wordmark":
-        text = "Remstow"
+        text = "Superstow"
         size = short_edge * (0.13 if not is_square else 0.11)
     else:
         raise ValueError(f"unknown mark: {mark!r}")
@@ -576,8 +576,8 @@ def main() -> int:
     # for the address-bar tint on mobile. background_color is what the OS
     # shows during PWA splash before the app paints.
     manifest = {
-        "name": "Remstow",
-        "short_name": "Remstow",
+        "name": "Superstow",
+        "short_name": "Superstow",
         "start_url": "/",
         "display": "standalone",
         "background_color": CANVAS_DARK,

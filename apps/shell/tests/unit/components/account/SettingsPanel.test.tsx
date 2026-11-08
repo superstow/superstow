@@ -36,7 +36,7 @@ describe("SettingsPanel", () => {
       timeout: 3000,
     });
     expect(screen.getAllByText("Agent access").length).toBeGreaterThan(0);
-    expect(screen.getByTestId("connect-agent-snippet").textContent).toContain("@remstow/bridge");
+    expect(screen.getByTestId("connect-agent-snippet").textContent).toContain("@superstow/bridge");
   });
 
   it("offers Forget this device", async () => {

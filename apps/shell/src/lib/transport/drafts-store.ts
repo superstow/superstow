@@ -55,7 +55,7 @@ export interface DraftBackend {
   delete(key: string): Promise<void>;
 }
 
-const DB_NAME = "remstow";
+const DB_NAME = "superstow";
 const STORE_NAME = "review-working-copies";
 
 function createMemoryBackend(): DraftBackend {

@@ -1,4 +1,4 @@
-// remstow's service worker: lets the app open (and install as a PWA) without
+// superstow's service worker: lets the app open (and install as a PWA) without
 // a network round trip for its own code. It caches the app shell and the
 // hashed build assets, and nothing else.
 //
@@ -8,7 +8,7 @@
 
 // The build fills in its id (build/service-worker.ts), so each deploy is a
 // new worker with its own cache, and activating it clears the last one.
-const CACHE = "remstow-shell-__REMSTOW_BUILD_ID__";
+const CACHE = "superstow-shell-__SUPERSTOW_BUILD_ID__";
 const SHELL = ["/", "/manifest.webmanifest", "/brand/favicon.svg"];
 
 self.addEventListener("install", (event) => {

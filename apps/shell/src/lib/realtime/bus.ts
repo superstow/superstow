@@ -39,7 +39,7 @@ export function publish(event: WsEvent, originClientId?: string): void {
       handler(event);
     } catch (err) {
       // Diagnostic only — the bus isn't a production path.
-      console.error("[remstow] bus handler threw", err);
+      console.error("[superstow] bus handler threw", err);
     }
   }
 }

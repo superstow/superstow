@@ -4762,8 +4762,8 @@ describe("sharing writes, on the vault", () => {
 
     await vault.mutate(() => ({}));
 
-    expect(asked.filter((name) => !name.startsWith("remstow-device-"))).toEqual([
-      "remstow-sharing-A",
+    expect(asked.filter((name) => !name.startsWith("superstow-device-"))).toEqual([
+      "superstow-sharing-A",
     ]);
     spy.mockRestore();
   });

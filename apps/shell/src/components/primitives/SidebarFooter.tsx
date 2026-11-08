@@ -15,7 +15,7 @@ export function SidebarFooter(props: SidebarFooterProps) {
       <div class="flex gap-1 mt-1">
         <button
           type="button"
-          class="flex-1 flex items-center gap-2 py-[7px] px-[10px] rounded-sm bg-transparent border-none text-fg-secondary text-[12.5px] cursor-pointer transition-colors duration-fast ease-remstow hover:bg-[rgba(234,236,238,0.04)] hover:text-fg focus-ring"
+          class="flex-1 flex items-center gap-2 py-[7px] px-[10px] rounded-sm bg-transparent border-none text-fg-secondary text-[12.5px] cursor-pointer transition-colors duration-fast ease-superstow hover:bg-[rgba(234,236,238,0.04)] hover:text-fg focus-ring"
           onClick={props.onSettings}
         >
           <span class="i-iconoir-settings icon-sm shrink-0" aria-hidden="true" />
@@ -23,7 +23,7 @@ export function SidebarFooter(props: SidebarFooterProps) {
         </button>
         <button
           type="button"
-          class="flex-1 flex items-center gap-2 py-[7px] px-[10px] rounded-sm bg-transparent border-none text-fg-secondary text-[12.5px] cursor-pointer transition-colors duration-fast ease-remstow hover:bg-ink-04 hover:text-fg focus-ring"
+          class="flex-1 flex items-center gap-2 py-[7px] px-[10px] rounded-sm bg-transparent border-none text-fg-secondary text-[12.5px] cursor-pointer transition-colors duration-fast ease-superstow hover:bg-ink-04 hover:text-fg focus-ring"
           onClick={props.onLockVault}
         >
           <span class="i-iconoir-lock-square icon-sm shrink-0" aria-hidden="true" />

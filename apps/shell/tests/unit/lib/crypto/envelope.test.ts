@@ -41,9 +41,9 @@ describe("envelope round-trip", () => {
   it("encrypts strings transparently (utf-8)", () => {
     const key = makeKey();
     const ad = adForSnapshot("note-x", "snap-1");
-    const envelope = encryptEnvelope("hello, remstow", key, ad);
+    const envelope = encryptEnvelope("hello, superstow", key, ad);
     const decrypted = decryptEnvelope(envelope, key, ad);
-    expect(new TextDecoder().decode(decrypted)).toBe("hello, remstow");
+    expect(new TextDecoder().decode(decrypted)).toBe("hello, superstow");
   });
 
   it("produces different ciphertexts for the same plaintext (random nonce)", () => {

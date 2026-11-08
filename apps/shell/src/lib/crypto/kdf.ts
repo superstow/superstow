@@ -9,7 +9,7 @@
  *     a domain-separation tweak so the value the server sees can't be used
  *     as the KEK. Sent over the wire to authenticate.
  *
- * The Argon2id implementation lives in `remstow-crypto` (Rust) and runs in
+ * The Argon2id implementation lives in `superstow-crypto` (Rust) and runs in
  * the browser via its wasm build, so the client and the server share one
  * implementation and the same domain-separation secrets. The functions keep
  * their async signatures (the wasm module initialises on import) so callers
@@ -23,7 +23,7 @@
 import {
   computePassphraseHash as wasmComputePassphraseHash,
   deriveKek as wasmDeriveKek,
-} from "remstow-crypto-wasm";
+} from "superstow-crypto-wasm";
 import type { KdfParams } from "@/lib/api/types";
 
 const SALT_LENGTH_BYTES = 16;

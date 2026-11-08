@@ -24,7 +24,7 @@ export function NoteRow(props: NoteRowProps) {
       ref={attachLongPress}
       data-active={local.active ? "" : undefined}
       class={[
-        "tree-row flex items-center gap-2 h-[26px] w-[calc(100%-1rem)] mx-2 pl-2 pr-2 rounded-md text-[12.5px] cursor-pointer text-left whitespace-nowrap transition-colors duration-fast ease-remstow focus-ring border-none",
+        "tree-row flex items-center gap-2 h-[26px] w-[calc(100%-1rem)] mx-2 pl-2 pr-2 rounded-md text-[12.5px] cursor-pointer text-left whitespace-nowrap transition-colors duration-fast ease-superstow focus-ring border-none",
         local.active
           ? "bg-accent-soft text-fg"
           : "bg-transparent text-fg-secondary hover:bg-ink-05 hover:text-fg",

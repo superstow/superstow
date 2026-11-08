@@ -39,7 +39,7 @@ describe("public pages", () => {
     const starts = screen.getAllByRole("link", { name: /Start free/ });
     expect(starts.every((a) => a.getAttribute("href") === "/signup")).toBe(true);
     // In step two and in the setup guide further down.
-    expect(screen.getAllByText(/claude mcp add remstow/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/claude mcp add superstow/).length).toBeGreaterThan(0);
     const h1 = screen.getByRole("heading", { level: 1 });
     // The rolling agent name is hidden from screen readers; they hear this.
     expect(h1).toHaveTextContent(/A vault for you\s*and your agents\./);
@@ -64,10 +64,12 @@ describe("public pages", () => {
   it("the landing shows each agent's setup, with a way in for an unlisted one", () => {
     renderPage(Landing);
     fireEvent.click(screen.getByRole("radio", { name: "Codex" }));
-    expect(screen.getByTestId("connect-agent-snippet")).toHaveTextContent(/^codex mcp add remstow/);
+    expect(screen.getByTestId("connect-agent-snippet")).toHaveTextContent(
+      /^codex mcp add superstow/,
+    );
     fireEvent.click(screen.getByRole("radio", { name: "Other" }));
     expect(screen.getByTestId("connect-agent-snippet")).toHaveTextContent(
-      /^npx -y @remstow\/bridge/,
+      /^npx -y @superstow\/bridge/,
     );
   });
 
@@ -128,7 +130,7 @@ describe("public pages", () => {
 
   it("security, privacy and terms render their headings", () => {
     renderPage(Security);
-    expect(screen.getByRole("heading", { name: /What Remstow protects/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /What Superstow protects/ })).toBeInTheDocument();
     expect(screen.getByText(/There is no passphrase reset/)).toBeInTheDocument();
     renderPage(Privacy);
     expect(screen.getByRole("heading", { name: "Privacy policy" })).toBeInTheDocument();

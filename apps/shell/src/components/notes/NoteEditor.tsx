@@ -610,7 +610,7 @@ export function NoteEditor(props: Props) {
           <DocumentSurface>
             <div
               ref={containerRef}
-              class="remstow-editor min-h-[16rem]"
+              class="superstow-editor min-h-[16rem]"
               data-testid="note-editor-surface"
             />
           </DocumentSurface>

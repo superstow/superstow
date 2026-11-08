@@ -117,7 +117,7 @@ export function CommandPalette(props: {
     const folder = here();
     const explorer = ui?.explorerActions() ?? null;
     const explorerOpen = !(ui?.collapsed() ?? true);
-    const dark = document.documentElement.dataset.theme !== "remstow-light";
+    const dark = document.documentElement.dataset.theme !== "superstow-light";
     const list: Command[] = [
       {
         id: "new-note",
@@ -183,7 +183,7 @@ export function CommandPalette(props: {
         id: "theme",
         label: dark ? "Use the light theme" : "Use the dark theme",
         icon: dark ? "i-iconoir-sun-light" : "i-iconoir-half-moon",
-        run: () => applyTheme(dark ? "remstow-light" : "remstow-dark"),
+        run: () => applyTheme(dark ? "superstow-light" : "superstow-dark"),
       },
       {
         id: "settings",

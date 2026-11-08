@@ -1,8 +1,8 @@
-# Contributing to remstow
+# Contributing to superstow
 
-Thanks for considering a contribution. remstow is solo-founder maintained today, so the workflow is small and explicit.
+Thanks for considering a contribution. superstow is solo-founder maintained today, so the workflow is small and explicit.
 
-Canonical repository: [github.com/dparksy/remstow](https://github.com/dparksy/remstow).
+Canonical repository: [github.com/dparksy/superstow](https://github.com/dparksy/superstow).
 
 ## Before you start
 
@@ -17,7 +17,7 @@ just check                # cargo fmt + clippy + biome ci + tsc
 just test                 # cargo nextest + vitest
 ```
 
-The web app's crypto is one Rust crate (`remstow-crypto`) compiled to wasm.
+The web app's crypto is one Rust crate (`superstow-crypto`) compiled to wasm.
 The compiled output under `packages/crypto-wasm/pkg` is generated, not
 committed, so the shipped binary is always verifiable from source — run
 `just build-crypto-wasm` once on a fresh clone (needs the `wasm32` Rust target

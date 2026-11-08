@@ -4,7 +4,7 @@ import { SITE } from "@/lib/site/config";
 import { Prose, Section } from "./Section";
 
 /**
- * Who builds Remstow, and what that means for the people relying on it: one
+ * Who builds Superstow, and what that means for the people relying on it: one
  * person and their agents, at one person's pace. The name and link come from
  * the build (`SITE.maintainer`), never from the repository; without them the
  * page still reads true.
@@ -14,7 +14,7 @@ export function About() {
     <Section eyebrow="About" title="One person, and a few agents." width="prose">
       <Prose>
         <p>
-          Remstow is built and run by one person
+          Superstow is built and run by one person
           <Show when={SITE.maintainer} fallback=".">
             {(name) => (
               <>
@@ -31,7 +31,7 @@ export function About() {
             )}
           </Show>{" "}
           There's no team of engineers behind it. It's one developer working with AI agents, the
-          same kind Remstow is built for. Agents help write and review the code, and every change
+          same kind Superstow is built for. Agents help write and review the code, and every change
           still goes through me.
         </p>
 
@@ -54,7 +54,7 @@ export function About() {
             limits.
           </li>
           <li>
-            You're not stuck with Remstow. It's open source under the AGPL, you can export every
+            You're not stuck with Superstow. It's open source under the AGPL, you can export every
             note as markdown at any time, and anyone can run their own server.
           </li>
         </ul>

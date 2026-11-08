@@ -97,7 +97,7 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
   {
     q: "Who handles the payment?",
     a: () =>
-      "Polar, the merchant of record. They take the payment, send the receipt and handle sales tax and VAT. They ask for an email for the receipt; Remstow does not keep it, and never sees your card.",
+      "Polar, the merchant of record. They take the payment, send the receipt and handle sales tax and VAT. They ask for an email for the receipt; Superstow does not keep it, and never sees your card.",
   },
   {
     q: "Do I need to pay to use agents?",
@@ -108,7 +108,7 @@ const FAQ: ReadonlyArray<{ readonly q: string; readonly a: () => JSX.Element }> 
     q: "Can I run it myself instead?",
     a: () => (
       <>
-        Yes. Remstow is open source under the AGPL and runs on your own server. A self-hosted copy
+        Yes. Superstow is open source under the AGPL and runs on your own server. A self-hosted copy
         has every feature and no limits: no plans and no payments. See the{" "}
         <A href="/security" class="text-fg">
           security page

@@ -14,7 +14,7 @@ export function RightPane(props: RightPaneProps) {
         <span class="eyebrow-label">{props.label}</span>
         <button
           type="button"
-          class="inline-flex p-1 rounded-sm bg-transparent border-none text-fg-tertiary cursor-pointer transition-colors duration-fast ease-remstow hover:text-fg hover:bg-[rgba(234,236,238,0.04)] focus-ring"
+          class="inline-flex p-1 rounded-sm bg-transparent border-none text-fg-tertiary cursor-pointer transition-colors duration-fast ease-superstow hover:text-fg hover:bg-[rgba(234,236,238,0.04)] focus-ring"
           aria-label="Collapse pane"
           onClick={props.onCollapse}
         >

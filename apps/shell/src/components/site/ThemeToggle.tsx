@@ -29,7 +29,7 @@ export function ThemeToggle() {
       class={iconButton({ size: "md" })}
       aria-label={`Switch to ${next()} theme`}
       title={`Switch to ${next()} theme`}
-      onClick={() => applyTheme(next() === "light" ? "remstow-light" : "remstow-dark")}
+      onClick={() => applyTheme(next() === "light" ? "superstow-light" : "superstow-dark")}
     >
       <span
         class={next() === "light" ? "i-iconoir-sun-light icon-md" : "i-iconoir-half-moon icon-md"}

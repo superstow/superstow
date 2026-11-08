@@ -1,5 +1,5 @@
 /**
- * Callout type → visual group. Callout types map onto remstow's existing
+ * Callout type → visual group. Callout types map onto superstow's existing
  * semantic colours (accent / success / warning / danger / neutral) rather than
  * introducing new hues. An unknown or plugin-defined type falls back to the
  * neutral group so a foreign vault still renders sensibly instead of breaking.

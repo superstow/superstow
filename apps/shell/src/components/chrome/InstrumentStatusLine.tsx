@@ -32,7 +32,7 @@ type Props = {
  */
 export function InstrumentStatusLine(props: Props) {
   const iconButton =
-    "inline-flex items-center justify-center w-7 h-7 shrink-0 rounded-md bg-transparent border-none cursor-pointer transition-colors duration-fast ease-remstow hover:bg-ink-06 hover:text-fg focus-ring";
+    "inline-flex items-center justify-center w-7 h-7 shrink-0 rounded-md bg-transparent border-none cursor-pointer transition-colors duration-fast ease-superstow hover:bg-ink-06 hover:text-fg focus-ring";
 
   return (
     <div class="mt-auto flex items-center gap-0.5 border-t border-hairline-3 pl-4 pr-2 pt-2 pb-2.5">
@@ -67,7 +67,7 @@ export function InstrumentStatusLine(props: Props) {
                 aria-hidden="true"
               >
                 <span
-                  class="block h-full min-w-[2px] rounded-full transition-[width] duration-slow ease-remstow"
+                  class="block h-full min-w-[2px] rounded-full transition-[width] duration-slow ease-superstow"
                   classList={{ "bg-warning": s().near, "bg-accent-ink": !s().near }}
                   style={{ width: `${((s().fraction ?? 0) * 100).toFixed(1)}%` }}
                 />

@@ -44,7 +44,7 @@ describe("stampWorker", () => {
   });
 
   it("refuses a worker with nothing to stamp", () => {
-    expect(() => stampWorker('const CACHE = "shell-v1";', "abc")).toThrow(/no __REMSTOW/);
+    expect(() => stampWorker('const CACHE = "shell-v1";', "abc")).toThrow(/no __SUPERSTOW/);
   });
 
   it("the shipped worker has the placeholder", async () => {

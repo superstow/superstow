@@ -6,7 +6,7 @@ export default function PrivacyRoute() {
     <>
       <PageMeta
         title="Privacy policy"
-        description="What Remstow holds about you, why, for how long, and your rights."
+        description="What Superstow holds about you, why, for how long, and your rights."
       />
       <Privacy />
     </>

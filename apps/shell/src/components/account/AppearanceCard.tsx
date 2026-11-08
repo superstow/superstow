@@ -51,8 +51,8 @@ export function AppearanceCard() {
             onChange={(v) => setTheme(v as ThemePreference)}
             options={[
               { value: "system", label: "System" },
-              { value: "remstow-light", label: "Light" },
-              { value: "remstow-dark", label: "Dark" },
+              { value: "superstow-light", label: "Light" },
+              { value: "superstow-dark", label: "Dark" },
             ]}
           />
         </SettingRow>

@@ -8,7 +8,7 @@
  * match what the bridge and the server tests compute.
  */
 
-import { bridgeFingerprint, deriveSharedKey, sealSharedKeyToBridge } from "remstow-crypto-wasm";
+import { bridgeFingerprint, deriveSharedKey, sealSharedKeyToBridge } from "superstow-crypto-wasm";
 
 const textEncoder = new TextEncoder();
 
@@ -91,7 +91,7 @@ export async function noteIdForProposal(
       name: "HKDF",
       hash: "SHA-256",
       salt: new Uint8Array(32),
-      info: textEncoder.encode(`remstow accepted note v1\0${proposalId}`),
+      info: textEncoder.encode(`superstow accepted note v1\0${proposalId}`),
     },
     key,
     128,

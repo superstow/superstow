@@ -12,7 +12,7 @@
 
 import { MAX_TABS } from "@/lib/notes/open-tabs";
 
-export type ThemeFamily = "remstow" | "nord" | "catppuccin";
+export type ThemeFamily = "superstow" | "nord" | "catppuccin";
 export type ThemeMode = "light" | "dark";
 
 export type ThemeMeta = {
@@ -22,19 +22,19 @@ export type ThemeMeta = {
   readonly displayName: string;
 };
 
-export type ThemeId = "remstow-light" | "remstow-dark";
+export type ThemeId = "superstow-light" | "superstow-dark";
 
-/** The set of themes shipped with this build. v1 ships remstow-native only. */
+/** The set of themes shipped with this build. v1 ships superstow-native only. */
 export const THEMES: Record<ThemeId, ThemeMeta> = {
-  "remstow-light": {
-    id: "remstow-light",
-    family: "remstow",
+  "superstow-light": {
+    id: "superstow-light",
+    family: "superstow",
     mode: "light",
     displayName: "Light",
   },
-  "remstow-dark": {
-    id: "remstow-dark",
-    family: "remstow",
+  "superstow-dark": {
+    id: "superstow-dark",
+    family: "superstow",
     mode: "dark",
     displayName: "Dark",
   },
@@ -44,9 +44,9 @@ export const THEME_IDS = Object.keys(THEMES) as readonly ThemeId[];
 
 /**
  * The family whose light/dark variants `system` resolves to. Stays at
- * "remstow" until a different family becomes the product's default.
+ * "superstow" until a different family becomes the product's default.
  */
-const SYSTEM_FAMILY: ThemeFamily = "remstow";
+const SYSTEM_FAMILY: ThemeFamily = "superstow";
 
 export type ThemePreference = "system" | ThemeId;
 
@@ -77,7 +77,7 @@ export function resolveTheme(pref: ThemePreference): ThemeId {
     }
   }
   // Fallback (cannot happen given the registry guarantees, but keeps TS happy).
-  return "remstow-dark";
+  return "superstow-dark";
 }
 
 const STORAGE_KEY = "mv-ui";

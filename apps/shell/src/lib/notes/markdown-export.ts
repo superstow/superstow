@@ -12,7 +12,7 @@ import { displayName, IMPORT_RAW_KEY } from "@/lib/notes/markdown-import";
  */
 
 const REF_FIELDS: ReadonlySet<string> = new Set(["project", "parent", "supersedes", "related"]);
-/** Reserved keys that are remstow-internal and never written to the export. */
+/** Reserved keys that are superstow-internal and never written to the export. */
 const INTERNAL_KEYS: ReadonlySet<string> = new Set([IMPORT_RAW_KEY, "_legacy"]);
 
 export type ExportNote = {

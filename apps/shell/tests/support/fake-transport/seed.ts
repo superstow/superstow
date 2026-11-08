@@ -67,8 +67,8 @@ export function seed(): void {
     },
     {
       note_id: "note-003",
-      title: "Remstow MVP",
-      path: "projects/remstow-mvp",
+      title: "Superstow MVP",
+      path: "projects/superstow-mvp",
       frontmatter: { status: "active", owner: "maintainer", due: "2026-09-01" },
     },
   ];

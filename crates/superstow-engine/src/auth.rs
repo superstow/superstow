@@ -1,0 +1,789 @@
+//! Auth domain logic — signup validation, the constant-time passphrase compare,
+//! per-account brute-force counting, the vague-error policy, session-duration
+//! policy, and account/session minting. Relocated **verbatim** from the HTTP
+//! handler; the security-critical ordering (unconditional constant-time compare,
+//! identical failure-path DB work for wrong-account vs wrong-passphrase, the
+//! hash-shape gate before the DB lookup) is preserved deliberately.
+//!
+//! The server never runs Argon2id. It stores a SHA-256 of the client's hex
+//! hash (`stored_passphrase_hash`) and compares against that, so the stored
+//! value is not itself a working login.
+//! Per-IP rate limiting and `Set-Cookie` stay in the transport adapter — they
+//! need the socket address; only the account-level rules live here.
+
+use superstow_core::{
+    new_account_id, new_session_id, session_id_for, stored_passphrase_hash, verify_passphrase_hash,
+};
+use superstow_db::{
+    accounts::{self, AccountRow},
+    auth_failures,
+    sessions::{self, SessionRow},
+    AccountStatus,
+};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+use crate::error::{EngineError, EngineResult};
+use crate::input::{KdfParams, LoginInput, SignupInput};
+use crate::Engine;
+
+/// Length of a hex-encoded Argon2id output (32 bytes → 64 hex chars).
+const PASSPHRASE_HASH_LENGTH: usize = 64;
+
+/// Fixed-length placeholder for the constant-time compare against a missing
+/// account, so response timing doesn't reveal whether the account exists. Any
+/// string of the same length works — a real hash never equals this by accident.
+const DUMMY_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// The uniform failure message for login. Deliberately identical for a wrong
+/// account and a wrong passphrase so it can't distinguish the two.
+pub(crate) const LOGIN_FAILED_MESSAGE: &str = "Account number or passphrase didn't match.";
+
+// OWASP lower bounds for Argon2id (the client's own floor, t=2); upper bounds
+// stop a malicious/buggy client from setting parameters that would lock the
+// account forever.
+const MIN_ARGON2_T: u32 = 2;
+const MAX_ARGON2_T: u32 = 32;
+const MIN_ARGON2_M_KIB: u32 = 19_456;
+const MAX_ARGON2_M_KIB: u32 = 1_048_576; // 1 GiB
+const MIN_ARGON2_P: u32 = 1;
+const MAX_ARGON2_P: u32 = 16;
+// 16 raw salt bytes → 24 base64 chars padded (the TS client's `btoa` form) or
+// 22 unpadded. Accept both, reject anything else.
+const MIN_SALT_B64_LEN: usize = 22;
+const MAX_SALT_B64_LEN: usize = 24;
+
+/// An account number as `new_account_id` makes it: `ACRN-` and four groups
+/// of four upper-case Crockford characters, 24 in all. Checked before any
+/// database work, so a malformed id is never looked up or stored.
+fn is_account_id(id: &str) -> bool {
+    const CROCKFORD: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    if id.len() != 24 {
+        return false;
+    }
+    let Some(rest) = id.strip_prefix("ACRN-") else {
+        return false;
+    };
+    let groups: Vec<&str> = rest.split('-').collect();
+    groups.len() == 4
+        && groups
+            .iter()
+            .all(|g| g.len() == 4 && g.bytes().all(|b| CROCKFORD.contains(&b)))
+}
+
+/// Validate signup input: passphrase-hash shape + KDF parameter bounds.
+fn validate_signup(input: &SignupInput) -> EngineResult<()> {
+    validate_client_hash(&input.passphrase_hash)?;
+    validate_kdf_params(&input.kdf_params)
+}
+
+/// A client passphrase hash must be a 64 character hex Argon2id output.
+pub(crate) fn validate_client_hash(hash: &str) -> EngineResult<()> {
+    if hash.len() != PASSPHRASE_HASH_LENGTH || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(EngineError::passphrase_too_weak(
+            "passphrase_hash must be 64 hex characters",
+        ));
+    }
+    Ok(())
+}
+
+/// KDF parameters must meet the floor the client signs up with, so a weak
+/// login hash or key wrap cannot be stored on the client's behalf.
+pub(crate) fn validate_kdf_params(kdf: &KdfParams) -> EngineResult<()> {
+    if kdf.algorithm != "argon2id" {
+        return Err(EngineError::invalid_input(
+            "kdf_params.algorithm must be 'argon2id'",
+        ));
+    }
+    if kdf.v != 19 {
+        return Err(EngineError::invalid_input("kdf_params.v must be 19"));
+    }
+    if !(MIN_ARGON2_T..=MAX_ARGON2_T).contains(&kdf.t) {
+        return Err(EngineError::invalid_input("kdf_params.t out of range"));
+    }
+    if !(MIN_ARGON2_M_KIB..=MAX_ARGON2_M_KIB).contains(&kdf.m) {
+        return Err(EngineError::invalid_input("kdf_params.m out of range"));
+    }
+    if !(MIN_ARGON2_P..=MAX_ARGON2_P).contains(&kdf.p) {
+        return Err(EngineError::invalid_input("kdf_params.p out of range"));
+    }
+    if !(MIN_SALT_B64_LEN..=MAX_SALT_B64_LEN).contains(&kdf.salt.len())
+        || !kdf
+            .salt
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=')
+    {
+        return Err(EngineError::invalid_input(
+            "kdf_params.salt must be valid base64",
+        ));
+    }
+    Ok(())
+}
+
+impl Engine {
+    /// Create an account plus its first session. Returns the persisted rows and
+    /// the session's bearer token, which exists only in this return value: the
+    /// row holds its hash.
+    pub async fn signup(
+        &self,
+        input: SignupInput,
+        user_agent: Option<String>,
+    ) -> EngineResult<(AccountRow, SessionRow, String)> {
+        validate_signup(&input)?;
+
+        let account_id = new_account_id();
+        let bearer = new_session_id();
+        let now_dt = OffsetDateTime::now_utc();
+        let now = now_dt
+            .format(&Rfc3339)
+            .expect("Rfc3339 formatting is infallible for OffsetDateTime");
+
+        let kdf_json = serde_json::to_string(&input.kdf_params)?;
+        let account_row = AccountRow {
+            account_id: account_id.clone(),
+            passphrase_hash: stored_passphrase_hash(&input.passphrase_hash),
+            kdf_params: kdf_json,
+            status: AccountStatus::Active,
+            paid_through_at: None,
+            last_login_at: Some(now.clone()),
+            created_at: now.clone(),
+        };
+        accounts::insert(&self.db, &account_row).await?;
+
+        let expires_at = Some(
+            (now_dt + time::Duration::days(self.auth.session_duration_days))
+                .format(&Rfc3339)
+                .expect("Rfc3339 formatting is infallible for OffsetDateTime"),
+        );
+        let session_row = SessionRow {
+            session_id: session_id_for(&bearer),
+            account_id,
+            created_at: now.clone(),
+            last_seen_at: now,
+            user_agent,
+            expires_at,
+        };
+        sessions::insert(&self.db, &session_row).await?;
+
+        Ok((account_row, session_row, bearer))
+    }
+
+    /// Return the KDF params for an account so the client can derive the same key
+    /// before authenticating. Vague-error: a missing account and a closed one are
+    /// indistinguishable (both `NotFound`), so this can't be used to probe which
+    /// account numbers exist. A corrupt stored value surfaces as a `Json` error
+    /// (redacted to 500) — the storage format stays the engine's concern.
+    pub async fn login_params(&self, account_id: &str) -> EngineResult<KdfParams> {
+        if !is_account_id(account_id) {
+            return Err(EngineError::not_found("no such account"));
+        }
+        let account = accounts::get_by_id(&self.db, account_id).await?;
+        match account {
+            Some(row) if row.status != AccountStatus::Closed => {
+                Ok(serde_json::from_str(&row.kdf_params)?)
+            }
+            _ => Err(EngineError::not_found("no such account")),
+        }
+    }
+
+    /// Authenticate an account and mint a fresh session. Preserves the uniform
+    /// failure behaviour: the constant-time compare runs even for a missing
+    /// account (against `DUMMY_HASH`), and the same failure-path DB work
+    /// (`auth_failures` insert + count) runs for a wrong passphrase and an
+    /// unknown account alike, so response timing and side-effects don't reveal
+    /// whether the account exists. `remember` selects the session lifetime.
+    /// `current_bearer` is the session the request already carries, if any:
+    /// when it is live and belongs to the submitted account (an unlock on a
+    /// signed-in device), the guess spends that session's budget instead of
+    /// the account's. Like signup, the bearer token is returned alongside the
+    /// row that stores only its hash.
+    pub async fn login(
+        &self,
+        input: LoginInput,
+        user_agent: Option<String>,
+        current_bearer: Option<&str>,
+    ) -> EngineResult<(AccountRow, SessionRow, String)> {
+        let LoginInput {
+            account_id,
+            passphrase_hash,
+            remember,
+        } = input;
+
+        // Validate the inbound hash and account-number shapes BEFORE any DB
+        // work so a malformed request takes the same answer as a wrong account
+        // and writes nothing.
+        if passphrase_hash.len() != PASSPHRASE_HASH_LENGTH
+            || !passphrase_hash.chars().all(|c| c.is_ascii_hexdigit())
+            || !is_account_id(&account_id)
+        {
+            return Err(EngineError::not_authenticated(LOGIN_FAILED_MESSAGE));
+        }
+
+        let now_dt = OffsetDateTime::now_utc();
+        let now_string = now_dt
+            .format(&Rfc3339)
+            .expect("Rfc3339 formatting infallible");
+
+        // Spend one guess from the account's budget BEFORE comparing, so a
+        // locked account gives the same answer to a right and a wrong guess.
+        // Keyed on the submitted id, real or not: same path either way.
+        // A live session for that same account proves possession, so its
+        // guesses spend its own budget and outsiders cannot exhaust it.
+        let session = match current_bearer {
+            Some(bearer) => sessions::get_live(&self.db, &session_id_for(bearer)).await?,
+            None => None,
+        };
+        let session_id = session
+            .as_ref()
+            .filter(|s| s.account_id == account_id)
+            .map(|s| s.session_id.as_str());
+        let attempt = self
+            .reserve_auth_attempt(&account_id, session_id, now_dt)
+            .await?;
+
+        // Look up the account, then compare in constant time regardless of
+        // whether it exists (against DUMMY_HASH when it doesn't).
+        let account = accounts::get_by_id(&self.db, &account_id).await?;
+        let stored_hash = account
+            .as_ref()
+            .map(|row| row.passphrase_hash.as_str())
+            .unwrap_or(DUMMY_HASH);
+
+        let hash_ok =
+            verify_passphrase_hash(&stored_passphrase_hash(&passphrase_hash), stored_hash);
+
+        if !hash_ok || account.is_none() {
+            // Identical DB work on every failure path so an attacker can't tell
+            // "known account, wrong hash" from "unknown account" by timing. The
+            // reserved attempt stays as the failure, counted against the
+            // *submitted* account_id (real or not) — a non-existent account has
+            // no legitimate user to lock out.
+            return Err(EngineError::not_authenticated(LOGIN_FAILED_MESSAGE));
+        }
+        auth_failures::delete(&self.db, attempt).await?;
+
+        let row = account.expect("checked above");
+        if row.status == AccountStatus::Closed {
+            return Err(EngineError::account_closed("account is closed"));
+        }
+
+        accounts::touch_last_login(&self.db, &row.account_id, &now_string).await?;
+        let refreshed_account = AccountRow {
+            last_login_at: Some(now_string.clone()),
+            ..row.clone()
+        };
+
+        let bearer = new_session_id();
+        // "Stay signed in" maps to session lifetime; the content key is unaffected.
+        let session_days = if remember {
+            self.auth.session_duration_days
+        } else {
+            self.auth.short_session_days
+        };
+        let expires_at = Some(
+            (now_dt + time::Duration::days(session_days))
+                .format(&Rfc3339)
+                .expect("Rfc3339 formatting is infallible for OffsetDateTime"),
+        );
+        let session_row = SessionRow {
+            session_id: session_id_for(&bearer),
+            account_id: row.account_id.clone(),
+            created_at: now_string.clone(),
+            last_seen_at: now_string,
+            user_agent,
+            expires_at,
+        };
+        sessions::insert(&self.db, &session_row).await?;
+
+        Ok((refreshed_account, session_row, bearer))
+    }
+
+    /// Reserve one passphrase guess against `account_id` (or, with
+    /// `session_id`, against that signed-in session's own budget on the
+    /// account) before the hash is compared, and return the reserved row's id.
+    /// The row stands as a failure unless the caller deletes it after a right
+    /// guess. `RateLimited` when the budget is already spent: then nothing is
+    /// compared or written.
+    /// Shared by login, change-passphrase and delete-account, so a guess costs
+    /// the same budget through any of them.
+    pub(crate) async fn reserve_auth_attempt(
+        &self,
+        account_id: &str,
+        session_id: Option<&str>,
+        now_dt: OffsetDateTime,
+    ) -> EngineResult<i64> {
+        let now_string = now_dt
+            .format(&Rfc3339)
+            .expect("Rfc3339 formatting infallible");
+        let window_start = (now_dt - self.auth.login_failure_window)
+            .format(&Rfc3339)
+            .expect("Rfc3339 formatting infallible");
+        auth_failures::reserve_attempt(
+            &self.db,
+            account_id,
+            session_id,
+            &now_string,
+            &window_start,
+            i64::from(self.auth.login_failure_threshold),
+        )
+        .await?
+        .ok_or_else(|| EngineError::rate_limited("too many failed logins"))
+    }
+
+    /// Maintenance: drop failure rows that have left the lockout window (the
+    /// lockout never reads them again) and sessions past their expiry.
+    /// Returns `(failures, sessions)` removed.
+    pub async fn sweep_auth_records(&self) -> EngineResult<(u64, u64)> {
+        let cutoff = (OffsetDateTime::now_utc() - self.auth.login_failure_window)
+            .format(&Rfc3339)
+            .expect("Rfc3339 formatting infallible");
+        let failures = auth_failures::prune_older_than(&self.db, &cutoff).await?;
+        let sessions = sessions::delete_expired(&self.db).await?;
+        Ok((failures, sessions))
+    }
+
+    /* ───────────────────────────── reads ───────────────────────────── */
+
+    /// The account row, or `None` if no such account.
+    pub async fn get_account(&self, account_id: &str) -> EngineResult<Option<AccountRow>> {
+        Ok(accounts::get_by_id(&self.db, account_id).await?)
+    }
+
+    /// Live sessions for the account.
+    pub async fn list_sessions(&self, account_id: &str) -> EngineResult<Vec<SessionRow>> {
+        Ok(sessions::list_for_account(&self.db, account_id).await?)
+    }
+
+    /// Resolve a bearer token to its session.
+    ///
+    /// The one read with no `account_id` parameter, deliberately: the bearer is
+    /// what *establishes* the account, so there is no scope to check against.
+    /// Callers must treat the returned `account_id` as the authenticated
+    /// identity for everything that follows.
+    pub async fn resolve_session(&self, bearer: &str) -> EngineResult<Option<SessionRow>> {
+        Ok(sessions::get_live(&self.db, &session_id_for(bearer)).await?)
+    }
+
+    /// Revoke one session. Returns `true` if a matching row was removed.
+    pub async fn delete_session(&self, account_id: &str, session_id: &str) -> EngineResult<bool> {
+        Ok(sessions::delete(&self.db, session_id, account_id).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::KdfParams;
+    use superstow_db::pool::test_pool;
+
+    async fn engine() -> Engine {
+        Engine::without_sink(test_pool().await)
+    }
+
+    fn login_input(account_id: &str, hash: &str, remember: bool) -> LoginInput {
+        LoginInput {
+            account_id: account_id.to_string(),
+            passphrase_hash: hash.to_string(),
+            remember,
+        }
+    }
+
+    fn signup_input(hash: &str) -> SignupInput {
+        SignupInput {
+            passphrase_hash: hash.to_string(),
+            kdf_params: KdfParams {
+                algorithm: "argon2id".into(),
+                v: 19,
+                t: 2,
+                m: 19_456,
+                p: 1,
+                salt: "AAAAAAAAAAAAAAAAAAAAAA==".into(),
+            },
+        }
+    }
+
+    const HASH_A: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const HASH_B: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+    /// Account-number shaped, but no such account.
+    const UNKNOWN_ID: &str = "ACRN-0000-0000-0000-0000";
+
+    #[tokio::test]
+    async fn signup_then_login_succeeds() {
+        let e = engine().await;
+        let (acct, sess, bearer) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        assert!(acct.account_id.starts_with("ACRN-"));
+        assert!(bearer.starts_with("sess_"));
+        let (refreshed, login_sess, _) = e
+            .login(login_input(&acct.account_id, HASH_A, true), None, None)
+            .await
+            .unwrap();
+        assert_eq!(refreshed.account_id, acct.account_id);
+        assert_ne!(
+            login_sess.session_id, sess.session_id,
+            "fresh session minted"
+        );
+    }
+
+    /// The session table holds the token's hash, not the token: the stored id
+    /// does not resolve, the token does, and they differ.
+    #[tokio::test]
+    async fn a_stored_session_id_is_not_a_bearer() {
+        let e = engine().await;
+        let (_, sess, bearer) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        assert_ne!(sess.session_id, bearer);
+        assert_eq!(sess.session_id, session_id_for(&bearer));
+        let resolved = e.resolve_session(&bearer).await.unwrap().unwrap();
+        assert_eq!(resolved.session_id, sess.session_id);
+        assert!(e.resolve_session(&sess.session_id).await.unwrap().is_none());
+    }
+
+    /// A copy of the database is not a login: the stored value is a hash of
+    /// what the client sends, so sending the stored value fails.
+    #[tokio::test]
+    async fn the_stored_hash_cannot_be_replayed_at_login() {
+        let e = engine().await;
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let stored = e
+            .get_account(&acct.account_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .passphrase_hash;
+        assert_ne!(stored, HASH_A, "the client hash is never stored verbatim");
+
+        let err = e
+            .login(login_input(&acct.account_id, &stored, true), None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::NotAuthenticated(_)));
+        assert!(e
+            .login(login_input(&acct.account_id, HASH_A, true), None, None)
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn signup_refuses_a_single_pass_kdf() {
+        let e = engine().await;
+        let mut input = signup_input(HASH_A);
+        input.kdf_params.t = 1;
+        assert!(matches!(
+            e.signup(input, None).await.unwrap_err(),
+            EngineError::InvalidInput(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn remember_false_yields_shorter_session() {
+        let e = engine().await;
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let (_, long, _) = e
+            .login(login_input(&acct.account_id, HASH_A, true), None, None)
+            .await
+            .unwrap();
+        let (_, short, _) = e
+            .login(login_input(&acct.account_id, HASH_A, false), None, None)
+            .await
+            .unwrap();
+        assert!(short.expires_at < long.expires_at, "short < long expiry");
+    }
+
+    /// The security-critical invariant: an unknown account and a known account
+    /// with the wrong passphrase must be indistinguishable — same error AND the
+    /// same observable DB side-effect (an auth_failures row written for the
+    /// submitted id). Asserting the side-effect is a robust proxy for "same work
+    /// done" without a flaky timing measurement.
+    #[tokio::test]
+    async fn unknown_account_and_wrong_hash_both_fail_and_count() {
+        let e = engine().await;
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+
+        // Known account, wrong hash.
+        let err = e
+            .login(login_input(&acct.account_id, HASH_B, true), None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::NotAuthenticated(_)));
+
+        // Unknown account entirely.
+        let err = e
+            .login(login_input(UNKNOWN_ID, HASH_A, true), None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::NotAuthenticated(_)));
+
+        // Both paths wrote an auth_failures row against the *submitted* id.
+        let since = "1970-01-01T00:00:00Z";
+        assert_eq!(
+            auth_failures::count_recent_for_account(&e.db, &acct.account_id, since)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            auth_failures::count_recent_for_account(&e.db, UNKNOWN_ID, since)
+                .await
+                .unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn sixth_failure_trips_rate_limit() {
+        let e = engine().await;
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        // Threshold is 5 (default policy); `recent > threshold` blocks the 6th.
+        for _ in 0..5 {
+            let err = e
+                .login(login_input(&acct.account_id, HASH_B, true), None, None)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, EngineError::NotAuthenticated(_)));
+        }
+        let err = e
+            .login(login_input(&acct.account_id, HASH_B, true), None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::RateLimited(_)));
+    }
+
+    async fn session_count(e: &Engine) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+            .fetch_one(&e.db)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn correct_hash_refused_while_over_threshold() {
+        let e = engine().await;
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        for _ in 0..6 {
+            let _ = e
+                .login(login_input(&acct.account_id, HASH_B, true), None, None)
+                .await;
+        }
+        let before = session_count(&e).await;
+        let err = e
+            .login(login_input(&acct.account_id, HASH_A, true), None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::RateLimited(_)), "got {err:?}");
+        assert_eq!(session_count(&e).await, before, "no session minted");
+    }
+
+    /// Lock the account the way an outsider can: wrong guesses with no session.
+    async fn lock_out(e: &Engine, account_id: &str) {
+        for _ in 0..6 {
+            let _ = e
+                .login(login_input(account_id, HASH_B, true), None, None)
+                .await;
+        }
+        let err = e
+            .login(login_input(account_id, HASH_A, true), None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::RateLimited(_)), "got {err:?}");
+    }
+
+    /// Unlocking a signed-in device logs in again. Someone who only knows the
+    /// account number must not be able to stop that by keeping the account
+    /// locked: the live session proves possession and has its own budget.
+    #[tokio::test]
+    async fn a_signed_in_owner_can_log_in_while_outsiders_keep_the_account_locked() {
+        let e = engine().await;
+        let (acct, _, bearer) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        lock_out(&e, &acct.account_id).await;
+        e.login(
+            login_input(&acct.account_id, HASH_A, true),
+            None,
+            Some(&bearer),
+        )
+        .await
+        .expect("the owner's signed-in device unlocks");
+    }
+
+    /// The session's own budget still limits guesses made through it, and
+    /// spending it does not lock the account for anyone else.
+    #[tokio::test]
+    async fn guesses_from_a_session_are_limited_by_that_session() {
+        let e = engine().await;
+        let (acct, _, bearer) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        lock_out(&e, &acct.account_id).await;
+        for _ in 0..5 {
+            let err = e
+                .login(
+                    login_input(&acct.account_id, HASH_B, true),
+                    None,
+                    Some(&bearer),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, EngineError::NotAuthenticated(_)),
+                "got {err:?}"
+            );
+        }
+        let err = e
+            .login(
+                login_input(&acct.account_id, HASH_A, true),
+                None,
+                Some(&bearer),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::RateLimited(_)), "got {err:?}");
+    }
+
+    /// A session for some other account (say, one the attacker signed up
+    /// for) buys no budget on the target account.
+    #[tokio::test]
+    async fn a_session_for_another_account_does_not_bypass_the_lock() {
+        let e = engine().await;
+        let (target, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let (_, _, other_bearer) = e.signup(signup_input(HASH_B), None).await.unwrap();
+        lock_out(&e, &target.account_id).await;
+        let err = e
+            .login(
+                login_input(&target.account_id, HASH_A, true),
+                None,
+                Some(&other_bearer),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::RateLimited(_)), "got {err:?}");
+        let err = e
+            .login(
+                login_input(&target.account_id, HASH_A, true),
+                None,
+                Some("sess_not_a_session"),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::RateLimited(_)), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn correct_hash_accepted_once_failures_leave_the_window() {
+        let e = engine().await;
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let old =
+            (OffsetDateTime::now_utc() - e.auth.login_failure_window - time::Duration::minutes(1))
+                .format(&Rfc3339)
+                .unwrap();
+        for _ in 0..6 {
+            auth_failures::insert(&e.db, Some(&acct.account_id), None, None, &old)
+                .await
+                .unwrap();
+        }
+        e.login(login_input(&acct.account_id, HASH_A, true), None, None)
+            .await
+            .expect("lock has expired");
+    }
+
+    #[tokio::test]
+    async fn malformed_account_id_writes_nothing() {
+        let e = engine().await;
+        for bad in ["ACRN-X", "ACRN-0000-0000-0000-000I", &"A".repeat(100_000)] {
+            let err = e
+                .login(login_input(bad, HASH_A, true), None, None)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, EngineError::NotAuthenticated(_)), "{err:?}");
+            let err = e.login_params(bad).await.unwrap_err();
+            assert!(matches!(err, EngineError::NotFound(_)), "{err:?}");
+        }
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_failures")
+            .fetch_one(&e.db)
+            .await
+            .unwrap();
+        assert_eq!(stored, 0);
+    }
+
+    #[tokio::test]
+    async fn sweep_drops_old_failures_and_expired_sessions() {
+        let e = engine().await;
+        let (acct, live, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let now = OffsetDateTime::now_utc();
+        let old = (now - e.auth.login_failure_window - time::Duration::minutes(1))
+            .format(&Rfc3339)
+            .unwrap();
+        let recent = now.format(&Rfc3339).unwrap();
+        auth_failures::insert(&e.db, Some(&acct.account_id), None, None, &old)
+            .await
+            .unwrap();
+        auth_failures::insert(&e.db, Some(&acct.account_id), None, None, &recent)
+            .await
+            .unwrap();
+        sessions::insert(
+            &e.db,
+            &SessionRow {
+                session_id: "sess_expired".into(),
+                expires_at: Some(old.clone()),
+                ..live.clone()
+            },
+        )
+        .await
+        .unwrap();
+
+        e.sweep_auth_records().await.unwrap();
+
+        let failures: Vec<String> = sqlx::query_scalar("SELECT failed_at FROM auth_failures")
+            .fetch_all(&e.db)
+            .await
+            .unwrap();
+        assert_eq!(failures, vec![recent]);
+        let ids: Vec<String> = sqlx::query_scalar("SELECT session_id FROM sessions")
+            .fetch_all(&e.db)
+            .await
+            .unwrap();
+        assert_eq!(ids, vec![live.session_id]);
+    }
+
+    #[tokio::test]
+    async fn malformed_hash_fails_before_lookup() {
+        let e = engine().await;
+        // Too short and bad-charset both take the uniform failure path.
+        for bad in [
+            "abc",
+            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        ] {
+            let err = e
+                .login(login_input("ACRN-X", bad, true), None, None)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, EngineError::NotAuthenticated(_)));
+        }
+    }
+
+    #[tokio::test]
+    async fn signup_rejects_weak_hash_and_bad_kdf() {
+        let e = engine().await;
+        let bad_hash = e.signup(signup_input("abc"), None).await.unwrap_err();
+        assert!(matches!(bad_hash, EngineError::PassphraseTooWeak(_)));
+
+        let mut weak_kdf = signup_input(HASH_A);
+        weak_kdf.kdf_params.m = 1024; // below the OWASP minimum
+        let err = e.signup(weak_kdf, None).await.unwrap_err();
+        assert!(matches!(err, EngineError::InvalidInput(_)));
+    }
+
+    #[tokio::test]
+    async fn login_params_vague_error_for_unknown_account() {
+        let e = engine().await;
+        let err = e
+            .login_params("ACRN-NONE-NONE-NONE-NONE")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::NotFound(_)));
+    }
+
+    #[tokio::test]
+    async fn kdf_params_serde_round_trips() {
+        let k = signup_input(HASH_A).kdf_params;
+        let json = serde_json::to_string(&k).unwrap();
+        let back: KdfParams = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.algorithm, "argon2id");
+        assert_eq!(back.v, 19);
+        assert_eq!(back.salt, k.salt);
+    }
+}

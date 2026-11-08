@@ -15,7 +15,7 @@ type WordmarkProps = {
    */
   size?: WordmarkSize | number;
   /**
-   * `full` (default) renders the "remstow" wordmark. `monogram` renders `rs`
+   * `full` (default) renders the "superstow" wordmark. `monogram` renders `rs`
    * for the icon rail, where the full wordmark will not fit.
    */
   variant?: "full" | "monogram";
@@ -38,7 +38,7 @@ export function Wordmark(props: WordmarkProps) {
       class={`inline-block select-none font-brand font-semibold text-fg leading-none tracking-[-0.01em] ${props.class ?? ""}`}
       style={{ "font-size": `${px()}px` }}
     >
-      {monogram() ? "rs" : "Remstow"}
+      {monogram() ? "rs" : "Superstow"}
     </span>
   );
 }

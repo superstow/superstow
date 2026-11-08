@@ -10,7 +10,7 @@
  */
 
 /** A new note id, in the one shape the bridge also mints (`note_` + 16 Crockford). */
-export { newNoteId } from "remstow-crypto-wasm";
+export { newNoteId } from "superstow-crypto-wasm";
 export {
   adForProposalMeta,
   canonicalPublicKey,

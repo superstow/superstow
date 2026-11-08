@@ -13,7 +13,7 @@ import { join, relative, sep } from "node:path";
  * a rebuild with nothing new keeps the worker it has.
  */
 
-export const BUILD_ID_PLACEHOLDER = "__REMSTOW_BUILD_ID__";
+export const BUILD_ID_PLACEHOLDER = "__SUPERSTOW_BUILD_ID__";
 const WORKER = "sw.js";
 
 /** A short id for a build's static output, given each file's path (relative,

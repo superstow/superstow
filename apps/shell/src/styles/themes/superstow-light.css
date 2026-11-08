@@ -1,0 +1,127 @@
+/**
+ * Theme: superstow-light
+ * Family: superstow (the project's native palette)
+ * Mode:   light, the paper sibling of the graphite dark theme.
+ *
+ * A warm off-white paper and a near-black ink, NOT an inversion of the dark
+ * hexes. An inversion is quick and always slightly wrong: it carries the dark
+ * ramp's contrast relationships into a medium where they do not hold. The
+ * paper is warm so the sand accent reads as part of the page rather than a
+ * stain on a cool grey.
+ *
+ * The surface ladder runs the way a light interface reads: the canvas is the
+ * tinted one, and prominence is gained by moving toward white, the reverse of
+ * dark, where prominence is gained by moving away from black. Every grey is
+ * the ink at an opacity, so the greys agree with the text rather than
+ * fighting it.
+ *
+ * The sand accent and the --warn red are the two chromatic tones; both are
+ * darkened where they carry text so they stay legible on paper. Contrast is
+ * enforced by test (tests/unit/styles/theme-contrast), not by eye.
+ */
+
+[data-theme="superstow-light"] {
+  /* ── Canonical palette: warm paper + near-black ink ──── */
+  --base: #f0eee9; /* app background, drawers: the paper under the page */
+  --skin: #f5f4f1; /* the warm paper: the app frame and filled surfaces */
+  --raised: #ffffff; /* popovers, menus, raised surfaces */
+
+  --t1: #1a1a1c; /* primary text: near-black ink */
+  --t2: rgba(26, 26, 28, 0.76); /* secondary text, active labels */
+  --t3: rgba(26, 26, 28, 0.58); /* tertiary, metadata, placeholders */
+  --t4: rgba(26, 26, 28, 0.42); /* faint labels, eyebrows, disabled */
+
+  --hair: rgba(26, 26, 28, 0.1); /* structural hairlines */
+
+  /* The accent: brain-mark sand as a fill, with a deeper sand for text,
+     edges and rings, because pale sand on a pale canvas cannot be read. */
+  --accent: #d6c6b0;
+  --accent-hi: #cbb99e;
+  --accent-ink: #7a6647;
+  --on-accent: #1a1a1c;
+  /* The slow sand glow behind the top of the page. Faint enough that every
+     text tier still clears its minimum on the glow's brightest point. */
+  --glow: rgba(214, 198, 176, 0.24);
+
+  /* Warning / over-threshold only. Darker than the dark theme's red, which
+     would wash out on a pale surface. */
+  --warn: #a4493d;
+
+  /* ── Legacy role tokens, aliased onto the palette above ──────── */
+
+  /* Surfaces */
+  --color-bg: var(--base);
+  --color-surface: var(--skin);
+  --color-surface-2: var(--skin);
+  --color-surface-raised: var(--raised);
+  --color-sidebar-bg: var(--base);
+  --color-paper: var(--raised);
+
+  /* Text */
+  --color-text: var(--t1);
+  --color-text-secondary: var(--t2);
+  --color-text-tertiary: var(--t3);
+
+  /* Hairlines — a touch stronger than dark's, because a light surface hides
+     a hairline more readily than a dark one reveals it. */
+  --hairline-1: rgba(26, 26, 28, 0.16);
+  --hairline-2: var(--hair);
+  --hairline-3: rgba(26, 26, 28, 0.06);
+
+  /* Accent */
+  --color-accent: var(--accent);
+  --color-accent-soft: rgba(176, 150, 112, 0.16);
+  --color-accent-soft-2: rgba(176, 150, 112, 0.08);
+  --color-accent-line: rgba(122, 102, 71, 0.36);
+  --color-accent-sel: rgba(176, 150, 112, 0.3);
+
+  /* Status — achromatic except warning */
+  --color-danger: var(--t1);
+  --color-danger-soft: var(--hair);
+  --color-success: var(--t2);
+  --color-success-soft: var(--hair);
+  --color-warning: var(--warn);
+  --color-warning-soft: rgba(164, 73, 61, 0.12);
+
+  /* Elevation: shadows in the ink hue rather than neutral black, so a
+     raised surface reads as lifted off THIS canvas. */
+  --shadow-popover: 0 4px 12px rgba(26, 26, 28, 0.1), 0 1px 2px rgba(26, 26, 28, 0.07);
+  --shadow-modal: 0 16px 48px rgba(26, 26, 28, 0.16), 0 2px 6px rgba(26, 26, 28, 0.09);
+  --shadow-paper: 0 1px 3px rgba(26, 26, 28, 0.07), 0 8px 24px rgba(26, 26, 28, 0.05);
+
+  /* App frame: lines and drawer shadow in the ink hue; black reads as a gap
+     on the warm paper rather than an edge. */
+  --frame: var(--skin);
+  --frame-line: rgba(26, 26, 28, 0.06);
+  --drawer-shadow: rgba(26, 26, 28, 0.14);
+  --palette-scrim: rgba(26, 26, 28, 0.14);
+
+  /*
+     Tell the platform which mode it is drawing in. A `<select>` can be styled
+     down to its last pixel and the list it opens is still painted by the OS:
+     that popup is not in the document, so no CSS reaches it. This is the one
+     lever that does, and without it the dropdowns opened as bright native
+     lists over a dark app.
+  */
+  color-scheme: light;
+
+  /* ── Ink washes ───────────────────────────────────────────────
+     The foreground colour at a given opacity, for hover fills, row
+     highlights, meter tracks and mark decorations. Components used to write
+     `rgba(255,255,255,N)` inline, which is invisible on a light canvas: a
+     white wash on a near-white surface is nothing at all. Named by opacity
+     rather than by role because the same step serves several roles. The dark
+     theme's steps are byte-identical to those old literals, so dark is
+     unchanged; these are the same ladder in ink, which is what makes the
+     washes visible here at all. */
+  --ink-04: rgba(26, 26, 28, 0.04);
+  --ink-05: rgba(26, 26, 28, 0.05);
+  --ink-06: rgba(26, 26, 28, 0.06);
+  --ink-08: rgba(26, 26, 28, 0.08);
+  --ink-10: rgba(26, 26, 28, 0.1);
+  --ink-20: rgba(26, 26, 28, 0.2);
+  --ink-32: rgba(26, 26, 28, 0.32);
+  --ink-42: rgba(26, 26, 28, 0.42);
+  --ink-45: rgba(26, 26, 28, 0.45);
+  --ink-50: rgba(26, 26, 28, 0.5);
+}

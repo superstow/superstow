@@ -9,7 +9,7 @@ import { cva } from "@/lib/variants";
  */
 
 export const toolbarButton = cva(
-  "inline-flex items-center justify-center min-w-8 h-8 px-1 rounded-sm text-fg-secondary transition-colors duration-fast ease-remstow hover-surface hover:text-fg focus-ring disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-fg-secondary",
+  "inline-flex items-center justify-center min-w-8 h-8 px-1 rounded-sm text-fg-secondary transition-colors duration-fast ease-superstow hover-surface hover:text-fg focus-ring disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-fg-secondary",
   {
     variants: {
       state: { on: "bg-accent-soft text-fg", off: "" },

@@ -270,7 +270,7 @@ export interface DeviceBackend {
 }
 
 /** Apart from the drafts' database: erasing drafts leaves this. */
-const DB_NAME = "remstow-device";
+const DB_NAME = "superstow-device";
 const STORE_NAME = "records";
 
 function openDb(): Promise<IDBDatabase> {
@@ -351,8 +351,8 @@ export function withRecordLock<T>(name: string, run: () => Promise<T>): Promise<
       RECORD_DEADLINE_MS,
     );
   });
-  return Promise.race([navigator.locks.request(`remstow-device-${name}`, run), late]).finally(() =>
-    clearTimeout(timer),
+  return Promise.race([navigator.locks.request(`superstow-device-${name}`, run), late]).finally(
+    () => clearTimeout(timer),
   );
 }
 
@@ -370,7 +370,7 @@ export async function deviceRecordName(contentKey: Uint8Array, accountId: string
   const mac = await crypto.subtle.sign(
     "HMAC",
     key,
-    textEncoder.encode(`remstow device mark${accountId}`),
+    textEncoder.encode(`superstow device mark${accountId}`),
   );
   return Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, "0")).join("");
 }

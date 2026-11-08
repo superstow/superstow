@@ -4,7 +4,7 @@
 //   node scripts/bridge-npm-pack.mjs <version> <binaries-dir> <out-dir>
 //
 // <binaries-dir> holds one binary per platform, named
-// remstow-bridge-<os>-<cpu>[.exe] (as the release workflow uploads them).
+// superstow-bridge-<os>-<cpu>[.exe] (as the release workflow uploads them).
 // Writes <out-dir>/bridge (the launcher) and <out-dir>/bridge-<os>-<cpu> for
 // each binary found, every one at <version>. Publishing is a separate step.
 
@@ -25,7 +25,7 @@ if (!version || !binDir || !outDir || !/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(version)
 }
 
 const root = resolve(import.meta.dirname, "..");
-const cargo = readFileSync(join(root, "crates/remstow-bridge/Cargo.toml"), "utf8");
+const cargo = readFileSync(join(root, "crates/superstow-bridge/Cargo.toml"), "utf8");
 const crateVersion = cargo.match(/^version = "([^"]+)"/m)?.[1];
 if (crateVersion !== version) {
   console.error(`version ${version} does not match the crate's ${crateVersion}`);
@@ -43,15 +43,15 @@ const PLATFORMS = [
 const optional = {};
 for (const { os, cpu } of PLATFORMS) {
   const exe = os === "win32" ? ".exe" : "";
-  const source = join(binDir, `remstow-bridge-${os}-${cpu}${exe}`);
+  const source = join(binDir, `superstow-bridge-${os}-${cpu}${exe}`);
   if (!existsSync(source)) {
     console.warn(`skipping ${os}-${cpu}: no binary at ${source}`);
     continue;
   }
-  const name = `@remstow/bridge-${os}-${cpu}`;
+  const name = `@superstow/bridge-${os}-${cpu}`;
   const dir = join(outDir, `bridge-${os}-${cpu}`);
   mkdirSync(dir, { recursive: true });
-  const target = join(dir, `remstow-bridge${exe}`);
+  const target = join(dir, `superstow-bridge${exe}`);
   copyFileSync(source, target);
   chmodSync(target, 0o755);
   writeFileSync(
@@ -60,12 +60,12 @@ for (const { os, cpu } of PLATFORMS) {
       {
         name,
         version,
-        description: `The remstow-bridge binary for ${os} ${cpu}.`,
+        description: `The superstow-bridge binary for ${os} ${cpu}.`,
         license: "AGPL-3.0-or-later",
-        repository: { type: "git", url: "https://github.com/dparksy/remstow" },
+        repository: { type: "git", url: "https://github.com/dparksy/superstow" },
         os: [os],
         cpu: [cpu],
-        files: [`remstow-bridge${exe}`],
+        files: [`superstow-bridge${exe}`],
       },
       null,
       2,
@@ -79,14 +79,17 @@ if (Object.keys(optional).length === 0) {
   process.exit(1);
 }
 
-const launcherSrc = join(root, "crates/remstow-bridge/npm");
+const launcherSrc = join(root, "crates/superstow-bridge/npm");
 const launcher = join(outDir, "bridge");
 mkdirSync(join(launcher, "bin"), { recursive: true });
-copyFileSync(join(launcherSrc, "bin/remstow-bridge.js"), join(launcher, "bin/remstow-bridge.js"));
-chmodSync(join(launcher, "bin/remstow-bridge.js"), 0o755);
+copyFileSync(
+  join(launcherSrc, "bin/superstow-bridge.js"),
+  join(launcher, "bin/superstow-bridge.js"),
+);
+chmodSync(join(launcher, "bin/superstow-bridge.js"), 0o755);
 copyFileSync(join(launcherSrc, "README.md"), join(launcher, "README.md"));
 const manifest = JSON.parse(readFileSync(join(launcherSrc, "package.json"), "utf8"));
 manifest.version = version;
 manifest.optionalDependencies = optional;
 writeFileSync(join(launcher, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-console.log(`packaged @remstow/bridge ${version} with ${Object.keys(optional).length} platforms`);
+console.log(`packaged @superstow/bridge ${version} with ${Object.keys(optional).length} platforms`);

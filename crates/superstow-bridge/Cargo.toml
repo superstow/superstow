@@ -1,0 +1,28 @@
+[package]
+name = "superstow-bridge"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Serves the notes you shared to your AI agents over MCP, decrypting them on your own machine."
+
+[[bin]]
+name = "superstow-bridge"
+path = "src/main.rs"
+
+[dependencies]
+superstow-crypto = { version = "0.0.0", path = "../superstow-crypto" }
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2.0"
+ureq = { version = "2", features = ["json"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1.8"
+
+[dev-dependencies]
+tempfile = "3"

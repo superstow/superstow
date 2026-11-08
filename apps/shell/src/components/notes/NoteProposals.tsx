@@ -54,7 +54,7 @@ export function NoteProposals(props: Props) {
       if (seq === loadSeq) setItems(next);
     } catch (err) {
       // The panel is a shortcut; the queue still has them.
-      console.warn("[remstow] note proposals failed to load", err);
+      console.warn("[superstow] note proposals failed to load", err);
     }
   }
 

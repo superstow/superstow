@@ -15,7 +15,7 @@ const ACKS: ReadonlyArray<{ key: AckKey; label: string }> = [
   {
     key: "ackUnderstand",
     label:
-      "I understand that if I lose either, my data is permanently inaccessible — not even Remstow can recover it.",
+      "I understand that if I lose either, my data is permanently inaccessible — not even Superstow can recover it.",
   },
 ];
 
@@ -55,7 +55,7 @@ export function StepAcknowledge(props: Props) {
               />
               <span
                 aria-hidden="true"
-                class="mt-px inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-sm border border-hairline-1 peer-checked:bg-accent peer-checked:border-accent peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-accent-ink peer-focus-visible:outline-offset-2 transition-colors duration-fast ease-remstow"
+                class="mt-px inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-sm border border-hairline-1 peer-checked:bg-accent peer-checked:border-accent peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-accent-ink peer-focus-visible:outline-offset-2 transition-colors duration-fast ease-superstow"
               >
                 <Show when={state[ack.key]}>
                   <span class="i-iconoir-check icon-xs text-on-accent" />

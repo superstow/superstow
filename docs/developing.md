@@ -1,4 +1,4 @@
-# Developing remstow
+# Developing superstow
 
 For contributors building from source. There is no packaged release to run yet.
 
@@ -15,19 +15,19 @@ For contributors building from source. There is no packaged release to run yet.
 # 1. Install shell dependencies
 cd apps/shell && bun install && cd ../..
 
-# 2. Build the browser crypto package (once, and after changing remstow-crypto)
+# 2. Build the browser crypto package (once, and after changing superstow-crypto)
 just build-crypto-wasm
 
 # 3. Run the API server and the web app together
 just dev-web
 ```
 
-Then open <http://localhost:3007>. `just dev-web` starts `remstow-server` on
-`:3011` against a throwaway database in `/tmp/remstow-web-dev`, and the shell's
+Then open <http://localhost:3007>. `just dev-web` starts `superstow-server` on
+`:3011` against a throwaway database in `/tmp/superstow-web-dev`, and the shell's
 dev server on `:3007`, which proxies `/api` to it so the browser sees one
 origin and the session cookie works. The realtime WebSocket is the exception:
 the dev server cannot proxy an upgrade, so it connects to `:3011` directly
-(`VITE_REMSTOW_WS_ORIGIN`), carrying the same cookie. Frontend edits
+(`VITE_SUPERSTOW_WS_ORIGIN`), carrying the same cookie. Frontend edits
 hot-reload; after editing Rust, stop and re-run.
 
 The web app seals every note body, path, frontmatter block and folder name in
@@ -65,15 +65,15 @@ just test    # cargo nextest + vitest
 
 | Variable | Default | Description |
 |---|---|---|
-| `DATABASE_URL` | `sqlite://./data/remstow.db` | SQLite path. File is created on first run; parent directory must exist. |
+| `DATABASE_URL` | `sqlite://./data/superstow.db` | SQLite path. File is created on first run; parent directory must exist. |
 | `BIND_ADDR` | `127.0.0.1:3000` | Host and port to listen on. |
-| `REMSTOW_ALLOW_SEED` | _(unset)_ | Set to `1` to allow the `seed` command. Guards against accidental use on real data. |
+| `SUPERSTOW_ALLOW_SEED` | _(unset)_ | Set to `1` to allow the `seed` command. Guards against accidental use on real data. |
 
 The binary loads `.env` automatically if the file exists in the working directory.
 
 ## CLI reference
 
-All commands: `cargo run -p remstow-cli -- <command>` during development, or `./remstow-cli <command>` from a release binary.
+All commands: `cargo run -p superstow-cli -- <command>` during development, or `./superstow-cli <command>` from a release binary.
 
 ### `serve`
 
@@ -97,5 +97,5 @@ migrate [--check]
 
 ### `seed`
 
-Insert the dev fixture account. Requires `REMSTOW_ALLOW_SEED=1`. Idempotent.
+Insert the dev fixture account. Requires `SUPERSTOW_ALLOW_SEED=1`. Idempotent.
 

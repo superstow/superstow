@@ -12,7 +12,7 @@ export function Privacy() {
       <Prose>
         <p>Last updated {PRIVACY_UPDATED}.</p>
         <p>
-          Remstow is built to know as little about you as it can and still work. We do not ask for
+          Superstow is built to know as little about you as it can and still work. We do not ask for
           your name or email, we run no analytics or trackers, and we cannot read your notes. This
           policy says what we do hold, why, and what you can do about it.
         </p>
@@ -52,7 +52,7 @@ export function Privacy() {
             connected. Lawful basis: the contract.
           </li>
           <li>
-            <strong>Sessions</strong>: when each device signed in, last used Remstow, and its
+            <strong>Sessions</strong>: when each device signed in, last used Superstow, and its
             browser name, so you can see and sign out devices. Lawful basis: the contract.
           </li>
           <li>

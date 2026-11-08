@@ -1,5 +1,5 @@
 /**
- * Encrypted-envelope format. Every ciphertext blob in remstow shares the
+ * Encrypted-envelope format. Every ciphertext blob in superstow shares the
  * same structure on the wire and at rest:
  *
  *   version    : 1 byte         (envelope format version; 0x01 for v1)
@@ -15,7 +15,7 @@
  * replaying an old snapshot under a different note — fails the Poly1305
  * authentication check and `decryptEnvelope` throws.
  *
- * Cipher: XChaCha20Poly1305 from `remstow-crypto` (Rust), run in the
+ * Cipher: XChaCha20Poly1305 from `superstow-crypto` (Rust), run in the
  * browser via its wasm build so the client and server share one
  * implementation and emit byte-identical envelopes. The wasm build owns the
  * nonce, serialisation, and the constant-time AD check; the helpers below
@@ -28,7 +28,7 @@ import {
   adForSnapshot as wasmAdForSnapshot,
   decryptEnvelope as wasmDecryptEnvelope,
   encryptEnvelope as wasmEncryptEnvelope,
-} from "remstow-crypto-wasm";
+} from "superstow-crypto-wasm";
 
 const NONCE_LENGTH = 24;
 const VERSION_OFFSET = 0;

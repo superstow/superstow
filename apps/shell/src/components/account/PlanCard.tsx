@@ -16,7 +16,7 @@ import { SettingMessage, SettingsCard } from "./SettingsCard";
 
 /** How many orders the account had, remembered across the trip to the
  *  payment page, so the return page can tell when the new one has arrived. */
-export const PAID_THROUGH_BEFORE_KEY = "remstow.billing.before";
+export const PAID_THROUGH_BEFORE_KEY = "superstow.billing.before";
 
 /**
  * Settings → Plan: which plan the account is on, what it uses, and adding
@@ -166,7 +166,7 @@ function AddTimeDialog(props: {
         </fieldset>
         <p class="font-sans text-caption text-fg-tertiary mt-4 mb-0">
           You pay on Polar, our merchant of record, by card or bank. They send the receipt and
-          handle tax. Remstow never keeps your email or sees your card.
+          handle tax. Superstow never keeps your email or sees your card.
         </p>
         <Show when={error()}>
           {(m) => (

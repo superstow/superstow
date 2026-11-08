@@ -1,0 +1,367 @@
+//! Bridge endpoints.
+//!
+//! Three audiences, kept apart by how each authenticates:
+//!
+//! - **A bridge asking to be approved** (no credential yet): create a request,
+//!   poll it with the secret only it holds. Rate-limited per IP.
+//! - **An approved bridge** (`Authorization: Bridge <token>`): its session and
+//!   wrapped shared key, the shared notes, a shared note's head, and the
+//!   shared rules. Nothing private is reachable here; the queries filter on
+//!   the note's level and key, not on anything the bridge sends.
+//! - **The signed-in browser** (the normal session): find a request by its
+//!   fingerprint, approve or deny it, list and revoke bridges.
+//!
+//! A bridge token is not a session: the session middleware accepts only
+//! `Bearer` and the session cookie, and this one only `Bridge`.
+
+use std::net::{IpAddr, Ipv6Addr};
+
+use axum::{
+    extract::{Path, Query, Request, State},
+    http::StatusCode,
+    middleware::Next,
+    response::Response,
+    Extension, Json,
+};
+use serde::Deserialize;
+use superstow_db::bridges::BridgeRow;
+use superstow_engine::bridges::{BridgeProposalInput, PollOutcome};
+
+use crate::auth::AuthContext;
+use crate::client_ip::ClientIp;
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+use crate::wire::{
+    Bridge, BridgeApproveRequest, BridgeCreateRequest, BridgeCreated, BridgePoll,
+    BridgePollRequest, BridgeProposalResult, BridgeRequestView, BridgeSession, SharedDoc,
+    SharedNote, SharedSnapshot,
+};
+
+/// The approved bridge making this request.
+#[derive(Debug, Clone)]
+pub struct BridgeContext {
+    pub bridge: BridgeRow,
+}
+
+/// Resolve `Authorization: Bridge <token>` to a bridge, or 401.
+pub async fn middleware(
+    State(state): State<AppState>,
+    mut req: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let token = req
+        .headers()
+        .get(http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bridge "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && t.len() <= 256)
+        .ok_or_else(|| ApiError::not_authenticated("missing bridge token"))?
+        .to_string();
+    let bridge = state.engine.authenticate_bridge(&token).await?;
+    if !state.bridge_limiter.check(bridge.pairing_id.clone()) {
+        return Err(ApiError::rate_limited("too many requests from this bridge"));
+    }
+    req.extensions_mut().insert(BridgeContext { bridge });
+    Ok(next.run(req).await)
+}
+
+fn view(bridge: BridgeRow) -> Bridge {
+    let fingerprint =
+        superstow_engine::bridges::fingerprint_of(&bridge.public_key).unwrap_or_default();
+    Bridge {
+        bridge_id: bridge.pairing_id,
+        label: bridge.label,
+        public_key: bridge.public_key,
+        fingerprint,
+        shared_key_version: bridge.shared_key_version.unwrap_or(0),
+        created_at: bridge.created_at,
+        last_used_at: bridge.last_used_at,
+        revoked_at: bridge.revoked_at,
+    }
+}
+
+/* ───────────────────────── a bridge asking to be approved ───────────────────────── */
+
+/// `POST /api/v1/bridge/requests`
+pub async fn create_request(
+    State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
+    Json(req): Json<BridgeCreateRequest>,
+) -> ApiResult<(StatusCode, Json<BridgeCreated>)> {
+    if !state.bridge_request_limiter.check(client_ip) {
+        return Err(ApiError::rate_limited("too many bridge requests"));
+    }
+    let created = state
+        .engine
+        .create_bridge_request(&req.public_key, &req.label, Some(&client_ip.to_string()))
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(BridgeCreated {
+            request_id: created.row.request_id,
+            poll_secret: created.poll_secret,
+            fingerprint: created.row.fingerprint,
+            expires_at: created.row.expires_at,
+        }),
+    ))
+}
+
+/// `POST /api/v1/bridge/requests/:id/poll`
+pub async fn poll_request(
+    State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
+    Path(request_id): Path<String>,
+    Json(req): Json<BridgePollRequest>,
+) -> ApiResult<Json<BridgePoll>> {
+    // A poll is cheap, but a wrong secret is a guess: bounded per source.
+    if !state.bridge_poll_limiter.check(client_ip) {
+        return Err(ApiError::rate_limited("too many polls"));
+    }
+    let outcome = state
+        .engine
+        .poll_bridge_request(&request_id, &req.poll_secret)
+        .await?;
+    Ok(Json(match outcome {
+        PollOutcome::Pending => BridgePoll::Pending,
+        PollOutcome::Approved { token } => BridgePoll::Approved { token },
+        PollOutcome::Denied => BridgePoll::Denied,
+        PollOutcome::Expired => BridgePoll::Expired,
+    }))
+}
+
+/* ──────────────────────────────── an approved bridge ──────────────────────────────── */
+
+/// `GET /api/v1/bridge/session`
+pub async fn session(Extension(ctx): Extension<BridgeContext>) -> ApiResult<Json<BridgeSession>> {
+    let wrapped = ctx
+        .bridge
+        .wrapped_content_key
+        .clone()
+        .ok_or_else(|| ApiError::not_authenticated("bridge revoked"))?;
+    Ok(Json(BridgeSession {
+        bridge_id: ctx.bridge.pairing_id,
+        account_id: ctx.bridge.account_id,
+        shared_key_version: ctx.bridge.shared_key_version.unwrap_or(0),
+        wrapped_shared_key: wrapped,
+    }))
+}
+
+/// `GET /api/v1/bridge/notes`: shared and trusted live notes, sealed.
+pub async fn notes(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<BridgeContext>,
+) -> ApiResult<Json<Vec<SharedNote>>> {
+    let rows = state
+        .engine
+        .bridge_shared_notes(&ctx.bridge.account_id)
+        .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| SharedNote {
+                note_id: r.note_id,
+                meta: r.meta,
+                meta_version: r.meta_version,
+                access: r.access,
+                seal_key: r.seal_key,
+                updated_at: r.updated_at,
+            })
+            .collect(),
+    ))
+}
+
+/// `GET /api/v1/bridge/notes/:id`: a shared note's head, sealed.
+pub async fn note(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<BridgeContext>,
+    Path(note_id): Path<String>,
+) -> ApiResult<Json<SharedSnapshot>> {
+    let head = state
+        .engine
+        .bridge_shared_head(&ctx.bridge.account_id, &note_id)
+        .await?;
+    Ok(Json(SharedSnapshot {
+        note_id: head.note_id,
+        snapshot_id: head.snapshot_id,
+        ciphertext: head.payload,
+        seal_key: head.seal_key,
+    }))
+}
+
+/// `GET /api/v1/bridge/rules`: the shared rules document, or null.
+pub async fn rules(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<BridgeContext>,
+) -> ApiResult<Json<Option<SharedDoc>>> {
+    let docs = state.engine.list_vault_docs(&ctx.bridge.account_id).await?;
+    Ok(Json(
+        docs.into_iter()
+            .find(|d| d.name == "shared_rules")
+            .map(|d| SharedDoc {
+                payload: d.payload,
+                version: d.version,
+            }),
+    ))
+}
+
+/// `POST /api/v1/bridge/proposals`: an agent's write. Lands at once for a
+/// trusted target the agent read the head of (or a new note the bridge places
+/// in a trusted folder), within the bridge's hourly cap and with paid time or
+/// no plans on this server; otherwise queued.
+pub async fn propose(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<BridgeContext>,
+    Json(input): Json<BridgeProposalInput>,
+) -> ApiResult<(StatusCode, Json<BridgeProposalResult>)> {
+    let outcome = state
+        .engine
+        .submit_bridge_proposal(&ctx.bridge, input)
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(BridgeProposalResult {
+            proposal_id: outcome.proposal.proposal_id,
+            status: if outcome.applied {
+                "applied"
+            } else {
+                "pending"
+            }
+            .to_string(),
+            note_id: outcome.note_id.or(outcome.proposal.target_note_id),
+        }),
+    ))
+}
+
+/* ─────────────────────────────── the signed-in browser ─────────────────────────────── */
+
+#[derive(Debug, Deserialize)]
+pub struct FingerprintQuery {
+    pub fingerprint: String,
+}
+
+/// `GET /api/v1/bridges/requests?fingerprint=XXXXX-XXXXX`
+pub async fn find_requests(
+    State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
+    Extension(ctx): Extension<AuthContext>,
+    Query(q): Query<FingerprintQuery>,
+) -> ApiResult<Json<Vec<BridgeRequestView>>> {
+    if !state.bridge_find_limiter.check(ctx.account_id.clone()) {
+        return Err(ApiError::rate_limited("too many lookups"));
+    }
+    let fingerprint = q.fingerprint.trim().to_ascii_uppercase();
+    if fingerprint.len() > 16 {
+        return Err(ApiError::invalid_input("fingerprint is too long"));
+    }
+    let rows = state.engine.find_bridge_requests(&fingerprint).await?;
+    let here = client_ip.to_string();
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| BridgeRequestView {
+                from_this_address: r.source_ip.as_deref() == Some(here.as_str()),
+                request_id: r.request_id,
+                public_key: r.public_key,
+                fingerprint: r.fingerprint,
+                label: r.label,
+                created_at: r.created_at,
+                expires_at: r.expires_at,
+                source_ip: r.source_ip.as_deref().and_then(network_of),
+            })
+            .collect(),
+    ))
+}
+
+/// The network a request came from, not its address. Anyone signed in who
+/// knows a code can look it up, so the full address would hand a bridge
+/// user's home IP to whoever saw their code; the network is still enough to
+/// see that a request is not from here. The exact comparison is
+/// `from_this_address`, made server-side.
+fn network_of(ip: &str) -> Option<String> {
+    Some(match ip.parse::<IpAddr>().ok()?.to_canonical() {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            format!("{a}.{b}.{c}.0/24")
+        }
+        IpAddr::V6(v6) => {
+            let prefix = u128::from(v6) & !((1u128 << 80) - 1);
+            format!("{}/48", Ipv6Addr::from(prefix))
+        }
+    })
+}
+
+/// `POST /api/v1/bridges/requests/:id/approve`
+pub async fn approve(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(request_id): Path<String>,
+    Json(req): Json<BridgeApproveRequest>,
+) -> ApiResult<Json<Bridge>> {
+    // Each approval hands a bridge the shared key; a run of them is a sign
+    // of someone clicking through links, not of a person at their bridge.
+    if !state.bridge_approve_limiter.check(ctx.account_id.clone()) {
+        return Err(ApiError::rate_limited("too many approvals"));
+    }
+    let bridge = state
+        .engine
+        .approve_bridge_request(
+            &ctx.account_id,
+            &request_id,
+            &req.bridge_id,
+            &req.wrapped_shared_key,
+            req.shared_key_version,
+        )
+        .await?;
+    Ok(Json(view(bridge)))
+}
+
+/// `POST /api/v1/bridges/requests/:id/deny`. Only a pending, unexpired
+/// request moves, the same ones approve accepts, and denies share find's
+/// budget: a request id is found only with its code, so a deny is a lookup.
+pub async fn deny(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(request_id): Path<String>,
+) -> ApiResult<StatusCode> {
+    if !state.bridge_find_limiter.check(ctx.account_id.clone()) {
+        return Err(ApiError::rate_limited("too many lookups"));
+    }
+    state.engine.deny_bridge_request(&request_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/bridges`
+pub async fn list(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+) -> ApiResult<Json<Vec<Bridge>>> {
+    let rows = state.engine.list_bridges(&ctx.account_id).await?;
+    Ok(Json(rows.into_iter().map(view).collect()))
+}
+
+/// `DELETE /api/v1/bridges/:id`. The browser rotates the shared key after.
+pub async fn revoke(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(bridge_id): Path<String>,
+) -> ApiResult<StatusCode> {
+    state
+        .engine
+        .revoke_bridge(&ctx.account_id, &bridge_id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::network_of;
+
+    #[test]
+    fn a_source_is_shown_only_as_its_network() {
+        assert_eq!(network_of("203.0.113.7").as_deref(), Some("203.0.113.0/24"));
+        assert_eq!(
+            network_of("2001:db8:1:2::").as_deref(),
+            Some("2001:db8:1::/48")
+        );
+        assert_eq!(network_of("not an address"), None);
+    }
+}

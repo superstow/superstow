@@ -15,7 +15,7 @@
  * - `VITE_HOSTING`: every provider that handles the service's traffic or data
  *   (servers and backups), and where, e.g. "Example Hosting GmbH (servers,
  *   Germany) and Example Storage, Inc. (backups, EU)".
- * - `VITE_MAINTAINER_NAME`: the person who builds Remstow, for the about page.
+ * - `VITE_MAINTAINER_NAME`: the person who builds Superstow, for the about page.
  * - `VITE_MAINTAINER_URL`: where to find out more about them.
  */
 
@@ -25,7 +25,7 @@ const opt = (v: string | undefined): string | null => (v?.trim() ? v.trim() : nu
 const sourceUrl = opt(env.VITE_SOURCE_URL);
 
 export const SITE = {
-  name: "Remstow",
+  name: "Superstow",
   operator: opt(env.VITE_OPERATOR_NAME) ?? "the operator of this instance",
   country: opt(env.VITE_OPERATOR_COUNTRY),
   contactUrl: opt(env.VITE_CONTACT),

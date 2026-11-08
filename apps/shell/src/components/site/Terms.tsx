@@ -10,9 +10,9 @@ export function Terms() {
       <Prose>
         <p>Last updated {TERMS_UPDATED}.</p>
         <p>
-          These terms are between you and {SITE.operator}, who runs this Remstow service. Using it
-          means you accept them. Remstow's software is open source under the AGPL; these terms cover
-          the hosted service, not your rights to the code.
+          These terms are between you and {SITE.operator}, who runs this Superstow service. Using it
+          means you accept them. Superstow's software is open source under the AGPL; these terms
+          cover the hosted service, not your rights to the code.
         </p>
 
         <h2>Your account</h2>
@@ -33,7 +33,7 @@ export function Terms() {
 
         <h2>Acceptable use</h2>
         <p>
-          Do not use Remstow to break the law, to attack or overload the service, to get into
+          Do not use Superstow to break the law, to attack or overload the service, to get into
           accounts that are not yours, or to store material that is illegal to possess. Because we
           cannot read content, we act on what we can see: abuse of the service itself.
         </p>
@@ -62,7 +62,7 @@ export function Terms() {
 
         <h2>Availability and liability</h2>
         <p>
-          We work to keep Remstow available and your data intact, and we keep backups, but we
+          We work to keep Superstow available and your data intact, and we keep backups, but we
           provide the service as it is, without guarantees beyond those the law requires. Keep your
           own export of anything you cannot afford to lose. To the extent the law allows, our
           liability is limited to what you paid us in the twelve months before the claim.

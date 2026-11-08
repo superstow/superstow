@@ -201,7 +201,7 @@ describe("the gate's mirror, taking in another tab's copy", () => {
 describe("plain IndexedDB", () => {
   beforeEach(async () => {
     await new Promise<void>((resolve) => {
-      const req = indexedDB.deleteDatabase("remstow-device");
+      const req = indexedDB.deleteDatabase("superstow-device");
       req.onsuccess = req.onerror = req.onblocked = () => resolve();
     });
   });
@@ -230,7 +230,7 @@ describe("plain IndexedDB", () => {
   it("is apart from the drafts' database, so erasing those leaves it", async () => {
     await createIdbBackend().set("x", "kept");
     await new Promise<void>((resolve) => {
-      const req = indexedDB.deleteDatabase("remstow");
+      const req = indexedDB.deleteDatabase("superstow");
       req.onsuccess = req.onerror = req.onblocked = () => resolve();
     });
     expect(await createIdbBackend().get("x")).toBe("kept");
@@ -277,7 +277,7 @@ describe("plain IndexedDB", () => {
       expect(note.note_id).toBeTruthy();
 
       const stored = await new Promise<Array<[string, string]>>((resolve, reject) => {
-        const open = indexedDB.open("remstow-device");
+        const open = indexedDB.open("superstow-device");
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
           const db = open.result;
@@ -394,7 +394,7 @@ describe("Forget this device", () => {
   /** Every record in the real IndexedDB store. */
   function records(): Promise<ReadonlyArray<unknown>> {
     return new Promise((resolve, reject) => {
-      const open = indexedDB.open("remstow-device", 1);
+      const open = indexedDB.open("superstow-device", 1);
       open.onerror = () => reject(open.error);
       open.onupgradeneeded = () => {
         open.result.createObjectStore("records");
@@ -421,7 +421,7 @@ describe("Forget this device", () => {
 
   async function clearRecords() {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const open = indexedDB.open("remstow-device", 1);
+      const open = indexedDB.open("superstow-device", 1);
       open.onerror = () => reject(open.error);
       open.onupgradeneeded = () => {
         open.result.createObjectStore("records");

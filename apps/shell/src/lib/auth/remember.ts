@@ -8,7 +8,7 @@
  * unavailable the safer short session is assumed.
  */
 
-const KEY = "remstow_remember";
+const KEY = "superstow_remember";
 
 export function saveRememberChoice(remember: boolean): void {
   try {

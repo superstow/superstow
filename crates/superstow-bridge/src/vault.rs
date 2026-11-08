@@ -1,0 +1,1093 @@
+//! The shared side of the vault, opened on this machine.
+//!
+//! The bridge holds one key: the shared key, unwrapped from the sealed copy
+//! the browser made for it. With it, it opens the shared notes' metadata and
+//! bodies, and seals what the agent proposes. Private notes never reach it,
+//! and would not open if they did.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use superstow_crypto::{
+    ad_for_note_meta, ad_for_proposal, ad_for_proposal_meta, ad_for_snapshot, ad_for_vault_doc,
+    bridge_wrap::open_shared_key, bridge_wrap::BridgeKeyPair, bridge_wrap::BridgeWrapError,
+    decrypt_envelope, encrypt_envelope, new_note_id, new_proposal_id,
+};
+use zeroize::Zeroizing;
+
+use crate::api::{ApiError, Client};
+
+/// How long a listing is trusted before it is fetched again. An agent's tool
+/// calls come in bursts; this keeps a burst to one listing without letting a
+/// change made in the browser go unseen for long.
+const LIST_TTL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, thiserror::Error)]
+pub enum VaultError {
+    #[error(transparent)]
+    Api(#[from] ApiError),
+    #[error("the shared key could not be opened; connect this bridge again")]
+    KeyUnopenable,
+    #[error(
+        "this bridge cannot tell that the shared key the server sent came from your browser, \
+         so it is not using it. Disconnect this bridge in superstow, under Settings, Agents, then \
+         try again and approve it when your browser asks."
+    )]
+    UnverifiedKey,
+    #[error(
+        "this bridge was approved for account {bound}, but the server now offers account \
+         {offered}. Not connecting. To switch accounts, run `superstow-bridge forget` and connect again."
+    )]
+    OtherAccount { bound: String, offered: String },
+    #[error(
+        "this server sent an older shared key than this bridge has used. Not sending anything: \
+         a bridge that was disconnected may still hold that key. If your server was restored \
+         from a backup, run `superstow-bridge forget` and connect again."
+    )]
+    OlderKey,
+    #[error("no shared note matches {0}")]
+    NoSuchNote(String),
+    #[error("{0}")]
+    Invalid(String),
+}
+
+/// A wrap with no tag or a bad one. The log says what happened and which version
+/// the server named; nothing of the wrap, the secret or the key goes in it.
+fn refused(version: u32) -> VaultError {
+    eprintln!(
+        "superstow-bridge: refused the shared key the server sent for key version {version}: it \
+         was not authenticated with this bridge's approval secret"
+    );
+    VaultError::UnverifiedKey
+}
+
+/// A shared note's metadata, opened.
+#[derive(Debug, Clone)]
+pub struct Note {
+    pub note_id: String,
+    pub path: Option<String>,
+    pub frontmatter: Map<String, Value>,
+    pub access: String,
+}
+
+/// As strict as the browser's `decodeMeta`: every field must be there, `null`
+/// included, so a bridge never lists a note the person cannot see.
+#[derive(Debug, Clone, Deserialize)]
+struct MetaRecord {
+    v: u32,
+    #[serde(deserialize_with = "present")]
+    path: Option<String>,
+    frontmatter: Map<String, Value>,
+    #[serde(deserialize_with = "present", rename = "structure")]
+    _structure: Option<Map<String, Value>>,
+}
+
+/// An `Option` serde does not default when the field is missing.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(deserializer)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Rule {
+    folder_path: String,
+    access: String,
+    kind: String,
+}
+
+/// What a note's body and head are, as read.
+pub struct Body {
+    pub snapshot_id: String,
+    pub text: String,
+}
+
+pub struct Vault {
+    client: Client,
+    account_id: String,
+    bridge_id: String,
+    version: u32,
+    key: Zeroizing<[u8; 32]>,
+    notes: Vec<Note>,
+    /// The highest key any listed row is sealed under, opened or not.
+    newest_listed: u32,
+    listed_at: Option<Instant>,
+    rules: Vec<Rule>,
+    rules_at: Option<Instant>,
+    /// The highest rules version opened, here or by an earlier run.
+    rules_floor: u32,
+    bodies: HashMap<String, (String, String)>,
+}
+
+impl Vault {
+    /// Fetch this bridge's session and open its wrapped shared key.
+    pub fn open(
+        client: Client,
+        pair: &BridgeKeyPair,
+        bound_account: Option<&str>,
+        highest_seen: u32,
+        approval_secret: Option<&str>,
+    ) -> Result<Self, VaultError> {
+        let session = client.session()?;
+        // The first account to approve a bridge is the one it serves. A
+        // stranger who learned the code and approved it first is shown to
+        // the user on the first tool result, and can never replace the
+        // account the bridge was bound to.
+        if let Some(bound) = bound_account {
+            if bound != session.account_id {
+                return Err(VaultError::OtherAccount {
+                    bound: account_hint(bound),
+                    offered: account_hint(&session.account_id),
+                });
+            }
+        }
+        // Shared key versions only go up. A lower one than this bridge has
+        // opened is an old wrap served again: a bridge that was disconnected
+        // since may hold that key.
+        if session.shared_key_version < highest_seen {
+            return Err(VaultError::OlderKey);
+        }
+        // The server can seal anything to this bridge's public key. Only a holder
+        // of the approval secret can make the tag, and that is the browser the
+        // person approved this bridge from.
+        let secret = approval_secret.ok_or_else(|| refused(session.shared_key_version))?;
+        let key = open_shared_key(
+            pair,
+            &session.wrapped_shared_key,
+            &session.account_id,
+            session.shared_key_version,
+            secret,
+        )
+        .map_err(|e| match e {
+            BridgeWrapError::Unauthenticated => refused(session.shared_key_version),
+            _ => VaultError::KeyUnopenable,
+        })?;
+        Ok(Self {
+            client,
+            account_id: session.account_id,
+            bridge_id: session.bridge_id,
+            version: session.shared_key_version,
+            key,
+            notes: Vec::new(),
+            newest_listed: 0,
+            listed_at: None,
+            rules: Vec::new(),
+            rules_at: None,
+            rules_floor: 0,
+            bodies: HashMap::new(),
+        })
+    }
+
+    /// Start from the highest rules version an earlier run opened.
+    pub fn with_rules_floor(mut self, floor: u32) -> Self {
+        self.rules_floor = floor;
+        self
+    }
+
+    /// The highest rules version opened, to record.
+    pub fn rules_version(&self) -> u32 {
+        self.rules_floor
+    }
+
+    /// The account's last four characters, to say which one this bridge
+    /// serves (an account number is a credential half; never print it whole).
+    pub fn account_hint(&self) -> String {
+        account_hint(&self.account_id)
+    }
+
+    /// The shared key version this vault opened, to record as the highest.
+    pub fn key_version(&self) -> u32 {
+        self.version
+    }
+
+    /// The account this vault belongs to, to bind the bridge to.
+    pub fn account_id(&self) -> &str {
+        &self.account_id
+    }
+
+    /// The shared notes, refreshed when the last listing is older than a few
+    /// seconds. A note sealed under a key this bridge does not hold (mid
+    /// rotation) is left out rather than shown half-read.
+    pub fn notes(&mut self) -> Result<&[Note], VaultError> {
+        let stale = self.listed_at.is_none_or(|t| t.elapsed() > LIST_TTL);
+        if stale {
+            let rows = self.client.notes()?;
+            self.newest_listed = rows.iter().map(|r| r.seal_key).max().unwrap_or(0);
+            let mut notes = Vec::with_capacity(rows.len());
+            for row in rows {
+                if row.seal_key != self.version {
+                    continue;
+                }
+                let Some(meta) = row.meta.as_deref() else {
+                    continue;
+                };
+                let Ok(plain) = decrypt_envelope(meta, &self.key, &ad_for_note_meta(&row.note_id))
+                else {
+                    continue;
+                };
+                let Ok(record) = serde_json::from_slice::<MetaRecord>(&plain) else {
+                    continue;
+                };
+                if record.v != 1 {
+                    continue;
+                }
+                notes.push(Note {
+                    note_id: row.note_id,
+                    path: record.path,
+                    frontmatter: record.frontmatter,
+                    access: row.access,
+                });
+            }
+            notes.sort_by(|a, b| a.path.cmp(&b.path));
+            self.notes = notes;
+            self.listed_at = Some(Instant::now());
+        }
+        Ok(&self.notes)
+    }
+
+    /// Refuse to seal anything while a listed note names a newer key than
+    /// this session's: the key moved on, and the server is still handing
+    /// this bridge the old one.
+    fn check_key_current(&mut self) -> Result<(), VaultError> {
+        self.notes()?;
+        if self.newest_listed > self.version {
+            return Err(VaultError::OlderKey);
+        }
+        Ok(())
+    }
+
+    /// Find a note by id or by exact path.
+    pub fn find(&mut self, id_or_path: &str) -> Result<Note, VaultError> {
+        let wanted = id_or_path.trim();
+        self.notes()?
+            .iter()
+            .find(|n| n.note_id == wanted || n.path.as_deref() == Some(wanted))
+            .cloned()
+            .ok_or_else(|| VaultError::NoSuchNote(wanted.to_string()))
+    }
+
+    /// A note's current body, from cache when its head has not moved.
+    pub fn body(&mut self, note_id: &str) -> Result<Body, VaultError> {
+        let snap = match self.client.snapshot(note_id) {
+            Ok(s) => s,
+            Err(ApiError::NotFound) => return Err(VaultError::NoSuchNote(note_id.to_string())),
+            Err(e) => return Err(e.into()),
+        };
+        if let Some((id, text)) = self.bodies.get(note_id) {
+            if *id == snap.snapshot_id {
+                return Ok(Body {
+                    snapshot_id: id.clone(),
+                    text: text.clone(),
+                });
+            }
+        }
+        if snap.seal_key != self.version {
+            return Err(VaultError::KeyUnopenable);
+        }
+        let plain = decrypt_envelope(
+            &snap.ciphertext,
+            &self.key,
+            &ad_for_snapshot(note_id, &snap.snapshot_id),
+        )
+        .map_err(|_| VaultError::KeyUnopenable)?;
+        let text = String::from_utf8_lossy(&plain).into_owned();
+        self.bodies.insert(
+            note_id.to_string(),
+            (snap.snapshot_id.clone(), text.clone()),
+        );
+        Ok(Body {
+            snapshot_id: snap.snapshot_id,
+            text,
+        })
+    }
+
+    /// The sealed copy of the browser's rules on shared folders, refreshed
+    /// on the same schedule as the listing.
+    fn rules(&mut self) -> Result<&[Rule], VaultError> {
+        let stale = self.rules_at.is_none_or(|t| t.elapsed() > LIST_TTL);
+        if stale {
+            self.rules = match self.client.shared_rules()? {
+                None => Vec::new(),
+                Some(doc) => {
+                    // A version that fits no document opens nothing: it is bound in.
+                    let version =
+                        u32::try_from(doc.version).map_err(|_| VaultError::KeyUnopenable)?;
+                    let plain = decrypt_envelope(
+                        &doc.payload,
+                        &self.key,
+                        &ad_for_vault_doc("shared_rules", version),
+                    )
+                    .map_err(|_| VaultError::KeyUnopenable)?;
+                    // An older copy served again: it could still trust a folder
+                    // the person has since taken off trusted. Read as no rules,
+                    // so everything waits for review.
+                    if version < self.rules_floor {
+                        eprintln!(
+                            "superstow-bridge: the server sent older sharing rules (version \
+                             {version}) than this bridge has read; sending everything for review"
+                        );
+                        Vec::new()
+                    } else {
+                        self.rules_floor = version;
+                        let parsed: Value = serde_json::from_slice(&plain).unwrap_or(Value::Null);
+                        serde_json::from_value(parsed["rules"].clone()).unwrap_or_default()
+                    }
+                }
+            };
+            self.rules_at = Some(Instant::now());
+        }
+        Ok(&self.rules)
+    }
+
+    /// The level the browser's rules give `path`, read fresh: it decides
+    /// whether a new note lands unreviewed, and a cached copy could still
+    /// trust a folder the person has just taken off trusted. With no covering
+    /// rule, private.
+    pub fn level_at(&mut self, path: &str) -> Result<String, VaultError> {
+        self.rules_at = None;
+        Ok(resolve(path, self.rules()?))
+    }
+
+    /// Propose a new note. Lands at once (as a trusted note) when the rules put
+    /// its path in a trusted folder; otherwise it waits for review.
+    pub fn propose_note(
+        &mut self,
+        path: &str,
+        body: &str,
+        frontmatter: Map<String, Value>,
+        summary: Option<&str>,
+        provenance: &Provenance,
+    ) -> Result<Value, VaultError> {
+        check_path(path)?;
+        self.check_key_current()?;
+        let proposal_id = new_proposal_id();
+        let mut request = self.proposal(
+            &proposal_id,
+            None,
+            None,
+            body,
+            path,
+            &frontmatter,
+            summary,
+            provenance,
+        )?;
+        if self.level_at(path)? == "trusted" {
+            let note_id = new_note_id();
+            let snapshot_id = uuid::Uuid::new_v4().to_string();
+            request["apply"] = json!({
+                "snapshot_id": snapshot_id,
+                "payload": self.seal(body.as_bytes(), &ad_for_snapshot(&note_id, &snapshot_id))?,
+                "note_id": note_id,
+                "note_meta": self.seal(
+                    &serde_json::to_vec(&json!({
+                        "v": 1, "path": path, "frontmatter": frontmatter, "structure": null
+                    }))
+                    .expect("serialises"),
+                    &ad_for_note_meta(&note_id),
+                )?,
+            });
+        }
+        self.listed_at = None;
+        Ok(self.client.propose(&request)?)
+    }
+
+    /// Propose a replacement body for a shared note, naming the head the agent
+    /// read. Lands at once on a trusted note if that head is still current.
+    pub fn propose_edit(
+        &mut self,
+        note: &Note,
+        base_snapshot_id: &str,
+        body: &str,
+        summary: Option<&str>,
+        provenance: &Provenance,
+    ) -> Result<Value, VaultError> {
+        self.check_key_current()?;
+        let proposal_id = new_proposal_id();
+        let path = note.path.clone().unwrap_or_default();
+        let mut request = self.proposal(
+            &proposal_id,
+            Some(&note.note_id),
+            Some(base_snapshot_id),
+            body,
+            &path,
+            &note.frontmatter,
+            summary,
+            provenance,
+        )?;
+        let rules = self.rules()?;
+        let direct = lands_directly(&note.access, note.path.as_deref(), rules);
+        let ruled = note
+            .path
+            .as_deref()
+            .map_or_else(|| "private".to_string(), |p| resolve(p, rules));
+        if (note.access == "trusted") != (ruled == "trusted") {
+            eprintln!(
+                "superstow-bridge: the server lists {} as {} but the sealed rules say {}; sending the edit for review",
+                note.note_id, note.access, ruled
+            );
+        }
+        if direct {
+            let snapshot_id = uuid::Uuid::new_v4().to_string();
+            request["apply"] = json!({
+                "snapshot_id": snapshot_id,
+                "payload": self.seal(body.as_bytes(), &ad_for_snapshot(&note.note_id, &snapshot_id))?,
+            });
+        }
+        self.bodies.remove(&note.note_id);
+        Ok(self.client.propose(&request)?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn proposal(
+        &self,
+        proposal_id: &str,
+        target: Option<&str>,
+        base: Option<&str>,
+        body: &str,
+        path: &str,
+        frontmatter: &Map<String, Value>,
+        summary: Option<&str>,
+        provenance: &Provenance,
+    ) -> Result<Value, VaultError> {
+        // The target and base travel readable for the server's checks, and
+        // sealed here too: the browser accepts only if the two agree, so the
+        // server cannot point this body at another note.
+        let meta = json!({
+            "v": 1, "path": path, "frontmatter": frontmatter, "summary": summary,
+            "target": target, "base": base,
+        });
+        Ok(json!({
+            "proposal_id": proposal_id,
+            "target_note_id": target,
+            "base_snapshot_id": base,
+            "body": self.seal(body.as_bytes(), &ad_for_proposal(proposal_id, &self.bridge_id))?,
+            "meta": self.seal(
+                &serde_json::to_vec(&meta).expect("serialises"),
+                &ad_for_proposal_meta(proposal_id),
+            )?,
+            "seal_key": self.version,
+            "model": provenance.model,
+            "session_id": provenance.session_id,
+        }))
+    }
+
+    fn seal(&self, plaintext: &[u8], ad: &[u8]) -> Result<String, VaultError> {
+        encrypt_envelope(plaintext, &self.key, ad)
+            .map_err(|e| VaultError::Invalid(format!("could not seal: {e}")))
+    }
+}
+
+/// An account's last four characters (an account number is a credential
+/// half; never print it whole).
+fn account_hint(account_id: &str) -> String {
+    let tail: String = account_id.chars().rev().take(4).collect();
+    format!("…{}", tail.chars().rev().collect::<String>())
+}
+
+/// Who is writing, as the agent reports it. Recorded with the proposal.
+#[derive(Debug, Clone, Default)]
+pub struct Provenance {
+    pub model: Option<String>,
+    pub session_id: Option<String>,
+}
+
+/// The nearest covering rule's level, as the browser resolves it: a folder
+/// rule covers its subtree, a note rule only its own path.
+fn resolve(path: &str, rules: &[Rule]) -> String {
+    rules
+        .iter()
+        .filter(|r| {
+            if r.kind == "file" {
+                r.folder_path == path
+            } else {
+                path == r.folder_path || path.starts_with(&format!("{}/", r.folder_path))
+            }
+        })
+        .max_by_key(|r| r.folder_path.len())
+        .map_or_else(|| "private".to_string(), |r| r.access.clone())
+}
+
+/// Whether an agent's edit may land without review: only when the server's
+/// listing and this bridge's own sealed rules both say trusted. The server's
+/// level is plain text it could change; the rules are sealed. An unfiled
+/// note has no path for a rule to cover, so it is never trusted.
+fn lands_directly(server_access: &str, path: Option<&str>, rules: &[Rule]) -> bool {
+    server_access == "trusted" && path.is_some_and(|p| resolve(p, rules) == "trusted")
+}
+
+/// The path rules the server used to enforce and the browser now does.
+pub fn check_path(path: &str) -> Result<(), VaultError> {
+    let bad = |why: &str| Err(VaultError::Invalid(format!("path {why}")));
+    if path.is_empty() || path.len() > 512 {
+        return bad("must be 1 to 512 characters");
+    }
+    if path.starts_with('/') || path.ends_with('/') {
+        return bad("must not start or end with /");
+    }
+    if path.trim() != path || path.chars().any(char::is_control) {
+        return bad("must not have surrounding spaces or control characters");
+    }
+    if path
+        .split('/')
+        .any(|s| s.is_empty() || s == "." || s == "..")
+    {
+        return bad("must not have empty, . or .. segments");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    fn rule(path: &str, access: &str, kind: &str) -> Rule {
+        Rule {
+            folder_path: path.into(),
+            access: access.into(),
+            kind: kind.into(),
+        }
+    }
+
+    #[test]
+    fn the_nearest_rule_decides_and_nothing_means_private() {
+        let rules = [
+            rule("capture", "trusted", "folder"),
+            rule("capture/journal", "private", "folder"),
+            rule("capture/journal/ok", "trusted", "file"),
+        ];
+        assert_eq!(resolve("capture/idea", &rules), "trusted");
+        assert_eq!(resolve("capture/journal/day", &rules), "private");
+        assert_eq!(resolve("capture/journal/ok", &rules), "trusted");
+        assert_eq!(resolve("captured/x", &rules), "private");
+        assert_eq!(resolve("elsewhere", &rules), "private");
+    }
+
+    /// The web app's resolver reads the same cases, so the two cannot drift.
+    #[test]
+    fn resolution_matches_the_shared_cases() {
+        #[derive(Deserialize)]
+        struct CaseRule {
+            key: String,
+            kind: String,
+            access: String,
+        }
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            rules: Vec<CaseRule>,
+            path: Option<String>,
+            expect: String,
+        }
+        #[derive(Deserialize)]
+        struct Cases {
+            cases: Vec<Case>,
+        }
+
+        let raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/access-resolution-cases.json"
+        ));
+        let cases: Cases = serde_json::from_str(raw).expect("fixture parses");
+        assert!(!cases.cases.is_empty());
+        for case in cases.cases {
+            let rules: Vec<Rule> = case
+                .rules
+                .into_iter()
+                .map(|r| rule(&r.key, &r.access, &r.kind))
+                .collect();
+            // An unfiled note has no path to resolve: it is private.
+            let got = case
+                .path
+                .as_deref()
+                .map_or_else(|| "private".to_string(), |p| resolve(p, &rules));
+            assert_eq!(got, case.expect, "{}", case.name);
+        }
+    }
+
+    /// The server's plain-text level is not enough on its own: the sealed
+    /// rules must agree before an edit lands without review.
+    #[test]
+    fn an_edit_lands_directly_only_when_server_and_rules_agree() {
+        let shared_work = [rule("work", "shared", "folder")];
+        let trusted_inbox = [rule("inbox", "trusted", "folder")];
+        assert!(!lands_directly("trusted", Some("work/plan"), &shared_work));
+        assert!(lands_directly("trusted", Some("inbox/x"), &trusted_inbox));
+        assert!(!lands_directly("shared", Some("inbox/x"), &trusted_inbox));
+        assert!(!lands_directly("trusted", None, &trusted_inbox));
+    }
+
+    /// A bridge bound to one account refuses a session for another, so a
+    /// stranger who approved it first cannot keep it.
+    #[test]
+    fn a_session_for_another_account_is_refused() {
+        let pair = BridgeKeyPair::generate();
+        let wrap = wrap_for(&pair, "acct_theirs", 1);
+        let server = crate::api::fake::serve(vec![(
+            "GET",
+            "/bridge/session".into(),
+            json!({ "bridge_id": "pair_1", "account_id": "acct_theirs",
+                    "shared_key_version": 1, "wrapped_shared_key": wrap })
+            .to_string(),
+        )]);
+        let open = |bound| {
+            Vault::open(
+                Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+                &pair,
+                bound,
+                0,
+                Some(APPROVED),
+            )
+        };
+        assert!(
+            open(None).is_ok(),
+            "an unbound bridge binds on its first open"
+        );
+        assert!(open(Some("acct_theirs")).is_ok());
+        assert!(matches!(
+            open(Some("acct_mine")),
+            Err(VaultError::OtherAccount { .. })
+        ));
+    }
+
+    /// Whether a new note lands without review is decided on the rules as
+    /// they are now, not as they were cached: a folder the person has just
+    /// taken off trusted must not take one more note unreviewed.
+    #[test]
+    fn a_new_note_is_judged_on_fresh_rules() {
+        let pair = BridgeKeyPair::generate();
+        let wrap = wrap_for(&pair, "acct_mine", 1);
+        let server = crate::api::fake::serve(vec![
+            (
+                "GET",
+                "/bridge/session".into(),
+                json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
+                        "shared_key_version": 1, "wrapped_shared_key": wrap })
+                .to_string(),
+            ),
+            ("GET", "/bridge/rules".into(), "null".into()),
+        ]);
+        let mut vault = Vault::open(
+            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+            &pair,
+            None,
+            0,
+            Some(APPROVED),
+        )
+        .expect("opens");
+        // Cached a moment ago, before the person took inbox off trusted.
+        vault.rules = vec![rule("inbox", "trusted", "folder")];
+        vault.rules_at = Some(Instant::now());
+        assert_eq!(vault.level_at("inbox/y").unwrap(), "private");
+    }
+
+    /// The sealed rules for bridges, trusting `inbox`, as the browser seals them
+    /// at `version`.
+    pub(crate) fn trusted_inbox_rules(version: u32) -> String {
+        let rules = json!({ "v": 1, "rules": [
+            { "folder_path": "inbox", "kind": "folder", "access": "trusted" }
+        ] })
+        .to_string();
+        // Under the key `wrap_for` hands over.
+        superstow_crypto::encrypt_envelope(
+            rules.as_bytes(),
+            &[7; 32],
+            &ad_for_vault_doc("shared_rules", version),
+        )
+        .expect("seals")
+    }
+
+    /// A vault at key 1 whose server serves `sealed` as rules version `version`.
+    fn vault_with_rules(pair: &BridgeKeyPair, sealed: &str, version: i64) -> Vault {
+        let server = serve_at(
+            pair,
+            1,
+            vec![(
+                "GET",
+                "/bridge/rules".into(),
+                json!({ "payload": sealed, "version": version }).to_string(),
+            )],
+        );
+        Vault::open(
+            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+            pair,
+            None,
+            0,
+            Some(APPROVED),
+        )
+        .expect("opens")
+    }
+
+    /// The rules for bridges open only under the version they were sealed for: an
+    /// old copy cannot be served under a newer number.
+    #[test]
+    fn shared_rules_open_only_at_the_version_they_were_sealed_for() {
+        let pair = BridgeKeyPair::generate();
+        let sealed = trusted_inbox_rules(3);
+        for (version, opens) in [(3, true), (4, false), (i64::from(u32::MAX) + 3, false)] {
+            let mut vault = vault_with_rules(&pair, &sealed, version);
+            assert_eq!(
+                vault.level_at("inbox/y").is_ok(),
+                opens,
+                "version {version}"
+            );
+        }
+    }
+
+    /// An old copy under its own number opens, so the bridge keeps the highest it
+    /// has read: below it, a folder the copy trusts is read as private.
+    #[test]
+    fn shared_rules_below_the_highest_read_trust_nothing() {
+        let pair = BridgeKeyPair::generate();
+        let sealed = trusted_inbox_rules(3);
+        let mut fresh = vault_with_rules(&pair, &sealed, 3);
+        assert_eq!(fresh.level_at("inbox/y").unwrap(), "trusted");
+        assert_eq!(fresh.rules_version(), 3, "the mark moves to what opened");
+
+        let mut same = vault_with_rules(&pair, &sealed, 3).with_rules_floor(3);
+        assert_eq!(same.level_at("inbox/y").unwrap(), "trusted");
+
+        let mut behind = vault_with_rules(&pair, &sealed, 3).with_rules_floor(4);
+        assert_eq!(behind.level_at("inbox/y").unwrap(), "private");
+        assert_eq!(behind.rules_version(), 4, "an older copy moves nothing");
+    }
+
+    /// What the test browser and the test bridge share.
+    pub(crate) const APPROVED: &str = "TESTSECRET000000";
+
+    /// A wrap as the browser makes one.
+    pub(crate) fn wrap_for(pair: &BridgeKeyPair, account: &str, version: u32) -> String {
+        superstow_crypto::bridge_wrap::seal_shared_key(
+            &pair.public,
+            &[7; 32],
+            account,
+            version,
+            APPROVED,
+        )
+        .expect("seals")
+    }
+
+    /// A session handing `pair` the wrap `wrap` at `version`.
+    fn serve_wrap(wrap: &str, version: u32) -> String {
+        crate::api::fake::serve(vec![(
+            "GET",
+            "/bridge/session".into(),
+            json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
+                    "shared_key_version": version, "wrapped_shared_key": wrap })
+            .to_string(),
+        )])
+    }
+
+    fn open_with(
+        pair: &BridgeKeyPair,
+        server: &str,
+        secret: Option<&str>,
+    ) -> Result<Vault, VaultError> {
+        Vault::open(
+            Client::new(server, Some("pair_1.secret".into())).expect("loopback"),
+            pair,
+            None,
+            0,
+            secret,
+        )
+    }
+
+    /// The server can seal anything to the bridge's public key. A bare key is
+    /// what it would send, and the refusal says what to do.
+    #[test]
+    fn a_wrap_the_server_made_is_refused() {
+        let pair = BridgeKeyPair::generate();
+        let forged = superstow_crypto::bridge_wrap::seal_to(
+            &pair.public,
+            &[7; 32],
+            &superstow_crypto::ad_for_bridge_wrap("acct_mine", 1),
+        )
+        .expect("seals");
+        let refused = open_with(&pair, &serve_wrap(&forged, 1), Some(APPROVED))
+            .err()
+            .expect("refused");
+        assert!(matches!(refused, VaultError::UnverifiedKey));
+        assert!(refused.to_string().contains("approve it"), "{refused}");
+    }
+
+    /// A key and a tag of the server's own making.
+    #[test]
+    fn a_wrap_with_a_bad_tag_is_refused() {
+        let pair = BridgeKeyPair::generate();
+        let forged = superstow_crypto::bridge_wrap::seal_to(
+            &pair.public,
+            &[7; 64],
+            &superstow_crypto::ad_for_bridge_wrap("acct_mine", 1),
+        )
+        .expect("seals");
+        assert!(matches!(
+            open_with(&pair, &serve_wrap(&forged, 1), Some(APPROVED)),
+            Err(VaultError::UnverifiedKey)
+        ));
+    }
+
+    /// A browser's wrap for this bridge, under some other approval.
+    #[test]
+    fn a_wrap_under_another_secret_is_refused() {
+        let pair = BridgeKeyPair::generate();
+        let wrap = wrap_for(&pair, "acct_mine", 1);
+        assert!(matches!(
+            open_with(&pair, &serve_wrap(&wrap, 1), Some("ZZZZZZZZZZZZZZZZ")),
+            Err(VaultError::UnverifiedKey)
+        ));
+    }
+
+    /// A bridge approved before there were secrets refuses every wrap, a real
+    /// one included.
+    #[test]
+    fn a_bridge_with_no_secret_refuses_every_wrap() {
+        let pair = BridgeKeyPair::generate();
+        let wrap = wrap_for(&pair, "acct_mine", 1);
+        assert!(matches!(
+            open_with(&pair, &serve_wrap(&wrap, 1), None),
+            Err(VaultError::UnverifiedKey)
+        ));
+    }
+
+    /// The tag is checked with the bridge's own public key and the version and
+    /// account the session names, so a real wrap cannot be replayed at another.
+    #[test]
+    fn a_real_wrap_served_as_another_version_does_not_open() {
+        let pair = BridgeKeyPair::generate();
+        let wrap = wrap_for(&pair, "acct_mine", 1);
+        assert!(matches!(
+            open_with(&pair, &serve_wrap(&wrap, 2), Some(APPROVED)),
+            Err(VaultError::KeyUnopenable)
+        ));
+    }
+
+    /// The vectors the browser's suite checks too. `ts_sealed` is a wrap the web
+    /// client's own code made, so this is the bridge accepting a browser's wrap.
+    #[test]
+    fn the_shared_vectors_open_here() {
+        let raw = include_str!("../../../fixtures/bridge-wrap-auth-vectors.json");
+        let v: Value = serde_json::from_str(raw).expect("parses");
+        let text = |k: &str| v[k].as_str().expect(k).to_string();
+        let bytes32 = |k: &str| -> [u8; 32] {
+            (0..32)
+                .map(|i| u8::from_str_radix(&text(k)[i * 2..i * 2 + 2], 16).expect("hex"))
+                .collect::<Vec<u8>>()
+                .try_into()
+                .expect("32 bytes")
+        };
+        let pair = BridgeKeyPair::from_secret(Zeroizing::new(bytes32("bridge_secret_key_hex")));
+        assert_eq!(pair.public, bytes32("bridge_public_key_hex"));
+        let (account, secret) = (text("account_id"), text("approval_secret"));
+        let version = v["key_version"].as_u64().expect("a number") as u32;
+        for sealed in [text("rust_sealed"), text("ts_sealed")] {
+            let key = open_shared_key(&pair, &sealed, &account, version, &secret).expect("opens");
+            assert_eq!(*key, bytes32("shared_key_hex"));
+            assert!(matches!(
+                open_shared_key(&pair, &sealed, &account, version, "ZZZZZZZZZZZZZZZZ"),
+                Err(BridgeWrapError::Unauthenticated)
+            ));
+        }
+    }
+
+    /// Nothing in the refusal repeats what the server sent.
+    #[test]
+    fn the_refusal_carries_nothing_of_the_wrap() {
+        let pair = BridgeKeyPair::generate();
+        let forged = superstow_crypto::bridge_wrap::seal_to(
+            &pair.public,
+            &[7; 32],
+            &superstow_crypto::ad_for_bridge_wrap("acct_mine", 1),
+        )
+        .expect("seals");
+        let text = open_with(&pair, &serve_wrap(&forged, 1), Some(APPROVED))
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(!text.contains(&forged));
+        assert!(!text.contains(APPROVED));
+    }
+
+    /// A fake server whose session hands `pair` shared key `version`, with
+    /// `routes` besides.
+    pub(crate) fn serve_at(
+        pair: &BridgeKeyPair,
+        version: u32,
+        routes: Vec<(&'static str, String, String)>,
+    ) -> String {
+        let wrap = wrap_for(pair, "acct_mine", version);
+        let mut all = vec![(
+            "GET",
+            "/bridge/session".into(),
+            json!({ "bridge_id": "pair_1", "account_id": "acct_mine",
+                    "shared_key_version": version, "wrapped_shared_key": wrap })
+            .to_string(),
+        )];
+        all.extend(routes);
+        crate::api::fake::serve(all)
+    }
+
+    /// A rotation the server hides from this bridge: it holds version 1, and the
+    /// server goes on showing it version 1 and its real wrap. The bridge cannot tell,
+    /// so it opens, and it goes on sealing where a disconnected bridge can read. The
+    /// browser refuses what it then files, which is where this is caught.
+    #[test]
+    fn a_rotation_the_bridge_was_not_told_of_goes_unnoticed_here() {
+        let pair = BridgeKeyPair::generate();
+        let server = serve_at(&pair, 1, vec![]);
+        let vault = Vault::open(
+            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+            &pair,
+            None,
+            1,
+            Some(APPROVED),
+        )
+        .expect("the same version opens");
+        assert_eq!(vault.key_version(), 1);
+    }
+
+    /// After a rotation the server can keep handing out the old wrap. A
+    /// bridge that has opened a newer key refuses it, rather than seal new
+    /// proposals where a disconnected bridge could read them.
+    #[test]
+    fn a_session_below_the_highest_key_used_is_refused() {
+        let pair = BridgeKeyPair::generate();
+        let server = serve_at(&pair, 1, vec![]);
+        let open = |highest| {
+            Vault::open(
+                Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+                &pair,
+                None,
+                highest,
+                Some(APPROVED),
+            )
+        };
+        assert!(matches!(open(2), Err(VaultError::OlderKey)));
+        assert_eq!(open(1).expect("the same key opens").key_version(), 1);
+        assert!(open(0).is_ok(), "a bridge that has opened nothing yet");
+    }
+
+    /// A listed note sealed under a newer key than this session's means the
+    /// key moved on: nothing is proposed under the old one.
+    #[test]
+    fn a_proposal_is_refused_while_a_row_names_a_newer_key() {
+        let pair = BridgeKeyPair::generate();
+        let server = serve_at(
+            &pair,
+            1,
+            vec![
+                (
+                    "GET",
+                    "/bridge/notes".into(),
+                    json!([{ "note_id": "n_1", "meta": null, "access": "shared",
+                             "seal_key": 2 }])
+                    .to_string(),
+                ),
+                ("GET", "/bridge/rules".into(), "null".into()),
+                ("POST", "/bridge/proposals".into(), "{}".into()),
+            ],
+        );
+        let mut vault = Vault::open(
+            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+            &pair,
+            None,
+            0,
+            Some(APPROVED),
+        )
+        .expect("opens");
+        let sent = vault.propose_note(
+            "inbox/x",
+            "agent text",
+            Map::new(),
+            None,
+            &Provenance::default(),
+        );
+        assert!(matches!(sent, Err(VaultError::OlderKey)), "{sent:?}");
+    }
+
+    /// The browser's `decodeMeta` reads the same records, so an agent is never
+    /// listed a note the person cannot see.
+    #[test]
+    fn a_note_the_browser_would_not_read_is_not_listed() {
+        let pair = BridgeKeyPair::generate();
+        let row = |id: &str, meta: Value| {
+            let sealed = encrypt_envelope(
+                &serde_json::to_vec(&meta).expect("serialises"),
+                &[7; 32],
+                &ad_for_note_meta(id),
+            )
+            .expect("seals");
+            json!({ "note_id": id, "meta": sealed, "access": "shared", "seal_key": 1 })
+        };
+        let rows = json!([
+            row(
+                "n_ok",
+                json!({ "v": 1, "path": "a", "frontmatter": {}, "structure": null })
+            ),
+            row(
+                "n_shape",
+                json!({ "v": 1, "path": null, "frontmatter": { "t": 1 },
+                                   "structure": { "headings": [] } })
+            ),
+            row(
+                "n_no_frontmatter",
+                json!({ "v": 1, "path": "b", "structure": null })
+            ),
+            row(
+                "n_no_structure",
+                json!({ "v": 1, "path": "c", "frontmatter": {} })
+            ),
+            row(
+                "n_no_path",
+                json!({ "v": 1, "frontmatter": {}, "structure": null })
+            ),
+            row(
+                "n_bad_frontmatter",
+                json!({ "v": 1, "path": "d", "frontmatter": [],
+                                              "structure": null })
+            ),
+            row(
+                "n_bad_structure",
+                json!({ "v": 1, "path": "e", "frontmatter": {},
+                                            "structure": "x" })
+            ),
+            row(
+                "n_old",
+                json!({ "v": 2, "path": "f", "frontmatter": {}, "structure": null })
+            ),
+        ]);
+        let server = serve_at(
+            &pair,
+            1,
+            vec![("GET", "/bridge/notes".into(), rows.to_string())],
+        );
+        let mut vault = Vault::open(
+            Client::new(&server, Some("pair_1.secret".into())).expect("loopback"),
+            &pair,
+            None,
+            0,
+            Some(APPROVED),
+        )
+        .expect("opens");
+        let mut listed: Vec<String> = vault
+            .notes()
+            .expect("lists")
+            .iter()
+            .map(|n| n.note_id.clone())
+            .collect();
+        listed.sort();
+        assert_eq!(listed, ["n_ok", "n_shape"]);
+    }
+
+    #[test]
+    fn paths_follow_the_browser_rules() {
+        for ok in ["a", "a/b c", "notes/2026-10-10"] {
+            assert!(check_path(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "/a", "a/", "a//b", "../x", "a/./b", " a", "a\u{7}"] {
+            assert!(check_path(bad).is_err(), "{bad:?}");
+        }
+    }
+}

@@ -142,7 +142,7 @@ export function UnlockForm(props: Props) {
       <button
         type="button"
         onClick={() => props.onSignOut()}
-        class="self-start font-sans text-[13px] text-fg-tertiary hover:text-fg transition-colors duration-fast ease-remstow bg-transparent border-none cursor-pointer p-0 focus-ring rounded-sm"
+        class="self-start font-sans text-[13px] text-fg-tertiary hover:text-fg transition-colors duration-fast ease-superstow bg-transparent border-none cursor-pointer p-0 focus-ring rounded-sm"
       >
         Sign out instead
       </button>

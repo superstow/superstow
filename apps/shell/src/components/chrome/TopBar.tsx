@@ -44,7 +44,11 @@ export function TopBar(props: {
   return (
     <header class="app-topbar" data-testid="topbar">
       <div class="app-topbar__brand" data-explorer={explorerOpen() ? "open" : "closed"}>
-        <A href={WORKSPACE_HOME} class="app-topbar__wordmark focus-ring" aria-label="Remstow home">
+        <A
+          href={WORKSPACE_HOME}
+          class="app-topbar__wordmark focus-ring"
+          aria-label="Superstow home"
+        >
           <BrandLockup size="sm" />
         </A>
         <button

@@ -5,7 +5,7 @@ export default function Home() {
   return (
     <>
       <PageMeta
-        title="Remstow: shared memory for your AI tools"
+        title="Superstow: shared memory for your AI tools"
         description="One memory for all your AI tools. End-to-end encrypted. Your agents read only what you share, and ask before they write."
       />
       <Landing />

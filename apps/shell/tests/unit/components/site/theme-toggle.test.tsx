@@ -16,21 +16,21 @@ afterEach(() => {
 
 describe("ThemeToggle", () => {
   it("switches dark to light and back, storing the app's own preference", async () => {
-    document.documentElement.dataset.theme = "remstow-dark";
+    document.documentElement.dataset.theme = "superstow-dark";
     render(() => <ThemeToggle />);
     fireEvent.click(screen.getByRole("button", { name: "Switch to light theme" }));
-    expect(document.documentElement.dataset.theme).toBe("remstow-light");
-    expect(getThemePreference()).toBe("remstow-light");
+    expect(document.documentElement.dataset.theme).toBe("superstow-light");
+    expect(getThemePreference()).toBe("superstow-light");
     // The label follows the page's theme, which it observes a moment later.
     fireEvent.click(await screen.findByRole("button", { name: "Switch to dark theme" }));
-    expect(document.documentElement.dataset.theme).toBe("remstow-dark");
-    expect(getThemePreference()).toBe("remstow-dark");
+    expect(document.documentElement.dataset.theme).toBe("superstow-dark");
+    expect(getThemePreference()).toBe("superstow-dark");
   });
 
   it("follows a theme change made elsewhere, such as the OS", async () => {
-    document.documentElement.dataset.theme = "remstow-dark";
+    document.documentElement.dataset.theme = "superstow-dark";
     render(() => <ThemeToggle />);
-    document.documentElement.dataset.theme = "remstow-light";
+    document.documentElement.dataset.theme = "superstow-light";
     expect(await screen.findByRole("button", { name: "Switch to dark theme" })).toBeInTheDocument();
   });
 });

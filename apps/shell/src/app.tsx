@@ -8,8 +8,8 @@ import "virtual:uno.css";
 import "./styles/reset.css";
 import "./styles/tokens-primitive.css";
 import "./styles/tokens-roles.css";
-import "./styles/themes/remstow-dark.css";
-import "./styles/themes/remstow-light.css";
+import "./styles/themes/superstow-dark.css";
+import "./styles/themes/superstow-light.css";
 import "./styles/global.css";
 import "./styles/shell.css";
 import "./styles/site.css";
@@ -22,7 +22,7 @@ export default function App() {
     registerServiceWorker((apply) =>
       notices.push({
         id: "new-version",
-        message: "A new version of Remstow is ready.",
+        message: "A new version of Superstow is ready.",
         action: { label: "Reload", onAct: apply },
         durationMs: Number.POSITIVE_INFINITY,
       }),

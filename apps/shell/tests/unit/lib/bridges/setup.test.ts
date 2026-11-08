@@ -6,12 +6,12 @@ describe("clientSetups", () => {
     const setups = clientSetups("https://notes.example/");
     const claude = setups.find((s) => s.client === "claude-code");
     expect(claude?.snippet).toBe(
-      "claude mcp add remstow -- npx -y @remstow/bridge@0.1.0 --server https://notes.example",
+      "claude mcp add superstow -- npx -y @superstow/bridge@0.1.0 --server https://notes.example",
     );
     const cursor = setups.find((s) => s.client === "cursor");
-    expect(JSON.parse(cursor?.snippet ?? "{}").mcpServers.remstow.args).toEqual([
+    expect(JSON.parse(cursor?.snippet ?? "{}").mcpServers.superstow.args).toEqual([
       "-y",
-      "@remstow/bridge@0.1.0",
+      "@superstow/bridge@0.1.0",
       "--server",
       "https://notes.example",
     ]);
@@ -21,17 +21,17 @@ describe("clientSetups", () => {
 describe("every client runs the same bridge command", () => {
   const server = "https://notes.example";
   const setups = clientSetups(server);
-  const command = ["npx", "-y", "@remstow/bridge@0.1.0", "--server", server];
+  const command = ["npx", "-y", "@superstow/bridge@0.1.0", "--server", server];
 
   it("Codex adds it from the terminal", () => {
     expect(setups.find((s) => s.client === "codex")?.snippet).toBe(
-      `codex mcp add remstow -- ${command.join(" ")}`,
+      `codex mcp add superstow -- ${command.join(" ")}`,
     );
   });
 
   it("OpenCode takes it as a local server with the command as one array", () => {
     const config = JSON.parse(setups.find((s) => s.client === "opencode")?.snippet ?? "{}");
-    expect(config.mcp.remstow).toEqual({ type: "local", command, enabled: true });
+    expect(config.mcp.superstow).toEqual({ type: "local", command, enabled: true });
   });
 
   it("an unlisted agent gets the bare command", () => {
@@ -56,7 +56,7 @@ describe("BRIDGE_VERSION", () => {
     const { resolve } = await import("node:path");
     const { BRIDGE_VERSION } = await import("@/lib/bridges/setup");
     const cargo = readFileSync(
-      resolve(process.cwd(), "../../crates/remstow-bridge/Cargo.toml"),
+      resolve(process.cwd(), "../../crates/superstow-bridge/Cargo.toml"),
       "utf8",
     );
     expect(cargo).toMatch(new RegExp(`^version = "${BRIDGE_VERSION.replace(/\./g, "\\.")}"`, "m"));

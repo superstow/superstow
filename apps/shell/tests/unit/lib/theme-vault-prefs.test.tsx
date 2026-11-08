@@ -48,7 +48,7 @@ beforeEach(async () => {
   lockForTest();
   seed();
   await unlockForTest();
-  applyTheme("remstow-light");
+  applyTheme("superstow-light");
   applyExpandedFolders(new Set(OPEN));
   applyBookmarks(BOOKMARKS);
   applyOpenTabs(["n_abc"]);
@@ -68,13 +68,13 @@ describe("vault-derived prefs in local storage", () => {
   it("holds no folder name after a lock, and keeps the theme", () => {
     endSession();
     expectNoFolderNames();
-    expect(getThemePreference()).toBe("remstow-light");
+    expect(getThemePreference()).toBe("superstow-light");
   });
 
   it("holds no folder name after a sign-out, and keeps the theme", async () => {
     await signOutOfServer();
     expectNoFolderNames();
-    expect(getThemePreference()).toBe("remstow-light");
+    expect(getThemePreference()).toBe("superstow-light");
   });
 
   it("gives them back after a lock and unlock, and not while locked", async () => {
@@ -111,16 +111,16 @@ describe("vault-derived prefs in local storage", () => {
     localStorage.setItem(
       "mv-ui",
       JSON.stringify({
-        theme: "remstow-dark",
+        theme: "superstow-dark",
         expandedFolders: OPEN,
         bookmarks: BOOKMARKS,
       }),
     );
 
-    expect(getThemePreference()).toBe("remstow-dark");
+    expect(getThemePreference()).toBe("superstow-dark");
 
     expectNoFolderNames();
-    expect(JSON.parse(stored())).toEqual({ theme: "remstow-dark" });
+    expect(JSON.parse(stored())).toEqual({ theme: "superstow-dark" });
   });
 
   it("treats a sealed blob this key cannot open as empty, without throwing", async () => {
@@ -148,7 +148,7 @@ describe("sign-out", () => {
       "idleLockMinutes",
       "theme",
     ]);
-    expect(getThemePreference()).toBe("remstow-light");
+    expect(getThemePreference()).toBe("superstow-light");
     expect(getIdleLockMinutes()).toBe(5);
 
     await unlockForTest();
@@ -177,7 +177,7 @@ describe("deleting the account", () => {
     await waitFor(() => expect(erase).toHaveBeenCalled());
     await waitFor(() => expect(stored()).not.toContain("sealedVaultPrefs"));
     expect(getOpenTabs()).toEqual([]);
-    expect(getThemePreference()).toBe("remstow-light");
+    expect(getThemePreference()).toBe("superstow-light");
   });
 });
 
@@ -190,7 +190,7 @@ describe("writing prefs", () => {
     const setItem = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
       throw new DOMException("full", "QuotaExceededError");
     });
-    expect(() => applyTheme("remstow-dark")).not.toThrow();
+    expect(() => applyTheme("superstow-dark")).not.toThrow();
     expect(() => applyOpenTabs(["n_abc"])).not.toThrow();
     expect(() => applyExpandedFolders(new Set(["Fresh"]))).not.toThrow();
     expect(setItem).toHaveBeenCalled();
@@ -205,7 +205,7 @@ describe("writing prefs", () => {
       },
     });
     try {
-      expect(() => applyTheme("remstow-dark")).not.toThrow();
+      expect(() => applyTheme("superstow-dark")).not.toThrow();
       expect(() => applyOpenTabs(["n_abc"])).not.toThrow();
       expect(getThemePreference()).toBe("system");
       // It runs in a `finally` on the way out of the vault, ahead of the redirect.

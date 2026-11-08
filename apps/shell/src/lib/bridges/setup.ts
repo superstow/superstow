@@ -7,7 +7,7 @@
  */
 
 /** The npm package that ships the bridge's prebuilt binaries. */
-export const BRIDGE_PACKAGE = "@remstow/bridge";
+export const BRIDGE_PACKAGE = "@superstow/bridge";
 /**
  * The bridge version this app was built with. Pinned, so an agent's client
  * never quietly runs whatever was published last: that process holds the
@@ -21,7 +21,7 @@ export const BRIDGE_VERSION = "0.1.0";
  */
 export const BRIDGE_PUBLISHED = false;
 /** The bridge binary a source build leaves, relative to the checkout. */
-export const BRIDGE_SOURCE_BINARY = "target/release/remstow-bridge";
+export const BRIDGE_SOURCE_BINARY = "target/release/superstow-bridge";
 
 export type AgentClient =
   | "claude-code"
@@ -53,7 +53,7 @@ const json = (value: unknown): string => JSON.stringify(value, null, 2);
 
 /** The `mcpServers` shape Cursor and Claude Desktop share. */
 function mcpServersJson(server: string): string {
-  return json({ mcpServers: { remstow: { command: "npx", args: args(server) } } });
+  return json({ mcpServers: { superstow: { command: "npx", args: args(server) } } });
 }
 
 /** Every client's setup for the server at `origin` (scheme and host). */
@@ -74,14 +74,14 @@ export function clientSetups(origin: string): ReadonlyArray<ClientSetup> {
       label: "Claude Code",
       group: "coding",
       where: "Run in a terminal",
-      snippet: `claude mcp add remstow -- ${command}`,
+      snippet: `claude mcp add superstow -- ${command}`,
     },
     {
       client: "codex",
       label: "Codex",
       group: "coding",
       where: "Run in a terminal",
-      snippet: `codex mcp add remstow -- ${command}`,
+      snippet: `codex mcp add superstow -- ${command}`,
     },
     {
       client: "opencode",
@@ -90,7 +90,7 @@ export function clientSetups(origin: string): ReadonlyArray<ClientSetup> {
       where: "Add to ~/.config/opencode/opencode.json",
       snippet: json({
         $schema: "https://opencode.ai/config.json",
-        mcp: { remstow: { type: "local", command: ["npx", ...args(server)], enabled: true } },
+        mcp: { superstow: { type: "local", command: ["npx", ...args(server)], enabled: true } },
       }),
     },
     {

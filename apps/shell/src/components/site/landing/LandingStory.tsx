@@ -269,7 +269,7 @@ function StepButtons(props: {
             <button
               type="button"
               aria-pressed={on()}
-              class="inline-flex items-center gap-2 h-9 px-3 rounded-md border-none bg-transparent font-mono text-[11px] uppercase tracking-[0.08em] cursor-pointer transition-colors duration-fast ease-remstow hover:text-fg focus-ring"
+              class="inline-flex items-center gap-2 h-9 px-3 rounded-md border-none bg-transparent font-mono text-[11px] uppercase tracking-[0.08em] cursor-pointer transition-colors duration-fast ease-superstow hover:text-fg focus-ring"
               classList={{
                 "text-fg shadow-[inset_0_-1px_0_var(--accent-ink)]": on(),
                 "text-fg-tertiary": !on(),

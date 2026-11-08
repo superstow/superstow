@@ -12,8 +12,8 @@ const includeDesignRoute = process.env.VITE_INCLUDE_DESIGN_ROUTE !== "false";
 // (`just dev-web`). The dev server proxies /api to it, so the browser sees one
 // origin and the session cookie just works. The WebSocket upgrade is NOT
 // proxied (vinxi runs Vite in middleware mode, where the proxy cannot hook an
-// upgrade), so `VITE_REMSTOW_WS_ORIGIN` points realtime at the API port.
-const API_ORIGIN = process.env.REMSTOW_API_ORIGIN ?? "http://127.0.0.1:3011";
+// upgrade), so `VITE_SUPERSTOW_WS_ORIGIN` points realtime at the API port.
+const API_ORIGIN = process.env.SUPERSTOW_API_ORIGIN ?? "http://127.0.0.1:3011";
 
 const app = defineConfig({
   ssr: false,
@@ -40,7 +40,7 @@ const app = defineConfig({
 app.hooks.hook("app:build:start", () => {
   const missing = missingSiteSettings(productionEnv(process.cwd(), process.env));
   if (missing.length > 0) {
-    throw new Error(`REMSTOW_PUBLIC_SITE build is missing: ${missing.join(", ")}`);
+    throw new Error(`SUPERSTOW_PUBLIC_SITE build is missing: ${missing.join(", ")}`);
   }
 });
 
@@ -53,7 +53,7 @@ app.hooks.hook(
   async ({ nitro }: { nitro: { options: { output: { publicDir: string } } } }) => {
     const publicDir = nitro.options.output.publicDir;
     const env = productionEnv(process.cwd(), process.env);
-    await writePagePolicy(publicDir, env.VITE_REMSTOW_WS_ORIGIN);
+    await writePagePolicy(publicDir, env.VITE_SUPERSTOW_WS_ORIGIN);
     await stampServiceWorker(publicDir);
   },
 );

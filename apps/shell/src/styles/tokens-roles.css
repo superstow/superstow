@@ -5,7 +5,7 @@
  * styles/themes/ supply the values via `[data-theme="<id>"] { ... }` blocks.
  *
  * This file declares the names so the contract is grep-able in one place.
- * The actual default values are inherited from themes/remstow-dark.css
+ * The actual default values are inherited from themes/superstow-dark.css
  * (which also writes into `:root` as the no-data-theme fallback).
  */
 

@@ -24,7 +24,7 @@ describe("missingSiteSettings", () => {
   it("names every missing or blank setting for the public site", () => {
     expect(
       missingSiteSettings({
-        REMSTOW_PUBLIC_SITE: "1",
+        SUPERSTOW_PUBLIC_SITE: "1",
         ...complete,
         VITE_HOSTING: " ",
         VITE_CONTACT: undefined,
@@ -33,7 +33,7 @@ describe("missingSiteSettings", () => {
   });
 
   it("passes a public build with everything set", () => {
-    expect(missingSiteSettings({ REMSTOW_PUBLIC_SITE: "1", ...complete })).toEqual([]);
+    expect(missingSiteSettings({ SUPERSTOW_PUBLIC_SITE: "1", ...complete })).toEqual([]);
   });
 });
 

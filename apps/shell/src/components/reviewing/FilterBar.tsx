@@ -150,7 +150,7 @@ function FilterChip(props: { label: string; pressed: boolean; onPress: () => voi
   return (
     <button
       type="button"
-      class="font-sans text-caption px-2 py-1 rounded-sm border cursor-pointer focus-ring transition-colors duration-fast ease-remstow"
+      class="font-sans text-caption px-2 py-1 rounded-sm border cursor-pointer focus-ring transition-colors duration-fast ease-superstow"
       classList={{
         "border-accent-ink text-accent-ink bg-accent-soft": props.pressed,
         "border-hairline-2 text-fg-secondary hover:text-fg hover:border-hairline-1": !props.pressed,
@@ -177,7 +177,7 @@ function FilterChip(props: { label: string; pressed: boolean; onPress: () => voi
 function SortChip(props: { label: string; checked: boolean; name: string; onPress: () => void }) {
   return (
     <label
-      class="font-sans text-caption px-2 py-1 rounded-sm border cursor-pointer focus-within:focus-ring transition-colors duration-fast ease-remstow select-none"
+      class="font-sans text-caption px-2 py-1 rounded-sm border cursor-pointer focus-within:focus-ring transition-colors duration-fast ease-superstow select-none"
       classList={{
         "border-accent-ink text-accent-ink bg-accent-soft": props.checked,
         "border-hairline-2 text-fg-secondary hover:text-fg hover:border-hairline-1": !props.checked,

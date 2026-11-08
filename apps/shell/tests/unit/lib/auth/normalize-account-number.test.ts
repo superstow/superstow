@@ -25,7 +25,7 @@ describe("normalizeAccountNumber", () => {
   });
 
   it("extracts the number from arbitrary surrounding text", () => {
-    const card = `remstow account recovery card\nAccount number: ${CANONICAL}\nblah blah`;
+    const card = `superstow account recovery card\nAccount number: ${CANONICAL}\nblah blah`;
     expect(normalizeAccountNumber(card)).toBe(CANONICAL);
   });
 

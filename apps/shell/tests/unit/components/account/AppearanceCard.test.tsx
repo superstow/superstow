@@ -36,19 +36,19 @@ describe("AppearanceCard — theme", () => {
     const group = screen.getByRole("radiogroup", { name: "Theme" });
 
     fireEvent.click(within(group).getByText("Light"));
-    await waitFor(() => expect(document.documentElement.dataset.theme).toBe("remstow-light"));
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe("superstow-light"));
     // Persisted, so the next launch opens in the theme you chose rather than
     // flashing the default and correcting itself.
-    expect(getThemePreference()).toBe("remstow-light");
+    expect(getThemePreference()).toBe("superstow-light");
 
     fireEvent.click(within(group).getByText("Dark"));
-    await waitFor(() => expect(document.documentElement.dataset.theme).toBe("remstow-dark"));
-    expect(getThemePreference()).toBe("remstow-dark");
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe("superstow-dark"));
+    expect(getThemePreference()).toBe("superstow-dark");
   });
 
   it("system resolves to one of the shipped themes, never a third thing", () => {
     applyTheme("system");
     expect(getThemePreference()).toBe("system");
-    expect(["remstow-light", "remstow-dark"]).toContain(resolveTheme("system"));
+    expect(["superstow-light", "superstow-dark"]).toContain(resolveTheme("system"));
   });
 });

@@ -10,7 +10,7 @@ type InputProps = {
 } & JSX.InputHTMLAttributes<HTMLInputElement>;
 
 const inputClass = cva(
-  "bg-transparent text-fg w-full transition-colors duration-fast ease-remstow placeholder:text-fg-tertiary focus:outline-none disabled:opacity-40 disabled:cursor-not-allowed",
+  "bg-transparent text-fg w-full transition-colors duration-fast ease-superstow placeholder:text-fg-tertiary focus:outline-none disabled:opacity-40 disabled:cursor-not-allowed",
   {
     variants: {
       shape: {

@@ -4,7 +4,7 @@
  * The server cannot read paths or rules, so this is where a note's effective
  * level is decided: the browser computes it and sends it with the note's
  * sealed metadata. The bridge carries a Rust copy (`resolve` in
- * `crates/remstow-bridge/src/vault.rs`). Both are tested against one shared
+ * `crates/superstow-bridge/src/vault.rs`). Both are tested against one shared
  * case file (`fixtures/access-resolution-cases.json`) so they cannot drift.
  */
 

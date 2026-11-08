@@ -135,7 +135,7 @@ export function ContextMenu(props: Props) {
               aria-describedby={item.description ? `${menuId}-desc-${index()}` : undefined}
               disabled={item.disabled}
               onClick={() => activate(item)}
-              class="flex items-center gap-2 w-full px-3 py-1.5 font-sans text-caption text-left rounded-sm transition-colors duration-fast ease-remstow disabled:opacity-50 disabled:cursor-not-allowed enabled:hover:bg-accent-soft focus:outline-none focus:bg-accent-soft focus-ring"
+              class="flex items-center gap-2 w-full px-3 py-1.5 font-sans text-caption text-left rounded-sm transition-colors duration-fast ease-superstow disabled:opacity-50 disabled:cursor-not-allowed enabled:hover:bg-accent-soft focus:outline-none focus:bg-accent-soft focus-ring"
               classList={{
                 "text-danger": !!item.danger,
                 "text-fg": !item.danger,

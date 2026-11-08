@@ -1,5 +1,5 @@
 /**
- * Parity guard for the wasm crypto (remstow-crypto-wasm). Pins the exact
+ * Parity guard for the wasm crypto (superstow-crypto-wasm). Pins the exact
  * outputs the web app used to get from hash-wasm + @noble/ciphers, so a future
  * change to the Rust crate or the wasm build that would silently alter the
  * ciphertext/KDF format fails here instead of in production.
@@ -14,7 +14,7 @@ import {
   decryptEnvelope,
   deriveKek,
   encryptEnvelope,
-} from "remstow-crypto-wasm";
+} from "superstow-crypto-wasm";
 import { describe, expect, it } from "vitest";
 
 function toHex(b: Uint8Array): string {
@@ -30,12 +30,12 @@ const SNAPSHOT_AD = new TextEncoder().encode("note-001snap-001\x01");
 describe("crypto wasm parity", () => {
   it("deriveKek matches the pinned hash-wasm vector", () => {
     const key = deriveKek("correcthorsebatterystaple", SALT_B64, 2, 19456, 1);
-    expect(toHex(key)).toBe("d5242142629798ec1db8b3e52fe0c2c527b5710413d5f52dc21991df1bb9411c");
+    expect(toHex(key)).toBe("1ddffa0341a5e5fd7b42197fcbb23772191e7ec32820af06ddba6d78871f3064");
   });
 
   it("computePassphraseHash matches the pinned vector and differs from the content key", () => {
     const hash = computePassphraseHash("correcthorsebatterystaple", SALT_B64, 2, 19456, 1);
-    expect(hash).toBe("26561552d7386c44b03f41d98c1dd58586e5d9e5f7fcd1ca2e662205d46a8e15");
+    expect(hash).toBe("33739d2a5a9c025a3ef93b7d35a998d6620f223a08fd962a525c3be85e3587d9");
   });
 
   it("decrypts a pinned cross-language envelope (fixed nonce, produced by the reference impls)", () => {

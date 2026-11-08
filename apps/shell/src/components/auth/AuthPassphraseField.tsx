@@ -52,7 +52,7 @@ export function AuthPassphraseField(props: Props) {
             onClick={() => toggle()()}
             aria-label={props.visible ? "Hide passphrase" : "Show passphrase"}
             aria-pressed={props.visible}
-            class="shrink-0 inline-flex items-center justify-center w-8 h-8 bg-transparent border-none text-fg-tertiary hover:text-fg transition-colors duration-fast ease-remstow cursor-pointer focus-ring rounded-sm"
+            class="shrink-0 inline-flex items-center justify-center w-8 h-8 bg-transparent border-none text-fg-tertiary hover:text-fg transition-colors duration-fast ease-superstow cursor-pointer focus-ring rounded-sm"
           >
             <span
               aria-hidden="true"

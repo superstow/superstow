@@ -224,7 +224,7 @@ describe("AppDemo", () => {
 
   it("is one labelled region, with no banner or complementary landmark of its own", () => {
     render(() => <AppDemo />);
-    expect(screen.getByRole("region", { name: /Remstow demo/ })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: /Superstow demo/ })).toBeInTheDocument();
     expect(screen.queryByRole("banner")).toBeNull();
     expect(screen.queryByRole("complementary")).toBeNull();
   });

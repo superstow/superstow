@@ -66,7 +66,7 @@ export function FrontmatterYamlField(props: {
       </label>
       <textarea
         id={id}
-        class="w-full min-h-[160px] resize-y bg-transparent text-fg font-mono text-[12px] leading-[1.6] border border-hairline-2 rounded-sm px-[9px] py-[7px] transition-colors duration-fast ease-remstow focus:outline-none focus:border-hairline-1"
+        class="w-full min-h-[160px] resize-y bg-transparent text-fg font-mono text-[12px] leading-[1.6] border border-hairline-2 rounded-sm px-[9px] py-[7px] transition-colors duration-fast ease-superstow focus:outline-none focus:border-hairline-1"
         classList={{ "border-warning": error() !== null }}
         spellcheck={false}
         placeholder="status: draft"

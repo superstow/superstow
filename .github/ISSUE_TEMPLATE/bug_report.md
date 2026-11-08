@@ -24,5 +24,5 @@ What went wrong, from your perspective.
 
 - OS:
 - stow:
-- remstow version/commit:
+- superstow version/commit:
 - Command run:

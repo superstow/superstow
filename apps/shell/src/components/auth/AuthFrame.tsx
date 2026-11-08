@@ -20,7 +20,7 @@ export function AuthFrame(props: { children: JSX.Element }) {
           <A
             href="/"
             class="inline-block no-underline focus-ring rounded-sm mb-9"
-            aria-label="Remstow home"
+            aria-label="Superstow home"
           >
             <BrandLockup size="lg" />
           </A>

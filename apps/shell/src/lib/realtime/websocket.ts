@@ -44,7 +44,7 @@ const MAX_DELAY = 30_000;
  * host, not the port, and two ports on one host are the same site.
  */
 function wsUrl(): string {
-  const origin = import.meta.env.VITE_REMSTOW_WS_ORIGIN || location.origin.replace(/^http/, "ws");
+  const origin = import.meta.env.VITE_SUPERSTOW_WS_ORIGIN || location.origin.replace(/^http/, "ws");
   return `${origin}/api/v1/ws`;
 }
 

@@ -4,7 +4,7 @@ import { SITE } from "@/lib/site/config";
 import { Prose, Section } from "./Section";
 
 /**
- * What Remstow protects, how, and what it does not. Every sentence here must
+ * What Superstow protects, how, and what it does not. Every sentence here must
  * stay true of the code: when the architecture changes, this page changes
  * first. No "military-grade", no certifications standing in for facts, and
  * every limit named in the same breath as the guarantee.
@@ -13,7 +13,7 @@ export function Security() {
   return (
     <Section
       eyebrow="Security"
-      title="What Remstow protects, and what the server can still see."
+      title="What Superstow protects, and what the server can still see."
       width="prose"
     >
       <Prose>
@@ -75,7 +75,7 @@ export function Security() {
 
         <h2>Sharing with agents</h2>
         <p>
-          Agents reach your notes through <strong>remstow-bridge</strong>, a small program on your
+          Agents reach your notes through <strong>superstow-bridge</strong>, a small program on your
           own computer. Notes you mark Shared or Trusted are sealed under a second,{" "}
           <strong>shared key</strong>, derived from your content key. Only the bridge gets it, and
           only after you approve it:
@@ -126,15 +126,15 @@ export function Security() {
         <h2>What encryption does not protect</h2>
         <ul>
           <li>
-            <strong>The code you run.</strong> Remstow is a web app, so your browser runs the code
+            <strong>The code you run.</strong> Superstow is a web app, so your browser runs the code
             the server sends. A compromised or compelled server could send code that leaks your key.
             Every end-to-end encrypted web app shares this limit. The code is open source; if it is
             outside what you can accept, run your own server.
           </li>
           <li>
             <strong>Your device.</strong> Malware on your computer, or someone at your unlocked
-            browser, can read what you can. Keep your system updated and lock Remstow when you step
-            away.
+            browser, can read what you can. Keep your system updated and lock Superstow when you
+            step away.
           </li>
           <li>
             <strong>What an agent already read.</strong> Making a note private again stops future
@@ -157,7 +157,7 @@ export function Security() {
         <p>
           This service is run by {SITE.operator}
           <Show when={SITE.hosting}>{(h) => <>, with servers and backups hosted by {h()}</>}</Show>.
-          Remstow is open source under the AGPL
+          Superstow is open source under the AGPL
           <Show when={SITE.sourceUrl}>
             {(url) => (
               <>

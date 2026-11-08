@@ -53,7 +53,7 @@ function renderBar(path = "/welcome") {
 describe("TopBar", () => {
   it("links the wordmark to the workspace home, not the public site", () => {
     renderBar();
-    expect(screen.getByRole("link", { name: "Remstow home" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Superstow home" })).toHaveAttribute(
       "href",
       WORKSPACE_HOME,
     );

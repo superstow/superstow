@@ -92,10 +92,10 @@ jobs:
       # produces). Pinned wasm-bindgen via wasm-pack keeps the output stable.
       - name: build crypto wasm
         run: |
-          wasm-pack build crates/remstow-crypto-wasm \
+          wasm-pack build crates/superstow-crypto-wasm \
             --target bundler \
             --out-dir "$(pwd)/packages/crypto-wasm/pkg" \
-            --out-name remstow_crypto \
+            --out-name superstow_crypto \
             --no-pack
 
       - name: bun install

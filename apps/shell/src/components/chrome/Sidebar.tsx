@@ -1302,7 +1302,7 @@ export function Sidebar(props: Props) {
         <span class="eyebrow-label">Vault</span>
         <button
           type="button"
-          class="inline-flex p-[5px] rounded-md text-fg-tertiary hover:text-fg hover:bg-ink-06 transition-colors duration-fast ease-remstow focus-ring border-none bg-transparent"
+          class="inline-flex p-[5px] rounded-md text-fg-tertiary hover:text-fg hover:bg-ink-06 transition-colors duration-fast ease-superstow focus-ring border-none bg-transparent"
           title="Create"
           aria-label="Create"
           aria-haspopup="menu"

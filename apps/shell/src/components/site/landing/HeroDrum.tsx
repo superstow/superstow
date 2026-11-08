@@ -12,7 +12,7 @@ const STEP_MS = 2200;
 const ROLL_MS = 700;
 
 /**
- * The headline's last words, rolling through the agents Remstow works with.
+ * The headline's last words, rolling through the agents Superstow works with.
  * The first word is repeated at the end of the track, so the loop always
  * rolls forward and then snaps back unseen. Screen readers get the plain
  * "your agents."; with reduced motion it simply says that and holds still.

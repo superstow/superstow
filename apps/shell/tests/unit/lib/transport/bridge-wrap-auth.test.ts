@@ -88,7 +88,7 @@ function bridgeOpens(
       "sha256",
       shared,
       Buffer.concat([eph, PUBLIC_KEY]),
-      Buffer.from("remstow:bridge-wrap:v1"),
+      Buffer.from("superstow:bridge-wrap:v1"),
       32,
     ),
   );
@@ -107,7 +107,7 @@ function bridgeOpens(
       "sha256",
       Buffer.from(approval),
       Buffer.alloc(0),
-      Buffer.from("remstow:bridge-wrap-auth:v1"),
+      Buffer.from("superstow:bridge-wrap-auth:v1"),
       32,
     ),
   );
@@ -124,7 +124,7 @@ describe("the shared vectors", () => {
         "sha256",
         Buffer.from(APPROVAL),
         Buffer.alloc(0),
-        Buffer.from("remstow:bridge-wrap-auth:v1"),
+        Buffer.from("superstow:bridge-wrap-auth:v1"),
         32,
       ),
     );

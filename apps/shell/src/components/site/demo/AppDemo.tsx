@@ -78,7 +78,7 @@ type AccessMenu = {
 };
 
 /**
- * A working copy of the Remstow workspace, with sample notes, for the
+ * A working copy of the Superstow workspace, with sample notes, for the
  * landing page. Built from the app's own pieces (the frame and its CSS, the
  * explorer rows and access icons, the tab strip, the note page and the
  * proposal panel), so it looks as the app does and follows the same theme.
@@ -173,7 +173,7 @@ export function AppDemo(props: { readonly vault?: DemoVault; readonly class?: st
       data-frontmatter={frontmatterOpen() ? "open" : "closed"}
       data-motion="on"
       data-testid="app-demo"
-      aria-label={`Remstow demo: ${vault.owner()}, with sample notes. Nothing you do here is saved.`}
+      aria-label={`Superstow demo: ${vault.owner()}, with sample notes. Nothing you do here is saved.`}
     >
       <DemoTopBar vault={vault} frontmatterOpen={frontmatterOpen()} explorerId={explorerId} />
 
@@ -483,7 +483,7 @@ function DemoNotePage(props: { readonly note: DemoNote; readonly vault: DemoVaul
             )}
           </Show>
           <DocumentSurface>
-            <div class="remstow-editor">
+            <div class="superstow-editor">
               <div class="ProseMirror">
                 <For each={props.note.body}>{(block) => <DemoBlockView block={block} />}</For>
               </div>

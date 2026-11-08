@@ -31,7 +31,7 @@ describe("buildNoteTree", () => {
     const { live } = buildNoteTree([
       note({ note_id: "n-a", path: "captures/2026-05-16" }),
       note({ note_id: "n-b", path: "decisions/mock-layer" }),
-      note({ note_id: "n-c", path: "projects/remstow-mvp" }),
+      note({ note_id: "n-c", path: "projects/superstow-mvp" }),
     ]);
 
     expect(live).toHaveLength(3);

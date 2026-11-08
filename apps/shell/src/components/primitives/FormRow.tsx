@@ -58,7 +58,7 @@ export function FormInput(props: FormInputProps) {
     <input
       {...rest}
       class={[
-        "w-full bg-transparent text-fg font-sans text-[13px] h-[30px] transition-colors duration-fast ease-remstow focus:outline-none",
+        "w-full bg-transparent text-fg font-sans text-[13px] h-[30px] transition-colors duration-fast ease-superstow focus:outline-none",
         controlBorder(local.bare),
         local.mono ? "font-mono text-[12px]" : "",
         local.class ?? "",

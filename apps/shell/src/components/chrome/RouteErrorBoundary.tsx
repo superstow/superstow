@@ -14,7 +14,7 @@ function RouteError(props: RouteErrorProps) {
   const location = useLocation();
   const navigate = useNavigate();
 
-  onMount(() => console.error("[remstow] route failed to render", props.error));
+  onMount(() => console.error("[superstow] route failed to render", props.error));
 
   // Going anywhere else leaves this state too: the router resets error boundaries
   // on every navigation, and the next page has not failed.

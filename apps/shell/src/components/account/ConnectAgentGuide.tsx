@@ -109,7 +109,7 @@ export function ConnectAgentGuide(props: Props) {
         >
           The bridge package isn't published yet, so the line above won't run. Until it is, build
           the bridge from {SITE.sourceUrl ? <a href={SITE.sourceUrl}>the source</a> : "the source"}{" "}
-          with <code class="font-mono">cargo build --release -p remstow-bridge</code>, and use the
+          with <code class="font-mono">cargo build --release -p superstow-bridge</code>, and use the
           path to <code class="font-mono">{BRIDGE_SOURCE_BINARY}</code> in place of{" "}
           <code class="font-mono">
             npx -y {BRIDGE_PACKAGE}@{BRIDGE_VERSION}
@@ -122,10 +122,10 @@ export function ConnectAgentGuide(props: Props) {
 
   const FirstUse = () => (
     <p class="font-sans text-caption text-fg-tertiary max-w-prose m-0">
-      The first time the agent uses Remstow, the bridge opens Remstow in your browser and asks you
-      to approve it. On a machine with no browser (over SSH, say), open the link it prints instead.
-      Check the code matches the one the bridge shows. It can then read only what you share, and
-      what it writes waits for your review unless you trusted that place.
+      The first time the agent uses Superstow, the bridge opens Superstow in your browser and asks
+      you to approve it. On a machine with no browser (over SSH, say), open the link it prints
+      instead. Check the code matches the one the bridge shows. It can then read only what you
+      share, and what it writes waits for your review unless you trusted that place.
     </p>
   );
 

@@ -1,5 +1,5 @@
 {
-  "_comment": "Bridge wrap authentication vectors. The auth key and the tag were computed with node:crypto, outside remstow-crypto: HKDF-SHA256 (no salt) over the approval secret's ASCII, then HMAC-SHA256 over ad, the bridge's public key and the shared key. rust_sealed was sealed by remstow-crypto, ts_sealed by the web client; both suites must open both.",
+  "_comment": "Bridge wrap authentication vectors. The auth key and the tag were computed with node:crypto, outside superstow-crypto: HKDF-SHA256 (no salt) over the approval secret's ASCII, then HMAC-SHA256 over ad, the bridge's public key and the shared key. rust_sealed was sealed by superstow-crypto, ts_sealed by the web client; both suites must open both.",
   "account_id": "ACRN-0001",
   "key_version": 2,
   "approval_secret": "7K3QZM9XWD4TPV2R",
@@ -7,8 +7,8 @@
   "bridge_public_key_hex": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a",
   "shared_key_hex": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
   "ad_hex": "4143524e2d30303031000000020c",
-  "auth_key_hex": "b29def6a80c4cd7c412e61361e51f9aaea119908a2dc84c99dd57c197b581433",
-  "tag_hex": "f149821163fb8d3dd9f9288d5e0dca4fb994f4573aadca70c983515582fe8350",
-  "rust_sealed": "M2cIPbU8j3E2IVgWdBz-AICLBOtau3_s1gogzBxe6k8.AZJ0czqyqrCikQr85cOAIyMRJGKiIBejuQAOQUNSTi0wMDAxAAAAAgydmoXjn7fS6tZ6sOhQwbxsRtCRlZx7fkiRngpgPz8VJeCVF1hNOpw1I3Tz/CWotN3E5VNyHzi2WzY1L5lTYUiA10gJ3FLFra12UhnBbQXnpA==",
-  "ts_sealed": "giqdG5FnJvLOiB9iSa4c9KciDyf4Jh12wAXDRIJr4Ss.ATX3KVRfOb4osIpVSW6dG6FrcVAstj2ARgAOQUNSTi0wMDAxAAAAAgxNbahXE4Ap7vwfTn4p46+hQavxWXz+/a+vxRUpPt5Z9+QMik5bNVWH08H65WuFL/gYiEK/D2PizsoWR+Lb+5sN59gM3dnF6SPLwwDoZoGwqA=="
+  "auth_key_hex": "946085633f82f43a4322e4ae40ffabe0e97fe43adf0c23fa082b7beceec117f5",
+  "tag_hex": "6cd17540f76febebc18fe8fc1f0d9a6b6f480340d5486ee578a3269df0d82031",
+  "rust_sealed": "JAAu89VzPrD2_eQGiikBi6UClc0-DPOIRNQd9WmXQns.AdyVmDSXwKsQKT9n+XQBw/PVE6FdPoU+vAAOQUNSTi0wMDAxAAAAAgz1+mz51+4ulujT8K9FIKK8XhGNcCX16zQE1iczDvASlX1MLnbNOZFJfG2H8DEvbtBK991iv0e9296oVA1+KYKe/RE4k80sQ4gWOi+/Yd9gQA==",
+  "ts_sealed": "hxbekVUrBIq9oVVipBKOSQBh1Ykzj5ur1ZECUOKaJBg.AR5fK4v/ZkRbEP7Q6BTZlfwipgIxGwEYUQAOQUNSTi0wMDAxAAAAAgwWrZxrzeEn2PoA5WRwAbC6SCOKHJ7Zm3KfyC7LLU7IbLGv7O7+lY9ypp0bU60Hj+xb4WeL4s0Q87voDKLTeWYr5JPU8EUP7HRe7/65QK6dVg=="
 }

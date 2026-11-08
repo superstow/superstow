@@ -1,6 +1,6 @@
 {
-  "name": "Remstow",
-  "short_name": "Remstow",
+  "name": "Superstow",
+  "short_name": "Superstow",
   "description": "A simple, end-to-end encrypted place for your notes, with agents that ask before they write.",
   "id": "/welcome",
   "start_url": "/welcome",

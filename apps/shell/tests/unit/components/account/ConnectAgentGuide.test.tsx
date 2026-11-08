@@ -47,6 +47,6 @@ describe("ConnectAgentGuide", () => {
     render(() => <ConnectAgentGuide />);
     const note = screen.queryByTestId("connect-agent-from-source");
     if (BRIDGE_PUBLISHED) expect(note).toBeNull();
-    else expect(note).toHaveTextContent(/cargo build --release -p remstow-bridge/);
+    else expect(note).toHaveTextContent(/cargo build --release -p superstow-bridge/);
   });
 });

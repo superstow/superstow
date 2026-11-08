@@ -11,17 +11,17 @@ describe("bridge crypto", () => {
   // The same vectors the Rust tests pin: a fingerprint and the v2 shared key
   // were computed independently there, so a drift on either side fails here.
   it("matches the Rust fingerprint vector", () => {
-    expect(fingerprintOf(new Uint8Array(32).fill(0x11))).toBe("KG48S-00QZX");
+    expect(fingerprintOf(new Uint8Array(32).fill(0x11))).toBe("Y29G8-85TPX");
   });
 
   it("derives shared key versions exactly as Rust does", () => {
     const content = new Uint8Array(32).fill(0x2a);
     const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
     expect(hex(sharedKeyFor(content, 1))).toBe(
-      "e2877d7b707c59aeab7dd23174c19c655d2a8c25ccfd8fa60ea02c670819b339",
+      "c4453d798f39bb851daade5a1ebcb1ffe4b3fa38f12367ae9c4882c2bedbd49b",
     );
     expect(hex(sharedKeyFor(content, 2))).toBe(
-      "d0d50341c2e75f480c52bd82d22c27bc313cc3ef2206a6c36aa714894329e424",
+      "5fd8a5dda36b2feb6d205cf00d92cd4cf6028563f9672a697803b978a666c8a7",
     );
     expect(() => sharedKeyFor(content, 0)).toThrow();
   });

@@ -67,7 +67,7 @@ const ALL_COLOR_TOKENS = [
 ] as const;
 
 const TYPE_SAMPLES: Array<{ token: string; sample: string; family: string }> = [
-  { token: "--type-hero", sample: "Remstow", family: "serif" },
+  { token: "--type-hero", sample: "Superstow", family: "serif" },
   { token: "--type-display", sample: "A thoughtful memory layer", family: "serif" },
   { token: "--type-h1", sample: "Document title", family: "serif" },
   { token: "--type-h2", sample: "Section header", family: "serif" },
@@ -123,7 +123,7 @@ function ThemeSwitcher() {
     <label class="inline-flex flex-col gap-1">
       <span class="eyebrow-label">Theme</span>
       <select
-        class="font-sans text-ui bg-surface-2 text-fg border border-hairline-2 rounded-sm px-2 h-8 cursor-pointer transition-colors duration-fast ease-remstow hover:border-hairline-1 focus:outline-none focus:border-accent-ink"
+        class="font-sans text-ui bg-surface-2 text-fg border border-hairline-2 rounded-sm px-2 h-8 cursor-pointer transition-colors duration-fast ease-superstow hover:border-hairline-1 focus:outline-none focus:border-accent-ink"
         value={current()}
         onChange={handleChange}
       >
@@ -584,7 +584,7 @@ function DesignPage() {
             </li>
             <li>
               <ListRow depth={1} tone="secondary">
-                <span class="flex-1 min-w-0 truncate">Remstow</span>
+                <span class="flex-1 min-w-0 truncate">Superstow</span>
               </ListRow>
             </li>
             <li>

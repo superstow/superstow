@@ -24,13 +24,13 @@ export function Toggle(props: Props) {
       disabled={props.disabled}
       onClick={() => props.onChange(!props.checked)}
       data-checked={props.checked ? "" : undefined}
-      class={`relative inline-flex items-center w-9 h-5 p-0 rounded-md border transition-colors duration-fast ease-remstow focus-ring cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+      class={`relative inline-flex items-center w-9 h-5 p-0 rounded-md border transition-colors duration-fast ease-superstow focus-ring cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
         props.checked ? "bg-accent-soft border-accent-line" : "bg-hairline-2 border-hairline-2"
       } ${props.class ?? ""}`}
     >
       <span
         aria-hidden="true"
-        class={`block w-4 h-4 ml-[1px] rounded-sm transition-transform duration-fast ease-remstow ${
+        class={`block w-4 h-4 ml-[1px] rounded-sm transition-transform duration-fast ease-superstow ${
           props.checked ? "translate-x-4 bg-accent-ink" : "translate-x-0 bg-fg-tertiary"
         }`}
       />

@@ -28,7 +28,7 @@ export interface AccountStorageAdapter {
  * Persists only the account ID (for display purposes), NOT the bearer token.
  */
 export class LocalStorageAccountAdapter implements AccountStorageAdapter {
-  private readonly storageKey = "remstow_account";
+  private readonly storageKey = "superstow_account";
 
   getAccountId(): string | null {
     try {

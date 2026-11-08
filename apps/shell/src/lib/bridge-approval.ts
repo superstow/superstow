@@ -11,7 +11,7 @@
  * No wasm here: the page's entry runs this before anything else.
  */
 
-const STORAGE_KEY = "remstow-bridge-approval";
+const STORAGE_KEY = "superstow-bridge-approval";
 const FINGERPRINT_CHARS = 10;
 const SECRET_CHARS = 16;
 const CROCKFORD = /^[0-9A-HJKMNP-TV-Z]+$/;

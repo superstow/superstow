@@ -97,7 +97,7 @@ const TEXT_MINIMUMS: ReadonlyArray<readonly [string, number]> = [
   ["--t3", 3],
 ];
 
-describe.each(["remstow-dark", "remstow-light"])("%s clears WCAG AA", (theme) => {
+describe.each(["superstow-dark", "superstow-light"])("%s clears WCAG AA", (theme) => {
   const tokens = palette(theme);
 
   it("declares the palette this test checks", () => {

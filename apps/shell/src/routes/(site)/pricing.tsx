@@ -5,7 +5,7 @@ export default function PricingRoute() {
   return (
     <>
       <PageMeta
-        title="Pricing: Remstow"
+        title="Pricing: Superstow"
         description="Free to use. Paid time buys more storage and more connected agents: prepaid, no subscription, no auto-renew."
       />
       <Pricing />

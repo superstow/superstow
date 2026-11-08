@@ -169,7 +169,7 @@ export function Select(props: Props) {
         data-testid={props["data-testid"]}
         onClick={() => (open() ? close() : openList())}
         onKeyDown={onTriggerKeyDown}
-        class={`w-full flex items-center justify-between gap-2 bg-surface-2 text-fg-secondary h-9 pl-2 pr-2 outline-none focus-ring cursor-pointer transition-colors duration-fast ease-remstow disabled:opacity-40 disabled:cursor-not-allowed ${border()} ${props.class ?? ""}`}
+        class={`w-full flex items-center justify-between gap-2 bg-surface-2 text-fg-secondary h-9 pl-2 pr-2 outline-none focus-ring cursor-pointer transition-colors duration-fast ease-superstow disabled:opacity-40 disabled:cursor-not-allowed ${border()} ${props.class ?? ""}`}
       >
         <span class="truncate">{currentLabel()}</span>
         <span

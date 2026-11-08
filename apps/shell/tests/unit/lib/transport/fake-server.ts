@@ -3,7 +3,7 @@
  *
  * It keeps what the real server keeps and nothing more: sealed bytes, version
  * counters, access levels, timestamps. Batches are all-or-nothing with the same
- * version rules as `remstow_db::sealed`, so a transport that plans against a
+ * version rules as `superstow_db::sealed`, so a transport that plans against a
  * stale read gets the same 409 the real server would give it.
  */
 

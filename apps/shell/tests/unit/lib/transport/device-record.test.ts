@@ -2120,7 +2120,7 @@ describe("the device record", () => {
 
     /** Say on the channel Forget uses what this browser's other tabs hear. */
     async function tellTabs(message: unknown) {
-      const channel = new BroadcastChannel("remstow-device-record");
+      const channel = new BroadcastChannel("superstow-device-record");
       channel.postMessage(message);
       channel.close();
       await new Promise((r) => setTimeout(r, 50));

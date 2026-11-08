@@ -40,7 +40,7 @@ export function PassphraseInput(props: PassphraseInputProps) {
       />
       <button
         type="button"
-        class="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center p-1.5 rounded-sm bg-transparent border-none text-fg-tertiary hover:text-fg transition-colors duration-fast ease-remstow cursor-pointer focus-ring"
+        class="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center p-1.5 rounded-sm bg-transparent border-none text-fg-tertiary hover:text-fg transition-colors duration-fast ease-superstow cursor-pointer focus-ring"
         onClick={() => setVisible(!visible())}
         aria-label={visible() ? "Hide passphrase" : "Show passphrase"}
         aria-pressed={visible()}

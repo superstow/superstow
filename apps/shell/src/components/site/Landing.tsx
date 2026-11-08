@@ -10,12 +10,12 @@ import { WorksWith } from "./WorksWith";
 
 const STEPS = [
   {
-    title: "1. Add Remstow to your app",
+    title: "1. Add Superstow to your app",
     body: "In Claude Desktop, paste a short setup into its settings. In a coding agent, paste one line. Either way, it starts a small bridge on your computer.",
   },
   {
     title: "2. Approve the code",
-    body: "The bridge opens Remstow and shows a short code. Check it matches and approve. Nothing is shared until you do.",
+    body: "The bridge opens Superstow and shows a short code. Check it matches and approve. Nothing is shared until you do.",
   },
   {
     title: "3. It reads what you shared",

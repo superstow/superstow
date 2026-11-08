@@ -30,7 +30,7 @@ export function SignupShell(props: Props) {
           <For each={STEP_ORDER}>
             {(_, i) => (
               <span
-                class={`h-[3px] flex-1 rounded-sm transition-colors duration-slow ease-remstow ${
+                class={`h-[3px] flex-1 rounded-sm transition-colors duration-slow ease-superstow ${
                   i() < stepNumber() ? "bg-accent" : "bg-ink-10"
                 }`}
               />

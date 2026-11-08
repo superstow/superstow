@@ -45,7 +45,7 @@ export function FolderGroup(props: FolderGroupProps) {
   return (
     <div class={props.class}>
       <div
-        class="group flex items-stretch mx-2 rounded-md text-fg-secondary transition-colors duration-fast ease-remstow hover:bg-ink-05 hover:text-fg"
+        class="group flex items-stretch mx-2 rounded-md text-fg-secondary transition-colors duration-fast ease-superstow hover:bg-ink-05 hover:text-fg"
         classList={{ "bg-accent-soft-2": props.dropActive }}
       >
         <button
@@ -65,7 +65,7 @@ export function FolderGroup(props: FolderGroupProps) {
         >
           <TreeIndent depth={props.depth ?? 0} />
           <span
-            class={`i-iconoir-nav-arrow-right w-3.5 h-3.5 shrink-0 text-fg-tertiary transition-transform duration-fast ease-remstow ${
+            class={`i-iconoir-nav-arrow-right w-3.5 h-3.5 shrink-0 text-fg-tertiary transition-transform duration-fast ease-superstow ${
               props.open ? "rotate-90" : ""
             }`}
             aria-hidden="true"

@@ -1,5 +1,5 @@
 {
-  "name": "@remstow/shell",
+  "name": "@superstow/shell",
   "private": true,
   "type": "module",
   "scripts": {
@@ -34,7 +34,7 @@
     "prosemirror-state": "1.4.4",
     "prosemirror-tables": "1.8.5",
     "prosemirror-view": "1.42.6",
-    "remstow-crypto-wasm": "workspace:*",
+    "superstow-crypto-wasm": "workspace:*",
     "solid-js": "^1.9.5",
     "vinxi": "^0.5.3",
     "yaml": "2.9.0"

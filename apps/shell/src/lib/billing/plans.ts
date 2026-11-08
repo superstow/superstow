@@ -2,7 +2,7 @@
  * The plans and what time costs: one table, read by the public pricing page
  * and by Settings when adding time, so the two can never quote differently.
  *
- * The server holds the same limits (`remstow_engine::billing`); a test reads
+ * The server holds the same limits (`superstow_engine::billing`); a test reads
  * both through the shared fixture so they cannot drift either.
  */
 
@@ -41,7 +41,7 @@ export const PLANS: Readonly<Record<PlanId, Plan>> = {
   },
 };
 
-/** Running Remstow on your own server: not a plan, since nothing is paid or
+/** Running Superstow on your own server: not a plan, since nothing is paid or
  *  limited, but quoted beside the plans. A server with no payment provider
  *  set up applies no plan limits at all. */
 export const SELF_HOSTED = {
