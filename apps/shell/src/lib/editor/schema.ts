@@ -90,8 +90,9 @@ const gfmTable = tableNodes({
 
 const nodes = baseNodes
   // Headings hold every inline node but a hard break, which a one-line heading
-  // cannot write: content a heading rejects makes loading drop the whole
-  // heading, and the next save removes it from the file. Code blocks hold
+  // cannot write (loading reads one as a space): content a heading rejects
+  // makes loading drop the whole heading, and the next save removes it from
+  // the file. Code blocks hold
   // entity atoms too, or turning a block into code (toolbar, ``` rule,
   // Backspace into one) deletes the character. A code block is written from
   // its text, so there the character is saved.

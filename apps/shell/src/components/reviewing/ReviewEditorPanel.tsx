@@ -41,6 +41,9 @@ type Loaded = {
   /** Seed frontmatter: the working copy's if a draft exists, else the
    *  proposal's proposed frontmatter, else empty. */
   readonly initialFrontmatter: Frontmatter;
+  /** The working copy could not be read, so the review starts from the
+   *  proposal and must not write over a draft it has not seen. */
+  readonly draftUnread: boolean;
   /** The body the suggestion-mark diff is computed against: the target note's
    *  current body. Null = no diff available. */
   readonly targetBody: string | null;
@@ -78,7 +81,7 @@ async function loadForReview(proposalId: string): Promise<LoadState> {
   // A working copy, if present, takes precedence over the proposal's body —
   // that is the whole point of durable review drafts.
   const wcKey = proposalId;
-  const wc = await loadWorkingCopy(wcKey);
+  const { wc, unread: draftUnread } = await loadWorkingCopy(wcKey);
   const initialFrontmatter = (wc?.frontmatter ?? item.proposal.frontmatter ?? {}) as Frontmatter;
   const position = {
     index,
@@ -93,6 +96,7 @@ async function loadForReview(proposalId: string): Promise<LoadState> {
     wcKey,
     initialBody: wc?.body ?? item.body,
     initialFrontmatter,
+    draftUnread,
     targetBody: await loadSnapshot(item.proposal.target_note_id).then((s) => s?.body ?? null),
     ...position,
   };
@@ -100,14 +104,14 @@ async function loadForReview(proposalId: string): Promise<LoadState> {
 
 /**
  * A working copy that cannot be read is no working copy: the review starts from
- * the proposal. Saving it degrades the same way when IndexedDB is unavailable.
+ * the proposal. It may still be there, so `unread` keeps saves off it.
  */
 async function loadWorkingCopy(wcKey: string) {
   try {
-    return await transport.drafts.load(wcKey);
+    return { wc: await transport.drafts.load(wcKey), unread: false };
   } catch (err) {
     console.warn("[superstow] review working copy could not be read", err);
-    return null;
+    return { wc: null, unread: true };
   }
 }
 
@@ -247,21 +251,33 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   // exclusive: no new persist may be enqueued after this flips, or it could
   // land after drafts.delete and resurrect a resolved draft.
   let resolving = false;
+  // The working copy could not be read on load, so this review started from
+  // the proposal. A draft that is still stored is not written over: saves wait
+  // until a read finds none, and the person is told their typing is not kept.
+  let draftUnread = props.loaded.draftUnread;
+  const [draftKept, setDraftKept] = createSignal(false);
 
   // Persist reads the live body + frontmatter signals so any edit path (body
   // typing, frontmatter edits) shares one debounced writer.
   function persist(): void {
     if (resolving) return;
     saveChain = saveChain
-      .then(() =>
-        transport.drafts.save({
+      .then(async () => {
+        if (draftUnread) {
+          if ((await transport.drafts.load(wcKey)) !== null) {
+            setDraftKept(true);
+            return;
+          }
+          draftUnread = false;
+        }
+        await transport.drafts.save({
           proposalId: wcKey,
           body: body(),
           frontmatter: frontmatter(),
           path: null,
           updatedAt: Date.now(),
-        }),
-      )
+        });
+      })
       .catch(() => {
         /* best-effort: degrade to in-session-only when IDB is unavailable */
       });
@@ -472,6 +488,18 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
         <div class="px-4 py-2 border-b border-hairline-2">
           <KeptBehindNotice item={props.loaded.item} />
         </div>
+      </Show>
+
+      <Show when={draftKept()}>
+        <p
+          class="font-sans text-caption text-fg-secondary px-4 py-2 border-b border-hairline-2"
+          role="status"
+          data-testid="review-draft-kept"
+        >
+          A saved draft of this review could not be read when it opened, so it was left as it is.
+          Your changes here are not being saved. Reopen this proposal to continue from the saved
+          draft.
+        </p>
       </Show>
 
       <Show when={error()}>

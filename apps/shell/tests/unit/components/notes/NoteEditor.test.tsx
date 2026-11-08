@@ -471,6 +471,34 @@ describe("NoteEditor", () => {
     expect(readSpy).not.toHaveBeenCalled();
   });
 
+  it("keeps my typing and the sharing card when a newer version reaches the page", async () => {
+    patchSpy.mockRejectedValue(
+      new ApiErrorResponse(409, {
+        code: "conflict",
+        message: "moved",
+        details: { sharing_changed: true },
+      }),
+    );
+    const [snapshot, setSnapshot] = createSignal(makeSnapshot("Hello"));
+    render(() => (
+      <NoteEditor
+        initialSnapshot={snapshot()}
+        structure={null}
+        onConflictReload={vi.fn()}
+        onConflictKeepMine
+      />
+    ));
+    typeInEditor(" world");
+    await vi.advanceTimersByTimeAsync(1500);
+    await screen.findByText(/sharing changed somewhere else/i);
+    setSnapshot({ noteId: NOTE_ID, snapshotId: "snap-theirs", opCount: 1, body: "Theirs" });
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(screen.getByTestId("note-editor-surface").textContent).toContain("world");
+    expect(screen.getByText(/sharing changed somewhere else/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /keep mine/i })).toBeNull();
+  });
+
   it("saves typing still in the debounce when the editor goes away", async () => {
     patchSpy.mockResolvedValue({
       noteId: NOTE_ID,

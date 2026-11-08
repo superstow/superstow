@@ -179,6 +179,65 @@ describe("ReviewEditorPanel — IndexedDB unavailable", () => {
     expect(uncaught).toEqual([]);
   });
 
+  /** Types `text` into the review editor and waits out the draft debounce. */
+  async function typeAndWaitForSave(text: string) {
+    const editable = screen
+      .getByTestId("review-editor-surface")
+      .querySelector<HTMLElement>("[contenteditable]");
+    if (!editable) throw new Error("editor contenteditable not found");
+    editable.textContent = `${editable.textContent ?? ""} ${text}`;
+    fireEvent.input(editable, { bubbles: true });
+    await new Promise((r) => setTimeout(r, 1300));
+  }
+
+  it("101: a read that fails once leaves the stored draft alone", async () => {
+    await unlockForTest();
+    await transport.drafts.save({
+      proposalId: "prop-001",
+      body: "MY REAL DRAFT",
+      frontmatter: {},
+      path: null,
+      updatedAt: 1,
+    });
+    const load = transport.drafts.load.bind(transport.drafts);
+    vi.spyOn(transport.drafts, "load")
+      .mockRejectedValueOnce(new DOMException("busy", "UnknownError"))
+      .mockImplementation(load);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    expect(screen.queryByTestId("review-draft-kept")).toBeNull();
+    await typeAndWaitForSave("typed-over");
+
+    expect((await load("prop-001"))?.body).toBe("MY REAL DRAFT");
+    // The typing here is not saved, so the person is told, and how to get
+    // the stored draft back.
+    expect(screen.getByTestId("review-draft-kept").textContent).toMatch(
+      /saved draft.*not being saved.*reopen/is,
+    );
+  });
+
+  it("saves the draft once a later read finds none stored", async () => {
+    await unlockForTest();
+    const load = transport.drafts.load.bind(transport.drafts);
+    vi.spyOn(transport.drafts, "load")
+      .mockRejectedValueOnce(new DOMException("busy", "UnknownError"))
+      .mockImplementation(load);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    await typeAndWaitForSave("kept-now");
+
+    expect((await load("prop-001"))?.body).toContain("kept-now");
+    expect(screen.queryByTestId("review-draft-kept")).toBeNull();
+  });
+
   it("still leaves for the queue after an accept when the working copy cannot be deleted", async () => {
     await unlockForTest();
     vi.spyOn(transport.drafts, "load").mockRejectedValue(

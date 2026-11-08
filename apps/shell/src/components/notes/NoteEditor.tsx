@@ -295,8 +295,9 @@ export function NoteEditor(props: Props) {
       // Their version could not be read, so there is nothing to save on top
       // of. The card stays, and Keep mine reads it again.
     }
-    // A new version replaced the page meanwhile: this typing was not chosen over it.
-    if (currentSnapshotId !== base) return;
+    // A new version replaced the page, or raised the card again, meanwhile:
+    // this typing was not chosen over it.
+    if (currentSnapshotId !== base || conflictHead !== null) return;
     // Taken after the read: typing done meanwhile is part of what is kept.
     // None: Discard mine was chosen meanwhile.
     const doc = pendingDoc ?? lastDoc;
@@ -443,13 +444,17 @@ export function NoteEditor(props: Props) {
         // Typing not yet saved: replacing the page would lose it. Treat it as
         // the conflict it is, so the card offers to reload or keep mine. As
         // after a refused save, the typing waits in `lastDoc` for keep mine,
-        // and a reload is then free to replace the page.
-        if (pendingDoc !== null) {
+        // and only Discard mine (which drops it) frees the page to be replaced.
+        if (pendingDoc !== null || (state() === "conflict" && lastDoc !== null)) {
           clearDebounce();
           pendingDoc = null;
-          // Keep mine saves on top of the version that raised the card.
-          conflictHead = Promise.resolve(props.initialSnapshot);
-          setCardNote(null);
+          // Keep mine saves on top of the version that raised the card. A card
+          // for a sharing change stays as it is: only opening the note again
+          // can save into it.
+          if (state() !== "conflict" || cardNote() !== "sharing") {
+            conflictHead = Promise.resolve(props.initialSnapshot);
+            setCardNote(null);
+          }
           setState("conflict");
           return;
         }

@@ -54,6 +54,9 @@ function typeInEditor(text: string) {
   fireEvent.input(editable, { bubbles: true });
 }
 
+/** The text the editor shows. */
+const editorText = () => screen.getByTestId("note-editor-surface").textContent ?? "";
+
 /** Another tab saves `body` over whatever the note's head is now. */
 async function theyWrite(tab: Transport, noteId: string, body: string) {
   const head = await tab.notes.readBody(noteId, { fresh: true });
@@ -148,12 +151,41 @@ describe("Keep mine on the web", () => {
     fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
     await theyWrite(theirs, noteId, "Newest version");
     setSnap(await mine.notes.readBody(noteId, { fresh: true }));
-    await waitFor(() => expect(screen.queryByText(/still here, unsaved/i)).toBeNull());
     release();
     await new Promise((r) => setTimeout(r, 100));
 
     expect(vi.mocked(transport.notes.patchBody)).toHaveBeenCalledTimes(1);
     expect(await headBody(theirs, noteId)).toBe("Newest version");
+    // 209: my typing is still on the page, and the card still offers it.
+    expect(editorText()).toContain("mine");
+    expect(screen.getByText(/still here, unsaved/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+    await waitFor(async () => expect(await headBody(theirs, noteId)).toContain("mine"), SAVE_WAIT);
+  });
+
+  it("209: a newer version reaching the page while the card is up keeps my typing", async () => {
+    const opened = await mine.notes.readBody(noteId, { opened: true });
+    const [snap, setSnap] = createSignal<DecryptedSnapshot>(opened);
+    render(() => (
+      <NoteEditor
+        initialSnapshot={snap()}
+        structure={null}
+        onConflictReload={vi.fn()}
+        onConflictKeepMine
+      />
+    ));
+    await theyWrite(theirs, noteId, "Their version");
+    typeInEditor(" mine");
+    await screen.findByText(/still here, unsaved/i, undefined, SAVE_WAIT);
+    await theyWrite(theirs, noteId, "Newest version");
+    setSnap(await mine.notes.readBody(noteId, { fresh: true }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(editorText()).toContain("mine");
+    expect(screen.getByText(/still here, unsaved/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+    await waitFor(async () => expect(await headBody(theirs, noteId)).toContain("mine"), SAVE_WAIT);
+    expect(vi.mocked(transport.notes.patchBody)).toHaveBeenCalledTimes(2);
   });
 
   it("typing while Keep mine reads their version is kept too", async () => {

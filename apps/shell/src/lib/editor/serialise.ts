@@ -21,6 +21,17 @@ type SoftBreakState = { top(): { type: NodeType }; addText(text: string): void }
 ).tokenHandlers.softbreak = (state) =>
   state.addText(state.top().type === schema.nodes.heading ? " " : "\n");
 
+// A hard break in a heading (a setext heading's line ending in two spaces or
+// `\`) is a space too: a heading cannot hold one, and content it rejects
+// would drop the whole heading on load.
+type HardBreakState = SoftBreakState & { addNode(type: NodeType): unknown };
+(
+  parser as unknown as { tokenHandlers: Record<string, (state: HardBreakState) => void> }
+).tokenHandlers.hardbreak = (state) => {
+  if (state.top().type === schema.nodes.heading) state.addText(" ");
+  else state.addNode(schema.nodes.hard_break);
+};
+
 // A kept line break must not change what the text loads as. Next to a mark, a
 // link, an atom or a hard break, the serializer cannot always tell it starts a
 // line. So each top-level block holding one is also written with every break
@@ -94,7 +105,7 @@ export function loadsAs(markdown: string, env?: object): string {
 }
 
 /// A node as `loadsAs` compares it.
-function shapeOf(node: Node): string {
+export function shapeOf(node: Node): string {
   if (node.isText) {
     return `${JSON.stringify(node.marks)}${(node.text ?? "").replace(/[ \t\n]+/g, " ")}`;
   }

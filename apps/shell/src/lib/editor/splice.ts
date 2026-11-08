@@ -1,6 +1,6 @@
 import { defaultMarkdownParser } from "prosemirror-markdown";
 import type { Node } from "prosemirror-model";
-import { COMMENT_OPENER, docToMarkdown, markdownToDoc } from "./serialise";
+import { COMMENT_OPENER, docToMarkdown, loadsAs, markdownToDoc, shapeOf } from "./serialise";
 
 /**
  * Source-preserving save. The serializer cannot write back the syntax a note
@@ -98,19 +98,29 @@ function indexByNode(blocks: Block[]): Map<Node, number> {
   return byNode;
 }
 
+/** Each top-level block's text range in `src`, from its line range, without its line ending. */
+function rangesOf(
+  src: string,
+  lines: Array<[number, number]>,
+): Array<{ from: number; to: number }> {
+  const starts = lineStarts(src);
+  return lines.map(([first, end]) => {
+    const from = starts[first] ?? src.length;
+    let to = end < starts.length ? (starts[end] ?? src.length) - 1 : src.length;
+    while (to > from && (src[to - 1] === "\n" || src[to - 1] === "\r")) to--;
+    return { from, to };
+  });
+}
+
 function sourceMap(src: string, doc: Node, env: Required<Sink>): SourceMap {
   const refs = refsOf(env);
   const lines = env.blockMaps;
   // One top-level token per top-level node, or the ranges cannot be trusted.
   if (lines.length !== doc.childCount)
     return { src, blocks: [], byNode: new Map(), refs, fallback: true };
-  const starts = lineStarts(src);
-  const blocks = lines.map(([first, end], i): Block => {
-    const from = starts[first] ?? src.length;
-    let to = end < starts.length ? (starts[end] ?? src.length) - 1 : src.length;
-    while (to > from && (src[to - 1] === "\n" || src[to - 1] === "\r")) to--;
-    return { node: doc.child(i), from, to, type: env.blockTypes[i] };
-  });
+  const blocks = rangesOf(src, lines).map(
+    (range, i): Block => ({ ...range, node: doc.child(i), type: env.blockTypes[i] }),
+  );
   return { src, blocks, byNode: indexByNode(blocks), refs, fallback: false };
 }
 
@@ -121,9 +131,65 @@ export function loadMarkdown(src: string): { doc: Node; map: SourceMap } {
   return { doc, map: sourceMap(src, doc, env) };
 }
 
-/** The whole doc through the serializer, as before the splice. */
-function wholeDoc(doc: Node): { markdown: string; map: SourceMap } {
-  const markdown = docToMarkdown(doc);
+/**
+ * The text of `map.src` round its top-level blocks: before the first, between
+ * each two, and after the last. It holds only blank lines and reference
+ * definitions. A note of no blocks is all one gap.
+ */
+function gapsOf(map: SourceMap): string[] {
+  const { src } = map;
+  let ranges: Array<{ from: number; to: number }> = map.blocks;
+  if (map.fallback) {
+    const env: Required<Pick<Sink, "blockMaps">> = { blockMaps: [] };
+    tokenizer.parse(src, env);
+    ranges = rangesOf(src, env.blockMaps);
+  }
+  const gaps: string[] = [];
+  let at = 0;
+  for (const { from, to } of ranges) {
+    gaps.push(src.slice(at, from));
+    at = to;
+  }
+  gaps.push(src.slice(at));
+  return gaps;
+}
+
+/**
+ * The whole doc through the serializer, which writes every link inline. The
+ * note's leading blank lines and definitions stay at the start, its other
+ * definitions go to the end in the order they were written (so the first of
+ * a label still wins), and its trailing line endings stay: text kept as it
+ * was written (a table) can still link through a definition. The definitions
+ * are dropped only when they would change what the doc loads as.
+ */
+function wholeDoc(doc: Node, map: SourceMap): { markdown: string; map: SourceMap } {
+  const plain = docToMarkdown(doc);
+  const gaps = gapsOf(map);
+  let head = gaps.length > 1 ? (gaps[0] as string) : "";
+  let tail = gaps[gaps.length - 1] as string;
+  if (gaps.length === 1) {
+    head = tail.trimEnd();
+    tail = tail.slice(head.length).replace(/[^\r\n]/g, "");
+  }
+  const defs = gaps
+    .slice(1, -1)
+    .map((gap) => gap.trim())
+    .filter(Boolean);
+  let end = tail;
+  if (tail.trim()) {
+    defs.push(tail.trim());
+    end = tail.match(/[\r\n]*$/)?.[0] ?? "";
+  }
+  const blank = head.trim() === "";
+  const bare = `${blank ? head : ""}${plain}${end}`;
+  let markdown = bare;
+  if (!blank || defs.length > 0) {
+    const body = [plain, ...defs].filter(Boolean).join("\n\n");
+    const lead = blank ? head : body ? `${head.trimEnd()}\n\n` : head.trimEnd();
+    const kept = `${lead}${body}${end}`;
+    const loads = loadsAs(kept);
+    if (loads === loadsAs(bare) || loads === shapeOf(doc)) markdown = kept;
+  }
   const reloaded = loadMarkdown(markdown);
   // The text is indexed so the next save can splice against it, but only when
   // it loads back as the same blocks: otherwise a range could stand for its
@@ -196,7 +262,7 @@ function slots(doc: Node, map: SourceMap): Array<number | null> {
  * block is serialised; everything else is copied from `map.src`.
  */
 export function spliceMarkdown(doc: Node, map: SourceMap): { markdown: string; map: SourceMap } {
-  if (map.fallback) return wholeDoc(doc);
+  if (map.fallback) return wholeDoc(doc, map);
   const { src, blocks } = map;
   const slot = slots(doc, map);
   const gap = (k: number) =>
@@ -370,7 +436,7 @@ export function spliceMarkdown(doc: Node, map: SourceMap): { markdown: string; m
   const endOpen = moved.length > 0 && !fits(n);
   // A block left running to the end (an unclosed `<!--`) behind empty blocks
   // would take in the definitions after it: save the whole doc instead.
-  if (openEnd && tail.trim()) return wholeDoc(doc);
+  if (openEnd && tail.trim()) return wholeDoc(doc, map);
   if (endOpen) head = `${head}${moved.join("\n\n")}\n\n`;
 
   let out = head;
@@ -407,7 +473,7 @@ export function spliceMarkdown(doc: Node, map: SourceMap): { markdown: string; m
   if (outOfPlace || dropped || (reordered && map.refs !== "[]")) {
     const env: Sink = { references: {} };
     tokenizer.parse(out, env);
-    if (refsOf(env) !== map.refs) return wholeDoc(doc);
+    if (refsOf(env) !== map.refs) return wholeDoc(doc, map);
   }
   // A seam that could not be fixed, or a `%%` comment (which runs to the next
   // line ending `%%`, across blocks), can join blocks the checks above only
@@ -445,11 +511,11 @@ export function spliceMarkdown(doc: Node, map: SourceMap): { markdown: string; m
       const types = shape(i);
       const from = (next[i] as Block).from;
       while (line + 1 < lines.length && (lines[line + 1] as number) <= from) line++;
-      if (types.some((t, j) => got.types[k + j] !== t)) return wholeDoc(doc);
-      if (types.length > 0 && got.starts[k] !== line) return wholeDoc(doc);
+      if (types.some((t, j) => got.types[k + j] !== t)) return wholeDoc(doc, map);
+      if (types.length > 0 && got.starts[k] !== line) return wholeDoc(doc, map);
       k += types.length;
     }
-    if (k !== got.types.length) return wholeDoc(doc);
+    if (k !== got.types.length) return wholeDoc(doc, map);
   }
   // A block written anew is checked on its own, without the note's
   // definitions: with them, `[[w]]` then `[label]`, or a task's `[x]`, can load
@@ -464,7 +530,7 @@ export function spliceMarkdown(doc: Node, map: SourceMap): { markdown: string; m
       if (own[i] || !/(?<!\\)\](?!\()/.test(piece)) continue;
       const withRefs = linksOf(markdownToDoc(piece, { references: { ...refs } }));
       if (withRefs === linksOf(markdownToDoc(piece))) continue;
-      if (withRefs !== linksOf(doc.child(i))) return wholeDoc(doc);
+      if (withRefs !== linksOf(doc.child(i))) return wholeDoc(doc, map);
     }
   }
   for (let i = 0; i < n; i++) {

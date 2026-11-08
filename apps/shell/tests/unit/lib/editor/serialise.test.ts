@@ -1924,3 +1924,68 @@ describe("editor splice: untouched blocks are written back as they were", () => 
     expect(parsesDuring(() => loadMarkdown(big))).toEqual([big]);
   });
 });
+
+describe("editor splice: no text lost on a whole-doc save", () => {
+  /** Types `text` at the end of top-level block `index` and saves. */
+  const typeAtEnd = (src: string, index: number, text: string) => {
+    const { doc, map } = loadMarkdown(src);
+    let at = 0;
+    for (let i = 0; i <= index; i++) at += doc.child(i).nodeSize;
+    const state = EditorState.create({ doc });
+    return spliceMarkdown(state.apply(state.tr.insertText(text, at - 1)).doc, map).markdown;
+  };
+  const hrefs = (md: string) => {
+    const out: unknown[] = [];
+    markdownToDoc(md).descendants((node) => {
+      const link = node.marks.find((m) => m.type.name === "link");
+      if (link && node.isText) out.push(link.attrs.href);
+    });
+    return out;
+  };
+
+  it("loads a heading holding a hard break as a heading, the break as a space", () => {
+    for (const src of ["a  \nb\n---\n\nPara\n", "a\\\nb\n===\n\nPara\n"]) {
+      const doc = markdownToDoc(src);
+      expect(doc.firstChild?.type.name).toBe("heading");
+      expect(doc.firstChild?.textContent).toBe("a b");
+      expect(typeAtEnd(src, 1, "Q")).toBe(src.replace("Para", "ParaQ"));
+    }
+    expect(typeAtEnd("a  \nb\n---\n\nPara\n", 0, "Q")).toBe("## a bQ\n\nPara\n");
+  });
+
+  it("keeps the definitions and the trailing newline of a note of only definitions", () => {
+    expect(typeAtEnd("[r]: https://u\n", 0, "Q")).toBe("[r]: https://u\n\nQ\n");
+    expect(typeAtEnd(" \n\t\n", 0, "Q")).toBe("Q\n\n");
+    expect(typeAtEnd("\n[a]: https://a\n\n[b]: https://b\n\n", 0, "[a]")).toBe(
+      "\n[a]: https://a\n\n[b]: https://b\n\n\\[a\\]\n\n",
+    );
+  });
+
+  it("keeps a definition a table kept as written still links through", () => {
+    const table = "| a |\n| - |\n| [x][r] |";
+    const src = `Intro\n\n[r]: https://one\n\nMiddle\n\n[r]: https://two\n\n${table}\n`;
+    const { doc, map } = loadMarkdown(src);
+    // Deleting the first block moves the first definition after the second:
+    // the reference guard saves the whole doc.
+    const gone = EditorState.create({ doc }).tr.delete(0, doc.child(0).nodeSize).doc;
+    const saved = spliceMarkdown(gone, map).markdown;
+    expect(saved).toContain(table);
+    expect(saved.endsWith("\n")).toBe(true);
+    expect(hrefs(saved)).toEqual(["https://one"]);
+  });
+
+  it("drops definitions that would change a block written anew", () => {
+    // `- [x] done` beside a definition of `x` loads as a link, not a task.
+    const { doc, map } = loadMarkdown("[x]: https://u\n");
+    const task = schema.nodes.bullet_list.create({ tight: true }, [
+      schema.nodes.list_item.create(
+        { checked: true },
+        schema.nodes.paragraph.create(null, schema.text("done")),
+      ),
+    ]);
+    const typed = EditorState.create({ doc }).tr.replaceWith(0, doc.content.size, task).doc;
+    const saved = spliceMarkdown(typed, map).markdown;
+    expect(hrefs(saved)).toEqual([]);
+    expect(markdownToDoc(saved).firstChild?.firstChild?.attrs.checked).toBe(true);
+  });
+});
