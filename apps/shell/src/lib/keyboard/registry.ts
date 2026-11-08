@@ -12,9 +12,10 @@
  *     surface shortcuts. The one exception is Escape: editable
  *     elements get to handle Escape themselves first, but if they
  *     don't prevent the default the registry still falls through.
- *   - Skip when focus is inside an open dialog (any
- *     `aria-modal="true"` ancestor). Modals own their own escape
- *     story; surface shortcuts shouldn't leak through them.
+ *   - Skip while any dialog is open (any `aria-modal="true"` element
+ *     in the document), wherever focus is. Focus can fall to `body`
+ *     when the person clicks a dialog's plain text; the dialog still
+ *     owns the keyboard, so surface shortcuts never leak behind it.
  *
  * Combo format: case-insensitive key names joined with `+`. Order is
  * fixed: `Shift+`, then `Alt+`, then `Mod+` (Ctrl on Linux/Windows,
@@ -71,9 +72,8 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-function isInsideOpenDialog(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.closest('[aria-modal="true"]') !== null;
+function isDialogOpen(): boolean {
+  return document.querySelector('[aria-modal="true"]') !== null;
 }
 
 function canonicalCombo(event: KeyboardEvent): string {
@@ -109,9 +109,9 @@ function onKeydown(event: KeyboardEvent): void {
   // contenteditable content. Escape still gets a chance to escape
   // text inputs at the browser level; we don't intercept it here.
   if (isEditableTarget(event.target)) return;
-  // Suppress when focus is inside an open dialog — the dialog owns
+  // Suppress while a dialog is open, wherever focus is: the dialog owns
   // its own keyboard story via the Modal primitive.
-  if (isInsideOpenDialog(event.target)) return;
+  if (isDialogOpen()) return;
 
   const combo = canonicalCombo(event);
   // Top scope handles. We don't fall through to lower scopes — a

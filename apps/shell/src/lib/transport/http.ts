@@ -101,6 +101,7 @@ import type {
   PairingsGateway,
   PatchBodyInput,
   ProposalBodyResult,
+  SearchResult,
   Transport,
   UnlockSecret,
 } from "./types";
@@ -449,14 +450,16 @@ export function createHttpTransport({
   /** Read every listed note whose body is not cached at its current head,
    *  a hundred to a request. The server may answer a request in part (it caps
    *  how much one response carries); the rest is asked for again. A request
-   *  that fails leaves its notes uncached, so the next search asks again. */
-  async function loadBodies(noteIds: ReadonlyArray<string>, gen = generation()): Promise<void> {
+   *  that fails leaves its notes uncached, so the next search asks again.
+   *  Resolves false when a request failed. */
+  async function loadBodies(noteIds: ReadonlyArray<string>, gen = generation()): Promise<boolean> {
     // A note with no head (a placeholder) has no body to fetch.
     const wanted = noteIds.filter((id) => vault.headOf(id) !== null && cached(id) === undefined);
     const chunks: string[][] = [];
     for (let i = 0; i < wanted.length; i += BODIES_PER_REQUEST) {
       chunks.push(wanted.slice(i, i + BODIES_PER_REQUEST));
     }
+    let complete = true;
     await eachLimited(chunks, BODY_REQUESTS_AT_ONCE, async (chunk) => {
       let pending = chunk;
       while (pending.length > 0) {
@@ -464,6 +467,7 @@ export function createHttpTransport({
         try {
           heads = await api.notes.heads(pending);
         } catch {
+          complete = false;
           return;
         }
         if (gen !== generation()) return;
@@ -489,6 +493,7 @@ export function createHttpTransport({
         pending = next;
       }
     });
+    return complete;
   }
 
   // One warm-up at a time: search waits for one already running rather than
@@ -499,12 +504,12 @@ export function createHttpTransport({
     const gen = generation();
     const run: Promise<void> = vault
       .listNotes()
-      .then((live) =>
-        loadBodies(
+      .then(async (live) => {
+        await loadBodies(
           live.map((n) => n.note_id),
           gen,
-        ),
-      )
+        );
+      })
       .finally(() => {
         // Only its own: a lock may have started another since.
         if (warming === run) warming = null;
@@ -681,12 +686,12 @@ export function createHttpTransport({
     // In the browser, never on the server: the query is as private as the
     // notes. Bodies are fetched and opened when search opens or on the first
     // query, then reused until the note changes.
-    async search(query: string, limit = 20): Promise<ReadonlyArray<NoteMetadata>> {
-      if (searchTerms(query).length === 0) return [];
+    async search(query: string, limit = 20): Promise<SearchResult> {
+      if (searchTerms(query).length === 0) return { notes: [], complete: true };
       await warming?.catch(() => undefined);
       const live = await vault.listNotes();
-      await loadBodies(live.map((n) => n.note_id));
-      return rankNotes(
+      const complete = await loadBodies(live.map((n) => n.note_id));
+      const notes = rankNotes(
         live,
         (id) => {
           const hit = cached(id);
@@ -695,6 +700,7 @@ export function createHttpTransport({
         query,
         limit,
       );
+      return { notes, complete };
     },
 
     prepareSearch(): void {

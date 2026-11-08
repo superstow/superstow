@@ -94,6 +94,43 @@ describe("ReviewingPanel — pending", () => {
     await waitFor(() => expect(onUnauthorized).toHaveBeenCalledOnce(), { timeout: 5000 });
     expect(screen.queryByText("This page stopped working.")).toBeNull();
   });
+
+  it("says it could not load proposals when the first list read fails", async () => {
+    await unlockForTest();
+    vi.spyOn(transport.proposals, "list").mockRejectedValue(new Error("502"));
+    render(() => (
+      <RouteErrorBoundary>
+        <ReviewingPanel />
+      </RouteErrorBoundary>
+    ));
+    await screen.findByText("Couldn't load proposals.", undefined, { timeout: 5000 });
+    expect(screen.queryByText("This page stopped working.")).toBeNull();
+  });
+
+  it("keeps the queue when a refetch fails, for the list or the pairings", async () => {
+    await unlockForTest();
+    render(() => (
+      <RouteErrorBoundary>
+        <ReviewingPanel />
+      </RouteErrorBoundary>
+    ));
+    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(3), {
+      timeout: 5000,
+    });
+
+    for (const failing of [
+      vi.spyOn(transport.proposals, "list"),
+      vi.spyOn(transport.pairings, "list"),
+    ]) {
+      failing.mockRejectedValue(new Error("502"));
+      publish({ type: "resync" });
+      await waitFor(() => expect(failing).toHaveBeenCalled());
+      await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(3));
+      expect(screen.queryByText("Couldn't load proposals.")).toBeNull();
+      expect(screen.queryByText("This page stopped working.")).toBeNull();
+      failing.mockRestore();
+    }
+  });
 });
 
 describe("ReviewingPanel — notes that landed outside a trusted folder", () => {
@@ -486,6 +523,38 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     other.remove();
     expect(dialog).toBeInTheDocument();
     expect(dialog.isConnected).toBe(true);
+  });
+
+  it("`?` closes the shortcuts panel after focus falls to the page body", async () => {
+    await unlockForTest();
+    render(() => <ReviewingPanel />);
+    await waitFor(
+      () => expect(screen.getByText(/Proposed addition: latency simulator/)).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+    const press = () =>
+      (document.activeElement ?? document.body).dispatchEvent(
+        new KeyboardEvent("keydown", { key: "?", shiftKey: true, code: "Slash", bubbles: true }),
+      );
+    press();
+    const dialog = screen.getByRole("dialog");
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+
+    // Clicking the panel's plain text drops focus to body.
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
+
+    // With another dialog open on top, body belongs to that one, not ours.
+    const other = document.createElement("div");
+    other.setAttribute("role", "dialog");
+    other.setAttribute("aria-modal", "true");
+    document.body.appendChild(other);
+    press();
+    other.remove();
+    expect(dialog.isConnected).toBe(true);
+
+    press();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("`j` moves focus down the list", async () => {

@@ -333,9 +333,9 @@ export function createFakeTransport(): Transport {
       prepareSearch() {},
       async search(query, limit = 20) {
         const q = query.trim().toLowerCase();
-        if (q === "") return [];
+        if (q === "") return { notes: [], complete: true };
         requireUnlocked();
-        return [...store.notes.values()]
+        const notes = [...store.notes.values()]
           .filter((n) => n.deleted_at === null)
           .filter(
             (n) =>
@@ -345,6 +345,7 @@ export function createFakeTransport(): Transport {
           )
           .slice(0, limit)
           .map(noteWire);
+        return { notes, complete: true };
       },
       async updateMetadata(noteId, patch) {
         requireUnlocked();

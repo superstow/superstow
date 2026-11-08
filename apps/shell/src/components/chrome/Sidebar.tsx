@@ -87,6 +87,7 @@ import {
   getExpandedFolders,
 } from "@/lib/theme";
 import { ApiErrorResponse, transport } from "@/lib/transport";
+import { heldLatest } from "@/lib/ui/held-latest";
 import { isMenuKey } from "@/lib/ui/workspace-layout";
 import { DeleteFolderDialog } from "./DeleteFolderDialog";
 import { DeleteNoteDialog } from "./DeleteNoteDialog";
@@ -159,6 +160,8 @@ export function Sidebar(props: Props) {
     () => transport.folders.dirs.list({ include_deleted: true }),
     { initialValue: [] },
   );
+  // A failed refetch keeps the folders already held.
+  const folderMarkers = heldLatest(declaredFolders, []);
   // A folder made, moved or trashed on another device arrives as one event.
   onMount(() => {
     const unsub = realtime.subscribeToEvents((ev) => {
@@ -168,13 +171,14 @@ export function Sidebar(props: Props) {
   });
   // Agent access rules, shared with the settings card and pairing flow via
   // the module store: a change made here is visible there the moment it lands,
-  // and vice versa. Read via `.latest` (the explorer-reactivity guardrail) so a
-  // refetch never suspends the root <Suspense>.
-  const folderSettings = createFolderSettingsStore().resource;
+  // and vice versa. Read through `heldLatest` (the explorer-reactivity
+  // guardrail): a refetch never suspends the root <Suspense>, and a failed one
+  // keeps the rules already held.
+  const folderRules = heldLatest(createFolderSettingsStore().resource, []);
   // The rules as the client resolves them, for labelling. The engine resolves
   // its own copy for anything that guards data; a wrong answer here is a wrong
   // label, never a disclosure.
-  const accessRules = createMemo(() => rulesFrom(folderSettings.latest ?? []));
+  const accessRules = createMemo(() => rulesFrom(folderRules()));
 
   /**
    * The access mark a row carries, so its agent access is visible rather than
@@ -197,11 +201,11 @@ export function Sidebar(props: Props) {
   const folderTree = createMemo(() =>
     buildNoteTree(
       [...liveNotes(), ...store.trashedNotes()],
-      // `.latest`, not `declaredFolders()`: refetchFolders() (folder create /
-      // delete) otherwise suspends this read and — since the explorer is under
-      // the root <Suspense> — blanks the whole app. `.latest` keeps the
+      // `folderMarkers()`, not `declaredFolders()`: refetchFolders() (folder
+      // create / delete) otherwise suspends this read and — since the explorer
+      // is under the root <Suspense> — blanks the whole app. It keeps the
       // previous folder list during the refetch and never suspends.
-      declaredFolders.latest ?? [],
+      folderMarkers(),
     ),
   );
   const trashCount = createMemo(() => folderTree().trash.length);
@@ -351,7 +355,9 @@ export function Sidebar(props: Props) {
   /** Every folder the vault has, for the move picker. */
   const allFolderPaths = createMemo(() => {
     const paths = new Set<string>(
-      (declaredFolders.latest ?? []).filter((f) => f.deleted_at === null).map((f) => f.folder_path),
+      folderMarkers()
+        .filter((f) => f.deleted_at === null)
+        .map((f) => f.folder_path),
     );
     for (const note of liveNotes()) {
       const parent = parentFolder(note.path);
@@ -656,7 +662,7 @@ export function Sidebar(props: Props) {
     kind: RuleKind,
   ): MoveEffect | null | undefined {
     try {
-      return planMoveRules(folderSettings.latest ?? [], from, to, kind).effect;
+      return planMoveRules(folderRules(), from, to, kind).effect;
     } catch (err) {
       setMutationError(messageFor(err, "Move failed."));
       return undefined;
@@ -733,7 +739,7 @@ export function Sidebar(props: Props) {
       // every descendant note path — no partial-move window. The optimistic
       // overlays above keep the tree current and stay authoritative for the
       // notes; refetchFolders reflects the moved marker (flash-free via
-      // declaredFolders.latest).
+      // folderMarkers).
       await transport.folders.dirs.move(srcPath, newFolderPath);
       void refetchFolders();
       announceMove(effect, newFolderPath, targetFolder);
@@ -922,7 +928,7 @@ export function Sidebar(props: Props) {
   // True when any ancestor folder of `path` currently has a trashed marker —
   // i.e. the note was deleted as part of a folder delete, not on its own.
   function ancestorFolderTrashed(path: string | null): boolean {
-    const markers = declaredFolders.latest ?? [];
+    const markers = folderMarkers();
     for (let p = parentFolder(path); p != null; p = parentFolder(p)) {
       if (markers.some((f) => f.folder_path === p && f.deleted_at !== null)) return true;
     }

@@ -15,6 +15,7 @@ import { WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { _resetFolderSettingsStoreForTests } from "@/lib/folders/settings-store";
 import { takeNewNote } from "@/lib/notes/new-note";
 import { _resetNotesStoreForTests, refetchNotes } from "@/lib/notes/store";
+import { publish } from "@/lib/realtime/bus";
 import { WORKSPACE_HOME } from "@/lib/routes";
 import { sessionStore } from "@/lib/session";
 import { applyBookmarks, applyExpandedFolders, getExpandedFolders } from "@/lib/theme";
@@ -934,6 +935,44 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Search in folder" }));
 
     expect(opened).toEqual(["captures"]);
+  });
+
+  it("keeps the tree as it was when a folder or rules refetch fails", async () => {
+    store.folders.set("kept-empty", { folder_path: "kept-empty", deleted_at: null });
+    await transport.folders.settings.set("decisions", "trusted");
+    const uncaught: unknown[] = [];
+    const onRejection = (reason: unknown) => uncaught.push(reason);
+    const onError = (e: ErrorEvent) => uncaught.push(e.error);
+    process.on("unhandledRejection", onRejection);
+    window.addEventListener("error", onError);
+    try {
+      renderAt("/welcome", () => <Sidebar />);
+      await waitFor(() => expect(screen.getByText("kept-empty")).toBeInTheDocument(), {
+        timeout: 3000,
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("img", { name: "Trusted, set here" })).toBeInTheDocument(),
+      );
+
+      const dirs = vi.spyOn(transport.folders.dirs, "list").mockRejectedValue(new Error("502"));
+      const rules = vi
+        .spyOn(transport.folders.settings, "list")
+        .mockRejectedValue(new Error("502"));
+      publish({ type: "resync" });
+      await waitFor(() => {
+        expect(dirs).toHaveBeenCalled();
+        expect(rules).toHaveBeenCalled();
+      });
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(screen.getByText("kept-empty")).toBeInTheDocument();
+      expect(screen.getByRole("img", { name: "Trusted, set here" })).toBeInTheDocument();
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onRejection);
+      window.removeEventListener("error", onError);
+      vi.restoreAllMocks();
+    }
   });
 
   it("lets the palette open the move dialog for a note", async () => {

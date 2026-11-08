@@ -36,8 +36,18 @@ export function ShortcutsPanel(props: Props) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "?" || event.repeat) return;
       // Only this panel's own dialog: `?` typed in one opened on top belongs to it.
-      if (!(event.target instanceof Element)) return;
-      if (!event.target.closest(`[aria-labelledby="${TITLE_ID}"]`)) return;
+      // Focus falls to body when the person clicks the panel's plain text; the
+      // key is still ours then, as long as no other dialog is open.
+      const target = event.target;
+      if (target === document.body) {
+        const open = document.querySelectorAll('[aria-modal="true"]');
+        if (open.length !== 1 || open[0]?.getAttribute("aria-labelledby") !== TITLE_ID) return;
+      } else if (
+        !(target instanceof Element) ||
+        !target.closest(`[aria-labelledby="${TITLE_ID}"]`)
+      ) {
+        return;
+      }
       event.preventDefault();
       props.onClose();
     };

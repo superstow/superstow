@@ -19,6 +19,7 @@ import { useShortcutScope } from "@/lib/keyboard/registry";
 import { refetchNotes } from "@/lib/notes/store";
 import { realtime } from "@/lib/realtime";
 import { ApiErrorResponse, transport } from "@/lib/transport";
+import { heldLatest } from "@/lib/ui/held-latest";
 import { BulkActionBar } from "./BulkActionBar";
 import { ConflictDialog } from "./ConflictDialog";
 import { EmptyQueue } from "./EmptyQueue";
@@ -129,9 +130,11 @@ export function ReviewingPanel(props: Props) {
     if (!transport.isUnlocked()) return null;
     return { status: isHistory() ? "resolved" : "pending" } as const;
   }, loadProposals);
-  // Reading an errored resource throws, which would take the page down; the
-  // load error is shown (or, for an ended session, routed) below instead.
-  const proposals = () => (resource.error ? undefined : resource());
+  // Reading an errored resource throws, which would take the page down. A failed
+  // refetch keeps the queue already shown; a failed first load leaves this
+  // undefined, and the load error is shown (or, for an ended session, routed)
+  // below instead.
+  const proposals = heldLatest<LoadResult | undefined>(resource, undefined);
   const [landed, { refetch: refetchLanded }] = createResource(
     () => (!isHistory() && transport.isUnlocked() ? true : null),
     loadLanded,
@@ -677,7 +680,7 @@ export function ReviewingPanel(props: Props) {
           <p class="font-sans text-caption text-fg-tertiary">Loading…</p>
         </Match>
 
-        <Match when={loadError() === "network"}>
+        <Match when={loadError() === "network" && proposals() === undefined}>
           <Card elevation="flat" tone="danger" padding="md">
             <h2 class="font-serif text-h3 text-fg">Couldn't load proposals.</h2>
             <p class="font-sans text-body text-fg-secondary mt-2">

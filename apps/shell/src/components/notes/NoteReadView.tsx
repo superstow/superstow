@@ -287,6 +287,10 @@ export function NoteReadView(props: Props) {
             </PaperGutter>
           </Match>
 
+          {/* An ended session: the effect above sends the person to sign in.
+              Matched here so the read below never rethrows the error. */}
+          <Match when={readError()?.kind === "unauthorized"}>{null}</Match>
+
           <Match when={readError()?.kind === "network"}>
             <PaperGutter>
               <Card elevation="flat" tone="danger" padding="md">

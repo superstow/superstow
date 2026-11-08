@@ -987,7 +987,7 @@ describe("the device record", () => {
       );
       await vi.waitFor(async () => {
         await new Promise((r) => setTimeout(r, 5));
-        expect(await t.notes.search("forged")).toHaveLength(1);
+        expect((await t.notes.search("forged")).notes).toHaveLength(1);
       });
       server.calls.length = 0;
       await t.notes

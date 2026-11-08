@@ -92,6 +92,8 @@ export function CommandPalette(props: {
   const [query, setQuery] = createSignal("");
   const [scope, setScope] = createSignal(props.scope);
   const [found, setFound] = createSignal<ReadonlyArray<NoteMetadata>>([]);
+  // The last search could not read every note (the server failed or was too slow).
+  const [incomplete, setIncomplete] = createSignal(false);
   const [active, setActive] = createSignal(0);
   let input: HTMLInputElement | undefined;
 
@@ -218,19 +220,23 @@ export function CommandPalette(props: {
           .map((id) => byId().get(id))
           .filter((n): n is NoteMetadata => n !== undefined && n.deleted_at === null);
         setFound(s === null ? tabs : tabs.filter((n) => isUnderPath(n.path, s)));
+        setIncomplete(false);
         return;
       }
       let current = true;
       const timer = setTimeout(() => {
         transport.notes
           .search(q)
-          .then((rows) => {
+          .then((result) => {
             if (!current) return;
-            const live = rows.filter((n) => n.deleted_at === null);
+            const live = result.notes.filter((n) => n.deleted_at === null);
             setFound(s === null ? live : live.filter((n) => isUnderPath(n.path, s)));
+            setIncomplete(!result.complete);
           })
           .catch(() => {
-            if (current) setFound([]);
+            if (!current) return;
+            setFound([]);
+            setIncomplete(true);
           });
       }, 150);
       onCleanup(() => {
@@ -457,8 +463,13 @@ export function CommandPalette(props: {
           <Show when={notesFirst()} fallback={[commandGroup(), noteGroup()]}>
             {[noteGroup(), commandGroup()]}
           </Show>
-          <Show when={options().length === 0}>
+          <Show when={options().length === 0 && !incomplete()}>
             <p class="palette__empty">{query().trim() ? "Nothing matches." : "No open notes."}</p>
+          </Show>
+          <Show when={incomplete()}>
+            <p class="palette__empty" role="status">
+              Some notes could not be searched just now. Try again in a moment.
+            </p>
           </Show>
         </div>
 

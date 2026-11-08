@@ -64,6 +64,20 @@ describe("useShortcutScope", () => {
     document.body.removeChild(dialog);
   });
 
+  it("ignores keys while a dialog is open even when focus has fallen to body", () => {
+    const handler = vi.fn();
+    mountScope([{ keys: "a", description: "accept", handler }]);
+    const dialog = document.createElement("div");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.textContent = "Plain text the person clicked";
+    document.body.appendChild(dialog);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    expect(handler).not.toHaveBeenCalled();
+    document.body.removeChild(dialog);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
   it("only the top scope handles — lower scopes are inert", () => {
     const lower = vi.fn();
     const upper = vi.fn();

@@ -724,8 +724,30 @@ describe("HttpTransport", () => {
         made.push((await transport.notes.createNote({ body: `kiwi ${i}` })).note_id);
       }
       const found = await transport.notes.search("kiwi");
-      expect(new Set(found.map((n) => n.note_id))).toEqual(new Set(made));
+      expect(new Set(found.notes.map((n) => n.note_id))).toEqual(new Set(made));
       expect(server.calls.filter((c) => c.path === "/notes/heads")).toHaveLength(3);
+    });
+
+    it("says so when a search could not read the bodies, and matches names only", async () => {
+      const note = await transport.notes.createNote({ body: "a quince", path: "fruit" });
+      // The fake server's own fetch: a second spy would wrap itself.
+      const fetchSpy = vi.mocked(globalThis.fetch);
+      const real = fetchSpy.getMockImplementation();
+      if (!real) throw new Error("the fake server is not installed");
+      fetchSpy.mockImplementation(async (input, init) => {
+        if (String(input).endsWith("/notes/heads")) throw new TypeError("network down");
+        return real(input, init);
+      });
+      const byBody = await transport.notes.search("quince");
+      expect(byBody).toEqual({ notes: [], complete: false });
+      const byName = await transport.notes.search("fruit");
+      expect(byName.complete).toBe(false);
+      expect(byName.notes.map((n) => n.note_id)).toEqual([note.note_id]);
+
+      fetchSpy.mockImplementation(real);
+      const read = await transport.notes.search("quince");
+      expect(read.complete).toBe(true);
+      expect(read.notes.map((n) => n.note_id)).toEqual([note.note_id]);
     });
 
     it("asks the server when told to read fresh", async () => {
@@ -755,7 +777,7 @@ describe("HttpTransport", () => {
       transport.notes.prepareSearch();
       const found = await transport.notes.search("zebra");
 
-      expect(found.map((n) => n.note_id)).toEqual([made[7]]);
+      expect(found.notes.map((n) => n.note_id)).toEqual([made[7]]);
       const heads = server.calls.filter((c) => c.path === "/notes/heads");
       expect(heads).toHaveLength(3);
       for (const h of heads) expect((h.body?.note_ids as string[]).length).toBeLessThanOrEqual(100);

@@ -177,9 +177,17 @@ export function createApiClient(config: ApiClientConfig) {
           `/account/notes${opts?.include_deleted ? "?include_deleted=1" : ""}`,
         ),
       get: (noteId: string) => request<NoteSnapshot>("GET", `/notes/${noteId}`),
-      /** Several notes' heads at once; ones the server does not have are left out. */
+      /**
+       * Several notes' heads at once; ones the server does not have are left out.
+       * A read sent as a POST (the ids do not fit a URL), so it gets the read deadline.
+       */
       heads: (noteIds: ReadonlyArray<string>) =>
-        request<ReadonlyArray<NoteSnapshot>>("POST", "/notes/heads", { note_ids: noteIds }),
+        request<ReadonlyArray<NoteSnapshot>>(
+          "POST",
+          "/notes/heads",
+          { note_ids: noteIds },
+          READ_TIMEOUT_MS,
+        ),
       create: (body: NoteCreateRequest) =>
         request<NoteRecord>("POST", "/notes", body, LOCKED_WRITE_TIMEOUT_MS),
       /** A save: no deadline, see `READ_TIMEOUT_MS`. */

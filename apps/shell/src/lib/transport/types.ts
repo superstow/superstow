@@ -94,9 +94,17 @@ export type ProposalBodyResult =
   | { readonly body: string }
   | { readonly decryptError: EnvelopeErrorCode };
 
+/** What a search found. `complete` is false when some bodies could not be read
+ *  (the server failed or took too long), so those notes matched on their names
+ *  only; the next search asks for them again. */
+export type SearchResult = {
+  readonly notes: ReadonlyArray<NoteMetadata>;
+  readonly complete: boolean;
+};
+
 export interface NotesGateway {
   list(opts?: { include_deleted?: boolean }): Promise<ReadonlyArray<NoteMetadata>>;
-  search(query: string, limit?: number): Promise<ReadonlyArray<NoteMetadata>>;
+  search(query: string, limit?: number): Promise<SearchResult>;
   updateMetadata(noteId: string, patch: Record<string, unknown>): Promise<NoteMetadata>;
   restore(noteId: string): Promise<NoteMetadata>;
   delete(noteId: string): Promise<void>;

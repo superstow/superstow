@@ -6,13 +6,14 @@
 
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/chrome/Sidebar";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
 import { _resetNotesStoreForTests } from "@/lib/notes/store";
 import { _resetPendingCountForTests } from "@/lib/proposals/pending-count";
 import { sessionStore } from "@/lib/session";
 import { applyExpandedFolders } from "@/lib/theme";
+import { transport } from "@/lib/transport";
 import { seed, store } from "../../../support/fake-transport";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
@@ -27,6 +28,7 @@ beforeEach(async () => {
 afterEach(() => {
   sessionStore.signOut();
   lockForTest();
+  vi.restoreAllMocks();
 });
 
 function renderShell(path = "/welcome", withExplorer = false) {
@@ -101,6 +103,25 @@ describe("CommandPalette", () => {
     const note = await screen.findByRole("option", { name: /mock-layer/ }, { timeout: 3000 });
     fireEvent.click(note);
     await waitFor(() => expect(history.get()).toBe("/notes/note-002"));
+  });
+
+  it("says so when some notes could not be searched", async () => {
+    const search = vi.spyOn(transport.notes, "search").mockResolvedValue({
+      notes: [],
+      complete: false,
+    });
+    renderShell();
+    openWithKeys();
+    fireEvent.input(field(), { target: { value: "quince" } });
+    await screen.findByText(/Some notes could not be searched just now/, undefined, {
+      timeout: 3000,
+    });
+    expect(screen.queryByText("Nothing matches.")).toBeNull();
+
+    search.mockResolvedValue({ notes: [], complete: true });
+    fireEvent.input(field(), { target: { value: "quinces" } });
+    await waitFor(() => expect(search).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByText(/Some notes could not be searched/)).toBeNull());
   });
 
   it("puts a note first when its name answers better than any command", async () => {

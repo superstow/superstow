@@ -63,6 +63,15 @@ describe("api client - read timeout", () => {
     await settled;
   });
 
+  it("gives up on a held /notes/heads, a read sent as a POST", async () => {
+    vi.useFakeTimers();
+    hangingFetch();
+    const read = api.notes.heads(["note-1"]);
+    const settled = expect(read).rejects.toBeInstanceOf(RequestTimeoutError);
+    await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
+    await settled;
+  });
+
   it("puts no deadline on a write", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")

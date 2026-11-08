@@ -3,6 +3,7 @@ import { isServer } from "solid-js/web";
 import type { NoteMetadata } from "@/lib/api/types";
 import { realtime } from "@/lib/realtime";
 import { transport } from "@/lib/transport";
+import { heldLatest } from "@/lib/ui/held-latest";
 
 /**
  * Notes-list state for the explorer.
@@ -151,13 +152,10 @@ export function createNotesStore(): NotesStore {
     if (resource.state === "ready") flushOverlayDrops();
   });
 
-  // A failed refetch keeps the list already held. `.latest` throws on an errored
-  // resource, and this memo sits under whichever page made the store: a dropped
-  // connection must not replace an open editor with an error page.
-  const loadedNotes = createMemo<ReadonlyArray<NoteMetadata>>(
-    (held) => (resource.error ? held : (resource.latest ?? [])),
-    [],
-  );
+  // A failed refetch keeps the list already held. This memo sits under
+  // whichever page made the store: a dropped connection must not replace an
+  // open editor with an error page.
+  const loadedNotes = heldLatest<ReadonlyArray<NoteMetadata>>(resource, []);
   const allNotes = createMemo<ReadonlyArray<NoteMetadata>>(() => {
     if (isServer) return [];
     // Read `.latest`, NOT `resource()`. A mutation refetches by bumping the

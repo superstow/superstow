@@ -445,7 +445,7 @@ describe("sealed metadata", () => {
     await transport.notes.createNote({ body: "unrelated", path: "misc/b" });
 
     const results = await transport.notes.search("zebra");
-    expect(results.map((n) => n.note_id)).toEqual([byTitle.note_id, byBody.note_id]);
+    expect(results.notes.map((n) => n.note_id)).toEqual([byTitle.note_id, byBody.note_id]);
     expect(server.calls.some((c) => c.path.includes("search"))).toBe(false);
     expect(JSON.stringify(server.calls)).not.toContain("zebra");
   });
