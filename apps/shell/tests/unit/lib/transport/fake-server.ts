@@ -33,7 +33,14 @@ type FakeNote = {
   seal_key: number;
   deleted_at: string | null;
   updated_at: string;
-  snapshot: { snapshot_id: string; payload: string; op_count: number; seal_key: number };
+  snapshot: {
+    snapshot_id: string;
+    payload: string;
+    op_count: number;
+    seal_key: number;
+    /** On a re-seal: the snapshot that first wrote this text, as on the server. */
+    body_of?: string;
+  };
   /** Plaintext from before sealing, for the legacy upgrade. */
   legacy?: { path: string | null; frontmatter: Record<string, unknown> };
   /** Set on a note a bridge created. */
@@ -61,9 +68,10 @@ export function installFakeServer(initialKdf: KdfParams) {
   // The note the next accepts are for: the fake keeps no proposals, so a test
   // names the target to have an accept checked against its key.
   let acceptTarget: string | null = null;
-  // When that note last changed as the proposal saw it: the real server refuses
-  // an accept if the row's `updated_at` has moved past the proposal's `created_at`.
-  let acceptSince = "";
+  // The text the proposal read: the real server refuses an accept once the head
+  // carries other text. A re-seal or a rename keeps it.
+  let acceptBody = "";
+  const bodyOf = (n: FakeNote) => n.snapshot.body_of ?? n.snapshot.snapshot_id;
   // How many heads one response carries, as the real server's size budget.
   let headsCap = Number.POSITIVE_INFINITY;
   // The head each accepted proposal replaced, for its undo.
@@ -181,11 +189,6 @@ export function installFakeServer(initialKdf: KdfParams) {
           wraps: Array<{ pairing_id: string; wrapped_shared_key: string }>;
         }
       | undefined;
-    // A step forward of any size, as on the server: Re-secure sharing moves past a
-    // mark the server fell behind.
-    if (rotation && rotation.shared_key_version <= sharedKeyVersion) {
-      return conflict({ shared_key_version: sharedKeyVersion });
-    }
     // Anything new under a shared key: a head, metadata on a row that stays on
     // one, or the rules bridges read. An un-share names key 0, and runs.
     const sealsShared = (c: Record<string, unknown>) =>
@@ -200,7 +203,17 @@ export function installFakeServer(initialKdf: KdfParams) {
     ) {
       return conflict({ rotation_owed: true });
     }
+    // Stale before the rotation's own checks, as on the server: a stale note was
+    // not re-sealed, and is read again (409), not refused as left behind (400).
+    if (staleNotes.length > 0 || staleDocs.length > 0) {
+      return conflict({ notes: staleNotes, docs: staleDocs });
+    }
     if (rotation) {
+      // A step forward of any size, as on the server: Re-secure sharing moves past a
+      // mark the server fell behind.
+      if (rotation.shared_key_version <= sharedKeyVersion) {
+        return conflict({ shared_key_version: sharedKeyVersion });
+      }
       const active = bridges
         .filter((b) => b.revoked_at === null)
         .map((b) => b.bridge_id)
@@ -208,6 +221,16 @@ export function installFakeServer(initialKdf: KdfParams) {
       const given = rotation.wraps.map((w) => w.pairing_id).sort();
       if (exactBridges && JSON.stringify(given) !== JSON.stringify(active)) {
         return conflict({ bridges: active });
+      }
+      // The real server refuses a rotation that leaves out a proposal waiting under
+      // its current key.
+      const named = (rotation as { pending_proposals?: ReadonlyArray<string> }).pending_proposals;
+      if (
+        waiting.some(
+          (p) => p.seal_key === sharedKeyVersion && !named?.includes(p.proposal_id as string),
+        )
+      ) {
+        return conflict({});
       }
       // The real server refuses a rotation that leaves a live note under an
       // older shared key.
@@ -219,19 +242,6 @@ export function installFakeServer(initialKdf: KdfParams) {
         return !trashed && key > 0 && key !== rotation.shared_key_version;
       }).length;
       if (left > 0) return invalid(`${left} shared notes were not re-sealed under the new key`);
-      // The real server refuses a rotation that leaves out a proposal waiting under
-      // its current key.
-      const named = (rotation as { pending_proposals?: ReadonlyArray<string> }).pending_proposals;
-      if (
-        waiting.some(
-          (p) => p.seal_key === sharedKeyVersion && !named?.includes(p.proposal_id as string),
-        )
-      ) {
-        return conflict({});
-      }
-    }
-    if (staleNotes.length > 0 || staleDocs.length > 0) {
-      return conflict({ notes: staleNotes, docs: staleDocs });
     }
     const now = nextStamp();
     const out = { notes: [] as unknown[], docs: [] as unknown[] };
@@ -260,6 +270,7 @@ export function installFakeServer(initialKdf: KdfParams) {
             payload: snap.payload as string,
             op_count: n.snapshot.op_count,
             seal_key: c.seal_key,
+            body_of: bodyOf(n),
           };
         }
       }
@@ -379,10 +390,14 @@ export function installFakeServer(initialKdf: KdfParams) {
       const status = url.searchParams.get("status");
       return json(200, status === "pending" ? waiting : []);
     }
-    const proposalId = path.match(/^\/proposals\/([^/]+)\/(accept|undo)$/);
+    const proposalId = path.match(/^\/proposals\/([^/]+)\/(accept|undo|reject)$/);
+    if (proposalId && method === "POST" && proposalId[2] === "reject") return json(200, {});
+    if (/^\/proposals\/[^/]+$/.test(path) && method === "DELETE") {
+      return new Response(null, { status: 204 });
+    }
     if (proposalId && method === "POST" && proposalId[2] === "accept") {
       const target = acceptTarget ? notes.get(acceptTarget) : undefined;
-      if (target && target.updated_at > acceptSince) {
+      if (target && bodyOf(target) !== acceptBody) {
         return conflict({ current_head_op_id: "", changed_paragraphs: [] });
       }
       const snap = body?.materialized_snapshot as
@@ -543,7 +558,8 @@ export function installFakeServer(initialKdf: KdfParams) {
     /** Check the next accepts against this note's key, as the server does. */
     acceptsFor(noteId: string) {
       acceptTarget = noteId;
-      acceptSince = notes.get(noteId)?.updated_at ?? "";
+      const n = notes.get(noteId);
+      acceptBody = n ? bodyOf(n) : "";
     },
     /** Answer at most `n` heads per request, as the size budget does. */
     capHeads(n: number) {

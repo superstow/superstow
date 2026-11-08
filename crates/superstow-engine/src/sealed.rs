@@ -386,8 +386,10 @@ impl Engine {
                     snapshots::get_latest_for_note(&mut *tx, &change.note_id, account_id).await?;
                 match (&change.snapshot, head) {
                     (Some(snap), Some(head)) if head.snapshot_id == snap.previous_snapshot_id => {
-                        // Stamped with the note's new key by the insert itself.
-                        snapshots::insert(
+                        // Stamped with the note's new key by the insert itself,
+                        // and marked as the head's text, so a proposal that read
+                        // it is not taken for stale.
+                        snapshots::insert_reseal(
                             &mut *tx,
                             &SnapshotRow {
                                 snapshot_id: snap.snapshot_id.clone(),
@@ -398,6 +400,7 @@ impl Engine {
                                 op_count: head.op_count,
                                 created_at: now.clone(),
                             },
+                            &head.snapshot_id,
                         )
                         .await?;
                     }
@@ -406,12 +409,6 @@ impl Engine {
                     (None, None) => {}
                     _ => stale_notes.push(change.note_id.clone()),
                 }
-            }
-        }
-        if let Some(rotation) = &batch.rotation {
-            if let Err(e) = self.apply_rotation(&mut tx, account_id, rotation).await {
-                drop(tx);
-                return Err(e);
             }
         }
         let mut stale_docs = Vec::new();
@@ -444,6 +441,14 @@ impl Engine {
                 "the vault changed since it was read",
                 json!({ "notes": stale_notes, "docs": stale_docs }),
             ));
+        }
+        // After the stale check: a stale note was not re-sealed, and the rotation
+        // would refuse it as left behind (400) where a read again (409) is owed.
+        if let Some(rotation) = &batch.rotation {
+            if let Err(e) = self.apply_rotation(&mut tx, account_id, rotation).await {
+                drop(tx);
+                return Err(e);
+            }
         }
         let touched: Vec<&str> = batch
             .notes

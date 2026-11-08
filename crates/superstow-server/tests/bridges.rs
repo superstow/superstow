@@ -1336,7 +1336,8 @@ async fn an_approve_records_the_id_the_browser_chose() {
 }
 
 /// A rotation re-seals every shared note, and that is not an edit: a proposal
-/// waiting on one of them still lands, under the new key. A rename still counts.
+/// waiting on one of them still lands, under the new key. Without a recorded base,
+/// a rename still counts.
 #[tokio::test]
 async fn a_rotation_is_not_an_edit_to_a_pending_proposal() {
     let app = build_router(AppState::for_tests(test_pool().await));
@@ -1461,6 +1462,189 @@ async fn a_rotation_is_not_an_edit_to_a_pending_proposal() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = accept("prop_kept2", "snap_kept2").await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
+/// A share or un-share re-seals the same body under another key, and a rename
+/// writes only metadata: a proposal that read the body still lands after either.
+/// An edit to the body still refuses it.
+#[tokio::test]
+async fn a_reseal_or_rename_is_not_an_edit_to_a_proposal_that_read_the_body() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    let ids = ["note_shared40", "note_shared41", "note_shared42"];
+    for id in ids {
+        note(&app, &session, id, "shared").await;
+    }
+    let (_, proposer) = approved_bridge(&app, &session, &account).await;
+    let head = |id: &'static str| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            let (_, h) = send(
+                &app,
+                Method::GET,
+                &format!("/api/v1/notes/{id}"),
+                Auth::Session(&session),
+                None,
+            )
+            .await;
+            h["snapshot_id"].clone()
+        }
+    };
+    for (n, id) in ids.iter().enumerate() {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            "/api/v1/bridge/proposals",
+            Auth::Bridge(&proposer),
+            Some(json!({
+                "proposal_id": format!("prop_read{n}"), "target_note_id": id,
+                "base_snapshot_id": head(id).await,
+                "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let batch = |notes: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            let (status, body) = send(
+                &app,
+                Method::POST,
+                "/api/v1/notes/batch",
+                Auth::Session(&session),
+                Some(json!({ "notes": notes })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+    };
+    // Un-share and share again: two re-seals of the same body.
+    for (version, access, key, snap) in [
+        (1, "private", 0, "snap_unshare40"),
+        (2, "shared", 1, "snap_share40"),
+    ] {
+        batch(json!([{
+            "note_id": "note_shared40", "expected_version": version, "meta": "bWV0YQ",
+            "access": access, "seal_key": key,
+            "snapshot": { "snapshot_id": snap, "payload": "cmVzZWFs",
+                          "previous_snapshot_id": head("note_shared40").await },
+        }]))
+        .await;
+    }
+    // A rename.
+    batch(json!([{ "note_id": "note_shared41", "expected_version": 1, "meta": "cmVuYW1lZA" }]))
+        .await;
+    // An edit to the body.
+    let (status, body) = send(
+        &app,
+        Method::PATCH,
+        "/api/v1/notes/note_shared42",
+        Auth::Session(&session),
+        Some(json!({
+            "previous_snapshot_id": head("note_shared42").await,
+            "snapshot": { "snapshot_id": "snap_edit42", "payload": "bmV3", "nonce": "",
+                          "associated_data": "", "op_count": 0, "seal_key": 1 },
+            "ops": [],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    for (n, want) in [
+        (0, StatusCode::OK),
+        (1, StatusCode::OK),
+        (2, StatusCode::CONFLICT),
+    ] {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            &format!("/api/v1/proposals/prop_read{n}/accept"),
+            Auth::Session(&session),
+            Some(json!({
+                "materialized_snapshot": { "snapshot_id": format!("snap_accept{n}"),
+                                           "payload": "bmV3", "seal_key": 1 },
+            })),
+        )
+        .await;
+        assert_eq!(status, want, "prop_read{n}: {body}");
+    }
+}
+
+/// An undo deletes the snapshot the accept wrote. After a share or un-share has
+/// re-sealed that snapshot, the head is the re-seal and holds the accepted text,
+/// so an undo would change nothing: it is refused and says why.
+#[tokio::test]
+async fn an_undo_after_a_reseal_is_refused() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_shared43", "shared").await;
+    let (_, proposer) = approved_bridge(&app, &session, &account).await;
+    let head = || {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            let (_, h) = send(
+                &app,
+                Method::GET,
+                "/api/v1/notes/note_shared43",
+                Auth::Session(&session),
+                None,
+            )
+            .await;
+            h["snapshot_id"].clone()
+        }
+    };
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&proposer),
+        Some(json!({
+            "proposal_id": "prop_undo43", "target_note_id": "note_shared43",
+            "base_snapshot_id": head().await,
+            "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/proposals/prop_undo43/accept",
+        Auth::Session(&session),
+        Some(json!({
+            "materialized_snapshot": { "snapshot_id": "snap_accept43", "payload": "bmV3", "seal_key": 1 },
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/notes/batch",
+        Auth::Session(&session),
+        Some(json!({ "notes": [{
+            "note_id": "note_shared43", "expected_version": 1, "meta": "bWV0YQ",
+            "access": "private", "seal_key": 0,
+            "snapshot": { "snapshot_id": "snap_unshare43", "payload": "cmVzZWFs",
+                          "previous_snapshot_id": "snap_accept43" },
+        }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/proposals/prop_undo43/undo",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(head().await, json!("snap_unshare43"));
 }
 
 /// A bridge approved and never collected holds a wrap no program ever received.
@@ -1716,6 +1900,50 @@ async fn a_rotation_can_move_past_versions_but_never_back() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+/// A rotation that carries a stale version for one note answers 409, the code the
+/// browser reads again on, not a 400 for the note it could not re-seal.
+#[tokio::test]
+async fn a_rotation_with_a_stale_note_answers_conflict() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, _) = signup(&app).await;
+    note(&app, &session, "note_shared31", "shared").await;
+    let (_, head) = send(
+        &app,
+        Method::GET,
+        "/api/v1/notes/note_shared31",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    // A rename lands after the browser read version 1.
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/notes/batch",
+        Auth::Session(&session),
+        Some(json!({
+            "notes": [{ "note_id": "note_shared31", "expected_version": 1, "meta": "cmVuYW1lZA" }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/notes/batch",
+        Auth::Session(&session),
+        Some(json!({
+            "notes": [{ "note_id": "note_shared31", "expected_version": 1, "meta": "bmV3", "seal_key": 2,
+                        "snapshot": { "snapshot_id": "snap_stale01", "payload": "bmV3Ym9keQ",
+                                      "previous_snapshot_id": head["snapshot_id"] } }],
+            "rotation": { "shared_key_version": 2, "wraps": [] },
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["details"]["notes"], json!(["note_shared31"]));
 }
 
 /// The browser's sealed list of proposals held over a rotation has to name every one

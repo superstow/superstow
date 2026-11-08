@@ -286,6 +286,10 @@ mod migration_immutability {
                 "038_storage_usage.sql",
                 "85b9950a2f9c4e2245ac077c4708a34a8911549607eaa375d629586aa6eb34dd",
             ),
+            (
+                "039_snapshot_body_of.sql",
+                "b3a1ebd556dd6d1f35a6cc18b356ce4b2b1df5bc1f631d90c279ab141e30b2cf",
+            ),
         ])
     }
 

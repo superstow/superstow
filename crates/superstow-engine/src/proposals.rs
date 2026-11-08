@@ -243,8 +243,17 @@ impl Engine {
                 .await?
                 .ok_or_else(|| EngineError::not_found("target note not found"))?;
 
-            // Conflict: the note was updated after this proposal was created.
-            if note.updated_at > proposal.created_at {
+            // Conflict: the note's text changed after the proposal read it. A
+            // re-seal for a share or a rotation, or a rename, keeps the text.
+            let moved = match proposal.base_snapshot_id.as_deref() {
+                Some(base) => {
+                    snapshots::body_moved_from(&mut *tx, account_id, note_id, base).await?
+                }
+                // No recorded base (rows from before the column): when the note
+                // last changed is all there is.
+                None => note.updated_at > proposal.created_at,
+            };
+            if moved {
                 let current_head_op_id = ops::latest_for_note(&mut *tx, note_id, account_id)
                     .await?
                     .map(|(op_id, _)| op_id)
@@ -492,6 +501,18 @@ impl Engine {
             .resolved_at
             .as_deref()
             .ok_or_else(|| EngineError::invalid_input("proposal has no resolved_at timestamp"))?;
+
+        // An undo deletes the snapshot the accept wrote. A share or un-share since
+        // has re-sealed that text into a newer head, which the undo would leave.
+        if proposal.status == ProposalStatus::Accepted {
+            if let Some(note_id) = &proposal.target_note_id {
+                if snapshots::resealed_after(&mut *tx, account_id, note_id, resolved_at).await? {
+                    return Err(EngineError::invalid_input(
+                        "the note's sharing has changed since this was accepted, so it cannot be undone. Edit the note instead",
+                    ));
+                }
+            }
+        }
 
         // The ten-second undo window applies only to interactive accepts;
         // auto-accepts had no human present, so the wall-clock window is

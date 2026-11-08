@@ -2271,6 +2271,60 @@ describe("the seal gate, on the fake server", () => {
         expect(await bodyOf(id)).toBe("B");
       });
 
+      it("a discard that lands takes away the note an earlier try made", async () => {
+        await transport.folders.settings.set("in", "shared");
+        await hungAccept();
+        theOnlyNote();
+
+        await transport.proposals.dismiss("prop_again");
+
+        expect([...server.notes.keys()]).toHaveLength(0);
+      });
+
+      it("a reject that lands takes it away too", async () => {
+        await hungAccept();
+        theOnlyNote();
+
+        await transport.proposals.reject("prop_again", {});
+
+        expect([...server.notes.keys()]).toHaveLength(0);
+      });
+
+      it("a discard keeps the note once the person has typed in it", async () => {
+        await hungAccept();
+        const kept = theOnlyNote();
+        await save(kept, "mine now");
+
+        await transport.proposals.dismiss("prop_again");
+
+        expect(theOnlyNote()).toBe(kept);
+        expect(await bodyOf(kept)).toBe("mine now");
+      });
+
+      it("a discard keeps the note once the person has moved it", async () => {
+        await hungAccept();
+        const kept = theOnlyNote();
+        await transport.notes.updateMetadata(kept, { path: "elsewhere/x" });
+
+        await transport.proposals.dismiss("prop_again");
+
+        expect(theOnlyNote()).toBe(kept);
+      });
+
+      it("a discard the server refuses leaves the note", async () => {
+        await hungAccept();
+        const kept = theOnlyNote();
+        around(async (method, path, _body, send) =>
+          method === "DELETE" && path.endsWith("/proposals/prop_again")
+            ? json(400, { code: "invalid_input", message: "proposal is not pending" })
+            : send(),
+        );
+
+        await expect(transport.proposals.dismiss("prop_again")).rejects.toThrow();
+
+        expect(theOnlyNote()).toBe(kept);
+      });
+
       it("makes the note again if the kept one was purged", async () => {
         const item = await hungAccept();
         await transport.notes.purge(theOnlyNote());

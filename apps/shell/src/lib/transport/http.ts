@@ -115,6 +115,12 @@ const textDecoder = new TextDecoder();
 /** A row's version when it is created: a higher one has been written to since. */
 const META_VERSION_AT_CREATE = 1;
 
+/** A bridge request the server no longer holds as waiting: approved or denied
+ *  elsewhere, or expired. Its own words ("no such request") say none of that. */
+const REQUEST_GONE =
+  "This bridge is no longer waiting to be approved: it was approved or denied already, here or in another tab, or its code expired.";
+const isRequestGone = (err: unknown) => err instanceof ApiErrorResponse && err.status === 404;
+
 /** Not code "conflict": the review queue answers that with its changed-text
  *  dialog, and the person has to read this. */
 const acceptRefused = (message: string) =>
@@ -674,6 +680,31 @@ export function createHttpTransport({
     return status === "rejected" || status === "dismissed";
   }
 
+  /**
+   * After a reject or discard has landed: a note a try at accepting the proposal
+   * made, and that got no answer, goes too, or agents could read text the person
+   * turned down. Only one this page made and nothing has touched since: a note
+   * the person has typed in or moved may hold their own work, so it stays.
+   */
+  async function dropUnansweredTry(proposalId: string): Promise<void> {
+    if (!key) return;
+    const noteId = await noteIdForProposal(key, proposalId);
+    const made = firstHeads.get(noteId);
+    if (!made) return;
+    await vault
+      .writing(async (w) => {
+        await w.refreshNotes();
+        const kept = vault.peek(noteId);
+        if (!kept || kept.origin) return;
+        if (vault.metaVersionOf(noteId) !== META_VERSION_AT_CREATE) return;
+        if (!made.has((await api.notes.get(noteId)).snapshot_id)) return;
+        await w.mutate(purgePlan(noteId));
+        firstHeads.delete(noteId);
+      })
+      // The reject landed: a note left behind is better than a reject that reads as failed.
+      .catch(() => undefined);
+  }
+
   /** The plan that removes a note for good. */
   const purgePlan = (noteId: string) => (s: VaultState) => {
     if (!s.notes.has(noteId)) throw new PlanError("not_found", "note not found");
@@ -940,8 +971,15 @@ export function createHttpTransport({
     },
     // The reason stays client-side: sending it would mean sealing a field no
     // surface reads yet.
-    reject: (proposalId: string) => api.proposals.reject(proposalId, {}),
-    dismiss: api.proposals.dismiss,
+    reject: async (proposalId: string) => {
+      const row = await api.proposals.reject(proposalId, {});
+      await dropUnansweredTry(proposalId);
+      return row;
+    },
+    dismiss: async (proposalId: string) => {
+      await api.proposals.dismiss(proposalId);
+      await dropUnansweredTry(proposalId);
+    },
     undo: async (proposalId: string) => {
       await api.proposals.undo(proposalId);
       // The head went back to an earlier snapshot this tab has no id for.
@@ -1269,6 +1307,11 @@ export function createHttpTransport({
             const left = unanswered.get(request.request_id) ?? [];
             unanswered.set(request.request_id, [...left, pin.bridge_id]);
           }
+          if (isRequestGone(err)) {
+            throw new Error(
+              `${REQUEST_GONE} Nothing was shared from here. If it is not listed in Settings, Agents, start the bridge again for a new code.`,
+            );
+          }
           throw err;
         }
       });
@@ -1289,7 +1332,14 @@ export function createHttpTransport({
         );
         unanswered.delete(requestId);
       }
-      await api.bridges.deny(requestId);
+      try {
+        await api.bridges.deny(requestId);
+      } catch (err) {
+        if (!isRequestGone(err)) throw err;
+        throw new Error(
+          `${REQUEST_GONE} There was nothing to deny. If it is listed in Settings, Agents, disconnect it there.`,
+        );
+      }
     },
 
     resecureChoices: () => vault.resecureChoices(),

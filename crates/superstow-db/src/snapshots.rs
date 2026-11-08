@@ -28,13 +28,35 @@ pub async fn insert(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
     row: &SnapshotRow,
 ) -> Result<(), DbError> {
+    insert_with_body_of(executor, row, None).await
+}
+
+/// `insert` for a re-seal of `of`: the same text under another key. Recorded
+/// against the snapshot that first wrote that text, so a chain of re-seals
+/// names one body.
+pub async fn insert_reseal(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    row: &SnapshotRow,
+    of: &str,
+) -> Result<(), DbError> {
+    insert_with_body_of(executor, row, Some(of)).await
+}
+
+async fn insert_with_body_of(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    row: &SnapshotRow,
+    of: Option<&str>,
+) -> Result<(), DbError> {
     // Stamped with the key the note is sealed under right now, read in the same
     // statement: a snapshot always records the key its writer had to use.
     sqlx::query(
         "INSERT INTO snapshots \
-         (snapshot_id, note_id, payload, nonce, associated_data, op_count, created_at, seal_key) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, \
-                 COALESCE((SELECT seal_key FROM notes WHERE note_id = ?), 0))",
+         (snapshot_id, note_id, payload, nonce, associated_data, op_count, created_at, seal_key, \
+          body_of) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, \
+                 COALESCE((SELECT seal_key FROM notes WHERE note_id = ?2), 0), \
+                 CASE WHEN ?8 IS NULL THEN NULL ELSE \
+                   COALESCE((SELECT body_of FROM snapshots WHERE snapshot_id = ?8), ?8) END)",
     )
     .bind(&row.snapshot_id)
     .bind(&row.note_id)
@@ -43,10 +65,57 @@ pub async fn insert(
     .bind(&row.associated_data)
     .bind(row.op_count)
     .bind(&row.created_at)
-    .bind(&row.note_id)
+    .bind(of)
     .execute(executor)
     .await?;
     Ok(())
+}
+
+/// Whether the note's head carries other text than `base`, a snapshot read
+/// earlier. A re-seal of `base`, or a re-seal of a re-seal, carries the same
+/// text. A note with no head has moved.
+pub async fn body_moved_from(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    note_id: &str,
+    base: &str,
+) -> Result<bool, DbError> {
+    let (moved,): (bool,) = sqlx::query_as(
+        "SELECT COALESCE( \
+           (SELECT COALESCE(s.body_of, s.snapshot_id) FROM snapshots s \
+            JOIN notes n ON s.note_id = n.note_id \
+            WHERE s.note_id = ?1 AND n.account_id = ?2 \
+            ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1), '') \
+         IS NOT COALESCE( \
+           (SELECT COALESCE(body_of, snapshot_id) FROM snapshots \
+            WHERE snapshot_id = ?3 AND note_id = ?1), ?3)",
+    )
+    .bind(note_id)
+    .bind(account_id)
+    .bind(base)
+    .fetch_one(executor)
+    .await?;
+    Ok(moved)
+}
+
+/// Whether a re-seal was written to the note after `at`.
+pub async fn resealed_after(
+    executor: impl Executor<'_, Database = sqlx::Sqlite>,
+    account_id: &str,
+    note_id: &str,
+    at: &str,
+) -> Result<bool, DbError> {
+    let (found,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM snapshots s JOIN notes n ON s.note_id = n.note_id \
+                        WHERE s.note_id = ? AND n.account_id = ? AND s.created_at > ? \
+                          AND s.body_of IS NOT NULL)",
+    )
+    .bind(note_id)
+    .bind(account_id)
+    .bind(at)
+    .fetch_one(executor)
+    .await?;
+    Ok(found)
 }
 
 /// Return the head snapshot for `note_id`, but only if the note belongs

@@ -265,6 +265,84 @@ describe("bridges in the web transport", () => {
     expect(String(second)).not.toContain('"breq_c"');
   });
 
+  describe("a failed disconnect or approve says what happened in words a person can act on", () => {
+    it("a disconnect with no answer, and no list after it, says the bridge may still be connected", async () => {
+      const victim = await approve(0xd1, "breq_hung");
+      intercept((method, path) => {
+        if (method === "DELETE" && path.endsWith(`/${victim.bridge_id}`)) {
+          throw new TypeError("Failed to fetch");
+        }
+        if (method === "GET" && path.endsWith("/bridges")) throw new TypeError("Failed to fetch");
+        return null;
+      });
+
+      const refused = await transport.bridges.revoke(victim.bridge_id).catch((e: Error) => e);
+
+      expect(String(refused)).toMatch(/may still be connected/);
+      expect(String(refused)).not.toMatch(/Failed to fetch/);
+    });
+
+    it("a disconnect the server answers with its own words, while it still lists the bridge, says the same", async () => {
+      const victim = await approve(0xd2, "breq_404");
+      intercept((method, path) =>
+        method === "DELETE" && path.endsWith(`/${victim.bridge_id}`)
+          ? json(404, { code: "not_found", message: "bridge not found" })
+          : null,
+      );
+
+      const refused = await transport.bridges.revoke(victim.bridge_id).catch((e: Error) => e);
+
+      expect(String(refused)).toMatch(/may still be connected/);
+      expect(String(refused)).not.toMatch(/bridge not found/);
+    });
+
+    it("an approve for a request no longer waiting says to start the bridge again", async () => {
+      const k = bridgeKey(0xd3);
+      server.addBridgeRequest({
+        request_id: "breq_stale",
+        public_key: k.b64,
+        fingerprint: k.fingerprint,
+        label: "laptop",
+      });
+      const request = await transport.bridges.find(k.fingerprint);
+      if (!request) throw new Error("no request");
+      // Approved from another tab, or expired, while this page showed it.
+      intercept((method, path) =>
+        method === "POST" && path.endsWith("/breq_stale/approve")
+          ? json(404, { code: "not_found", message: "no such request" })
+          : null,
+      );
+
+      const refused = await transport.bridges
+        .approve(request, APPROVAL_SECRET)
+        .catch((e: Error) => e);
+
+      expect(String(refused)).toMatch(/no longer waiting/);
+      expect(String(refused)).toMatch(/start the bridge again/i);
+      expect(String(refused)).not.toMatch(/no such request/);
+    });
+
+    it("a deny for a request no longer waiting says so too", async () => {
+      const k = bridgeKey(0xd4);
+      server.addBridgeRequest({
+        request_id: "breq_gone",
+        public_key: k.b64,
+        fingerprint: k.fingerprint,
+        label: "laptop",
+      });
+      intercept((method, path) =>
+        method === "POST" && path.endsWith("/breq_gone/deny")
+          ? json(404, { code: "not_found", message: "no such request" })
+          : null,
+      );
+
+      const refused = await transport.bridges.deny("breq_gone").catch((e: Error) => e);
+
+      expect(String(refused)).toMatch(/no longer waiting/);
+      expect(String(refused)).not.toMatch(/no such request/);
+    });
+  });
+
   it("revoke never wraps the next key for the bridge it revoked", async () => {
     // This server goes on listing a revoked bridge, so it cannot also insist
     // that a rotation wraps for every bridge it lists.
