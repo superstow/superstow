@@ -15,6 +15,7 @@ import { clientIdStore } from "./client-id";
 import { resetFolderSettingsStore } from "./folders/settings-store";
 import { resetNotesStore } from "./notes/store";
 import { claimUnsavedEdits, forgetUnsavedEdits } from "./notes/unsaved-edits";
+import { holdSignedIn, releaseSignedIn } from "./session/signed-in-tabs";
 import {
   createTestSessionStore,
   type SessionStatus,
@@ -36,6 +37,7 @@ export { createTestSessionStore, sessionStore };
  */
 export function endSession(): void {
   sessionStore.signOut();
+  void releaseSignedIn();
   transport.lock();
   resetNotesStore();
   resetFolderSettingsStore();
@@ -51,6 +53,7 @@ export function endSession(): void {
 export function beginSession(bearer: string, accountId: string): void {
   claimUnsavedEdits(accountId);
   sessionStore.signIn(bearer, accountId);
+  holdSignedIn(accountId);
 }
 
 /**

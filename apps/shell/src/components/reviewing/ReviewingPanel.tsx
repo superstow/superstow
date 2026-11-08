@@ -129,6 +129,9 @@ export function ReviewingPanel(props: Props) {
     if (!transport.isUnlocked()) return null;
     return { status: isHistory() ? "resolved" : "pending" } as const;
   }, loadProposals);
+  // Reading an errored resource throws, which would take the page down; the
+  // load error is shown (or, for an ended session, routed) below instead.
+  const proposals = () => (resource.error ? undefined : resource());
   const [landed, { refetch: refetchLanded }] = createResource(
     () => (!isHistory() && transport.isUnlocked() ? true : null),
     loadLanded,
@@ -321,7 +324,7 @@ export function ReviewingPanel(props: Props) {
   }
 
   function onAccept(proposalId: string) {
-    const item = resource()?.find((p) => p.proposal.proposal_id === proposalId);
+    const item = proposals()?.find((p) => p.proposal.proposal_id === proposalId);
     void runActionWithUndo(
       proposalId,
       "Accepted.",
@@ -368,7 +371,7 @@ export function ReviewingPanel(props: Props) {
   }
 
   const visibleItems = createMemo(() => {
-    const unhidden = (resource() ?? []).filter((item) => !hidden[item.proposal.proposal_id]);
+    const unhidden = (proposals() ?? []).filter((item) => !hidden[item.proposal.proposal_id]);
     return applyFilters(unhidden, filter());
   });
 
@@ -377,7 +380,7 @@ export function ReviewingPanel(props: Props) {
   // load path (it's projected into pairingLabel), so we collect from
   // the visible items.
   const filterSources = createMemo(() => {
-    const items = resource() ?? [];
+    const items = proposals() ?? [];
     const seen = new Map<string, string>();
     for (const item of items) {
       if (!seen.has(item.proposal.pairing_id)) {
@@ -627,9 +630,16 @@ export function ReviewingPanel(props: Props) {
   const landedItems = () => (landed.error ? [] : (landed.latest ?? []));
 
   const loadError = createMemo<LoadError | null>(() => {
-    const err = resource.error as unknown;
+    // Solid hands a thrown string back wrapped in an Error, as its message.
+    const err = (resource.error as Error | undefined)?.message;
     if (err === "unauthorized" || err === "network") return err;
     return null;
+  });
+
+  // The server session behind this tab ended (revoked or expired) while the
+  // key is still in memory: send the person to sign in again.
+  createEffect(() => {
+    if (loadError() === "unauthorized") props.onUnauthorized?.();
   });
 
   return (
@@ -676,7 +686,7 @@ export function ReviewingPanel(props: Props) {
           </Card>
         </Match>
 
-        <Match when={resource() !== undefined}>
+        <Match when={proposals() !== undefined}>
           <Show
             when={visibleItems().length > 0}
             fallback={

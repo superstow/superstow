@@ -1,22 +1,52 @@
 /**
  * jsdom has no Web Locks. This is an in-page queue with the same interface, for
  * the test setup only: shipped code always asks `navigator.locks`.
+ *
+ * Exclusive requests for a name run one after another. A shared request is
+ * granted at once and does not queue against them: nothing asks for a shared
+ * lock and an exclusive one under the same name.
  */
 
-type Granted<T> = (lock: { readonly name: string; readonly mode: "exclusive" }) => Promise<T> | T;
+type Mode = "exclusive" | "shared";
+type Lock = { readonly name: string; readonly mode: Mode };
+type Granted<T> = (lock: Lock) => Promise<T> | T;
 
 export function createLockQueue() {
   const tails = new Map<string, Promise<unknown>>();
+  const held = new Set<Lock>();
+
+  function hold<T>(lock: Lock, granted: Granted<T>): Promise<T> {
+    held.add(lock);
+    return Promise.resolve()
+      .then(() => granted(lock))
+      .finally(() => held.delete(lock));
+  }
+
+  function request<T>(name: string, granted: Granted<T>): Promise<T>;
+  function request<T>(name: string, options: { mode?: Mode }, granted: Granted<T>): Promise<T>;
+  function request<T>(
+    name: string,
+    optionsOrGranted: { mode?: Mode } | Granted<T>,
+    maybeGranted?: Granted<T>,
+  ): Promise<T> {
+    const [options, granted] =
+      typeof optionsOrGranted === "function"
+        ? [{}, optionsOrGranted]
+        : [optionsOrGranted, maybeGranted as Granted<T>];
+    const mode = options.mode ?? "exclusive";
+    if (mode === "shared") return hold({ name, mode }, granted);
+    const run = (tails.get(name) ?? Promise.resolve()).then(() => hold({ name, mode }, granted));
+    tails.set(
+      name,
+      run.catch(() => undefined),
+    );
+    return run;
+  }
+
   return {
-    request<T>(name: string, granted: Granted<T>): Promise<T> {
-      const run = (tails.get(name) ?? Promise.resolve()).then(() =>
-        granted({ name, mode: "exclusive" }),
-      );
-      tails.set(
-        name,
-        run.catch(() => undefined),
-      );
-      return run;
+    request,
+    async query() {
+      return { held: [...held], pending: [] };
     },
   };
 }

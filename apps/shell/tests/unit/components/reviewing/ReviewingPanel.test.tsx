@@ -76,6 +76,24 @@ describe("ReviewingPanel — pending", () => {
     render(() => <ReviewingPanel onUnauthorized={onUnauthorized} />);
     expect(onUnauthorized).toHaveBeenCalledOnce();
   });
+
+  // The key is still in memory, but the server session behind it has ended
+  // (revoked elsewhere, or expired): the list answers 401.
+  it("sends an ended session to sign in instead of taking the page down", async () => {
+    await unlockForTest();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(transport.proposals, "list").mockRejectedValue(
+      new ApiErrorResponse(401, { code: "not_authenticated", message: "invalid session" }),
+    );
+    const onUnauthorized = vi.fn();
+    render(() => (
+      <RouteErrorBoundary>
+        <ReviewingPanel onUnauthorized={onUnauthorized} />
+      </RouteErrorBoundary>
+    ));
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalledOnce(), { timeout: 5000 });
+    expect(screen.queryByText("This page stopped working.")).toBeNull();
+  });
 });
 
 describe("ReviewingPanel — notes that landed outside a trusted folder", () => {

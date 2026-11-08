@@ -5,6 +5,7 @@ import { loadRememberChoice } from "@/lib/auth/remember";
 import { NO_KEY_WRAP_COPY, unlockErrorCode } from "@/lib/auth/unlock-error";
 import { computePassphraseHash } from "@/lib/crypto";
 import { beginSession } from "@/lib/session";
+import { releaseSignedIn, signedInElsewhere } from "@/lib/session/signed-in-tabs";
 import { transport } from "@/lib/transport";
 
 type Props = {
@@ -44,7 +45,8 @@ function accountSuffix(accountId: string): string {
  * returns the user to where they were — no account-number re-entry, no full
  * re-login ceremony. Verifies the passphrase by re-running the existing login
  * call. That mints a fresh server session, so the one it replaces is revoked
- * afterwards rather than left valid until it expires, and the user's original
+ * afterwards rather than left valid until it expires (unless another tab is
+ * signed in to the account and may be using it), and the user's original
  * "stay signed in" choice is carried over rather than defaulting to long.
  */
 export function UnlockForm(props: Props) {
@@ -77,10 +79,17 @@ export function UnlockForm(props: Props) {
     setErrorCode(null);
     try {
       // The session the cookie carries now, to revoke once its replacement
-      // exists. Best-effort: failing to find it must not block the unlock.
-      const previous = await transport.sessions
-        .list()
-        .then((all) => all.find((s) => s.is_current)?.session_id)
+      // exists, unless another tab signed in to this account may be using it.
+      // Best-effort: failing to find it must not block the unlock. A tab on
+      // this screen is not using a session, so its own mark (left by a failed
+      // attempt, or by a session that ended under it) must not count.
+      await releaseSignedIn();
+      const previous = await signedInElsewhere(current.account_id)
+        .then(async (elsewhere) =>
+          elsewhere
+            ? undefined
+            : (await transport.sessions.list()).find((s) => s.is_current)?.session_id,
+        )
         .catch(() => undefined);
       const params = await transport.auth.loginParams(current.account_id);
       const hash = await computePassphraseHash(passphrase(), params.kdf_params);
