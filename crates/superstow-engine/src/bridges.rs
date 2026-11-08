@@ -503,6 +503,14 @@ impl Engine {
                 serde_json::json!({ "shared_key_version": version }),
             ));
         }
+        // A revoked bridge holds this key: nothing it seals is filed, not even to
+        // wait for review, until the browser rotates.
+        if bridges::rotation_owed(&mut *tx, account_id).await? {
+            return Err(EngineError::conflict(
+                "a disconnected bridge still holds the shared key; try again once it rotates",
+                serde_json::json!({ "rotation_owed": true }),
+            ));
+        }
         // An edit's target must be one this bridge can see at all.
         let target = match &input.target_note_id {
             Some(id) => {

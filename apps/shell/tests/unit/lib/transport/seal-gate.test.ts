@@ -1889,6 +1889,32 @@ describe("the seal gate, on the fake server", () => {
       expect(server.notes.size).toBe(1);
     });
 
+    it.each([
+      502, 503, 504,
+    ])("130: a new note's accept that lands but is answered a gateway's %i keeps the note", async (status) => {
+      const key = await contentKey();
+      const proposal = {
+        ...editProposal("", "B", key),
+        target_note_id: null,
+        path: "in/x",
+      } as unknown as Proposal;
+      let landed = false;
+      around(async (method, path, _body, send) => {
+        if (method !== "POST" || !path.endsWith("/prop_1/accept")) return send();
+        landed = (await send()).ok;
+        // A proxy's page, not the server's answer.
+        return new Response("<html>Gateway Timeout</html>", { status });
+      });
+
+      await expect(
+        transport.proposals.accept({ proposal, body: "B" } as never),
+      ).rejects.toMatchObject({ status });
+
+      expect(landed).toBe(true);
+      expect(server.notes.size).toBe(1);
+      key.fill(0);
+    });
+
     it("a revoke that hangs and cannot restore the pin says to disconnect again, and that cures it", async () => {
       await transport.folders.settings.set("work", "shared");
       const note = await transport.notes.createNote({ body: "x", path: "work/a" });
@@ -4430,6 +4456,52 @@ describe("the seal gate, on the fake server", () => {
 
     expect(sent.flatMap((b) => b.keys)).not.toContain(1);
     expect(server.notes.get(moving.note_id)).toMatchObject({ seal_key: 0, access: "private" });
+  });
+
+  it("109: a share whose head opens under a newer key seals nothing under the older one", async () => {
+    const key = await contentKey();
+    await transport.notes.createNote({ body: "x", path: "work/a" });
+    const moving = await transport.notes.createNote({ body: "y", path: "more/b" });
+    await transport.folders.settings.set("work", "shared");
+    await approve(0xe1, "breq_a");
+    // The server lists the note as private, yet hands over a head another tab
+    // re-sealed under key 2 after a revoke at key 1.
+    const snapshot_id = "snap_after_revoke";
+    const head = {
+      note_id: moving.note_id,
+      snapshot_id,
+      ciphertext: encryptEnvelope(
+        new TextEncoder().encode("SECRET AFTER REVOKE"),
+        sharedKeyFor(key, 2),
+        adForSnapshot(moving.note_id, snapshot_id),
+      ),
+      seal_key: 2,
+      nonce: "",
+      associated_data: "",
+      op_count: 1,
+      created_at: "2026-11-03T00:00:00Z",
+    };
+    const sent: unknown[] = [];
+    intercept((method, path, body) => {
+      if (method === "GET" && path.endsWith(`/notes/${moving.note_id}`)) return json(200, head);
+      if (method === "POST" && path.endsWith("/notes/batch")) {
+        const b = body as { notes?: Array<{ note_id: string; seal_key?: unknown }> };
+        sent.push(
+          ...(b.notes ?? []).filter((n) => n.note_id === moving.note_id).map((n) => n.seal_key),
+        );
+      }
+      return null;
+    });
+
+    // The key just opened is above the one the server reports: the plan is made
+    // again and refused, with nothing sent under key 1.
+    await expect(transport.folders.settings.set("more", "shared")).rejects.toThrow(
+      /older shared key/,
+    );
+
+    expect(sent).not.toContain(1);
+    expect(server.notes.get(moving.note_id)?.seal_key).toBe(0);
+    key.fill(0);
   });
 
   it("a refused save drops the cached body, so the next open reads the new head", async () => {

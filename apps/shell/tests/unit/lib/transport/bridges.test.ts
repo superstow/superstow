@@ -424,6 +424,99 @@ describe("bridges in the web transport", () => {
     expect(server.bridges.find((b) => b.bridge_id === victim.bridge_id)?.wrapped).toBe(wrapped);
   });
 
+  it("158: an approve answered 503, then denied, gets no wrap from the next rotation", async () => {
+    await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    const victim = await approve(0x64, "breq_a");
+    const k = bridgeKey(0x65);
+    server.addBridgeRequest({
+      request_id: "breq_d",
+      public_key: k.b64,
+      fingerprint: k.fingerprint,
+      label: "breq_d",
+    });
+    let pinned = "";
+    intercept((method, path, body) => {
+      if (method !== "POST" || !path.endsWith("/breq_d/approve")) return null;
+      pinned = (body as { bridge_id: string }).bridge_id;
+      return json(503, { code: "unavailable", message: "down" });
+    });
+    const request = await transport.bridges.find(k.fingerprint);
+    await expect(
+      transport.bridges.approve(request as NonNullable<typeof request>, APPROVAL_SECRET),
+    ).rejects.toThrow();
+    expect(pinned).not.toBe("");
+
+    await transport.bridges.deny("breq_d");
+    // A server that lists the denied request's bridge as connected after all.
+    server.bridges.push({
+      bridge_id: pinned,
+      label: "breq_d",
+      public_key: k.b64,
+      fingerprint: k.fingerprint,
+      shared_key_version: 1,
+      wrapped: "",
+      revoked_at: null,
+    });
+    server.requireExactBridges(false);
+    await transport.bridges.revoke(victim.bridge_id).catch(() => undefined);
+
+    expect(server.bridges.find((b) => b.bridge_id === pinned)?.wrapped).toBe("");
+  });
+
+  it("158: a document that will not open does not stop the deny after an approve answered 503", async () => {
+    await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    const k = bridgeKey(0x68);
+    server.addBridgeRequest({
+      request_id: "breq_e",
+      public_key: k.b64,
+      fingerprint: k.fingerprint,
+      label: "breq_e",
+    });
+    let denied = false;
+    intercept((method, path) => {
+      if (method === "POST" && path.endsWith("/breq_e/deny")) denied = true;
+      if (method !== "POST" || !path.endsWith("/breq_e/approve")) return null;
+      return json(503, { code: "unavailable", message: "down" });
+    });
+    const request = await transport.bridges.find(k.fingerprint);
+    await expect(
+      transport.bridges.approve(request as NonNullable<typeof request>, APPROVAL_SECRET),
+    ).rejects.toThrow();
+    const stored = server.docs.get("access_rules");
+    if (!stored) throw new Error("no access_rules document");
+    server.docs.set("access_rules", { ...stored, payload: "bm90IGFuIGVudmVsb3Bl" });
+
+    await transport.bridges.deny("breq_e");
+
+    expect(denied).toBe(true);
+  });
+
+  it("130: a revoke that lands but is answered a gateway's 504 still rotates the key", async () => {
+    await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    await approve(0x66, "breq_a");
+    const victim = await approve(0x67, "breq_b");
+    const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
+    const inner = spy.getMockImplementation();
+    if (!inner) throw new Error("fake server not installed");
+    spy.mockImplementation(async (input, init) => {
+      const res = await inner(input, init);
+      const path = new URL(String(input)).pathname;
+      if (init?.method === "DELETE" && path.endsWith(`/${victim.bridge_id}`)) {
+        return new Response("<html>Gateway Timeout</html>", { status: 504 });
+      }
+      return res;
+    });
+    const wrapped = server.bridges.find((b) => b.bridge_id === victim.bridge_id)?.wrapped;
+
+    await transport.bridges.revoke(victim.bridge_id);
+
+    expect(server.sharedKeyVersion()).toBe(2);
+    expect(server.bridges.find((b) => b.bridge_id === victim.bridge_id)?.wrapped).toBe(wrapped);
+  });
+
   it("after a reload, a replayed bridges document does not re-pin a revoked key", async () => {
     await transport.notes.createNote({ body: "x", path: "work/a" });
     await transport.folders.settings.set("work", "shared");

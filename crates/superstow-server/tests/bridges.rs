@@ -1175,6 +1175,96 @@ async fn an_accept_under_a_shared_key_waits_for_an_owed_rotation() {
     );
 }
 
+/// A bridge's proposal is sealed under the shared key, so while a revoked bridge
+/// still holds that key nothing is filed: not a trusted edit, which would land
+/// at once, not a new note in a trusted folder, and not one that waits for
+/// review, whose text the revoked bridge could read as well. The bridge tries
+/// again once the browser has rotated.
+#[tokio::test]
+async fn a_bridge_proposal_waits_for_an_owed_rotation() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_trusted12", "trusted").await;
+    note(&app, &session, "note_shared12", "shared").await;
+    let (_, proposer) = approved_bridge(&app, &session, &account).await;
+    let (_, revoked) = approved_bridge(&app, &session, &account).await;
+    let (_, head) = send(
+        &app,
+        Method::GET,
+        "/api/v1/bridge/notes/note_trusted12",
+        Auth::Bridge(&proposer),
+        None,
+    )
+    .await;
+    let base = head["snapshot_id"].as_str().unwrap().to_string();
+    let bridge_id = revoked.split('.').next().unwrap().to_string();
+    send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/bridges/{bridge_id}"),
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+
+    let proposals = [
+        json!({
+            "proposal_id": "prop_owed_edit", "target_note_id": "note_trusted12",
+            "base_snapshot_id": base, "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+            "apply": { "snapshot_id": "snap_owed_edit", "payload": "bmV3" }
+        }),
+        json!({
+            "proposal_id": "prop_owed_new", "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+            "apply": { "snapshot_id": "snap_owed_new", "payload": "bmV3",
+                       "note_id": "note_owed_new", "note_meta": "bWV0YQ" }
+        }),
+        json!({
+            "proposal_id": "prop_owed_shared", "target_note_id": "note_shared12",
+            "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+        }),
+    ];
+    for proposal in proposals {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            "/api/v1/bridge/proposals",
+            Auth::Bridge(&proposer),
+            Some(proposal),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["details"]["rotation_owed"], json!(true));
+    }
+
+    let (_, after) = send(
+        &app,
+        Method::GET,
+        "/api/v1/bridge/notes/note_trusted12",
+        Auth::Bridge(&proposer),
+        None,
+    )
+    .await;
+    assert_eq!(after["snapshot_id"], json!(base), "nothing landed");
+    let (status, _) = send(
+        &app,
+        Method::GET,
+        "/api/v1/notes/note_owed_new",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "no note was made");
+    let (_, listed) = send(
+        &app,
+        Method::GET,
+        "/api/v1/account/proposals?status=pending",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(listed, json!([]), "nothing was filed");
+}
+
 /// Spec 80: one key, one active row. A second approve of a key already connected
 /// is refused, and nothing is recorded; once the first is disconnected, that key
 /// can connect again.

@@ -960,6 +960,9 @@ export function createSealedVault({
       // A body this tab cannot open cannot be moved to another key.
       return null;
     }
+    // Opened under a newer key than the plan's: the batch is planned again, so
+    // it is not sealed under one a bridge revoked since.
+    gate.observeKey(snap.seal_key ?? 0);
     const snapshot_id = crypto.randomUUID();
     return {
       snapshot_id,

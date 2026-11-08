@@ -480,6 +480,16 @@ export function installFakeServer(initialKdf: KdfParams) {
       bridges.push(bridge);
       return json(200, { ...bridge, created_at: STAMP, last_used_at: null });
     }
+    const denyId = path.match(/^\/bridges\/requests\/([^/]+)\/deny$/)?.[1];
+    if (denyId && method === "POST") {
+      // Only a pending request moves, as on the server.
+      const at = requests.findIndex((x) => x.request_id === denyId);
+      if (at < 0 || approved.has(denyId)) {
+        return json(404, { code: "not_found", message: "no such request" });
+      }
+      requests.splice(at, 1);
+      return new Response(null, { status: 204 });
+    }
     const revokeId = path.match(/^\/bridges\/([^/]+)$/)?.[1];
     if (revokeId && method === "DELETE") {
       const b = bridges.find((x) => x.bridge_id === revokeId);

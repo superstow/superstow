@@ -590,6 +590,11 @@ export function createSealGate({ getAccountId, levelOf = () => null }: SealGateD
       else if (opened || !seenPrivate(noteId)) markShared(noteId, key);
     },
 
+    /** A body opened under `key` only to be sealed again: the key is real, so
+     *  nothing new goes under an older one. What the note was last seen as is
+     *  left alone, since nobody read the text. */
+    observeKey: raiseFloor,
+
     /** The person's own rules give the note's last private place a shared level. */
     vouches: (noteId: string) => vouched(noteId),
 

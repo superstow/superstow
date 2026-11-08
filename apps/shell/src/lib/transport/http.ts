@@ -159,6 +159,17 @@ function wasResealed(err: unknown): boolean {
   );
 }
 
+/** A gateway's answer, which says nothing of what the server behind it did: the
+ *  request may have landed, or land yet. The note and proposal routes never
+ *  answer so. */
+const GATEWAY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
+/** Whether a failed write was refused by the server, so it did not land: an
+ *  answer, and not a gateway's. */
+function wasRefused(err: unknown): err is ApiErrorResponse {
+  return err instanceof ApiErrorResponse && !GATEWAY_STATUSES.has(err.status);
+}
+
 /** Whether the server refused a create because the rules moved since it read
  *  them: the level is worked out again. */
 function rulesMoved(err: unknown): boolean {
@@ -400,6 +411,9 @@ export function createHttpTransport({
   // one that lands. Only a try in this page knows; after a lock the note counts as
   // changed, which leaves it as it is and says so.
   const firstHeads = new Map<string, Set<string>>();
+  // Pins an approve left on because it may land yet, by the request they were
+  // for: a deny of that request takes them back.
+  const unanswered = new Map<string, string[]>();
 
   /** The cached body, if it was read from the note's current head. */
   function cached(noteId: string): { readonly snap: DecryptedSnapshot | null } | undefined {
@@ -1077,11 +1091,11 @@ export function createHttpTransport({
         try {
           await api.proposals.accept(proposal.proposal_id, {});
         } catch (err) {
-          // With no answer the accept may still land, and a stray note is better
-          // than an accepted proposal with none. A refusal takes back a note made
-          // for this try, unless the proposal is settled: another device may have
-          // accepted it onto this very note.
-          if (!(err instanceof ApiErrorResponse)) throw err;
+          // With no answer, or a gateway's, the accept may still land, and a stray
+          // note is better than an accepted proposal with none. A refusal takes back
+          // a note made for this try, unless the proposal is settled: another device
+          // may have accepted it onto this very note.
+          if (!wasRefused(err)) throw err;
           // The real server answers 400 here, and 409 only when two accepts race.
           const settled = err.status === 409 || /not pending/.test(err.message);
           if (made && (!settled || (await settledWithoutNote(proposal.proposal_id)))) {
@@ -1149,6 +1163,7 @@ export function createHttpTransport({
     bodies.clear();
     acceptedTargets.clear();
     firstHeads.clear();
+    unanswered.clear();
     warming = null;
     keyAccountId = null;
     setUnlocked(false);
@@ -1237,12 +1252,32 @@ export function createHttpTransport({
           // it after all would get the next wrap, for a key that may be one the
           // person disconnected.
           if (refused) await w.takeBack(pin.bridge_id);
+          else if (w.isPinned(pin.bridge_id)) {
+            const left = unanswered.get(request.request_id) ?? [];
+            unanswered.set(request.request_id, [...left, pin.bridge_id]);
+          }
           throw err;
         }
       });
     },
 
-    deny: (requestId: string) => api.bridges.deny(requestId),
+    async deny(requestId: string): Promise<void> {
+      // W2: the person refused this bridge. A pin an earlier approve left on comes
+      // off first, whatever the deny is answered: a server that lists it would
+      // otherwise get the next wrap. Taking a pin back only reduces sharing, so a
+      // document that will not open does not stop it.
+      const pins = unanswered.get(requestId) ?? [];
+      if (pins.length > 0) {
+        await vault.writing(
+          async (w) => {
+            for (const id of pins) await w.takeBack(id);
+          },
+          { reduces: true },
+        );
+        unanswered.delete(requestId);
+      }
+      await api.bridges.deny(requestId);
+    },
 
     resecureChoices: () => vault.resecureChoices(),
 
