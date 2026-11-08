@@ -91,3 +91,29 @@ export function isInSubtree(folderPath: string, maybeAncestor: string | null): b
   if (maybeAncestor === null) return false;
   return maybeAncestor === folderPath || isUnderPath(maybeAncestor, folderPath);
 }
+
+/**
+ * The first free path for a copy of `path`: "x copy", then "x copy 2", "x copy
+ * 3" and so on, the way a file manager names them. The transport writes a path
+ * as given, so a name already in `taken` would give two rows the same name.
+ */
+export function copyPath(path: string, taken: ReadonlySet<string>): string {
+  const base = `${path} copy`;
+  if (!taken.has(base)) return base;
+  let n = 2;
+  while (taken.has(`${base} ${n}`)) n++;
+  return `${base} ${n}`;
+}
+
+/** Every path in `paths` and every folder above one: the places they occupy. */
+export function withAncestors(paths: Iterable<string>): Set<string> {
+  const out = new Set<string>();
+  for (const path of paths) {
+    let at: string | null = path;
+    while (at !== null && !out.has(at)) {
+      out.add(at);
+      at = parentFolder(at);
+    }
+  }
+  return out;
+}

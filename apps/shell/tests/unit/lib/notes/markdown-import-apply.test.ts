@@ -242,7 +242,7 @@ describe("progress reporting", () => {
     { path: "c.md", text: "three" },
   ];
 
-  it("reports after every note, counting up to the total", async () => {
+  it("reports after every note, counting up to the total and naming the file", async () => {
     const plan = buildImportPlan(threeFiles);
     const seen: ImportProgress[] = [];
     const { deps: d } = fakeStore({ onProgress: (p) => seen.push(p) });
@@ -250,9 +250,9 @@ describe("progress reporting", () => {
     await applyImport(plan, d);
 
     expect(seen).toEqual([
-      { done: 1, total: 3, phase: "writing" },
-      { done: 2, total: 3, phase: "writing" },
-      { done: 3, total: 3, phase: "writing" },
+      { done: 1, total: 3, phase: "writing", path: "a.md" },
+      { done: 2, total: 3, phase: "writing", path: "b.md" },
+      { done: 3, total: 3, phase: "writing", path: "c.md" },
     ]);
   });
 
@@ -271,9 +271,9 @@ describe("progress reporting", () => {
     await applyImport(plan, d);
 
     expect(seen).toEqual([
-      { done: 1, total: 3, phase: "writing" },
-      { done: 2, total: 3, phase: "writing" },
-      { done: 3, total: 3, phase: "linking" },
+      { done: 1, total: 3, phase: "writing", path: "Alpha.md" },
+      { done: 2, total: 3, phase: "writing", path: "decide.md" },
+      { done: 3, total: 3, phase: "linking", path: "decide.md" },
     ]);
   });
 

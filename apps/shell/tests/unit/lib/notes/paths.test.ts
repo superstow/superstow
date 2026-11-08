@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  copyPath,
   isInSubtree,
   isUnderPath,
   leafName,
   moveNotePath,
   parentFolder,
   rewriteDescendantPath,
+  withAncestors,
 } from "@/lib/notes/paths";
 
 describe("isUnderPath", () => {
@@ -99,5 +101,22 @@ describe("isInSubtree", () => {
   it("allows dropping onto root (null is never a subtree)", () => {
     expect(isInSubtree("old", null)).toBe(false);
     expect(isInSubtree("old/child", null)).toBe(false);
+  });
+});
+
+describe("copyPath", () => {
+  it("names the first copy plainly", () => {
+    expect(copyPath("a/plan", new Set(["a/plan"]))).toBe("a/plan copy");
+  });
+
+  it("numbers a copy whose plain name is taken, like a file manager", () => {
+    expect(copyPath("a/plan", new Set(["a/plan", "a/plan copy"]))).toBe("a/plan copy 2");
+    expect(copyPath("a/plan", new Set(["a/plan copy", "a/plan copy 2"]))).toBe("a/plan copy 3");
+  });
+});
+
+describe("withAncestors", () => {
+  it("holds every path and every folder above one", () => {
+    expect([...withAncestors(["a/b/c", "d"])].sort()).toEqual(["a", "a/b", "a/b/c", "d"]);
   });
 });

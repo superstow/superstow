@@ -17,7 +17,9 @@ import { refetchNotes } from "@/lib/notes/store";
 import { transport } from "@/lib/transport";
 import { SettingMessage, SettingsCard } from "./SettingsCard";
 
-const MAX_ROWS = 80;
+/** The three stages an import goes through, named for the step indicator. */
+const STEPS = ["Choose folder", "Review", "Import"] as const;
+type Step = 1 | 2 | 3;
 
 /** "11 files in hidden folders skipped", for the preview and the error. */
 function skippedHidden(count: number): string {
@@ -55,6 +57,12 @@ export function ImportCard() {
   let running: AbortController | null = null;
   let folderInput: HTMLInputElement | undefined;
   let zipInput: HTMLInputElement | undefined;
+
+  const step = createMemo<Step>(() => {
+    const s = stage();
+    if (s.kind === "preview") return busy() ? 3 : 2;
+    return s.kind === "result" ? 3 : 1;
+  });
 
   function toPreview(
     { files, hidden }: ImportSelection,
@@ -124,7 +132,7 @@ export function ImportCard() {
       updateMetadata: (noteId, patch) =>
         transport.notes.updateMetadata(noteId, patch).then(() => {}),
     };
-    setProgress({ done: 0, total: plan.notes.length, phase: "writing" });
+    setProgress({ done: 0, total: plan.notes.length, phase: "writing", path: "" });
     running = new AbortController();
     try {
       const result = await applyImport(plan, {
@@ -157,6 +165,8 @@ export function ImportCard() {
         </>
       }
     >
+      <ImportSteps current={step()} />
+
       <Show when={stage().kind === "resting"}>
         <RestingState
           onPickFolder={() => folderInput?.click()}
@@ -218,6 +228,38 @@ export function ImportCard() {
   );
 }
 
+/** Where the import is: choose what to bring, review it, then import it. */
+function ImportSteps(props: { current: Step }) {
+  return (
+    <ol
+      class="flex flex-wrap items-center gap-x-4 gap-y-1 list-none m-0 mb-4 p-0"
+      aria-label="Import steps"
+    >
+      <For each={STEPS}>
+        {(label, i) => {
+          const n = (i() + 1) as Step;
+          const here = () => n === props.current;
+          return (
+            <li
+              class="flex items-center gap-1.5 font-sans text-caption"
+              classList={{ "text-fg font-medium": here(), "text-fg-tertiary": !here() }}
+              aria-current={here() ? "step" : undefined}
+            >
+              <span
+                class="inline-flex items-center justify-center w-4 h-4 rounded-full border font-mono text-[10px] tabular-nums"
+                classList={{ "border-fg": here(), "border-hairline-1": !here() }}
+              >
+                {n}
+              </span>
+              {label}
+            </li>
+          );
+        }}
+      </For>
+    </ol>
+  );
+}
+
 function RestingState(props: { onPickFolder: () => void; onPickZip: () => void }) {
   return (
     <div class="flex flex-col gap-4">
@@ -228,7 +270,7 @@ function RestingState(props: { onPickFolder: () => void; onPickZip: () => void }
       <div class="border border-dashed border-hairline-1 rounded-md bg-surface-2 px-5 py-7 text-center">
         <div class="font-sans text-ui text-fg mb-3">Choose a folder or .zip of markdown</div>
         <div class="flex gap-2 justify-center">
-          <Button variant="secondary" size="sm" onClick={props.onPickFolder}>
+          <Button variant="primary" size="sm" onClick={props.onPickFolder}>
             Choose folder
           </Button>
           <Button variant="secondary" size="sm" onClick={props.onPickZip}>
@@ -279,8 +321,10 @@ function PreviewState(props: {
   const needsLook = createMemo(
     () => props.plan.warnings.filter((w) => w.kind === "unresolved_ref").length,
   );
-  const rows = createMemo(() => props.plan.notes.slice(0, MAX_ROWS));
-  const hidden = createMemo(() => Math.max(0, props.plan.notes.length - MAX_ROWS));
+  // Hidden-folder files plus any whose path could not become a note.
+  const skipped = createMemo(
+    () => props.hiddenSkipped + props.plan.warnings.filter((w) => w.kind === "invalid_path").length,
+  );
   const refTargets = (note: ImportPlan["notes"][number]) =>
     note.pendingRefs.flatMap((r) => r.targets);
 
@@ -300,9 +344,20 @@ function PreviewState(props: {
       </div>
 
       <div>
-        <p class="eyebrow-label m-0 mb-2">Notes to create</p>
-        <div class="border border-hairline-3 rounded-md overflow-hidden max-h-[280px] overflow-y-auto">
-          <For each={rows()}>
+        <div class="flex items-baseline gap-2 mb-2">
+          <p class="eyebrow-label m-0">Notes to create</p>
+          <span class="flex-1" />
+          <span
+            class="font-mono text-[11px] text-fg-tertiary tabular-nums"
+            data-testid="import-counts"
+          >
+            {props.plan.notes.length + skipped()} found, {skipped()} skipped,{" "}
+            {props.plan.notes.length} to import
+          </span>
+        </div>
+        {/* Every note, in a box that scrolls rather than growing the page. */}
+        <div class="border border-hairline-3 rounded-md max-h-[280px] overflow-y-auto">
+          <For each={props.plan.notes}>
             {(note) => (
               <div class="flex items-center gap-2.5 px-3 py-2 border-b border-hairline-3 last:border-b-0">
                 <span class="font-mono text-caption text-fg flex-1 min-w-0 truncate">
@@ -316,9 +371,6 @@ function PreviewState(props: {
               </div>
             )}
           </For>
-          <Show when={hidden() > 0}>
-            <div class="px-3 py-2 font-mono text-[11px] text-fg-tertiary">+{hidden()} more</div>
-          </Show>
         </div>
       </div>
 
@@ -351,10 +403,10 @@ function PreviewState(props: {
         </Show>
       </div>
 
-      <div class="flex items-center gap-2">
-        <Show when={props.progress}>
-          {(p) => (
-            <div class="flex flex-1 items-center gap-3 min-w-0" data-testid="import-progress">
+      <Show when={props.progress}>
+        {(p) => (
+          <div class="flex flex-col gap-1.5 min-w-0" data-testid="import-progress">
+            <div class="flex items-center gap-3 min-w-0">
               <div
                 class="h-[3px] flex-1 bg-hairline-3 rounded-sm overflow-hidden"
                 role="progressbar"
@@ -376,8 +428,19 @@ function PreviewState(props: {
                 {p().phase === "linking" ? "linking refs" : `${p().done} of ${p().total}`}
               </span>
             </div>
-          )}
-        </Show>
+            <Show when={p().path}>
+              <span
+                class="font-mono text-[11px] text-fg-tertiary truncate"
+                data-testid="import-current-file"
+              >
+                {p().path}
+              </span>
+            </Show>
+          </div>
+        )}
+      </Show>
+
+      <div class="flex items-center gap-2">
         {/* While it runs, Cancel stops it after the note in hand. */}
         <Button variant="ghost" size="sm" onClick={props.onCancel}>
           {props.busy ? "Stop" : "Cancel"}

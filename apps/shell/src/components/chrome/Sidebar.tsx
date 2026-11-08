@@ -48,6 +48,7 @@ import { useShortcutScope } from "@/lib/keyboard/registry";
 import { createEmptyNote } from "@/lib/notes/create-note";
 import { displayNameFromPath, noteDisplayName } from "@/lib/notes/display-name";
 import {
+  copyPath,
   isInSubtree,
   isUnderPath,
   leafName,
@@ -55,6 +56,7 @@ import {
   NAME_HAS_SEPARATOR,
   parentFolder,
   rewriteDescendantPath,
+  withAncestors,
   withLeaf,
 } from "@/lib/notes/paths";
 import {
@@ -383,9 +385,10 @@ export function Sidebar(props: Props) {
     if (!note) return;
     try {
       const snapshot = await transport.notes.readBody(noteId);
+      const taken = new Set(liveNotes().flatMap((n) => (n.path ? [n.path] : [])));
       const created = await transport.notes.createNote({
         body: snapshot?.body ?? "",
-        ...(note.path ? { path: `${note.path} copy` } : {}),
+        ...(note.path ? { path: copyPath(note.path, taken) } : {}),
         frontmatter: note.frontmatter,
       });
       refetchNotes();
@@ -399,7 +402,12 @@ export function Sidebar(props: Props) {
   async function duplicateFolder(folderPath: string) {
     setMutationError(null);
     const under = liveNotes().filter((n) => isUnderPath(n.path, folderPath));
-    const suffix = `${folderPath} copy`;
+    // A trashed folder still holds its name: restoring it would land on a copy.
+    const taken = withAncestors([
+      ...folderMarkers().map((f) => f.folder_path),
+      ...liveNotes().flatMap((n) => (n.path ? [n.path] : [])),
+    ]);
+    const suffix = copyPath(folderPath, taken);
     try {
       await transport.folders.dirs.create(suffix);
       for (const note of under) {
@@ -515,7 +523,6 @@ export function Sidebar(props: Props) {
     y: number;
     key: string;
     kind: RuleKind;
-    noteCount: number;
   } | null>(null);
   const [mutationError, setMutationError] = createSignal<string | null>(null);
 
@@ -894,12 +901,21 @@ export function Sidebar(props: Props) {
    * Choose a level for a row. Opening a large folder to agents (from private
    * to shared or trusted) asks first: that is the moment the most leaves at
    * once, and it should be a decision rather than a side effect of a menu.
+   * The count is taken now, not when the menu opened, and with no notes list
+   * there is no count: the folder stays as it is rather than opening unasked.
    */
-  function chooseAccess(key: string, kind: RuleKind, access: Access | null, noteCount: number) {
+  function chooseAccess(key: string, kind: RuleKind, access: Access | null) {
     const rules = accessRules();
     // Inheriting is a level too: the parent's.
     const next = access ?? parentLevelOf(key, rules, kind);
     const opening = next !== "private" && !mayRead(accessStateOf(key, rules, kind).level);
+    if (kind === "folder" && opening && !store.listed()) {
+      setMutationError(
+        "Could not count the notes in this folder, so it was left as it is. Try again once your notes have loaded.",
+      );
+      return;
+    }
+    const noteCount = liveNotes().filter((n) => isUnderPath(n.path, key)).length;
     if (kind === "folder" && opening && needsShareConfirmation(noteCount)) {
       setShareConfirm({ folderPath: key, noteCount, level: next, inherit: access === null });
       return;
@@ -911,7 +927,6 @@ export function Sidebar(props: Props) {
   function accessMenuItem(
     key: string,
     kind: RuleKind,
-    noteCount: number,
     anchor: { x: number; y: number },
   ): ContextMenuItem {
     const state = accessStateOf(key, accessRules(), kind);
@@ -921,7 +936,7 @@ export function Sidebar(props: Props) {
       leading: (
         <AccessIcon kind={iconKind(kind)} level={level} inherited={!state.own} class="icon-sm" />
       ),
-      onSelect: () => setAccessMenu({ ...anchor, key, kind, noteCount }),
+      onSelect: () => setAccessMenu({ ...anchor, key, kind }),
     };
   }
 
@@ -1090,7 +1105,7 @@ export function Sidebar(props: Props) {
                 onSelect: () => void copyText(folderPath, "path"),
               },
               // No rule can cover Unfiled, so a level on it would do nothing.
-              accessMenuItem(folderPath, "folder", noteCount, anchor),
+              accessMenuItem(folderPath, "folder", anchor),
             ]
           : []),
       ];
@@ -1149,9 +1164,7 @@ export function Sidebar(props: Props) {
       // path and an unfiled note has none, so there is nothing to attach one
       // to -- a greyed-out entry would suggest the note is merely ineligible
       // today, when the fix is to file it.
-      ...(target.currentPath !== null
-        ? [accessMenuItem(target.currentPath, "file", 1, anchor)]
-        : []),
+      ...(target.currentPath !== null ? [accessMenuItem(target.currentPath, "file", anchor)] : []),
       {
         label: "Move to trash",
         icon: "i-iconoir-trash",
@@ -1461,7 +1474,7 @@ export function Sidebar(props: Props) {
               m().key,
               m().kind,
               accessRules(),
-              (access) => chooseAccess(m().key, m().kind, access, m().noteCount),
+              (access) => chooseAccess(m().key, m().kind, access),
               mayMarkTrusted(billing()),
             )}
             onClose={() => setAccessMenu(null)}

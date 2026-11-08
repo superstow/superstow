@@ -171,3 +171,108 @@ describe("ImportCard hidden folders", () => {
     );
   });
 });
+
+/** The step the indicator marks as current. */
+function currentStep(): string | null {
+  return document.querySelector("[aria-current=step]")?.textContent ?? null;
+}
+
+describe("ImportCard stages", () => {
+  it("marks the stage it is at: choose, review, then import", async () => {
+    const realCreate = transport.notes.createNote.bind(transport.notes);
+    vi.spyOn(transport.notes, "createNote").mockImplementation(async (input) => {
+      await new Promise((r) => setTimeout(r, 30));
+      return realCreate(input);
+    });
+    const { container } = render(() => <ImportCard />);
+    expect(currentStep()).toMatch(/Choose folder/);
+
+    await toPreview(container, 4);
+    expect(currentStep()).toMatch(/Review/);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Import 4 notes$/ }));
+    await waitFor(() => expect(screen.getByTestId("import-progress")).toBeInTheDocument());
+    expect(currentStep()).toMatch(/Import/);
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+  }, 15000);
+
+  it("has one primary button at each stage, the one that moves it on", async () => {
+    const primaries = () =>
+      [...document.querySelectorAll("button[data-variant=primary]")].map((b) => b.textContent);
+    const { container } = render(() => <ImportCard />);
+    expect(primaries()).toEqual(["Choose folder"]);
+
+    await toPreview(container, 2);
+    expect(primaries()).toEqual(["Import 2 notes"]);
+  });
+});
+
+describe("ImportCard review list", () => {
+  it("lists every note, not the first eighty", async () => {
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 120);
+    expect(screen.getByText("note-119")).toBeInTheDocument();
+    expect(screen.queryByText(/more$/)).not.toBeInTheDocument();
+  });
+
+  it("counts what was found, what was skipped and what will import", async () => {
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    const files = [
+      mdFile("vault/.git/notes.md", "x"),
+      mdFile("vault/.trash/old.md", "x"),
+      mdFile("vault/a.md", "kept"),
+      mdFile("vault/b.md", "kept"),
+      mdFile("vault/c.md", "kept"),
+    ];
+    Object.defineProperty(input, "files", { value: files, configurable: true });
+    fireEvent.change(input);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 3 notes$/ })).toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("import-counts")).toHaveTextContent(
+      "5 found, 2 skipped, 3 to import",
+    );
+  });
+
+  it("counts a file whose path cannot become a note as skipped", async () => {
+    const { container } = render(() => <ImportCard />);
+    const input = container.querySelector("input[type=file]") as HTMLInputElement;
+    const files = [
+      mdFile("vault/.trash/old.md", "x"),
+      mdFile(`vault/${"x".repeat(600)}.md`, "too long a path"),
+      mdFile("vault/a.md", "kept"),
+      mdFile("vault/b.md", "kept"),
+    ];
+    Object.defineProperty(input, "files", { value: files, configurable: true });
+    fireEvent.change(input);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 2 notes$/ })).toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("import-counts")).toHaveTextContent(
+      "4 found, 2 skipped, 2 to import",
+    );
+  });
+});
+
+describe("ImportCard progress detail", () => {
+  it("names the file it has just written next to the count", async () => {
+    const realCreate = transport.notes.createNote.bind(transport.notes);
+    vi.spyOn(transport.notes, "createNote").mockImplementation(async (input) => {
+      await new Promise((r) => setTimeout(r, 30));
+      return realCreate(input);
+    });
+    const { container } = render(() => <ImportCard />);
+    await toPreview(container, 6);
+    fireEvent.click(screen.getByRole("button", { name: /^Import 6 notes$/ }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("import-current-file").textContent).toMatch(/^note-\d\.md$/),
+    );
+    await waitFor(() => expect(screen.getByText("Import complete")).toBeInTheDocument(), {
+      timeout: 8000,
+    });
+  }, 15000);
+});

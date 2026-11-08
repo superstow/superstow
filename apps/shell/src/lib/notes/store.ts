@@ -136,6 +136,12 @@ export type NotesStore = {
   readonly allNotes: () => ReadonlyArray<NoteMetadata>;
   readonly liveNotes: () => ReadonlyArray<NoteMetadata>;
   readonly trashedNotes: () => ReadonlyArray<NoteMetadata>;
+  /**
+   * True once a list has landed. Before that the lists above are empty because
+   * nothing is known, not because there is nothing, so a count read from them
+   * is no count at all.
+   */
+  readonly listed: () => boolean;
 };
 
 export function createNotesStore(): NotesStore {
@@ -181,7 +187,11 @@ export function createNotesStore(): NotesStore {
     allNotes().filter((n) => n.deleted_at !== null),
   );
 
-  return { resource, allNotes, liveNotes, trashedNotes };
+  // Only "ready" proves a list landed: solid marks a load after a failed one
+  // "refreshing" too. A refresh after a real load is kept by `was`.
+  const listed = createMemo<boolean>((was) => was || resource.state === "ready", false);
+
+  return { resource, allNotes, liveNotes, trashedNotes, listed };
 }
 
 /**

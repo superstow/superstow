@@ -30,6 +30,8 @@ export type ImportProgress = {
   readonly done: number;
   readonly total: number;
   readonly phase: ImportPhase;
+  /** The file just handled, as it was named in the import. */
+  readonly path: string;
 };
 
 export type ImportApplyDeps = {
@@ -120,7 +122,8 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
 
   const total = plan.notes.length + toLink.length;
   let done = 0;
-  const tick = (phase: ImportPhase) => deps.onProgress?.({ done: ++done, total, phase });
+  const tick = (phase: ImportPhase, note: PlannedNote) =>
+    deps.onProgress?.({ done: ++done, total, phase, path: note.sourcePath });
 
   // Pass 1 — write every note, filed, and record the id the store assigned so
   // refs have something real to point at.
@@ -134,7 +137,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
       idBySource.set(note.sourcePath, existing);
       idByName.set(displayName(note.path).toLowerCase(), existing);
       skipped++;
-      tick("writing");
+      tick("writing", note);
       continue;
     }
     try {
@@ -152,7 +155,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     }
     // Reported for every note, including a failed one: progress that stalls on
     // the first failure would be a worse lie than no progress at all.
-    tick("writing");
+    tick("writing", note);
   }
 
   // Pass 2 — link frontmatter refs, now that every id is known.
@@ -160,12 +163,12 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
     if (stopped()) break;
     const noteId = idBySource.get(note.sourcePath);
     if (noteId === undefined) {
-      tick("linking"); // its create failed and was already counted
+      tick("linking", note); // its create failed and was already counted
       continue;
     }
     const { fields, resolved } = resolveRefs(note, idByName);
     if (resolved === 0) {
-      tick("linking"); // nothing resolved → the create already wrote the truth
+      tick("linking", note); // nothing resolved → the create already wrote the truth
       continue;
     }
     try {
@@ -175,7 +178,7 @@ export async function applyImport(plan: ImportPlan, deps: ImportApplyDeps): Prom
       // The note itself is in and filed; only its links are missing.
       failures.push({ path: note.sourcePath, message: `links not set: ${errorMessage(err)}` });
     }
-    tick("linking");
+    tick("linking", note);
   }
 
   return { created, skipped, failed, refsResolved, stopped: stopped(), failures };

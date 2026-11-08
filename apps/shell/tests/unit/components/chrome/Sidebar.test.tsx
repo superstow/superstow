@@ -1162,3 +1162,187 @@ describe("Sidebar Unfiled", () => {
     expect(takeNewNote(id)).toBe(true);
   });
 });
+
+describe("Sidebar Make a copy", () => {
+  /** Choose "Make a copy" on a row, then wait for the copy to show. */
+  async function copyRow(rowText: string, copyName: string) {
+    fireEvent.contextMenu(screen.getByText(rowText), { clientX: 50, clientY: 50 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Make a copy" }));
+    await waitFor(() => expect(screen.getByText(copyName)).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+  }
+
+  it("names a second copy of a note 'copy 2', not the first copy's name", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    await copyRow("mock-layer", "mock-layer copy");
+    await copyRow("mock-layer", "mock-layer copy 2");
+
+    const paths = (await transport.notes.list()).map((n) => n.path).filter((p) => p !== null);
+    expect(paths.filter((p) => p.startsWith("decisions/mock-layer")).sort()).toEqual([
+      "decisions/mock-layer",
+      "decisions/mock-layer copy",
+      "decisions/mock-layer copy 2",
+    ]);
+  });
+
+  it("names a second copy of a folder 'copy 2', and copies its notes into it", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    await copyRow("decisions", "decisions copy");
+    await copyRow("decisions", "decisions copy 2");
+
+    expect(screen.queryByText(/Couldn't copy the folder/)).not.toBeInTheDocument();
+    const paths = (await transport.notes.list()).map((n) => n.path);
+    expect(paths).toContain("decisions copy/mock-layer");
+    expect(paths).toContain("decisions copy 2/mock-layer");
+  });
+
+  /**
+   * A copy's name must miss every folder the vault knows: a trashed one
+   * (restoring it would land on the copy), an empty one (only its marker
+   * names it), and one no marker declares (only its notes name it).
+   */
+  it.each([
+    ["a trashed folder", () => markFolder("decisions copy", "2026-01-01T00:00:00Z")],
+    ["an empty folder", () => markFolder("decisions copy", null)],
+    ["a folder only its notes name", () => noteAt("decisions copy/loose")],
+  ])("skips a name %s already holds", async (_label, holdName) => {
+    holdName();
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    await copyRow("decisions", "decisions copy 2");
+
+    expect(screen.queryByText(/Couldn't copy the folder/)).not.toBeInTheDocument();
+    expect((await transport.notes.list()).map((n) => n.path)).toContain(
+      "decisions copy 2/mock-layer",
+    );
+  });
+});
+
+/** Declare a folder in the fake vault, trashed when `deletedAt` is set. */
+function markFolder(folderPath: string, deletedAt: string | null) {
+  store.folders.set(folderPath, { folder_path: folderPath, deleted_at: deletedAt });
+}
+
+/** Put a live note at `path` in the fake vault, with no folder marker. */
+function noteAt(path: string) {
+  const seeded = store.notes.get("note-001");
+  if (!seeded) throw new Error("seed changed");
+  store.notes.set(`note-at-${path}`, { ...seeded, note_id: `note-at-${path}`, path });
+}
+
+/** Thirty notes in a declared folder "archive": over the share threshold. */
+async function seedLargeFolder() {
+  await transport.folders.dirs.create("archive");
+  const seeded = store.notes.get("note-001");
+  if (!seeded) throw new Error("seed changed");
+  for (let i = 0; i < 30; i++) {
+    store.notes.set(`note-archive-${i}`, {
+      ...seeded,
+      note_id: `note-archive-${i}`,
+      path: `archive/n${i}`,
+    });
+  }
+}
+
+describe("Sidebar sharing a folder whose notes did not load", () => {
+  it("asks before opening a large folder when its notes are listed", async () => {
+    await seedLargeFolder();
+    const set = vi.spyOn(transport.folders.settings, "set");
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("archive")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    await chooseLevel("archive", /^Shared$/);
+
+    expect(await screen.findByRole("dialog")).toHaveTextContent(/30 notes in this folder/);
+    expect(set).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * The confirmation for 25 or more notes counts the folder's notes from the explorer's
+   * list. With that list failed the count reads 0, and 0 is under the
+   * threshold, so a folder of any size used to open to agents with no
+   * question asked.
+   */
+  it("does not open the folder to agents without asking", async () => {
+    await seedLargeFolder();
+    vi.spyOn(transport.notes, "list").mockRejectedValue(new Error("502"));
+    const set = vi.spyOn(transport.folders.settings, "set");
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("archive")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+
+    await chooseLevel("archive", /^Shared$/);
+
+    await waitFor(() =>
+      expect(screen.getByText(/could not count the notes in this folder/i)).toBeInTheDocument(),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(set).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * A refetch after a failed first list (a realtime event, or any
+   * refetchNotes call) puts the resource in "refreshing" with no list ever
+   * landed. That alone must not count as listed, so the refetch here never
+   * settles: the choice is made while it is still in flight.
+   */
+  it("still refuses while a refetch after a failed list is in flight", async () => {
+    await seedLargeFolder();
+    const list = vi.spyOn(transport.notes, "list").mockRejectedValueOnce(new Error("502"));
+    const set = vi.spyOn(transport.folders.settings, "set");
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("archive")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    list.mockReturnValue(new Promise(() => {}));
+    refetchNotes();
+    expect(list).toHaveBeenCalledTimes(2);
+
+    await chooseLevel("archive", /^Shared$/);
+
+    await waitFor(() =>
+      expect(screen.getByText(/could not count the notes in this folder/i)).toBeInTheDocument(),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(set).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  /** A refetch after a list that landed keeps that list: still listed. */
+  it("still counts the notes while a refetch after a good list is in flight", async () => {
+    await seedLargeFolder();
+    const list = vi.spyOn(transport.notes, "list");
+    const set = vi.spyOn(transport.folders.settings, "set");
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("mock-layer")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    list.mockReturnValue(new Promise(() => {}));
+    refetchNotes();
+
+    await chooseLevel("archive", /^Shared$/);
+
+    expect(await screen.findByRole("dialog")).toHaveTextContent(/30 notes in this folder/);
+    expect(screen.queryByText(/could not count the notes/i)).not.toBeInTheDocument();
+    expect(set).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+});
