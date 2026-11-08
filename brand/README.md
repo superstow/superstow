@@ -96,7 +96,8 @@ Adding a new asset class (extra social size, new icon variant) means extending
 the script, not adding files by hand.
 
 The build also writes the app's copies: `apps/shell/src/assets/brand/brain{,-light}.svg`
-for the `Brainmark` component, and the served icons in `apps/shell/public/brand/`.
+for the `Brainmark` component. The icons the shell serves, in
+`apps/shell/public/brand/`, are symlinks into this directory, so they are always current.
 
 Build dependencies: `uv` (resolves `fonttools` from the script's PEP 723
 metadata block), `rsvg-convert` (librsvg) and `magick` (ImageMagick, for the `.ico` bundle).

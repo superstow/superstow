@@ -510,11 +510,16 @@ def main() -> int:
     shutil.copyfile(BRAIN_SRC, app_asset_dir / "brain.svg")
     shutil.copyfile(BRAIN_LIGHT_SRC, app_asset_dir / "brain-light.svg")
 
-    # The icons the shell serves, so the app never carries a stale copy.
+    # The icons the shell serves, so the app never carries a stale copy. The
+    # tracked ones are symlinks into brand/, already current: copying onto them
+    # would write each file over itself.
     app_public_dir = APP_DIR / "public" / "brand"
     app_public_dir.mkdir(parents=True, exist_ok=True)
     for name in APP_PUBLIC_ICONS:
-        shutil.copyfile(OUT_DIR / name, app_public_dir / name)
+        src, dst = OUT_DIR / name, app_public_dir / name
+        if dst.exists() and dst.resolve() == src.resolve():
+            continue
+        shutil.copyfile(src, dst)
 
     # Social assets. All emitted at native pixel size — no upscale step.
     social_dir = OUT_DIR / "social"
