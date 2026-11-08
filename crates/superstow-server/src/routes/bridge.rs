@@ -9,7 +9,10 @@
 //!   shared rules. Nothing private is reachable here; the queries filter on
 //!   the note's level and key, not on anything the bridge sends.
 //! - **The signed-in browser** (the normal session): find a request by its
-//!   fingerprint, approve or deny it, list and revoke bridges.
+//!   fingerprint, approve it, list and revoke bridges. There is no deny: a
+//!   request belongs to no account until one approves it, and anyone who has
+//!   seen the code can find it, so a deny from them must not reach the bridge.
+//!   The browser just drops a request it refuses, and it expires.
 //!
 //! A bridge token is not a session: the session middleware accepts only
 //! `Bearer` and the session cookie, and this one only `Bridge`.
@@ -125,7 +128,6 @@ pub async fn poll_request(
     Ok(Json(match outcome {
         PollOutcome::Pending => BridgePoll::Pending,
         PollOutcome::Approved { token } => BridgePoll::Approved { token },
-        PollOutcome::Denied => BridgePoll::Denied,
         PollOutcome::Expired => BridgePoll::Expired,
     }))
 }
@@ -312,21 +314,6 @@ pub async fn approve(
         )
         .await?;
     Ok(Json(view(bridge)))
-}
-
-/// `POST /api/v1/bridges/requests/:id/deny`. Only a pending, unexpired
-/// request moves, the same ones approve accepts, and denies share find's
-/// budget: a request id is found only with its code, so a deny is a lookup.
-pub async fn deny(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AuthContext>,
-    Path(request_id): Path<String>,
-) -> ApiResult<StatusCode> {
-    if !state.bridge_find_limiter.check(ctx.account_id.clone()) {
-        return Err(ApiError::rate_limited("too many lookups"));
-    }
-    state.engine.deny_bridge_request(&request_id).await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `GET /api/v1/bridges`

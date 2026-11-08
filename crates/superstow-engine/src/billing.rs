@@ -832,6 +832,72 @@ mod tests {
         apply_note_change(&engine, change).await;
     }
 
+    /// A re-seal is not charged: a full account must still be able to share,
+    /// un-share and rotate. So it may carry the head's text and nothing more. Its
+    /// size may differ from the head's only by the difference in snapshot id
+    /// length, which the snapshot's associated data carries; the id is bounded,
+    /// so repeated re-seals cannot grow a head either.
+    #[tokio::test]
+    async fn a_re_seal_carries_the_heads_text_and_nothing_more() {
+        let engine = usage_fixture().await;
+        create(&engine, "n", Some(100), 10).await.unwrap();
+        let before = assert_usage_is_right(&engine, "create").await;
+        let reseal = |id: &str, payload: String, previous: &str| {
+            let mut change = note_change("n", 0);
+            change.meta = Some("m".repeat(10));
+            change.seal_key = Some(0);
+            change.snapshot = Some(crate::sealed::ResealSnapshotInput {
+                snapshot_id: id.into(),
+                payload,
+                previous_snapshot_id: previous.into(),
+            });
+            change
+        };
+        let batch = |change| crate::sealed::BatchInput {
+            notes: vec![change],
+            ..Default::default()
+        };
+
+        let mut grown = reseal("n-s1", "b".repeat(5000), "n-s0");
+        grown.expected_version = meta_version(&engine, "n").await;
+        let refused = engine
+            .apply_batch(USAGE_ACCOUNT, batch(grown), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(refused, EngineError::InvalidInput { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(assert_usage_is_right(&engine, "refused").await, before);
+
+        // A longer id makes room for exactly itself: 11 more bytes. The test's
+        // bodies are counted as base64 is decoded, 3 bytes for 4 characters.
+        let mut longer = reseal("n-s1-0123456789", "b".repeat(115), "n-s0");
+        longer.expected_version = meta_version(&engine, "n").await;
+        engine
+            .apply_batch(USAGE_ACCOUNT, batch(longer), None)
+            .await
+            .unwrap();
+        // Back to a short id: the room goes with it.
+        let mut back = reseal("n-s2", "b".repeat(115), "n-s1-0123456789");
+        back.expected_version = meta_version(&engine, "n").await;
+        let refused = engine
+            .apply_batch(USAGE_ACCOUNT, batch(back), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(refused, EngineError::InvalidInput { .. }),
+            "{refused:?}"
+        );
+        let mut back = reseal("n-s2", "b".repeat(100), "n-s1-0123456789");
+        back.expected_version = meta_version(&engine, "n").await;
+        engine
+            .apply_batch(USAGE_ACCOUNT, batch(back), None)
+            .await
+            .unwrap();
+        assert_eq!(assert_usage_is_right(&engine, "re-sealed").await, before);
+    }
+
     /// Outsiders keeping the account locked must not stop the signed-in owner
     /// deleting it: the session's guesses have their own budget.
     #[tokio::test]
@@ -861,7 +927,7 @@ mod tests {
             remember: true,
         };
         for _ in 0..6 {
-            let _ = engine.login(wrong.clone(), None, None).await;
+            let _ = engine.login(wrong.clone(), None, None, None).await;
         }
 
         engine

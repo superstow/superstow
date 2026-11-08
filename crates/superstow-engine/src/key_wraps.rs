@@ -91,7 +91,8 @@ impl Engine {
     ///    same budget as a failed login);
     /// 2. replace the stored login hash and its KDF parameters;
     /// 3. replace the passphrase door with the new wrap;
-    /// 4. revoke every session except `keep_session_id`.
+    /// 4. revoke every session except `keep_session_id`, and forget every
+    ///    known device except `device`, the cookie the request carried.
     ///
     /// Note ciphertext is untouched: the content key does not change, only the
     /// wrap around it. Returns how many other sessions were revoked.
@@ -99,6 +100,7 @@ impl Engine {
         &self,
         account_id: &str,
         keep_session_id: &str,
+        device: Option<&str>,
         input: ChangePassphraseInput,
     ) -> EngineResult<u64> {
         // Shape checks first, so a malformed request costs no failure budget
@@ -153,6 +155,10 @@ impl Engine {
         )
         .await?;
         let revoked = sessions::delete_all_except(&mut *tx, account_id, keep_session_id).await?;
+        // A device's own guess budget was earned with the old passphrase; the
+        // device making the change has just proved the new one.
+        let keep = crate::auth::presented_device_hash(account_id, device);
+        superstow_db::devices::forget_account(&mut *tx, account_id, keep.as_deref()).await?;
         tx.commit().await.map_err(DbError::from)?;
         Ok(revoked)
     }
@@ -285,15 +291,40 @@ mod tests {
                 },
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
+        let this = engine.remember_device(&account, None).await.unwrap();
+        engine.remember_device(&account, None).await.unwrap();
+        let devices = || async {
+            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM known_devices")
+                .fetch_one(&engine.db)
+                .await
+                .unwrap();
+            n
+        };
+        assert_eq!(devices().await, 2);
 
         let revoked = engine
-            .change_passphrase(&account, &first.session_id, change_input(&current))
+            .change_passphrase(
+                &account,
+                &first.session_id,
+                this.as_deref(),
+                change_input(&current),
+            )
             .await
             .unwrap();
         assert_eq!(revoked, 1);
+        // A device's own guess budget was earned with the old passphrase; the
+        // device that made the change keeps its own.
+        assert_eq!(devices().await, 1);
+        let this_hash = crate::auth::presented_device_hash(&account, this.as_deref()).unwrap();
+        assert!(
+            superstow_db::devices::is_known(&engine.db, &this_hash, &account)
+                .await
+                .unwrap()
+        );
 
         let sessions = engine.list_sessions(&account).await.unwrap();
         assert_eq!(sessions.len(), 1);
@@ -315,8 +346,14 @@ mod tests {
             passphrase_hash: hash.into(),
             remember: true,
         };
-        assert!(engine.login(login(&current), None, None).await.is_err());
-        assert!(engine.login(login(NEW_HASH), None, None).await.is_ok());
+        assert!(engine
+            .login(login(&current), None, None, None)
+            .await
+            .is_err());
+        assert!(engine
+            .login(login(NEW_HASH), None, None, None)
+            .await
+            .is_ok());
     }
 
     #[tokio::test]
@@ -331,7 +368,7 @@ mod tests {
 
         let wrong = "9".repeat(64);
         let err = engine
-            .change_passphrase(&account, &first.session_id, change_input(&wrong))
+            .change_passphrase(&account, &first.session_id, None, change_input(&wrong))
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::NotAuthenticated(_)));
@@ -370,11 +407,16 @@ mod tests {
             remember: true,
         };
         for _ in 0..6 {
-            let _ = engine.login(wrong.clone(), None, None).await;
+            let _ = engine.login(wrong.clone(), None, None, None).await;
         }
 
         engine
-            .change_passphrase(&account, &first.session_id, change_input(&"1".repeat(64)))
+            .change_passphrase(
+                &account,
+                &first.session_id,
+                None,
+                change_input(&"1".repeat(64)),
+            )
             .await
             .expect("the owner's session changes the passphrase");
     }

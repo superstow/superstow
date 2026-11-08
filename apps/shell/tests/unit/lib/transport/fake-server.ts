@@ -41,7 +41,7 @@ type FakeNote = {
     /** On a re-seal: the snapshot that first wrote this text, as on the server. */
     body_of?: string;
   };
-  /** Plaintext from before sealing, for the legacy upgrade. */
+  /** Plaintext from before sealing, served only by the fake's legacy route. */
   legacy?: { path: string | null; frontmatter: Record<string, unknown> };
   /** Set on a note a bridge created. */
   origin?: { pairing_id: string };
@@ -495,16 +495,6 @@ export function installFakeServer(initialKdf: KdfParams) {
       bridges.push(bridge);
       return json(200, { ...bridge, created_at: STAMP, last_used_at: null });
     }
-    const denyId = path.match(/^\/bridges\/requests\/([^/]+)\/deny$/)?.[1];
-    if (denyId && method === "POST") {
-      // Only a pending request moves, as on the server.
-      const at = requests.findIndex((x) => x.request_id === denyId);
-      if (at < 0 || approved.has(denyId)) {
-        return json(404, { code: "not_found", message: "no such request" });
-      }
-      requests.splice(at, 1);
-      return new Response(null, { status: 204 });
-    }
     const revokeId = path.match(/^\/bridges\/([^/]+)$/)?.[1];
     if (revokeId && method === "DELETE") {
       const b = bridges.find((x) => x.bridge_id === revokeId);
@@ -519,6 +509,9 @@ export function installFakeServer(initialKdf: KdfParams) {
         [...docs].map(([name, d]) => ({ name, ...d, updated_at: STAMP })),
       );
     }
+    // The real server no longer serves this route. The fake keeps it as a
+    // hostile server would, so a browser that starts reading it again is
+    // caught by the test that seeds it.
     if (path === "/account/legacy-metadata" && method === "GET") {
       return json(200, {
         notes: [...notes.values()]

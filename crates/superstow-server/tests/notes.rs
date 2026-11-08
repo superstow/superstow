@@ -174,6 +174,66 @@ async fn create_note_rejects_empty_ciphertext() {
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
 
+/// Storage is counted with SQLite's `length()`, which counts characters and
+/// stops at the first NUL. A sealed body is base64, so a body that is not is
+/// refused on create and on save, and the count is always its size in bytes.
+#[tokio::test]
+async fn a_body_that_is_not_an_encoded_envelope_is_refused() {
+    let app = build_app().await;
+    let token = signup_and_token(&app).await;
+    let unencoded = [format!("\0{}", "A".repeat(4096)), "\u{e9}".repeat(10)];
+    for payload in &unencoded {
+        let req = authed(
+            req_json(
+                Method::POST,
+                "/api/v1/notes",
+                json!({
+                    "initial_snapshot": {
+                        "payload": payload, "nonce": "", "associated_data": "", "op_count": 0
+                    },
+                    "initial_ops": []
+                }),
+            ),
+            &token,
+        );
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "create {payload:.8}");
+    }
+
+    let note = create_note(&app, &token).await;
+    let note_id = note["note_id"].as_str().unwrap();
+    let head = read_json(
+        app.clone()
+            .oneshot(authed(
+                req_empty(Method::GET, &format!("/api/v1/notes/{note_id}")),
+                &token,
+            ))
+            .await
+            .unwrap()
+            .into_body(),
+    )
+    .await;
+    for payload in &unencoded {
+        let req = authed(
+            req_json(
+                Method::PATCH,
+                &format!("/api/v1/notes/{note_id}"),
+                json!({
+                    "previous_snapshot_id": head["snapshot_id"],
+                    "snapshot": {
+                        "snapshot_id": "snap_unenc01",
+                        "payload": payload, "nonce": "", "associated_data": "", "op_count": 1
+                    },
+                    "ops": []
+                }),
+            ),
+            &token,
+        );
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "save {payload:.8}");
+    }
+}
+
 /// A note with no body yet — what a fresh empty note is before its first
 /// save. It is NOT the same as a seal that produced nothing, which the test
 /// above still rejects.

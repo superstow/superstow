@@ -322,24 +322,20 @@ describe("bridges in the web transport", () => {
       expect(String(refused)).not.toMatch(/no such request/);
     });
 
-    it("a deny for a request no longer waiting says so too", async () => {
+    it("61: a deny stays in this browser, so no account can turn another's bridge away", async () => {
       const k = bridgeKey(0xd4);
       server.addBridgeRequest({
-        request_id: "breq_gone",
+        request_id: "breq_mine",
         public_key: k.b64,
         fingerprint: k.fingerprint,
         label: "laptop",
       });
-      intercept((method, path) =>
-        method === "POST" && path.endsWith("/breq_gone/deny")
-          ? json(404, { code: "not_found", message: "no such request" })
-          : null,
-      );
+      const before = server.calls.length;
 
-      const refused = await transport.bridges.deny("breq_gone").catch((e: Error) => e);
+      await transport.bridges.deny("breq_mine");
 
-      expect(String(refused)).toMatch(/no longer waiting/);
-      expect(String(refused)).not.toMatch(/no such request/);
+      expect(server.calls.slice(before)).toEqual([]);
+      expect(await transport.bridges.find(k.fingerprint)).not.toBeNull();
     });
   });
 
@@ -587,9 +583,7 @@ describe("bridges in the web transport", () => {
       fingerprint: k.fingerprint,
       label: "breq_e",
     });
-    let denied = false;
     intercept((method, path) => {
-      if (method === "POST" && path.endsWith("/breq_e/deny")) denied = true;
       if (method !== "POST" || !path.endsWith("/breq_e/approve")) return null;
       return json(503, { code: "unavailable", message: "down" });
     });
@@ -601,9 +595,7 @@ describe("bridges in the web transport", () => {
     if (!stored) throw new Error("no access_rules document");
     server.docs.set("access_rules", { ...stored, payload: "bm90IGFuIGVudmVsb3Bl" });
 
-    await transport.bridges.deny("breq_e");
-
-    expect(denied).toBe(true);
+    await expect(transport.bridges.deny("breq_e")).resolves.toBeUndefined();
   });
 
   it("130: a revoke that lands but is answered a gateway's 504 still rotates the key", async () => {

@@ -236,8 +236,6 @@ export function createApiClient(config: ApiClientConfig) {
           },
           LOCKED_WRITE_TIMEOUT_MS,
         ),
-      deny: (requestId: string) =>
-        request<void>("POST", `/bridges/requests/${encodeURIComponent(requestId)}/deny`),
       revoke: (bridgeId: string) =>
         request<void>(
           "DELETE",

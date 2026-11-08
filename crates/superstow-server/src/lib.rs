@@ -55,10 +55,6 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::account::change_passphrase),
         )
         .route("/api/v1/account/notes", get(routes::notes::list))
-        .route(
-            "/api/v1/account/legacy-metadata",
-            get(routes::sealed::legacy).delete(routes::sealed::clear_legacy),
-        )
         .route("/api/v1/account/proposals", get(routes::proposals::list))
         .route("/api/v1/sessions", get(routes::sessions::list))
         .route("/api/v1/sessions/:id", delete(routes::sessions::delete))
@@ -66,8 +62,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/notes", post(routes::notes::create))
         .route(
             "/api/v1/notes/batch",
-            // A folder move or the legacy upgrade carries one sealed record
-            // per note, which passes axum's 2 MB default on a large folder.
+            // A folder move carries one sealed record per note, which passes axum's 2 MB default on a large folder.
             post(routes::sealed::batch).layer(DefaultBodyLimit::max(BATCH_BODY_LIMIT)),
         )
         .route("/api/v1/notes/heads", post(routes::notes::get_snapshots))
@@ -96,10 +91,6 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/bridges/requests/:id/approve",
             post(routes::bridge::approve),
-        )
-        .route(
-            "/api/v1/bridges/requests/:id/deny",
-            post(routes::bridge::deny),
         )
         .route_layer(axum_middleware::from_fn_with_state(
             state.clone(),

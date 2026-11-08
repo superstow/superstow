@@ -48,6 +48,15 @@ pub(crate) fn bearer_from_headers(headers: &http::HeaderMap) -> Option<String> {
     cookie_value(cookie_header, COOKIE_NAME)
 }
 
+/// The device cookie a request carries: set after a right sign-in, it gives
+/// that device's later guesses at the passphrase a budget of their own.
+pub(crate) const DEVICE_COOKIE_NAME: &str = "__Host-superstow_device";
+
+pub(crate) fn device_from_headers(headers: &http::HeaderMap) -> Option<String> {
+    let cookie_header = headers.get(http::header::COOKIE)?.to_str().ok()?;
+    cookie_value(cookie_header, DEVICE_COOKIE_NAME)
+}
+
 /// Parse a Cookie header (one or more `name=value` pairs separated by `;`)
 /// and return the value for `name`. Returns `None` if missing or empty.
 fn cookie_value(header: &str, name: &str) -> Option<String> {

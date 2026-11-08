@@ -366,3 +366,70 @@ async fn a_wrong_current_passphrase_is_refused_and_changes_nothing() {
     assert_eq!(doors, fx["key_wraps_response"]);
     assert_eq!(login(&app, &account_id, HASH).await.0, StatusCode::OK);
 }
+
+/// The device that changes the passphrase keeps its own guess budget: it
+/// proved the passphrase, so outsiders keeping the account's budget spent must
+/// not lock it out once its session ends. Every other device is forgotten.
+#[tokio::test]
+async fn the_device_that_changes_the_passphrase_keeps_its_own_budget() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let with_device = |mut r: Request<Body>, device: &str| {
+        r.headers_mut().insert(
+            header::COOKIE,
+            format!("__Host-superstow_device={device}").parse().unwrap(),
+        );
+        r
+    };
+    let signup = app
+        .clone()
+        .oneshot(req(
+            Method::POST,
+            "/api/v1/auth/signup",
+            Some(json!({ "passphrase_hash": HASH, "kdf_params": kdf("AAAAAAAAAAAAAAAAAAAAAA==") })),
+            None,
+        ))
+        .await
+        .unwrap();
+    let device = signup
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|v| v.strip_prefix("__Host-superstow_device="))
+        .map(|v| v.split(';').next().unwrap().to_string())
+        .expect("signup gives the device a cookie");
+    let bytes = signup.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let account_id = body["account"]["account_id"].as_str().unwrap().to_string();
+    let token = body["bearer_token"].as_str().unwrap().to_string();
+    let fx = fixtures();
+    put_door(&app, &token, fx["create_passphrase_wrap_request"].clone()).await;
+
+    let mut change = fx["change_passphrase_request"].clone();
+    change["current_passphrase_hash"] = json!(HASH);
+    change["new_passphrase_hash"] = json!(NEW_HASH);
+    let changed = req(
+        Method::POST,
+        "/api/v1/account/passphrase",
+        Some(change),
+        Some(&token),
+    );
+    let (status, body) = send(&app, with_device(changed, &device)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    for _ in 0..6 {
+        login(&app, &account_id, WRONG_HASH).await;
+    }
+    assert_eq!(
+        login(&app, &account_id, NEW_HASH).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let again = req(
+        Method::POST,
+        "/api/v1/auth/login",
+        Some(json!({ "account_id": account_id, "passphrase_hash": NEW_HASH })),
+        None,
+    );
+    let (status, body) = send(&app, with_device(again, &device)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

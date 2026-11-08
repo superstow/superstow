@@ -82,12 +82,17 @@ pub async fn delete(
     Ok(())
 }
 
-/// Drop failure rows older than `before` (ISO 8601). Used by the
-/// operator's periodic cleanup job — the rate limiter only ever queries
-/// recent rows, so anything older is dead weight.
-pub async fn prune_older_than(pool: &DbPool, before: &str) -> Result<u64, DbError> {
-    let result = sqlx::query("DELETE FROM auth_failures WHERE failed_at < ?")
+const PRUNE_BATCH_SQL: &str = "DELETE FROM auth_failures WHERE id IN \
+     (SELECT id FROM auth_failures WHERE failed_at < ? ORDER BY failed_at LIMIT ?)";
+
+/// Drop at most `limit` failure rows older than `before` (ISO 8601), and say
+/// how many went. The lockout only ever reads recent rows, so anything older is
+/// dead weight. Bounded so that after a flood no one statement holds the write
+/// lock for long: the caller repeats it until fewer than `limit` go.
+pub async fn prune_batch(pool: &DbPool, before: &str, limit: u32) -> Result<u64, DbError> {
+    let result = sqlx::query(PRUNE_BATCH_SQL)
         .bind(before)
+        .bind(limit)
         .execute(pool)
         .await?;
     Ok(result.rows_affected())
@@ -156,8 +161,9 @@ mod tests {
     async fn prune_uses_the_failed_at_index() {
         let pool = test_pool().await;
         let plan: Vec<(i64, i64, i64, String)> =
-            sqlx::query_as("EXPLAIN QUERY PLAN DELETE FROM auth_failures WHERE failed_at < ?")
+            sqlx::query_as(&format!("EXPLAIN QUERY PLAN {PRUNE_BATCH_SQL}"))
                 .bind("2026-05-23T00:00:00Z")
+                .bind(10)
                 .fetch_all(&pool)
                 .await
                 .unwrap();
@@ -210,23 +216,22 @@ mod tests {
         );
     }
 
+    /// After a flood the table can hold millions of rows. One statement
+    /// deleting them all would hold the write lock past every other writer's
+    /// busy timeout, so a batch deletes at most `limit` and the caller loops.
     #[tokio::test]
-    async fn prune_older_than_removes_stale_rows() {
+    async fn a_prune_batch_removes_at_most_its_limit_of_stale_rows() {
         let pool = test_pool().await;
-        insert(&pool, Some("ACRN-Z"), None, None, "2026-01-01T00:00:00Z")
-            .await
-            .unwrap();
-        insert(&pool, Some("ACRN-Z"), None, None, "2026-05-23T00:00:00Z")
-            .await
-            .unwrap();
-        insert(&pool, Some("ACRN-Z"), None, None, "2026-05-23T12:00:00Z")
-            .await
-            .unwrap();
-
-        let removed = prune_older_than(&pool, "2026-05-23T00:00:01Z")
-            .await
-            .unwrap();
-        assert_eq!(removed, 2);
+        for at in ["2026-01-01T00:00:00Z"; 3]
+            .into_iter()
+            .chain(["2026-05-23T00:00:00Z", "2026-05-23T12:00:00Z"])
+        {
+            insert(&pool, Some("ACRN-Z"), None, None, at).await.unwrap();
+        }
+        let cutoff = "2026-05-23T00:00:01Z";
+        assert_eq!(prune_batch(&pool, cutoff, 2).await.unwrap(), 2);
+        assert_eq!(prune_batch(&pool, cutoff, 2).await.unwrap(), 2);
+        assert_eq!(prune_batch(&pool, cutoff, 2).await.unwrap(), 0);
         let remaining = count_recent_for_account(&pool, "ACRN-Z", "2026-01-01T00:00:00Z")
             .await
             .unwrap();

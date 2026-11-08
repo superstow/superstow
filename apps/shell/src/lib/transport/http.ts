@@ -115,10 +115,10 @@ const textDecoder = new TextDecoder();
 /** A row's version when it is created: a higher one has been written to since. */
 const META_VERSION_AT_CREATE = 1;
 
-/** A bridge request the server no longer holds as waiting: approved or denied
- *  elsewhere, or expired. Its own words ("no such request") say none of that. */
+/** A bridge request the server no longer holds as waiting: approved elsewhere,
+ *  or expired. Its own words ("no such request") say none of that. */
 const REQUEST_GONE =
-  "This bridge is no longer waiting to be approved: it was approved or denied already, here or in another tab, or its code expired.";
+  "This bridge is no longer waiting to be approved: it was approved already, here or in another tab, or its code expired.";
 const isRequestGone = (err: unknown) => err instanceof ApiErrorResponse && err.status === 404;
 
 /** Not code "conflict": the review queue answers that with its changed-text
@@ -1319,9 +1319,9 @@ export function createHttpTransport({
 
     async deny(requestId: string): Promise<void> {
       // W2: the person refused this bridge. A pin an earlier approve left on comes
-      // off first, whatever the deny is answered: a server that lists it would
-      // otherwise get the next wrap. Taking a pin back only reduces sharing, so a
-      // document that will not open does not stop it.
+      // off: a server that lists it would otherwise get the next wrap. Taking a pin
+      // back only reduces sharing, so a document that will not open does not stop
+      // it. The server is not told (see the interface).
       const pins = unanswered.get(requestId) ?? [];
       if (pins.length > 0) {
         await vault.writing(
@@ -1331,14 +1331,6 @@ export function createHttpTransport({
           { reduces: true },
         );
         unanswered.delete(requestId);
-      }
-      try {
-        await api.bridges.deny(requestId);
-      } catch (err) {
-        if (!isRequestGone(err)) throw err;
-        throw new Error(
-          `${REQUEST_GONE} There was nothing to deny. If it is listed in Settings, Agents, disconnect it there.`,
-        );
       }
     },
 

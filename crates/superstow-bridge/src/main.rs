@@ -446,11 +446,6 @@ impl Live {
                 self.advance()
             }
             Ok(PollResult::Pending) => Err(self.awaiting()),
-            Ok(PollResult::Denied) => {
-                self.state.pending = None;
-                self.save()?;
-                Err("The approval was declined in the browser.".into())
-            }
             // Expired, gone, or collected by a response this bridge never got
             // (a crash, a dropped connection): ask again rather than loop.
             Ok(PollResult::Expired)
@@ -601,7 +596,7 @@ fn main() -> ExitCode {
                     }
                     Err(message) => {
                         eprintln!("{message}");
-                        if Instant::now() > deadline || message.contains("declined") {
+                        if Instant::now() > deadline {
                             return ExitCode::FAILURE;
                         }
                         std::thread::sleep(Duration::from_secs(3));

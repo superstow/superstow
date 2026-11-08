@@ -278,6 +278,7 @@ impl Engine {
                         "materialized_snapshot.payload exceeds the size limit",
                     ));
                 }
+                crate::sealed::validate_body("materialized_snapshot.payload", &snap.payload)?;
             }
         } else if input.edited_ops.as_ref().is_some_and(|v| !v.is_empty()) {
             return Err(EngineError::invalid_input(

@@ -49,6 +49,9 @@ impl Engine {
             ));
         }
 
+        if let Some(payload) = &input.initial_snapshot.payload {
+            crate::sealed::validate_body("initial_snapshot.payload", payload)?;
+        }
         if let Some(meta) = &input.meta {
             crate::sealed::validate_meta(meta)?;
         }
@@ -188,6 +191,7 @@ impl Engine {
         if input.snapshot.payload.is_empty() {
             return Err(EngineError::invalid_input("snapshot.payload is required"));
         }
+        crate::sealed::validate_body("snapshot.payload", &input.snapshot.payload)?;
         if input.previous_snapshot_id.is_empty() {
             return Err(EngineError::invalid_input(
                 "previous_snapshot_id is required",

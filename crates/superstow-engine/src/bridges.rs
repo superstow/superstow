@@ -41,7 +41,6 @@ pub enum PollOutcome {
     Approved {
         token: String,
     },
-    Denied,
     Expired,
 }
 
@@ -148,7 +147,6 @@ impl Engine {
         }
         match row.status.as_str() {
             "pending" => Ok(PollOutcome::Pending),
-            "denied" => Ok(PollOutcome::Denied),
             "collected" => Err(EngineError::conflict(
                 "this request's token was already collected",
                 serde_json::Value::Null,
@@ -279,24 +277,6 @@ impl Engine {
     /// server's maintenance schedule as well as at each new request.
     pub async fn sweep_bridge_requests(&self) -> EngineResult<u64> {
         Ok(bridges::purge_expired_requests(&self.db, &now_iso()).await?)
-    }
-
-    pub async fn deny_bridge_request(&self, request_id: &str) -> EngineResult<()> {
-        if bridges::transition_request(
-            &self.db,
-            request_id,
-            "pending",
-            "denied",
-            None,
-            None,
-            &now_iso(),
-        )
-        .await?
-        {
-            Ok(())
-        } else {
-            Err(EngineError::not_found("no such request"))
-        }
     }
 
     pub async fn list_bridges(&self, account_id: &str) -> EngineResult<Vec<BridgeRow>> {
@@ -456,18 +436,12 @@ impl Engine {
             crate::validation::validate_client_id(id, "target_note_id")?;
         }
         crate::sealed::validate_meta(&input.meta)?;
-        if input.body.is_empty() || input.body.len() > crate::sealed::MAX_SNAPSHOT_BYTES {
-            return Err(EngineError::invalid_input("body is empty or too large"));
-        }
+        crate::sealed::validate_body("body", &input.body)?;
         bounded("model", &input.model)?;
         bounded("session_id", &input.session_id)?;
         if let Some(apply) = &input.apply {
             crate::validation::validate_client_id(&apply.snapshot_id, "snapshot_id")?;
-            if apply.payload.is_empty() || apply.payload.len() > crate::sealed::MAX_SNAPSHOT_BYTES {
-                return Err(EngineError::invalid_input(
-                    "apply.payload is empty or too large",
-                ));
-            }
+            crate::sealed::validate_body("apply.payload", &apply.payload)?;
             if input.target_note_id.is_none() {
                 let id = apply
                     .note_id

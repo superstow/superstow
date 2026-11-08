@@ -1,24 +1,17 @@
-//! Sealed vault documents, the atomic batch, and the one-shot legacy upgrade.
+//! Sealed vault documents and the atomic batch.
 //!
 //! The browser keeps its declared folders and access rules in sealed
 //! documents, and plans folder moves, deletes and restores itself, sending
 //! them here as one batch. The server checks versions and stores bytes.
 
-use axum::{
-    extract::State,
-    http::{HeaderMap, StatusCode},
-    Extension, Json,
-};
+use axum::{extract::State, http::HeaderMap, Extension, Json};
 use superstow_db::sealed::DocName;
 use superstow_engine::sealed::BatchInput;
 
 use crate::auth::AuthContext;
 use crate::error::ApiResult;
 use crate::state::AppState;
-use crate::wire::{
-    BatchDocResult, BatchNoteResult, BatchResponse, LegacyFolder, LegacyMetadataResponse,
-    LegacyNote, LegacyRule, VaultDoc,
-};
+use crate::wire::{BatchDocResult, BatchNoteResult, BatchResponse, VaultDoc};
 
 use super::notes::client_origin;
 
@@ -71,60 +64,4 @@ pub async fn batch(
             .map(|(name, version)| BatchDocResult { name, version })
             .collect(),
     }))
-}
-
-/// `GET /api/v1/account/legacy-metadata`: readable metadata left from before
-/// sealing, for the browser to seal once. Empty on a sealed account.
-pub async fn legacy(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AuthContext>,
-) -> ApiResult<Json<LegacyMetadataResponse>> {
-    let legacy = state.engine.list_legacy_metadata(&ctx.account_id).await?;
-    let notes = legacy
-        .notes
-        .into_iter()
-        .map(|n| {
-            Ok(LegacyNote {
-                note_id: n.note_id,
-                path: n.path,
-                frontmatter: serde_json::from_str(&n.frontmatter)?,
-                structure: n
-                    .structure
-                    .as_deref()
-                    .map(serde_json::from_str)
-                    .transpose()?,
-            })
-        })
-        .collect::<Result<Vec<_>, serde_json::Error>>()?;
-    Ok(Json(LegacyMetadataResponse {
-        notes,
-        folders: legacy
-            .folders
-            .into_iter()
-            .map(|f| LegacyFolder {
-                folder_path: f.folder_path,
-                deleted_at: f.deleted_at,
-            })
-            .collect(),
-        rules: legacy
-            .rules
-            .into_iter()
-            .map(|r| LegacyRule {
-                folder_path: r.folder_path,
-                access: r.access,
-                kind: r.kind,
-            })
-            .collect(),
-    }))
-}
-
-/// `DELETE /api/v1/account/legacy-metadata`: drop the readable folder markers
-/// and rules once the browser has sealed them. Note rows clear their own
-/// plaintext when their `meta` is written.
-pub async fn clear_legacy(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AuthContext>,
-) -> ApiResult<StatusCode> {
-    state.engine.clear_legacy_metadata(&ctx.account_id).await?;
-    Ok(StatusCode::NO_CONTENT)
 }

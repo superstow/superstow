@@ -1,5 +1,5 @@
 //! Integration tests for sealed metadata: the versioned note change, the
-//! atomic batch, the sealed documents, and the legacy upgrade.
+//! atomic batch, the sealed documents, and rows from before sealing.
 //!
 //! The point of all of it is that the server never holds a readable path, so
 //! the last test reads every text column in the database after a session of
@@ -151,8 +151,8 @@ async fn a_change_needs_the_current_version() {
             "note_id": "note_seal02", "expected_version": 1, "meta": "Yg",
             "access": "shared", "seal_key": 1,
             "snapshot": {
-                "snapshot_id": "snap_reseal01",
-                "payload": "cmVzZWFsZWQ",
+                "snapshot_id": "snap_reseal0123456789",
+                "payload": "eA",
                 "previous_snapshot_id": head["snapshot_id"]
             }
         }),
@@ -330,10 +330,11 @@ async fn documents_are_versioned_and_named_from_a_closed_set() {
     assert_eq!(docs[0]["version"], json!(2));
 }
 
-/// A row written before sealing still has a readable path. The browser reads
-/// it once, seals it, and clears the rest; after that, nothing is left.
+/// A row written before sealing still has a readable path. The server offers
+/// no route to read it back, and sealing the row's details leaves nothing
+/// readable.
 #[tokio::test]
-async fn the_legacy_upgrade_leaves_nothing_readable() {
+async fn a_row_from_before_sealing_is_not_served_and_sealing_clears_it() {
     let (app, db) = build_app().await;
     let token = signup(&app).await;
     create(&app, &token, "note_seal07", "YQ").await;
@@ -348,58 +349,32 @@ async fn the_legacy_upgrade_leaves_nothing_readable() {
     .execute(&db)
     .await
     .unwrap();
-    sqlx::query(
-        "INSERT INTO folders (account_id, folder_path, created_at, updated_at) \
-         VALUES (?, 'diary', 't', 't')",
-    )
-    .bind(account_id)
-    .execute(&db)
-    .await
-    .unwrap();
+    // Nothing reads or clears it any more: the browser seals a note's details
+    // when it next writes them, and no account has such rows before launch.
+    for method in [Method::GET, Method::DELETE] {
+        let (status, _) = send(
+            &app,
+            method,
+            "/api/v1/account/legacy-metadata",
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
 
-    let (_, legacy) = send(
-        &app,
-        Method::GET,
-        "/api/v1/account/legacy-metadata",
-        &token,
-        None,
-    )
-    .await;
-    assert_eq!(legacy["notes"][0]["path"], json!("diary/divorce lawyer"));
-    assert_eq!(legacy["folders"][0]["folder_path"], json!("diary"));
-
-    // The browser seals what it read and clears the rest.
+    // Writing the row's sealed details clears its plaintext.
     let (status, _) = send(
         &app,
         Method::POST,
         "/api/v1/notes/batch",
         &token,
         Some(json!({
-            "notes": [{ "note_id": "note_old01", "expected_version": 0, "meta": "c2VhbGVk" }],
-            "docs": [{ "name": "folders", "payload": "Zm9sZGVycw", "expected_version": 0 }]
+            "notes": [{ "note_id": "note_old01", "expected_version": 0, "meta": "c2VhbGVk" }]
         })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = send(
-        &app,
-        Method::DELETE,
-        "/api/v1/account/legacy-metadata",
-        &token,
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-
-    let (_, legacy) = send(
-        &app,
-        Method::GET,
-        "/api/v1/account/legacy-metadata",
-        &token,
-        None,
-    )
-    .await;
-    assert_eq!(legacy, json!({ "notes": [], "folders": [], "rules": [] }));
 
     // Read every value in every table, as text, and look for the secret. FTS
     // shadow tables are included: an index is a copy.

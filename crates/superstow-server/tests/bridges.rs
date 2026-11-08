@@ -94,7 +94,9 @@ async fn note(app: &axum::Router, session: &str, id: &str, access: &str) {
         Auth::Session(session),
         Some(json!({
             "note_id": id, "meta": "bWV0YQ", "access": access, "seal_key": seal_key,
-            "initial_snapshot": { "payload": "Ym9keQ", "nonce": "", "associated_data": "", "op_count": 0 },
+            // Long enough that a test's re-seal under a shorter snapshot id fits
+            // in it: a re-seal may not carry more than the head's text.
+            "initial_snapshot": { "payload": "Ym9keSB0ZXh0IGxvbmcgZW5vdWdoIHRvIHJlLXNlYWw=", "nonce": "", "associated_data": "", "op_count": 0 },
             "initial_ops": []
         })),
     )
@@ -333,7 +335,7 @@ async fn revoking_stops_the_bridge_and_rotation_must_cover_the_rest() {
     .await;
     let reseal = json!({
         "note_id": "note_shared02", "expected_version": 1, "meta": "bmV3", "seal_key": 2,
-        "snapshot": { "snapshot_id": "snap_rot01", "payload": "bmV3Ym9keQ",
+        "snapshot": { "snapshot_id": "snap_rot01", "payload": "eA",
                       "previous_snapshot_id": head["snapshot_id"] }
     });
     for (notes, wraps) in [
@@ -504,6 +506,62 @@ async fn trusted_edits_land_and_everything_else_waits_for_review() {
     assert!(ids.contains(&"prop_t2") && ids.contains(&"prop_s1"));
     assert_eq!(pending[0]["seal_key"], json!(1));
     assert_eq!(pending[0]["meta"], json!("bWV0YQ"));
+}
+
+/// A bridge's proposal body and its apply payload are held to the encoded
+/// alphabet like any other sealed body: storage is counted with SQLite's
+/// `length()`, which counts characters and stops at a NUL.
+#[tokio::test]
+async fn a_bridge_body_or_apply_payload_that_is_not_encoded_is_refused() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_trusted09", "trusted").await;
+    let (_, token) = approved_bridge(&app, &session, &account).await;
+    let (_, h) = send(
+        &app,
+        Method::GET,
+        "/api/v1/bridge/notes/note_trusted09",
+        Auth::Bridge(&token),
+        None,
+    )
+    .await;
+    let base = h["snapshot_id"].as_str().unwrap().to_string();
+    let edit = |pid: &str, body: &str, payload: &str| {
+        json!({
+            "proposal_id": pid, "target_note_id": "note_trusted09", "base_snapshot_id": base,
+            "body": body, "meta": "bWV0YQ", "seal_key": 1, "model": "test-model",
+            "apply": { "snapshot_id": format!("snap_{pid}"), "payload": payload }
+        })
+    };
+    let unencoded = [format!("\0{}", "A".repeat(4096)), "\u{e9}".repeat(10)];
+    for (i, bad) in unencoded.iter().enumerate() {
+        for (field, body, payload) in [("body", bad.as_str(), "bmV3"), ("apply", "Ym9keQ", bad)] {
+            let (status, body) = send(
+                &app,
+                Method::POST,
+                "/api/v1/bridge/proposals",
+                Auth::Bridge(&token),
+                Some(edit(&format!("prop_enc_{field}{i}"), body, payload)),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{field} {bad:.8}: {body}");
+        }
+    }
+
+    // The same proposal with encoded text lands.
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&token),
+        Some(edit("prop_enc_ok", "Ym9keQ", "bmV3")),
+    )
+    .await;
+    assert_eq!(
+        (status, body["status"].clone()),
+        (StatusCode::CREATED, json!("applied")),
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -739,21 +797,16 @@ async fn the_free_plan_connects_one_bridge() {
     assert_eq!(body["code"], json!("quota_exceeded"));
 }
 
-/// A request id is found only with the code, but deny used to need nothing
-/// else: any signed-in account could deny requests in bulk. It now shares
-/// find's budget. The source IP shown on the approve page is personal data,
-/// held only while the request waits.
+/// A pairing request belongs to no account until one approves it, and anyone
+/// who has seen a bridge's code can find it. So no other account can stop it:
+/// whatever account B sends, account A still finds and approves the request,
+/// and the bridge collects its token. Denying is the browser's own business.
+/// The source IP shown on the approve page is personal data, held only while
+/// the request waits.
 #[tokio::test]
-async fn deny_is_rate_limited_and_the_source_ip_lives_only_while_pending() {
-    use std::{sync::Arc, time::Duration};
-
+async fn another_account_cannot_deny_a_bridge_and_the_source_ip_lives_only_while_pending() {
     let db = test_pool().await;
-    let mut state = AppState::for_tests(db.clone());
-    state.bridge_find_limiter = Arc::new(superstow_server::rate_limit::RateLimiter::new(
-        2,
-        Duration::from_secs(60),
-    ));
-    let app = build_router(state);
+    let app = build_router(AppState::for_tests(db.clone()));
     let (session_a, account_a) = signup(&app).await;
     let (session_b, _) = signup(&app).await;
 
@@ -767,43 +820,61 @@ async fn deny_is_rate_limited_and_the_source_ip_lives_only_while_pending() {
     )
     .await;
     let request_id = created["request_id"].as_str().unwrap().to_string();
-    let (_, found) = send(
-        &app,
-        Method::GET,
-        &format!(
-            "/api/v1/bridges/requests?fingerprint={}",
-            fingerprint(&pair.public)
-        ),
-        Auth::Session(&session_a),
-        None,
-    )
-    .await;
+    let find = format!(
+        "/api/v1/bridges/requests?fingerprint={}",
+        fingerprint(&pair.public)
+    );
+    let (_, found) = send(&app, Method::GET, &find, Auth::Session(&session_b), None).await;
     // Anyone who knows the code can look it up, so the address is shown only
     // as its network: enough to spot a stranger's, not to find a home.
     assert_eq!(found[0]["source_ip"], json!("127.0.0.0/24"), "{found}");
     assert!(found[0]["created_at"].is_string());
 
-    // Account B spends its budget on denies, and is then refused.
-    let deny = |session: String| {
-        let app = app.clone();
-        let uri = format!("/api/v1/bridges/requests/{request_id}/deny");
-        async move {
-            send(&app, Method::POST, &uri, Auth::Session(&session), None)
-                .await
-                .0
-        }
-    };
-    assert_eq!(deny(session_b.clone()).await, StatusCode::NO_CONTENT);
-    assert_eq!(deny(session_b.clone()).await, StatusCode::NOT_FOUND);
-    assert_eq!(deny(session_b.clone()).await, StatusCode::TOO_MANY_REQUESTS);
+    // Account B, who saw the code, tries to turn the bridge away.
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/bridges/requests/{request_id}/deny"),
+        Auth::Session(&session_b),
+        None,
+    )
+    .await;
+    assert!(status.is_client_error(), "{status}");
 
-    // Denied: the IP is gone. Approved and collected: gone too.
-    approved_bridge(&app, &session_a, &account_a).await;
+    // A still finds it, approves it, and the bridge collects its token.
+    let (_, found) = send(&app, Method::GET, &find, Auth::Session(&session_a), None).await;
+    assert_eq!(found[0]["request_id"], json!(request_id), "{found}");
+    let wrap = seal_to(&pair.public, &[1; 32], &ad_for_bridge_wrap(&account_a, 1)).unwrap();
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/bridges/requests/{request_id}/approve"),
+        Auth::Session(&session_a),
+        Some(json!({
+            "bridge_id": "pair_notdeniedbyb0001",
+            "wrapped_shared_key": wrap,
+            "shared_key_version": 1,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, polled) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/bridge/requests/{request_id}/poll"),
+        Auth::None,
+        Some(json!({ "poll_secret": created["poll_secret"] })),
+    )
+    .await;
+    assert_eq!(polled["status"], json!("approved"), "{polled}");
+    assert!(polled["token"].is_string());
+
+    // Approved and collected: the IP is gone.
     let ips: Vec<Option<String>> = sqlx::query_scalar("SELECT source_ip FROM bridge_requests")
         .fetch_all(&db)
         .await
         .unwrap();
-    assert_eq!(ips, vec![None, None]);
+    assert_eq!(ips, vec![None]);
 }
 
 /// Each approval hands a bridge the shared key, so approvals are bounded per
@@ -1395,7 +1466,7 @@ async fn a_rotation_is_not_an_edit_to_a_pending_proposal() {
         changes.push(json!({
             "note_id": id, "expected_version": row["meta_version"], "meta": "bmV3bWV0YQ",
             "seal_key": 2,
-            "snapshot": { "snapshot_id": format!("snap_rot_{id}"), "payload": "cmVzZWFs",
+            "snapshot": { "snapshot_id": format!("snap_rot_{id}"), "payload": "eA",
                           "previous_snapshot_id": head["snapshot_id"] },
         }));
     }
@@ -1524,12 +1595,12 @@ async fn a_reseal_or_rename_is_not_an_edit_to_a_proposal_that_read_the_body() {
     // Un-share and share again: two re-seals of the same body.
     for (version, access, key, snap) in [
         (1, "private", 0, "snap_unshare40"),
-        (2, "shared", 1, "snap_share40"),
+        (2, "shared", 1, "snap_reshare40"),
     ] {
         batch(json!([{
             "note_id": "note_shared40", "expected_version": version, "meta": "bWV0YQ",
             "access": access, "seal_key": key,
-            "snapshot": { "snapshot_id": snap, "payload": "cmVzZWFs",
+            "snapshot": { "snapshot_id": snap, "payload": "eA",
                           "previous_snapshot_id": head("note_shared40").await },
         }]))
         .await;
@@ -1629,7 +1700,7 @@ async fn an_undo_after_a_reseal_is_refused() {
         Some(json!({ "notes": [{
             "note_id": "note_shared43", "expected_version": 1, "meta": "bWV0YQ",
             "access": "private", "seal_key": 0,
-            "snapshot": { "snapshot_id": "snap_unshare43", "payload": "cmVzZWFs",
+            "snapshot": { "snapshot_id": "snap_unshare43", "payload": "eA",
                           "previous_snapshot_id": "snap_accept43" },
         }] })),
     )
@@ -1798,7 +1869,7 @@ async fn metadata_and_shared_rules_wait_for_an_owed_rotation() {
     let (status, body) = batch(json!({
         "notes": [{ "note_id": "note_shared22", "expected_version": 1, "meta": "cHJpdmF0ZQ",
                     "access": "private", "seal_key": 0,
-                    "snapshot": { "snapshot_id": "snap_unshare", "payload": "Ym9keQ",
+                    "snapshot": { "snapshot_id": "snap_unshare", "payload": "eA",
                                   "previous_snapshot_id": head["snapshot_id"] } }]
     }))
     .await;
@@ -1815,7 +1886,7 @@ async fn metadata_and_shared_rules_wait_for_an_owed_rotation() {
     .await;
     let (status, body) = batch(json!({
         "notes": [{ "note_id": "note_shared20", "expected_version": 2, "meta": "bmV3", "seal_key": 2,
-                    "snapshot": { "snapshot_id": "snap_rot20", "payload": "Ym9keQ",
+                    "snapshot": { "snapshot_id": "snap_rot20", "payload": "eA",
                                   "previous_snapshot_id": head["snapshot_id"] } }],
         "docs": [{ "name": "shared_rules", "payload": "cnVsZXM", "expected_version": 1 }],
         "rotation": { "shared_key_version": 2, "wraps": [] }
@@ -1844,7 +1915,7 @@ async fn a_rotation_can_move_past_versions_but_never_back() {
     let rotate = |to: i64, version: i64, snap: &str, previous: Value| {
         json!({
             "notes": [{ "note_id": "note_shared30", "expected_version": version, "meta": "bmV3", "seal_key": to,
-                        "snapshot": { "snapshot_id": snap, "payload": "bmV3Ym9keQ",
+                        "snapshot": { "snapshot_id": snap, "payload": "eA",
                                       "previous_snapshot_id": previous } }],
             "rotation": { "shared_key_version": to, "wraps": [] },
         })
@@ -1936,7 +2007,7 @@ async fn a_rotation_with_a_stale_note_answers_conflict() {
         Auth::Session(&session),
         Some(json!({
             "notes": [{ "note_id": "note_shared31", "expected_version": 1, "meta": "bmV3", "seal_key": 2,
-                        "snapshot": { "snapshot_id": "snap_stale01", "payload": "bmV3Ym9keQ",
+                        "snapshot": { "snapshot_id": "snap_stale01", "payload": "eA",
                                       "previous_snapshot_id": head["snapshot_id"] } }],
             "rotation": { "shared_key_version": 2, "wraps": [] },
         })),

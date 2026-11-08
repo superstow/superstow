@@ -189,11 +189,11 @@ pub struct DeleteAccountRequest {
 /// proving the passphrase. Rate-limited like a login.
 pub async fn delete_account(
     State(state): State<AppState>,
-    ClientIp(client_ip): ClientIp,
+    client_ip: ClientIp,
     Extension(ctx): Extension<AuthContext>,
     Json(req): Json<DeleteAccountRequest>,
 ) -> ApiResult<StatusCode> {
-    if !state.login_limiter.check(client_ip) {
+    if !state.login_limiter.check(client_ip.guesses()) {
         return Err(ApiError::rate_limited("too many attempts"));
     }
     state

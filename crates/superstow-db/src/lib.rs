@@ -35,6 +35,7 @@ pub mod accounts;
 pub mod auth_failures;
 pub mod billing;
 pub mod bridges;
+pub mod devices;
 pub mod error;
 pub mod events;
 pub mod folder_settings;

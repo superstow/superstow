@@ -487,6 +487,111 @@ async fn a_signed_in_device_unlocks_while_the_account_is_locked() {
     assert_eq!(r.status(), StatusCode::OK);
 }
 
+/// The device cookie a response sets, if any.
+fn device_cookie(response: &axum::response::Response) -> Option<String> {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|v| v.strip_prefix("__Host-superstow_device="))
+        .map(|v| v.split(';').next().unwrap().to_string())
+}
+
+/// Spec 58: a device whose session has lapsed, or that signed out, still
+/// signs in while someone who knows only the account number keeps the
+/// account's budget spent. The device cookie it was given at signup (or any
+/// right sign-in) gives its guesses their own budget. A device that never
+/// signed in, or a made-up cookie, shares the account's budget.
+#[tokio::test]
+async fn a_device_that_signed_in_before_signs_in_while_the_account_is_locked() {
+    let app = build_app().await;
+    let signup = app
+        .clone()
+        .oneshot(req_with_addr(
+            Method::POST,
+            "/api/v1/auth/signup",
+            signup_body(FAKE_HASH),
+        ))
+        .await
+        .unwrap();
+    let device = device_cookie(&signup).expect("signup gives the device a cookie");
+    let set = signup.headers().get_all(header::SET_COOKIE).iter().count();
+    assert_eq!(set, 2, "the session cookie is still set too");
+    let account_id = read_json(signup.into_body()).await["account"]["account_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let login = |hash: &str, cookie: Option<&str>| {
+        let body = json!({"account_id": account_id, "passphrase_hash": hash}).to_string();
+        let mut req = req_with_addr(Method::POST, "/api/v1/auth/login", Body::from(body));
+        if let Some(cookie) = cookie {
+            req.headers_mut().insert(
+                header::COOKIE,
+                format!("__Host-superstow_device={cookie}").parse().unwrap(),
+            );
+        }
+        req
+    };
+
+    for _ in 0..6 {
+        app.clone()
+            .oneshot(login(FAKE_HASH_ALT, None))
+            .await
+            .unwrap();
+    }
+    for cookie in [None, Some("dev_MADEUP0000000000000000000000")] {
+        let r = app.clone().oneshot(login(FAKE_HASH, cookie)).await.unwrap();
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS, "{cookie:?}");
+    }
+
+    let r = app
+        .clone()
+        .oneshot(login(FAKE_HASH, Some(&device)))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        device_cookie(&r),
+        None,
+        "the device keeps the cookie it has"
+    );
+}
+
+/// A right sign-in from a device with no cookie gives it one, and a wrong one
+/// gives nothing.
+#[tokio::test]
+async fn a_right_sign_in_gives_a_new_device_its_cookie() {
+    let app = build_app().await;
+    let (account_id, _) = signup_and_get_token(&app).await;
+    let login = |hash: &str| {
+        let body = json!({"account_id": account_id, "passphrase_hash": hash}).to_string();
+        req_with_addr(Method::POST, "/api/v1/auth/login", Body::from(body))
+    };
+    let r = app.clone().oneshot(login(FAKE_HASH_ALT)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(device_cookie(&r), None);
+    let r = app.clone().oneshot(login(FAKE_HASH)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let cookie = r
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("__Host-superstow_device="))
+        .expect("a device cookie")
+        .to_string();
+    for attribute in [
+        "HttpOnly",
+        "Secure",
+        "SameSite=Strict",
+        "Path=/",
+        "Max-Age=",
+    ] {
+        assert!(cookie.contains(attribute), "{cookie}");
+    }
+}
+
 /// Behind the proxy every connection is from loopback, so the per-IP limits
 /// must key on the address the proxy forwards, or one person's flood would
 /// lock out everyone.
@@ -518,6 +623,44 @@ async fn per_ip_limits_key_on_the_forwarded_client_behind_the_proxy() {
     // Another client behind the same proxy has its own budget.
     let r = app.clone().oneshot(from("198.51.100.4")).await.unwrap();
     assert_ne!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// Every login with a new account number writes a failure row, so the login
+/// limit is what bounds that table. An IPv6 /48 is an ordinary hosting
+/// allocation and holds 65,536 /64s: keyed per /64, one /48 could write as
+/// fast as the database takes rows. Logins share a budget per /48.
+#[tokio::test]
+async fn logins_share_a_budget_across_an_ipv6_48() {
+    let mut state = AppState::for_tests(test_pool().await);
+    state.login_limiter = std::sync::Arc::new(superstow_server::rate_limit::IpRateLimiter::new(
+        2,
+        std::time::Duration::from_secs(60),
+    ));
+    let app = build_router(state);
+    let from = |client: &str| {
+        let body = json!({
+            "account_id": "ACRN-NONE-NONE-NONE-NONE", "passphrase_hash": FAKE_HASH_ALT
+        });
+        let mut req = req_with_addr(
+            Method::POST,
+            "/api/v1/auth/login",
+            Body::from(body.to_string()),
+        );
+        req.headers_mut()
+            .insert("x-forwarded-for", client.parse().unwrap());
+        req
+    };
+
+    for client in ["2001:db8:1:1::1", "2001:db8:1:2::1"] {
+        let r = app.clone().oneshot(from(client)).await.unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{client}");
+    }
+    let r = app.clone().oneshot(from("2001:db8:1:3::1")).await.unwrap();
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // The next /48 has its own.
+    let r = app.clone().oneshot(from("2001:db8:2::1")).await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }
 
 /* ─────────────────────── account (authed) ─────────────────────── */

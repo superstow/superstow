@@ -57,16 +57,6 @@ pub async fn list_shared_notes(
         .await?)
 }
 
-/// Plaintext metadata a row still holds from before sealing, for the one-shot
-/// upgrade. Only rows with no `meta` yet.
-#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
-pub struct LegacyNoteMeta {
-    pub note_id: String,
-    pub path: Option<String>,
-    pub frontmatter: String,
-    pub structure: Option<String>,
-}
-
 const SEALED_COLUMNS: &str =
     "note_id, meta, meta_version, access, seal_key, created_at, updated_at, \
      deleted_at, origin_pairing_id, origin_model, origin_prompt_hint, origin_session_id, \
@@ -256,20 +246,6 @@ pub async fn purge_note(
     Ok(result.rows_affected() > 0)
 }
 
-/// Rows not yet sealed, with their plaintext, for the one-shot upgrade.
-pub async fn list_legacy_notes(
-    pool: &DbPool,
-    account_id: &str,
-) -> Result<Vec<LegacyNoteMeta>, DbError> {
-    Ok(sqlx::query_as::<_, LegacyNoteMeta>(
-        "SELECT note_id, path, frontmatter, structure FROM notes \
-         WHERE account_id = ? AND meta IS NULL",
-    )
-    .bind(account_id)
-    .fetch_all(pool)
-    .await?)
-}
-
 /* ─────────────────────────────── documents ─────────────────────────────── */
 
 /// The sealed documents an account may hold. A closed set, so the table
@@ -411,8 +387,6 @@ mod tests {
     #[tokio::test]
     async fn writing_meta_clears_the_plaintext_and_bumps_the_version() {
         let pool = setup().await;
-        assert_eq!(list_legacy_notes(&pool, "acct").await.unwrap().len(), 1);
-
         let change = NoteChange {
             meta: Some("sealed"),
             ..Default::default()
@@ -428,7 +402,6 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(legacy, (None, "{}".to_string(), None));
-        assert!(list_legacy_notes(&pool, "acct").await.unwrap().is_empty());
     }
 
     #[tokio::test]

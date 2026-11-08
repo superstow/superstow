@@ -176,6 +176,13 @@ pub(crate) fn validate_meta(meta: &str) -> EngineResult<()> {
     validate_sealed("meta", meta, MAX_META_BYTES)
 }
 
+/// Check a sealed note body before storing it. Storage use is counted with
+/// SQLite's `length()`, which counts characters and stops at a NUL: holding
+/// every body to the encoded alphabet makes that count its size in bytes.
+pub(crate) fn validate_body(field: &str, body: &str) -> EngineResult<()> {
+    validate_sealed(field, body, MAX_SNAPSHOT_BYTES)
+}
+
 fn validate_change(change: &NoteChangeInput) -> EngineResult<()> {
     crate::validation::validate_client_id(&change.note_id, "note_id")?;
     if change.expected_version < 0 {
@@ -188,7 +195,7 @@ fn validate_change(change: &NoteChangeInput) -> EngineResult<()> {
     }
     if let Some(snap) = &change.snapshot {
         crate::validation::validate_client_id(&snap.snapshot_id, "snapshot_id")?;
-        validate_sealed("snapshot.payload", &snap.payload, MAX_SNAPSHOT_BYTES)?;
+        validate_body("snapshot.payload", &snap.payload)?;
         if change.seal_key.is_none() {
             return Err(EngineError::invalid_input(
                 "a re-sealed body must name its key",
@@ -299,10 +306,14 @@ impl Engine {
                 json!({ "rotation_owed": true }),
             ));
         }
-        // Charged: only what new metadata adds over what it replaces. A re-sealed
-        // head replaces the head it was made from (storage counts heads), and a
-        // rotation must always be able to finish, so neither is charged: a full
-        // account can still move, rename, un-share and rotate.
+        // Charged: only what new metadata adds over what it replaces. Re-sealed
+        // heads and documents are not charged, so a full account can still move,
+        // un-share and rotate; each is bounded instead. A re-seal carries the
+        // head's text and nothing more (see `reseal_fits`). Documents are a
+        // closed set of four, each within MAX_DOC_BYTES, and they count towards
+        // usage: the most an account can hold past its limit this way is four
+        // documents, and once past it every charged write is refused. A
+        // rotation is not charged at all: it must always be able to finish.
         if batch.rotation.is_none() {
             let changed: Vec<&str> = batch
                 .notes
@@ -386,6 +397,12 @@ impl Engine {
                     snapshots::get_latest_for_note(&mut *tx, &change.note_id, account_id).await?;
                 match (&change.snapshot, head) {
                     (Some(snap), Some(head)) if head.snapshot_id == snap.previous_snapshot_id => {
+                        if !reseal_fits(&head, &snap.snapshot_id, &snap.payload) {
+                            return Err(EngineError::invalid_input(format!(
+                                "the re-sealed body of {} is larger than the text it re-seals",
+                                change.note_id
+                            )));
+                        }
                         // Stamped with the note's new key by the insert itself,
                         // and marked as the head's text, so a proposal that read
                         // it is not taken for stale.
@@ -563,61 +580,21 @@ impl Engine {
     pub async fn list_vault_docs(&self, account_id: &str) -> EngineResult<Vec<VaultDocRow>> {
         Ok(sealed::list_docs(&self.db, account_id).await?)
     }
+}
 
-    /// Plaintext metadata still on rows written before sealing, for the
-    /// browser's one-shot upgrade.
-    pub async fn list_legacy_metadata(&self, account_id: &str) -> EngineResult<LegacyMetadata> {
-        let notes = sealed::list_legacy_notes(&self.db, account_id).await?;
-        let folders = superstow_db::folders::list_for_account(&self.db, account_id, true).await?;
-        let rules = superstow_db::folder_settings::list_access_rules(&self.db, account_id).await?;
-        Ok(LegacyMetadata {
-            notes,
-            folders,
-            rules,
-        })
+/// Whether a re-sealed body is no larger than the head it re-seals. The same
+/// text under another key is the same size, except that the snapshot's
+/// associated data, which the envelope carries, names the snapshot: a longer id
+/// makes room for exactly its extra bytes, and a shorter one takes it back. So
+/// however many times a note is re-sealed, its head stays within the id's bound
+/// of the text it was written with. Compared in decoded bytes, so base64's
+/// rounding cannot creep upwards either.
+fn reseal_fits(head: &SnapshotRow, snapshot_id: &str, payload: &str) -> bool {
+    fn decoded_len(b64: &str) -> i64 {
+        (b64.trim_end_matches('=').len() as i64 * 3) / 4
     }
-
-    /// Drop the plaintext folder markers and rules once the browser has sealed
-    /// them into documents. Note rows clear their own plaintext when sealed.
-    ///
-    /// Refused while any note still holds plaintext: clearing the rules first
-    /// would leave those notes' levels decided by nothing.
-    pub async fn clear_legacy_metadata(&self, account_id: &str) -> EngineResult<()> {
-        if !sealed::list_legacy_notes(&self.db, account_id)
-            .await?
-            .is_empty()
-        {
-            return Err(EngineError::conflict(
-                "seal every note before clearing the rest",
-                json!(null),
-            ));
-        }
-        let mut tx = self.begin().await?;
-        let folders = sqlx::query("DELETE FROM folders WHERE account_id = ?")
-            .bind(account_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(DbError::from)?
-            .rows_affected();
-        let rules = sqlx::query("DELETE FROM folder_settings WHERE account_id = ?")
-            .bind(account_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(DbError::from)?
-            .rows_affected();
-        tx.commit().await.map_err(DbError::from)?;
-        // Only when something was actually cleared, so the call is not a way to
-        // make the server rebuild its shared search index on demand. The index
-        // is shared by every account, and terms from rows sealed before
-        // secure delete was on may sit in older segments; merging drops them.
-        if folders + rules > 0 {
-            sqlx::query("INSERT INTO notes_fts(notes_fts) VALUES ('optimize')")
-                .execute(&self.db)
-                .await
-                .map_err(DbError::from)?;
-        }
-        Ok(())
-    }
+    let room = snapshot_id.len() as i64 - head.snapshot_id.len() as i64;
+    decoded_len(payload) <= decoded_len(&head.payload) + room
 }
 
 /// Live notes among `ids` whose key does not fit their level: a private note
@@ -710,14 +687,6 @@ pub(crate) async fn keys_out_of_step(
         out.extend(rows.into_iter().map(|(id,)| id));
     }
     Ok(out)
-}
-
-/// Everything readable an account still holds from before sealing.
-#[derive(Debug, Clone)]
-pub struct LegacyMetadata {
-    pub notes: Vec<superstow_db::sealed::LegacyNoteMeta>,
-    pub folders: Vec<superstow_db::folders::FolderRow>,
-    pub rules: Vec<superstow_db::folder_settings::AccessRule>,
 }
 
 #[cfg(test)]

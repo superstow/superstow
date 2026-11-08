@@ -16,9 +16,9 @@ use superstow_core::{
 };
 use superstow_db::{
     accounts::{self, AccountRow},
-    auth_failures,
+    auth_failures, devices,
     sessions::{self, SessionRow},
-    AccountStatus,
+    AccountStatus, DbError,
 };
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
@@ -51,6 +51,34 @@ const MAX_ARGON2_P: u32 = 16;
 // 22 unpadded. Accept both, reject anything else.
 const MIN_SALT_B64_LEN: usize = 22;
 const MAX_SALT_B64_LEN: usize = 24;
+
+/// How long a device cookie lasts, and how long an unused device is kept: the
+/// longest a browser keeps a cookie.
+pub const DEVICE_LIFETIME_DAYS: i64 = 400;
+/// The most devices an account remembers; the least recently used go first.
+const MAX_DEVICES_PER_ACCOUNT: u32 = 20;
+/// The longest device cookie looked up. Ours are much shorter.
+const MAX_DEVICE_COOKIE_LEN: usize = 128;
+
+/// The stored form of a device cookie for one account. The account id is
+/// hashed in, so one browser signed in to several accounts leaves nothing in
+/// the table that links them.
+fn device_hash(account_id: &str, cookie: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(account_id.as_bytes());
+    hasher.update([0]);
+    hasher.update(cookie.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// The stored form, for `account_id`, of the device cookie a request carried,
+/// if it is one the server would have set.
+pub(crate) fn presented_device_hash(account_id: &str, device: Option<&str>) -> Option<String> {
+    device
+        .filter(|c| !c.is_empty() && c.len() <= MAX_DEVICE_COOKIE_LEN)
+        .map(|c| device_hash(account_id, c))
+}
 
 /// An account number as `new_account_id` makes it: `ACRN-` and four groups
 /// of four upper-case Crockford characters, 24 in all. Checked before any
@@ -194,13 +222,16 @@ impl Engine {
     /// `current_bearer` is the session the request already carries, if any:
     /// when it is live and belongs to the submitted account (an unlock on a
     /// signed-in device), the guess spends that session's budget instead of
-    /// the account's. Like signup, the bearer token is returned alongside the
-    /// row that stores only its hash.
+    /// the account's. Failing that, `device` is the request's device cookie:
+    /// when that device has signed in to the account before, the guess spends
+    /// the device's own budget. Like signup, the bearer token is returned
+    /// alongside the row that stores only its hash.
     pub async fn login(
         &self,
         input: LoginInput,
         user_agent: Option<String>,
         current_bearer: Option<&str>,
+        device: Option<&str>,
     ) -> EngineResult<(AccountRow, SessionRow, String)> {
         let LoginInput {
             account_id,
@@ -232,12 +263,14 @@ impl Engine {
             Some(bearer) => sessions::get_live(&self.db, &session_id_for(bearer)).await?,
             None => None,
         };
-        let session_id = session
-            .as_ref()
-            .filter(|s| s.account_id == account_id)
-            .map(|s| s.session_id.as_str());
+        // A device that signed in to this account before proves the same, for
+        // a guess with no live session: it spends the device's budget.
+        let budget = match session.filter(|s| s.account_id == account_id) {
+            Some(s) => Some(s.session_id),
+            None => self.known_device_budget(&account_id, device).await?,
+        };
         let attempt = self
-            .reserve_auth_attempt(&account_id, session_id, now_dt)
+            .reserve_auth_attempt(&account_id, budget.as_deref(), now_dt)
             .await?;
 
         // Look up the account, then compare in constant time regardless of
@@ -329,15 +362,72 @@ impl Engine {
         .ok_or_else(|| EngineError::rate_limited("too many failed logins"))
     }
 
+    /// The guess budget of a device cookie that has signed in to `account_id`
+    /// before, or `None` (the account's budget) for any other cookie or none.
+    async fn known_device_budget(
+        &self,
+        account_id: &str,
+        device: Option<&str>,
+    ) -> EngineResult<Option<String>> {
+        let Some(hash) = presented_device_hash(account_id, device) else {
+            return Ok(None);
+        };
+        Ok(devices::is_known(&self.db, &hash, account_id)
+            .await?
+            .then(|| format!("device:{hash}")))
+    }
+
+    /// Remember this browser as one that signed in to `account_id`, after a
+    /// right passphrase (or a signup). `presented` is the device cookie the
+    /// request carried. Returns a new cookie to set when it carried none
+    /// usable; the same cookie serves every account signed in from it.
+    pub async fn remember_device(
+        &self,
+        account_id: &str,
+        presented: Option<&str>,
+    ) -> EngineResult<Option<String>> {
+        let (cookie, minted) =
+            match presented.filter(|c| !c.is_empty() && c.len() <= MAX_DEVICE_COOKIE_LEN) {
+                Some(c) => (c.to_string(), false),
+                None => (format!("dev_{}", superstow_core::random_secret()), true),
+            };
+        let mut tx = self.begin().await?;
+        devices::remember(
+            &mut tx,
+            &device_hash(account_id, &cookie),
+            account_id,
+            &crate::now_iso(),
+            MAX_DEVICES_PER_ACCOUNT,
+        )
+        .await?;
+        tx.commit().await.map_err(DbError::from)?;
+        Ok(minted.then_some(cookie))
+    }
+
     /// Maintenance: drop failure rows that have left the lockout window (the
-    /// lockout never reads them again) and sessions past their expiry.
+    /// lockout never reads them again), sessions past their expiry, and
+    /// devices unused for longer than their cookie lasts.
     /// Returns `(failures, sessions)` removed.
     pub async fn sweep_auth_records(&self) -> EngineResult<(u64, u64)> {
         let cutoff = (OffsetDateTime::now_utc() - self.auth.login_failure_window)
             .format(&Rfc3339)
             .expect("Rfc3339 formatting infallible");
-        let failures = auth_failures::prune_older_than(&self.db, &cutoff).await?;
+        // In batches, each its own statement, so a sweep after a flood lets
+        // other writes in between rather than holding the lock to the end.
+        const BATCH: u32 = 10_000;
+        let mut failures = 0;
+        loop {
+            let gone = auth_failures::prune_batch(&self.db, &cutoff, BATCH).await?;
+            failures += gone;
+            if gone < u64::from(BATCH) {
+                break;
+            }
+        }
         let sessions = sessions::delete_expired(&self.db).await?;
+        let unused = (OffsetDateTime::now_utc() - time::Duration::days(DEVICE_LIFETIME_DAYS))
+            .format(&Rfc3339)
+            .expect("Rfc3339 formatting infallible");
+        devices::forget_unused(&self.db, &unused).await?;
         Ok((failures, sessions))
     }
 
@@ -413,7 +503,12 @@ mod tests {
         assert!(acct.account_id.starts_with("ACRN-"));
         assert!(bearer.starts_with("sess_"));
         let (refreshed, login_sess, _) = e
-            .login(login_input(&acct.account_id, HASH_A, true), None, None)
+            .login(
+                login_input(&acct.account_id, HASH_A, true),
+                None,
+                None,
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(refreshed.account_id, acct.account_id);
@@ -451,12 +546,22 @@ mod tests {
         assert_ne!(stored, HASH_A, "the client hash is never stored verbatim");
 
         let err = e
-            .login(login_input(&acct.account_id, &stored, true), None, None)
+            .login(
+                login_input(&acct.account_id, &stored, true),
+                None,
+                None,
+                None,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::NotAuthenticated(_)));
         assert!(e
-            .login(login_input(&acct.account_id, HASH_A, true), None, None)
+            .login(
+                login_input(&acct.account_id, HASH_A, true),
+                None,
+                None,
+                None
+            )
             .await
             .is_ok());
     }
@@ -477,11 +582,21 @@ mod tests {
         let e = engine().await;
         let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
         let (_, long, _) = e
-            .login(login_input(&acct.account_id, HASH_A, true), None, None)
+            .login(
+                login_input(&acct.account_id, HASH_A, true),
+                None,
+                None,
+                None,
+            )
             .await
             .unwrap();
         let (_, short, _) = e
-            .login(login_input(&acct.account_id, HASH_A, false), None, None)
+            .login(
+                login_input(&acct.account_id, HASH_A, false),
+                None,
+                None,
+                None,
+            )
             .await
             .unwrap();
         assert!(short.expires_at < long.expires_at, "short < long expiry");
@@ -499,14 +614,19 @@ mod tests {
 
         // Known account, wrong hash.
         let err = e
-            .login(login_input(&acct.account_id, HASH_B, true), None, None)
+            .login(
+                login_input(&acct.account_id, HASH_B, true),
+                None,
+                None,
+                None,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::NotAuthenticated(_)));
 
         // Unknown account entirely.
         let err = e
-            .login(login_input(UNKNOWN_ID, HASH_A, true), None, None)
+            .login(login_input(UNKNOWN_ID, HASH_A, true), None, None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::NotAuthenticated(_)));
@@ -534,13 +654,23 @@ mod tests {
         // Threshold is 5 (default policy); `recent > threshold` blocks the 6th.
         for _ in 0..5 {
             let err = e
-                .login(login_input(&acct.account_id, HASH_B, true), None, None)
+                .login(
+                    login_input(&acct.account_id, HASH_B, true),
+                    None,
+                    None,
+                    None,
+                )
                 .await
                 .unwrap_err();
             assert!(matches!(err, EngineError::NotAuthenticated(_)));
         }
         let err = e
-            .login(login_input(&acct.account_id, HASH_B, true), None, None)
+            .login(
+                login_input(&acct.account_id, HASH_B, true),
+                None,
+                None,
+                None,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::RateLimited(_)));
@@ -559,12 +689,22 @@ mod tests {
         let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
         for _ in 0..6 {
             let _ = e
-                .login(login_input(&acct.account_id, HASH_B, true), None, None)
+                .login(
+                    login_input(&acct.account_id, HASH_B, true),
+                    None,
+                    None,
+                    None,
+                )
                 .await;
         }
         let before = session_count(&e).await;
         let err = e
-            .login(login_input(&acct.account_id, HASH_A, true), None, None)
+            .login(
+                login_input(&acct.account_id, HASH_A, true),
+                None,
+                None,
+                None,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::RateLimited(_)), "got {err:?}");
@@ -575,11 +715,11 @@ mod tests {
     async fn lock_out(e: &Engine, account_id: &str) {
         for _ in 0..6 {
             let _ = e
-                .login(login_input(account_id, HASH_B, true), None, None)
+                .login(login_input(account_id, HASH_B, true), None, None, None)
                 .await;
         }
         let err = e
-            .login(login_input(account_id, HASH_A, true), None, None)
+            .login(login_input(account_id, HASH_A, true), None, None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, EngineError::RateLimited(_)), "got {err:?}");
@@ -597,9 +737,171 @@ mod tests {
             login_input(&acct.account_id, HASH_A, true),
             None,
             Some(&bearer),
+            None,
         )
         .await
         .expect("the owner's signed-in device unlocks");
+    }
+
+    /// A device that signed in before carries a device cookie. With no live
+    /// session (it lapsed, or the person signed out), that cookie gives its
+    /// guesses a budget of their own, so someone who only knows the account
+    /// number cannot keep the owner out by keeping the account's budget spent.
+    #[tokio::test]
+    async fn a_device_that_signed_in_before_signs_in_while_the_account_is_locked() {
+        let e = engine().await;
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let device = e
+            .remember_device(&acct.account_id, None)
+            .await
+            .unwrap()
+            .expect("a new device is given a cookie");
+        lock_out(&e, &acct.account_id).await;
+
+        e.login(
+            login_input(&acct.account_id, HASH_A, true),
+            None,
+            None,
+            Some(&device),
+        )
+        .await
+        .expect("the owner's known device signs in");
+        // And the device keeps its cookie: nothing new to set.
+        assert_eq!(
+            e.remember_device(&acct.account_id, Some(&device))
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    /// A device that never signed in to this account shares the account's
+    /// budget: a cookie it made up, and one known only for another account.
+    #[tokio::test]
+    async fn a_device_never_signed_in_to_the_account_shares_its_budget() {
+        let e = engine().await;
+        let (target, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let (other, _, _) = e.signup(signup_input(HASH_B), None).await.unwrap();
+        let elsewhere = e
+            .remember_device(&other.account_id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        lock_out(&e, &target.account_id).await;
+        for device in ["made-up-device-cookie-0000000000", elsewhere.as_str()] {
+            let err = e
+                .login(
+                    login_input(&target.account_id, HASH_A, true),
+                    None,
+                    None,
+                    Some(device),
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(err, EngineError::RateLimited(_)), "got {err:?}");
+        }
+    }
+
+    /// One browser signed in to two accounts is stored under a different hash
+    /// for each, so the table cannot link the accounts through the browser.
+    #[tokio::test]
+    async fn one_browser_known_to_two_accounts_shares_no_stored_hash() {
+        let e = engine().await;
+        let (a, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let (b, _, _) = e.signup(signup_input(HASH_B), None).await.unwrap();
+        let device = e
+            .remember_device(&a.account_id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            e.remember_device(&b.account_id, Some(&device))
+                .await
+                .unwrap(),
+            None
+        );
+        let distinct: i64 =
+            sqlx::query_scalar("SELECT COUNT(DISTINCT device_hash) FROM known_devices")
+                .fetch_one(&e.db)
+                .await
+                .unwrap();
+        assert_eq!(distinct, 2);
+        // Each account still knows the browser, and gives it its own budget.
+        for acct in [&a, &b] {
+            let budget = e
+                .known_device_budget(&acct.account_id, Some(&device))
+                .await
+                .unwrap();
+            assert!(budget.is_some(), "{}", acct.account_id);
+        }
+    }
+
+    /// A known device's own budget still limits its guesses, and spending it
+    /// leaves the account's budget alone.
+    #[tokio::test]
+    async fn guesses_from_a_known_device_are_limited_by_that_device() {
+        let e = engine().await;
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        let device = e
+            .remember_device(&acct.account_id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        for _ in 0..5 {
+            let err = e
+                .login(
+                    login_input(&acct.account_id, HASH_B, true),
+                    None,
+                    None,
+                    Some(&device),
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(err, EngineError::NotAuthenticated(_)), "{err:?}");
+        }
+        let err = e
+            .login(
+                login_input(&acct.account_id, HASH_A, true),
+                None,
+                None,
+                Some(&device),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::RateLimited(_)), "got {err:?}");
+        e.login(
+            login_input(&acct.account_id, HASH_A, true),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("the account's own budget is untouched");
+    }
+
+    /// An account remembers its newest devices only, and devices unused for a
+    /// long time are swept.
+    #[tokio::test]
+    async fn devices_are_bounded_per_account_and_swept_when_unused() {
+        let e = engine().await;
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        for _ in 0..MAX_DEVICES_PER_ACCOUNT + 3 {
+            e.remember_device(&acct.account_id, None).await.unwrap();
+        }
+        let count = || async {
+            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM known_devices")
+                .fetch_one(&e.db)
+                .await
+                .unwrap();
+            n
+        };
+        assert_eq!(count().await, i64::from(MAX_DEVICES_PER_ACCOUNT));
+        sqlx::query("UPDATE known_devices SET last_used_at = '2000-01-01T00:00:00Z'")
+            .execute(&e.db)
+            .await
+            .unwrap();
+        e.sweep_auth_records().await.unwrap();
+        assert_eq!(count().await, 0);
     }
 
     /// The session's own budget still limits guesses made through it, and
@@ -615,6 +917,7 @@ mod tests {
                     login_input(&acct.account_id, HASH_B, true),
                     None,
                     Some(&bearer),
+                    None,
                 )
                 .await
                 .unwrap_err();
@@ -628,6 +931,7 @@ mod tests {
                 login_input(&acct.account_id, HASH_A, true),
                 None,
                 Some(&bearer),
+                None,
             )
             .await
             .unwrap_err();
@@ -647,6 +951,7 @@ mod tests {
                 login_input(&target.account_id, HASH_A, true),
                 None,
                 Some(&other_bearer),
+                None,
             )
             .await
             .unwrap_err();
@@ -656,6 +961,7 @@ mod tests {
                 login_input(&target.account_id, HASH_A, true),
                 None,
                 Some("sess_not_a_session"),
+                None,
             )
             .await
             .unwrap_err();
@@ -675,9 +981,14 @@ mod tests {
                 .await
                 .unwrap();
         }
-        e.login(login_input(&acct.account_id, HASH_A, true), None, None)
-            .await
-            .expect("lock has expired");
+        e.login(
+            login_input(&acct.account_id, HASH_A, true),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("lock has expired");
     }
 
     #[tokio::test]
@@ -685,7 +996,7 @@ mod tests {
         let e = engine().await;
         for bad in ["ACRN-X", "ACRN-0000-0000-0000-000I", &"A".repeat(100_000)] {
             let err = e
-                .login(login_input(bad, HASH_A, true), None, None)
+                .login(login_input(bad, HASH_A, true), None, None, None)
                 .await
                 .unwrap_err();
             assert!(matches!(err, EngineError::NotAuthenticated(_)), "{err:?}");
@@ -748,7 +1059,7 @@ mod tests {
             "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
         ] {
             let err = e
-                .login(login_input("ACRN-X", bad, true), None, None)
+                .login(login_input("ACRN-X", bad, true), None, None, None)
                 .await
                 .unwrap_err();
             assert!(matches!(err, EngineError::NotAuthenticated(_)));

@@ -248,7 +248,7 @@ export function ApproveBridge() {
             </Match>
             <Match when={stage().kind === "denied"}>
               <p class="font-sans text-caption text-fg-secondary m-0">
-                Denied. That bridge cannot connect with this code.
+                Denied. Nothing was connected, and the bridge's code expires on its own.
               </p>
             </Match>
             <Match when={failure()}>

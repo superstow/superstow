@@ -1,4 +1,8 @@
-use axum::{extract::State, http::StatusCode, Extension, Json};
+use axum::{
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    Extension, Json,
+};
 use superstow_engine::{ChangePassphraseInput, KeyWrapInput};
 
 use crate::auth::AuthContext;
@@ -69,16 +73,18 @@ pub async fn create_passphrase_wrap(
 /// current passphrase counts against the account's login failure budget.
 pub async fn change_passphrase(
     State(state): State<AppState>,
-    ClientIp(client_ip): ClientIp,
+    client_ip: ClientIp,
     Extension(auth): Extension<AuthContext>,
+    headers: HeaderMap,
     Json(input): Json<ChangePassphraseInput>,
 ) -> ApiResult<Json<ChangePassphraseResponse>> {
-    if !state.login_limiter.check(client_ip) {
+    if !state.login_limiter.check(client_ip.guesses()) {
         return Err(ApiError::rate_limited("too many attempts"));
     }
+    let device = crate::auth::device_from_headers(&headers);
     let revoked_sessions = state
         .engine
-        .change_passphrase(&auth.account_id, &auth.session_id, input)
+        .change_passphrase(&auth.account_id, &auth.session_id, device.as_deref(), input)
         .await?;
     Ok(Json(ChangePassphraseResponse { revoked_sessions }))
 }

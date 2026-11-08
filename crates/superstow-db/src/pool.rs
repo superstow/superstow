@@ -290,6 +290,10 @@ mod migration_immutability {
                 "039_snapshot_body_of.sql",
                 "b3a1ebd556dd6d1f35a6cc18b356ce4b2b1df5bc1f631d90c279ab141e30b2cf",
             ),
+            (
+                "040_known_devices.sql",
+                "cbd844ec5760160a596bc55bb1de9b09012e6a5fc9cf332bd9b1ba6b7139cb0e",
+            ),
         ])
     }
 

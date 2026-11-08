@@ -70,7 +70,6 @@ pub struct CreatedRequest {
 pub enum PollResult {
     Pending,
     Approved { token: String },
-    Denied,
     Expired,
 }
 

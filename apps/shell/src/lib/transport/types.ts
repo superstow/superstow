@@ -190,6 +190,9 @@ export interface BridgesGateway {
   /** Approve it, with the approval secret the bridge gave this browser. The secret
    *  goes in the sealed pin and tags each wrap, and is not sent. */
   approve(request: BridgeRequest, approvalSecret: string): Promise<Bridge>;
+  /** Refuse it here: takes back any pin an unanswered approve left on. Nothing is
+   *  sent. Anyone who has seen a bridge's code can find its request, so a deny the
+   *  server honoured would let them turn the bridge away; it expires instead. */
   deny(requestId: string): Promise<void>;
   revoke(bridgeId: string): Promise<void>;
   /** The bridges connected, for the person to say which stay after Re-secure sharing.

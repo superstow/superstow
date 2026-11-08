@@ -23,9 +23,6 @@
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
-use crate::error::DbError;
-use crate::pool::DbPool;
-
 /// What a rule is attached to.
 ///
 /// The distinction is only about reach: a folder rule covers its subtree, a
@@ -105,35 +102,6 @@ pub struct FolderSettingRow {
     pub kind: RuleKind,
     pub created_at: String,
     pub updated_at: String,
-}
-
-/// One rule, as resolution needs it.
-#[derive(Debug, Clone, FromRow)]
-pub struct AccessRule {
-    /// The rule key: a folder path, or a note path when `kind` is `File`.
-    pub folder_path: String,
-    #[sqlx(try_from = "String")]
-    pub access: Access,
-    #[sqlx(try_from = "String")]
-    pub kind: RuleKind,
-}
-
-/// Every rule for this account.
-///
-/// Loaded once and resolved in memory: an account has a handful of these, and
-/// a query per note would be the wrong shape for a filter that runs over every
-/// row of a listing.
-pub async fn list_access_rules(
-    pool: &DbPool,
-    account_id: &str,
-) -> Result<Vec<AccessRule>, DbError> {
-    let rows = sqlx::query_as::<_, AccessRule>(
-        "SELECT folder_path, access, kind FROM folder_settings WHERE account_id = ?",
-    )
-    .bind(account_id)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows)
 }
 
 /* ─────────────────────── rule cascades ───────────────────────── */

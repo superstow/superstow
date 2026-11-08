@@ -563,6 +563,82 @@ async fn accept_rejects_oversized_materialized_snapshot() {
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
 
+/// A materialised snapshot is a sealed body like any other, so one that is
+/// not encoded text is refused: storage is counted with SQLite's `length()`,
+/// which counts characters and stops at a NUL.
+#[tokio::test]
+async fn accept_rejects_an_unencoded_materialized_snapshot() {
+    let app = TestApp::new().await;
+    let (account_id, token) = app.signup().await;
+    let note = app.create_note(&token).await;
+    let note_id = note["note_id"].as_str().unwrap();
+    app.insert_pairing("pair_enc", &account_id).await;
+    proposals::insert(
+        &app.pool,
+        &ProposalRow {
+            proposal_id: "prop_enc".to_string(),
+            account_id: account_id.clone(),
+            target_note_id: Some(note_id.to_string()),
+            path: None,
+            pairing_id: "pair_enc".to_string(),
+            body_ciphertext: "body".to_string(),
+            nonce: String::new(),
+            associated_data: "ad".to_string(),
+            status: ProposalStatus::Pending,
+            resolution_reason_ciphertext: None,
+            created_at: note["updated_at"].as_str().unwrap().to_string(),
+            resolved_at: None,
+            hints_json: None,
+            auto_accepted: false,
+            frontmatter_json: None,
+            model: None,
+            prompt_hint: None,
+            summary: None,
+            session_id: None,
+            base_snapshot_id: None,
+            sealed_under: superstow_db::proposals::SEALED_UNDER_CONTENT.into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let accept = |payload: String| {
+        let router = app.router.clone();
+        let token = token.clone();
+        async move {
+            router
+                .oneshot(authed(
+                    req_json(
+                        Method::POST,
+                        "/api/v1/proposals/prop_enc/accept",
+                        json!({
+                            "edited_ops": [{
+                                "kind": "paragraph.replace",
+                                "payload_ciphertext": "cGF5bG9hZA==",
+                                "nonce": "",
+                                "associated_data": ""
+                            }],
+                            "materialized_snapshot": { "snapshot_id": "snap_enc", "payload": payload }
+                        }),
+                    ),
+                    &token,
+                ))
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    for payload in [format!("\0{}", "A".repeat(4096)), "\u{e9}".repeat(10)] {
+        assert_eq!(
+            accept(payload.clone()).await,
+            StatusCode::BAD_REQUEST,
+            "{payload:.8}"
+        );
+    }
+    // The same accept with encoded text lands.
+    assert_eq!(accept("bmV3".to_string()).await, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn reject_proposal() {
     let app = TestApp::new().await;

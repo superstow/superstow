@@ -3,11 +3,7 @@
 //! these structs are the Rust side of the same wire format.
 
 use serde::{Deserialize, Serialize};
-use superstow_db::{
-    folder_settings::{Access, RuleKind},
-    sealed::DocName,
-    AccountStatus, ProposalStatus,
-};
+use superstow_db::{folder_settings::Access, sealed::DocName, AccountStatus, ProposalStatus};
 
 /// The KDF-params wire shape lives in `superstow-engine` (the signup request, the
 /// stored JSON, and the login-params response all share it). Re-exported here so
@@ -114,8 +110,7 @@ pub struct AgentProvenance {
 /// A note as the web app lists it. Its path, frontmatter and structure are in
 /// `meta`, sealed in the browser; the server cannot read them and never sends
 /// a readable path. `meta` is `None` only for a placeholder created before its
-/// first metadata write, or for a row from before sealing (see the legacy
-/// route).
+/// first metadata write, or for a row from before sealing.
 #[derive(Debug, Clone, Serialize)]
 pub struct NoteRecord {
     pub note_id: String,
@@ -337,7 +332,6 @@ pub struct BridgePollRequest {
 pub enum BridgePoll {
     Pending,
     Approved { token: String },
-    Denied,
     Expired,
 }
 
@@ -449,37 +443,6 @@ pub struct BatchDocResult {
 pub struct BatchResponse {
     pub notes: Vec<BatchNoteResult>,
     pub docs: Vec<BatchDocResult>,
-}
-
-/// Readable metadata an account still holds from before sealing. The browser
-/// seals it and then clears it; a sealed account answers with three empty
-/// lists.
-#[derive(Debug, Clone, Serialize)]
-pub struct LegacyMetadataResponse {
-    pub notes: Vec<LegacyNote>,
-    pub folders: Vec<LegacyFolder>,
-    pub rules: Vec<LegacyRule>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LegacyNote {
-    pub note_id: String,
-    pub path: Option<String>,
-    pub frontmatter: serde_json::Value,
-    pub structure: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LegacyFolder {
-    pub folder_path: String,
-    pub deleted_at: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LegacyRule {
-    pub folder_path: String,
-    pub access: Access,
-    pub kind: RuleKind,
 }
 
 #[derive(Debug, Clone, Deserialize)]

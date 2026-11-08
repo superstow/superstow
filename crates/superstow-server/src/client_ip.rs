@@ -14,7 +14,8 @@
 //!
 //! An IPv6 client is keyed on its /64: one connection usually holds a whole
 //! /64, so a single address would give it billions of fresh rate-limit
-//! buckets.
+//! buckets. Guesses at a passphrase are keyed wider, on the /48 (see
+//! [`ClientIp::guesses`]).
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
@@ -43,12 +44,28 @@ impl ClientIp {
     }
 }
 
+impl ClientIp {
+    /// The key for the limits on passphrase guesses: IPv6 cut to its /48. Each
+    /// login with a new account number writes a failure row, so this limit is
+    /// what bounds that table, and an ordinary hosting allocation is a /48 of
+    /// 65,536 /64s. A household or office is a /48 or /56, so it still has a
+    /// budget of its own.
+    pub fn guesses(self) -> IpAddr {
+        prefix(self.0, 48)
+    }
+}
+
 /// IPv4 as is (an IPv4-mapped IPv6 address counts as its IPv4 address); IPv6
 /// with everything past the first 64 bits zeroed.
 fn bucket(ip: IpAddr) -> IpAddr {
-    match ip.to_canonical() {
+    prefix(ip.to_canonical(), 64)
+}
+
+/// IPv6 with everything past the first `bits` zeroed; IPv4 as is.
+fn prefix(ip: IpAddr, bits: u32) -> IpAddr {
+    match ip {
         IpAddr::V6(v6) => {
-            let prefix = u128::from(v6) & !((1u128 << 64) - 1);
+            let prefix = u128::from(v6) & !((1u128 << (128 - bits)) - 1);
             IpAddr::V6(Ipv6Addr::from(prefix))
         }
         v4 => v4,
@@ -119,6 +136,18 @@ mod tests {
         let c = ClientIp::resolve(loopback(), &headers(&["2001:db8:1:3::1"]));
         assert_eq!(a, b);
         assert_ne!(a, c);
+    }
+
+    #[test]
+    fn guesses_share_a_bucket_per_48_and_ipv4_keeps_its_address() {
+        let a = ClientIp::resolve(loopback(), &headers(&["2001:db8:1:2::1"]));
+        let b = ClientIp::resolve(loopback(), &headers(&["2001:db8:1:ffff::1"]));
+        let c = ClientIp::resolve(loopback(), &headers(&["2001:db8:2::1"]));
+        assert_eq!(a.guesses(), b.guesses());
+        assert_ne!(a.guesses(), c.guesses());
+        assert_eq!(a.guesses(), ip("2001:db8:1::"));
+        let v4 = ClientIp::resolve(loopback(), &headers(&["203.0.113.7"]));
+        assert_eq!(v4.guesses(), ip("203.0.113.7"));
     }
 
     #[test]

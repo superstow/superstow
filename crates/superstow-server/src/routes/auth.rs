@@ -10,7 +10,7 @@
 use axum::{
     extract::{Query, State},
     http::HeaderMap,
-    response::{IntoResponse, Response},
+    response::{AppendHeaders, IntoResponse, Response},
     Json,
 };
 use subtle::ConstantTimeEq;
@@ -31,6 +31,40 @@ use crate::wire::{
 /// production always runs behind an HTTPS reverse proxy.
 fn session_cookie(session_id: &str) -> String {
     format!("superstow_session={session_id}; HttpOnly; SameSite=Strict; Path=/; Secure")
+}
+
+/// Build the Set-Cookie value for a new device cookie. `__Host-` keeps a
+/// sibling subdomain from setting it; it lasts as long as a browser keeps one.
+fn device_cookie(device: &str) -> String {
+    let max_age = superstow_engine::DEVICE_LIFETIME_DAYS * 24 * 60 * 60;
+    format!(
+        "{}={device}; HttpOnly; SameSite=Strict; Path=/; Secure; Max-Age={max_age}",
+        crate::auth::DEVICE_COOKIE_NAME
+    )
+}
+
+/// The cookies a right sign-in sets: the session, and a device cookie when the
+/// request carried none the server could use. Remembering the device is best
+/// effort: the session is already made, and without it the device only shares
+/// the account's guess budget next time.
+async fn signed_in(
+    state: &AppState,
+    headers: &HeaderMap,
+    account_id: &str,
+    bearer: &str,
+) -> AppendHeaders<Vec<(http::HeaderName, String)>> {
+    let mut cookies = vec![(http::header::SET_COOKIE, session_cookie(bearer))];
+    let presented = crate::auth::device_from_headers(headers);
+    match state
+        .engine
+        .remember_device(account_id, presented.as_deref())
+        .await
+    {
+        Ok(Some(device)) => cookies.push((http::header::SET_COOKIE, device_cookie(&device))),
+        Ok(None) => {}
+        Err(err) => eprintln!("could not remember a device: {err}"),
+    }
+    AppendHeaders(cookies)
 }
 
 fn user_agent(headers: &HeaderMap) -> Option<String> {
@@ -90,7 +124,7 @@ pub async fn signup(
     let (account_row, session_row, bearer_token) =
         state.engine.signup(input, user_agent(&headers)).await?;
     Ok((
-        [(http::header::SET_COOKIE, session_cookie(&bearer_token))],
+        signed_in(&state, &headers, &account_row.account_id, &bearer_token).await,
         Json(AuthSignupResponse {
             account: account_from_row(&account_row),
             session: session_from_row(&session_row, true),
@@ -116,26 +150,33 @@ pub async fn login_params(
 
 pub async fn login(
     State(state): State<AppState>,
-    ClientIp(client_ip): ClientIp,
+    client_ip: ClientIp,
     headers: HeaderMap,
     Json(input): Json<LoginInput>,
 ) -> ApiResult<Response> {
     // Per-IP brute-force cap (transport): regardless of which account_id the
     // attacker targets, they can't spam logins from a single source. Runs
     // before the engine so a flood never reaches the per-account counter.
-    if !state.login_limiter.check(client_ip) {
+    if !state.login_limiter.check(client_ip.guesses()) {
         return Err(ApiError::rate_limited("too many login attempts"));
     }
 
-    // A signed-in device unlocking sends its session too; the engine gives
-    // that session its own guess budget.
+    // A signed-in device unlocking sends its session too, and a device that
+    // signed in before its device cookie; the engine gives either its own
+    // guess budget.
     let current = crate::auth::bearer_from_headers(&headers);
+    let device = crate::auth::device_from_headers(&headers);
     let (account_row, session_row, bearer_token) = state
         .engine
-        .login(input, user_agent(&headers), current.as_deref())
+        .login(
+            input,
+            user_agent(&headers),
+            current.as_deref(),
+            device.as_deref(),
+        )
         .await?;
     Ok((
-        [(http::header::SET_COOKIE, session_cookie(&bearer_token))],
+        signed_in(&state, &headers, &account_row.account_id, &bearer_token).await,
         Json(AuthLoginResponse {
             account: account_from_row(&account_row),
             session: session_from_row(&session_row, true),
