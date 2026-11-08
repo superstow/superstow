@@ -122,6 +122,9 @@ export function NoteEditor(props: Props) {
   let unregisterFlush: (() => void) | undefined;
   /// Gives up on the save on the wire. Set while one is.
   let abandonSave: (() => void) | null = null;
+  /// The last save given up on, which may still land. A save on the same base
+  /// that it refuses then finds this text as the head: its own, not theirs.
+  let lostSave: { base: string; markdown: string } | null = null;
   /// The save on the wire has gone SAVE_STALL_MS unanswered.
   const [stalled, setStalled] = createSignal(false);
   /// Taken while the note is open, so a save failing after sign-out keeps nothing.
@@ -196,6 +199,28 @@ export function NoteEditor(props: Props) {
         }),
       );
     } catch (err) {
+      let head: Promise<DecryptedSnapshot> | null = null;
+      if (
+        err instanceof ApiErrorResponse &&
+        err.code === "conflict" &&
+        err.details?.sharing_changed !== true &&
+        lostSave?.base === baseSnapshotId
+      ) {
+        // Try again after a stall: the stalled save may have landed after all,
+        // and be what refused this one.
+        const lost = lostSave.markdown;
+        lostSave = null;
+        head = readTheirs();
+        const theirs = await head.catch(() => null);
+        if (theirs?.body === lost) {
+          if (theirs.body === markdown) return landed(theirs, markdown);
+          // Typed during the stall: the rest goes out on top of it.
+          currentSnapshotId = theirs.snapshotId;
+          currentOpCount = theirs.opCount;
+          pendingDoc = pendingDoc ?? doc;
+          return saveOnce();
+        }
+      }
       if (unmounted) {
         // No editor is left to show this failure. Keep the newest text so
         // reopening the note can offer it back.
@@ -205,9 +230,20 @@ export function NoteEditor(props: Props) {
         });
         return false;
       }
+      if (err instanceof ApiErrorResponse && err.code === "conflict") {
+        const sharing = err.details?.sharing_changed === true;
+        conflictHead = sharing ? null : (head ?? readTheirs());
+        setCardNote(sharing ? "sharing" : null);
+        setState("conflict");
+        return false;
+      }
+      // Any other failure leaves the text unsaved, as it is: a version from
+      // elsewhere then raises the card rather than replacing it, and closing
+      // the note sends it again.
+      pendingDoc = pendingDoc ?? doc;
       if (err instanceof SaveAbandonedError) {
         // The person chose Try again: this text goes out again at once.
-        pendingDoc = pendingDoc ?? doc;
+        lostSave = { base: baseSnapshotId, markdown };
         setState("dirty");
         return false;
       }
@@ -216,24 +252,15 @@ export function NoteEditor(props: Props) {
         setState("dirty");
         return false;
       }
-      if (err instanceof ApiErrorResponse && err.code === "conflict") {
-        const sharing = err.details?.sharing_changed === true;
-        conflictHead = sharing ? null : readTheirs();
-        setCardNote(sharing ? "sharing" : null);
-        setState("conflict");
-        return false;
-      }
       if (err instanceof ApiErrorResponse && err.code === "not_found") {
         // Trashed or deleted elsewhere: no retry can succeed. Keep the edit in
         // the editor so it can still be copied out.
-        pendingDoc = pendingDoc ?? doc;
         setState("gone");
         return false;
       }
       if (err instanceof ApiErrorResponse && err.code === "quota_exceeded") {
-        // Keep the edit queued: the editor still holds it, and the next change
-        // (or making room elsewhere and typing again) retries the whole body.
-        pendingDoc = pendingDoc ?? doc;
+        // The next change (or making room elsewhere and typing again) retries
+        // the whole body.
         setFullMessage(err.message);
         setState("full");
         return false;
@@ -247,6 +274,11 @@ export function NoteEditor(props: Props) {
       setState("error");
       return false;
     }
+    return landed(updated, markdown);
+  }
+
+  /// `updated` holds `markdown`, written by this editor.
+  function landed(updated: DecryptedSnapshot, markdown: string): true {
     // The base moves even after unmount: a save queued behind this one
     // still has to build on it.
     currentSnapshotId = updated.snapshotId;
@@ -289,7 +321,7 @@ export function NoteEditor(props: Props) {
   }
 
   /// Stop waiting on the stalled save and send the text again. The first may
-  /// still land: this one then conflicts with it, and the card says so.
+  /// still land: this one is then refused by it, and finds its own text there.
   async function retryStalledSave() {
     const waiting = inFlight;
     abandonSave?.();
@@ -462,43 +494,50 @@ export function NoteEditor(props: Props) {
   // `currentSnapshotId`, so that echo matches and we skip it — avoiding
   // clobbering the live doc with the now-stale `initialSnapshot.body`. `defer`
   // skips the initial value (the editor is seeded from it in onMount).
-  createEffect(
-    on(
-      () => props.initialSnapshot.snapshotId,
-      (snapshotId) => {
-        if (snapshotId === currentSnapshotId) return; // our own save echo
-        // Typing not yet saved: replacing the page would lose it. Treat it as
-        // the conflict it is, so the card offers to reload or keep mine. As
-        // after a refused save, the typing waits in `lastDoc` for keep mine,
-        // and only Discard mine (which drops it) frees the page to be replaced.
-        if (pendingDoc !== null || (state() === "conflict" && lastDoc !== null)) {
-          clearDebounce();
-          pendingDoc = null;
-          // Keep mine saves on top of the version that raised the card. A card
-          // for a sharing change stays as it is: only opening the note again
-          // can save into it.
-          if (state() !== "conflict" || cardNote() !== "sharing") {
-            conflictHead = Promise.resolve(props.initialSnapshot);
-            setCardNote(null);
-          }
-          setState("conflict");
-          return;
-        }
-        replacing = true;
-        try {
-          replaceDoc(props.initialSnapshot.body);
-        } finally {
-          replacing = false;
-        }
-        currentSnapshotId = snapshotId;
-        currentOpCount = props.initialSnapshot.opCount;
-        // A new head from outside also ends any conflict, gone or full
-        // state: the page now matches it.
-        setState("idle");
-      },
-      { defer: true },
-    ),
-  );
+  createEffect(on(() => props.initialSnapshot.snapshotId, takeHead, { defer: true }));
+
+  function takeHead() {
+    const snapshotId = props.initialSnapshot.snapshotId;
+    if (snapshotId === currentSnapshotId) return; // our own save echo
+    // A save on the wire may be refused by this head, or be what it echoes:
+    // keep the page until it answers, then look again.
+    const waiting = inFlight;
+    if (waiting) {
+      const retake = () => {
+        if (!unmounted) takeHead();
+      };
+      void waiting.then(retake, retake);
+      return;
+    }
+    // Typing not yet saved: replacing the page would lose it. Treat it as
+    // the conflict it is, so the card offers to reload or keep mine. As
+    // after a refused save, the typing waits in `lastDoc` for keep mine,
+    // and only Discard mine (which drops it) frees the page to be replaced.
+    if (pendingDoc !== null || (state() === "conflict" && lastDoc !== null)) {
+      clearDebounce();
+      pendingDoc = null;
+      // Keep mine saves on top of the version that raised the card. A card
+      // for a sharing change stays as it is: only opening the note again
+      // can save into it.
+      if (state() !== "conflict" || cardNote() !== "sharing") {
+        conflictHead = Promise.resolve(props.initialSnapshot);
+        setCardNote(null);
+      }
+      setState("conflict");
+      return;
+    }
+    replacing = true;
+    try {
+      replaceDoc(props.initialSnapshot.body);
+    } finally {
+      replacing = false;
+    }
+    currentSnapshotId = snapshotId;
+    currentOpCount = props.initialSnapshot.opCount;
+    // A new head from outside also ends any conflict, gone or full
+    // state: the page now matches it.
+    setState("idle");
+  }
 
   createEffect(on(state, (s) => props.onSavedStateChange?.(s === "idle" || s === "saved")));
 

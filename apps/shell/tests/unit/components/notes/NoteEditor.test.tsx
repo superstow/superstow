@@ -987,4 +987,226 @@ describe("NoteEditor", () => {
     await vi.advanceTimersByTimeAsync(1500);
     expect(patchSpy).not.toHaveBeenCalled();
   });
+
+  /// A save that failed for no named reason leaves the typing unsaved, so a
+  /// version arriving from elsewhere raises the card instead of replacing it.
+  it.each([
+    ["a network error", new TypeError("Failed to fetch")],
+    ["a sealing error", new EnvelopeError("malformed", "malformed")],
+  ])("keeps the typing when a new head follows a save that failed with %s", async (_, err) => {
+    patchSpy.mockRejectedValue(err);
+    const [snapshot, setSnapshot] = createSignal(makeSnapshot("Hello"));
+    render(() => (
+      <NoteEditor
+        initialSnapshot={snapshot()}
+        structure={null}
+        onConflictReload={vi.fn()}
+        onConflictKeepMine
+      />
+    ));
+    typeInEditor(" mine");
+    await vi.advanceTimersByTimeAsync(1500);
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+    await settle();
+
+    setSnapshot({ noteId: NOTE_ID, snapshotId: "snap-theirs", opCount: 1, body: "Theirs" });
+    await settle();
+
+    const surface = screen.getByTestId("note-editor-surface");
+    expect(surface.textContent).toContain("mine");
+    expect(surface.textContent).not.toContain("Theirs");
+    expect(screen.getByText(/still here, unsaved/i)).toBeInTheDocument();
+
+    patchSpy.mockResolvedValue({ ...makeSnapshot("Hello mine"), snapshotId: "snap-mine" });
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+    await settle();
+    const input = patchSpy.mock.calls.at(-1)?.[1] as PatchBodyInput;
+    expect(input.previousSnapshotId).toBe("snap-theirs");
+    expect(input.body).toContain("mine");
+  });
+
+  /// A version arriving while a save is on the wire waits for that save's
+  /// answer. Refused, the card offers Keep mine for what is on the page, and
+  /// the next keystroke builds on mine, never on theirs.
+  it("keeps the page while a save is in flight, then Keep mine and typing stay mine", async () => {
+    let refuse!: () => void;
+    patchSpy.mockImplementationOnce(
+      () =>
+        new Promise<DecryptedSnapshot>((_, reject) => {
+          refuse = () => reject(new ApiErrorResponse(409, { code: "conflict", message: "stale" }));
+        }),
+    );
+    let n = 0;
+    patchSpy.mockImplementation(
+      async (_id: string, input: PatchBodyInput): Promise<DecryptedSnapshot> => {
+        n += 1;
+        return {
+          noteId: NOTE_ID,
+          snapshotId: `snap-mine-${n}`,
+          opCount: input.opCount,
+          body: input.body,
+        };
+      },
+    );
+    vi.spyOn(transport.notes, "readBody").mockResolvedValue({
+      noteId: NOTE_ID,
+      snapshotId: "snap-theirs",
+      opCount: 1,
+      body: "Theirs",
+    });
+    const [snapshot, setSnapshot] = createSignal(makeSnapshot("Hello"));
+    render(() => (
+      <NoteEditor
+        initialSnapshot={snapshot()}
+        structure={null}
+        onConflictReload={vi.fn()}
+        onConflictKeepMine
+        onSaved={(s) => setSnapshot(s)}
+      />
+    ));
+    typeInEditor(" mine");
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+
+    setSnapshot({ noteId: NOTE_ID, snapshotId: "snap-theirs", opCount: 1, body: "Theirs" });
+    await settle();
+    const surface = screen.getByTestId("note-editor-surface");
+    expect(surface.textContent).toContain("mine");
+    expect(surface.textContent).not.toContain("Theirs");
+
+    refuse();
+    await settle();
+    expect(screen.getByText(/still here, unsaved/i)).toBeInTheDocument();
+    expect(surface.textContent).toContain("mine");
+
+    fireEvent.click(screen.getByRole("button", { name: /keep mine/i }));
+    await settle();
+    expect(patchSpy).toHaveBeenCalledTimes(2);
+    expect(patchSpy.mock.calls[1]?.[1]).toMatchObject({ previousSnapshotId: "snap-theirs" });
+    expect((patchSpy.mock.calls[1]?.[1] as PatchBodyInput).body).toContain("mine");
+    expect(screen.queryByText(/still here, unsaved/i)).toBeNull();
+
+    typeInEditor("!");
+    await vi.advanceTimersByTimeAsync(1500);
+    await settle();
+    expect(patchSpy).toHaveBeenCalledTimes(3);
+    const third = patchSpy.mock.calls[2]?.[1] as PatchBodyInput;
+    expect(third.previousSnapshotId).toBe("snap-mine-1");
+    expect(third.body).toContain("mine");
+    expect(third.body).not.toContain("Theirs");
+  });
+
+  /// The usual stall is a save that reached the server and lost only its
+  /// answer. Try again is then refused, as a conflict with this editor's own
+  /// text: the head holds what was sent, so that is a save, not a card.
+  it("treats a retry refused by its own stalled save as saved", async () => {
+    let n = 0;
+    patchSpy.mockImplementation((_id: string, input: PatchBodyInput) => {
+      n += 1;
+      if (n === 1) return new Promise<DecryptedSnapshot>(() => {});
+      if (input.previousSnapshotId === INITIAL_SNAPSHOT_ID) {
+        return Promise.reject(new ApiErrorResponse(409, { code: "conflict", message: "stale" }));
+      }
+      return Promise.resolve({
+        noteId: NOTE_ID,
+        snapshotId: `snap-${n}`,
+        opCount: input.opCount,
+        body: input.body,
+      });
+    });
+    let landed = "";
+    vi.spyOn(transport.notes, "readBody").mockImplementation(async () => ({
+      noteId: NOTE_ID,
+      snapshotId: "snap-landed",
+      opCount: 1,
+      body: landed,
+    }));
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    typeInEditor(" slow");
+    await vi.advanceTimersByTimeAsync(1500);
+    landed = (patchSpy.mock.calls[0]?.[1] as PatchBodyInput).body;
+    await vi.advanceTimersByTimeAsync(SAVE_STALL_MS);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await settle();
+    expect(patchSpy).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/changed somewhere else/i)).toBeNull();
+    expect(screen.getByText(/^Saved/)).toBeInTheDocument();
+
+    typeInEditor(" next");
+    await vi.advanceTimersByTimeAsync(1500);
+    await settle();
+    expect(patchSpy.mock.calls[2]?.[1]).toMatchObject({
+      previousSnapshotId: "snap-landed",
+      opCount: 2,
+    });
+  });
+
+  /// Typing during the stall makes the retry's text differ from what landed.
+  /// The landed save is still this editor's own: the retry goes out on top.
+  it("sends a retry on top of its own stalled save when typing followed it", async () => {
+    let n = 0;
+    patchSpy.mockImplementation((_id: string, input: PatchBodyInput) => {
+      n += 1;
+      if (n === 1) return new Promise<DecryptedSnapshot>(() => {});
+      if (input.previousSnapshotId === INITIAL_SNAPSHOT_ID) {
+        return Promise.reject(new ApiErrorResponse(409, { code: "conflict", message: "stale" }));
+      }
+      return Promise.resolve({
+        noteId: NOTE_ID,
+        snapshotId: `snap-${n}`,
+        opCount: input.opCount,
+        body: input.body,
+      });
+    });
+    let landed = "";
+    vi.spyOn(transport.notes, "readBody").mockImplementation(async () => ({
+      noteId: NOTE_ID,
+      snapshotId: "snap-landed",
+      opCount: 1,
+      body: landed,
+    }));
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    typeInEditor(" slow");
+    await vi.advanceTimersByTimeAsync(1500);
+    landed = (patchSpy.mock.calls[0]?.[1] as PatchBodyInput).body;
+    await vi.advanceTimersByTimeAsync(SAVE_STALL_MS);
+    typeInEditor(" more");
+    await vi.advanceTimersByTimeAsync(100);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await settle();
+    expect(screen.queryByText(/changed somewhere else/i)).toBeNull();
+    expect(patchSpy).toHaveBeenCalledTimes(3);
+    const third = patchSpy.mock.calls[2]?.[1] as PatchBodyInput;
+    expect(third.previousSnapshotId).toBe("snap-landed");
+    expect(third.opCount).toBe(2);
+    expect(third.body).toContain("more");
+    expect(screen.getByText(/^Saved/)).toBeInTheDocument();
+  });
+
+  /// A retry refused by a head that is not its own text still shows the card.
+  it("still shows the card when a retry is refused by someone else's version", async () => {
+    let n = 0;
+    patchSpy.mockImplementation(() => {
+      n += 1;
+      if (n === 1) return new Promise<DecryptedSnapshot>(() => {});
+      return Promise.reject(new ApiErrorResponse(409, { code: "conflict", message: "stale" }));
+    });
+    vi.spyOn(transport.notes, "readBody").mockResolvedValue({
+      noteId: NOTE_ID,
+      snapshotId: "snap-theirs",
+      opCount: 1,
+      body: "Theirs",
+    });
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    typeInEditor(" slow");
+    await vi.advanceTimersByTimeAsync(1500);
+    await vi.advanceTimersByTimeAsync(SAVE_STALL_MS);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await settle();
+    expect(screen.getByText(/changed somewhere else/i)).toBeInTheDocument();
+    expect(patchSpy).toHaveBeenCalledTimes(2);
+  });
 });
