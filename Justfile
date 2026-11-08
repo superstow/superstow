@@ -57,9 +57,11 @@ serve-api:
 # packages/crypto-wasm (JS/wasm/.d.ts) is generated, not committed — run this
 # once on a fresh clone and after any change to superstow-crypto(-wasm), before
 # building or testing the web app. `--no-pack` preserves the tracked
-# package.json.
+# package.json. The remap keeps the home folder out of the panic locations the
+# wasm carries (dependency sources live under ~/.cargo), since the browser is
+# served the file as is.
 build-crypto-wasm:
-    wasm-pack build crates/superstow-crypto-wasm \
+    RUSTFLAGS="--remap-path-prefix=$HOME=~" wasm-pack build crates/superstow-crypto-wasm \
         --target bundler \
         --out-dir "$(pwd)/packages/crypto-wasm/pkg" \
         --out-name superstow_crypto \

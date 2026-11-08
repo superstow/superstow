@@ -1,8 +1,11 @@
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 import { defineConfig } from "@solidjs/start/config";
 import unocss from "unocss/vite";
 import topLevelAwait from "vite-plugin-top-level-await";
 import wasm from "vite-plugin-wasm";
 import { writePagePolicy } from "./build/csp";
+import { refuseLocalPaths, relativeRouteFiles } from "./build/local-paths";
 import { stampServiceWorker } from "./build/service-worker";
 import { missingSiteSettings, productionEnv } from "./build/site-settings";
 
@@ -18,7 +21,7 @@ const API_ORIGIN = process.env.SUPERSTOW_API_ORIGIN ?? "http://127.0.0.1:3011";
 const app = defineConfig({
   ssr: false,
   vite: {
-    plugins: [wasm(), topLevelAwait(), unocss()],
+    plugins: [wasm(), topLevelAwait(), unocss(), relativeRouteFiles()],
     resolve: {
       alias: {
         "@": "/src",
@@ -44,14 +47,17 @@ app.hooks.hook("app:build:start", () => {
   }
 });
 
-// Once the static output is complete, write the page's Content-Security-Policy
-// (it hashes the page's inline scripts), then give the service worker this
-// build's id, so a deploy reaches browsers that already have the app
-// installed. In that order: the id hashes the finished page.
+// Once the static output is complete, refuse it if it names a folder on the
+// build machine (the home folder or the checkout), since it is served to every
+// visitor. Then write the page's Content-Security-Policy (it hashes the page's
+// inline scripts), then give the service worker this build's id, so a deploy
+// reaches browsers that already have the app installed. In that order: the id
+// hashes the finished page.
 app.hooks.hook(
   "app:build:nitro:prerender:end",
   async ({ nitro }: { nitro: { options: { output: { publicDir: string } } } }) => {
     const publicDir = nitro.options.output.publicDir;
+    await refuseLocalPaths(publicDir, [homedir(), resolve(process.cwd(), "../..")]);
     const env = productionEnv(process.cwd(), process.env);
     await writePagePolicy(publicDir, env.VITE_SUPERSTOW_WS_ORIGIN);
     await stampServiceWorker(publicDir);

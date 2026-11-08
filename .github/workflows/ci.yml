@@ -90,9 +90,11 @@ jobs:
       # packages/crypto-wasm/pkg is not committed, so CI builds it from source
       # (this also proves the wasm the app ships is exactly what the source
       # produces). Pinned wasm-bindgen via wasm-pack keeps the output stable.
+      # The remap keeps the runner's home folder out of the wasm's panic
+      # locations; the web build refuses output that holds it.
       - name: build crypto wasm
         run: |
-          wasm-pack build crates/superstow-crypto-wasm \
+          RUSTFLAGS="--remap-path-prefix=$HOME=~" wasm-pack build crates/superstow-crypto-wasm \
             --target bundler \
             --out-dir "$(pwd)/packages/crypto-wasm/pkg" \
             --out-name superstow_crypto \
