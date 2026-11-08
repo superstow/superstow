@@ -3205,7 +3205,11 @@ describe("the seal gate, on the fake server", () => {
       junkDoc("access_rules");
       const before = batches().length;
 
-      await expect(transport.folders.settings.set("work", null)).rejects.toThrow(WOULD_NOT_OPEN);
+      // The app's own words, so the person is shown them.
+      await expect(transport.folders.settings.set("work", null)).rejects.toMatchObject({
+        message: expect.stringMatching(WOULD_NOT_OPEN),
+        forPerson: true,
+      });
 
       expect(batches()).toHaveLength(before);
       expect(server.notes.get(note.note_id)?.seal_key).toBe(1);
@@ -3685,9 +3689,8 @@ describe("the seal gate, on the fake server", () => {
       key.fill(0);
     });
 
-    // Left open: the rotation re-seals the head whoever holds the lock, so the
-    // save's `previous_snapshot_id` is no longer the head when it is sent.
-    it.fails("117: a save that pays the owed rotation lands", async () => {
+    // The rotation re-seals the head the save was based on, with the same text.
+    it("117: a save that pays the owed rotation lands", async () => {
       const note = await transport.notes.createNote({ body: "x", path: "work/a" });
       await transport.folders.settings.set("work", "shared");
       const victim = await approve(0xe7, "breq_a");
@@ -3696,11 +3699,46 @@ describe("the seal gate, on the fake server", () => {
       failNextRotation();
       await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(/did not finish/);
 
-      await transport.notes.patchBody(note.note_id, {
+      const saved = await transport.notes.patchBody(note.note_id, {
         body: "typed",
         opCount: read.opCount + 1,
         previousSnapshotId: read.snapshotId,
       });
+
+      expect(server.sharedKeyVersion()).toBe(2);
+      const fresh = await unlocked();
+      const head = await fresh.notes.readBody(note.note_id);
+      expect(head).toMatchObject({ snapshotId: saved.snapshotId, body: "typed" });
+      fresh.lock();
+    });
+
+    it("117: a save after this tab's rotation still conflicts with another device's write", async () => {
+      const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+      await transport.folders.settings.set("work", "shared");
+      const victim = await approve(0xe7, "breq_a");
+      await transport.notes.list();
+      const read = await transport.notes.readBody(note.note_id);
+      failNextRotation();
+      await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(/did not finish/);
+      await transport.bridges.revoke(victim.bridge_id).catch(() => undefined);
+      const other = await unlocked();
+      const theirs = await other.notes.readBody(note.note_id);
+      await asAnotherDevice(() =>
+        other.notes.patchBody(note.note_id, {
+          body: "theirs",
+          opCount: theirs.opCount + 1,
+          previousSnapshotId: theirs.snapshotId,
+        }),
+      );
+      other.lock();
+
+      await expect(
+        transport.notes.patchBody(note.note_id, {
+          body: "typed",
+          opCount: read.opCount + 1,
+          previousSnapshotId: read.snapshotId,
+        }),
+      ).rejects.toMatchObject({ status: 409 });
     });
 
     it("120: another tab's rotation between an approve's pin and its wrap leaves the new bridge pinned", async () => {

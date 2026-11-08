@@ -117,7 +117,7 @@ const META_VERSION_AT_CREATE = 1;
 /** Not code "conflict": the review queue answers that with its changed-text
  *  dialog, and the person has to read this. */
 const acceptRefused = (message: string) =>
-  new ApiErrorResponse(409, { code: "invalid_input", message });
+  new ApiErrorResponse(409, { code: "invalid_input", message }, true);
 
 /** A new head as a patch sends it: sealed, so its nonce and associated data are inside. */
 const sealedHead = (snapshotId: string, payload: string, opCount: number, sealKey: number) => ({
@@ -308,10 +308,11 @@ export function createHttpTransport({
       unopenable: UNOPENABLE_MESSAGE,
     } as const;
     if (refusal.code in blocked) {
-      return new ApiErrorResponse(409, {
-        code: "invalid_input",
-        message: blocked[refusal.code as keyof typeof blocked],
-      });
+      return new ApiErrorResponse(
+        409,
+        { code: "invalid_input", message: blocked[refusal.code as keyof typeof blocked] },
+        true,
+      );
     }
     const message =
       refusal.code === "quarantined"
@@ -319,13 +320,17 @@ export function createHttpTransport({
         : refusal.code === "would_share"
           ? "This note's sharing changed in another tab or device. Open it again, then accept."
           : "This note moved to a newer shared key since it was read. Nothing was saved. Open it again.";
-    return new ApiErrorResponse(409, {
-      code: kind === "accept" ? "invalid_input" : "conflict",
-      message,
-      // Saving on top of their version again cannot help: only opening it can. A
-      // stale key can: Keep mine reads their version first.
-      ...(refusal.code === "stale_key" ? {} : { details: { sharing_changed: true } }),
-    });
+    return new ApiErrorResponse(
+      409,
+      {
+        code: kind === "accept" ? "invalid_input" : "conflict",
+        message,
+        // Saving on top of their version again cannot help: only opening it can. A
+        // stale key can: Keep mine reads their version first.
+        ...(refusal.code === "stale_key" ? {} : { details: { sharing_changed: true } }),
+      },
+      true,
+    );
   }
 
   // Sealed under the key the gate gives, never one the server names. If the
@@ -827,7 +832,9 @@ export function createHttpTransport({
         snap = await api.notes.patch(noteId, {
           snapshot: sealedHead(snapshotId, ciphertext, input.opCount, sealKey),
           ops: [],
-          previous_snapshot_id: input.previousSnapshotId,
+          // A rotation this tab ran since the read, as the one this save paid,
+          // re-sealed that head without changing its text.
+          previous_snapshot_id: vault.rebased(noteId, input.previousSnapshotId),
         });
       } catch (err) {
         // Refused as stale: whatever this tab holds for it is not the head.
@@ -1332,7 +1339,7 @@ export function createHttpTransport({
           // Whatever stopped it, the one thing the person can do is the same.
           if (err instanceof TransportLockedError) throw err;
           if (!owner.pendingRevokes().includes(bridgeId)) throw err;
-          throw asApiError(disconnectUnfinished(bridgeId));
+          throw asApiError(disconnectUnfinished(vault.bridgeName(bridgeId)));
         });
     },
   };

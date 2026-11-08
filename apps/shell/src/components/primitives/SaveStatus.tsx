@@ -12,6 +12,8 @@ export type SaveState =
 
 type Props = {
   state: SaveState;
+  /** The save on the wire has gone a long time unanswered. */
+  stalled?: boolean;
   /** When the note was last saved, shown as "Saved 14:02" while all is saved. */
   savedAt?: Date | null;
 };
@@ -39,7 +41,7 @@ export function SaveStatus(props: Props) {
           <span>Edited</span>
         </Match>
         <Match when={props.state === "saving"}>
-          <span>Saving…</span>
+          <span>{props.stalled ? "Still saving" : "Saving…"}</span>
         </Match>
         <Match when={props.state === "conflict"}>
           <span aria-hidden="true" class="i-iconoir-warning-triangle icon-xs text-danger" />

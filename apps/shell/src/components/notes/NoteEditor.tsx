@@ -27,13 +27,14 @@ import { PaperSheet } from "./PaperSheet";
 
 const SAVE_DEBOUNCE_MS = 1500;
 /// How long a closed editor waits on an unanswered save before giving up on
-/// it and keeping the text. An open editor keeps waiting: the request is not
-/// cancelled and may still land, and a second save sent beside it would be
-/// refused as a conflict with this editor's own. A closed one has no screen to
-/// wait on, and the copy it keeps must not hang on a dead connection.
+/// it and keeping the text. An open editor keeps waiting, and says so: the
+/// request is not cancelled and may still land, and a second save sent beside
+/// it would be refused as a conflict with this editor's own, so only the
+/// person's Try again sends one. A closed one has no screen to wait on, and the
+/// copy it keeps must not hang on a dead connection.
 export const SAVE_STALL_MS = 30_000;
 
-/** A save a closed editor gave up waiting on. */
+/** A save the editor gave up waiting on: closed, or the person chose Try again. */
 class SaveAbandonedError extends Error {}
 
 type Props = {
@@ -122,7 +123,7 @@ export function NoteEditor(props: Props) {
   /// Gives up on the save on the wire. Set while one is.
   let abandonSave: (() => void) | null = null;
   /// The save on the wire has gone SAVE_STALL_MS unanswered.
-  let saveStalled = false;
+  const [stalled, setStalled] = createSignal(false);
   /// Taken while the note is open, so a save failing after sign-out keeps nothing.
   const keepUnsavedEdit = unsavedEditKeeper();
   // A save here wins; until then, when the note was last written (which may
@@ -132,6 +133,8 @@ export function NoteEditor(props: Props) {
 
   const [state, setState] = createSignal<SaveState>("idle");
   const [fullMessage, setFullMessage] = createSignal("");
+  /// Why the last save was refused, when the refusal says what to do about it.
+  const [refusal, setRefusal] = createSignal<string | null>(null);
 
   function clearDebounce() {
     if (debounceTimer !== null) {
@@ -180,6 +183,7 @@ export function NoteEditor(props: Props) {
     const baseSnapshotId = currentSnapshotId;
 
     setState("saving");
+    setRefusal(null);
     let updated: DecryptedSnapshot;
     try {
       // The transport mints the snapshot id, seals, and PATCHes. The caller
@@ -199,6 +203,12 @@ export function NoteEditor(props: Props) {
           markdown: spliceMarkdown(lastDoc ?? doc, sourceMap).markdown,
           baseSnapshotId,
         });
+        return false;
+      }
+      if (err instanceof SaveAbandonedError) {
+        // The person chose Try again: this text goes out again at once.
+        pendingDoc = pendingDoc ?? doc;
+        setState("dirty");
         return false;
       }
       if (err instanceof EnvelopeError) {
@@ -228,6 +238,12 @@ export function NoteEditor(props: Props) {
         setState("full");
         return false;
       }
+      // Written by this app for the person, naming the way out (Settings, a
+      // reload): a disconnect not finished, a server behind this device, no device
+      // record. Never a server's own words: it can send any.
+      if (err instanceof ApiErrorResponse && err.code === "invalid_input" && err.forPerson) {
+        setRefusal(err.message);
+      }
       setState("error");
       return false;
     }
@@ -251,24 +267,34 @@ export function NoteEditor(props: Props) {
     return true;
   }
 
-  /// Settles as `save` does, unless the editor is closed and the save has gone
-  /// SAVE_STALL_MS unanswered: then it rejects, whichever happened last.
+  /// Settles as `save` does, unless it is given up on: the editor is closed and
+  /// the save has gone SAVE_STALL_MS unanswered, whichever happened last, or the
+  /// person retries it once it has. Then it rejects.
   async function untilAbandoned<T>(save: Promise<T>): Promise<T> {
-    saveStalled = false;
+    setStalled(false);
     const abandoned = new Promise<never>((_, reject) => {
       abandonSave = () => reject(new SaveAbandonedError());
     });
     const timer = setTimeout(() => {
       if (unmounted) abandonSave?.();
-      else saveStalled = true;
+      else setStalled(true);
     }, SAVE_STALL_MS);
     try {
       return await Promise.race([save, abandoned]);
     } finally {
       clearTimeout(timer);
       abandonSave = null;
-      saveStalled = false;
+      setStalled(false);
     }
+  }
+
+  /// Stop waiting on the stalled save and send the text again. The first may
+  /// still land: this one then conflicts with it, and the card says so.
+  async function retryStalledSave() {
+    const waiting = inFlight;
+    abandonSave?.();
+    await waiting;
+    await flushSave();
   }
 
   /// Write what is in the editor over the version the conflict card was shown
@@ -422,7 +448,7 @@ export function NoteEditor(props: Props) {
     // A save still going unregisters when it settles (see flushSave).
     if (inFlight === null) unregisterFlush?.();
     // Closed with a save already stalled: nothing left to wait on it for.
-    if (saveStalled) abandonSave?.();
+    if (stalled()) abandonSave?.();
     editor?.destroy();
     toolbar.attach(null);
   });
@@ -491,10 +517,13 @@ export function NoteEditor(props: Props) {
       <EditorHeader toolbar={toolbar.toolbar()} />
       {/* The save status sits in the shell's top bar; outside a shell (tests,
           embeds) it stays with the editor. */}
-      <Show when={ui?.statusMount()} fallback={<SaveStatus state={state()} savedAt={savedAt()} />}>
+      <Show
+        when={ui?.statusMount()}
+        fallback={<SaveStatus state={state()} stalled={stalled()} savedAt={savedAt()} />}
+      >
         {(mount) => (
           <Portal mount={mount()}>
-            <SaveStatus state={state()} savedAt={savedAt()} />
+            <SaveStatus state={state()} stalled={stalled()} savedAt={savedAt()} />
           </Portal>
         )}
       </Show>
@@ -533,6 +562,47 @@ export function NoteEditor(props: Props) {
                 </div>
               </div>
             </Card>
+          </Show>
+
+          <Show when={stalled()}>
+            <Card
+              elevation="flat"
+              tone="warning"
+              padding="sm"
+              class="mb-6"
+              data-testid="editor-stalled"
+            >
+              <div class="flex flex-col gap-2">
+                <p class="font-sans text-body text-fg m-0">
+                  Saving is taking a long time. Your changes stay here while this note is open.
+                  Check your connection, then try again.
+                </p>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  class="self-start"
+                  onClick={() => void retryStalledSave()}
+                >
+                  Try again
+                </Button>
+              </div>
+            </Card>
+          </Show>
+
+          <Show when={state() === "error" && refusal()}>
+            {(why) => (
+              <Card
+                elevation="flat"
+                tone="danger"
+                padding="sm"
+                class="mb-6"
+                data-testid="editor-refused"
+              >
+                <p class="font-sans text-body text-fg m-0">
+                  Your last changes are not saved. {why()} They stay here while this note is open.
+                </p>
+              </Card>
+            )}
           </Show>
 
           <Show when={state() === "full"}>

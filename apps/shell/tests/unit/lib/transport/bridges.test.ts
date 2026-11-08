@@ -230,6 +230,41 @@ describe("bridges in the web transport", () => {
     expect(server.bridges.find((b) => b.bridge_id === "pair_injected")?.wrapped).toBe("");
   });
 
+  it("names a bridge it did not approve as the Agents card shows it, not by its id", async () => {
+    await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    const first = await approve(0x43, "breq_x");
+    server.injectBridge(bridgeKey(0x44).b64);
+
+    const refused = await transport.bridges.revoke(first.bridge_id).catch((e: Error) => e);
+
+    expect(String(refused)).toContain('"not yours" (XXXXX-XXXXX)');
+    expect(String(refused)).not.toContain("pair_injected");
+  });
+
+  it("names the bridge whose disconnect did not finish as the Agents card shows it", async () => {
+    await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    await approve(0xc7, "breq_a");
+    const gone = await approve(0xc8, "breq_b");
+    const other = await approve(0xc9, "breq_c");
+    intercept((method, path) =>
+      method === "DELETE" && path.endsWith(`/${gone.bridge_id}`)
+        ? json(500, { code: "internal", message: "down" })
+        : null,
+    );
+    const first = await transport.bridges.revoke(gone.bridge_id).catch((e: Error) => e);
+    // Disconnecting another one lands, and the key cannot move past the first.
+    const second = await transport.bridges.revoke(other.bridge_id).catch((e: Error) => e);
+
+    for (const refused of [first, second]) {
+      expect(String(refused)).toMatch(/Disconnect it again/);
+      expect(String(refused)).toContain(`"breq_b" (${gone.fingerprint})`);
+      expect(String(refused)).not.toContain(gone.bridge_id);
+    }
+    expect(String(second)).not.toContain('"breq_c"');
+  });
+
   it("revoke never wraps the next key for the bridge it revoked", async () => {
     // This server goes on listing a revoked bridge, so it cannot also insist
     // that a rotation wraps for every bridge it lists.
@@ -687,8 +722,8 @@ describe("bridges in the web transport", () => {
     await transport.bridges.revoke(victim.bridge_id);
     expect(server.notes.get(note.note_id)?.seal_key).toBe(2);
 
-    // The rotation moved the head: a save of the old one is a conflict to
-    // resolve, not a refusal to seal.
+    // The rotation moved the head, with the same text: this tab's own re-seal is
+    // no conflict, and the save lands on it, under the new key.
     const save = await transport.notes
       .patchBody(note.note_id, {
         body: "typed",
@@ -699,7 +734,7 @@ describe("bridges in the web transport", () => {
         () => null,
         (e: unknown) => e,
       );
-    expect(save).toMatchObject({ status: 409 });
+    expect(save).toBeNull();
     server.acceptsFor(note.note_id);
     await transport.proposals.accept({
       proposal: editProposal(note.note_id, "edit", key),

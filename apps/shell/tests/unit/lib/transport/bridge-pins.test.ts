@@ -571,7 +571,7 @@ describe("bridge pins", () => {
       const note = await shared();
       const first = await approve(0x41, "breq_first");
       const k = bridgeKey(0x41);
-      server.bridges.push({ ...row(first.bridge_id), bridge_id: "pair_second" });
+      server.bridges.push({ ...row(first.bridge_id), bridge_id: "pair_second", label: "second" });
       const doc = await pins();
       await sealDoc({
         v: 3,
@@ -582,7 +582,7 @@ describe("bridge pins", () => {
 
       // The page cannot tell a real second row from a pin whose approve never
       // landed, so the key goes, and the server's refusal names the row left.
-      await expect(transport.bridges.revoke(first.bridge_id)).rejects.toThrow(/pair_second/);
+      await expect(transport.bridges.revoke(first.bridge_id)).rejects.toThrow(/"second"/);
 
       expect(wrappedFor.map(b64)).not.toContain(k.b64);
       expect(await pins()).toEqual([]);
@@ -835,7 +835,7 @@ describe("bridge pins", () => {
         .revoke(other.bridge_id)
         .catch((err) => err)) as Error;
 
-      expect(refusal.message).toContain(landed.bridge_id);
+      expect(refusal.message).toContain(`"p" (${k.fingerprint})`);
       expect(refusal.message).toMatch(/tried to approve/);
       expect(refusal.message).not.toMatch(/A disconnect did not finish/);
       expect(await listedRow(landed.bridge_id)).toMatchObject({ revoke_unconfirmed: true });
@@ -916,7 +916,7 @@ describe("bridge pins", () => {
         .catch((err) => err)) as Error;
 
       expect(refusal.message).toMatch(/Disconnect it again/);
-      expect(refusal.message).toContain("pair_injected");
+      expect(refusal.message).toContain('"not yours" (XXXXX-XXXXX)');
       expect(row("pair_injected").wrapped).toBe("");
       expect(wrappedFor.map(b64)).not.toContain(bridgeKey(0x71).b64);
 

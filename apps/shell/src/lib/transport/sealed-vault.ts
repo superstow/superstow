@@ -189,11 +189,15 @@ const DOC_NAMES = ["folders", "access_rules", "shared_rules", "bridges"] as cons
  *  "conflict": surfaces answer that with a changed-text dialog of their own, and
  *  the person has to read this. */
 export const rotationFirst = () =>
-  new ApiErrorResponse(409, {
-    code: "invalid_input",
-    message: "The key change has to finish first. Nothing was changed. Try again.",
-    details: { rotation_owed: true },
-  });
+  new ApiErrorResponse(
+    409,
+    {
+      code: "invalid_input",
+      message: "The key change has to finish first. Nothing was changed. Try again.",
+      details: { rotation_owed: true },
+    },
+    true,
+  );
 
 /** O1: what a person reads when the server is behind this device. */
 export const OLDER_KEY_MESSAGE =
@@ -225,18 +229,19 @@ const WOULD_NOT_OPEN = "Something this account sealed would not open, so this co
 
 /** Turn a refusal from the planner or the codec into the error envelope the
  *  interface already shows, so a "folder already exists" reads the same as
- *  it did when the server decided it. */
+ *  it did when the server decided it. A decoder's words are for a developer,
+ *  not the person. */
 export function asApiError(err: unknown): unknown {
   if (err instanceof PlanError) {
     const status = err.code === "conflict" ? 409 : err.code === "not_found" ? 404 : 400;
     const code = err.code === "invalid" ? "invalid_input" : err.code;
-    return new ApiErrorResponse(status, { code, message: err.message });
+    return new ApiErrorResponse(status, { code, message: err.message }, true);
   }
   if (err instanceof MetaError || err instanceof VaultDocError) {
     return new ApiErrorResponse(400, { code: "invalid_input", message: err.message });
   }
   if (err instanceof EnvelopeError) {
-    return new ApiErrorResponse(400, { code: "invalid_input", message: WOULD_NOT_OPEN });
+    return new ApiErrorResponse(400, { code: "invalid_input", message: WOULD_NOT_OPEN }, true);
   }
   return err;
 }
@@ -369,10 +374,11 @@ export const alreadyConnected = () =>
     "This bridge is already connected. Disconnect it first to connect it again.",
   );
 
-export const disconnectUnfinished = (bridgeId: string) =>
+/** `bridge`: as `bridgeName` gives it. */
+export const disconnectUnfinished = (bridge: string) =>
   new PlanError(
     "invalid",
-    `A disconnect did not finish, so a bridge may still be connected (${bridgeId}). Disconnect it again, unless you just clicked Disconnect in another tab: then try again in a moment. Nothing new can be shared from this tab until it finishes.`,
+    `A disconnect did not finish, so ${bridge} may still be connected. Disconnect it again in Settings, Agents, unless you just clicked Disconnect in another tab: then try again in a moment. Nothing new can be shared from this tab until it finishes.`,
   );
 
 export function createSealedVault({
@@ -415,6 +421,20 @@ export function createSealedVault({
   // Derived shared keys, by version. Derivation is cheap, but a list opens
   // every shared note, so they are kept until lock.
   const sharedKeys = new Map<number, Uint8Array>();
+  // Heads this tab's own rotations re-sealed, by note: the head each re-seal was
+  // read from, to the re-seal. Same text, so a save based on the first may land on
+  // the second. Anything written since still moves the head, and the server refuses.
+  const rotatedHeads = new Map<string, Map<string, string>>();
+  // Each bridge as the Agents card last showed it, from the newest list a
+  // disconnect was settled against: what a message names it by.
+  const shownAs = new Map<string, string>();
+
+  /** A bridge as the Agents card shows it, its label and fingerprint, for a
+   *  message. Its id appears nowhere on the page. */
+  function bridgeName(bridgeId: string): string {
+    const shown = shownAs.get(bridgeId);
+    return shown === undefined ? "a bridge" : `the bridge ${shown}`;
+  }
 
   /* ─────────────────────────── the device record ─────────────────────────── */
 
@@ -624,11 +644,11 @@ export function createSealedVault({
           message: `"${path}" is under an older shared key. Open it again, then try again.`,
         });
       case "older_key":
-        return new VaultDocError(OLDER_KEY_MESSAGE);
+        return new PlanError("invalid", OLDER_KEY_MESSAGE);
       case "no_record":
-        return new VaultDocError(noRecordMessage());
+        return new PlanError("invalid", noRecordMessage());
       case "unopenable":
-        return new VaultDocError(UNOPENABLE_MESSAGE);
+        return new PlanError("invalid", UNOPENABLE_MESSAGE);
       case "would_share":
         return new ApiErrorResponse(409, {
           code: "conflict",
@@ -773,7 +793,7 @@ export function createSealedVault({
         versions.delete(name);
         gate.docWontOpen(name);
         if (!lenient || !(err instanceof EnvelopeError || err instanceof VaultDocError)) throw err;
-        broken.set(name, new VaultDocError(WOULD_NOT_OPEN));
+        broken.set(name, new PlanError("invalid", WOULD_NOT_OPEN));
         return was;
       }
     }
@@ -1487,6 +1507,16 @@ export function createSealedVault({
     // Otherwise it would land in the state and the record of whoever is unlocked now.
     if (session === startedIn) {
       applyLocally(m, nextBridges, levels, held, reseal, res, written);
+      if (rotating) {
+        for (const [id, snap] of resealed) {
+          if (!snap) continue;
+          const moved = rotatedHeads.get(id) ?? new Map<string, string>();
+          for (const [from, to] of moved) {
+            if (to === snap.previous_snapshot_id) moved.set(from, snap.snapshot_id);
+          }
+          rotatedHeads.set(id, moved.set(snap.previous_snapshot_id, snap.snapshot_id));
+        }
+      }
       for (const [id, key] of reseal) {
         if (rotating) gate.rotatedRow(id, key);
         else gate.wrote(id, key, placed.get(id));
@@ -1540,9 +1570,9 @@ export function createSealedVault({
     return gate.wasApproveRefused(mine)
       ? new PlanError(
           "invalid",
-          `A bridge you tried to approve may be connected after all (${mine}). Disconnect it: nothing new can be shared from this tab until you do.`,
+          `You tried to approve ${bridgeName(mine)}, and it may be connected after all. Disconnect it in Settings, Agents: nothing new can be shared from this tab until you do.`,
         )
-      : disconnectUnfinished(mine);
+      : disconnectUnfinished(bridgeName(mine));
   }
 
   /** The server has to be given a wrap for every bridge it lists, and a row with
@@ -1554,7 +1584,7 @@ export function createSealedVault({
     if (stranger) {
       throw new PlanError(
         "invalid",
-        `The server listed a bridge you did not approve (${stranger}). The shared key was not given to it. If it is yours, disconnect it and approve it again.`,
+        `The server listed ${bridgeName(stranger)} you did not approve. The shared key was not given to it. If it is yours, disconnect it and approve it again, in Settings, Agents.`,
       );
     }
   }
@@ -1848,6 +1878,7 @@ export function createSealedVault({
     const { owner, still } = held;
     // Asked of the account this write started for: the list may be the next one's.
     still();
+    for (const b of listed) shownAs.set(b.bridge_id, `"${b.label}" (${b.fingerprint})`);
     const pending = owner.pendingRevokes();
     for (const bridgeId of pending) {
       if (isListed(listed, bridgeId)) continue;
@@ -1855,7 +1886,7 @@ export function createSealedVault({
       owner.owe();
     }
     const outstanding = pending.find((bridgeId) => isListed(listed, bridgeId));
-    if (outstanding !== undefined) throw disconnectUnfinished(outstanding);
+    if (outstanding !== undefined) throw disconnectUnfinished(bridgeName(outstanding));
   }
 
   /** Settle what is pending, then rotate if that still leaves a rotation owed.
@@ -2180,6 +2211,12 @@ export function createSealedVault({
       return notes.get(noteId)?.record.meta_version ?? null;
     },
 
+    /** The head to name for a write based on `snapshotId`: the re-seal one of this
+     *  tab's rotations made of it, or itself. */
+    rebased(noteId: string, snapshotId: string): string {
+      return rotatedHeads.get(noteId)?.get(snapshotId) ?? snapshotId;
+    },
+
     /** Record a head this tab moved itself (the server does not echo a tab's
      *  own writes), or forget it (`null`) after a change it cannot see. */
     setHead(noteId: string, snapshotId: string | null): void {
@@ -2214,6 +2251,8 @@ export function createSealedVault({
 
     settleRotation,
 
+    bridgeName,
+
     /** A just-created note, so the next plan can see it before a re-list. The
      *  key is the one this tab sealed it under, not the one the answer names:
      *  a listing that repeats that key passes as already opened. */
@@ -2236,6 +2275,8 @@ export function createSealedVault({
       }
       for (const key of sharedKeys.values()) key.fill(0);
       sharedKeys.clear();
+      rotatedHeads.clear();
+      shownAs.clear();
       gate.clear();
       session++;
       bridgesDoc = { version: 0, value: EMPTY_BRIDGES };

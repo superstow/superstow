@@ -34,7 +34,13 @@ export class ApiErrorResponse extends Error {
   readonly status: number;
   readonly details?: Record<string, unknown>;
 
-  constructor(status: number, error: ApiError) {
+  /** `forPerson`: this app wrote the message for the person to read. A server's
+   *  never is, whatever it says, so nothing shows it as the app's own words. */
+  constructor(
+    status: number,
+    error: ApiError,
+    readonly forPerson = false,
+  ) {
     super(error.message);
     this.name = "ApiErrorResponse";
     this.code = error.code;

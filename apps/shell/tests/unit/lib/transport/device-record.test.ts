@@ -23,7 +23,8 @@ import {
   sharedKeyFor,
   unwrapContentKey,
 } from "@/lib/crypto";
-import { encodeFolders, encodeRules } from "@/lib/folders/vault-docs";
+import { PlanError } from "@/lib/folders/plan";
+import { encodeFolders, encodeRules, VaultDocError } from "@/lib/folders/vault-docs";
 import { encodeMeta } from "@/lib/notes/sealed-meta";
 import { createTestSessionStore } from "@/lib/session/store";
 import {
@@ -35,7 +36,7 @@ import {
 } from "@/lib/transport/device-record";
 import { createHttpTransport } from "@/lib/transport/http";
 import { createSealGate } from "@/lib/transport/seal-gate";
-import { createSealedVault } from "@/lib/transport/sealed-vault";
+import { asApiError, createSealedVault } from "@/lib/transport/sealed-vault";
 import type { Transport } from "@/lib/transport/types";
 import { APPROVAL_SECRET, type FakeServer, installFakeServer } from "./fake-server";
 
@@ -337,8 +338,15 @@ describe("the device record", () => {
           opCount: read.opCount,
           previousSnapshotId: read.snapshotId,
         }),
-      ).rejects.toThrow(/Re-secure sharing/);
-      await expect(t.folders.settings.set("more", "shared")).rejects.toThrow(/Re-secure sharing/);
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/Re-secure sharing/),
+        forPerson: true,
+      });
+      // Refused inside a sharing write, by the gate, not by the save's own check.
+      await expect(t.folders.settings.set("more", "shared")).rejects.toMatchObject({
+        message: expect.stringMatching(/Re-secure sharing/),
+        forPerson: true,
+      });
       await expect(approve(t, 0x23, "breq_new")).rejects.toThrow(/Re-secure sharing/);
       expect(sharedSeals()).toEqual([]);
       expect(server.bridges.some((b) => b.label === "breq_new")).toBe(false);
@@ -420,7 +428,10 @@ describe("the device record", () => {
           opCount: read.opCount,
           previousSnapshotId: read.snapshotId,
         }),
-      ).rejects.toThrow(/Disconnect it again/);
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/Disconnect it again/),
+        forPerson: true,
+      });
       expect(sharedSeals()).toEqual([]);
       expect(wrapsFor(gone.bridge_id)).toEqual([]);
     });
@@ -800,7 +811,10 @@ describe("the device record", () => {
   describe("no record: IndexedDB unavailable", () => {
     it("shared writes are refused, with what to do. Private work goes on", async () => {
       const t = await page(null);
-      await expect(t.folders.settings.set("work", "shared")).rejects.toThrow(/browser storage/);
+      await expect(t.folders.settings.set("work", "shared")).rejects.toMatchObject({
+        message: expect.stringMatching(/browser storage/),
+        forPerson: true,
+      });
       const made = await t.notes.createNote({ body: "mine", path: "own/a" });
       expect(server.notes.get(made.note_id)?.seal_key).toBe(0);
       await t.notes.updateMetadata(made.note_id, { path: "own/b" });
@@ -824,7 +838,10 @@ describe("the device record", () => {
           opCount: read.opCount,
           previousSnapshotId: read.snapshotId,
         }),
-      ).rejects.toThrow(/browser storage/);
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/browser storage/),
+        forPerson: true,
+      });
       expect(sharedSeals()).toEqual([]);
     });
 
@@ -2761,6 +2778,80 @@ describe("the device record", () => {
       const [listed] = await t.proposals.list("pending");
       expect(listed?.kept_behind).toBeUndefined();
       await expect(t.proposals.accept(item(listed as Proposal))).resolves.toBeTruthy();
+    });
+  });
+
+  /// The editor shows a refusal's message only when this app wrote it: a server
+  /// can send any text, and it must not read as the app's own.
+  describe("words for the person", () => {
+    it("a save the server refuses keeps the server's words unmarked", async () => {
+      const t = await page();
+      const note = await t.notes.createNote({ body: "x", path: "own/a" });
+      const read = await t.notes.readBody(note.note_id, { fresh: true });
+      intercept((method, path) =>
+        method === "PATCH" && path.endsWith(`/notes/${note.note_id}`)
+          ? json(400, { code: "invalid_input", message: "snapshot.payload is required" })
+          : null,
+      );
+      await expect(
+        t.notes.patchBody(note.note_id, {
+          body: "after",
+          opCount: read.opCount,
+          previousSnapshotId: read.snapshotId,
+        }),
+      ).rejects.toMatchObject({ code: "invalid_input", forPerson: false });
+    });
+
+    it("a save that pays the rotation, refused inside it, keeps the app's words marked", async () => {
+      const t = await page();
+      await t.folders.settings.set("work", "shared");
+      const note = await t.notes.createNote({ body: "x", path: "work/a" });
+      const restore = backup();
+      const gone = await approve(t, 0x51, "breq_gone");
+      let refusing = true;
+      intercept((method, path, body) =>
+        refusing && isBatch(method, path) && (body as { rotation?: unknown }).rotation
+          ? down()
+          : null,
+      );
+      await expect(t.bridges.revoke(gone.bridge_id)).rejects.toThrow();
+      refusing = false;
+      const read = await t.notes.readBody(note.note_id, { fresh: true });
+      // The rotation's own list of bridges is when the server goes back: the save's
+      // check has passed, and the rotation reads the documents again after it.
+      let armed = true;
+      intercept((method, path) => {
+        if (armed && method === "GET" && path.endsWith("/bridges")) {
+          armed = false;
+          restore();
+        }
+        return null;
+      });
+      server.calls.length = 0;
+
+      await expect(
+        t.notes.patchBody(note.note_id, {
+          body: "after",
+          opCount: read.opCount,
+          previousSnapshotId: read.snapshotId,
+        }),
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/older shared key/),
+        forPerson: true,
+      });
+      expect(armed).toBe(false);
+      expect(sharedSeals()).toEqual([]);
+    });
+
+    it("marks what the planner wrote, not what a document decoder found", () => {
+      expect(asApiError(new PlanError("invalid", "Choose a folder."))).toMatchObject({
+        code: "invalid_input",
+        forPerson: true,
+      });
+      expect(asApiError(new VaultDocError("the bridges document is malformed"))).toMatchObject({
+        code: "invalid_input",
+        forPerson: false,
+      });
     });
   });
 });

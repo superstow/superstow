@@ -181,6 +181,52 @@ describe("NoteEditor", () => {
     expect(screen.queryByText("Save failed")).toBeNull();
   });
 
+  it("says why a save was refused when the refusal tells the person what to do", async () => {
+    const why =
+      'A disconnect did not finish, so the bridge "laptop" (ABCDE-FGHIJ) may still be connected. Disconnect it again in Settings, Agents.';
+    patchSpy.mockRejectedValue(
+      new ApiErrorResponse(400, { code: "invalid_input", message: why }, true),
+    );
+
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+
+    typeInEditor(" world");
+    await vi.advanceTimersByTimeAsync(1500);
+    await waitFor(() => expect(screen.getByTestId("editor-refused")).toHaveTextContent(why));
+    expect(screen.getByText("Save failed")).toBeInTheDocument();
+  });
+
+  /// The server's own words never show in the app's chrome: it can send any.
+  it("shows no reason a server gave, even as invalid input", async () => {
+    patchSpy.mockRejectedValue(
+      new ApiErrorResponse(400, {
+        code: "invalid_input",
+        message: "the note is sealed under the wrong key for its level",
+      }),
+    );
+
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+
+    typeInEditor(" world");
+    await vi.advanceTimersByTimeAsync(1500);
+    await waitFor(() => expect(screen.getByText("Save failed")).toBeInTheDocument());
+    expect(screen.queryByTestId("editor-refused")).toBeNull();
+    expect(screen.queryByText(/wrong key/)).toBeNull();
+  });
+
+  it("shows no reason for a save that failed with none to give", async () => {
+    patchSpy.mockRejectedValue(
+      new ApiErrorResponse(500, { code: "server_error", message: "boom" }),
+    );
+
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+
+    typeInEditor(" world");
+    await vi.advanceTimersByTimeAsync(1500);
+    await waitFor(() => expect(screen.getByText("Save failed")).toBeInTheDocument());
+    expect(screen.queryByTestId("editor-refused")).toBeNull();
+  });
+
   it("calls onEncryptError when sealing fails", async () => {
     // The class the crypto layer really throws.
     patchSpy.mockRejectedValue(new EnvelopeError("malformed", "malformed"));
@@ -746,6 +792,52 @@ describe("NoteEditor", () => {
     await settle();
     expect(held).toHaveLength(2);
     expect(held[1]?.input.previousSnapshotId).toBe("snap-1");
+    expect(screen.queryByText(/changed somewhere else/i)).toBeNull();
+  });
+
+  it("says a save is taking a long time, without sending a second one beside it", async () => {
+    const held = holdSaves(patchSpy);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+
+    typeInEditor(" slow");
+    await vi.advanceTimersByTimeAsync(1500);
+    await vi.advanceTimersByTimeAsync(SAVE_STALL_MS - 1);
+    expect(screen.queryByTestId("editor-stalled")).toBeNull();
+    expect(screen.getByText("Saving…")).toBeInTheDocument();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(screen.getByTestId("editor-stalled")).toBeInTheDocument();
+    expect(screen.getByText("Still saving")).toBeInTheDocument();
+    await vi.advanceTimersByTimeAsync(SAVE_STALL_MS * 3);
+    expect(held).toHaveLength(1);
+
+    // It lands after all: nothing is left to warn about.
+    held[0]?.resolve();
+    await settle();
+    expect(screen.queryByTestId("editor-stalled")).toBeNull();
+    expect(held).toHaveLength(1);
+  });
+
+  it("sends the text again when the person retries a stalled save", async () => {
+    const held = holdSaves(patchSpy);
+    render(() => <NoteEditor initialSnapshot={makeSnapshot("Hello")} structure={null} />);
+    typeInEditor(" slow");
+    await vi.advanceTimersByTimeAsync(1500);
+    await vi.advanceTimersByTimeAsync(SAVE_STALL_MS);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await settle();
+
+    expect(held).toHaveLength(2);
+    expect(held[1]?.input.body).toContain("slow");
+    expect(held[1]?.input.previousSnapshotId).toBe(INITIAL_SNAPSHOT_ID);
+    expect(screen.queryByTestId("editor-stalled")).toBeNull();
+    held[1]?.resolve();
+    await settle();
+    expect(screen.getByText(/^Saved/)).toBeInTheDocument();
+    // The first one's late answer changes nothing.
+    held[0]?.resolve();
+    await settle();
     expect(screen.queryByText(/changed somewhere else/i)).toBeNull();
   });
 
