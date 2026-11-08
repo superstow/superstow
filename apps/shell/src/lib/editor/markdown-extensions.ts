@@ -55,6 +55,153 @@ function startsBlock(line: string): boolean {
 }
 
 /**
+ * A `$` typed as text is written `\$` only where the inline math rule would
+ * read it as opening or closing a formula (`costs $5-$10`), so a price that
+ * never loads as math (`$5 and $10`) keeps its spelling. One that starts a
+ * line followed by another `$` (text, or a formula's) would open display math:
+ * on a later line it always splits the paragraph, so it is escaped; on the
+ * block's first line only when the note has a line that can close it, which
+ * `writeMarkdown` checks.
+ */
+type Dollars = { display: boolean; opener: boolean };
+type SerializerInternals = { atBlockStart: boolean; options: { dollars?: Dollars } };
+/** `differs` when escaping display-math openers changes what is escaped. */
+type DollarPlan = {
+  starts: number[];
+  inline: Set<number>;
+  display: Set<number>;
+  differs: boolean;
+};
+
+const TYPED = "\uFDD0";
+const plans = new WeakMap<PMNode, DollarPlan | null>();
+
+/** Escapes the textblock's dollar signs that need it, in order, for child `index`. */
+function dollarsEscaper(state: unknown, parent: PMNode, index: number): (s: string) => string {
+  const plan = dollarPlan(parent);
+  if (!plan) return (s) => s;
+  const { options } = state as SerializerInternals;
+  if (plan.differs && options.dollars) options.dollars.opener = true;
+  const needed = options.dollars?.display ? plan.display : plan.inline;
+  let next = plan.starts[index] ?? 0;
+  return (s) => s.replace(/\$/g, () => (needed.has(next++) ? "\\$" : "$"));
+}
+
+/** Which typed dollar signs in a textblock (counted in order) need a backslash. */
+function dollarPlan(parent: PMNode): DollarPlan | null {
+  const known = plans.get(parent);
+  if (known !== undefined) return known;
+  const starts: number[] = [];
+  const kids: PMNode[] = [];
+  let count = 0;
+  parent.forEach((child) => {
+    starts.push(count);
+    const text = child.text ?? "";
+    if (!child.isText || schema.marks.code.isInSet(child.marks) || !text.includes("$")) {
+      kids.push(child);
+      return;
+    }
+    count += text.split("$").length - 1;
+    kids.push(schema.text(text.replaceAll(TYPED, "x").replaceAll("$", TYPED), child.marks));
+  });
+  let plan: DollarPlan | null = null;
+  if (count > 0) {
+    // Written with each typed `$` as a stand-in, the way the line is written.
+    const block =
+      parent.type === schema.nodes.heading
+        ? parent.copy(Fragment.from(kids))
+        : schema.nodes.paragraph.create(null, kids);
+    const written = markdownSerializer.serialize(schema.topNodeType.create(null, block));
+    const all = new Set(Array.from({ length: count }, (_, n) => n));
+    const found = written.split(TYPED).length - 1 === count;
+    const inline = found ? dollarsToEscape(written, false) : all;
+    const display = found ? dollarsToEscape(written, true) : all;
+    const differs = [...display].some((n) => !inline.has(n));
+    plan = { starts, inline, display, differs };
+  }
+  plans.set(parent, plan);
+  return plan;
+}
+
+/**
+ * Runs the inline math rule (and the display-math line start) over `written`,
+ * where `TYPED` stands for a typed `$`, and returns the ordinals of the typed
+ * ones to escape. Escaping one can let an earlier `$` find a closer.
+ */
+function dollarsToEscape(written: string, display: boolean): Set<number> {
+  const at: number[] = [];
+  for (let i = written.indexOf(TYPED); i >= 0; i = written.indexOf(TYPED, i + 1)) at.push(i);
+  const escaped = new Set<number>();
+  const dollar = (i: number) => written[i] === "$" || (written[i] === TYPED && !escaped.has(i));
+  // Walked once, left to right: whether the line so far is blank, and if it
+  // is the first.
+  let first = true;
+  let blank = true;
+  let pos = 0;
+  for (const i of at) {
+    for (; pos < i; pos++) {
+      if (written[pos] === "\n") [first, blank] = [false, true];
+      else if (/\S/.test(written[pos] as string)) blank = false;
+    }
+    if (blank && dollar(i + 1) && (!first || display)) escaped.add(i);
+  }
+  // Looks for the `$` that closes the one at `i`, going on from `from`, a point
+  // an earlier look reached. Returns that `$` (or -1) and the `$` the look
+  // stopped at: only escaping that one can change the answer (-1: nothing can).
+  const closer = (i: number, from: number): [end: number, stop: number] => {
+    const open = written[i + 1];
+    if (open === undefined || open === " " || open === "\n") return [-1, -1];
+    if (dollar(i + 1)) return [-1, i + 1];
+    for (let j = from; j < written.length; j++) {
+      if (written[j] === "\\") j++;
+      else if (dollar(j)) return [written[j - 1] === " " ? -1 : j, j];
+    }
+    return [-1, -1];
+  };
+  // `$`s that opened nothing, newest last, with where each look stopped. Each
+  // stopped at or before the next one, so escaping a `$` can only let the
+  // newest reach further, and its look goes on from where it stopped. That
+  // keeps a long line linear.
+  const failed: [at: number, stop: number][] = [];
+  let from = 0;
+  for (let i = 0; i < written.length; i++) {
+    if (written[i] === "\\") i++;
+    else if (dollar(i)) {
+      const [end, stop] = closer(i, Math.max(from, i + 1));
+      from = 0;
+      const typed = [i, end].filter((p) => written[p] === TYPED);
+      if (end < 0) {
+        failed.push([i, stop]);
+        if (stop > i) i = stop - 1;
+      } else if (typed.length === 0) {
+        failed.length = 0;
+        i = end;
+      } else {
+        for (const p of typed) escaped.add(p);
+        const newest = failed.at(-1);
+        if (newest && escaped.has(newest[1])) {
+          failed.pop();
+          [i, from] = [newest[0] - 1, newest[1]];
+        } else if (dollar(i)) [i, from] = [i - 1, end];
+      }
+    }
+  }
+  return new Set(at.flatMap((p, n) => (escaped.has(p) ? [n] : [])));
+}
+
+/**
+ * Writes a doc. A typed `$` that starts a block's first line, before another
+ * `$`, is escaped only when the note has a line that could close display math
+ * (one ending `$$`), so `$$x$` with no such line keeps its spelling.
+ */
+export function writeMarkdown(doc: PMNode): string {
+  const dollars: Dollars = { display: false, opener: false };
+  const md = markdownSerializer.serialize(doc, { dollars } as object);
+  if (!dollars.opener || !/\$\$[^\S\n]*$/m.test(md)) return md;
+  return markdownSerializer.serialize(doc, { dollars: { display: true, opener: false } } as object);
+}
+
+/**
  * Markdown round-trip extensions for the notes editor. Project decision: rather
  * than add a markdown-parsing dependency, we extend prosemirror-markdown's
  * existing markdown-it instance in place. CommonMark drops `~~strike~~` and has
@@ -924,25 +1071,42 @@ export const markdownSerializer = new MarkdownSerializer(
       // it would close display math opened earlier: escape it, as a later
       // line's is.
       // At a line start: only whitespace text before it on its line (back to
-      // the block start, a hard break or a line break).
+      // the block start, a hard break or a line break). After a break it
+      // starts a line of the file, as a later line does.
       let lineStart = true;
+      let afterBreak = false;
       for (let k = index - 1; k >= 0; k--) {
         const sibling = parent.child(k);
-        if (sibling.type === schema.nodes.hard_break) break;
-        if (sibling.isText && /\n[ \t]*$/.test(sibling.text ?? "")) break;
+        if (sibling.type === schema.nodes.hard_break || /\n[ \t]*$/.test(sibling.text ?? "")) {
+          afterBreak = true;
+          break;
+        }
         if (!sibling.isText || /\S/.test(sibling.text ?? "")) {
           lineStart = false;
           break;
         }
       }
-      if (escaped && lineStart && rest.length > 0 && /^\s*\$\$\s*$/.test(first)) {
-        state.text(state.esc(first, true).replace(/^(\s*)/, "$1\\"), false);
-      } else state.text(first, escaped);
+      if (!escaped) {
+        state.text(text, false);
+        return;
+      }
+      // A code span's text is written raw (or through here, when another
+      // mark is inside it), and its dollar signs are not counted.
+      const dollars = schema.marks.code.isInSet(node.marks)
+        ? (s: string) => s
+        : dollarsEscaper(state, parent, index);
+      const atBlockStart = (state as unknown as SerializerInternals).atBlockStart;
+      let head = dollars(state.esc(first, afterBreak || atBlockStart));
+      if (afterBreak) head = escapeLineStart(head);
+      else if (lineStart && rest.length > 0 && /^\s*\$\$\s*$/.test(head)) {
+        head = head.replace(/^(\s*)/, "$1\\");
+      }
+      state.text(head, false);
       // Each later line starts a line of the file, whatever came before it in
       // the paragraph, so it is escaped as one (the serializer only does that
       // at the start of a block).
       for (const line of rest)
-        state.text(`\n${escaped ? escapeLineStart(state.esc(line, true)) : line}`, false);
+        state.text(`\n${escapeLineStart(dollars(state.esc(line, true)))}`, false);
     },
     list_item(state, node) {
       const checked = node.attrs.checked as boolean | null;

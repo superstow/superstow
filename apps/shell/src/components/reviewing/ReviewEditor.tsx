@@ -4,7 +4,7 @@ import { DocumentSurface } from "@/components/notes/DocumentSurface";
 import { EditorHeader } from "@/components/notes/EditorHeader";
 import { createToolbarBinding } from "@/components/notes/EditorToolbar";
 import { PaperSheet } from "@/components/notes/PaperSheet";
-import { docToMarkdown, markdownToDoc } from "@/lib/editor/serialise";
+import { loadMarkdown, spliceMarkdown } from "@/lib/editor/splice";
 import { createEditor, type EditorHandle } from "@/lib/editor/view";
 
 type Props = {
@@ -37,10 +37,18 @@ export function ReviewEditor(props: Props) {
 
   onMount(() => {
     if (!containerRef) return;
+    // Blocks the reviewer did not touch are written back as they were; the
+    // map moves to each text written, as a note's own saves do.
+    const loaded = loadMarkdown(props.initialBody);
+    let sourceMap = loaded.map;
     editor = createEditor({
       container: containerRef,
-      initialDoc: markdownToDoc(props.initialBody),
-      onChange: (doc) => props.onChange(docToMarkdown(doc)),
+      initialDoc: loaded.doc,
+      onChange: (doc) => {
+        const spliced = spliceMarkdown(doc, sourceMap);
+        sourceMap = spliced.map;
+        props.onChange(spliced.markdown);
+      },
       onStateChange: toolbar.onStateChange,
       // Mod-S has nothing to flush to (autosave handles persistence); just
       // swallow the browser's save dialog.

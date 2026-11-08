@@ -2,7 +2,12 @@ import { defaultMarkdownParser, MarkdownParser } from "prosemirror-markdown";
 import { Fragment, type Mark, type Node, type NodeType, Slice } from "prosemirror-model";
 // Importing markdown-extensions extends the shared markdown-it instance in place
 // (strikethrough/highlight rules) and gives us the matching token map + serializer.
-import { markdownSerializer, markdownTokens, stampTableSources } from "./markdown-extensions";
+import {
+  markdownSerializer,
+  markdownTokens,
+  stampTableSources,
+  writeMarkdown,
+} from "./markdown-extensions";
 import { schema } from "./schema";
 
 // The parser must target our (href-sanitizing, strikethrough/highlight-bearing)
@@ -79,7 +84,7 @@ function breaksChecked(block: Node): Node {
   return picked;
 }
 
-const write = (doc: Node) => markdownSerializer.serialize(linesAsWritten(codeAsWritten(doc)));
+const write = (doc: Node) => writeMarkdown(linesAsWritten(codeAsWritten(doc)));
 
 /// The doc with each line break in its text as a space, or the same doc when it has none.
 function breaksAsSpaces(node: Node): Node {

@@ -1989,3 +1989,95 @@ describe("editor splice: no text lost on a whole-doc save", () => {
     expect(markdownToDoc(saved).firstChild?.firstChild?.attrs.checked).toBe(true);
   });
 });
+
+describe("editor serialise: dollar signs and text after a hard break", () => {
+  const text = (value: string, marks = [] as Parameters<typeof schema.text>[1]) =>
+    schema.text(value, marks);
+  const math = (tex: string) => schema.nodes.math_inline.create({ tex });
+  const para = (...kids: PMNode[]) => schema.nodes.paragraph.create(null, kids);
+  const doc = (...blocks: PMNode[]) => schema.topNodeType.create(null, blocks);
+  const strong = [schema.marks.strong.create()];
+  /** What a doc saved and loaded back holds, against the doc itself. */
+  const reloaded = (d: PMNode) => markdownToDoc(docToMarkdown(d)).toJSON();
+  /** Types `X` at the start of the first paragraph and saves the whole doc. */
+  const typedAtStart = (md: string) => {
+    const state = EditorState.create({ doc: markdownToDoc(md) });
+    return docToMarkdown(state.apply(state.tr.insertText("X", 1)).doc);
+  };
+
+  it("escapes typed dollar signs that would load as a formula", () => {
+    for (const typed of [
+      doc(para(text("costs $5-$10"))),
+      doc(para(text("$", strong), math("a"))),
+      doc(para(text("$"), math("a"), text(" b")), para(text("mid")), para(text("$$"))),
+    ]) {
+      expect(reloaded(typed)).toEqual(typed.toJSON());
+    }
+    expect(docToMarkdown(doc(para(text("costs $5-$10"))))).toBe("costs \\$5-\\$10");
+    // Saved through the splice, with the `$$` that would close it in another block.
+    const { doc: loaded, map } = loadMarkdown("\\$$a$ b\n\nmid\n\n$$\n");
+    const state = EditorState.create({ doc: loaded });
+    const edited = state.apply(state.tr.insertText("X", loaded.child(0).nodeSize - 1)).doc;
+    const saved = spliceMarkdown(edited, map).markdown;
+    expect(markdownToDoc(saved).toJSON()).toEqual(edited.toJSON());
+  });
+
+  it("keeps escaped dollar signs escaped when their paragraph is edited", () => {
+    expect(typedAtStart("a \\$x\\$ b")).toBe("Xa \\$x\\$ b");
+    const later = "a\nb \\$\\$x\\$\\$";
+    expect(markdownToDoc(typedAtStart(later)).toJSON()).toEqual(
+      markdownToDoc(`X${later}`).toJSON(),
+    );
+  });
+
+  it("gives no backslash to a dollar sign that never loaded as a formula", () => {
+    for (const md of ["It cost $5 and $6 total", "$$x$", "$$x$\n\npara", "a $ b $"]) {
+      expect(docToMarkdown(markdownToDoc(md))).toBe(md);
+    }
+    expect(typedAtStart("It cost $5 and $6")).toBe("XIt cost $5 and $6");
+  });
+
+  it("escapes a block marker that starts the line after a hard break", () => {
+    for (const marker of ["\\#", "\\-", "1\\.", "1\\)", "\\>"]) {
+      const md = `a\\\n${marker} x`;
+      const saved = typedAtStart(md);
+      expect(markdownToDoc(saved).toJSON()).toEqual(markdownToDoc(`X${md}`).toJSON());
+    }
+    expect(typedAtStart("a\\\n\\# x")).toBe("Xa\\\n\\# x");
+  });
+
+  it("gives no backslash to a dollar sign in code under another mark", () => {
+    for (const mark of [schema.marks.strikethrough, schema.marks.highlight]) {
+      const marks = [schema.marks.code.create(), mark.create()];
+      const saved = docToMarkdown(doc(para(text("$x", marks), text(" costs $5-$10"))));
+      expect(saved).not.toContain("\\$x");
+      expect(saved).toMatch(/ costs \\\$5-\\\$10$/);
+    }
+  });
+
+  it("saves a long one-line paragraph of dollar signs in linear time", () => {
+    // A fresh doc each run: a paragraph's dollar plan is cached. Four times
+    // the text takes about four times as long, not sixteen.
+    const time = (head: string, unit: string, count: number) => {
+      const runs: number[] = [];
+      for (let r = 0; r < 3; r++) {
+        const d = doc(para(text(head + unit.repeat(count))));
+        const start = performance.now();
+        docToMarkdown(d);
+        runs.push(performance.now() - start);
+      }
+      return Math.min(...runs);
+    };
+    const cases: [head: string, unit: string, count: number][] = [
+      ["", "$ a ", 10_000],
+      ["", "$a b$ $", 10_000],
+      // An early `$` that opens nothing, then many typed pairs to escape.
+      ["$ ", "$a$ ", 1_000],
+      ["$ ", "a$b$ ", 1_000],
+      ["$a", " $x$", 1_000],
+    ];
+    for (const [head, unit, count] of cases) {
+      expect(time(head, unit, count * 4)).toBeLessThan(time(head, unit, count) * 8 + 20);
+    }
+  });
+});
