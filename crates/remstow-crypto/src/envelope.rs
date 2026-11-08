@@ -270,7 +270,8 @@ mod tests {
     ///
     /// Vector generated with:
     ///   key = 0x00..0x1f, nonce = 0xab×24,
-    ///   ad  = adForSnapshot("note-001", "snap-001"),
+    ///   ad  = the literal bytes `note-001snap-001\x01` (the retired
+    ///         unprefixed snapshot AD; this pins the envelope, not a builder),
     ///   plaintext = "hello parity"
     #[test]
     fn cross_language_parity_noble_to_rust() {

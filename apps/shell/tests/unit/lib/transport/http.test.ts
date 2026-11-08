@@ -332,6 +332,31 @@ describe("HttpTransport", () => {
     expect(["decrypt_failed", "ad_mismatch"]).toContain((err as EnvelopeError).code);
   });
 
+  it("mints note ids in the bridge's shape", async () => {
+    const meta = await transport.notes.createNote({ body: "x" });
+    expect(meta.note_id).toMatch(/^note_[0-9A-HJKMNP-TV-Z]{16}$/);
+  });
+
+  it("a body does not open under a note id that absorbs part of its snapshot id", async () => {
+    const x = await transport.notes.createNote({ body: "secret body of X" });
+    const stored = server.notes.get(x.note_id);
+    if (!stored) throw new Error("the fake server lost the note");
+    const { snapshot_id: snapshotId } = stored.snapshot;
+    // The same bytes split one way further along: under the old AD the two ids
+    // were joined with no lengths, so this pair authenticated as X's.
+    const phantom = `${x.note_id}${snapshotId.slice(0, 8)}`;
+    server.notes.set(phantom, {
+      ...stored,
+      note_id: phantom,
+      meta: null,
+      snapshot: { ...stored.snapshot, snapshot_id: snapshotId.slice(8) },
+    });
+
+    await expect(transport.notes.readBody(phantom, { fresh: true })).rejects.toBeInstanceOf(
+      EnvelopeError,
+    );
+  });
+
   it("seals local prefs under the content key, and not at all while locked", () => {
     const sealed = transport.localPrefs.seal("Legal/Divorce");
     expect(sealed).not.toBeNull();

@@ -119,3 +119,22 @@ pub fn seal_shared_key_to_bridge_js(
     )
     .map_err(|e| JsError::new(&e.to_string()))
 }
+
+/// The AD for a note snapshot. The browser's only builder for it, so the bytes
+/// cannot drift from the bridge's.
+#[wasm_bindgen(js_name = adForSnapshot)]
+pub fn ad_for_snapshot_js(note_id: &str, snapshot_id: &str) -> Vec<u8> {
+    remstow_crypto::ad_for_snapshot(note_id, snapshot_id)
+}
+
+/// The AD for a proposal body, from the same one implementation.
+#[wasm_bindgen(js_name = adForProposal)]
+pub fn ad_for_proposal_js(proposal_id: &str, pairing_id: &str) -> Vec<u8> {
+    remstow_crypto::ad_for_proposal(proposal_id, pairing_id)
+}
+
+/// A new note id, in the one shape the bridge also mints.
+#[wasm_bindgen(js_name = newNoteId)]
+pub fn new_note_id_js() -> String {
+    remstow_crypto::new_note_id()
+}

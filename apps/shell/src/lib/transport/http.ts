@@ -53,6 +53,7 @@ import {
   EnvelopeError,
   encryptEnvelope,
   fingerprintOf,
+  newNoteId,
   noteIdForProposal,
   wrapContentKey,
 } from "@/lib/crypto";
@@ -127,11 +128,6 @@ const sealedHead = (snapshotId: string, payload: string, opCount: number, sealKe
   op_count: opCount,
   seal_key: sealKey,
 });
-
-function mintNoteId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(10));
-  return `note_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
-}
 
 /** Reject a server that answered with a different note than the one asked
  *  for. The AD is built from `snap.note_id`, so a substituted note would
@@ -781,7 +777,7 @@ export function createHttpTransport({
     async createNote(input: CreateNoteInput): Promise<NoteMetadata> {
       // One request: the note, its sealed path and its access level land
       // together, so it is never briefly unfiled or briefly mis-shared.
-      const noteId = mintNoteId();
+      const noteId = newNoteId();
       return vault.writing((w) =>
         createHeld(w, noteId, input.body, {
           path: input.path ?? null,

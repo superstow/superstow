@@ -24,6 +24,8 @@
  */
 
 import {
+  adForProposal as wasmAdForProposal,
+  adForSnapshot as wasmAdForSnapshot,
   decryptEnvelope as wasmDecryptEnvelope,
   encryptEnvelope as wasmEncryptEnvelope,
 } from "remstow-crypto-wasm";
@@ -157,10 +159,10 @@ function isEnvelopeErrorCode(value: string): value is EnvelopeErrorCode {
  * binds each ciphertext to its semantic role so cross-type replay attacks
  * (e.g. injecting an op payload where a snapshot is expected) fail.
  */
-const TAG_SNAPSHOT = 0x01;
+// TAG_SNAPSHOT_V1   = 0x01;  retired with the unprefixed snapshot AD; never reuse
 export const TAG_OP = 0x02;
 export const TAG_KEY_WRAP = 0x03; // the account's wrapped content key
-export const TAG_PROPOSAL = 0x04;
+// TAG_PROPOSAL_V1   = 0x04;  retired with the unprefixed proposal AD; never reuse
 // TAG_MCP_WRAPPED   = 0x05;  a pairing's wrapped content key; minted in Rust
 // TAG_EMBEDDING     = 0x06;  retired with server-side embeddings; never reuse
 export const TAG_WORKING_COPY = 0x07;
@@ -171,6 +173,8 @@ export const TAG_VAULT_DOC = 0x0b;
 // TAG_BRIDGE_WRAP   = 0x0c;  a bridge's wrapped shared key; `crypto/bridge.ts`
 // TAG_PROPOSAL_META = 0x0d;  a proposal's sealed metadata; `crypto/bridge.ts`
 export const TAG_LOCAL_PREFS = 0x0e;
+// TAG_SNAPSHOT      = 0x0f;  a note snapshot; built in Rust, `adForSnapshot`
+// TAG_PROPOSAL      = 0x10;  a proposal body; built in Rust, `adForProposal`
 
 /** UTF-8(value) followed by one tag byte: the layout of every single-field AD. */
 function taggedAd(value: string, tag: number): Uint8Array {
@@ -225,41 +229,27 @@ export function adForLocalPrefs(name: string): Uint8Array {
 }
 
 /**
- * AD for a note snapshot. Binds the ciphertext to (note_id, head_op_id)
- * and the snapshot type tag so a server can't swap an old snapshot into
- * a new note's slot or replay a snapshot under a different head op
- * without the decrypt failing.
+ * AD for a note snapshot. Binds the ciphertext to (note_id, snapshot_id) and the
+ * snapshot type tag, so a server cannot swap an old snapshot into another note's
+ * slot without the decrypt failing.
  *
- * Encoding: UTF-8(note_id) ‖ UTF-8(head_op_id) ‖ 0x01. The Rust server
- * implementation must mirror this byte-for-byte.
+ * Encoding: u16_be(len) ‖ UTF-8(note_id) ‖ u16_be(len) ‖ UTF-8(snapshot_id) ‖ 0x0F.
+ * Built by Rust's `ad_for_snapshot` through the wasm build, so the bridge and the
+ * browser share one implementation.
  */
-export function adForSnapshot(noteId: string, headOpId: string): Uint8Array {
-  const id = textEncoder.encode(noteId);
-  const head = textEncoder.encode(headOpId);
-  const out = new Uint8Array(id.length + head.length + 1);
-  out.set(id, 0);
-  out.set(head, id.length);
-  out[id.length + head.length] = TAG_SNAPSHOT;
-  return out;
+export function adForSnapshot(noteId: string, snapshotId: string): Uint8Array {
+  return wasmAdForSnapshot(noteId, snapshotId);
 }
 
 /**
- * AD for a proposal body. Binds the encrypted body to
- * (proposal_id, pairing_id, type tag) so a server can't replay a
- * proposal payload under a different proposal slot or swap the
- * pairing-id provenance without the decrypt failing.
+ * AD for a proposal body. Binds it to (proposal_id, pairing_id) and the proposal
+ * type tag, so a server cannot replay a body under another proposal or bridge.
  *
- * Encoding: UTF-8(proposal_id) ‖ UTF-8(pairing_id) ‖ 0x04. The Rust
- * server implementation must mirror this byte-for-byte.
+ * Encoding: u16_be(len) ‖ UTF-8(proposal_id) ‖ u16_be(len) ‖ UTF-8(pairing_id) ‖
+ * 0x10. Built by Rust's `ad_for_proposal` through the wasm build.
  */
 export function adForProposal(proposalId: string, pairingId: string): Uint8Array {
-  const pid = textEncoder.encode(proposalId);
-  const pair = textEncoder.encode(pairingId);
-  const out = new Uint8Array(pid.length + pair.length + 1);
-  out.set(pid, 0);
-  out.set(pair, pid.length);
-  out[pid.length + pair.length] = TAG_PROPOSAL;
-  return out;
+  return wasmAdForProposal(proposalId, pairingId);
 }
 
 /**

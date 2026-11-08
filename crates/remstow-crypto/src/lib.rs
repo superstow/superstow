@@ -31,7 +31,7 @@ pub use ad::{
 pub use envelope::{decrypt_envelope, encrypt_envelope, EnvelopeError};
 pub use ids::{
     new_account_id, new_note_id, new_op_id, new_pairing_id, new_proposal_id, new_session_id,
-    new_snapshot_id, snapshot_id_for,
+    new_snapshot_id,
 };
 pub use kdf::{
     compute_passphrase_hash, derive_kek, stored_passphrase_hash, verify_passphrase_hash,

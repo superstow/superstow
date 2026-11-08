@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   adForLocalPrefs,
   adForNoteMeta,
+  adForProposal,
   adForSnapshot,
   adForVaultDoc,
   decryptEnvelope,
@@ -174,10 +175,29 @@ describe("envelope AD constructors", () => {
     expect(() => decryptEnvelope(sealed, key, adForNoteMeta("note_b"))).toThrow(EnvelopeError);
   });
 
-  it("adForSnapshot binds note_id, head_op_id, and the snapshot type tag", () => {
-    const ad = adForSnapshot("note-001", "snap-aaa");
-    const expected = new Uint8Array([...utf8.encode("note-001"), ...utf8.encode("snap-aaa"), 0x01]);
-    expect(asArray(ad)).toEqual(asArray(expected));
+  // The same vectors are pinned in Rust (`ad.rs`), so a wasm build that drifts
+  // from the bridge's bytes fails here.
+  const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+
+  it("adForSnapshot length-prefixes each id under the snapshot tag", () => {
+    expect(hex(adForSnapshot("ab", "cd"))).toBe("00026162000263640f");
+    expect(hex(adForSnapshot("a", "bcd"))).toBe("00016100036263640f");
+    expect(hex(adForSnapshot("note_\u00e9", "s"))).toBe("00076e6f74655fc3a90001730f");
+  });
+
+  it("adForProposal length-prefixes each id under the proposal tag", () => {
+    expect(hex(adForProposal("ab", "cd"))).toBe("000261620002636410");
+    expect(hex(adForProposal("prop_0123456789ABCDEF", "pair_GHJKMNPQRSTVWXYZ"))).toBe(
+      "001570726f705f303132333435363738394142434445460015706169725f47484a4b4d4e5051525354565758595a10",
+    );
+  });
+
+  it("a body sealed under the old unprefixed snapshot AD does not open", () => {
+    const key = makeKey();
+    const sealed = encryptEnvelope(utf8.encode("x"), key, utf8.encode("note-001snap-001\x01"));
+    expect(() => decryptEnvelope(sealed, key, adForSnapshot("note-001", "snap-001"))).toThrow(
+      EnvelopeError,
+    );
   });
 
   it("adForSnapshot differs for different ids", () => {

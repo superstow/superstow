@@ -23,6 +23,8 @@ function toHex(b: Uint8Array): string {
 
 const SALT_B64 = "AAECAwQFBgcICQoLDA0ODw=="; // 0x00..0x0f
 const KEY = new Uint8Array(Array.from({ length: 32 }, (_, i) => i)); // 0x00..0x1f
+// The retired unprefixed snapshot AD, kept as fixed bytes: this pins the
+// envelope, not an AD builder (those are pinned in `envelope.test.ts`).
 const SNAPSHOT_AD = new TextEncoder().encode("note-001snap-001\x01");
 
 describe("crypto wasm parity", () => {

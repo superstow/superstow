@@ -9,6 +9,8 @@
  * only module that applies them to a key.
  */
 
+/** A new note id, in the one shape the bridge also mints (`note_` + 16 Crockford). */
+export { newNoteId } from "remstow-crypto-wasm";
 export {
   adForProposalMeta,
   canonicalPublicKey,
@@ -36,7 +38,6 @@ export {
   serialise,
   TAG_KEY_WRAP,
   TAG_OP,
-  TAG_PROPOSAL,
   TAG_WORKING_COPY,
 } from "./envelope";
 export {
