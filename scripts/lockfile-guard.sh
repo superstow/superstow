@@ -12,9 +12,9 @@
 #
 #   2. Known vulnerabilities: delegate to `bun audit`, which queries the
 #      npm registry's GHSA-backed audit endpoint. Auto-updates with no
-#      hand-curated denylist to maintain. `--audit-level=high` blocks on
-#      high/critical advisories (the TanStack "Mini Shai-Hulud" worm is
-#      critical, so it triggers).
+#      hand-curated denylist to maintain. Moderate, high and critical
+#      advisories block unless scripts/audit-exceptions.txt records them; low
+#      ones are reported by `bun audit` but do not block.
 #
 # Check 1 is offline and always decides. Check 2 depends on a third-party
 # service that is not reliably up: the advisories endpoint answers 503 often
@@ -24,10 +24,11 @@
 # saying advisories had been found when none had. Two rules follow from that:
 #
 #   - "could not ask" and "asked, and there are advisories" are separated, and
-#     only the second one blocks. An unreachable advisory service is not
-#     evidence of a vulnerability, and a gate that blocks on someone else's
-#     downtime teaches people to pass --no-verify, which costs more than it
-#     protects.
+#     on a dev machine only the second one blocks. An unreachable advisory
+#     service is not evidence of a vulnerability, and a gate that blocks on
+#     someone else's downtime teaches people to pass --no-verify, which costs
+#     more than it protects. CI sets LOCKFILE_GUARD_REQUIRE_AUDIT=1, where an
+#     unchecked run fails: nobody reads a warning in a green CI log.
 #   - The unchecked case is loud. A silent skip would read as a clean bill of
 #     health, which is the one thing it must never be mistaken for.
 #
@@ -38,6 +39,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LOCK="${1:-$ROOT/bun.lock}"
+REQUIRE_AUDIT="${LOCKFILE_GUARD_REQUIRE_AUDIT:-0}"
 
 if [ ! -f "$LOCK" ]; then
   echo "[lockfile-guard] no lockfile at $LOCK — nothing to scan."
@@ -61,27 +63,29 @@ fi
 
 # 2. Known CVEs via bun audit.
 #
-# Runs against the workspace from $ROOT so it uses the staged lockfile in the
-# normal commit path.
+# Runs in the lockfile's folder (the repository root in the normal commit
+# path, so it uses the staged lockfile).
 #
-# `--json` is asked for only to tell the two failure modes apart. Whether the
-# audit ran is decided by whether a parseable answer came back, not by matching
-# the wording of an error, so a change to bun's error text cannot silently turn
-# an outage back into a false accusation. A healthy call takes seconds; a
-# degraded-but-working one has been measured at two minutes, hence the ceiling.
+# Whether the audit ran is decided by whether a parseable `--json` answer came
+# back, not by bun's exit code or the wording of an error, so a change to bun's
+# error text cannot silently turn an outage back into a false accusation. The
+# verdict is then read from that answer, which lists every advisory whatever
+# its level. A healthy call takes seconds; a degraded-but-working one has been
+# measured at two minutes, hence the ceiling.
+AUDIT_DIR="$(cd "$(dirname "$LOCK")" && pwd)"
 AUDIT_TIMEOUT="${LOCKFILE_GUARD_AUDIT_TIMEOUT:-150}"
 
-# Reviewed exceptions (scripts/audit-exceptions.txt). Each one is ignored by
-# the audit, and each one is re-checked against the registry: once a version
-# newer than the recorded one is published, the exception has outlived its
-# reason and the guard fails until the package is bumped and the line deleted.
-# A registry that does not answer leaves the exception in force, loudly.
-EXCEPTIONS="$ROOT/scripts/audit-exceptions.txt"
-ignore_args=()
+# Reviewed exceptions (scripts/audit-exceptions.txt). Each one lets its
+# advisory through, and each one is re-checked twice. Against the registry:
+# once a version newer than the recorded one is published, the exception has
+# outlived its review and the guard fails until the package is bumped (or the
+# entry re-reviewed). Against the audit: an exception for an advisory the
+# audit no longer reports is stale and fails until its line is deleted. A
+# registry that does not answer leaves the exception in force, loudly.
+EXCEPTIONS="${LOCKFILE_GUARD_EXCEPTIONS:-$ROOT/scripts/audit-exceptions.txt}"
 if [ -f "$EXCEPTIONS" ]; then
   while read -r advisory pkg version _; do
     case "$advisory" in ''|'#'*) continue ;; esac
-    ignore_args+=("--ignore=$advisory")
     latest="$(curl -fsS --max-time 10 "https://registry.npmjs.org/$pkg/latest" 2>/dev/null \
       | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])' 2>/dev/null || true)"
     if [ -z "$latest" ]; then
@@ -91,9 +95,10 @@ if [ -f "$EXCEPTIONS" ]; then
       && [ "$(printf '%s\n%s\n' "$version" "$latest" | sort -V | tail -n1)" = "$latest" ]; then
       echo "" >&2
       echo "ERROR: $pkg $latest is published, newer than the $version that the" >&2
-      echo "exception for $advisory was written against. Bump $pkg (a root" >&2
-      echo "override if it is transitive), re-run 'bun audit', and delete the" >&2
-      echo "line from scripts/audit-exceptions.txt." >&2
+      echo "exception for $advisory was reviewed against. Bump $pkg (a root" >&2
+      echo "override if it is transitive) and delete the line from" >&2
+      echo "scripts/audit-exceptions.txt, or review the entry again and record" >&2
+      echo "$latest in it." >&2
       fail=1
     fi
   done < "$EXCEPTIONS"
@@ -101,13 +106,11 @@ fi
 AUDIT_ATTEMPTS="${LOCKFILE_GUARD_AUDIT_ATTEMPTS:-2}"
 
 audit_ran=0
-audit_rc=0
 audit_out=""
 
 for attempt in $(seq 1 "$AUDIT_ATTEMPTS"); do
   set +e
-  audit_out="$( cd "$ROOT" && timeout "$AUDIT_TIMEOUT" bun audit --json --audit-level=high "${ignore_args[@]}" 2>/dev/null )"
-  audit_rc=$?
+  audit_out="$( cd "$AUDIT_DIR" && timeout "$AUDIT_TIMEOUT" bun audit --json 2>/dev/null )"
   set -e
 
   # A parseable body means the service answered, whatever the verdict. An empty
@@ -123,14 +126,44 @@ for attempt in $(seq 1 "$AUDIT_ATTEMPTS"); do
   fi
 done
 
-if [ "$audit_ran" -eq 1 ] && [ "$audit_rc" -ne 0 ]; then
-  echo "" >&2
-  echo "ERROR: bun audit reported high/critical advisories. Bump the" >&2
-  echo "affected packages to patched versions before re-running." >&2
-  echo "Run 'bun audit' for the readable report. Raw findings:" >&2
-  printf '%s\n' "$audit_out" >&2
-  fail=1
-elif [ "$audit_ran" -eq 0 ]; then
+# The answer maps each package to its advisories. Prints what blocks, one per
+# line: an advisory at moderate or above that no exception records, or an
+# exception whose advisory is no longer reported.
+JUDGE='
+import json, sys
+accepted = set()
+try:
+    with open(sys.argv[1]) as f:
+        for line in f:
+            fields = line.split()
+            if fields and not fields[0].startswith("#"):
+                accepted.add(fields[0])
+except FileNotFoundError:
+    pass
+reported = set()
+for pkg, advisories in json.load(sys.stdin).items():
+    for a in advisories:
+        advisory = a.get("url", "").rstrip("/").rsplit("/", 1)[-1]
+        reported.add(advisory)
+        if a.get("severity") in ("moderate", "high", "critical") and advisory not in accepted:
+            print("  %s: %s %s %s" % (pkg, a.get("severity"), advisory, a.get("title")))
+for advisory in sorted(accepted - reported):
+    print(f"  stale exception: {advisory} is no longer reported; delete its line")
+'
+
+if [ "$audit_ran" -eq 1 ]; then
+  findings="$(printf '%s' "$audit_out" | python3 -c "$JUDGE" "$EXCEPTIONS")"
+  if [ -n "$findings" ]; then
+    echo "" >&2
+    echo "ERROR: bun audit reported advisories at moderate or above that no" >&2
+    echo "exception records, or an exception has gone stale. Bump the affected" >&2
+    echo "packages (a root override if transitive), or record a reviewed" >&2
+    echo "exception in scripts/audit-exceptions.txt. Run 'bun audit' for the" >&2
+    echo "readable report." >&2
+    printf '%s\n' "$findings" >&2
+    fail=1
+  fi
+else
   echo "" >&2
   echo "########################################################" >&2
   echo "# WARNING: dependencies were NOT checked for advisories." >&2
@@ -140,6 +173,10 @@ elif [ "$audit_ran" -eq 0 ]; then
   echo "# NOT a clean result -- nothing was checked. Re-run" >&2
   echo "# 'bun audit' once it is reachable." >&2
   echo "########################################################" >&2
+  if [ "$REQUIRE_AUDIT" = "1" ]; then
+    echo "[lockfile-guard] LOCKFILE_GUARD_REQUIRE_AUDIT=1: an unchecked run fails." >&2
+    fail=1
+  fi
 fi
 
 if [ "$fail" -ne 0 ]; then

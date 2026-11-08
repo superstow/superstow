@@ -1,15 +1,27 @@
-# Advisories the lockfile guard knowingly lets through, one per line:
+# Advisories at moderate or above that the lockfile guard knowingly lets
+# through, one per line:
 #
-#   <advisory id>  <package>  <version in bun.lock>  <why it is accepted>
+#   <advisory id>  <package>  <newest version reviewed>  <why it is accepted>
 #
-# An entry belongs here only when no patched release exists AND the package
-# cannot reach the shipped app. Every entry is temporary: the guard asks the
-# npm registry for the package's latest version on each run, and fails once
-# anything newer than the recorded version is published, so a fix landing
-# upstream turns into a blocked push that says "bump this and delete the
-# line" rather than a silence nobody revisits. Any advisory not listed here
-# still blocks as before.
+# An entry belongs here only when the package cannot reach the shipped app and
+# no patched release can be taken without a new major line or a new
+# dependency. Every entry is temporary and checked on each run in two ways:
+#
+#   - the guard asks the npm registry for the package's latest version and
+#     fails once anything newer than the recorded one is published, so a new
+#     release turns into a blocked push that says "bump this, or review the
+#     entry again and record the new version" rather than a silence nobody
+#     revisits;
+#   - the guard fails when the audit no longer reports the advisory, so a line
+#     outlives its advisory by one run at most.
+#
+# Any advisory not listed here still blocks.
 
-# Dev server only (vinxi > micromatch). The DoS needs an attacker-supplied
-# glob; the dev server only expands globs from our own config.
-GHSA-vfj7-8cjw-p6xm  braces      3.0.3  dev-only, no patched release
+# Build tooling only (vinxi > nitropack > @vercel/nft and archiver > glob).
+# Needs an AbortSignal passed to glob, which nothing in the build does. Fixed
+# only in glob 14, which needs minimatch 11 and the new dependency that brings.
+GHSA-3g3m-2fjr-6pw4  glob       14.0.4  build-only, fix needs a new major
+# Build tooling only (the same glob, and readdir-glob). The DoS needs an
+# attacker-supplied pattern; the build only expands patterns from our config.
+# Fixed only in minimatch 11, which adds a dependency.
+GHSA-g3hv-75wg-m249  minimatch  11.0.5  build-only, fix needs a new major

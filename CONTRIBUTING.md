@@ -20,9 +20,11 @@ just test                 # cargo nextest + vitest
 The web app's crypto is one Rust crate (`superstow-crypto`) compiled to wasm.
 The compiled output under `packages/crypto-wasm/pkg` is generated, not
 committed, so the shipped binary is always verifiable from source — run
-`just build-crypto-wasm` once on a fresh clone (needs the `wasm32` Rust target
-and `wasm-pack`) before building or testing the web app. CI builds it the same
-way.
+`just build-crypto-wasm` once on a fresh clone before building or testing the
+web app. It needs the `wasm32` Rust target, and `wasm-pack` and the
+`wasm-bindgen` CLI at the versions it pins (it downloads nothing, and prints
+the `cargo install` line for a missing or different version). CI builds it the
+same way.
 
 `just check` and `just test` mirror what CI runs. If they pass locally, the CI run will pass too.
 
@@ -32,7 +34,7 @@ Git hooks are managed by [lefthook](https://lefthook.dev). Install once after cl
 lefthook install
 ```
 
-Pre-commit runs fast file-targeted checks (fmt, clippy, biome, tsc, taplo, trufflehog, semgrep). Pre-push runs the slower suite (tests, cargo-deny, cargo-audit).
+Pre-commit runs fast file-targeted checks (fmt, clippy, biome, tsc, taplo, trufflehog, semgrep). Pre-push runs the slower suite (tests, cargo-deny, which also checks Rust advisories, and the lockfile guard).
 
 ## Commit messages
 

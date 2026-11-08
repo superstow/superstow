@@ -154,12 +154,9 @@ pre-push:
         fi
 
     cargo-deny:
+      # Also the Rust advisory check: it fetches a fresh RustSec database on
+      # each run, which the old `cargo audit --no-fetch` hook never did.
       run: cargo deny check
-
-    cargo-audit:
-      # --no-fetch avoids gitoxide HTTPS flakiness when pulling the RustSec
-      # advisory DB; refresh manually with `git -C ~/.cargo/advisory-db pull`.
-      run: cargo audit --no-fetch
 
     lockfile-guard:
       # Belt-and-braces re-run before push so a bypassed pre-commit can't

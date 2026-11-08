@@ -56,16 +56,10 @@ serve-api:
 # Build the wasm crypto package consumed by the web app. The output under
 # packages/crypto-wasm (JS/wasm/.d.ts) is generated, not committed — run this
 # once on a fresh clone and after any change to superstow-crypto(-wasm), before
-# building or testing the web app. `--no-pack` preserves the tracked
-# package.json. The remap keeps the home folder out of the panic locations the
-# wasm carries (dependency sources live under ~/.cargo), since the browser is
-# served the file as is.
+# building or testing the web app. It needs wasm-pack and wasm-bindgen at
+# pinned versions and downloads nothing; the script says how to install them.
 build-crypto-wasm:
-    RUSTFLAGS="--remap-path-prefix=$HOME=~" wasm-pack build crates/superstow-crypto-wasm \
-        --target bundler \
-        --out-dir "$(pwd)/packages/crypto-wasm/pkg" \
-        --out-name superstow_crypto \
-        --no-pack
+    scripts/build-crypto-wasm.sh
 
 build:
     #!/usr/bin/env bash
@@ -79,6 +73,7 @@ check:
     set -euo pipefail
     cargo fmt --all --check
     cargo clippy --all-targets -- -D warnings
+    scripts/workflow-lint.sh
     if [ -d node_modules ]; then
         bun run biome ci .
     else
@@ -106,44 +101,94 @@ migrate *args:
 
 # Build a deployable release into `out`: the server as a static x86_64 musl
 # binary (it runs on NixOS unpatched) and the public site's web app, laid out
-# as the production box expects: `superstow-server` and `web/`.
+# as the production box expects: `superstow-server` and `web/`, plus
+# `SHA256SUMS` (every file, sorted) and `BUILD-INFO` (commit, tool versions,
+# public-site settings), so a release can be rebuilt and compared.
 #
-# The binary is cross-built with zig (`cargo zigbuild`), which supplies the
-# musl C toolchain the bundled SQLite and the TLS library need. With zig and
-# cargo-zigbuild on PATH it uses those; otherwise it fetches both through nix.
+# It builds a fresh clone of HEAD at a fixed folder, never this working tree:
+# no ignored node_modules, stale crypto package or uncommitted edit can reach
+# a release, and the same commit always builds at the same path. The tools are
+# pinned: bun to packageManager in package.json, node to .node-version, Rust
+# to RELEASE_RUST (for releases only; development keeps its own toolchain), and
+# zig and cargo-zigbuild to a nixpkgs revision. Paths under the cargo and
+# rustup homes are remapped out of the binary. The one input from outside git
+# is apps/shell/.env.local (the operator settings), copied in explicitly and
+# recorded in BUILD-INFO.
+#
 # The build commit is baked in and reported by /api/v1/health, so a deploy can
-# check the new build is the one answering. A release is named by its commit,
-# so a dirty tree is refused unless `allow_dirty=true` (local testing only).
+# check the new build is the one answering. A dirty tree is refused, since its
+# changes would not be in the release, unless `allow_dirty=true`.
 [doc("Build the static server binary and the public web app into release/")]
 release-build out="release" allow_dirty="false":
     #!/usr/bin/env bash
     set -euo pipefail
+    RELEASE_RUST=1.98.1
+    NIXPKGS=github:NixOS/nixpkgs/e62746b0b472753ef019baceab6f1e2e52014980
+    BUILD_DIR=/tmp/superstow-release
     if [ "{{allow_dirty}}" != "true" ] && [ -n "$(git status --porcelain)" ]; then
-        echo "The tree has uncommitted changes; a release is named by its commit." >&2
+        echo "The tree has uncommitted changes, which a release (built from HEAD) would not include." >&2
         exit 1
     fi
-    # Always rebuilt: it is not tracked, so the clean-tree check cannot vouch
-    # for it, and a stale copy would ship old browser crypto under this commit.
-    just build-crypto-wasm
-    if command -v cargo-zigbuild >/dev/null && command -v zig >/dev/null; then
-        zigbuild=(cargo zigbuild)
-    elif command -v nix >/dev/null; then
-        zigbuild=(nix shell nixpkgs#zig nixpkgs#cargo-zigbuild -c cargo zigbuild)
-    else
-        echo "Needs zig and cargo-zigbuild on PATH, or nix to fetch them." >&2
+    want_bun="$(sed -n 's/.*"packageManager": *"bun@\([^"]*\)".*/\1/p' package.json)"
+    want_node="$(cat .node-version)"
+    if [ "$(bun --version)" != "$want_bun" ]; then
+        echo "Releases are built with bun $want_bun (packageManager); this is bun $(bun --version)." >&2
         exit 1
     fi
+    if [ "$(node --version)" != "v$want_node" ]; then
+        echo "Releases are built with node $want_node (.node-version); this is node $(node --version)." >&2
+        exit 1
+    fi
+    if [ ! -f apps/shell/.env.local ]; then
+        echo "Needs apps/shell/.env.local, the operator settings the public site shows." >&2
+        exit 1
+    fi
+    command -v nix >/dev/null || { echo "Needs nix, to fetch the pinned zig and cargo-zigbuild." >&2; exit 1; }
     target=x86_64-unknown-linux-musl
-    rustup target list --installed | grep -qx "$target" || rustup target add "$target"
+    rustup toolchain install "$RELEASE_RUST" --profile minimal --no-self-update \
+        --target "$target" --target wasm32-unknown-unknown
+    export RUSTUP_TOOLCHAIN="$RELEASE_RUST"
+    export CARGO_TARGET_DIR="$BUILD_DIR/target"
+
     commit=$(git rev-parse HEAD)
-    SUPERSTOW_BUILD_COMMIT="$commit" "${zigbuild[@]}" \
+    case "{{out}}" in /*) out="{{out}}" ;; *) out="$(pwd)/{{out}}" ;; esac
+    src="$BUILD_DIR/src"
+    rm -rf "$src"
+    git clone --quiet --no-local "$(pwd)" "$src"
+    git -C "$src" checkout --quiet --detach "$commit"
+    cp apps/shell/.env.local "$src/apps/shell/.env.local"
+    cd "$src"
+    bun install --frozen-lockfile
+    scripts/build-crypto-wasm.sh
+    cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+    rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+    zig=(nix shell "$NIXPKGS#zig" "$NIXPKGS#cargo-zigbuild" -c)
+    RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$rustup_home=/rustup" \
+        SUPERSTOW_BUILD_COMMIT="$commit" "${zig[@]}" cargo zigbuild \
         --release --locked --target "$target" -p superstow-server
     (cd apps/shell && SUPERSTOW_PUBLIC_SITE=1 bun run build)
-    rm -rf "{{out}}"
-    mkdir -p "{{out}}/web"
-    cp "target/$target/release/superstow-server" "{{out}}/superstow-server"
-    cp -R apps/shell/.output/public/. "{{out}}/web/"
-    echo "Release $commit in {{out}}/"
+
+    rm -rf "$out"
+    mkdir -p "$out/web"
+    cp "$CARGO_TARGET_DIR/$target/release/superstow-server" "$out/superstow-server"
+    cp -R apps/shell/.output/public/. "$out/web/"
+    (cd "$out" && find superstow-server web -type f -print0 | LC_ALL=C sort -z \
+        | xargs -0 sha256sum > SHA256SUMS)
+    {
+        echo "commit $commit"
+        echo "build-dir $src"
+        echo "bun $(bun --version)"
+        echo "node $(node --version)"
+        rustc --version
+        wasm-pack --version
+        wasm-bindgen --version
+        echo "nixpkgs $NIXPKGS"
+        echo "zig $("${zig[@]}" zig version)"
+        "${zig[@]}" cargo-zigbuild --version
+        echo "settings (apps/shell/.env.local):"
+        grep -E '^(SUPERSTOW_PUBLIC_SITE|VITE_[A-Z_]+)=' apps/shell/.env.local | sed 's/^/  /'
+    } > "$out/BUILD-INFO"
+    echo "Release $commit in $out/ (SHA256SUMS and BUILD-INFO beside it)"
 
 release version:
     @echo "TBC release {{ version }}: cargo build --release; cosign sign; cargo cyclonedx; git tag; git push --tags"

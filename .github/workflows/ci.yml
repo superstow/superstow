@@ -9,6 +9,12 @@
 # had already drifted a long way behind the dependency tree before anything
 # checked it. Keep the two in step when either moves. Development runs a newer
 # toolchain day to day, so the pre-commit clippy is the stricter of the two.
+#
+# Every action is pinned to a commit SHA, with its tag in a comment, and every
+# tool fetched here has a pinned version and a checked hash; the workflow-lint
+# job enforces the first rule (scripts/workflow-lint.sh). Dependabot moves the
+# action pins. The trufflehog release and the semgrep image below are not
+# action pins, so they are moved by hand.
 name: ci
 
 on:
@@ -23,6 +29,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -32,22 +41,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: rust toolchain
-        uses: dtolnay/rust-toolchain@1.88
+        uses: dtolnay/rust-toolchain@360a4e93673de6630fac2478bc9e35244b01a759 # 1.88 branch
         with:
           components: rustfmt, clippy
 
       - name: cargo cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      # Prebuilt binaries. Building these from source with `cargo install` cost
-      # several minutes per run and is not cached by rust-cache.
+      # Prebuilt binaries, checked against the hashes in the action's manifest.
+      # Building these from source with `cargo install` cost several minutes
+      # per run and is not cached by rust-cache. No fallback: a tool the
+      # manifest does not know fails instead of installing unchecked.
       - name: install cargo subcommands
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
         with:
           tool: cargo-nextest,cargo-deny
+          fallback: none
 
       - name: cargo fmt --check
         run: cargo fmt --all --check
@@ -66,42 +78,57 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: rust toolchain
-        uses: dtolnay/rust-toolchain@1.88
+        uses: dtolnay/rust-toolchain@360a4e93673de6630fac2478bc9e35244b01a759 # 1.88 branch
         with:
           targets: wasm32-unknown-unknown
 
       - name: cargo cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: install wasm-pack
-        uses: taiki-e/install-action@v2
+      # The versions live in scripts/build-crypto-wasm.sh (wasm-pack) and
+      # Cargo.lock (wasm-bindgen); the build refuses any other.
+      - name: wasm tool versions
+        id: wasm-tools
+        run: scripts/build-crypto-wasm.sh --print-versions >> "$GITHUB_OUTPUT"
+
+      - name: install wasm-pack and wasm-bindgen
+        uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
         with:
-          tool: wasm-pack
+          tool: wasm-pack@${{ steps.wasm-tools.outputs.wasm-pack }},wasm-bindgen@${{ steps.wasm-tools.outputs.wasm-bindgen }}
+          fallback: none
 
       - name: install bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.3.13
 
       # The crypto is one Rust crate compiled to wasm; the generated
-      # packages/crypto-wasm/pkg is not committed, so CI builds it from source
-      # (this also proves the wasm the app ships is exactly what the source
-      # produces). Pinned wasm-bindgen via wasm-pack keeps the output stable.
-      # The remap keeps the runner's home folder out of the wasm's panic
-      # locations; the web build refuses output that holds it.
+      # packages/crypto-wasm/pkg is not committed, so CI builds it from source.
+      # The script downloads nothing and fails unless the module it leaves is
+      # exactly wasm-bindgen's output for the compiled crate, so no
+      # post-processing tool touched it.
       - name: build crypto wasm
-        run: |
-          RUSTFLAGS="--remap-path-prefix=$HOME=~" wasm-pack build crates/superstow-crypto-wasm \
-            --target bundler \
-            --out-dir "$(pwd)/packages/crypto-wasm/pkg" \
-            --out-name superstow_crypto \
-            --no-pack
+        run: scripts/build-crypto-wasm.sh
+
+      - name: crypto wasm build tests
+        run: scripts/tests/build-crypto-wasm.test.sh
 
       - name: bun install
         run: bun install --frozen-lockfile
+
+      # Lockfile policy and advisories at moderate and above. Strict here: an
+      # advisory service that gives no answer fails the run rather than
+      # passing it with a warning.
+      - name: lockfile guard
+        env:
+          LOCKFILE_GUARD_REQUIRE_AUDIT: "1"
+        run: scripts/lockfile-guard.sh
+
+      - name: lockfile guard tests
+        run: scripts/tests/lockfile-guard.test.sh
 
       - name: biome ci
         run: bun run biome ci .
@@ -119,26 +146,56 @@ jobs:
       - name: web build
         run: bun run --cwd apps/shell build
 
-  security:
-    name: security (trufflehog, semgrep)
+  workflow-lint:
+    name: workflow lint
     runs-on: ubuntu-latest
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: workflow lint
+        run: scripts/workflow-lint.sh
+
+      - name: workflow lint tests
+        run: scripts/tests/workflow-lint.test.sh
+
+  trufflehog:
+    name: security (trufflehog)
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # trufflehog scans history, not just the checked-out tree.
           fetch-depth: 0
 
+      # The release archive at a pinned version, checked against the hash in
+      # that release's trufflehog_<version>_checksums.txt.
       - name: install trufflehog
+        env:
+          VERSION: 3.99.8
+          SHA256: 7c3b02f160f28929a467e29e20fba98746e0729f6e37c3c25761e4f8789abe08
         run: |
-          curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh \
-            | sh -s -- -b /usr/local/bin
+          archive="$RUNNER_TEMP/trufflehog.tar.gz"
+          curl -sSfL -o "$archive" \
+            "https://github.com/trufflesecurity/trufflehog/releases/download/v$VERSION/trufflehog_${VERSION}_linux_amd64.tar.gz"
+          echo "$SHA256  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/bin" trufflehog
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: trufflehog scan
         run: trufflehog git file://. --only-verified --fail
 
-      - name: install semgrep
-        run: pipx install semgrep
+  semgrep:
+    name: security (semgrep)
+    runs-on: ubuntu-latest
+    # The official image at a pinned version, held to its digest.
+    container:
+      image: semgrep/semgrep:1.179.0@sha256:93963d9295a366f59e4850127b1550400ee7b388f04fe144e4a1f6325d96e01b
+    steps:
+      - name: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Pinned rule packs, not `--config auto`. auto resolves a ruleset from
       # semgrep.dev at run time, so an upstream rule change turns main red with

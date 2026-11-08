@@ -1,0 +1,9 @@
+# Moves the commit SHAs the workflows pin their actions to (and the tag in the
+# comment beside each). Tools a workflow downloads at a pinned version and
+# hash, and the semgrep image, are not covered and are moved by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
