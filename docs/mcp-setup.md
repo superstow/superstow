@@ -85,9 +85,8 @@ disconnect it in the web app, under Settings, Agents, or restart the agent.
 To move a bridge to another account of yours, run `superstow-bridge forget`
 and connect it again: it refuses an approval from any account but the one it
 first connected to.
-Restart running agents before you connect the bridge again: until then, one of
-them can write its old key back over the new one. Stop them before `forget`,
-too: one saving at that moment can put the file straight back.
+Stop running agents before `forget`: one saving at that moment can put the
+file straight back.
 
 ## Older instructions
 

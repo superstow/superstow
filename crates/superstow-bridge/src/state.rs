@@ -90,6 +90,12 @@ impl State {
         }
     }
 
+    /// Whether `other` holds the same key pair: the same bridge, not a new one made
+    /// after a `forget`.
+    pub fn same_key_pair(&self, other: &State) -> bool {
+        self.secret_key == other.secret_key
+    }
+
     pub fn key_pair(&self) -> Result<BridgeKeyPair, StateError> {
         let bytes = Zeroizing::new(
             URL_SAFE_NO_PAD

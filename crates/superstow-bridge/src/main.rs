@@ -187,6 +187,11 @@ forget` and connect again.";
 const FORGOTTEN: &str = "This bridge was forgotten on this machine (`superstow-bridge forget`). \
 Restart the agent to connect it again.";
 
+/// What a run says when its state file now holds another key pair.
+const REPLACED: &str = "the state file now holds another key pair (the bridge was connected \
+again since this run started), so this run keeps what it learnt in memory and saves nothing. \
+Restart the agent to use the new connection.";
+
 /// The bridge as an MCP backend: approved and opened, or on its way there.
 struct Live {
     dir: PathBuf,
@@ -224,20 +229,27 @@ impl Live {
     ///
     /// No file lock: two saves in the same moment can still lose one's raise.
     fn save(&mut self) -> Result<(), String> {
+        self.save_in_place_of(None)
+    }
+
+    /// Save, only over a file that still holds the key pair this run last loaded or
+    /// saved: `held`, when it has just replaced its state, else its own. Any other
+    /// is a new bridge (`connect` after a `forget`, or another `--server`), and
+    /// writing over it would put the old identity back; this run keeps what it
+    /// learnt in memory instead.
+    fn save_in_place_of(&mut self, held: Option<&State>) -> Result<(), String> {
         let Some(saved) = state::load(&self.dir).map_err(|e| e.to_string())? else {
             return Err(FORGOTTEN.into());
         };
-        // Only this bridge's file: one for another server, or bound to another
-        // account (made after a `forget`), has floors that are not this run's.
-        let ours = saved.server == self.state.server
-            && (self.state.account_id.is_none() || saved.account_id == self.state.account_id);
-        if ours {
-            let s = &mut self.state;
-            s.highest_key_version = s.highest_key_version.max(saved.highest_key_version);
-            s.highest_rules_version = s.highest_rules_version.max(saved.highest_rules_version);
-            if s.account_id.is_none() {
-                s.account_id = saved.account_id;
-            }
+        if !saved.same_key_pair(held.unwrap_or(&self.state)) {
+            eprintln!("superstow-bridge: {REPLACED}");
+            return Ok(());
+        }
+        let s = &mut self.state;
+        s.highest_key_version = s.highest_key_version.max(saved.highest_key_version);
+        s.highest_rules_version = s.highest_rules_version.max(saved.highest_rules_version);
+        if s.account_id.is_none() {
+            s.account_id = saved.account_id;
         }
         state::save(&self.dir, &self.state).map_err(|e| e.to_string())
     }
@@ -295,10 +307,10 @@ impl Live {
     fn start_over(&mut self) -> Result<(), String> {
         let fresh = State::new(&self.state.server);
         let old = std::mem::replace(&mut self.state, fresh);
-        self.state.account_id = old.account_id;
+        self.state.account_id = old.account_id.clone();
         self.state.highest_key_version = old.highest_key_version;
         self.state.highest_rules_version = old.highest_rules_version;
-        self.save()
+        self.save_in_place_of(Some(&old))
     }
 
     /// What the agent is told while a request waits, or, under `connect`, the
@@ -1805,7 +1817,8 @@ mod tests {
     }
 
     /// The file names another server (a run started with `--server`). A revoke
-    /// here keeps this run's own account and floors, and takes none of that file's.
+    /// here keeps this run's own account and floors, takes none of that file's, and
+    /// leaves the file to that bridge.
     #[test]
     fn a_revoke_beside_another_servers_file_keeps_its_own_marks() {
         let dir = tempfile::tempdir().unwrap();
@@ -1822,24 +1835,30 @@ mod tests {
         state.highest_key_version = 2;
         state.highest_rules_version = 3;
 
-        live(dir.path(), state).advance().unwrap_err();
+        let mut run = live(dir.path(), state);
+        run.advance().unwrap_err();
+        assert_eq!(run.state.token, None, "the revoke reset ran");
+        assert_eq!(run.state.account_id.as_deref(), Some("acct_0000wxyz"));
+        assert_eq!(run.state.highest_key_version, 2);
+        assert_eq!(run.state.highest_rules_version, 3);
         let saved = state::load(dir.path()).unwrap().unwrap();
-        assert_eq!(saved.token, None, "the revoke reset ran");
-        assert_eq!(saved.account_id.as_deref(), Some("acct_0000wxyz"));
-        assert_eq!(saved.highest_key_version, 2);
-        assert_eq!(saved.highest_rules_version, 3);
+        assert!(saved.same_key_pair(&elsewhere), "the other server's file");
+        assert_eq!(saved.account_id.as_deref(), Some("acct_0000zzzz"));
     }
 
     /// After `forget`, a new run bound the file to another account; or the file is
-    /// another server's. A run saving takes none of those floors, or it would
-    /// refuse its own key.
+    /// another server's. A run saving neither writes over it nor takes its floors,
+    /// or it would refuse its own key.
     #[test]
     fn a_save_takes_no_floors_from_another_bridges_file() {
-        let saved_over = |theirs: State, mine: State| {
+        let saved_over = |theirs: &State, mine: State| {
             let dir = tempfile::tempdir().unwrap();
-            state::save(dir.path(), &theirs).unwrap();
-            live(dir.path(), mine).save().unwrap();
-            state::load(dir.path()).unwrap().unwrap()
+            state::save(dir.path(), theirs).unwrap();
+            let mut run = live(dir.path(), mine);
+            run.save().unwrap();
+            let saved = state::load(dir.path()).unwrap().unwrap();
+            assert!(saved.same_key_pair(theirs), "their file is left alone");
+            run.state
         };
         let mut theirs = State::new("https://127.0.0.1:1");
         theirs.account_id = Some("acct_0000yyyy".into());
@@ -1848,19 +1867,19 @@ mod tests {
         let mut mine = State::new("https://127.0.0.1:1");
         mine.account_id = Some("acct_0000xxxx".into());
         mine.highest_key_version = 1;
-        let saved = saved_over(theirs, mine);
-        assert_eq!(saved.account_id.as_deref(), Some("acct_0000xxxx"));
-        assert_eq!(saved.highest_key_version, 1);
-        assert_eq!(saved.highest_rules_version, 0);
+        let kept = saved_over(&theirs, mine);
+        assert_eq!(kept.account_id.as_deref(), Some("acct_0000xxxx"));
+        assert_eq!(kept.highest_key_version, 1);
+        assert_eq!(kept.highest_rules_version, 0);
 
-        // Neither bound yet: only the server tells them apart.
+        // Neither bound yet.
         let mut elsewhere = State::new("https://elsewhere.example");
         elsewhere.highest_key_version = 7;
         elsewhere.highest_rules_version = 9;
-        let saved = saved_over(elsewhere, State::new("https://127.0.0.1:1"));
-        assert_eq!(saved.server, "https://127.0.0.1:1");
-        assert_eq!(saved.highest_key_version, 0);
-        assert_eq!(saved.highest_rules_version, 0);
+        let kept = saved_over(&elsewhere, State::new("https://127.0.0.1:1"));
+        assert_eq!(kept.server, "https://127.0.0.1:1");
+        assert_eq!(kept.highest_key_version, 0);
+        assert_eq!(kept.highest_rules_version, 0);
     }
 
     /// `forget` while a run's vault is open: its next call reads newer rules and
@@ -1885,5 +1904,37 @@ mod tests {
             state::load(dir.path()).unwrap().is_none(),
             "the file came back"
         );
+    }
+
+    /// `forget` and then `connect` while a run's vault is open: its next save, a
+    /// rules raise here, finds a file for the same server holding another key
+    /// pair. Written over, the new connect would open as the forgotten bridge and
+    /// the person's new approval would be orphaned.
+    #[test]
+    fn a_run_left_after_forget_leaves_a_new_connect_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new("https://127.0.0.1:1");
+        let pair = state.key_pair().unwrap();
+        state.token = Some("pair_1.secret".into());
+        state.approval_secret = Some(vault::tests::APPROVED.into());
+        state.account_id = Some("acct_0000wxyz".into());
+        state.server = rules_server(&pair, 4).0;
+        let connect = State::new(&state.server);
+        let mut run = live(dir.path(), state);
+        assert_eq!(call(&mut run, "list_notes", json!({}))["isError"], false);
+        state::remove(dir.path()).unwrap();
+        state::save(dir.path(), &connect).unwrap();
+
+        assert_eq!(propose_inbox_note(&mut run)["isError"], false);
+        assert_eq!(run.state.highest_rules_version, 4, "kept in memory");
+        let saved = state::load(dir.path()).unwrap().unwrap();
+        assert_eq!(
+            saved.key_pair().unwrap().public,
+            connect.key_pair().unwrap().public,
+            "the new connect's key pair"
+        );
+        assert_eq!(saved.token, None);
+        assert_eq!(saved.account_id, None);
+        assert_eq!(saved.highest_rules_version, 0);
     }
 }
