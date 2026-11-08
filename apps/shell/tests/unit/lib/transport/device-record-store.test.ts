@@ -227,6 +227,20 @@ describe("plain IndexedDB", () => {
     }
   });
 
+  it("asks the browser once to keep its storage, so eviction does not make this a new device", async () => {
+    const persist = vi.fn(() => Promise.reject(new Error("refused")));
+    vi.stubGlobal("navigator", { ...navigator, storage: { persist } });
+    try {
+      const backend = createIdbBackend();
+      await backend.set("x", "one");
+      await backend.set("x", "two");
+      expect(persist).toHaveBeenCalledTimes(1);
+      expect(await backend.get("x")).toBe("two");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("is apart from the drafts' database, so erasing those leaves it", async () => {
     await createIdbBackend().set("x", "kept");
     await new Promise<void>((resolve) => {

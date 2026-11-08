@@ -3918,8 +3918,7 @@ describe("the seal gate, on the fake server", () => {
       for (const { note_id } of created) expect(server.notes.get(note_id)?.seal_key).toBe(2);
     });
 
-    // Left open: a listing takes no lock, and a write does not re-read the notes.
-    it.fails("123: a create during a held listing, then a rename, lands", async () => {
+    it("123: a create during a held listing, then a rename, lands", async () => {
       await transport.notes.createNote({ body: "x", path: "work/a" });
       await transport.notes.list();
       let release: () => void = () => undefined;

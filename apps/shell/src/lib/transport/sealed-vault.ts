@@ -428,6 +428,9 @@ export function createSealedVault({
   // Each bridge as the Agents card last showed it, from the newest list a
   // disconnect was settled against: what a message names it by.
   const shownAs = new Map<string, string>();
+  // Notes this tab created, by the gate's write mark just after: a listing that
+  // was asked for before then cannot hold them, so it does not drop them.
+  const created = new Map<string, number>();
 
   /** A bridge as the Agents card shows it, its label and fingerprint, for a
    *  message. Its id appears nowhere on the page. */
@@ -745,6 +748,13 @@ export function createSealedVault({
       } catch {
         next.set(record.note_id, { record, meta: EMPTY_META, undecodable: true });
         gate.wontDecode(record.note_id);
+      }
+    }
+    for (const [noteId, at] of created) {
+      if (at <= mark) created.delete(noteId);
+      else if (!next.has(noteId)) {
+        const kept = notes.get(noteId);
+        if (kept) next.set(noteId, kept);
       }
     }
     notes = next;
@@ -2262,6 +2272,7 @@ export function createSealedVault({
         meta,
       });
       gate.wrote(record.note_id, sealKey, meta.path);
+      created.set(record.note_id, gate.writeMark());
     },
 
     /** Forget everything opened. Called on lock. */
@@ -2277,6 +2288,7 @@ export function createSealedVault({
       sharedKeys.clear();
       rotatedHeads.clear();
       shownAs.clear();
+      created.clear();
       gate.clear();
       session++;
       bridgesDoc = { version: 0, value: EMPTY_BRIDGES };

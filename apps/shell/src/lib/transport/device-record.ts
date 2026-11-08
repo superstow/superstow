@@ -286,8 +286,17 @@ function openDb(): Promise<IDBDatabase> {
 }
 
 /** Plain IndexedDB. Resolves when the transaction commits, not when the request
- *  succeeds: a write has to be there before what it records is sent. */
+ *  succeeds: a write has to be there before what it records is sent. Its first
+ *  write asks the browser to keep the origin's storage: evicted (or Safari's
+ *  seven-day wipe), the record is gone and this is silently a new device. Only
+ *  asked: a refusal changes nothing the record does. */
 export function createIdbBackend(): DeviceBackend {
+  let askedToPersist = false;
+  function askToPersist(): void {
+    if (askedToPersist) return;
+    askedToPersist = true;
+    globalThis.navigator?.storage?.persist?.().catch(() => undefined);
+  }
   async function tx<T>(
     mode: IDBTransactionMode,
     run: (store: IDBObjectStore) => IDBRequest<T>,
@@ -308,6 +317,7 @@ export function createIdbBackend(): DeviceBackend {
   return {
     get: (name) => tx("readonly", (s) => s.get(name) as IDBRequest<string | undefined>),
     set: async (name, value) => {
+      askToPersist();
       await tx("readwrite", (s) => s.put(value, name));
     },
     delete: async (name) => {
