@@ -3396,18 +3396,37 @@ describe("the seal gate, on the fake server", () => {
       expect(server.notes.get(note.note_id)?.seal_key).toBe(2);
     });
 
-    it("a revoke needs the pins it changes: no DELETE, and it stays pending", async () => {
+    it("156: a junk bridges document does not stop a revoke: the DELETE goes, and the rotation waits for it to open", async () => {
+      await transport.folders.settings.set("work", "shared");
+      const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+      const kept = await approve(0x27, "breq_kept");
       const victim = await approve(0x26, "breq_pins");
-      junkDoc("bridges");
+      const heal = junkDoc("bridges");
 
-      await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(
-        /Disconnect it again/,
-      );
+      await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(/Disconnected/);
 
       expect(server.calls.some((c) => c.method === "DELETE" && c.path.includes("/bridges/"))).toBe(
-        false,
+        true,
       );
-      expect((await transport.bridges.list())[0]).toMatchObject({ revoke_unconfirmed: true });
+      const listed = await transport.bridges.list();
+      expect(listed.find((b) => b.bridge_id === victim.bridge_id)).toMatchObject({
+        revoked_at: expect.any(String),
+      });
+      expect(listed.find((b) => b.bridge_id === victim.bridge_id)).not.toHaveProperty(
+        "revoke_unconfirmed",
+      );
+      expect(server.sharedKeyVersion()).toBe(1);
+
+      heal();
+      await transport.folders.settings.set("more", "shared");
+      expect(server.sharedKeyVersion()).toBe(2);
+      expect(server.notes.get(note.note_id)?.seal_key).toBe(2);
+      expect(server.bridges.find((b) => b.bridge_id === kept.bridge_id)?.shared_key_version).toBe(
+        2,
+      );
+      expect(server.bridges.find((b) => b.bridge_id === victim.bridge_id)?.shared_key_version).toBe(
+        1,
+      );
     });
 
     it.each<[string, (t: Transport, id: string) => Promise<unknown>]>([

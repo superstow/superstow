@@ -595,7 +595,126 @@ describe("bridges in the web transport", () => {
     if (!stored) throw new Error("no access_rules document");
     server.docs.set("access_rules", { ...stored, payload: "bm90IGFuIGVudmVsb3Bl" });
 
-    await expect(transport.bridges.deny("breq_e")).resolves.toBeUndefined();
+    await expect(transport.bridges.deny("breq_e")).resolves.toBe("denied");
+  });
+
+  /** A request for `fill`'s key, found by its code. */
+  async function waiting(fill: number, id: string) {
+    const k = bridgeKey(fill);
+    server.addBridgeRequest({
+      request_id: id,
+      public_key: k.b64,
+      fingerprint: k.fingerprint,
+      label: id,
+    });
+    const request = await transport.bridges.find(k.fingerprint);
+    if (!request) throw new Error("no request");
+    return request;
+  }
+
+  it("218: a deny after an approve answered 503 that landed disconnects it, and the key moves", async () => {
+    await transport.notes.createNote({ body: "x", path: "work/a" });
+    await transport.folders.settings.set("work", "shared");
+    const request = await waiting(0x69, "breq_f");
+    const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
+    const inner = spy.getMockImplementation();
+    if (!inner) throw new Error("fake server not installed");
+    let pinned = "";
+    spy.mockImplementation(async (input, init) => {
+      const res = await inner(input, init);
+      const path = new URL(String(input)).pathname;
+      if (init?.method !== "POST" || !path.endsWith("/breq_f/approve")) return res;
+      pinned = JSON.parse(String(init.body)).bridge_id;
+      // It landed; the gateway in front of the server answered for it.
+      return json(503, { code: "unavailable", message: "down" });
+    });
+    await expect(transport.bridges.approve(request, APPROVAL_SECRET)).rejects.toThrow();
+    expect(server.bridges.find((b) => b.bridge_id === pinned)?.revoked_at).toBeNull();
+
+    await expect(transport.bridges.deny("breq_f")).resolves.toBe("disconnected");
+
+    expect(server.bridges.find((b) => b.bridge_id === pinned)?.revoked_at).not.toBeNull();
+    expect(server.sharedKeyVersion()).toBe(2);
+  });
+
+  it("218: a deny after an unanswered approve that never landed sends no DELETE", async () => {
+    const request = await waiting(0x6a, "breq_g");
+    intercept((method, path) =>
+      method === "POST" && path.endsWith("/breq_g/approve")
+        ? json(503, { code: "unavailable", message: "down" })
+        : null,
+    );
+    await expect(transport.bridges.approve(request, APPROVAL_SECRET)).rejects.toThrow();
+
+    await expect(transport.bridges.deny("breq_g")).resolves.toBe("denied");
+
+    expect(server.calls.some((c) => c.method === "DELETE")).toBe(false);
+  });
+
+  describe("246: an approve answered 404 after an earlier try from this page got no answer", () => {
+    /** The first try is answered 503 without landing; the retry lands it late, then
+     *  is answered 404 because the request is no longer waiting. */
+    async function earlierTryLandsLate(fill: number, id: string) {
+      const request = await waiting(fill, id);
+      const spy = globalThis.fetch as unknown as MockInstance<typeof fetch>;
+      const inner = spy.getMockImplementation();
+      if (!inner) throw new Error("fake server not installed");
+      let first: { url: string; init: RequestInit } | null = null;
+      spy.mockImplementation(async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (init?.method !== "POST" || !path.endsWith(`/${id}/approve`)) {
+          return inner(input, init);
+        }
+        if (first === null) {
+          first = { url: String(input), init };
+          return json(503, { code: "unavailable", message: "down" });
+        }
+        await inner(first.url, first.init);
+        return json(404, { code: "not_found", message: "no such request" });
+      });
+      await expect(transport.bridges.approve(request, APPROVAL_SECRET)).rejects.toThrow();
+      const firstId = JSON.parse(String((first as { init: RequestInit } | null)?.init.body))
+        .bridge_id as string;
+      return { request, firstId, inner, spy };
+    }
+
+    it("the earlier try connected it: the approve says so rather than nothing was shared", async () => {
+      const { request, firstId } = await earlierTryLandsLate(0x6b, "breq_h");
+
+      const outcome = await transport.bridges
+        .approve(request, APPROVAL_SECRET)
+        .catch((e: Error) => e);
+
+      expect(String(outcome)).not.toMatch(/Nothing was shared/);
+      expect(outcome).toMatchObject({ bridge_id: firstId, revoked_at: null });
+      // Its pin stays, so the next rotation wraps for it.
+      await transport.bridges.revoke((await approve(0x6c, "breq_other")).bridge_id);
+      expect(server.bridges.find((b) => b.bridge_id === firstId)?.shared_key_version).toBe(2);
+    });
+
+    it("the list cannot be read: it does not claim nothing was shared", async () => {
+      const { request, spy } = await earlierTryLandsLate(0x6d, "breq_i");
+      const before = spy.getMockImplementation();
+      if (!before) throw new Error("no fetch");
+      let answered = false;
+      spy.mockImplementation(async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (answered && (init?.method ?? "GET") === "GET" && path.endsWith("/bridges")) {
+          throw new TypeError("Failed to fetch");
+        }
+        const res = await before(input, init);
+        if (path.endsWith("/breq_i/approve")) answered = true;
+        return res;
+      });
+
+      const refused = await transport.bridges
+        .approve(request, APPROVAL_SECRET)
+        .catch((e: Error) => e);
+
+      expect(String(refused)).not.toMatch(/Nothing was shared/);
+      expect(String(refused)).toMatch(/earlier try .* may have connected/);
+      expect(String(refused)).toMatch(/Settings, Agents/);
+    });
   });
 
   it("130: a revoke that lands but is answered a gateway's 504 still rotates the key", async () => {

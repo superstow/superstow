@@ -344,7 +344,8 @@ export interface Writer {
    *  a 409, and the approve reads and pins again. */
   wrap(pin: BridgePin): { wrapped: string; version: number };
   /** Take every pin revoked here off the stored list, before the DELETE. The
-   *  revoke itself was recorded before the documents were read (`granted`). */
+   *  revoke itself was recorded before the documents were read (`granted`). Pins
+   *  that will not open are left as they are, and nothing is refused. */
   beginRevoke(): Promise<void>;
   /** The DELETE landed: a rotation is owed until one lands. */
   revokeLanded(bridgeId: string): void;
@@ -365,7 +366,7 @@ type Held = {
 };
 
 /** A bridge's row says it is connected. */
-const isListed = (listed: ReadonlyArray<Bridge>, bridgeId: string) =>
+export const isListed = (listed: ReadonlyArray<Bridge>, bridgeId: string) =>
   listed.some((b) => b.bridge_id === bridgeId && b.revoked_at === null);
 
 export const alreadyConnected = () =>
@@ -1546,6 +1547,24 @@ export function createSealedVault({
   const pinnedNow = () =>
     current("bridges", bridgesDoc).pins.filter((p) => !gate.isRevoked(p.bridge_id));
 
+  /**
+   * Write the pins back, with `add` if given. 144: a pin whose row the server lists
+   * as revoked comes off with any pin write, so a later listing of it as connected
+   * gets it no wrap. The list can only take a pin off, so one that cannot be read
+   * takes nothing off and stops nothing. `listed`: already read for this write.
+   */
+  async function writePins(
+    held: Held,
+    listed?: ReadonlyArray<Bridge>,
+    add?: BridgePin,
+  ): Promise<void> {
+    const rows = listed ?? (await api.bridges.list().catch(() => []));
+    held.still();
+    const gone = new Set(rows.filter((b) => b.revoked_at !== null).map((b) => b.bridge_id));
+    const kept = () => pinnedNow().filter((p) => !gone.has(p.bridge_id));
+    await mutateHeld(() => ({ bridges: pinsDoc(add ? [...kept(), add] : kept()) }), held);
+  }
+
   const pinsDoc = (pins: ReadonlyArray<BridgePin>): BridgesDoc => ({
     sharedKeyVersion: Math.max(gate.version(), bridgesDoc.value.sharedKeyVersion),
     pins,
@@ -1818,16 +1837,14 @@ export function createSealedVault({
         // not listed stays on: an approve with no answer can land yet, and a
         // rotation drops it if it never does.
         const mine = pinnedNow().filter((p) => p.key === pin.key);
-        if (mine.length > 0) {
-          const listed = await api.bridges.list();
-          if (mine.some((p) => isListed(listed, p.bridge_id))) throw alreadyConnected();
-        }
-        await mutateHeld(() => ({ bridges: pinsDoc([...pinnedNow(), pin]) }), held);
+        const listed = mine.length > 0 ? await api.bridges.list() : undefined;
+        if (listed && mine.some((p) => isListed(listed, p.bridge_id))) throw alreadyConnected();
+        await writePins(held, listed, pin);
       },
       async takeBack(bridgeId) {
         owner.approveRefused(bridgeId);
         // Not on the list from here on, whatever happens to this write.
-        await mutateHeld(() => ({ bridges: pinsDoc(pinnedNow()) }), held).catch(() => undefined);
+        await writePins(held).catch(() => undefined);
         await flushRecord();
       },
       wrap(pin) {
@@ -1842,10 +1859,11 @@ export function createSealedVault({
       },
       async beginRevoke() {
         still();
-        const { pins } = current("bridges", bridgesDoc);
-        if (pins.some((p) => gate.isRevoked(p.bridge_id))) {
-          await mutateHeld(() => ({ bridges: pinsDoc(pinnedNow()) }), held);
-        }
+        // 156: a Disconnect is never blocked. Pins that will not open cannot be
+        // written; the one revoked here is left out of every wrap all the same, and
+        // the rotation owed waits for them to open.
+        const { pins } = unreadable.has("bridges") ? EMPTY_BRIDGES : bridgesDoc.value;
+        if (pins.some((p) => gate.isRevoked(p.bridge_id))) await writePins(held);
         // The next account's unlock must not send this account's DELETE. A lock
         // leaves it pending, and the next shared write says so.
         still();

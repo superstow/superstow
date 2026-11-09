@@ -85,6 +85,7 @@ import {
   asApiError,
   createSealedVault,
   disconnectUnfinished,
+  isListed,
   type NoteEdit,
   OLDER_KEY_MESSAGE,
   type OpenNote,
@@ -1333,31 +1334,60 @@ export function createHttpTransport({
             const left = unanswered.get(request.request_id) ?? [];
             unanswered.set(request.request_id, [...left, pin.bridge_id]);
           }
-          if (isRequestGone(err)) {
-            throw new Error(
-              `${REQUEST_GONE} Nothing was shared from here. If it is not listed in Settings, Agents, start the bridge again for a new code.`,
-            );
+          if (!isRequestGone(err)) throw err;
+          // 246: an earlier try from this page that got no answer may be what
+          // approved it. Its pin is still on, so the list says which.
+          const earlier = unanswered.get(request.request_id) ?? [];
+          const listed = earlier.length > 0 ? await api.bridges.list().catch(() => null) : [];
+          const connected = listed?.find(
+            (b) => b.revoked_at === null && earlier.includes(b.bridge_id),
+          );
+          if (connected) {
+            unanswered.delete(request.request_id);
+            return connected;
           }
-          throw err;
+          throw new Error(
+            listed === null
+              ? `${REQUEST_GONE} An earlier try from this page got no answer and may have connected it. If it is listed in Settings, Agents, it is connected: disconnect it there if you did not mean to.`
+              : `${REQUEST_GONE} Nothing was shared from here. If it is not listed in Settings, Agents, start the bridge again for a new code.`,
+          );
         }
       });
     },
 
-    async deny(requestId: string): Promise<void> {
+    async deny(requestId: string): Promise<"denied" | "disconnected"> {
       // W2: the person refused this bridge. A pin an earlier approve left on comes
       // off: a server that lists it would otherwise get the next wrap. Taking a pin
       // back only reduces sharing, so a document that will not open does not stop
       // it. The server is not told (see the interface).
       const pins = unanswered.get(requestId) ?? [];
-      if (pins.length > 0) {
-        await vault.writing(
-          async (w) => {
-            for (const id of pins) await w.takeBack(id);
-          },
-          { reduces: true },
+      if (pins.length === 0) return "denied";
+      await vault.writing(
+        async (w) => {
+          for (const id of pins) await w.takeBack(id);
+        },
+        { reduces: true },
+      );
+      // 218: one of those tries may have landed, and that bridge holds the current
+      // shared key. The list says which; each is disconnected, which moves the key.
+      const listed = await api.bridges.list().catch(() => null);
+      if (listed === null) {
+        throw new Error(
+          "Denied, but an earlier try to approve this bridge got no answer, and the list of bridges could not be read to check whether it connected. If it is listed in Settings, Agents, disconnect it there.",
         );
-        unanswered.delete(requestId);
       }
+      unanswered.delete(requestId);
+      const landed = pins.filter((id) => isListed(listed, id));
+      for (const id of landed) {
+        await bridges.revoke(id).catch((err: unknown) => {
+          if (err instanceof TransportLockedError) throw err;
+          const why = err instanceof Error ? err.message : String(err);
+          throw new Error(
+            `Denied, but an earlier try to approve this bridge did connect it. ${why}`,
+          );
+        });
+      }
+      return landed.length > 0 ? "disconnected" : "denied";
     },
 
     resecureChoices: () => vault.resecureChoices(),
@@ -1377,8 +1407,9 @@ export function createHttpTransport({
         .writing(
           async (w) => {
             // The pin comes off first, rather than trusting the server to stop
-            // listing the bridge. No list is read for this: the key on the pin is
-            // the one this page approved, and a row with no pin never had one.
+            // listing the bridge: the key on the pin is the one this page approved,
+            // and a row with no pin never had one. Pins that will not open do not
+            // stop the DELETE; the rotation waits for them instead.
             await w.beginRevoke();
             try {
               await api.bridges.revoke(bridgeId);

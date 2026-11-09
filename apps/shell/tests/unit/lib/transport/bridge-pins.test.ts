@@ -693,10 +693,12 @@ describe("bridge pins", () => {
       const req = request as NonNullable<typeof request>;
       await expect(transport.bridges.approve(req, APPROVAL_SECRET)).rejects.toThrow();
 
-      await expect(transport.bridges.approve(req, APPROVAL_SECRET)).rejects.toThrow();
+      // 246: refused as no longer waiting, the second try finds the first one landed.
+      const second = await transport.bridges.approve(req, APPROVAL_SECRET);
 
       const connected = server.bridges.find((b) => b.public_key === k.b64);
       if (!connected) throw new Error("the first approve did not land");
+      expect(second.bridge_id).toBe(connected.bridge_id);
       expect((await pins()).map((p) => p.bridge_id)).toContain(connected.bridge_id);
       const other = await approve(0x54, "breq_other");
       await transport.bridges.revoke(other.bridge_id);
@@ -979,6 +981,56 @@ describe("bridge pins", () => {
     });
   });
 
+  describe("144: a pin write drops a pin whose row the server lists as revoked", () => {
+    /** A bridge the server revoked by itself: this page never asked. */
+    async function revokedByServer() {
+      await shared();
+      const gone = await approve(0x89, "breq_gone");
+      row(gone.bridge_id).revoked_at = "2026-11-04T00:00:00Z";
+      return gone;
+    }
+
+    it("an approve of another bridge writes the pins without it", async () => {
+      const gone = await revokedByServer();
+
+      await approve(0x8a, "breq_next");
+
+      expect((await pins()).map((p) => p.bridge_id)).not.toContain(gone.bridge_id);
+    });
+
+    it("listed as connected again later, the next rotation does not wrap for it", async () => {
+      const gone = await revokedByServer();
+      const next = await approve(0x8a, "breq_next");
+      row(gone.bridge_id).revoked_at = null;
+      wrappedFor.length = 0;
+
+      await expect(transport.bridges.revoke(next.bridge_id)).rejects.toThrow(/did not approve/);
+
+      expect(wrappedFor.map(b64)).not.toContain(bridgeKey(0x89).b64);
+    });
+
+    it("a list that cannot be read drops nothing and stops nothing", async () => {
+      await shared();
+      const kept = await approve(0x8b, "breq_kept");
+      let failList = true;
+      intercept((method, path) => (failList && isList(method, path) ? down() : null));
+      const k = bridgeKey(0x8c);
+      server.addBridgeRequest({
+        request_id: "breq_new",
+        public_key: k.b64,
+        fingerprint: k.fingerprint,
+        label: "breq_new",
+      });
+      const r = await transport.bridges.find(k.fingerprint);
+
+      await transport.bridges.approve(r as NonNullable<typeof r>, APPROVAL_SECRET);
+      failList = false;
+
+      expect((await pins()).map((p) => p.bridge_id)).toContain(kept.bridge_id);
+      expect(await pinnedKeys()).toContain(k.b64);
+    });
+  });
+
   describe("a bridges document from before pins", () => {
     async function oldDoc(keys: string[]) {
       await sealDoc({ v: 1, shared_key_version: 1, keys });
@@ -1255,13 +1307,14 @@ describe("bridge pins", () => {
       if (!stored) throw new Error("no document");
       server.docs.set("bridges", { ...stored, payload: "bm90IGFuIGVudmVsb3Bl" });
 
-      await expect(transport.bridges.revoke(x.bridge_id)).rejects.toThrow();
+      // 156: the DELETE goes anyway; the rotation waits for the document.
+      await expect(transport.bridges.revoke(x.bridge_id)).rejects.toThrow(/Disconnected/);
+      expect(row(x.bridge_id).revoked_at).not.toBeNull();
 
       server.docs.set("bridges", stored);
       wrappedFor.length = 0;
-      await expect(transport.notes.createNote({ body: "new", path: "work/b" })).rejects.toThrow(
-        /Disconnect it again/,
-      );
+      await transport.notes.createNote({ body: "new", path: "work/b" });
+      expect(server.sharedKeyVersion()).toBe(2);
       expect(wrappedForKey(0x3b)).toBe(false);
     });
 

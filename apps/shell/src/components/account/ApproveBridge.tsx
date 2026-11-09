@@ -16,7 +16,7 @@ type Stage =
   | { readonly kind: "found"; readonly request: BridgeRequest }
   | { readonly kind: "approving"; readonly request: BridgeRequest }
   | { readonly kind: "approved"; readonly bridge: Bridge }
-  | { readonly kind: "denied" }
+  | { readonly kind: "denied"; readonly disconnected: boolean }
   | { readonly kind: "failed"; readonly message: string };
 
 /**
@@ -94,9 +94,9 @@ export function ApproveBridge() {
 
   async function deny(request: BridgeRequest) {
     try {
-      await transport.bridges.deny(request.request_id);
+      const outcome = await transport.bridges.deny(request.request_id);
       forgetApprovalSecret();
-      setStage({ kind: "denied" });
+      setStage({ kind: "denied", disconnected: outcome === "disconnected" });
     } catch (err) {
       setStage({ kind: "failed", message: err instanceof Error ? err.message : String(err) });
     }
@@ -105,6 +105,11 @@ export function ApproveBridge() {
   const failure = (): string | null => {
     const s = stage();
     return s.kind === "failed" ? s.message : null;
+  };
+
+  const denied = () => {
+    const s = stage();
+    return s.kind === "denied" ? s : null;
   };
 
   const pending = (): BridgeRequest | null => {
@@ -246,10 +251,14 @@ export function ApproveBridge() {
                 </A>
               </p>
             </Match>
-            <Match when={stage().kind === "denied"}>
-              <p class="font-sans text-caption text-fg-secondary m-0">
-                Denied. Nothing was connected, and the bridge's code expires on its own.
-              </p>
+            <Match when={denied()}>
+              {(denial) => (
+                <p class="font-sans text-caption text-fg-secondary m-0">
+                  {denial().disconnected
+                    ? "Denied. An earlier try to approve it that got no answer did connect it, so it has been disconnected and your shared notes moved to a new key. The bridge's code expires on its own."
+                    : "Denied. Nothing was connected, and the bridge's code expires on its own."}
+                </p>
+              )}
             </Match>
             <Match when={failure()}>
               {(message) => (

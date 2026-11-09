@@ -165,6 +165,19 @@ describe("ApproveBridge", () => {
     expect(approvalSecretFor("KG48S-00QZX")).toBeNull();
   });
 
+  it("218: a deny that had to disconnect an earlier try says so, not that nothing was connected", async () => {
+    bridges.deny.mockResolvedValueOnce("disconnected" as never);
+    openedByLink("KG48S-00QZX");
+    renderAt("/connect?code=KG48S-00QZX");
+    confirmCode("00QZX");
+    await waitFor(() => expect(screen.getByTestId("bridge-found")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+
+    await waitFor(() => expect(screen.getByText(/did connect it/)).toBeInTheDocument());
+    expect(screen.queryByText(/Nothing was connected/)).toBeNull();
+  });
+
   it("a link's secret goes only with its own code", async () => {
     openedByLink("ABCDE-FGHJK");
     renderAt("/connect");
