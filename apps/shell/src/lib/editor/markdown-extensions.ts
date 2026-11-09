@@ -15,6 +15,18 @@ function oneLineInHeading(parent: PMNode, source: string): string {
   return parent.type.name === "heading" ? source.replace(/\s*\n\s*/g, " ") : source;
 }
 
+/// A formula's TeX folded onto one line, for a heading or a table cell, so it
+/// still loads as a formula: no space just inside its `$`s, no lone backslash
+/// escaping the closing one (an even run is TeX's line break), and `{}`
+/// (nothing, in TeX) if that leaves it empty. One already on one line loaded
+/// as it is.
+function oneLineTex(tex: string): string {
+  if (!tex.includes("\n")) return tex;
+  let line = tex.replace(/\s*\n\s*/g, " ").trim();
+  if ((/\\*$/.exec(line)?.[0].length ?? 0) % 2 === 1) line = line.slice(0, -1).trimEnd();
+  return line || "{}";
+}
+
 /**
  * Escapes what would start a block on a line inside a paragraph, beyond the
  * serializer's own start-of-line escapes (`#`, `-`, `+`, `*`, `>`, `1.`): an
@@ -302,6 +314,7 @@ interface BlockRuler {
   after(afterName: string, ruleName: string, fn: BlockRule, options?: { alt: string[] }): void;
   before(beforeName: string, ruleName: string, fn: BlockRule, options?: { alt: string[] }): void;
   __rules__: Array<{ name: string; fn: BlockRule }>;
+  getRules(chain: string): BlockRule[];
 }
 interface MarkdownItLike {
   inline: { ruler: Ruler; ruler2: Ruler2 };
@@ -490,8 +503,18 @@ if (!md.__mvExtended) {
   };
   md.inline.ruler.after("escape", "math_inline", mathInline);
 
+  /**
+   * Whether a non-blank `line` less indented than its list item ends the item:
+   * it does after a blank line or when it starts a block (the next item, say),
+   * and is otherwise a lazy continuation, as a paragraph's would be.
+   */
+  const endsItem = (state: BlockState, line: number, endLine: number, afterBlank: boolean) =>
+    afterBlank ||
+    md.block.ruler.getRules("paragraph").some((rule) => rule(state, line, endLine, true));
+
   // Display math `$$ … $$` — a block atom. Handles both a single line
-  // (`$$ x $$`) and a fenced block whose closing line is exactly `$$`.
+  // (`$$ x $$`) and a fenced block whose closing line is exactly `$$`, ended
+  // early by the end of its list item.
   const mathBlock: BlockRule = (state, startLine, endLine, silent) => {
     const bm = state.bMarks[startLine];
     const ts = state.tShift[startLine];
@@ -503,6 +526,10 @@ if (!md.__mvExtended) {
     if (silent) return true;
 
     const firstAfter = state.src.slice(begin + 2, lineMax).trim();
+    // A `$$` line can sit less indented than its container (right after a
+    // list) or more (an indented opener); a line less indented than both can
+    // end the container (the next list item, say), and so the formula.
+    const endIndent = Math.min(state.sCount[startLine] ?? 0, state.blkIndent);
     let content: string;
     let nextLine: number;
     if (firstAfter.length >= 2 && firstAfter.endsWith("$$")) {
@@ -511,6 +538,7 @@ if (!md.__mvExtended) {
     } else {
       let line = startLine;
       let found = false;
+      let afterBlank = false;
       while (line < endLine - 1) {
         line++;
         const lb = state.bMarks[line];
@@ -521,10 +549,22 @@ if (!md.__mvExtended) {
             found = true;
             break;
           }
+          // A line that only lost its quote's `>` (indent -1) continues it,
+          // and a closing `$$` less indented still closes it, so it does not
+          // open a formula of its own that pairs with the next one.
+          const lsc = state.sCount[line];
+          const blank = lb + lt >= e;
+          if (!blank && lsc !== undefined && lsc >= 0 && lsc < endIndent) {
+            if (endsItem(state, line, endLine, afterBlank)) break;
+          }
+          afterBlank = blank;
         }
       }
       if (!found) return false;
-      content = state.getLines(startLine + 1, line, 0, false).replace(/\n$/, "");
+      // Without the container's indent, which a save writes again. Text on
+      // the opening line is part of the formula.
+      const rest = state.getLines(startLine + 1, line, state.blkIndent, false).replace(/\n$/, "");
+      content = firstAfter && rest ? `${firstAfter}\n${rest}` : firstAfter || rest;
       nextLine = line + 1;
     }
     state.line = nextLine;
@@ -569,7 +609,8 @@ if (!md.__mvExtended) {
 
   // Footnote definition `[^label]: …` — a block atom storing the raw markdown
   // (the marker line plus contiguous indented continuation lines) verbatim, so
-  // it round-trips losslessly. Stops at the first blank or unindented line.
+  // it round-trips losslessly. Stops at the first blank or unindented line,
+  // or one that ends its list item.
   const footnoteDef: BlockRule = (state, startLine, endLine, silent) => {
     const bm = state.bMarks[startLine];
     const ts = state.tShift[startLine];
@@ -586,9 +627,16 @@ if (!md.__mvExtended) {
       if (lbm === undefined || lts === undefined || lem === undefined) break;
       if (lbm + lts >= lem) break; // blank line ends the definition
       if (lts === 0) break; // unindented line ends the definition
+      // So does a line less indented than its list item that ends the item,
+      // but not one that only lost its quote's `>` (indent -1).
+      const lsc = state.sCount[line];
+      if (lsc !== undefined && lsc >= 0 && lsc < state.blkIndent) {
+        if (endsItem(state, line, endLine, false)) break;
+      }
       line++;
     }
-    const raw = state.getLines(startLine, line, 0, false).replace(/\n+$/, "");
+    // Without the list marker and indent, which a save writes again.
+    const raw = state.getLines(startLine, line, state.blkIndent, false).replace(/\n+$/, "");
     const id = /^\[\^([^\]\s]+)\]:/.exec(raw)?.[1] ?? "";
     state.line = line;
     const token = state.push("footnote_def", "footnote", 0);
@@ -900,7 +948,14 @@ function delimiter(align: unknown): string {
  * becomes a space.
  */
 function cellMarkdown(cell: PMNode): string {
-  const doc = schema.topNodeType.create(null, schema.nodes.paragraph.create(null, cell.content));
+  const inline: PMNode[] = [];
+  cell.content.forEach((child) => {
+    const tex = child.type === schema.nodes.math_inline ? (child.attrs.tex as string) : null;
+    inline.push(
+      tex === null ? child : child.type.create({ tex: oneLineTex(tex) }, null, child.marks),
+    );
+  });
+  const doc = schema.topNodeType.create(null, schema.nodes.paragraph.create(null, inline));
   return markdownSerializer
     .serialize(doc)
     .replace(/\\\n/g, " ")
@@ -1114,7 +1169,8 @@ export const markdownSerializer = new MarkdownSerializer(
       state.renderContent(node);
     },
     math_inline(state, node, parent) {
-      state.write(`$${oneLineInHeading(parent, node.attrs.tex as string)}$`);
+      const tex = node.attrs.tex as string;
+      state.write(`$${parent.type === schema.nodes.heading ? oneLineTex(tex) : tex}$`);
     },
     math_block(state, node) {
       state.write("$$\n");
@@ -1139,7 +1195,7 @@ export const markdownSerializer = new MarkdownSerializer(
     entity(state, node) {
       state.write(node.attrs.raw as string);
     },
-    image(state, node) {
+    image(state, node, parent) {
       // As written, unescaped: escaping it again on every save grew it each
       // time. A pasted image has no source, only plain alt text: escape `&`
       // and `<` too, so escaped HTML in it is not written out as tags, and fold
@@ -1155,7 +1211,7 @@ export const markdownSerializer = new MarkdownSerializer(
         );
       // `text` keeps a container's prefix on a line break inside the alt.
       state.write("![");
-      state.text(source, false);
+      state.text(oneLineInHeading(parent, source), false);
       const title = node.attrs.title as string | null;
       const src = (node.attrs.src as string).replace(/[()]/g, "\\$&");
       state.write(`](${src}${title ? ` "${title.replace(/"/g, '\\"')}"` : ""})`);

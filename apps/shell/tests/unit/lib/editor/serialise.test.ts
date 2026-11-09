@@ -2192,3 +2192,176 @@ describe("editor serialise: dollar signs and text after a hard break", () => {
     }
   });
 });
+
+describe("editor serialise: display math and footnotes", () => {
+  /** Types `X` at doc position 1 of `md` (a new first list item) and saves through the splice. */
+  const splicedEdit = (md: string) => {
+    const { doc, map } = loadMarkdown(md);
+    const state = EditorState.create({ doc });
+    return spliceMarkdown(state.apply(state.tr.insertText("X", 1)).doc, map).markdown;
+  };
+  /** Run `command` on `md` with the cursor at `pos`, and save the whole doc. */
+  const run = (md: string, command: Command, pos: number) => {
+    const doc = markdownToDoc(md);
+    let state = EditorState.create({ doc, selection: TextSelection.create(doc, pos) });
+    command(state, (tr) => {
+      state = state.apply(tr);
+    });
+    return docToMarkdown(state.doc);
+  };
+
+  it("keeps the text on a display formula's opening line", () => {
+    const doc = markdownToDoc("$$a$\n\nt\n\n$$");
+    expect(doc.firstChild?.type.name).toBe("math_block");
+    expect(doc.firstChild?.attrs.tex).toBe("a$\n\nt");
+    const saved = docToMarkdown(doc);
+    expect(markdownToDoc(saved).firstChild?.attrs.tex).toBe("a$\n\nt");
+    expect(markdownToDoc("$$ \\begin{aligned}\nx\n$$").firstChild?.attrs.tex).toBe(
+      "\\begin{aligned}\nx",
+    );
+  });
+
+  it("keeps the formula on a display formula's opening line without adding a line", () => {
+    for (const md of ["$$a\n$$", "- $$a\n  $$", "> $$a\n> $$"]) {
+      const once = docToMarkdown(markdownToDoc(md));
+      expect(markdownToDoc(once).toJSON()).toEqual(markdownToDoc(md).toJSON());
+      expect(docToMarkdown(markdownToDoc(once))).toBe(once);
+    }
+    expect(docToMarkdown(markdownToDoc("$$a\n$$"))).toBe("$$\na\n$$");
+  });
+
+  it("ends a footnote definition or display formula with its list item", () => {
+    const md = "- x\n  - [^1]: a\n  - c";
+    const nested = markdownToDoc(md).firstChild?.firstChild?.lastChild;
+    expect(nested?.type.name).toBe("bullet_list");
+    expect(nested?.childCount).toBe(2);
+    expect(nested?.firstChild?.firstChild?.attrs).toEqual({ id: "1", raw: "[^1]: a" });
+    // A list whose items hold no paragraph saves loose (a layout gap of its
+    // own): one blank line, then the same text save after save.
+    const loose = "- x\n  - [^1]: a\n\n  - c";
+    expect(docToMarkdown(markdownToDoc(md))).toBe(loose);
+    expect(docToMarkdown(markdownToDoc(loose))).toBe(loose);
+    const list = markdownToDoc("- a\n- $$\n  x\n- b\n\n$$").firstChild;
+    expect(list?.type.name).toBe("bullet_list");
+    expect(list?.childCount).toBe(3);
+  });
+
+  it("saves a list holding a nested footnote definition without nesting it deeper", () => {
+    const once = splicedEdit("- x\n  - [^1]: a\n  - c\n");
+    expect(once).toBe("- X\n- x\n  - [^1]: a\n\n  - c\n");
+    expect(splicedEdit(once)).toBe("- X\n- X\n- x\n  - [^1]: a\n\n  - c\n");
+  });
+
+  it("does not indent a display formula or footnote definition in a list further on each save", () => {
+    for (const md of [
+      "- $$\n  x\n  $$",
+      "- [^1]: a",
+      "- [^1]: a\n    b",
+      "> - $$\n>   x\n>   $$",
+    ]) {
+      const once = docToMarkdown(markdownToDoc(md));
+      expect(once).toBe(md);
+      expect(docToMarkdown(markdownToDoc(once))).toBe(md);
+    }
+    expect(markdownToDoc("- $$\n  x\n  $$").firstChild?.firstChild?.firstChild?.attrs.tex).toBe(
+      "x",
+    );
+    for (const md of ["- a\n\n   $$\n  x\n  $$", "- > a\n  $$\n  x\n  $$"]) {
+      const once = docToMarkdown(markdownToDoc(md));
+      expect(docToMarkdown(markdownToDoc(once))).toBe(once);
+      expect(once).not.toContain("   x");
+    }
+  });
+
+  it("writes a display formula in a list back as loaded, save after save", () => {
+    const once = splicedEdit("- $$\n  x\n  $$\n");
+    expect(once).toBe("- X\n\n- $$\n  x\n  $$\n");
+    expect(splicedEdit(once)).toBe("- X\n\n- X\n\n- $$\n  x\n  $$\n");
+  });
+
+  it("keeps a formula or image whose source spans a line intact in a heading", () => {
+    const toHeading = setBlockType(schema.nodes.heading, { level: 1 });
+    const formula = run("a $b\n$ c", toHeading, 1);
+    expect(formula).toBe("# a $b$ c");
+    expect(markdownToDoc(formula).firstChild?.child(1).type.name).toBe("math_inline");
+    const image = run("a ![x\ny](u.png) b", toHeading, 1);
+    expect(image).toBe("# a ![x y](u.png) b");
+    expect(markdownToDoc(image).childCount).toBe(1);
+    // A backslash ending the formula would escape its closing `$`.
+    const slash = run("a $b\\\n$ c", toHeading, 1);
+    expect(markdownToDoc(slash).firstChild?.child(1).type.name).toBe("math_inline");
+    // An even run of backslashes is TeX's line break, and does not escape it.
+    expect(run("a $x\\\\\n$ b", toHeading, 1)).toBe("# a $x\\\\$ b");
+    const empty = run("a $\\\n$ b", toHeading, 1);
+    expect(markdownToDoc(empty).firstChild?.child(1).type.name).toBe("math_inline");
+  });
+
+  it("writes a formula that ends a line as a formula in a table cell", () => {
+    const doc = markdownToDoc("| a |\n| - |\n| x |");
+    let cellPos = -1;
+    doc.descendants((node, pos) => {
+      if (node.type === schema.nodes.table_cell && node.textContent === "x") cellPos = pos;
+    });
+    const math = schema.nodes.math_inline.create({ tex: "b\n" });
+    const saved = docToMarkdown(
+      doc.replace(cellPos + 1, cellPos + 2, new Slice(Fragment.from(math), 0, 0)),
+    );
+    expect(saved).toContain("| $b$ |");
+    let found = false;
+    markdownToDoc(saved).descendants((node) => {
+      found ||= node.type === schema.nodes.math_inline;
+    });
+    expect(found).toBe(true);
+  });
+
+  it("closes a list formula on an unindented closing line, not a later formula", () => {
+    const md = "- $$\n  x\n$$\n\npara\n\n$$\ny\n$$";
+    const doc = markdownToDoc(md);
+    expect(doc.childCount).toBe(3);
+    expect(doc.firstChild?.firstChild?.firstChild?.attrs.tex).toBe("x");
+    expect(doc.child(1).textContent).toBe("para");
+    expect(doc.child(2).attrs.tex).toBe("y");
+    const once = docToMarkdown(doc);
+    expect(once).not.toContain("\\$$");
+    expect(markdownToDoc(once).toJSON()).toEqual(doc.toJSON());
+    const spliced = splicedEdit(`${md}\n`);
+    expect(spliced).not.toContain("\\$$");
+    expect(markdownToDoc(spliced).child(2).attrs.tex).toBe("y");
+  });
+
+  // A guard for the end-of-item rules above, not a fix: it passes without them.
+  it("carries a formula or footnote definition across a line that lost its quote's marker", () => {
+    const math = markdownToDoc("> $$\nx\n> $$").firstChild;
+    expect(math?.firstChild?.type.name).toBe("math_block");
+    expect(math?.firstChild?.attrs.tex).toBe("x");
+    const quote = markdownToDoc("> [^1]: a\n  b\n> c");
+    expect(quote.childCount).toBe(1);
+    expect(quote.firstChild?.firstChild?.attrs).toEqual({ id: "1", raw: "[^1]: a\n  b" });
+  });
+
+  it("keeps a list formula whose middle line is under-indented a formula", () => {
+    const md = "- $$\n x\n  $$";
+    const math = markdownToDoc(md).firstChild?.firstChild?.firstChild;
+    expect(math?.type.name).toBe("math_block");
+    expect(math?.attrs.tex).toBe("x");
+    const once = docToMarkdown(markdownToDoc(md));
+    expect(once).toBe("- $$\n  x\n  $$");
+    expect(splicedEdit(`${md}\n`)).not.toContain("\\$$");
+    // After a blank line, an unindented line still ends the item and the formula.
+    const item = markdownToDoc("- $$\n  x\n\ny\n$$").firstChild?.firstChild;
+    expect(item?.firstChild?.type.name).not.toBe("math_block");
+  });
+
+  it("keeps an under-indented footnote continuation in its list item, save after save", () => {
+    for (const [md, saved] of [
+      ["- [^1]: a\n b", "- [^1]: a\n  b"],
+      ["- x\n  - [^1]: a\n   b", "- x\n  - [^1]: a\n    b"],
+    ] as const) {
+      const once = docToMarkdown(markdownToDoc(md));
+      expect(once).toBe(saved);
+      expect(docToMarkdown(markdownToDoc(once))).toBe(saved);
+    }
+    const def = markdownToDoc("- [^1]: a\n b").firstChild?.firstChild?.firstChild;
+    expect(def?.attrs).toEqual({ id: "1", raw: "[^1]: a\nb" });
+  });
+});
