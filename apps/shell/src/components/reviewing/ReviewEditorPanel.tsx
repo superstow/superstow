@@ -18,6 +18,7 @@ import { diffInline } from "@/lib/diff/inline";
 import { relativeTime } from "@/lib/format/datetime";
 import { ApiErrorResponse, transport } from "@/lib/transport";
 import { KeptBehindNotice } from "./KeptBehindNotice";
+import { carryToQueue, leftNoteMessage } from "./left-note";
 import { bridgeName, type DecryptedProposal, projectProposals } from "./proposal-data";
 import { ReviewEditor } from "./ReviewEditor";
 import { ReviewFrontmatterRail } from "./ReviewFrontmatterRail";
@@ -320,7 +321,8 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
    * Accept/discard: stop further persists, cancel any pending debounce, drain
    * the in-flight save chain, run the resolve action, then delete the working
    * copy. Draining before delete is what stops a queued save from landing
-   * afterwards and resurrecting the resolved draft.
+   * afterwards and resurrecting the resolved draft. A draft that could not be
+   * read is kept: the person never saw it, and an undo brings the proposal back.
    */
   async function resolveWith(action: () => Promise<unknown>): Promise<void> {
     resolving = true;
@@ -334,11 +336,12 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
     try {
       await saveChain.catch(() => {});
       await action();
-      // The proposal is resolved by now, so retrying would be refused. A working
-      // copy left behind is keyed to a proposal that will not be opened again.
-      await transport.drafts.delete(wcKey).catch((err) => {
-        console.warn("[superstow] review working copy could not be deleted", err);
-      });
+      // The proposal is resolved by now, so retrying would be refused.
+      if (!draftUnread) {
+        await transport.drafts.delete(wcKey).catch((err) => {
+          console.warn("[superstow] review working copy could not be deleted", err);
+        });
+      }
       navigate(QUEUE_PATH);
     } catch (err) {
       // Resolve failed: re-enable saving and let the user retry or keep editing.
@@ -386,7 +389,11 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
   }
 
   function onDiscard(): void {
-    void resolveWith(() => transport.proposals.dismiss(proposalId)).catch((err) => {
+    const action = async () => {
+      const left = await transport.proposals.dismiss(proposalId);
+      if (left) carryToQueue(leftNoteMessage(left));
+    };
+    void resolveWith(action).catch((err) => {
       setError(err instanceof ApiErrorResponse ? err.message : "Couldn't discard the proposal.");
     });
   }
@@ -497,8 +504,8 @@ function ReviewEditorMounted(props: { loaded: Loaded; onUnauthorized?: () => voi
           data-testid="review-draft-kept"
         >
           A saved draft of this review could not be read when it opened, so it was left as it is.
-          Your changes here are not being saved. Reopen this proposal to continue from the saved
-          draft.
+          Your changes here are not being saved. Accept or Discard keeps the saved draft; reopen
+          this proposal to continue from it.
         </p>
       </Show>
 

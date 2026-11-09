@@ -18,13 +18,14 @@ import type { ConflictDetails, NoteMetadata, ProposalStatus } from "@/lib/api/ty
 import { useShortcutScope } from "@/lib/keyboard/registry";
 import { refetchNotes } from "@/lib/notes/store";
 import { realtime } from "@/lib/realtime";
-import { ApiErrorResponse, transport } from "@/lib/transport";
+import { ApiErrorResponse, type LeftNote, transport } from "@/lib/transport";
 import { heldLatest } from "@/lib/ui/held-latest";
 import { BulkActionBar } from "./BulkActionBar";
 import { ConflictDialog } from "./ConflictDialog";
 import { EmptyQueue } from "./EmptyQueue";
 import { DEFAULT_FILTER_STATE, FilterBar, type FilterState } from "./FilterBar";
 import { LandedOutsideCard } from "./LandedOutsideCard";
+import { leftNoteMessage, takeCarried } from "./left-note";
 import { ProposalCard } from "./ProposalCard";
 import { applyFilters, projectProposals } from "./proposal-data";
 import { ShortcutsPanel } from "./ShortcutsPanel";
@@ -75,6 +76,10 @@ type LoadResult = Awaited<ReturnType<typeof projectProposals>>;
 
 /** Duration the user has to undo an action before it's committed. */
 const UNDO_TIMEOUT_MS = 10_000;
+
+/** How many resolved proposals the server returns for History: the most
+ *  recently resolved. Older ones are not listed, so cannot be undone from here. */
+export const HISTORY_LIMIT = 200;
 
 async function loadProposals(args: {
   status: ProposalStatus | "pending" | "resolved";
@@ -159,6 +164,22 @@ export function ReviewingPanel(props: Props) {
     details: ConflictDetails | null;
   } | null>(null);
   const toasts = createToastStack();
+  /** Tell the person about a note a discard left, until they close it. */
+  const tellLeft = (left: LeftNote | null) => {
+    if (left) {
+      toasts.push({
+        message: leftNoteMessage(left),
+        tone: "warning",
+        durationMs: Number.POSITIVE_INFINITY,
+      });
+    }
+  };
+  onMount(() => {
+    const carried = takeCarried();
+    if (carried) {
+      toasts.push({ message: carried, tone: "warning", durationMs: Number.POSITIVE_INFINITY });
+    }
+  });
 
   // Subscribe to realtime events for the lifetime of the surface.
   // History view doesn't subscribe — it's a static read of resolved
@@ -345,7 +366,9 @@ export function ReviewingPanel(props: Props) {
   }
 
   function onDiscard(proposalId: string) {
-    void runActionWithUndo(proposalId, "Discarded.", () => transport.proposals.dismiss(proposalId));
+    void runActionWithUndo(proposalId, "Discarded.", async () =>
+      tellLeft(await transport.proposals.dismiss(proposalId)),
+    );
   }
 
   // Open takes the proposal to the review editor, where it can be read and
@@ -433,6 +456,7 @@ export function ReviewingPanel(props: Props) {
       setBusy(id, false);
       if (r.status === "fulfilled") {
         succeeded.push(id);
+        tellLeft(r.value);
       } else {
         setHidden(id, false);
         toasts.push({
@@ -733,6 +757,12 @@ export function ReviewingPanel(props: Props) {
                 }}
               </For>
             </ul>
+          </Show>
+          <Show when={isHistory() && (proposals()?.length ?? 0) >= HISTORY_LIMIT}>
+            <p class="font-sans text-caption text-fg-tertiary" data-testid="history-limit">
+              History shows the newest {HISTORY_LIMIT} resolved proposals. Older ones are not
+              listed, so they cannot be undone from here.
+            </p>
           </Show>
         </Match>
       </Switch>

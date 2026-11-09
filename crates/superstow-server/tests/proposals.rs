@@ -205,8 +205,11 @@ async fn read_json(body: Body) -> Value {
 
 // ─── REST tests ────────────────────────────────────────────────────────────
 
+/// Every resolved proposal holds a full sealed body and nothing deletes one, so
+/// a list with no status, which read them all, is refused: History reads the
+/// newest resolved and the queue reads what is pending.
 #[tokio::test]
-async fn list_all_proposals() {
+async fn a_list_with_no_status_or_an_unknown_one_is_refused() {
     let app = TestApp::new().await;
     let (account_id, token) = app.signup().await;
     app.insert_pairing("pair_1", &account_id).await;
@@ -215,32 +218,23 @@ async fn list_all_proposals() {
         &account_id,
         "pair_1",
         None,
-        ProposalStatus::Pending,
-        None,
-    )
-    .await;
-    app.insert_proposal(
-        "prop_b",
-        &account_id,
-        "pair_1",
-        None,
         ProposalStatus::Accepted,
         Some("2026-05-23T00:01:00Z"),
     )
     .await;
 
-    let res = app
-        .router
-        .clone()
-        .oneshot(authed(
-            req_empty(Method::GET, "/api/v1/account/proposals"),
-            &token,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let body = read_json(res.into_body()).await;
-    assert_eq!(body.as_array().unwrap().len(), 2);
+    for query in ["", "?status=", "?status=PENDING", "?status=all"] {
+        let res = app
+            .router
+            .clone()
+            .oneshot(authed(
+                req_empty(Method::GET, &format!("/api/v1/account/proposals{query}")),
+                &token,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{query}");
+    }
 }
 
 #[tokio::test]
@@ -818,7 +812,7 @@ async fn proposals_isolated_between_accounts() {
         .router
         .clone()
         .oneshot(authed(
-            req_empty(Method::GET, "/api/v1/account/proposals"),
+            req_empty(Method::GET, "/api/v1/account/proposals?status=pending"),
             &token_b,
         ))
         .await

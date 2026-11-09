@@ -2306,9 +2306,94 @@ describe("the seal gate, on the fake server", () => {
         const kept = theOnlyNote();
         await transport.notes.updateMetadata(kept, { path: "elsewhere/x" });
 
-        await transport.proposals.dismiss("prop_again");
+        const left = await transport.proposals.dismiss("prop_again");
 
         expect(theOnlyNote()).toBe(kept);
+        expect(left).toEqual({ noteId: kept, path: "elsewhere/x" });
+      });
+
+      it("245: a discard keeps the note while it is open, and the typing in it saves", async () => {
+        await hungAccept();
+        const kept = theOnlyNote();
+        const opened = await transport.notes.readBody(kept, { opened: true });
+
+        const left = await transport.proposals.dismiss("prop_again");
+
+        expect(theOnlyNote()).toBe(kept);
+        expect(left).toEqual({ noteId: kept, path: "in/x" });
+        await transport.notes.patchBody(kept, {
+          body: "typed before the save landed",
+          opCount: opened.opCount + 1,
+          previousSnapshotId: opened.snapshotId,
+        });
+        expect(await bodyOf(kept)).toBe("typed before the save landed");
+      });
+
+      it("244: after a lock a discard leaves the note and names it", async () => {
+        await hungAccept();
+        const kept = theOnlyNote();
+        transport.lock();
+        await transport.unlock(SECRET);
+
+        const left = await transport.proposals.dismiss("prop_again");
+
+        expect(theOnlyNote()).toBe(kept);
+        expect(left).toEqual({ noteId: kept, path: "in/x" });
+      });
+
+      it("a discard with no note behind it names none", async () => {
+        await newNoteItem();
+
+        expect(await transport.proposals.dismiss("prop_again")).toBeNull();
+      });
+
+      /** The note listings this page asks for from here on. */
+      function listings() {
+        const sent: string[] = [];
+        around(async (method, path, _body, send) => {
+          if (method === "GET" && path.endsWith("/account/notes")) sent.push(path);
+          return send();
+        });
+        return sent;
+      }
+
+      it("a discard with no note behind it reads no listing of every note", async () => {
+        await newNoteItem();
+        await transport.notes.list();
+        const sent = listings();
+
+        expect(await transport.proposals.dismiss("prop_again")).toBeNull();
+
+        expect(sent).toEqual([]);
+      });
+
+      it("a reject with no note behind it reads no listing of every note", async () => {
+        await newNoteItem();
+        await transport.notes.list();
+        const sent = listings();
+
+        await transport.proposals.reject("prop_again", {});
+
+        expect(sent).toEqual([]);
+      });
+
+      it("a discard of an open note it made names it without a listing of every note", async () => {
+        await hungAccept();
+        const kept = theOnlyNote();
+        await transport.notes.readBody(kept, { opened: true });
+        const sent = listings();
+
+        expect(await transport.proposals.dismiss("prop_again")).toEqual({
+          noteId: kept,
+          path: "in/x",
+        });
+        expect(sent).toEqual([]);
+      });
+
+      it("a discard that takes the note away names none", async () => {
+        await hungAccept();
+
+        expect(await transport.proposals.dismiss("prop_again")).toBeNull();
       });
 
       it("a discard the server refuses leaves the note", async () => {

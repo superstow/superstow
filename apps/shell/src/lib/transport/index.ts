@@ -28,6 +28,7 @@ export type {
   DecryptedSnapshot,
   Draft,
   DraftsGateway,
+  LeftNote,
   NotesGateway,
   PairingsGateway,
   PatchBodyInput,

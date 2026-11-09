@@ -98,6 +98,7 @@ import type {
   CreateNoteInput,
   DecryptedSnapshot,
   FoldersGateway,
+  LeftNote,
   PairingsGateway,
   PatchBodyInput,
   ProposalBodyResult,
@@ -423,6 +424,8 @@ export function createHttpTransport({
   // one that lands. Only a try in this page knows; after a lock the note counts as
   // changed, which leaves it as it is and says so.
   const firstHeads = new Map<string, Set<string>>();
+  // Those of them the person opened here: one may hold typing not saved yet.
+  const openedMade = new Set<string>();
   // Pins an approve left on because it may land yet, by the request they were
   // for: a deny of that request takes them back.
   const unanswered = new Map<string, string[]>();
@@ -684,25 +687,46 @@ export function createHttpTransport({
    * After a reject or discard has landed: a note a try at accepting the proposal
    * made, and that got no answer, goes too, or agents could read text the person
    * turned down. Only one this page made and nothing has touched since: a note
-   * the person has typed in or moved may hold their own work, so it stays.
+   * the person has opened, typed in or moved may hold their own work, so it
+   * stays. One that stays is returned, so the person is told it is there; this
+   * page cannot tell an untouched one from theirs after a lock or from another tab.
    */
-  async function dropUnansweredTry(proposalId: string): Promise<void> {
-    if (!key) return;
+  async function dropUnansweredTry(proposalId: string): Promise<LeftNote | null> {
+    if (!key) return null;
     const noteId = await noteIdForProposal(key, proposalId);
     const made = firstHeads.get(noteId);
-    if (!made) return;
-    await vault
-      .writing(async (w) => {
-        await w.refreshNotes();
-        const kept = vault.peek(noteId);
-        if (!kept || kept.origin) return;
-        if (vault.metaVersionOf(noteId) !== META_VERSION_AT_CREATE) return;
-        if (!made.has((await api.notes.get(noteId)).snapshot_id)) return;
-        await w.mutate(purgePlan(noteId));
-        firstHeads.delete(noteId);
-      })
-      // The reject landed: a note left behind is better than a reject that reads as failed.
-      .catch(() => undefined);
+    const left = (): LeftNote | null => {
+      const kept = vault.peek(noteId);
+      return kept && !kept.origin && kept.deleted_at === null ? { noteId, path: kept.path } : null;
+    };
+    if (!made || openedMade.has(noteId)) {
+      // Listed only when this page has not seen the note and the server has it:
+      // an edit's id is never a note's, so most discards stop at one small read.
+      if (!vault.peek(noteId)) {
+        const there = await api.notes.get(noteId).then(
+          () => true,
+          () => false,
+        );
+        if (!there) return null;
+        await vault.listNotes().catch(() => undefined);
+      }
+      return left();
+    }
+    return (
+      vault
+        .writing(async (w) => {
+          await w.refreshNotes();
+          const kept = vault.peek(noteId);
+          if (!kept || kept.origin) return null;
+          if (vault.metaVersionOf(noteId) !== META_VERSION_AT_CREATE) return left();
+          if (!made.has((await api.notes.get(noteId)).snapshot_id)) return left();
+          await w.mutate(purgePlan(noteId));
+          firstHeads.delete(noteId);
+          return null;
+        })
+        // The reject landed: a note left behind is better than a reject that reads as failed.
+        .catch(left)
+    );
   }
 
   /** The plan that removes a note for good. */
@@ -813,6 +837,7 @@ export function createHttpTransport({
       },
     ): Promise<DecryptedSnapshot> {
       requireKey();
+      if (opts?.opened && firstHeads.has(noteId)) openedMade.add(noteId);
       // Opening one a listing has moved is read again: it is what ends its private mark.
       if (!opts?.fresh && !(opts?.opened && vault.gate.isRaised(noteId))) {
         const hit = cached(noteId)?.snap;
@@ -956,7 +981,7 @@ export function createHttpTransport({
   }
 
   const proposals = {
-    async list(status?: "pending" | "resolved") {
+    async list(status: "pending" | "resolved") {
       // Documents first: a list of them newer than the rows could call a row behind
       // that was settled and rotated past since. An accept asks again inside the lock.
       if (status === "pending") await vault.sharingBlocked();
@@ -978,7 +1003,7 @@ export function createHttpTransport({
     },
     dismiss: async (proposalId: string) => {
       await api.proposals.dismiss(proposalId);
-      await dropUnansweredTry(proposalId);
+      return dropUnansweredTry(proposalId);
     },
     undo: async (proposalId: string) => {
       await api.proposals.undo(proposalId);
@@ -1214,6 +1239,7 @@ export function createHttpTransport({
     bodies.clear();
     acceptedTargets.clear();
     firstHeads.clear();
+    openedMade.clear();
     unanswered.clear();
     warming = null;
     keyAccountId = null;

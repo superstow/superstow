@@ -9,6 +9,7 @@ import { createMemoryHistory, MemoryRouter, Route, useParams } from "@solidjs/ro
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { takeCarried } from "@/components/reviewing/left-note";
 import { ReviewEditorPanel } from "@/components/reviewing/ReviewEditorPanel";
 import { _resetMockBusForTests } from "@/lib/realtime/bus";
 import { sessionStore } from "@/lib/session";
@@ -220,6 +221,62 @@ describe("ReviewEditorPanel — IndexedDB unavailable", () => {
     );
   });
 
+  it.each([
+    ["Accept"],
+    ["Discard"],
+  ])("223: %s after a read that failed once keeps the draft it never showed", async (button) => {
+    await unlockForTest();
+    await transport.drafts.save({
+      proposalId: "prop-001",
+      body: "MY REAL DRAFT",
+      frontmatter: {},
+      path: null,
+      updatedAt: 1,
+    });
+    const load = transport.drafts.load.bind(transport.drafts);
+    vi.spyOn(transport.drafts, "load")
+      .mockRejectedValueOnce(new DOMException("busy", "UnknownError"))
+      .mockImplementation(load);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByRole("button", { name: button })).toBeEnabled(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("button", { name: button }));
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    expect((await load("prop-001"))?.body).toBe("MY REAL DRAFT");
+  });
+
+  it("223: the kept-draft notice says what Accept and Discard do with it", async () => {
+    await unlockForTest();
+    await transport.drafts.save({
+      proposalId: "prop-001",
+      body: "MY REAL DRAFT",
+      frontmatter: {},
+      path: null,
+      updatedAt: 1,
+    });
+    const load = transport.drafts.load.bind(transport.drafts);
+    vi.spyOn(transport.drafts, "load")
+      .mockRejectedValueOnce(new DOMException("busy", "UnknownError"))
+      .mockImplementation(load);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    renderAt("prop-001");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    await typeAndWaitForSave("typed-over");
+
+    expect(screen.getByTestId("review-draft-kept").textContent).toMatch(
+      /Accept or Discard.*keeps the saved draft/is,
+    );
+  });
+
   it("saves the draft once a later read finds none stored", async () => {
     await unlockForTest();
     const load = transport.drafts.load.bind(transport.drafts);
@@ -370,6 +427,23 @@ describe("ReviewEditorPanel — resolve", () => {
     const pending = await transport.proposals.list("pending");
     expect(pending.some((p) => p.proposal_id === "prop-001")).toBe(false);
     expect(await transport.drafts.load("prop-001")).toBeNull();
+  });
+
+  it("244: a discard that leaves a note an earlier accept made names it in the queue", async () => {
+    await unlockForTest();
+    vi.spyOn(transport.proposals, "dismiss").mockResolvedValue({
+      noteId: "note-left",
+      path: "inbox/left behind",
+    });
+    renderAt("prop-002");
+    await waitFor(() => expect(screen.getByTestId("review-editor-surface")).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Discard$/ }));
+
+    await waitFor(() => expect(screen.getByTestId("queue-sentinel")).toBeInTheDocument());
+    expect(takeCarried()).toMatch(/still in your notes, at inbox\/left behind/);
   });
 
   it("discarding right after an edit does not resurrect the draft (save/resolve race)", async () => {

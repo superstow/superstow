@@ -98,8 +98,9 @@ pub async fn body_moved_from(
     Ok(moved)
 }
 
-/// Whether a re-seal was written to the note after `at`.
-pub async fn resealed_after(
+/// Whether anything was written to the note's body after `at`: a save, or a
+/// re-seal of the same text under another key.
+pub async fn written_after(
     executor: impl Executor<'_, Database = sqlx::Sqlite>,
     account_id: &str,
     note_id: &str,
@@ -107,8 +108,7 @@ pub async fn resealed_after(
 ) -> Result<bool, DbError> {
     let (found,): (bool,) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM snapshots s JOIN notes n ON s.note_id = n.note_id \
-                        WHERE s.note_id = ? AND n.account_id = ? AND s.created_at > ? \
-                          AND s.body_of IS NOT NULL)",
+                        WHERE s.note_id = ? AND n.account_id = ? AND s.created_at > ?)",
     )
     .bind(note_id)
     .bind(account_id)

@@ -448,6 +448,7 @@ export function createFakeTransport(): Transport {
       },
       async dismiss(proposalId) {
         resolveProposal(getProposal(proposalId), "dismissed");
+        return null;
       },
       async undo(proposalId) {
         // The queue-visible half of an undo: the proposal returns to pending.

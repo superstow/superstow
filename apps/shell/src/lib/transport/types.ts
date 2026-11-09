@@ -139,10 +139,19 @@ export interface NotesGateway {
   patchBody(noteId: string, input: PatchBodyInput): Promise<DecryptedSnapshot>;
 }
 
+/** A note an earlier try at accepting a proposal made, still in the notes after
+ *  the proposal was discarded: it may hold the person's work, or this page cannot
+ *  tell, so it stays and the person is told where it is. */
+export interface LeftNote {
+  readonly noteId: string;
+  readonly path: string | null;
+}
+
 export interface ProposalsGateway {
-  list(status?: "pending" | "resolved"): Promise<ReadonlyArray<Proposal>>;
+  list(status: "pending" | "resolved"): Promise<ReadonlyArray<Proposal>>;
   reject(proposalId: string, body: { reason?: string }): Promise<Proposal>;
-  dismiss(proposalId: string): Promise<void>;
+  /** Discard it. Returns a note an earlier try at accepting it left, if any. */
+  dismiss(proposalId: string): Promise<LeftNote | null>;
   undo(proposalId: string): Promise<void>;
 
   /** Read one proposal's body, opened in the browser. */

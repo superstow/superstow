@@ -447,7 +447,7 @@ pub struct BatchResponse {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProposalListQuery {
-    /// "pending" | "resolved". Absent = all.
+    /// "pending" | "resolved". Anything else, or absent, is refused.
     pub status: Option<String>,
 }
 

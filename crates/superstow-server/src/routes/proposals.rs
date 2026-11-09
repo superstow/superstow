@@ -15,7 +15,7 @@ use superstow_db::{proposals::ProposalRow, ProposalStatus};
 use superstow_engine::{ProposalAcceptInput, ProposalStatusFilter, ProposalWithTarget};
 
 use crate::auth::AuthContext;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::wire::{Proposal, ProposalHint, ProposalListQuery, ProposalRejectRequest};
 
@@ -108,12 +108,11 @@ pub async fn list(
     // fetch of target notes, and the staleness rule. What stays here is the wire
     // projection: the stored-hint merge, the hint order, and the
     // Some(vec)/None shape.
+    let filter = ProposalStatusFilter::from_query(query.status.as_deref())
+        .ok_or_else(|| ApiError::invalid_input("status must be pending or resolved"))?;
     let items = state
         .engine
-        .list_proposals_with_targets(
-            &ctx.account_id,
-            ProposalStatusFilter::from_query(query.status.as_deref()),
-        )
+        .list_proposals_with_targets(&ctx.account_id, filter)
         .await?;
 
     let listed: Vec<&str> = items

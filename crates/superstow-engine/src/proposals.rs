@@ -83,32 +83,28 @@ fn resolved_row(
 }
 
 /// How many resolved proposals one History read returns: the most recently
-/// resolved, listed newest made first.
+/// resolved, listed newest made first. The web app's History says so when it
+/// has this many (`HISTORY_LIMIT` there), so the two change together.
 pub const RESOLVED_LIST_LIMIT: i64 = 200;
 
 /// Which slice of the review queue to read. `Resolved` means "any status other
-/// than pending", at most `RESOLVED_LIST_LIMIT` of them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// than pending", at most `RESOLVED_LIST_LIMIT` of them. There is no "every
+/// status": each resolved row holds a full sealed body and none is ever deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProposalStatusFilter {
     Pending,
     Resolved,
-    #[default]
-    All,
 }
 
 impl ProposalStatusFilter {
-    /// Map a transport's optional `status` value onto the filter.
-    ///
-    /// Lives here rather than in each adapter because the fallback is
-    /// load-bearing: anything unrecognised — a missing param, an empty string,
-    /// or a wrong-cased `"PENDING"` — means **All**, matching the HTTP
-    /// endpoint's long-standing behaviour. An adapter that reasonably guessed
-    /// `Pending` for unknown input would silently hide resolved proposals.
-    pub fn from_query(status: Option<&str>) -> Self {
+    /// Map a transport's optional `status` value onto the filter. Anything else,
+    /// missing or unrecognised, is `None`, for the adapter to refuse: a guess
+    /// would silently hide proposals, or read every body.
+    pub fn from_query(status: Option<&str>) -> Option<Self> {
         match status {
-            Some("pending") => Self::Pending,
-            Some("resolved") => Self::Resolved,
-            _ => Self::All,
+            Some("pending") => Some(Self::Pending),
+            Some("resolved") => Some(Self::Resolved),
+            _ => None,
         }
     }
 }
@@ -503,13 +499,14 @@ impl Engine {
             .as_deref()
             .ok_or_else(|| EngineError::invalid_input("proposal has no resolved_at timestamp"))?;
 
-        // An undo deletes the snapshot the accept wrote. A share or un-share since
-        // has re-sealed that text into a newer head, which the undo would leave.
+        // An undo deletes the snapshot the accept wrote. A save, or a share or
+        // un-share, since has carried that text into a newer head, which the undo
+        // would leave: it would report success and change nothing.
         if proposal.status == ProposalStatus::Accepted {
             if let Some(note_id) = &proposal.target_note_id {
-                if snapshots::resealed_after(&mut *tx, account_id, note_id, resolved_at).await? {
+                if snapshots::written_after(&mut *tx, account_id, note_id, resolved_at).await? {
                     return Err(EngineError::invalid_input(
-                        "the note's sharing has changed since this was accepted, so it cannot be undone. Edit the note instead",
+                        "the note has changed since this was accepted (it was saved, or its sharing changed), so it cannot be undone. Edit the note instead",
                     ));
                 }
             }
@@ -611,9 +608,6 @@ impl Engine {
             }
             ProposalStatusFilter::Resolved => {
                 proposals::list_resolved(&self.db, account_id, RESOLVED_LIST_LIMIT).await?
-            }
-            ProposalStatusFilter::All => {
-                proposals::list_for_account(&self.db, account_id, None).await?
             }
         };
 
@@ -941,12 +935,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resolved.len(), 2);
+    }
 
-        let all = engine
-            .list_proposals_with_targets(ACCOUNT, ProposalStatusFilter::All)
-            .await
-            .unwrap();
-        assert_eq!(all.len(), 3);
+    #[test]
+    fn a_status_the_queue_does_not_know_reads_nothing() {
+        for status in [None, Some(""), Some("PENDING"), Some("all")] {
+            assert_eq!(ProposalStatusFilter::from_query(status), None, "{status:?}");
+        }
     }
 
     /// Overwrite a text column with invalid UTF-8, which cannot decode, so any
@@ -1294,7 +1289,7 @@ mod tests {
         insert_proposal(&engine, None, ProposalStatus::Pending, EARLY).await;
         // A different account sees none of it.
         let other = engine
-            .list_proposals_with_targets("ACRN-SOMEONE-ELSE-0002", ProposalStatusFilter::All)
+            .list_proposals_with_targets("ACRN-SOMEONE-ELSE-0002", ProposalStatusFilter::Pending)
             .await
             .unwrap();
         assert!(other.is_empty());

@@ -7,7 +7,8 @@
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RouteErrorBoundary } from "@/components/chrome/RouteErrorBoundary";
-import { ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
+import { carryToQueue } from "@/components/reviewing/left-note";
+import { HISTORY_LIMIT, ReviewingPanel } from "@/components/reviewing/ReviewingPanel";
 import { ApiErrorResponse } from "@/lib/api/errors";
 import { _resetShortcutRegistryForTests } from "@/lib/keyboard/registry";
 import { _resetMockBusForTests, publish } from "@/lib/realtime/bus";
@@ -357,6 +358,57 @@ describe("ReviewingPanel — history", () => {
     expect(screen.queryByRole("button", { name: /Accept/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Discard/ })).not.toBeInTheDocument();
   });
+
+  it("91: one resolved just now is at the top, however long ago it was made", async () => {
+    await unlockForTest();
+    const at = (id: string, made: string, resolved: string) => {
+      const p = store.proposals.get(id);
+      if (!p) throw new Error(`seed is missing ${id}`);
+      p.status = "rejected";
+      p.created_at = made;
+      p.resolved_at = resolved;
+    };
+    at("prop-001", "2026-01-01T00:00:00Z", "2026-11-09T00:00:00Z");
+    at("prop-003", "2026-06-01T00:00:00Z", "2026-07-01T00:00:00Z");
+    render(() => <ReviewingPanel view="history" />);
+
+    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(2), {
+      timeout: 5000,
+    });
+
+    expect(screen.getAllByTestId("proposal-card")[0]).toHaveTextContent(/latency simulator/);
+  });
+
+  it("91: History says when it shows only the newest it keeps", async () => {
+    await unlockForTest();
+    const base = store.proposals.get("prop-001");
+    if (!base) throw new Error("seed is missing prop-001");
+    for (let i = 0; i < HISTORY_LIMIT; i++) {
+      const id = `prop-h${i}`;
+      store.proposals.set(id, {
+        ...base,
+        proposal_id: id,
+        status: "dismissed",
+        resolved_at: nowIso(),
+      });
+    }
+    render(() => <ReviewingPanel view="history" />);
+
+    expect(
+      await screen.findByTestId("history-limit", undefined, { timeout: 5000 }),
+    ).toHaveTextContent(/newest 200/);
+  });
+
+  it("91: History below the limit says nothing about one", async () => {
+    await unlockForTest();
+    resolveInStore("prop-001", "accepted");
+    render(() => <ReviewingPanel view="history" />);
+    await waitFor(() => expect(screen.getAllByTestId("proposal-card")).toHaveLength(1), {
+      timeout: 5000,
+    });
+
+    expect(screen.queryByTestId("history-limit")).toBeNull();
+  });
 });
 
 describe("ReviewingPanel — action loop", () => {
@@ -418,6 +470,36 @@ describe("ReviewingPanel — action loop", () => {
       expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument(),
     );
     expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded.");
+  });
+
+  it("244: a discard that leaves a note an earlier accept made names it", async () => {
+    await unlockForTest();
+    vi.spyOn(transport.proposals, "dismiss").mockResolvedValue({
+      noteId: "note-left",
+      path: "inbox/left behind",
+    });
+    render(() => <ReviewingPanel />);
+    const card = await waitFor(
+      () => screen.getByText(/Proposed new note: error handling spec/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+
+    fireEvent.click(within(card).getByRole("button", { name: /^Discard$/ }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("toast-stack")).toHaveTextContent(
+        /still in your notes, at inbox\/left behind/,
+      ),
+    );
+  });
+
+  it("244: the review editor's notice shows in the queue it leaves for", async () => {
+    await unlockForTest();
+    carryToQueue("carried over");
+
+    render(() => <ReviewingPanel />);
+
+    expect(await screen.findByTestId("toast")).toHaveTextContent("carried over");
   });
 
   // Auto-dismiss behaviour lives in the Toast primitive's own test
@@ -624,6 +706,33 @@ describe("ReviewingPanel — keyboard + filters + bulk select", () => {
     );
     expect(screen.queryByText(/Proposed new note: error handling spec/)).not.toBeInTheDocument();
     expect(await screen.findByTestId("toast")).toHaveTextContent("Discarded 2.");
+  });
+
+  it("244: a bulk discard names a note one of them left", async () => {
+    await unlockForTest();
+    vi.spyOn(transport.proposals, "dismiss").mockImplementation(async (id) =>
+      id === "prop-002" ? { noteId: "note-left", path: "inbox/left behind" } : null,
+    );
+    render(() => <ReviewingPanel />);
+    const first = await waitFor(
+      () => screen.getByText(/Proposed addition: latency simulator/).closest("li") as HTMLElement,
+      { timeout: 5000 },
+    );
+    const second = screen
+      .getByText(/Proposed new note: error handling spec/)
+      .closest("li") as HTMLElement;
+    fireEvent.click(within(first).getByTestId("proposal-card"), { shiftKey: true });
+    fireEvent.click(within(second).getByTestId("proposal-card"), { shiftKey: true });
+
+    fireEvent.click(
+      within(screen.getByTestId("bulk-action-bar")).getByRole("button", { name: /^Discard$/ }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("toast-stack")).toHaveTextContent(
+        /still in your notes, at inbox\/left behind/,
+      ),
+    );
   });
 
   it("Escape clears bulk selection when the panels are closed", async () => {

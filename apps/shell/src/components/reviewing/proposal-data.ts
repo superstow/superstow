@@ -88,19 +88,22 @@ export function applyFilters(
     }
     return true;
   });
+  // When it was resolved, for History: one dealt with just now is the newest,
+  // however long it waited. A pending one has only when it was made.
+  const when = (item: DecryptedProposal) => item.proposal.resolved_at ?? item.proposal.created_at;
   const sorted = [...filtered];
   switch (filter.sort) {
     case "newest":
-      sorted.sort((a, b) => b.proposal.created_at.localeCompare(a.proposal.created_at));
+      sorted.sort((a, b) => when(b).localeCompare(when(a)));
       break;
     case "oldest":
-      sorted.sort((a, b) => a.proposal.created_at.localeCompare(b.proposal.created_at));
+      sorted.sort((a, b) => when(a).localeCompare(when(b)));
       break;
     case "by_source":
       sorted.sort((a, b) => {
         const cmp = a.pairingLabel.localeCompare(b.pairingLabel);
         if (cmp !== 0) return cmp;
-        return b.proposal.created_at.localeCompare(a.proposal.created_at);
+        return when(b).localeCompare(when(a));
       });
       break;
   }

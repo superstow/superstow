@@ -251,11 +251,8 @@ export function createApiClient(config: ApiClientConfig) {
     },
 
     proposals: {
-      list: (status?: "pending" | "resolved") =>
-        request<ReadonlyArray<Proposal>>(
-          "GET",
-          `/account/proposals${status ? `?status=${status}` : ""}`,
-        ),
+      list: (status: "pending" | "resolved") =>
+        request<ReadonlyArray<Proposal>>("GET", `/account/proposals?status=${status}`),
       accept: (proposalId: string, body: ProposalAcceptRequest) =>
         request<Proposal>("POST", `/proposals/${proposalId}/accept`, body, LOCKED_WRITE_TIMEOUT_MS),
       reject: (proposalId: string, body: ProposalRejectRequest) =>

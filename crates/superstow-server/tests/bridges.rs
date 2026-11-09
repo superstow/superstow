@@ -1718,6 +1718,95 @@ async fn an_undo_after_a_reseal_is_refused() {
     assert_eq!(head().await, json!("snap_unshare43"));
 }
 
+/// A save after the accept carries the accepted text forward in a newer head, so
+/// an undo that deletes only the accept's snapshot would change nothing on screen
+/// while reporting success. It is refused and says why.
+#[tokio::test]
+async fn an_undo_after_a_later_edit_is_refused() {
+    let app = build_router(AppState::for_tests(test_pool().await));
+    let (session, account) = signup(&app).await;
+    note(&app, &session, "note_shared44", "shared").await;
+    let (_, proposer) = approved_bridge(&app, &session, &account).await;
+    let head = || {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            let (_, h) = send(
+                &app,
+                Method::GET,
+                "/api/v1/notes/note_shared44",
+                Auth::Session(&session),
+                None,
+            )
+            .await;
+            h["snapshot_id"].clone()
+        }
+    };
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/bridge/proposals",
+        Auth::Bridge(&proposer),
+        Some(json!({
+            "proposal_id": "prop_undo44", "target_note_id": "note_shared44",
+            "base_snapshot_id": head().await,
+            "body": "Ym9keQ", "meta": "bWV0YQ", "seal_key": 1,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/proposals/prop_undo44/accept",
+        Auth::Session(&session),
+        Some(json!({
+            "materialized_snapshot": { "snapshot_id": "snap_accept44", "payload": "bmV3", "seal_key": 1 },
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &app,
+        Method::PATCH,
+        "/api/v1/notes/note_shared44",
+        Auth::Session(&session),
+        Some(json!({
+            "previous_snapshot_id": "snap_accept44",
+            "snapshot": { "snapshot_id": "snap_edit44", "payload": "bmV3ZXI", "nonce": "",
+                          "associated_data": "", "op_count": 0, "seal_key": 1 },
+            "ops": [],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/v1/proposals/prop_undo44/undo",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.to_string().contains("changed since this was accepted"),
+        "{body}"
+    );
+    assert_eq!(head().await, json!("snap_edit44"));
+    let (_, pending) = send(
+        &app,
+        Method::GET,
+        "/api/v1/account/proposals?status=pending",
+        Auth::Session(&session),
+        None,
+    )
+    .await;
+    assert_eq!(pending, json!([]));
+}
+
 /// A bridge approved and never collected holds a wrap no program ever received.
 /// When it expires nobody holds that key who did not already, so nothing is owed:
 /// the next save lands, with no rotation first.
