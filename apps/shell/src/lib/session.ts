@@ -57,23 +57,22 @@ export function beginSession(bearer: string, accountId: string): void {
 }
 
 /**
- * End the server session behind this tab, then drop local state.
+ * End the server sessions behind this tab, then drop local state.
  *
  * Web only. The session cookie is HttpOnly, so JavaScript cannot clear it, and
  * `endSession` alone would leave it authorising requests: anyone opening the
  * app on the same browser afterwards would get past the session probe and
- * could list note paths and frontmatter. Revoking the current session on the
- * server is what actually signs out. Best-effort by design: if the server
- * cannot be reached the local state is still dropped, and the session expires
- * on its own schedule.
+ * could list note paths and frontmatter. The server's sign-out ends the
+ * session this tab's bearer names and the one the cookie carries, which can
+ * be another tab's, and clears the cookie. Best-effort by design: if the
+ * server cannot be reached the local state is still dropped, and the session
+ * expires on its own schedule.
  */
 export async function signOutOfServer(): Promise<void> {
   try {
-    const sessions = await transport.sessions.list();
-    const current = sessions.find((s) => s.is_current);
-    if (current) await transport.sessions.revoke(current.session_id);
+    await transport.auth.signOut();
   } catch {
-    // Unreachable server or an already-dead session: nothing left to revoke.
+    // Unreachable server: nothing more this tab can do.
   } finally {
     endSession();
     forgetVaultPrefs();

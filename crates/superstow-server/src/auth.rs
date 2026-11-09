@@ -34,16 +34,33 @@ fn extract_bearer(req: &Request) -> Option<String> {
 /// [`extract_bearer`] for a handler that sees the headers but runs outside
 /// the auth middleware (login, which may come from a signed-in device).
 pub(crate) fn bearer_from_headers(headers: &http::HeaderMap) -> Option<String> {
-    if let Some(auth) = headers.get(http::header::AUTHORIZATION) {
-        if let Ok(s) = auth.to_str() {
-            if let Some(rest) = s.strip_prefix("Bearer ") {
-                let trimmed = rest.trim();
-                if !trimmed.is_empty() {
-                    return Some(trimmed.to_string());
-                }
-            }
+    authorization_bearer(headers).or_else(|| session_cookie_from(headers))
+}
+
+/// Every session token a request carries: the `Authorization` bearer and the
+/// session cookie, which can name different sessions (each tab keeps its own,
+/// and the cookie holds the newest). Sign-out ends both.
+pub(crate) fn session_tokens(headers: &http::HeaderMap) -> Vec<String> {
+    let mut tokens: Vec<String> = authorization_bearer(headers).into_iter().collect();
+    if let Some(cookie) = session_cookie_from(headers) {
+        if !tokens.contains(&cookie) {
+            tokens.push(cookie);
         }
     }
+    tokens
+}
+
+fn authorization_bearer(headers: &http::HeaderMap) -> Option<String> {
+    let rest = headers
+        .get(http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")?
+        .trim();
+    (!rest.is_empty()).then(|| rest.to_string())
+}
+
+fn session_cookie_from(headers: &http::HeaderMap) -> Option<String> {
     let cookie_header = headers.get(http::header::COOKIE)?.to_str().ok()?;
     cookie_value(cookie_header, COOKIE_NAME)
 }

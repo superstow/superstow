@@ -59,6 +59,12 @@ pub struct AppState {
     /// targeted. Prevents account-id enumeration via the response oracle
     /// and bounds brute force from a single source.
     pub login_limiter: Arc<IpRateLimiter>,
+    /// Passphrase guesses per host (an IPv6 /64), where something else
+    /// already bounds what they write: change-passphrase and delete-account
+    /// (signed in, with per-session budgets), and a known device's sign-in
+    /// once its /48's `login_limiter` budget is spent. So a neighbour in the
+    /// same /48 cannot refuse them.
+    pub host_guess_limiter: Arc<IpRateLimiter>,
     /// Signups per source IP: each one creates an account.
     pub signup_limiter: Arc<IpRateLimiter>,
     /// The code a signup must carry, from `SIGNUP_INVITE_CODE`. `None` (unset
@@ -89,7 +95,13 @@ pub struct AppState {
 impl AppState {
     pub fn new(db: DbPool) -> Self {
         let event_bus = Arc::new(EventBus::new());
-        let polar = PolarConfig::from_env().map(Arc::new);
+        let setup = PolarConfig::from_env();
+        let line = crate::billing::billing_status_line(&setup);
+        match &setup {
+            Err(crate::billing::BillingOff::Missing(_)) => eprintln!("{line}"),
+            _ => println!("{line}"),
+        }
+        let polar = setup.ok().map(Arc::new);
         // Plans limit anyone only where they can be paid for.
         let engine = engine_for(db.clone(), &event_bus).with_plan_limits(polar.is_some());
         Self {
@@ -97,6 +109,7 @@ impl AppState {
             engine,
             login_params_limiter: Arc::new(IpRateLimiter::new(20, Duration::from_secs(60))),
             login_limiter: Arc::new(IpRateLimiter::new(20, Duration::from_secs(60))),
+            host_guess_limiter: Arc::new(IpRateLimiter::new(20, Duration::from_secs(60))),
             signup_limiter: Arc::new(IpRateLimiter::new(10, Duration::from_secs(3600))),
             signup_invite_code: invite_code_from_env(),
             bridge_request_limiter: Arc::new(IpRateLimiter::new(10, Duration::from_secs(600))),
@@ -123,6 +136,7 @@ impl AppState {
             engine,
             login_params_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
             login_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
+            host_guess_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
             signup_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),
             signup_invite_code: None,
             bridge_request_limiter: Arc::new(IpRateLimiter::new(10_000, Duration::from_secs(60))),

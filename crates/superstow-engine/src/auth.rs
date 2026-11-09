@@ -16,7 +16,7 @@ use superstow_core::{
 };
 use superstow_db::{
     accounts::{self, AccountRow},
-    auth_failures, devices,
+    auth_failures, devices, server_secrets,
     sessions::{self, SessionRow},
     AccountStatus, DbError,
 };
@@ -96,6 +96,29 @@ fn is_account_id(id: &str) -> bool {
         && groups
             .iter()
             .all(|g| g.len() == 4 && g.bytes().all(|b| CROCKFORD.contains(&b)))
+}
+
+/// The settings `login_params` gives an account number with no account: the
+/// cost settings the client signs up with, and a 16 byte salt in the client's
+/// padded base64, taken from SHA-256 over the server's secret and the number.
+/// Truncating the hash leaves nothing to extend, and nobody without the secret
+/// can tell the salt from a random one.
+fn stand_in_kdf_params(secret: &str, account_id: &str) -> KdfParams {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"superstow login-params stand-in salt\0");
+    hasher.update(secret.as_bytes());
+    hasher.update([0]);
+    hasher.update(account_id.as_bytes());
+    KdfParams {
+        algorithm: "argon2id".into(),
+        v: 19,
+        t: MIN_ARGON2_T,
+        m: MIN_ARGON2_M_KIB,
+        p: MIN_ARGON2_P,
+        salt: STANDARD.encode(&hasher.finalize()[..16]),
+    }
 }
 
 /// Validate signup input: passphrase-hash shape + KDF parameter bounds.
@@ -196,20 +219,23 @@ impl Engine {
     }
 
     /// Return the KDF params for an account so the client can derive the same key
-    /// before authenticating. Vague-error: a missing account and a closed one are
-    /// indistinguishable (both `NotFound`), so this can't be used to probe which
-    /// account numbers exist. A corrupt stored value surfaces as a `Json` error
-    /// (redacted to 500) — the storage format stays the engine's concern.
+    /// before authenticating. A well-formed account number with no account gets
+    /// settings that look like a real account's (the client's own cost settings
+    /// and a salt derived from a server secret and the number), the same on
+    /// every request, so this can't be used to probe which account numbers
+    /// exist. Both paths read the secret and the account, so they do the same
+    /// work. A closed account answers with its own settings, like an open one.
+    /// Only a malformed number is `NotFound`: that reveals nothing. A corrupt
+    /// stored value surfaces as a `Json` error (redacted to 500).
     pub async fn login_params(&self, account_id: &str) -> EngineResult<KdfParams> {
         if !is_account_id(account_id) {
             return Err(EngineError::not_found("no such account"));
         }
-        let account = accounts::get_by_id(&self.db, account_id).await?;
-        match account {
-            Some(row) if row.status != AccountStatus::Closed => {
-                Ok(serde_json::from_str(&row.kdf_params)?)
-            }
-            _ => Err(EngineError::not_found("no such account")),
+        let secret = server_secrets::get(&self.db, server_secrets::LOGIN_PARAMS).await?;
+        let stand_in = stand_in_kdf_params(&secret, account_id);
+        match accounts::get_by_id(&self.db, account_id).await? {
+            Some(row) => Ok(serde_json::from_str(&row.kdf_params)?),
+            None => Ok(stand_in),
         }
     }
 
@@ -375,6 +401,19 @@ impl Engine {
         Ok(devices::is_known(&self.db, &hash, account_id)
             .await?
             .then(|| format!("device:{hash}")))
+    }
+
+    /// Whether `device` is a device cookie that has signed in to `account_id`
+    /// before.
+    pub async fn is_known_device(
+        &self,
+        account_id: &str,
+        device: Option<&str>,
+    ) -> EngineResult<bool> {
+        Ok(self
+            .known_device_budget(account_id, device)
+            .await?
+            .is_some())
     }
 
     /// Remember this browser as one that signed in to `account_id`, after a
@@ -1078,14 +1117,39 @@ mod tests {
         assert!(matches!(err, EngineError::InvalidInput(_)));
     }
 
+    /// An account number with no account gets settings that look like a real
+    /// account's and stay the same, so the answer does not say which numbers
+    /// exist. Another number, or another server, gets another salt.
     #[tokio::test]
-    async fn login_params_vague_error_for_unknown_account() {
+    async fn login_params_for_an_unknown_account_look_real_and_stay_the_same() {
         let e = engine().await;
-        let err = e
-            .login_params("ACRN-NONE-NONE-NONE-NONE")
+        let first = e.login_params(UNKNOWN_ID).await.unwrap();
+        let again = e.login_params(UNKNOWN_ID).await.unwrap();
+        assert_eq!(first.salt, again.salt);
+        let real = signup_input(HASH_A).kdf_params;
+        assert_eq!(
+            (first.algorithm.as_str(), first.v, first.t, first.m, first.p),
+            (real.algorithm.as_str(), real.v, real.t, real.m, real.p)
+        );
+        validate_kdf_params(&first).expect("a salt shaped like a client's");
+        assert_ne!(first.salt, real.salt);
+
+        let other = e.login_params("ACRN-0000-0000-0000-0001").await.unwrap();
+        assert_ne!(other.salt, first.salt);
+        let elsewhere = engine().await.login_params(UNKNOWN_ID).await.unwrap();
+        assert_ne!(elsewhere.salt, first.salt);
+    }
+
+    /// A closed account answers like an open one: with its own settings.
+    #[tokio::test]
+    async fn login_params_for_a_closed_account_are_its_own() {
+        let e = engine().await;
+        let (acct, _, _) = e.signup(signup_input(HASH_A), None).await.unwrap();
+        accounts::set_status(&e.db, &acct.account_id, AccountStatus::Closed)
             .await
-            .unwrap_err();
-        assert!(matches!(err, EngineError::NotFound(_)));
+            .unwrap();
+        let params = e.login_params(&acct.account_id).await.unwrap();
+        assert_eq!(params.salt, signup_input(HASH_A).kdf_params.salt);
     }
 
     #[tokio::test]

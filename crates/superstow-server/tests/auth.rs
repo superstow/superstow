@@ -248,19 +248,49 @@ async fn login_params_returns_kdf_for_known_account() {
     assert_eq!(body["kdf_params"]["v"], 19);
 }
 
+/// An account number with no account gets the same kind of answer as one
+/// with an account, the same each time, so the answer does not say which
+/// numbers exist. A malformed number still gets 404: that reveals nothing.
 #[tokio::test]
-async fn login_params_404_for_unknown_account() {
+async fn login_params_for_an_unknown_account_look_like_a_real_one() {
     let app = build_app().await;
-    let response = app
-        .oneshot(req_with_addr(
-            Method::GET,
-            "/api/v1/auth/login-params?account_id=ACRN-NONE-NONE-NONE-NONE",
-            Body::empty(),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(read_json(response.into_body()).await["code"], "not_found");
+    let (account_id, _) = signup_and_get_token(&app).await;
+    let params = |id: String| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(req_with_addr(
+                    Method::GET,
+                    &format!("/api/v1/auth/login-params?account_id={id}"),
+                    Body::empty(),
+                ))
+                .await
+                .unwrap();
+            (response.status(), read_json(response.into_body()).await)
+        }
+    };
+
+    let (status, real) = params(account_id).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, unknown) = params("ACRN-0000-0000-0000-0000".into()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, again) = params("ACRN-0000-0000-0000-0000".into()).await;
+    assert_eq!(unknown, again);
+    for field in ["algorithm", "v", "t", "m", "p"] {
+        assert_eq!(
+            unknown["kdf_params"][field], real["kdf_params"][field],
+            "{field}"
+        );
+    }
+    let salt = unknown["kdf_params"]["salt"].as_str().unwrap();
+    assert_eq!(
+        salt.len(),
+        real["kdf_params"]["salt"].as_str().unwrap().len()
+    );
+
+    let (status, body) = params("ACRN-NONE-NONE-NONE-NONE".into()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "not_found");
 }
 
 /* ─────────────────────── login ─────────────────────── */
@@ -663,6 +693,122 @@ async fn logins_share_a_budget_across_an_ipv6_48() {
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }
 
+/// An app whose login limit is two a minute, as one /48 would see it.
+async fn app_with_a_tight_login_limit() -> axum::Router {
+    let mut state = AppState::for_tests(test_pool().await);
+    state.login_limiter = std::sync::Arc::new(superstow_server::rate_limit::IpRateLimiter::new(
+        2,
+        std::time::Duration::from_secs(60),
+    ));
+    build_router(state)
+}
+
+fn from_client(mut req: Request<Body>, client: &str) -> Request<Body> {
+    req.headers_mut()
+        .insert("x-forwarded-for", client.parse().unwrap());
+    req
+}
+
+/// Spend the /48's login budget from one host in it, the way a neighbour on
+/// the same ISP or carrier block can.
+async fn spend_the_48(app: &axum::Router, neighbour: &str) {
+    let body = json!({"account_id": "ACRN-0000-0000-0000-0000", "passphrase_hash": FAKE_HASH_ALT});
+    for _ in 0..3 {
+        let req = req_with_addr(
+            Method::POST,
+            "/api/v1/auth/login",
+            Body::from(body.to_string()),
+        );
+        app.clone()
+            .oneshot(from_client(req, neighbour))
+            .await
+            .unwrap();
+    }
+}
+
+/// Change-passphrase and delete-account are signed in, have per-session guess
+/// budgets and write no unbounded rows, so they key on the host: a neighbour
+/// in the same /48 spending its login budget does not refuse the owner.
+#[tokio::test]
+async fn a_neighbour_spending_the_48_does_not_refuse_an_owners_account_changes() {
+    let app = app_with_a_tight_login_limit().await;
+    let (_, token) = signup_and_get_token(&app).await;
+    spend_the_48(&app, "2001:db8:1:1::1").await;
+
+    let change = json!({
+        "current_passphrase_hash": FAKE_HASH_ALT,
+        "new_passphrase_hash": FAKE_HASH_ALT,
+        "new_kdf_params": signup_json(FAKE_HASH)["kdf_params"],
+        "new_wrapped_key": "AAAA",
+    });
+    let req = authed(
+        Method::POST,
+        "/api/v1/account/passphrase",
+        &token,
+        Body::from(change.to_string()),
+    );
+    let r = app
+        .clone()
+        .oneshot(from_client(req, "2001:db8:1:2::1"))
+        .await
+        .unwrap();
+    assert_ne!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    let req = authed(
+        Method::DELETE,
+        "/api/v1/account",
+        &token,
+        Body::from(json!({"passphrase_hash": FAKE_HASH_ALT}).to_string()),
+    );
+    let r = app
+        .clone()
+        .oneshot(from_client(req, "2001:db8:1:2::1"))
+        .await
+        .unwrap();
+    assert_ne!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// A device that signed in to the account before still signs in while a
+/// neighbour keeps the /48's budget spent: past that budget it has one of its
+/// own. No cookie, or one the account never gave, is still refused.
+#[tokio::test]
+async fn a_known_device_signs_in_while_a_neighbour_spends_the_48() {
+    let app = app_with_a_tight_login_limit().await;
+    let signup = app
+        .clone()
+        .oneshot(req_with_addr(
+            Method::POST,
+            "/api/v1/auth/signup",
+            signup_body(FAKE_HASH),
+        ))
+        .await
+        .unwrap();
+    let device = device_cookie(&signup).unwrap();
+    let account_id = read_json(signup.into_body()).await["account"]["account_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    spend_the_48(&app, "2001:db8:1:1::1").await;
+
+    let login = |cookie: Option<&str>| {
+        let body = json!({"account_id": account_id, "passphrase_hash": FAKE_HASH}).to_string();
+        let mut req = req_with_addr(Method::POST, "/api/v1/auth/login", Body::from(body));
+        if let Some(cookie) = cookie {
+            req.headers_mut().insert(
+                header::COOKIE,
+                format!("__Host-superstow_device={cookie}").parse().unwrap(),
+            );
+        }
+        from_client(req, "2001:db8:1:2::1")
+    };
+    for cookie in [None, Some("dev_MADEUP0000000000000000000000")] {
+        let r = app.clone().oneshot(login(cookie)).await.unwrap();
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS, "{cookie:?}");
+    }
+    let r = app.clone().oneshot(login(Some(&device))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
 /* ─────────────────────── account (authed) ─────────────────────── */
 
 fn authed(method: Method, uri: &str, token: &str, body: Body) -> Request<Body> {
@@ -740,6 +886,97 @@ async fn cookie_auth_works() {
 
     let response = app.oneshot(req).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+/* ─────────────────────── sign-out ─────────────────────── */
+
+async fn login_token(app: &axum::Router, account_id: &str) -> String {
+    let body = json!({"account_id": account_id, "passphrase_hash": FAKE_HASH}).to_string();
+    let response = app
+        .clone()
+        .oneshot(req_with_addr(
+            Method::POST,
+            "/api/v1/auth/login",
+            Body::from(body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    read_json(response.into_body()).await["bearer_token"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn account_status_with(app: &axum::Router, token: &str) -> StatusCode {
+    app.clone()
+        .oneshot(authed(Method::GET, "/api/v1/account", token, Body::empty()))
+        .await
+        .unwrap()
+        .status()
+}
+
+/// Each tab keeps its own session, and the cookie carries the newest one, so
+/// the session a tab's bearer names can differ from the cookie's. Signing out
+/// ends both and clears the cookie, or the cookie's session would stay live
+/// and anyone opening the app on that browser would reach the unlock screen.
+#[tokio::test]
+async fn sign_out_ends_the_bearers_and_the_cookies_session_and_clears_the_cookie() {
+    let app = build_app().await;
+    let (account_id, this_tab) = signup_and_get_token(&app).await;
+    let in_cookie = login_token(&app, &account_id).await;
+    let elsewhere = login_token(&app, &account_id).await;
+
+    let mut req = authed(
+        Method::POST,
+        "/api/v1/auth/sign-out",
+        &this_tab,
+        Body::empty(),
+    );
+    req.headers_mut().insert(
+        header::COOKIE,
+        format!("superstow_session={in_cookie}").parse().unwrap(),
+    );
+    let response = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let cleared = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("superstow_session="))
+        .expect("the session cookie is cleared")
+        .to_string();
+    assert!(cleared.starts_with("superstow_session=;"), "{cleared}");
+    assert!(cleared.contains("Max-Age=0"), "{cleared}");
+
+    for token in [&this_tab, &in_cookie] {
+        assert_eq!(
+            account_status_with(&app, token).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    // A session neither carried is some other browser's, and stays.
+    assert_eq!(account_status_with(&app, &elsewhere).await, StatusCode::OK);
+}
+
+/// A sign-out with nothing to end, or with a session that already ended,
+/// still answers 204 and clears the cookie: the person is signed out.
+#[tokio::test]
+async fn sign_out_with_no_live_session_still_clears_the_cookie() {
+    let app = build_app().await;
+    for token in [None, Some("sess_not_a_session")] {
+        let mut req = req_with_addr(Method::POST, "/api/v1/auth/sign-out", Body::empty());
+        if let Some(token) = token {
+            req.headers_mut().insert(
+                header::COOKIE,
+                format!("superstow_session={token}").parse().unwrap(),
+            );
+        }
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{token:?}");
+        assert!(response.headers().contains_key(header::SET_COOKIE));
+    }
 }
 
 /* ─────────────────────── sessions ─────────────────────── */

@@ -119,6 +119,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/auth/login",
             post(routes::auth::login).layer(DefaultBodyLimit::max(LOGIN_BODY_LIMIT)),
         )
+        .route("/api/v1/auth/sign-out", post(routes::auth::sign_out))
         .route("/api/v1/health", get(routes::health::get))
         .route(
             "/api/v1/billing/polar-webhook",

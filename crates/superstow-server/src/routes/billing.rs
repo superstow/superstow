@@ -186,14 +186,15 @@ pub struct DeleteAccountRequest {
 }
 
 /// `DELETE /api/v1/account`: erase the account and everything it owns, after
-/// proving the passphrase. Rate-limited like a login.
+/// proving the passphrase. Rate-limited per host, and a wrong passphrase
+/// counts against this session's guess budget.
 pub async fn delete_account(
     State(state): State<AppState>,
     client_ip: ClientIp,
     Extension(ctx): Extension<AuthContext>,
     Json(req): Json<DeleteAccountRequest>,
 ) -> ApiResult<StatusCode> {
-    if !state.login_limiter.check(client_ip.guesses()) {
+    if !state.host_guess_limiter.check(client_ip.0) {
         return Err(ApiError::rate_limited("too many attempts"));
     }
     state

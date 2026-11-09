@@ -151,6 +151,7 @@ export function createApiClient(config: ApiClientConfig) {
           `/auth/login-params?account_id=${encodeURIComponent(accountId)}`,
         ),
       login: (body: AuthLoginRequest) => request<AuthLoginResponse>("POST", "/auth/login", body),
+      signOut: () => request<void>("POST", "/auth/sign-out"),
     },
 
     account: {

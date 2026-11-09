@@ -1,4 +1,4 @@
-//! Auth endpoints: signup, login-params, login.
+//! Auth endpoints: signup, login-params, login, sign-out.
 //!
 //! Thin transport adapters over [`superstow_engine::Engine`]'s auth methods. The
 //! handlers own only transport concerns: the per-IP rate limiters (they need the
@@ -9,7 +9,7 @@
 
 use axum::{
     extract::{Query, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     response::{AppendHeaders, IntoResponse, Response},
     Json,
 };
@@ -31,6 +31,11 @@ use crate::wire::{
 /// production always runs behind an HTTPS reverse proxy.
 fn session_cookie(session_id: &str) -> String {
     format!("superstow_session={session_id}; HttpOnly; SameSite=Strict; Path=/; Secure")
+}
+
+/// The Set-Cookie value that removes the session cookie.
+fn cleared_session_cookie() -> String {
+    format!("{}; Max-Age=0", session_cookie(""))
 }
 
 /// Build the Set-Cookie value for a new device cookie. `__Host-` keeps a
@@ -154,18 +159,28 @@ pub async fn login(
     headers: HeaderMap,
     Json(input): Json<LoginInput>,
 ) -> ApiResult<Response> {
-    // Per-IP brute-force cap (transport): regardless of which account_id the
-    // attacker targets, they can't spam logins from a single source. Runs
-    // before the engine so a flood never reaches the per-account counter.
-    if !state.login_limiter.check(client_ip.guesses()) {
-        return Err(ApiError::rate_limited("too many login attempts"));
-    }
-
     // A signed-in device unlocking sends its session too, and a device that
     // signed in before its device cookie; the engine gives either its own
     // guess budget.
     let current = crate::auth::bearer_from_headers(&headers);
     let device = crate::auth::device_from_headers(&headers);
+
+    // Per-IP brute-force cap (transport): regardless of which account_id the
+    // attacker targets, they can't spam logins from a single source. Runs
+    // before the engine so a flood never reaches the per-account counter.
+    // Past it, a device that signed in to this account before has a per-host
+    // budget of its own, so a neighbour in the same /48 cannot keep the owner
+    // out. That budget is checked before the device lookup, which it bounds.
+    if !state.login_limiter.check(client_ip.guesses())
+        && !(device.is_some()
+            && state.host_guess_limiter.check(client_ip.0)
+            && state
+                .engine
+                .is_known_device(&input.account_id, device.as_deref())
+                .await?)
+    {
+        return Err(ApiError::rate_limited("too many login attempts"));
+    }
     let (account_row, session_row, bearer_token) = state
         .engine
         .login(
@@ -182,6 +197,34 @@ pub async fn login(
             session: session_from_row(&session_row, true),
             bearer_token,
         }),
+    )
+        .into_response())
+}
+
+/// `POST /api/v1/auth/sign-out`: end the session the request's bearer names
+/// and the one its cookie carries, and clear the cookie. Outside the auth
+/// middleware, since either may already have ended. Holding a token is what
+/// proves the right to end its session, so a token that names none is skipped
+/// and the answer is 204 either way: the person is signed out.
+///
+/// The cookie's session may be another tab's (each tab keeps its own, and the
+/// cookie holds the newest). It ends anyway: the cookie is the browser's, and
+/// leaving it live is what let anyone opening the app afterwards reach the
+/// unlock screen. Such a tab finds its session gone on its next request and
+/// asks for a full sign-in. A tab on a session of its own stays signed in
+/// until it reloads, when there is no cookie left to carry it.
+pub async fn sign_out(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
+    for token in crate::auth::session_tokens(&headers) {
+        if let Some(session) = state.engine.resolve_session(&token).await? {
+            state
+                .engine
+                .delete_session(&session.account_id, &session.session_id)
+                .await?;
+        }
+    }
+    Ok((
+        AppendHeaders([(http::header::SET_COOKIE, cleared_session_cookie())]),
+        StatusCode::NO_CONTENT,
     )
         .into_response())
 }

@@ -37,21 +37,75 @@ pub struct PolarConfig {
     pub public_url: String,
 }
 
-impl PolarConfig {
-    /// Read the configuration, or `None` when billing is not set up. Every
-    /// variable must be present: a half-configured billing is worse than none.
-    pub fn from_env() -> Option<Self> {
-        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-        let mut products = HashMap::new();
-        for months in superstow_engine::billing::DURATIONS_MONTHS {
-            products.insert(months, var(&format!("POLAR_PRODUCT_{months}M"))?);
+/// Why billing is off, for the line the server prints at start.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BillingOff {
+    /// No Polar variable is set: a copy that takes no payments.
+    NotSetUp,
+    /// Some are set and these are missing or blank: a half-configured deploy.
+    Missing(Vec<String>),
+}
+
+/// The line the server prints at start: whether billing is on, and when a
+/// deploy set some variables but not all, which are missing. It names
+/// variables, never their values.
+pub fn billing_status_line(setup: &Result<PolarConfig, BillingOff>) -> String {
+    match setup {
+        Ok(_) => "billing: on".into(),
+        Err(BillingOff::NotSetUp) => "billing: off (no POLAR_ variables set)".into(),
+        Err(BillingOff::Missing(names)) => {
+            format!(
+                "billing: OFF, these are missing or blank: {}",
+                names.join(", ")
+            )
         }
-        Some(Self {
+    }
+}
+
+impl PolarConfig {
+    /// Read the configuration from the environment (see [`Self::from_vars`]).
+    pub fn from_env() -> Result<Self, BillingOff> {
+        Self::from_vars(|name| std::env::var(name).ok())
+    }
+
+    /// Read the configuration through `lookup`, or say why billing is off.
+    /// Every variable must be present: a half-configured billing is worse
+    /// than none.
+    pub fn from_vars(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, BillingOff> {
+        let var = |name: &str| lookup(name).filter(|v| !v.trim().is_empty());
+        let product_vars = superstow_engine::billing::DURATIONS_MONTHS
+            .map(|months| (months, format!("POLAR_PRODUCT_{months}M")));
+        let required = product_vars.iter().map(|(_, name)| name.as_str()).chain([
+            "POLAR_ACCESS_TOKEN",
+            "POLAR_WEBHOOK_SECRET",
+            "PUBLIC_URL",
+        ]);
+        let missing: Vec<String> = required
+            .clone()
+            .filter(|name| var(name).is_none())
+            .map(String::from)
+            .collect();
+        if !missing.is_empty() {
+            // PUBLIC_URL alone says nothing about billing.
+            let any_polar = required
+                .chain(["POLAR_API_BASE"])
+                .any(|name| name.starts_with("POLAR_") && var(name).is_some());
+            return Err(if any_polar {
+                BillingOff::Missing(missing)
+            } else {
+                BillingOff::NotSetUp
+            });
+        }
+        let set = |name: &str| var(name).expect("checked above");
+        Ok(Self {
             api_base: var("POLAR_API_BASE").unwrap_or_else(|| "https://api.polar.sh".into()),
-            access_token: var("POLAR_ACCESS_TOKEN")?,
-            webhook_secret: var("POLAR_WEBHOOK_SECRET")?,
-            products,
-            public_url: var("PUBLIC_URL")?.trim_end_matches('/').to_string(),
+            access_token: set("POLAR_ACCESS_TOKEN"),
+            webhook_secret: set("POLAR_WEBHOOK_SECRET"),
+            products: product_vars
+                .iter()
+                .map(|(months, name)| (*months, set(name)))
+                .collect(),
+            public_url: set("PUBLIC_URL").trim_end_matches('/').to_string(),
         })
     }
 
@@ -194,6 +248,68 @@ mod tests {
     // Not a real key: the base64 of "test-only-signing-key", split so secret
     // scanners do not read the literal as a leaked webhook secret.
     const SECRET: &str = concat!("whsec_", "dGVzdC1vbmx5LXNpZ25pbmcta2V5");
+
+    fn vars(set: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let set: HashMap<String, String> = set
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        move |name| set.get(name).cloned()
+    }
+
+    const ALL: &[(&str, &str)] = &[
+        ("POLAR_PRODUCT_1M", "prod-one"),
+        ("POLAR_PRODUCT_3M", "prod-three"),
+        ("POLAR_PRODUCT_6M", "prod-six"),
+        ("POLAR_PRODUCT_12M", "prod-twelve"),
+        ("POLAR_ACCESS_TOKEN", "token-value"),
+        ("POLAR_WEBHOOK_SECRET", "secret-value"),
+        ("PUBLIC_URL", "https://app.example/"),
+    ];
+
+    /// A deploy with some billing variables but not all must say so at start,
+    /// naming what is missing and never a value, or billing is off unseen.
+    #[test]
+    fn a_half_configured_billing_names_what_is_missing_and_no_value() {
+        let some: Vec<_> = ALL
+            .iter()
+            .copied()
+            .filter(|(k, _)| *k != "POLAR_PRODUCT_3M" && *k != "PUBLIC_URL")
+            .chain([("POLAR_PRODUCT_6M", " ")])
+            .collect();
+        let off = PolarConfig::from_vars(vars(&some)).unwrap_err();
+        assert_eq!(
+            off,
+            BillingOff::Missing(vec![
+                "POLAR_PRODUCT_3M".into(),
+                "POLAR_PRODUCT_6M".into(),
+                "PUBLIC_URL".into()
+            ])
+        );
+        let line = billing_status_line(&Err(off));
+        assert!(
+            line.contains("POLAR_PRODUCT_3M") && line.contains("PUBLIC_URL"),
+            "{line}"
+        );
+        for (_, value) in ALL {
+            assert!(!line.contains(value.trim_end_matches('/')), "{line}");
+        }
+    }
+
+    #[test]
+    fn billing_is_on_with_every_variable_and_quietly_off_with_none() {
+        let config = PolarConfig::from_vars(vars(ALL)).unwrap();
+        assert_eq!(config.public_url, "https://app.example");
+        assert_eq!(config.months_for_product("prod-six"), Some(6));
+        assert_eq!(billing_status_line(&Ok(config)), "billing: on");
+        // PUBLIC_URL alone is not billing: other parts of a deploy use it.
+        let off = PolarConfig::from_vars(vars(&[("PUBLIC_URL", "https://app.example")]));
+        assert_eq!(off.as_ref().unwrap_err(), &BillingOff::NotSetUp);
+        assert_eq!(
+            billing_status_line(&off),
+            "billing: off (no POLAR_ variables set)"
+        );
+    }
 
     #[test]
     fn a_signature_verifies_once_and_only_as_signed() {

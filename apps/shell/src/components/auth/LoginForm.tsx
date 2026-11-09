@@ -58,23 +58,18 @@ export function LoginForm(props: Props) {
     beginSubmit();
     try {
       // Fetch the stored KDF params so we hash with the same parameters
-      // used at signup. The endpoint returns the same not_found error
-      // whether the account exists or not, so the response copy doesn't
-      // reveal enumeration. We *partially* equalise wall-clock timing by
-      // running Argon2id on the not_found path too — but the success path
-      // still has one extra RTT (the /auth/login call) that the not_found
-      // path skips. Authoritative enumeration defence is server-side rate
-      // limiting on /auth/login-params; the client-side KDF-on-not_found
-      // is defence in depth, not a complete mitigation.
+      // used at signup. The server answers an account number with no
+      // account with settings that look real and stay the same, so both
+      // take the same path to the same "didn't match" from /auth/login.
+      // An error here (a malformed number, the server unreachable) still
+      // runs Argon2id before failing, so it takes about as long.
       let kdfParams: KdfParams;
       try {
         const params = await transport.auth.loginParams(accountId);
         kdfParams = params.kdf_params;
       } catch (err) {
-        // not_found path — run Argon2id anyway against default params so a
-        // network observer can't distinguish "fake account" (skip KDF) from
-        // "real account, wrong passphrase" (run KDF). Then surface the
-        // same vague error.
+        // Run Argon2id anyway against default params, then surface the
+        // error.
         await computePassphraseHash(state.passphrase, defaultKdfParams());
         if (err instanceof ApiErrorResponse) failWith(err.code);
         else failWith("server_error");

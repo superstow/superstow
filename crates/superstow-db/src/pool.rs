@@ -294,6 +294,10 @@ mod migration_immutability {
                 "040_known_devices.sql",
                 "cbd844ec5760160a596bc55bb1de9b09012e6a5fc9cf332bd9b1ba6b7139cb0e",
             ),
+            (
+                "041_server_secret.sql",
+                "96d92c26cb8362f74e544bc87f499627f309457a986e3c364b0a4904ef09664b",
+            ),
         ])
     }
 

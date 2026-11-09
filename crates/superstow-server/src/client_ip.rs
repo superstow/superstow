@@ -14,8 +14,7 @@
 //!
 //! An IPv6 client is keyed on its /64: one connection usually holds a whole
 //! /64, so a single address would give it billions of fresh rate-limit
-//! buckets. Guesses at a passphrase are keyed wider, on the /48 (see
-//! [`ClientIp::guesses`]).
+//! buckets. Logins are keyed wider, on the /48 (see [`ClientIp::guesses`]).
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
@@ -45,11 +44,16 @@ impl ClientIp {
 }
 
 impl ClientIp {
-    /// The key for the limits on passphrase guesses: IPv6 cut to its /48. Each
-    /// login with a new account number writes a failure row, so this limit is
-    /// what bounds that table, and an ordinary hosting allocation is a /48 of
-    /// 65,536 /64s. A household or office is a /48 or /56, so it still has a
-    /// budget of its own.
+    /// The key for the login limit: IPv6 cut to its /48. Each login with a new
+    /// account number writes a failure row, so this limit is what bounds that
+    /// table, and an ordinary hosting allocation is a /48 of 65,536 /64s.
+    ///
+    /// A customer of an ISP that hands out /56s shares its /48 with up to 255
+    /// others, and a mobile subscriber with far more, so a neighbour can spend
+    /// the budget for all of them. A device that signed in to the account
+    /// before then still has a per-host budget (see `routes::auth::login`), and
+    /// the signed-in passphrase routes key on the host alone. A first sign-in
+    /// on a new device from such a block can be refused by a neighbour.
     pub fn guesses(self) -> IpAddr {
         prefix(self.0, 48)
     }

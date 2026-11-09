@@ -323,6 +323,9 @@ export interface AuthGateway {
   signup(body: AuthSignupRequest): Promise<AuthSignupResponse>;
   loginParams(accountId: string): Promise<AuthLoginParamsResponse>;
   login(body: AuthLoginRequest): Promise<AuthLoginResponse>;
+  /** End the session this tab's bearer names and the one the session cookie
+   *  carries, and clear the cookie. */
+  signOut(): Promise<void>;
 }
 
 export interface Transport {

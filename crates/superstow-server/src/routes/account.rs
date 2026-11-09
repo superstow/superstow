@@ -69,8 +69,8 @@ pub async fn create_passphrase_wrap(
 
 /// `POST /api/v1/account/passphrase`: change the passphrase. Proves the
 /// current one, replaces the login hash and the passphrase door together, and
-/// signs out every other session. Rate-limited per IP like login, and a wrong
-/// current passphrase counts against the account's login failure budget.
+/// signs out every other session. Rate-limited per host, and a wrong current
+/// passphrase counts against this session's guess budget.
 pub async fn change_passphrase(
     State(state): State<AppState>,
     client_ip: ClientIp,
@@ -78,7 +78,7 @@ pub async fn change_passphrase(
     headers: HeaderMap,
     Json(input): Json<ChangePassphraseInput>,
 ) -> ApiResult<Json<ChangePassphraseResponse>> {
-    if !state.login_limiter.check(client_ip.guesses()) {
+    if !state.host_guess_limiter.check(client_ip.0) {
         return Err(ApiError::rate_limited("too many attempts"));
     }
     let device = crate::auth::device_from_headers(&headers);

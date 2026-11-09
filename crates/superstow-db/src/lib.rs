@@ -47,6 +47,7 @@ pub mod pairings;
 pub mod pool;
 pub mod proposals;
 pub mod sealed;
+pub mod server_secrets;
 pub mod sessions;
 pub mod snapshots;
 pub mod trash;
