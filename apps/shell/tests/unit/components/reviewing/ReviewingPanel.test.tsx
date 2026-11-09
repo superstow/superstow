@@ -189,7 +189,7 @@ describe("ReviewingPanel — notes that landed outside a trusted folder", () => 
     render(() => <ReviewingPanel />);
     const card = await screen.findByTestId("landed-outside-card", undefined, { timeout: 5000 });
     expect(within(card).getByTestId("kept-behind").textContent).toMatch(
-      /is behind: this note is sealed under an older shared key.*Disconnect it, then approve it again/,
+      /is behind: this note is sealed under an older shared key.*Disconnect that bridge, and connect it again only if you still use it/,
     );
     expect(card.textContent).not.toMatch(/its folder is not trusted/);
     expect(within(card).queryByRole("button", { name: "Keep" })).toBeNull();

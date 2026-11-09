@@ -2685,7 +2685,7 @@ describe("the device record", () => {
         const listed = await listedNote(t, "note_behind");
         expect(listed).toMatchObject({ kept_behind: true, landed_outside_trusted: true });
         await expect(t.notes.keep("note_behind")).rejects.toThrow(
-          /is behind: this note is sealed under an older shared key.*Disconnect it, then approve it again\. Nothing was kept\./,
+          /is behind: this note is sealed under an older shared key.*Disconnect that bridge, and connect it again only if you still use it\. Nothing was kept\./,
         );
         await t.notes.list();
         expect(server.notes.get("note_behind")).toMatchObject({
