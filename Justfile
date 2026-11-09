@@ -102,8 +102,9 @@ migrate *args:
 # Build a deployable release into `out`: the server as a static x86_64 musl
 # binary (it runs on NixOS unpatched) and the public site's web app, laid out
 # as the production box expects: `superstow-server` and `web/`, plus
-# `SHA256SUMS` (every file, sorted) and `BUILD-INFO` (commit, tool versions,
-# public-site settings), so a release can be rebuilt and compared.
+# `BUILD-INFO` (commit, tool versions, public-site settings) and `SHA256SUMS`
+# (every file, BUILD-INFO included, sorted), so a release can be rebuilt and
+# compared. `just release-sign` signs SHA256SUMS, which the box requires.
 #
 # It builds a fresh clone of HEAD at a fixed folder, never this working tree:
 # no ignored node_modules, stale crypto package or uncommitted edit can reach
@@ -172,8 +173,6 @@ release-build out="release" allow_dirty="false":
     mkdir -p "$out/web"
     cp "$CARGO_TARGET_DIR/$target/release/superstow-server" "$out/superstow-server"
     cp -R apps/shell/.output/public/. "$out/web/"
-    (cd "$out" && find superstow-server web -type f -print0 | LC_ALL=C sort -z \
-        | xargs -0 sha256sum > SHA256SUMS)
     {
         echo "commit $commit"
         echo "build-dir $src"
@@ -188,7 +187,17 @@ release-build out="release" allow_dirty="false":
         echo "settings (apps/shell/.env.local):"
         grep -E '^(SUPERSTOW_PUBLIC_SITE|VITE_[A-Z_]+)=' apps/shell/.env.local | sed 's/^/  /'
     } > "$out/BUILD-INFO"
+    (cd "$out" && find BUILD-INFO superstow-server web -type f -print0 | LC_ALL=C sort -z \
+        | xargs -0 sha256sum > SHA256SUMS)
     echo "Release $commit in $out/ (SHA256SUMS and BUILD-INFO beside it)"
+
+# Sign `out`/SHA256SUMS as SHA256SUMS.sig with the git SSH signing key (or
+# `key`), after checking it lists exactly the release's files and each one
+# matches. The production box refuses an unsigned release. Compare the sums
+# with an independent rebuild of the same commit first.
+[doc("Sign release/SHA256SUMS with the git SSH signing key")]
+release-sign out="release" key="":
+    scripts/release-sign.sh "{{out}}" "{{key}}"
 
 release version:
     @echo "TBC release {{ version }}: cargo build --release; cosign sign; cargo cyclonedx; git tag; git push --tags"

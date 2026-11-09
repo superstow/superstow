@@ -159,6 +159,9 @@ jobs:
       - name: workflow lint tests
         run: scripts/tests/workflow-lint.test.sh
 
+      - name: release signing tests
+        run: scripts/tests/release-sign.test.sh
+
   trufflehog:
     name: security (trufflehog)
     runs-on: ubuntu-latest
