@@ -172,7 +172,13 @@ release-build out="release" allow_dirty="false":
     rm -rf "$out"
     mkdir -p "$out/web"
     cp "$CARGO_TARGET_DIR/$target/release/superstow-server" "$out/superstow-server"
-    cp -R apps/shell/.output/public/. "$out/web/"
+    # -L: the brand icons are symlinks in the build output; the box refuses any.
+    cp -RL apps/shell/.output/public/. "$out/web/"
+    if [ -n "$(find "$out" ! -type f ! -type d -print -quit)" ]; then
+        echo "release holds something that is not a plain file:" >&2
+        find "$out" ! -type f ! -type d >&2
+        exit 1
+    fi
     {
         echo "commit $commit"
         echo "build-dir $src"
