@@ -1,6 +1,7 @@
 import { useLocation, useNavigate } from "@solidjs/router";
 import { createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { NoteTabsView } from "@/components/chrome/NoteTabsView";
+import { isDialogOpen } from "@/lib/keyboard/registry";
 import { noteDisplayName } from "@/lib/notes/display-name";
 import { closeTab, openTab, pruneTabs, stepTab } from "@/lib/notes/open-tabs";
 import { createNotesStore, enableNotesOnClient } from "@/lib/notes/store";
@@ -95,13 +96,13 @@ export function NoteTabs() {
   }
 
   // On the document, not the strip, so the keys work while typing in a note.
-  // Left alone inside a modal, which owns its own keys.
+  // Left alone while a dialog is open, which owns the keyboard.
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       const action = TAB_KEYS[e.code];
       if (!action || tabs().length === 0) return;
-      if (e.target instanceof Element && e.target.closest('[aria-modal="true"]')) return;
+      if (isDialogOpen()) return;
       e.preventDefault();
       const active = activeId();
       if (action === "close") {

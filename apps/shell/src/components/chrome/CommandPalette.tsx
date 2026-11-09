@@ -127,7 +127,8 @@ export function CommandPalette(props: {
         icon: "i-iconoir-page-plus",
         chip: chipFor(folder),
         keys: "Mod+n",
-        run: () => void createEmptyNote(folder).then((id) => navigate(`/notes/${id}`)),
+        run: () =>
+          void createEmptyNote(folder, store.liveNotes()).then((id) => navigate(`/notes/${id}`)),
       },
     ];
     if (explorer) {

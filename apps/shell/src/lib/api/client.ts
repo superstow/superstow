@@ -78,6 +78,19 @@ function buildUrl(path: string): string {
   return `http://localhost${BASE}${path}`;
 }
 
+/** A body read to the end as text, calling `onChunk` as each part arrives. */
+async function readText(body: ReadableStream<Uint8Array>, onChunk: () => void): Promise<string> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    onChunk();
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 /**
  * Configuration for creating an API client with dependency injection.
  */
@@ -96,6 +109,8 @@ export function createApiClient(config: ApiClientConfig) {
     path: string,
     body?: unknown,
     timeoutMs: number | undefined = method === "GET" ? READ_TIMEOUT_MS : undefined,
+    /** Restart the deadline on every chunk of the body, so it bounds a stall, not a size. */
+    whileArriving = false,
   ): Promise<T> {
     // Stamps the originating tab so the server can skip echoing this client
     // its own `note.updated` events (see lib/client-id.ts).
@@ -108,7 +123,12 @@ export function createApiClient(config: ApiClientConfig) {
     // The deadline covers the body as well as the headers: a large list can
     // stall mid-download just as well as before the response starts.
     const deadline = timeoutMs === undefined ? null : new AbortController();
-    const timer = deadline ? setTimeout(() => deadline.abort(), timeoutMs) : undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      clearTimeout(timer);
+      if (deadline) timer = setTimeout(() => deadline.abort(), timeoutMs);
+    };
+    arm();
     try {
       const res = await fetch(buildUrl(path), {
         method,
@@ -130,6 +150,7 @@ export function createApiClient(config: ApiClientConfig) {
       }
 
       if (res.status === 204) return undefined as T;
+      if (whileArriving && res.body) return JSON.parse(await readText(res.body, arm)) as T;
       return (await res.json()) as T;
     } catch (err) {
       if (deadline?.signal.aborted && !(err instanceof ApiErrorResponse)) {
@@ -181,6 +202,9 @@ export function createApiClient(config: ApiClientConfig) {
       /**
        * Several notes' heads at once; ones the server does not have are left out.
        * A read sent as a POST (the ids do not fit a URL), so it gets the read deadline.
+       * One response may carry megabytes, and several are sent at once, so on a slow
+       * link one can take longer than the deadline to arrive: it restarts on every
+       * chunk, and only a response with nothing arriving is given up.
        */
       heads: (noteIds: ReadonlyArray<string>) =>
         request<ReadonlyArray<NoteSnapshot>>(
@@ -188,6 +212,7 @@ export function createApiClient(config: ApiClientConfig) {
           "/notes/heads",
           { note_ids: noteIds },
           READ_TIMEOUT_MS,
+          true,
         ),
       create: (body: NoteCreateRequest) =>
         request<NoteRecord>("POST", "/notes", body, LOCKED_WRITE_TIMEOUT_MS),

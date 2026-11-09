@@ -334,6 +334,27 @@ describe("Sidebar", () => {
     );
   });
 
+  it("names a second new note in a folder 'untitled 2', not the first one's name", async () => {
+    renderAt("/welcome", () => <Sidebar />);
+    await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+      timeout: 3000,
+    });
+    const newNoteIn = async (folder: string, name: string) => {
+      fireEvent.contextMenu(screen.getByText(folder), { clientX: 50, clientY: 50 });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "New note" }));
+      await waitFor(() => expect(screen.getByText(name)).toBeInTheDocument(), { timeout: 3000 });
+    };
+
+    await newNoteIn("decisions", "untitled");
+    await newNoteIn("decisions", "untitled 2");
+
+    const paths = (await transport.notes.list()).flatMap((n) => (n.path ? [n.path] : []));
+    expect(paths.filter((p) => p.startsWith("decisions/untitled")).sort()).toEqual([
+      "decisions/untitled",
+      "decisions/untitled 2",
+    ]);
+  });
+
   it("Agent access → Trusted persists in one step, and the row is marked", async () => {
     renderAt("/welcome", () => <Sidebar />);
     await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
@@ -971,6 +992,31 @@ describe("Sidebar", () => {
     } finally {
       process.off("unhandledRejection", onRejection);
       window.removeEventListener("error", onError);
+      vi.restoreAllMocks();
+    }
+  });
+
+  /**
+   * A failed first load leaves the list empty because nothing is known, not
+   * because there is nothing. Saying "No notes yet" invites an import that
+   * would copy the whole vault a second time.
+   */
+  it("says the notes did not load, not that there are none, and tries again", async () => {
+    store.folders.clear();
+    const list = vi.spyOn(transport.notes, "list").mockRejectedValueOnce(new Error("502"));
+    try {
+      renderAt("/welcome", () => <Sidebar />);
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+      expect(await screen.findByText(/could not load your notes/i)).toBeInTheDocument();
+      expect(screen.queryByText("No notes yet")).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(screen.getByText("decisions")).toBeInTheDocument(), {
+        timeout: 3000,
+      });
+      expect(screen.queryByText(/could not load your notes/i)).toBeNull();
+      expect(screen.queryByText("No notes yet")).toBeNull();
+    } finally {
       vi.restoreAllMocks();
     }
   });

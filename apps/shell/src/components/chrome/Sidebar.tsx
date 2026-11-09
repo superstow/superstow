@@ -12,7 +12,7 @@ import {
 } from "solid-js";
 import { accessLevelItems } from "@/components/chrome/access-menu";
 import { InstrumentStatusLine } from "@/components/chrome/InstrumentStatusLine";
-import { SidebarEmptyState } from "@/components/chrome/SidebarEmptyState";
+import { SidebarEmptyState, SidebarLoadError } from "@/components/chrome/SidebarEmptyState";
 import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { AccessIcon, AccessLabel, iconKind } from "@/components/primitives/AccessIcon";
 import { ContextMenu, type ContextMenuItem } from "@/components/primitives/ContextMenu";
@@ -439,7 +439,7 @@ export function Sidebar(props: Props) {
     setCreatingNote(true);
     setMutationError(null);
     try {
-      navigate(`/notes/${await createEmptyNote(folderPath)}`);
+      navigate(`/notes/${await createEmptyNote(folderPath, liveNotes())}`);
     } catch (err) {
       setMutationError(messageFor(err, "Couldn't create note."));
     } finally {
@@ -1283,9 +1283,14 @@ export function Sidebar(props: Props) {
     </div>
   );
 
+  // No list has landed and the last read failed (it stays failed while a retry
+  // is in flight). The tree shows only folders then, so it is no sign of an
+  // empty vault.
+  const notesLoadFailed = () => !store.listed() && store.resource.error !== undefined;
+
   const renderPivot = (nodes: () => ReadonlyArray<TreeNode>) => (
     <Show
-      when={nodes().length > 0 || rootNewFolderRow()}
+      when={nodes().length > 0 || rootNewFolderRow() || notesLoadFailed()}
       fallback={
         <SidebarEmptyState
           onNewNote={() => void createNote()}
@@ -1293,6 +1298,9 @@ export function Sidebar(props: Props) {
         />
       }
     >
+      <Show when={notesLoadFailed()}>
+        <SidebarLoadError onRetry={refetchNotes} />
+      </Show>
       {/* w-max so the inner tree can exceed the drawer width (deep nesting /
           long names scroll horizontally); min-w-full so every row's highlight
           spans the full scrolled width. */}

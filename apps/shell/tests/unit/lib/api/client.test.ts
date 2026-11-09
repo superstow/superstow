@@ -72,6 +72,54 @@ describe("api client - read timeout", () => {
     await settled;
   });
 
+  /**
+   * A heads response near the server's budget on a slow link takes longer than
+   * the read deadline to arrive. While bytes keep coming it is not given up.
+   */
+  it("keeps a slow /notes/heads that is still arriving", async () => {
+    vi.useFakeTimers();
+    const step = READ_TIMEOUT_MS / 2;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const parts = ["[", '{"note_id":', '"note-1"}', "]"];
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason));
+          parts.forEach((part, i) => {
+            setTimeout(
+              () => {
+                controller.enqueue(new TextEncoder().encode(part));
+                if (i === parts.length - 1) controller.close();
+              },
+              step * (i + 1),
+            );
+          });
+        },
+      });
+      return new Response(body, { status: 200 });
+    });
+    const read = api.notes.heads(["note-1"]);
+    const settled = expect(read).resolves.toEqual([{ note_id: "note-1" }]);
+    await vi.advanceTimersByTimeAsync(step * 4);
+    await settled;
+  });
+
+  it("gives up on a /notes/heads whose body stops arriving part way", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason));
+          controller.enqueue(new TextEncoder().encode("["));
+        },
+      });
+      return new Response(body, { status: 200 });
+    });
+    const read = api.notes.heads(["note-1"]);
+    const settled = expect(read).rejects.toBeInstanceOf(RequestTimeoutError);
+    await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
+    await settled;
+  });
+
   it("puts no deadline on a write", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")

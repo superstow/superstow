@@ -72,7 +72,12 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-function isDialogOpen(): boolean {
+/**
+ * True while any dialog is open. Every document-level key handler checks this,
+ * not where the key landed: focus falls to `body` when a dialog's plain text is
+ * clicked, and the dialog still owns the keyboard.
+ */
+export function isDialogOpen(): boolean {
   return document.querySelector('[aria-modal="true"]') !== null;
 }
 

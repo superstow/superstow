@@ -9,6 +9,7 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceShell } from "@/components/chrome/WorkspaceShell";
+import { useWorkspaceUi } from "@/components/chrome/workspace-ui";
 import { lockForTest, unlockForTest } from "../../../support/unlock";
 
 function renderAt(path: string, component: () => JSX.Element) {
@@ -92,5 +93,86 @@ describe("WorkspaceShell on a narrow screen", () => {
     );
     // A phone's passing overlay does not overwrite the wide-screen preference.
     expect(localStorage.getItem("mv-ui") ?? "").not.toContain("sidebarCollapsed");
+  });
+});
+
+/**
+ * Clicking a dialog's plain text moves focus to `body`, so a key there did not
+ * come from inside the dialog, yet the dialog still owns the keyboard. The
+ * shell's own keys must not act behind it.
+ */
+describe("WorkspaceShell keys behind an open dialog", () => {
+  let dialog: HTMLElement | null = null;
+  const openDialog = () => {
+    dialog = document.createElement("div");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+  };
+  const press = (init: KeyboardEventInit) => fireEvent.keyDown(document.body, init);
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+
+  afterEach(() => {
+    dialog?.remove();
+    dialog = null;
+    vi.unstubAllGlobals();
+  });
+
+  /** Says it has frontmatter, so Mod+Shift+\ has a column to show. */
+  function HasFrontmatter() {
+    useWorkspaceUi()?.setHasFrontmatter(true);
+    return <div>WORKSPACE CONTENT</div>;
+  }
+
+  async function renderShell() {
+    localStorage.removeItem("mv-ui");
+    await unlockForTest();
+    const { container } = renderAt("/welcome", () => (
+      <WorkspaceShell sidebar={<button type="button">EXPLORER</button>}>
+        <HasFrontmatter />
+      </WorkspaceShell>
+    ));
+    return container.querySelector(".app-frame") as HTMLElement;
+  }
+
+  it("leaves the columns alone on Mod+\\ and Mod+Shift+\\", async () => {
+    const frame = await renderShell();
+    openDialog();
+    press({ key: "\\", ctrlKey: true });
+    press({ key: "\\", ctrlKey: true, shiftKey: true });
+    await settle();
+    expect(frame.dataset.explorer).toBe("closed");
+    expect(frame.dataset.frontmatter).toBe("closed");
+  });
+
+  it("does not open the palette on Mod+K", async () => {
+    await renderShell();
+    openDialog();
+    press({ key: "k", ctrlKey: true });
+    await settle();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("still closes the palette on Mod+K when the palette is the dialog", async () => {
+    await renderShell();
+    press({ key: "k", ctrlKey: true });
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+    (document.activeElement as HTMLElement | null)?.blur();
+    press({ key: "k", ctrlKey: true });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("leaves an open drawer open on Escape", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("max-width"),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    const frame = await renderShell();
+    fireEvent.click(screen.getAllByRole("button", { name: "Show explorer" })[0] as HTMLElement);
+    await waitFor(() => expect(frame.dataset.explorer).toBe("open"));
+    openDialog();
+    press({ key: "Escape" });
+    await settle();
+    expect(frame.dataset.explorer).toBe("open");
   });
 });

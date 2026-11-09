@@ -1,4 +1,6 @@
+import type { NoteMetadata } from "@/lib/api/types";
 import { markNewNote } from "@/lib/notes/new-note";
+import { firstFreePath } from "@/lib/notes/paths";
 import { refetchNotes } from "@/lib/notes/store";
 import { UNFILED } from "@/lib/notes/tree";
 import { transport } from "@/lib/transport";
@@ -10,13 +12,21 @@ import { transport } from "@/lib/transport";
  *
  * "Unfiled" is the explorer's bucket for notes with no folder, not a folder:
  * a note made there has no folder either.
+ *
+ * In a folder the note is named "untitled", or "untitled 2" and so on when
+ * `liveNotes` already has that name there: the transport writes a path as
+ * given, so a taken one would give two rows the same name.
  */
-export async function createEmptyNote(folderPath: string | null = null): Promise<string> {
+export async function createEmptyNote(
+  folderPath: string | null = null,
+  liveNotes: ReadonlyArray<NoteMetadata> = [],
+): Promise<string> {
   const folder = folderPath === UNFILED ? null : folderPath;
+  const taken = new Set(liveNotes.flatMap((n) => (n.path ? [n.path] : [])));
   // The transport mints the id, seals the empty body, and folds in the path.
   const created = await transport.notes.createNote({
     body: "",
-    path: folder ? `${folder}/untitled` : undefined,
+    path: folder ? firstFreePath(`${folder}/untitled`, taken) : undefined,
   });
   refetchNotes();
   markNewNote(created.note_id);

@@ -113,6 +113,29 @@ describe("NoteTabs keys", () => {
     expect(getOpenTabs()).toEqual(["note-002"]);
   });
 
+  /**
+   * Clicking a dialog's plain text moves focus to `body`, so a key there did
+   * not come from inside the dialog, yet the dialog still owns the keyboard.
+   */
+  it("leaves the keys alone while a dialog is open, even with focus on body", async () => {
+    applyOpenTabs(["note-001", "note-002"]);
+    const history = renderAt("/notes/note-001");
+    await screen.findByRole("navigation", { name: "Open notes" });
+    const dialog = document.createElement("div");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+    try {
+      fireEvent.keyDown(document.body, { code: "KeyW", altKey: true });
+      fireEvent.keyDown(document.body, { code: "BracketRight", altKey: true });
+      fireEvent.keyDown(document.body, { code: "BracketLeft", altKey: true });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(history.get()).toBe("/notes/note-001");
+      expect(getOpenTabs()).toEqual(["note-001", "note-002"]);
+    } finally {
+      dialog.remove();
+    }
+  });
+
   it("leaves the keys alone with another modifier held", async () => {
     applyOpenTabs(["note-001", "note-002"]);
     const history = renderAt("/notes/note-001");

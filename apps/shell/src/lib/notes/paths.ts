@@ -98,7 +98,11 @@ export function isInSubtree(folderPath: string, maybeAncestor: string | null): b
  * as given, so a name already in `taken` would give two rows the same name.
  */
 export function copyPath(path: string, taken: ReadonlySet<string>): string {
-  const base = `${path} copy`;
+  return firstFreePath(`${path} copy`, taken);
+}
+
+/** `base` if it is free, else the first of "base 2", "base 3" and so on that is. */
+export function firstFreePath(base: string, taken: ReadonlySet<string>): string {
   if (!taken.has(base)) return base;
   let n = 2;
   while (taken.has(`${base} ${n}`)) n++;

@@ -5,6 +5,7 @@ import { CommandPalette } from "@/components/chrome/CommandPalette";
 import { TopBar } from "@/components/chrome/TopBar";
 import { type ExplorerActions, WorkspaceUiProvider } from "@/components/chrome/workspace-ui";
 import { unlockUrlReturningTo } from "@/lib/auth/return-to";
+import { isDialogOpen } from "@/lib/keyboard/registry";
 import { applyInfoPanelOpen, applySidebarCollapsed, getUiPrefs } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { NARROW_QUERY } from "@/lib/ui/workspace-layout";
@@ -175,29 +176,25 @@ export function WorkspaceShell(props: Props) {
   // Column toggles must work everywhere, including inside the editor
   // (contenteditable), so they bypass the surface keyboard registry (which is
   // top-scope-only and suppresses shortcuts while typing). Mod+\ toggles the
-  // explorer, Mod+Shift+\ the frontmatter. Skipped inside an open modal.
+  // explorer, Mod+Shift+\ the frontmatter. Skipped while a dialog is open.
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
       // A drawer covering the page closes on Escape, as any overlay does.
       if (e.key === "Escape" && overlayOpen()) {
-        const t = e.target;
-        if (t instanceof HTMLElement && t.closest('[aria-modal="true"]')) return;
+        if (isDialogOpen()) return;
         closeDrawers();
         return;
       }
       // Mod+K opens the palette from anywhere, the editor included, and
       // closes it again.
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
-        const t = e.target;
-        if (t instanceof HTMLElement && t.closest('[aria-modal="true"]') && !palette()) return;
+        if (isDialogOpen() && !palette()) return;
         e.preventDefault();
         if (palette()) closePalette();
         else openPalette();
         return;
       }
-      if (!(e.metaKey || e.ctrlKey) || e.key !== "\\") return;
-      const t = e.target;
-      if (t instanceof HTMLElement && t.closest('[aria-modal="true"]')) return;
+      if (!(e.metaKey || e.ctrlKey) || e.key !== "\\" || isDialogOpen()) return;
       e.preventDefault();
       if (e.shiftKey) {
         if (hasFrontmatter()) toggleInfo();
