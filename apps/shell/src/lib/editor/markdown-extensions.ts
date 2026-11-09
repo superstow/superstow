@@ -4,9 +4,9 @@ import {
   MarkdownSerializer,
   type ParseSpec,
 } from "prosemirror-markdown";
-import { Fragment, type Node as PMNode } from "prosemirror-model";
+import { Fragment, Mark, type Node as PMNode } from "prosemirror-model";
 import { TableMap } from "prosemirror-tables";
-import { schema } from "./schema";
+import { oneLine, schema } from "./schema";
 
 /// A formula or comment can span a soft break in a paragraph, and keeps it when
 /// the paragraph becomes a heading. A heading is one line, so there the break
@@ -50,7 +50,7 @@ function escapeLineStart(line: string): string {
     : escaped;
 }
 
-type TopToken = { block: boolean; level: number; nesting: number; type: string };
+type TopToken = { block: boolean; level: number; nesting: number; type: string; markup: string };
 
 /**
  * Whether `line`, written after a paragraph's first line, starts a block of its
@@ -67,6 +67,24 @@ function startsBlock(line: string): boolean {
 }
 
 /**
+ * Whether `line`, at the start of a paragraph, would load as an HTML block.
+ * Text the person typed is escaped there, so it loads back as the text it was;
+ * HTML loaded from a file is a raw block, never text, so it never comes here.
+ */
+function startsHtmlBlock(line: string): boolean {
+  if (!/^\s*</.test(line)) return false;
+  const tokenizer = defaultMarkdownParser.tokenizer as unknown as {
+    parse(src: string, env: object): TopToken[];
+  };
+  const top = tokenizer.parse(line, {}).find((t) => t.block && t.level === 0);
+  return top?.type === "raw_block" && top.markup === "html";
+}
+
+/// The first block of the task item being written: its first line starts
+/// with the item's `[ ] `, not with its own text.
+let taskFirstBlock: PMNode | null = null;
+
+/**
  * A `$` typed as text is written `\$` only where the inline math rule would
  * read it as opening or closing a formula (`costs $5-$10`), so a price that
  * never loads as math (`$5 and $10`) keeps its spelling. One that starts a
@@ -76,7 +94,10 @@ function startsBlock(line: string): boolean {
  * `writeMarkdown` checks.
  */
 type Dollars = { display: boolean; opener: boolean };
-type SerializerInternals = { atBlockStart: boolean; options: { dollars?: Dollars } };
+type SerializerInternals = {
+  atBlockStart: boolean;
+  options: { dollars?: Dollars; cell?: boolean };
+};
 /** `differs` when escaping display-math openers changes what is escaped. */
 type DollarPlan = {
   starts: number[];
@@ -243,6 +264,7 @@ interface Delimiter {
 interface InlineState {
   pos: number;
   src: string;
+  pending: string;
   tokens: InlineToken[];
   tokens_meta: Array<{ delimiters?: Delimiter[] } | null>;
   delimiters: Delimiter[];
@@ -649,8 +671,9 @@ if (!md.__mvExtended) {
   md.block.ruler.before("reference", "footnote_def", footnoteDef, { alt: ["paragraph"] });
 
   // Wikilinks `[[…]]` and embeds `![[…]]` — inert inline atoms. Registered before
-  // `image`/`link` so `[[` and `![[` win over `[`/`![` syntax. The raw inner text
-  // (incl. any `|alias`) is stored and re-emitted verbatim.
+  // `link` (and so `image`) so `[[` and `![[` win over `[`/`![` syntax: `[[x]](y)`
+  // is a wikilink then `(y)`, as wikilink editors read it. The raw inner text (incl.
+  // any `|alias`) is stored and re-emitted verbatim.
   const wikiLink: InlineRule = (state, silent) => {
     const src = state.src;
     const pos = state.pos;
@@ -685,7 +708,27 @@ if (!md.__mvExtended) {
     state.pos = end + 2;
     return true;
   };
-  md.inline.ruler.before("image", "mv_wikilink", wikiLink);
+  md.inline.ruler.before("link", "mv_wikilink", wikiLink);
+
+  // `!` right before a footnote ref is text, so `![^1](u)` is `!`, the ref and
+  // `(u)` rather than an image with alt `^1`; as with `[[x]](y)`, brackets
+  // after these atoms never make a link, and a save needs no escapes for them.
+  const bangBeforeFootnote: InlineRule = (state, silent) => {
+    if (state.src.charCodeAt(state.pos) !== 0x21 /* ! */) return false;
+    const next = state.pos + 1;
+    if (state.src.charCodeAt(next) !== 0x5b || state.src.charCodeAt(next + 1) !== 0x5e) {
+      return false;
+    }
+    const at = state.pos;
+    state.pos = next;
+    const isRef = footnoteRef(state, true);
+    state.pos = at;
+    if (!isRef) return false;
+    if (!silent) state.pending += "!";
+    state.pos = next;
+    return true;
+  };
+  md.inline.ruler.before("image", "mv_bang_footnote", bangBeforeFootnote);
 
   // Callouts: a `> [!type]<fold> <title>` blockquote becomes a callout. After
   // inline parsing, rewrite matching blockquote_open/close tokens (a stack tracks
@@ -880,6 +923,28 @@ if (!md.__mvExtended) {
   md.__mvExtended = true;
 }
 
+/// Whether the child of `parent` at `index` starts a line in the file:
+/// nothing but spaces before it, back to a hard break or the block's start
+/// (unless a task item's `[ ] ` comes first).
+function startsLine(parent: PMNode, index: number): boolean {
+  for (let i = index - 1; i >= 0; i--) {
+    const before = parent.child(i);
+    if (before.type === schema.nodes.hard_break) return true;
+    if (!before.isText || before.text?.trim()) return false;
+  }
+  return parent !== taskFirstBlock;
+}
+
+/// Whether `parent`'s child at `index` ends its block: nothing but spaces
+/// after it. (Before a hard break its line ends in the break's `\`.)
+function endsBlock(parent: PMNode, index: number): boolean {
+  for (let i = index + 1; i < parent.childCount; i++) {
+    const after = parent.child(i);
+    if (!after.isText || after.text?.trim()) return false;
+  }
+  return true;
+}
+
 /** Parse the JSON payload a footnote_def token carries; tolerant of corruption. */
 function parseFootnoteDef(raw: string): { id: string; raw: string } {
   try {
@@ -957,7 +1022,7 @@ function cellMarkdown(cell: PMNode): string {
   });
   const doc = schema.topNodeType.create(null, schema.nodes.paragraph.create(null, inline));
   return markdownSerializer
-    .serialize(doc)
+    .serialize(doc, { cell: true } as object)
     .replace(/\\\n/g, " ")
     .replace(/\n/g, " ")
     .replace(/\|/g, "\\|")
@@ -1125,6 +1190,15 @@ export const markdownSerializer = new MarkdownSerializer(
       let text = oneLineInHeading(parent, node.text ?? "").replace(/\n[ \t]*(?=\n)/g, "");
       if (!before || before.type === schema.nodes.hard_break) text = text.replace(/^[ \t]*\n/, "");
       if (!after || after.type === schema.nodes.hard_break) text = text.replace(/\n[ \t]*$/, "");
+      // A literal `!` just before a wikilink would make it an embed, and `esc`
+      // leaves `!` alone: it is written `\!` after the rest of the text. A mark
+      // between the two already keeps them apart.
+      const bang =
+        escaped &&
+        after?.type === schema.nodes.wikilink &&
+        text.endsWith("!") &&
+        Mark.sameSet(node.marks, after.marks);
+      if (bang) text = text.slice(0, -1);
       const [first = "", ...rest] = text.split("\n");
       // A first line (or one after a hard break) of only `$$` with a line after
       // it would close display math opened earlier: escape it, as a later
@@ -1152,10 +1226,19 @@ export const markdownSerializer = new MarkdownSerializer(
       // A code span's text never comes here: code is the innermost mark, and
       // the serializer writes it raw.
       const dollars = dollarsEscaper(state, parent, index);
-      const atBlockStart = (state as unknown as SerializerInternals).atBlockStart;
+      const { atBlockStart, options } = state as unknown as SerializerInternals;
       let head = dollars(state.esc(first, afterBreak || atBlockStart));
       if (afterBreak) head = escapeLineStart(head);
       else if (lineStart && rest.length > 0 && /^\s*\$\$\s*$/.test(head)) {
+        head = head.replace(/^(\s*)/, "$1\\");
+      } else if (
+        atBlockStart &&
+        parent.type === schema.nodes.paragraph &&
+        parent !== taskFirstBlock &&
+        !options.cell &&
+        // Anything after it on the line (`x`) stops a lone tag being a block.
+        startsHtmlBlock(rest.length > 0 || !after ? head : `${head}x`)
+      ) {
         head = head.replace(/^(\s*)/, "$1\\");
       }
       state.text(head, false);
@@ -1164,11 +1247,18 @@ export const markdownSerializer = new MarkdownSerializer(
       // at the start of a block).
       for (const line of rest)
         state.text(`\n${escapeLineStart(dollars(state.esc(line, true)))}`, false);
+      if (bang) state.text("\\!", false);
     },
     list_item(state, node) {
       const checked = node.attrs.checked as boolean | null;
       if (checked !== null) state.write(checked ? "[x] " : "[ ] ");
-      state.renderContent(node);
+      const outer = taskFirstBlock;
+      taskFirstBlock = checked === null ? null : node.firstChild;
+      try {
+        state.renderContent(node);
+      } finally {
+        taskFirstBlock = outer;
+      }
     },
     math_inline(state, node, parent) {
       const tex = node.attrs.tex as string;
@@ -1227,10 +1317,17 @@ export const markdownSerializer = new MarkdownSerializer(
       state.text(node.attrs.raw as string, false);
       state.closeBlock(node);
     },
-    comment_inline(state, node, parent) {
+    comment_inline(state, node, parent, index) {
       // `text` (unescaped), not `write`: a comment can span a soft break, and
       // each continuation line needs its container's prefix (`> `, indent).
-      state.text(oneLineInHeading(parent, node.attrs.raw as string), false);
+      // One that has its line to itself, to the end of its block, would load
+      // as a `%%` block, so it goes on one line. A loaded note has one only on
+      // a lazy line (`> %%a` then `b%%` with no `>`), which a save prefixes.
+      // A mark or link around it puts its opener first on the line.
+      const raw = node.attrs.raw as string;
+      const ownLine =
+        node.marks.length === 0 && startsLine(parent, index) && endsBlock(parent, index);
+      state.text(ownLine ? oneLine(raw) : oneLineInHeading(parent, raw), false);
     },
     callout(state, node) {
       const fold = (node.attrs.fold as string | null) ?? "";

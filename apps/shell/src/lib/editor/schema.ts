@@ -72,7 +72,7 @@ function loadsAsAtom(source: string, type: string, content: string): boolean {
 /// pipe) could make a source that spans lines load as a block. Each line break
 /// and the whitespace around it become one space. Split and trimmed rather than
 /// matched: `\s*\n` backtracks through a long run of spaces, quadratically.
-function oneLine(source: string): string {
+export function oneLine(source: string): string {
   const lines = source.split("\n");
   if (lines.length === 1) return source;
   const last = lines.length - 1;

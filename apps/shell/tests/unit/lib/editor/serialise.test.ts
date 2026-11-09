@@ -2563,3 +2563,198 @@ describe("editor serialise: spaces, pasted atoms and code under other marks", ()
     }
   });
 });
+
+describe("editor serialise: syntax escapes around atoms and typed HTML", () => {
+  const para = (...kids: PMNode[]) => schema.nodes.paragraph.create(null, kids);
+  const doc = (...blocks: PMNode[]) => schema.topNodeType.create(null, blocks);
+  /** Types `X` at the start of `md` and saves through the splice and as a whole doc. */
+  const savedAfterEdit = (md: string) => {
+    const { doc: loaded, map } = loadMarkdown(md);
+    const state = EditorState.create({ doc: loaded });
+    const edited = state.apply(state.tr.insertText("X", 1)).doc;
+    return { spliced: spliceMarkdown(edited, map).markdown, whole: docToMarkdown(edited) };
+  };
+  const has = (md: string, type: string, kind?: string) => {
+    let found = false;
+    markdownToDoc(md).descendants((node) => {
+      found ||= node.type.name === type && (kind === undefined || node.attrs.kind === kind);
+    });
+    return found;
+  };
+
+  it("reads brackets after a wikilink or footnote ref as text, not a link or image", () => {
+    for (const [md, atom] of [
+      ["a![^1](u)", "footnote_ref"],
+      ["[[x]](y)", "wikilink"],
+      ["# See [[x]](draft)", "wikilink"],
+    ] as const) {
+      const block = markdownToDoc(md).firstChild;
+      const names: string[] = [];
+      block?.forEach((child) => {
+        names.push(child.type.name);
+      });
+      expect(names).toContain(atom);
+      expect(block?.lastChild?.text?.startsWith("(")).toBe(true);
+      expect(docToMarkdown(markdownToDoc(md))).toBe(md);
+    }
+    const { spliced, whole } = savedAfterEdit("[[x]](y)\n");
+    expect(spliced).toBe("X[[x]](y)\n");
+    expect(whole).toBe("X[[x]](y)");
+  });
+
+  it("saves brackets after a wikilink or footnote ref as written", () => {
+    for (const md of [
+      "Wow![^1]\n\n[^1]: n",
+      "[[a]b]](x)",
+      "See [[Note]](draft, unfinished)",
+      "# See [[Note]](draft, unfinished)",
+      "[[x]](y",
+      "[[x]](a b)",
+      "**[[x]]**(y)",
+      "[[x]]*(y)*",
+      "==[[x]]==(y)",
+      "Wow![^1](see note)",
+      "# Wow![^1](see note)",
+      "a![^1](y",
+      "[[x]](see [[y]])",
+      "[[x]](a **b**",
+      "Wow![^1](see [[y]]",
+      "# See [[Note]]([[Other]])",
+      "# See [[x]](a$y$)",
+      "# See [[x]](a&amp;)",
+      "# See [[x]](a%%c%%)",
+      "# Wow![^1](a&amp;)",
+      "Wow![^1](a[[y]])",
+      "[[x]]([[y]](b)",
+      "[[x]](draft, see [b](c))",
+      "[[x]](see <https://a.com>)",
+      "# See [[x]](draft, [b](c))",
+      "a![^1](y ![i](u)",
+      "a![^1]**(x)**",
+      "a![^1]`(x)`",
+      "*a![^1]*(u)",
+      "# [[a]b]](x)",
+    ]) {
+      expect(docToMarkdown(markdownToDoc(md))).toBe(md);
+    }
+  });
+
+  it("keeps a wikilink after a literal ! from loading as an embed", () => {
+    const md = "a\\![[x]]";
+    const loaded = markdownToDoc(md);
+    expect(loaded.firstChild?.child(1).type.name).toBe("wikilink");
+    expect(docToMarkdown(loaded)).toBe(md);
+    expect(docToMarkdown(markdownToDoc("# a\\![[x]]"))).toBe("# a\\![[x]]");
+    for (const kept of ["wow!\n\n[[x]]", "**a!**[[x]]", "a! [[x]]", "a!![[x]]"]) {
+      expect(docToMarkdown(markdownToDoc(kept))).toBe(kept);
+    }
+    // A typed backslash before the `!` stays text, and the `!` stays escaped.
+    const slash = docToMarkdown(
+      doc(para(schema.text("a\\!"), schema.nodes.wikilink.create({ inner: "x" }))),
+    );
+    expect(has(slash, "embed")).toBe(false);
+    expect(has(slash, "wikilink")).toBe(true);
+    const { spliced, whole } = savedAfterEdit("a\\![[x]]\n");
+    expect(spliced).toBe("Xa\\![[x]]\n");
+    expect(whole).toBe("Xa\\![[x]]");
+  });
+
+  it("escapes a ! before a wikilink in time that does not grow with the note", () => {
+    const md = Array.from({ length: 40000 }, () => "a\\![[x]]").join(" ");
+    const started = performance.now();
+    expect(docToMarkdown(markdownToDoc(md))).toBe(md);
+    expect(performance.now() - started).toBeLessThan(1500);
+  });
+
+  it("keeps a multi-line comment inline when it comes to start its line", () => {
+    const loaded = markdownToDoc("x %%a\nb%%\n\nnext para");
+    const saved = docToMarkdown(loaded.replace(1, 3, Slice.empty));
+    expect(saved).toBe("%%a b%%\n\nnext para");
+    expect(has(saved, "comment_inline")).toBe(true);
+    expect(has(saved, "raw_block")).toBe(false);
+    // Only the word deleted, the space left; and after a hard break.
+    const one = markdownToDoc("x %%a\nb%%");
+    expect(has(docToMarkdown(one.replace(1, 2, Slice.empty)), "comment_inline")).toBe(true);
+    const broken = markdownToDoc("y\\\nx %%a\nb%%");
+    const afterBreak = docToMarkdown(broken.replace(3, 4, Slice.empty));
+    expect(has(afterBreak, "comment_inline")).toBe(true);
+    expect(markdownToDoc(afterBreak).childCount).toBe(1);
+  });
+
+  it("keeps a comment on a lazy line an inline comment", () => {
+    for (const md of ["> %%a\nb%%", "- %%a\nb%%"]) {
+      const saved = docToMarkdown(markdownToDoc(md));
+      let raw = "";
+      markdownToDoc(saved).descendants((node) => {
+        if (node.type === schema.nodes.comment_inline) raw = node.attrs.raw as string;
+      });
+      expect(raw).toBe("%%a b%%");
+    }
+  });
+
+  it("leaves a multi-line comment that cannot load as a block as written", () => {
+    for (const md of [
+      "%%a\nb%%\\\nc",
+      "- %%a\n  b%%\\\n  c",
+      "*%%a\nb%%*",
+      "[%%a\nb%%](u)",
+      "> *%%a\n> b%%*",
+      "- [ ] %%a\n  b%%",
+      "1. [ ] %%a\n   b%%",
+      "%%a\nb%% c",
+      "x\\\n%%a\nb%% c",
+      "- %%a\n  b%% c",
+      "> %%a\n> b%% c",
+    ]) {
+      expect(docToMarkdown(markdownToDoc(md))).toBe(md);
+    }
+  });
+
+  it("escapes typed text that would load as an HTML block", () => {
+    const item = (block: PMNode) =>
+      schema.nodes.bullet_list.create(null, schema.nodes.list_item.create(null, block));
+    const quote = (block: PMNode) => schema.nodes.blockquote.create(null, block);
+    for (const typed of ["<img src=x onerror=alert(1)>", "<div>", "<!-- c -->", "</p>", "<b>"]) {
+      for (const [wrap, prefix] of [
+        [(b: PMNode) => b, ""],
+        [item, "* "],
+        [quote, "> "],
+      ] as const) {
+        const saved = docToMarkdown(doc(wrap(para(schema.text(typed)))));
+        expect(saved).toBe(`${prefix}\\${typed}`);
+        expect(has(saved, "raw_block")).toBe(false);
+        expect(markdownToDoc(saved).textContent).toBe(typed);
+      }
+    }
+    // Typed before a second line, too.
+    const twoLines = docToMarkdown(doc(para(schema.text("<div>\nnext"))));
+    expect(has(twoLines, "raw_block")).toBe(false);
+  });
+
+  it("keeps HTML loaded from a file as written when its block is edited", () => {
+    /** Types `X` at the start of the `n`th textblock of `md`; saves as a whole doc. */
+    const typedInto = (md: string, n: number) => {
+      const loaded = markdownToDoc(md);
+      const starts: number[] = [];
+      loaded.descendants((node, pos) => {
+        if (node.isTextblock) starts.push(pos + 1);
+      });
+      const state = EditorState.create({ doc: loaded });
+      return docToMarkdown(state.apply(state.tr.insertText("X", starts[n])).doc);
+    };
+    // Inline HTML loads as text, so none of it gains a backslash.
+    for (const [md, n, saved] of [
+      ["<b>x</b> y\n\nz", 1, "<b>x</b> y\n\nXz"],
+      ["<b>x</b>\n\nz", 1, "<b>x</b>\n\nXz"],
+      ["<b>**x**\n\nz", 1, "<b>**x**\n\nXz"],
+      ["a <kbd>Ctrl</kbd> b", 0, "Xa <kbd>Ctrl</kbd> b"],
+      ["- [ ] <div>\n- b", 1, "- [ ] <div>\n- Xb"],
+      ["| a |\n| - |\n| <br> |", 0, "| Xa |\n| --- |\n| <br> |"],
+      ["# <div>\n\nb", 1, "# <div>\n\nXb"],
+    ] as const) {
+      expect(typedInto(md, n)).toBe(saved);
+    }
+    // An HTML block loaded from a file saves byte for byte.
+    expect(typedInto("<div>\nhello\n</div>\n\nb", 0)).toBe("<div>\nhello\n</div>\n\nXb");
+  });
+});
