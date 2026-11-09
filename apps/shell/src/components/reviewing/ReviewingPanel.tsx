@@ -98,14 +98,15 @@ async function loadProposals(args: {
   }
 }
 
-/** Notes a bridge filed without review outside a trusted folder, and notes this
- *  browser cannot open, with the label of the bridge that filed each. Listing
+/** Notes a bridge filed without review outside a trusted folder or on an old
+ *  key, and notes this browser cannot open, with the label of the bridge that
+ *  filed each. Listing
  *  notes is also what demotes them (see the transport's level reconcile). */
 async function loadLanded(): Promise<
   ReadonlyArray<{ readonly note: NoteMetadata; readonly pairingLabel: string }>
 > {
   const notes = (await transport.notes.list()).filter(
-    (n) => n.landed_outside_trusted || n.unreadable,
+    (n) => n.landed_outside_trusted || n.unreadable || n.kept_behind,
   );
   if (notes.length === 0) return [];
   const labels = new Map(

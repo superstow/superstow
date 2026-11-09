@@ -467,9 +467,11 @@ describe("the seal gate, on the fake server", () => {
       .updateMetadata(note.note_id, { frontmatter: { secret: "detail" } })
       .catch(() => undefined);
 
-    // The row no longer opens, so it is out of the list and nothing is sealed.
+    // The row no longer opens, so it is listed only for removal and nothing is sealed.
     expect(server.calls.slice(sent).filter((c) => c.path === "/notes/batch")).toEqual([]);
-    expect(await transport.notes.list()).toEqual([]);
+    expect(await transport.notes.list()).toEqual([
+      expect.objectContaining({ note_id: note.note_id, unreadable: true, path: null }),
+    ]);
   });
 
   it("re-plans a batch when the shared key moves while its heads are fetched", async () => {
@@ -613,15 +615,39 @@ describe("the seal gate, on the fake server", () => {
       expect(listed?.landed_outside_trusted).toBeUndefined();
     });
 
-    it("metadata that will not open, on a note no bridge filed, is still left out", async () => {
+    it("metadata that will not open, on a private note no bridge filed, is still left out", async () => {
+      await undecodable("note_junk", { path: "work/x" }, "row");
+      const row = server.notes.get("note_junk");
+      if (!row) throw new Error("note missing");
+      Object.assign(row, { meta: "bm90IGFuIGVudmVsb3Bl", access: "private", seal_key: 0 });
+
+      const listed = await transport.notes.list();
+
+      expect(listed.map((n) => n.note_id)).not.toContain("note_junk");
+    });
+
+    it("178: junk metadata on a shared note no bridge filed is listed for removal, then a rotation lands", async () => {
+      const note = await transport.notes.createNote({ body: "x", path: "work/a" });
+      await transport.folders.settings.set("work", "shared");
+      const victim = await approve(0xa7, "breq_junk_row");
       await undecodable("note_junk", { path: "work/x" }, "row");
       const row = server.notes.get("note_junk");
       if (!row) throw new Error("note missing");
       row.meta = "bm90IGFuIGVudmVsb3Bl";
 
-      const listed = await transport.notes.list();
+      const listed = (await transport.notes.list()).find((n) => n.note_id === "note_junk");
+      expect(listed).toMatchObject({ unreadable: true, path: null, frontmatter: {} });
+      expect(listed?.landed_outside_trusted).toBeUndefined();
+      await expect(transport.bridges.revoke(victim.bridge_id)).rejects.toThrow(
+        /A note could not be opened to move it to the new key\. Remove it in the review queue/,
+      );
 
-      expect(listed.map((n) => n.note_id)).not.toContain("note_junk");
+      await transport.notes.delete("note_junk");
+      await transport.notes.createNote({ body: "shared", path: "work/b" });
+
+      expect(server.sharedKeyVersion()).toBe(2);
+      expect(server.notes.get(note.note_id)?.seal_key).toBe(2);
+      expect(server.notes.get("note_junk")?.deleted_at).not.toBeNull();
     });
 
     describe("133: a live note a bridge filed that will not open", () => {
@@ -724,10 +750,12 @@ describe("the seal gate, on the fake server", () => {
         expect(listed?.unreadable).toBe(true);
       });
 
+      // Spec 178: one live on a shared key stays listed, since a rotation must move it.
+      const unshared = { access: "private", seal_key: 0 };
       it.each([
-        ["no longer waiting for this browser", { level_confirmed: true }],
+        ["no longer waiting for this browser, and private", { level_confirmed: true, ...unshared }],
         ["in the trash", { deleted_at: "2026-11-03T00:00:00Z" }],
-        ["with no bridge named", { origin: undefined }],
+        ["with no bridge named, and private", { origin: undefined, ...unshared }],
       ])("is left out when it is %s, also after it was listed", async (_, fields) => {
         const row = await unopenable("note_planted");
         await transport.notes.list();
@@ -736,6 +764,17 @@ describe("the seal gate, on the fake server", () => {
         const listed = await transport.notes.list({ include_deleted: true });
 
         expect(listed.map((n) => n.note_id)).not.toContain("note_planted");
+      });
+
+      it("178: is listed for removal when it is no longer waiting, while it is on a shared key", async () => {
+        const row = await unopenable("note_planted");
+        await transport.notes.list();
+        row.level_confirmed = true;
+
+        const listed = (await transport.notes.list()).find((n) => n.note_id === "note_planted");
+
+        expect(listed).toMatchObject({ unreadable: true, path: null });
+        expect(listed?.landed_outside_trusted).toBeUndefined();
       });
 
       it("once it opens it is an ordinary note again", async () => {
@@ -4046,6 +4085,32 @@ describe("the seal gate, on the fake server", () => {
       await transport.notes.updateMetadata(created.note_id, { path: "new/renamed" });
     });
 
+    it("247: a held listing landing after a newer one keeps a just-created note", async () => {
+      await transport.notes.createNote({ body: "x", path: "work/a" });
+      await transport.notes.list();
+      let release: () => void = () => undefined;
+      const hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let armed = true;
+      around(async (method, path, _body, send) => {
+        if (!armed || method !== "GET" || !path.endsWith("/account/notes")) return send();
+        armed = false;
+        const res = await send();
+        await hold;
+        return res;
+      });
+      const listing = transport.notes.list();
+      await vi.waitFor(() => expect(armed).toBe(false));
+      const created = await transport.notes.createNote({ body: "new", path: "new/note" });
+      // A write that lists afresh, so a listing newer than the create lands first.
+      await transport.folders.settings.set("other", "private");
+      release();
+      await listing;
+
+      await transport.notes.updateMetadata(created.note_id, { path: "new/renamed" });
+    });
+
     /** The note's stored metadata opens under the content key, and a tab that
      *  has seen nothing lists it. */
     async function expectStillPrivateAndListed(noteId: string, key: Uint8Array) {
@@ -4527,9 +4592,10 @@ describe("the seal gate, on the fake server", () => {
     for (const named of [2 ** 32 + 1, 1.5, -(2 ** 32) + 1]) {
       rowA.meta = oldMeta;
       rowA.seal_key = named;
-      // Each of these derives key 1 if it reaches the derivation.
-      const opened = (await other.notes.list()).map((n) => n.note_id);
-      expect(opened).not.toContain(a.note_id);
+      // Each of these derives key 1 if it reaches the derivation. One that names a
+      // shared key is listed, unopened, only for removal.
+      const listed = (await other.notes.list()).find((n) => n.note_id === a.note_id);
+      if (listed) expect(listed).toMatchObject({ unreadable: true, path: null });
     }
     await other.folders.settings.list().catch(() => undefined);
     const keys = acceptEverything();

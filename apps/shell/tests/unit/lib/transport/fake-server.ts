@@ -65,6 +65,8 @@ export function installFakeServer(initialKdf: KdfParams) {
   let substitute: string | null = null;
   // Proposals waiting for review, as the server lists them. A test files them.
   const waiting: Array<Record<string, unknown>> = [];
+  // Settled proposals, as History lists them.
+  const resolved: Array<Record<string, unknown>> = [];
   // The note the next accepts are for: the fake keeps no proposals, so a test
   // names the target to have an accept checked against its key.
   let acceptTarget: string | null = null;
@@ -388,7 +390,7 @@ export function installFakeServer(initialKdf: KdfParams) {
 
     if (path === "/account/proposals" && method === "GET") {
       const status = url.searchParams.get("status");
-      return json(200, status === "pending" ? waiting : []);
+      return json(200, status === "pending" ? waiting : resolved);
     }
     const proposalId = path.match(/^\/proposals\/([^/]+)\/(accept|undo|reject)$/);
     if (proposalId && method === "POST" && proposalId[2] === "reject") return json(200, {});
@@ -631,6 +633,8 @@ export function installFakeServer(initialKdf: KdfParams) {
     },
     /** Proposals waiting for review. */
     waiting,
+    /** Proposals settled, for History. */
+    resolved,
     /** Every byte the server holds, as one string, to search for plaintext. */
     stored(): string {
       return JSON.stringify({ notes: [...notes.values()], docs: [...docs.values()] });

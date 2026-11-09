@@ -177,6 +177,27 @@ describe("ReviewingPanel — notes that landed outside a trusted folder", () => 
     expect(purge).not.toHaveBeenCalled();
   });
 
+  it("175: one a bridge filed on an old key says so, with Remove only, in any folder", async () => {
+    await unlockForTest();
+    const list = transport.notes.list.bind(transport.notes);
+    const { landed_outside_trusted: _, ...trusted } = landed;
+    vi.spyOn(transport.notes, "list").mockImplementation(async (opts) => [
+      ...(await list(opts)),
+      { ...trusted, kept_behind: true as const },
+    ]);
+    const trash = vi.spyOn(transport.notes, "delete").mockResolvedValue();
+    render(() => <ReviewingPanel />);
+    const card = await screen.findByTestId("landed-outside-card", undefined, { timeout: 5000 });
+    expect(within(card).getByTestId("kept-behind").textContent).toMatch(
+      /is behind: this note is sealed under an older shared key.*Disconnect it, then approve it again/,
+    );
+    expect(card.textContent).not.toMatch(/its folder is not trusted/);
+    expect(within(card).queryByRole("button", { name: "Keep" })).toBeNull();
+
+    fireEvent.click(within(card).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(trash).toHaveBeenCalledWith("note_landed01"));
+  });
+
   it("marks one whose body cannot be opened as unreadable, with Remove only", async () => {
     await unlockForTest();
     const list = transport.notes.list.bind(transport.notes);

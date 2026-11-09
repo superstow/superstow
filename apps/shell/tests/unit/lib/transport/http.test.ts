@@ -549,9 +549,10 @@ describe("HttpTransport", () => {
     server.acceptsFor(target.note_id);
     const p = proposal({ target_note_id: target.note_id }, "private edit", key);
 
+    // Its metadata no longer opens under the key named, so it is held as unreadable.
     await expect(
       transport.proposals.accept({ proposal: p, body: "private edit" } as never),
-    ).rejects.toThrow(/Open it again, then accept/);
+    ).rejects.toThrow(/could not be opened, so nothing new is written to it/);
     expect(server.calls.filter((c) => c.path === "/proposals/prop_1/accept")).toHaveLength(1);
     key.fill(0);
   });
@@ -572,7 +573,7 @@ describe("HttpTransport", () => {
       transport.proposals.accept({ proposal: p, body: "shared edit" } as never),
     ).rejects.toMatchObject({
       code: "invalid_input",
-      message: expect.stringMatching(/Open it again/),
+      message: expect.stringMatching(/could not be opened, so nothing new is written to it/),
     });
     expect(server.calls.filter((c) => c.path === "/proposals/prop_1/accept")).toHaveLength(1);
     key.fill(0);

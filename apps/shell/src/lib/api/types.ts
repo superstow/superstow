@@ -189,6 +189,9 @@ export type NoteMetadata = {
    * it waits in the review queue until the person keeps or removes it.
    */
   readonly landed_outside_trusted?: true;
+  /** A bridge filed it under an older shared key than this device knows is
+   *  current: it is not kept, only removed, and the bridge needs reconnecting. */
+  readonly kept_behind?: true;
   /** Its body could not be opened to take it back from agents, so it stays
    *  at its level until the person removes it. */
   readonly unreadable?: true;

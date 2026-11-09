@@ -91,7 +91,7 @@ import {
   recordEpoch,
   withRecordLock,
 } from "./device-record";
-import { TransportLockedError } from "./errors";
+import { keptBehindMessage, TransportLockedError } from "./errors";
 import { createSealGate, type Intent, type Refusal, type SealGate } from "./seal-gate";
 
 type ApiClient = ReturnType<typeof createApiClient>;
@@ -171,6 +171,10 @@ function awaitsConfirm(record: NoteRecord): boolean {
     record.origin !== undefined && record.level_confirmed === false && record.deleted_at === null
   );
 }
+
+/** Live under a shared key: a rotation has to move it, or the server refuses. */
+const livesShared = (record: NoteRecord) =>
+  record.deleted_at === null && (record.seal_key ?? 0) > 0;
 
 const RANK: Readonly<Record<Access, number>> = { private: 0, shared: 1, trusted: 2 };
 
@@ -432,6 +436,10 @@ export function createSealedVault({
   // Notes this tab created, by the gate's write mark just after: a listing that
   // was asked for before then cannot hold them, so it does not drop them.
   const created = new Map<string, number>();
+  // Listings by the order they were asked for, and the latest one applied. One that
+  // lands after a later one is older than what is shown, so it is dropped.
+  let listingsAsked = 0;
+  let listingApplied = 0;
 
   /** A bridge as the Agents card shows it, its label and fingerprint, for a
    *  message. Its id appears nowhere on the page. */
@@ -700,15 +708,18 @@ export function createSealedVault({
    * the server choosing what the note is called. One that opens and will not
    * decode was sealed by something holding the key, a bridge say, which goes on
    * listing it to agents: it is kept, as unreadable, so the person can remove it.
-   * So is a live one a bridge filed that will not open: a rotation cannot move it
-   * and the server will not rotate past it, so with no way to remove it every
-   * shared write would stop for good. A server can invent such a row: it shows
-   * no title or path of the server's choosing, offers only Remove, and the key it
-   * names goes no further than this list.
+   * So is a live one a bridge filed, or a live one on a shared key, that will not
+   * open: a rotation cannot move it and the server will not rotate past it, so with
+   * no way to remove it every shared write would stop for good. A server can
+   * invent such a row: it shows no title or path of the server's choosing, offers
+   * only Remove, and the key it names goes no further than this list.
    */
   async function refreshNotes(): Promise<void> {
+    const asked = ++listingsAsked;
     const mark = gate.writeMark();
     const records = await api.notes.list({ include_deleted: true });
+    if (asked < listingApplied) return;
+    listingApplied = asked;
     const next = new Map<string, OpenNote>();
     for (const record of records) {
       const prev = notes.get(record.note_id);
@@ -732,7 +743,7 @@ export function createSealedVault({
         }
       } catch {
         // Skipped. It reappears if a later write makes it readable.
-        if (awaitsConfirm(record)) {
+        if (awaitsConfirm(record) || livesShared(record)) {
           next.set(record.note_id, {
             record,
             meta: EMPTY_META,
@@ -913,7 +924,8 @@ export function createSealedVault({
     for (const read of reads) if (read.status === "rejected") throw read.reason;
   }
 
-  function toMetadata({ record, meta, undecodable }: OpenNote): NoteMetadata {
+  function toMetadata(note: OpenNote): NoteMetadata {
+    const { record, meta, undecodable } = note;
     return {
       note_id: record.note_id,
       path: meta.path,
@@ -928,6 +940,7 @@ export function createSealedVault({
       (undecodable || resolveAccess(meta.path, rulesFrom(rules.value)) !== "trusted")
         ? { landed_outside_trusted: true as const }
         : {}),
+      ...(filedBehind(note) ? { kept_behind: true as const } : {}),
       // A head quarantine says nothing while the row is on the content key, as
       // after another device took it back, and the gate answers key 0 for it. It is
       // kept: one listing like that could be the server's, to lift it for good.
@@ -1168,7 +1181,8 @@ export function createSealedVault({
     // in the review queue, until they keep it: moving it off trusted says so
     // rather than settling it.
     const held = new Set<string>();
-    for (const { record, undecodable } of planned.values()) {
+    for (const note of planned.values()) {
+      const { record, undecodable } = note;
       const edit = edits.get(record.note_id);
       if (edit?.purge || edit?.trashed === true) continue;
       // One coming back from the trash is waiting again.
@@ -1188,6 +1202,17 @@ export function createSealedVault({
             "This note could not be opened, so it cannot be kept where it is. Remove it instead.",
           );
         }
+        continue;
+      }
+      if (filedBehind(note)) {
+        if (edit?.keep) {
+          const bridge = bridgeName(record.origin?.pairing_id ?? "");
+          throw new PlanError(
+            "invalid",
+            `${keptBehindMessage(bridge.charAt(0).toUpperCase() + bridge.slice(1), "note")} Nothing was kept.`,
+          );
+        }
+        if (levels.has(record.note_id)) held.add(record.note_id);
         continue;
       }
       const level = levels.get(record.note_id) ?? record.access;
@@ -1213,7 +1238,8 @@ export function createSealedVault({
     // Notes this change has to leave as they are, with what a person reads when
     // one of them is all it was asked to change.
     const stays = new Map<string, Error>();
-    for (const { record, meta, undecodable } of planned.values()) {
+    for (const note of planned.values()) {
+      const { record, meta, undecodable } = note;
       const edit = edits.get(record.note_id);
       if (edit?.purge) continue;
       const live = edit?.trashed === undefined ? record.deleted_at === null : !edit.trashed;
@@ -1224,6 +1250,11 @@ export function createSealedVault({
         continue;
       }
       const want = gate.keyFor(levels.get(record.note_id) ?? record.access, rotating);
+      // Spec 175: only a rotation or a take-back moves one filed behind, so it stays flagged.
+      if (want !== 0 && !rotating && filedBehind(note)) {
+        levels.delete(record.note_id);
+        continue;
+      }
       // Never from the content key to a shared one unasked, whatever level
       // the server lists the note at.
       if (have === 0 && want !== 0 && wouldShare(record.note_id)) continue;
@@ -1572,6 +1603,27 @@ export function createSealedVault({
   });
 
   const heldOverNow = (proposalId: string) => bridgesDoc.value.heldOver?.has(proposalId) === true;
+
+  /**
+   * Spec 175, for a note as `keptBehind` is for a proposal: one a bridge filed, still
+   * waiting, under an older shared key than this device knows is current. A rotation
+   * moves every live shared note, waiting ones too, and the server refuses one that
+   * leaves any behind, so this one was filed after the key moved, by a bridge the
+   * server kept on the old key, or it is an old copy the server serves. It is not
+   * kept or confirmed, and nothing moves it unasked: it stays as it is, flagged,
+   * until it is removed, taken back to private, or a rotation moves it.
+   */
+  function filedBehind({ record, undecodable }: OpenNote): boolean {
+    const key = record.seal_key ?? 0;
+    return (
+      awaitsConfirm(record) &&
+      !undecodable &&
+      key > 0 &&
+      key < gate.version() &&
+      !gate.isBehind() &&
+      bridgesDoc.value.sharedKeyVersion >= gate.version()
+    );
+  }
 
   /** A proposal's body opens under the key listed for it, so that is its key. */
   function proposalOpens(p: Proposal): boolean {
@@ -2105,7 +2157,7 @@ export function createSealedVault({
     if (gate.blocked()) return;
     // Only what `commit` would write unasked: moves toward private.
     const { levels, wouldShare } = planLevels({}, notes, rules.value);
-    const readable = [...notes.values()].filter(({ undecodable }) => !undecodable);
+    const readable = [...notes.values()].filter((note) => !note.undecodable && !filedBehind(note));
     // A bridge-filed note the rules make trusted is confirmed by writing its
     // level, though it agrees (see `commit`).
     const confirmOwed = readable.some(

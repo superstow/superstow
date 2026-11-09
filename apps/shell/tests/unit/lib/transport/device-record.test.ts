@@ -2537,6 +2537,148 @@ describe("the device record", () => {
       expect(seen?.kept_behind).toBeUndefined();
     });
 
+    describe("175: what lands without review", () => {
+      /** A note a bridge files without review: sealed under shared key `version`. */
+      async function fileNote(id: string, version: number, pairing: string, path: string) {
+        const key = sharedKeyFor(await contentKey(), version);
+        server.notes.set(id, {
+          note_id: id,
+          meta: encryptEnvelope(
+            new TextEncoder().encode(
+              JSON.stringify({ v: 1, path, frontmatter: {}, structure: null }),
+            ),
+            key,
+            adForNoteMeta(id),
+          ),
+          meta_version: 1,
+          access: "shared",
+          seal_key: version,
+          deleted_at: null,
+          updated_at: "2026-11-09T00:00:00Z",
+          snapshot: { snapshot_id: `s_${id}`, payload: "", op_count: 0, seal_key: version },
+          origin: { pairing_id: pairing },
+          level_confirmed: false,
+        });
+      }
+      const listedNote = async (t: Transport, id: string) =>
+        (await t.notes.list()).find((n) => n.note_id === id);
+
+      it("a note filed under the old key is flagged, stays as it is, and Keep is refused", async () => {
+        const { t, stays, gone } = await twoBridges();
+        await t.bridges.revoke(gone.bridge_id);
+        expect(server.sharedKeyVersion()).toBe(2);
+        await fileNote("note_behind", 1, stays.bridge_id, "work/from-agent");
+        server.calls.length = 0;
+
+        const listed = await listedNote(t, "note_behind");
+        expect(listed).toMatchObject({ kept_behind: true, landed_outside_trusted: true });
+        await expect(t.notes.keep("note_behind")).rejects.toThrow(
+          /is behind: this note is sealed under an older shared key.*Disconnect it, then approve it again\. Nothing was kept\./,
+        );
+        await t.notes.list();
+        expect(server.notes.get("note_behind")).toMatchObject({
+          seal_key: 1,
+          level_confirmed: false,
+        });
+        expect(sharedSeals()).toEqual([]);
+
+        await t.notes.delete("note_behind");
+        expect(server.notes.get("note_behind")?.deleted_at).not.toBeNull();
+      });
+
+      it("one filed in a trusted folder under the old key is not confirmed unasked", async () => {
+        const { t, stays, gone } = await twoBridges();
+        await t.folders.settings.set("work", "trusted");
+        await t.bridges.revoke(gone.bridge_id);
+        await fileNote("note_behind", 1, stays.bridge_id, "work/from-agent");
+
+        expect(await listedNote(t, "note_behind")).toMatchObject({ kept_behind: true });
+        await t.folders.settings.list();
+        await t.notes.list();
+
+        expect(server.notes.get("note_behind")).toMatchObject({
+          seal_key: 1,
+          level_confirmed: false,
+        });
+      });
+
+      it("an unrelated write leaves it on the old key, and still flagged", async () => {
+        const { t, stays, gone } = await twoBridges();
+        await t.bridges.revoke(gone.bridge_id);
+        await fileNote("note_behind", 1, stays.bridge_id, "work/from-agent");
+        expect(await listedNote(t, "note_behind")).toMatchObject({ kept_behind: true });
+
+        await t.folders.settings.set("other", "private");
+        await t.notes.createNote({ body: "shared", path: "work/b" });
+
+        expect(server.notes.get("note_behind")).toMatchObject({
+          seal_key: 1,
+          level_confirmed: false,
+        });
+        expect(await listedNote(t, "note_behind")).toMatchObject({ kept_behind: true });
+      });
+
+      it("a listing with only it to settle starts no write", async () => {
+        const { t, stays, gone } = await twoBridges();
+        await t.bridges.revoke(gone.bridge_id);
+        await fileNote("note_behind", 1, stays.bridge_id, "work/from-agent");
+        await t.notes.list();
+        server.calls.length = 0;
+
+        await t.notes.list();
+        // The listing settles access after it answers, so give that time to start.
+        await new Promise((r) => setTimeout(r, 30));
+
+        // One read of the documents, the listing's own: a write would read them again.
+        expect(server.calls.filter((c) => c.path === "/vault-docs")).toHaveLength(1);
+        expect(server.calls.filter((c) => c.method !== "GET" && c.method !== "HEAD")).toEqual([]);
+      });
+
+      // As SECURITY.md says: a rotation moves it, and the warning goes with it.
+      it.each([
+        ["a shared folder, where it waits for Keep", "shared", true],
+        ["a trusted folder, where it lands with no card", "trusted", undefined],
+      ])("a rotation moves it to the new key and ends the warning, in %s", async (_, access, outside) => {
+        const { t, stays, gone } = await twoBridges();
+        await t.folders.settings.set("work", access as "shared" | "trusted");
+        await t.bridges.revoke(gone.bridge_id);
+        await fileNote("note_behind", 1, stays.bridge_id, "work/from-agent");
+        expect(await listedNote(t, "note_behind")).toMatchObject({ kept_behind: true });
+
+        await t.bridges.revoke(stays.bridge_id);
+
+        expect(server.notes.get("note_behind")?.seal_key).toBe(3);
+        const listed = await listedNote(t, "note_behind");
+        expect(listed?.kept_behind).toBeUndefined();
+        expect(listed?.landed_outside_trusted).toBe(outside);
+      });
+
+      it("one filed honestly before the key moved is not flagged, and Keep lands", async () => {
+        const { t, stays, gone } = await twoBridges();
+        await fileNote("note_honest", 1, stays.bridge_id, "work/from-agent");
+        await t.bridges.revoke(gone.bridge_id);
+        expect(server.notes.get("note_honest")?.seal_key).toBe(2);
+
+        const listed = await listedNote(t, "note_honest");
+        expect(listed?.kept_behind).toBeUndefined();
+        await t.notes.keep("note_honest");
+        expect(server.notes.get("note_honest")?.level_confirmed).toBe(true);
+      });
+
+      it("decided: an auto-accepted proposal under key 1 at floor 2 shows in History unflagged", async () => {
+        const { t, stays, gone } = await twoBridges();
+        await t.bridges.revoke(gone.bridge_id);
+        await file("prop_auto", 1, stays.bridge_id);
+        const row = server.waiting.pop() as Record<string, unknown>;
+        server.resolved.push({ ...row, status: "accepted", auto_accepted: true });
+
+        const [listed] = await t.proposals.list("resolved");
+
+        expect(listed?.proposal_id).toBe("prop_auto");
+        expect(listed?.kept_behind).toBeUndefined();
+      });
+    });
+
     it("stays not refused through later rotations and pin writes", async () => {
       const { t, stays, gone } = await twoBridges();
       await file("prop_honest", 1, stays.bridge_id);

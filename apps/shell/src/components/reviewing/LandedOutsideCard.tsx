@@ -4,6 +4,7 @@ import { Button } from "@/components/primitives/Button";
 import { Card } from "@/components/primitives/Card";
 import type { NoteMetadata } from "@/lib/api/types";
 import { relativeTime, shortDate } from "@/lib/format/datetime";
+import { keptBehindMessage } from "@/lib/transport/errors";
 
 type Props = {
   note: NoteMetadata;
@@ -18,7 +19,8 @@ type Props = {
  * A note a bridge filed without review in a folder that is not trusted. It is
  * already in the vault (made private or shared, as its folder says), so the
  * choice is whether to keep it there or move it to the trash. Laid out like a
- * proposal card so the queue reads as one list.
+ * proposal card so the queue reads as one list. One filed by a bridge kept on an
+ * old key says so, and offers only Remove.
  */
 export function LandedOutsideCard(props: Props) {
   // A note this page cannot read has no path to judge its folder by.
@@ -45,10 +47,19 @@ export function LandedOutsideCard(props: Props) {
       <Show
         when={props.note.unreadable}
         fallback={
-          <p class="font-sans text-body text-fg-secondary">
-            An agent added this note without review, but its folder is not trusted. It is now only
-            as visible to agents as its folder allows.
-          </p>
+          <Show
+            when={props.note.kept_behind}
+            fallback={
+              <p class="font-sans text-body text-fg-secondary">
+                An agent added this note without review, but its folder is not trusted. It is now
+                only as visible to agents as its folder allows.
+              </p>
+            }
+          >
+            <p class="m-0 font-sans text-body text-danger" role="alert" data-testid="kept-behind">
+              {keptBehindMessage(props.pairingLabel, "note")}
+            </p>
+          </Show>
         }
       >
         <p class="font-sans text-body text-fg-secondary">
@@ -97,7 +108,7 @@ export function LandedOutsideCard(props: Props) {
         >
           Remove
         </Button>
-        <Show when={!props.note.unreadable}>
+        <Show when={!props.note.unreadable && !props.note.kept_behind}>
           <Button
             variant="primary"
             size="sm"
