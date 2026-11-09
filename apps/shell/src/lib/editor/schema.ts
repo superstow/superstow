@@ -57,6 +57,38 @@ function entityChar(raw: string): string | null {
   const only = children.length === 1 ? children[0] : undefined;
   return only && only.content !== raw ? only.content : null;
 }
+
+/// Whether `source`, written after a word in a paragraph, loads as one `type`
+/// token holding `content` and nothing more. A paste can put anything in a
+/// data attribute, so an atom keeps its pasted source only if a save would load
+/// back as that atom; otherwise it is read as the text it shows.
+function loadsAsAtom(source: string, type: string, content: string): boolean {
+  const tokens = defaultMarkdownParser.tokenizer.parse(`x ${source}`, {});
+  const children = tokens.length === 3 ? (tokens[1]?.children ?? []) : [];
+  return children.length === 2 && children[1]?.type === type && children[1].content === content;
+}
+
+/// `source` on one line: where a paste lands (a paragraph's start, after a
+/// pipe) could make a source that spans lines load as a block. Each line break
+/// and the whitespace around it become one space. Split and trimmed rather than
+/// matched: `\s*\n` backtracks through a long run of spaces, quadratically.
+function oneLine(source: string): string {
+  const lines = source.split("\n");
+  if (lines.length === 1) return source;
+  const last = lines.length - 1;
+  const kept = lines
+    .map((line, i) => (i === 0 ? line.trimEnd() : i === last ? line.trimStart() : line.trim()))
+    .filter((line, i) => line !== "" || i === 0 || i === last);
+  return kept.join(" ");
+}
+
+/// parseDOM attrs for a pasted wikilink or embed, read from `data-inner`.
+function pastedInner(type: "wikilink" | "embed", open: string) {
+  return (dom: HTMLElement | string) => {
+    const inner = (dom as HTMLElement).getAttribute("data-inner") ?? "";
+    return loadsAsAtom(`${open}${inner}]]`, type, inner) ? { inner } : false;
+  };
+}
 const bulletListSpec = baseNodes.get("bullet_list") as NodeSpec;
 const listItemSpec = baseNodes.get("list_item") as NodeSpec;
 
@@ -162,7 +194,10 @@ const nodes = baseNodes
     parseDOM: [
       {
         tag: "span.mv-math-inline",
-        getAttrs: (dom) => ({ tex: (dom as HTMLElement).getAttribute("data-tex") ?? "" }),
+        getAttrs: (dom) => {
+          const tex = oneLine((dom as HTMLElement).getAttribute("data-tex") ?? "").trim();
+          return loadsAsAtom(`$${tex}$`, "math_inline", tex) ? { tex } : false;
+        },
       },
     ],
   })
@@ -196,7 +231,16 @@ const nodes = baseNodes
     toDOM(node) {
       return ["sup", { class: "mv-footnote-ref" }, `[^${node.attrs.id}]`];
     },
-    parseDOM: [{ tag: "sup.mv-footnote-ref" }],
+    parseDOM: [
+      {
+        tag: "sup.mv-footnote-ref",
+        // The id is only in the text shown, `[^id]`.
+        getAttrs: (dom) => {
+          const id = /^\[\^(.*)\]$/s.exec((dom as HTMLElement).textContent ?? "")?.[1] ?? "";
+          return loadsAsAtom(`[^${id}]`, "footnote_ref", id) ? { id } : false;
+        },
+      },
+    ],
   })
   .addToEnd("footnote_def", {
     group: "block",
@@ -221,12 +265,7 @@ const nodes = baseNodes
       const label = inner.includes("|") ? inner.slice(inner.indexOf("|") + 1) : inner;
       return ["span", { class: "mv-wikilink", "data-inner": inner }, label];
     },
-    parseDOM: [
-      {
-        tag: "span.mv-wikilink",
-        getAttrs: (dom) => ({ inner: (dom as HTMLElement).getAttribute("data-inner") ?? "" }),
-      },
-    ],
+    parseDOM: [{ tag: "span.mv-wikilink", getAttrs: pastedInner("wikilink", "[[") }],
   })
   .addToEnd("embed", {
     group: "inline",
@@ -240,12 +279,7 @@ const nodes = baseNodes
         `![[${node.attrs.inner}]]`,
       ];
     },
-    parseDOM: [
-      {
-        tag: "span.mv-embed",
-        getAttrs: (dom) => ({ inner: (dom as HTMLElement).getAttribute("data-inner") ?? "" }),
-      },
-    ],
+    parseDOM: [{ tag: "span.mv-embed", getAttrs: pastedInner("embed", "![[") }],
   })
   // An HTML entity (`&lt;`, `&copy;`, `&#60;`). An inline atom that shows the
   // character and keeps the spelling, so a save writes `&lt;` back rather than
@@ -329,7 +363,15 @@ const nodes = baseNodes
     toDOM(node) {
       return ["span", { class: "mv-comment", "data-raw": node.attrs.raw }, node.attrs.raw];
     },
-    parseDOM: [{ tag: "span.mv-comment", getAttrs: rawAttrs }],
+    parseDOM: [
+      {
+        tag: "span.mv-comment",
+        getAttrs: (dom) => {
+          const raw = oneLine(rawAttrs(dom).raw);
+          return loadsAsAtom(raw, "comment_inline", raw) ? { raw } : false;
+        },
+      },
+    ],
   })
   // Callout blocks (`> [!type]<fold> <title>`). A container holding ordinary
   // markdown body content; `kind`, `fold` (null | "+" | "-") and `title` (null =
@@ -393,8 +435,10 @@ export const schema = new Schema({
         ];
       },
     })
-    .addToEnd("strikethrough", strikethrough)
-    .addToEnd("highlight", highlight),
+    // Before `code`, so a code span is always the innermost mark: inside
+    // backticks nothing is markup, so `~~` or `==` there would load as text.
+    .addBefore("code", "strikethrough", strikethrough)
+    .addBefore("code", "highlight", highlight),
 }) as unknown as Schema<
   | BaseNodeName
   | "math_inline"

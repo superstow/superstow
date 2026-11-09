@@ -1106,7 +1106,11 @@ export const markdownTokens: { [token: string]: ParseSpec } = {
 // indented code and `~~~` fences become backtick fences; `***`/`___` rules
 // become `---`; `<me@example.com>` becomes an inline link; a reference link is
 // written inline (its definition stays where it was); `a*b` and `~x~` gain
-// backslashes; trailing spaces at the end of a paragraph are trimmed.
+// backslashes; trailing spaces at the end of a paragraph are trimmed. Spaces,
+// tabs and line breaks at the start of a paragraph are dropped (four spaces or
+// a tab would load it as indented code, and fewer do not load), and so are
+// spaces and tabs before a kept line break (two spaces would load as a hard
+// break); both are done in `serialise.ts`.
 export const markdownSerializer = new MarkdownSerializer(
   {
     ...defaultMarkdownSerializer.nodes,
@@ -1145,11 +1149,9 @@ export const markdownSerializer = new MarkdownSerializer(
         state.text(text, false);
         return;
       }
-      // A code span's text is written raw (or through here, when another
-      // mark is inside it), and its dollar signs are not counted.
-      const dollars = schema.marks.code.isInSet(node.marks)
-        ? (s: string) => s
-        : dollarsEscaper(state, parent, index);
+      // A code span's text never comes here: code is the innermost mark, and
+      // the serializer writes it raw.
+      const dollars = dollarsEscaper(state, parent, index);
       const atBlockStart = (state as unknown as SerializerInternals).atBlockStart;
       let head = dollars(state.esc(first, afterBreak || atBlockStart));
       if (afterBreak) head = escapeLineStart(head);

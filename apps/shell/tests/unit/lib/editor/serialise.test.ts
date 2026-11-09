@@ -2365,3 +2365,201 @@ describe("editor serialise: display math and footnotes", () => {
     expect(def?.attrs).toEqual({ id: "1", raw: "[^1]: a\nb" });
   });
 });
+
+describe("editor serialise: spaces, pasted atoms and code under other marks", () => {
+  const text = (value: string, marks = [] as Parameters<typeof schema.text>[1]) =>
+    schema.text(value, marks);
+  const para = (...kids: PMNode[]) => schema.nodes.paragraph.create(null, kids);
+  const doc = (...blocks: PMNode[]) => schema.topNodeType.create(null, blocks);
+  const strong = [schema.marks.strong.create()];
+  const blocksIn = (d: PMNode) => {
+    const names: string[] = [];
+    d.descendants((node) => {
+      if (node.isBlock) names.push(node.type.name);
+    });
+    return names;
+  };
+  /** Pasted HTML, as the editor's paste reads it, saved. */
+  const pasted = (html: string) => {
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    return docToMarkdown(PMDOMParser.fromSchema(schema).parse(host));
+  };
+  /** Types `X` at the start of `md` and saves through the splice and as a whole doc. */
+  const savedAfterEdit = (md: string) => {
+    const { doc: loaded, map } = loadMarkdown(md);
+    const state = EditorState.create({ doc: loaded });
+    const edited = state.apply(state.tr.insertText("X", 1)).doc;
+    return { spliced: spliceMarkdown(edited, map).markdown, whole: docToMarkdown(edited) };
+  };
+
+  it("never saves a paragraph that starts with spaces or a tab as indented code", () => {
+    const item = (block: PMNode) =>
+      schema.nodes.bullet_list.create(null, schema.nodes.list_item.create(null, block));
+    const cases: Array<[PMNode, string]> = [
+      [doc(para(text("    four spaces typed"))), "four spaces typed"],
+      [doc(para(text("\tx"))), "x"],
+      [doc(para(text("  \t  x"))), "x"],
+      [doc(para(text("    "), text("x", strong))), "**x**"],
+      [doc(para(text("    x", strong))), "**x**"],
+      [doc(para(text("   \n\n\n$a"))), "$a"],
+      [doc(schema.nodes.blockquote.create(null, para(text("    x")))), "> x"],
+      [doc(item(para(text("     x")))), "* x"],
+    ];
+    for (const [typed, saved] of cases) {
+      const md = docToMarkdown(typed);
+      expect(md).toBe(saved);
+      expect(blocksIn(markdownToDoc(md))).not.toContain("code_block");
+    }
+    // A later line's spaces cannot start code: they are kept, and load as
+    // the paragraph's text.
+    for (const later of [
+      para(text("a\n    b")),
+      para(text("a"), schema.nodes.hard_break.create(), text("    b")),
+    ]) {
+      expect(blocksIn(markdownToDoc(docToMarkdown(doc(later))))).toEqual(["paragraph"]);
+    }
+  });
+
+  it("keeps a line break that follows typed spaces as a line break, not a hard break", () => {
+    expect(docToMarkdown(doc(para(text("a  \nb"))))).toBe("a\nb");
+    expect(docToMarkdown(doc(para(text("a \t\nb  \nc"))))).toBe("a\nb\nc");
+    const marked = docToMarkdown(doc(para(text("a  ", strong), text("\nb"))));
+    expect(marked).toBe("**a**\nb");
+    expect(blocksIn(markdownToDoc(marked))).toEqual(["paragraph"]);
+    expect(markdownToDoc(marked).firstChild?.childCount).toBe(2);
+  });
+
+  it("takes time in line with a run of spaces, not its square", () => {
+    /** Median time of `run(n)` against `run(4n)`: linear work grows about four times. */
+    const grows = (run: (n: number) => unknown, n: number) => {
+      const time = (size: number) => {
+        run(size);
+        const runs: number[] = [];
+        for (let r = 0; r < 3; r++) {
+          const start = performance.now();
+          run(size);
+          runs.push(performance.now() - start);
+        }
+        return runs.sort((a, b) => a - b)[1] as number;
+      };
+      const small = time(n);
+      return { small, large: time(n * 4) };
+    };
+    const saves = [
+      (n: number) => docToMarkdown(markdownToDoc(`a${" ".repeat(n)}b`)),
+      (n: number) => docToMarkdown(markdownToDoc(`a${" ".repeat(n)}b\nc`)),
+      (n: number) => docToMarkdown(doc(para(text(`a${" ".repeat(n)}b`), text("\nc", strong)))),
+      (n: number) =>
+        pasted(`<p>a <span class="mv-math-inline" data-tex="x${" ".repeat(n)}y">x</span></p>`),
+      (n: number) =>
+        pasted(`<p>a <span class="mv-comment" data-raw="%%x${" ".repeat(n)}y%%">x</span></p>`),
+    ];
+    for (const save of saves) {
+      const { small, large } = grows(save, 5000);
+      expect(large).toBeLessThan(small * 8 + 5);
+    }
+  });
+
+  it("sets white-space: pre-wrap on the editor root", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const style = document.createElement("style");
+    style.textContent = readFileSync(resolve(process.cwd(), "src/styles/global.css"), "utf8");
+    document.head.append(style);
+    const host = document.createElement("div");
+    host.className = "superstow-editor";
+    const root = document.createElement("div");
+    root.className = "ProseMirror";
+    host.append(root);
+    document.body.append(host);
+    try {
+      expect(getComputedStyle(root).whiteSpace).toBe("pre-wrap");
+    } finally {
+      host.remove();
+      style.remove();
+    }
+  });
+
+  it("keeps a pasted footnote reference's id", () => {
+    expect(pasted('<h2>Claim<sup class="mv-footnote-ref">[^src]</sup></h2>')).toBe(
+      "## Claim[^src]",
+    );
+    expect(markdownToDoc("## Claim[^src]").firstChild?.lastChild?.type.name).toBe("footnote_ref");
+  });
+
+  it("writes a pasted atom as the text it shows when its source would not load", () => {
+    expect(pasted('<p>a <span class="mv-wikilink" data-inner="x|y">y</span></p>')).toBe(
+      "a [[x|y]]",
+    );
+    expect(pasted('<p>a <span class="mv-wikilink" data-inner="a]]b">x</span></p>')).toBe("a x");
+    expect(pasted('<p>a <span class="mv-embed" data-inner="a\nb">y</span></p>')).toBe("a y");
+    expect(pasted('<p>a <sup class="mv-footnote-ref">[^a b]</sup></p>')).toBe("a \\[^a b\\]");
+    expect(pasted('<p>a <span class="mv-math-inline" data-tex="e^x">$e^x$</span></p>')).toBe(
+      "a $e^x$",
+    );
+    expect(
+      pasted('<p>a <span class="mv-math-inline" data-tex="x\n\n# Injected">$x$</span></p>'),
+    ).toBe("a $x # Injected$");
+    // Not a formula: shown as the text `$x$`, and loads back as that text.
+    const shown = pasted('<h1>a <span class="mv-math-inline" data-tex="x$ [[y">$x$</span></h1>');
+    expect(markdownToDoc(shown).toJSON()).toEqual(
+      doc(schema.nodes.heading.create({ level: 1 }, text("a $x$"))).toJSON(),
+    );
+    const comment = pasted(
+      '<p>a <span class="mv-comment" data-raw="not\n\n# Injected">%%x%%</span></p>',
+    );
+    expect(blocksIn(markdownToDoc(comment))).toEqual(["paragraph"]);
+    expect(comment).not.toContain("Injected");
+    // A pasted source goes on one line: where it lands (the start of a
+    // paragraph, after a pipe) could otherwise make it load as a block.
+    const start = pasted(
+      '<p><span class="mv-comment" data-raw="%%a\nb%%">x</span> tail</p><p>c</p><p>d %%e%%</p>',
+    );
+    expect(start).toBe("%%a b%% tail\n\nc\n\nd %%e%%");
+    expect(markdownToDoc(start).childCount).toBe(3);
+    for (const html of [
+      '<p>p | q <span class="mv-comment" data-raw="%%a\n|-|-|\nb%%">x</span></p>',
+      '<p>p | q <span class="mv-math-inline" data-tex="a\n|-|-|\nb">x</span></p>',
+    ]) {
+      expect(markdownToDoc(pasted(html)).firstChild?.type.name).toBe("paragraph");
+    }
+  });
+
+  it("keeps the spaces in a code span or link text when its paragraph is edited", () => {
+    /** Types `Z` at the end of `md` and saves through the splice and as a whole doc. */
+    const savedAfterEnd = (md: string) => {
+      const { doc: loaded, map } = loadMarkdown(md);
+      const state = EditorState.create({ doc: loaded });
+      const end = loaded.firstChild?.content.size ?? 0;
+      const edited = state.apply(state.tr.insertText("Z", end + 1)).doc;
+      return { spliced: spliceMarkdown(edited, map).markdown, whole: docToMarkdown(edited) };
+    };
+    // A paragraph that starts with a backtick or a bracket cannot load as
+    // indented code, so the spaces inside stay.
+    for (const md of ["`    x` tail", "[    x](https://e.com) t", "`  ` x", "a `x  `\nb"]) {
+      const { spliced, whole } = savedAfterEnd(md);
+      expect(whole).toBe(`${md}Z`);
+      expect(spliced.replace(/\n+$/, "")).toBe(`${md}Z`);
+    }
+    // Under strong the spaces would be written before `**`, so they still go.
+    const code = schema.marks.code.create();
+    expect(docToMarkdown(doc(para(text("    x", [...strong, code]))))).toBe("**`x`**");
+  });
+
+  it("keeps a code span inside strikethrough or highlight when its paragraph is edited", () => {
+    // `X` goes before a plain word, so it takes no marks.
+    for (const md of ["p ~~`x`~~", "p ==`y`==", "a ~~`x`~~ and ==`y`== b", "p ~~a `x` b~~"]) {
+      const { spliced, whole } = savedAfterEdit(md);
+      expect(whole).toBe(`X${md}`);
+      expect(spliced.replace(/\n+$/, "")).toBe(`X${md}`);
+    }
+    const code = schema.marks.code.create();
+    for (const mark of [schema.marks.strikethrough.create(), schema.marks.highlight.create()]) {
+      const saved = docToMarkdown(doc(para(text("a "), text("x", [code, mark]))));
+      expect(markdownToDoc(saved).toJSON()).toEqual(
+        doc(para(text("a "), text("x", [code, mark]))).toJSON(),
+      );
+    }
+  });
+});

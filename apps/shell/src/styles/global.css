@@ -90,6 +90,10 @@ a:hover {
 }
 .superstow-editor .ProseMirror {
   outline: none;
+  /* A kept line break shows as a line break, as ProseMirror expects. The
+   * serializer drops the plain spaces typing then inserts where they would
+   * change the markdown (leading, or before a line break). */
+  white-space: pre-wrap;
 }
 
 .superstow-editor .ProseMirror > :first-child {

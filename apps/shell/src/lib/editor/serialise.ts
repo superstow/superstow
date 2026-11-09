@@ -161,6 +161,17 @@ function marksExpelled(child: Node, prev: Node | undefined): Node[] {
   return out;
 }
 
+const isCode = (node: Node) => schema.marks.code.isInSet(node.marks) !== undefined;
+
+/// `line` without the spaces and tabs that end it. A loop, not a regex: a
+/// pattern for trailing spaces backtracks through every space in a long run
+/// that is not at the end, which is quadratic in the run.
+function spacesEndCut(line: string): string {
+  let end = line.length;
+  while (end > 0 && (line[end - 1] === " " || line[end - 1] === "\t")) end--;
+  return end === line.length ? line : line.slice(0, end);
+}
+
 /// A line break at the end of a text node, before unmarked text, moves to the
 /// start of that text. The `text` serializer escapes what starts each line
 /// after a break and folds a run of breaks, but only within one node: a break
@@ -173,11 +184,35 @@ function linesAsWritten(node: Node): Node {
     if (node.type.spec.code) return node;
     const kids: Node[] = [];
     let changed = false;
-    node.forEach((child, _, index) => {
+    // Whitespace that would not load as written is dropped: at a paragraph's
+    // start (four spaces or a tab load as indented code, fewer do not load),
+    // and before a line break (two spaces load as a hard break). Not inside a
+    // code span (its spaces are its text and cannot form either), nor at the
+    // start of link text (written after its `[`, so it cannot start code).
+    let leading = node.type === schema.nodes.paragraph;
+    node.forEach((child) => {
+      let cut = child;
+      if (child.isText) {
+        const lines = (child.text ?? "").split("\n");
+        // The last line ends the node, not at a break: its spaces stay.
+        // (Code text has no breaks here: `codeAsWritten` made them spaces.)
+        let text = lines
+          .map((line, i) => (i < lines.length - 1 ? spacesEndCut(line) : line))
+          .join("\n");
+        // A mark that keeps its spaces writes its delimiter before them.
+        const opened = child.marks.length > 0 && !child.marks.some(expels);
+        if (leading && !opened) text = text.replace(/^[ \t\n]+/, "");
+        if (!text) {
+          changed = true;
+          return;
+        }
+        if (text !== child.text) cut = schema.text(text, child.marks);
+      }
+      leading = false;
       // Whitespace at the very start keeps its marks: the serializer escapes
       // what follows it only while it is still at the start of the block.
-      const lead = index === 0 && !/\S/.test(child.text ?? "x");
-      const split = lead ? [child] : marksExpelled(child, kids[kids.length - 1]);
+      const lead = kids.length === 0 && !/\S/.test(cut.text ?? "x");
+      const split = lead ? [cut] : marksExpelled(cut, kids[kids.length - 1]);
       if (split.length !== 1 || split[0] !== child) changed = true;
       kids.push(...split);
     });
@@ -193,6 +228,20 @@ function linesAsWritten(node: Node): Node {
       if (rest) kids[i] = schema.text(rest, a.marks);
       else kids.splice(i--, 1);
       changed = true;
+    }
+    // Spaces ending a node before one that starts with a line break.
+    for (let i = 0; i + 1 < kids.length; i++) {
+      const a = kids[i] as Node;
+      if (!a.isText || isCode(a) || !kids[i + 1]?.text?.startsWith("\n")) continue;
+      const rest = spacesEndCut(a.text ?? "");
+      if (rest === a.text) continue;
+      changed = true;
+      if (rest) kids[i] = schema.text(rest, a.marks);
+      // Gone: the node before it now ends before the break, so check it too.
+      else {
+        kids.splice(i, 1);
+        i = Math.max(i - 2, -1);
+      }
     }
     return changed ? node.copy(Fragment.from(kids)) : node;
   }
